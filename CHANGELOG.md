@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- haiiro templates for zellij (`nix/haiiro/zellij/haiiro.kdl`: the themes `haiiro` and
+  `haiiro-legacy`) and starship (`nix/haiiro/starship/starship.nix`: the `@ ~/path » ` prompt
+  line). The module doesn't install them; see `docs/nix.md`.
+- `hecate msg output-virtual add|remove|list` and the `output_virtual` IPC request, with a
+  `virtual` object on `Output`: the interface for virtual outputs (outputs with no monitor, for
+  streaming). Virtual outputs are drawn on a timerfd clock at the requested rate, listed by
+  wlr-output-management (disabling one removes it), and always On for wlr-output-power and
+  `power-off-outputs`. A plain wlr-screencopy `copy` on one is queued and answered at the next
+  tick, damage or not, so a stream's pace follows the output's clock (up to one frame of
+  latency); `captured_ms_ago` reports the last request. See `docs/ipc.md`.
+  A virtual output added while every monitor is off takes over all windows (hidden workspaces
+  and minimized ones too) and keeps the pointer on itself; removing it puts every window,
+  workspace and the pointer back exactly. Added with a monitor on, it is just an extra output.
+  Sunshine's absolute mouse moves the pointer on the streamed virtual output, never on a dark
+  monitor. Windows go back relative to where their monitor is now (one unplugged and added
+  again meanwhile lands elsewhere), wait on another monitor while theirs is gone, and wait for
+  the first output added when none is left; a monitor added during a takeover stays off, and
+  virtual outputs move right to make room for it. Names a monitor could get (`DP-3`) are
+  refused.
+- After `power-off-outputs`, only physical input wakes the outputs (a key, button, touch,
+  wheel, touchpad gesture or pen coming into proximity, or 10 units of pointer motion within a
+  second); uinput devices (Sunshine, ydotool) never do. A physical wake removes the virtual
+  outputs added while every monitor was off; one added with a monitor on stays.
+- Powered-off outputs no longer answer frame callbacks on every redraw (an animated layer on
+  a dark monitor spun as fast as it could); their surfaces get the 1 s fallback, layers and
+  lock surfaces included.
+- `per_output` workspaces: unplugging the last monitor no longer drops its windows; the next
+  output added takes them.
+- wlr-screencopy: a damage-tracked copy of one output no longer holds back copies of another
+  output queued after it on the same manager.
+
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an
   `x` or a middle click closes one; a workspace strip on top switches workspaces and takes

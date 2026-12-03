@@ -73,7 +73,10 @@ ones:
 | `hecate msg move-to-output <name> <selector>` | |
 | `hecate msg set-geometry <selector> --x --y --width --height` | exact placement |
 | `hecate msg workspace <n\|next\|prev\|name>` | switch workspace |
-| `hecate msg outputs` | outputs with mode, refresh, scale, transform, position, VRR state |
+| `hecate msg outputs` | outputs with mode, refresh, scale, transform, position, VRR state; virtual ones are marked `(virtual)` |
+| `hecate msg output-virtual add <name> <W>x<H>[@<Hz>]` | add a virtual output, or change an existing one's mode (`2560x1440@119.88` is 119880 mHz; no `@` means 60 Hz) |
+| `hecate msg output-virtual remove [--if-exists] <name>` | remove it; without `--if-exists` a missing name is an error |
+| `hecate msg output-virtual list` | the virtual outputs |
 | `hecate msg output <name> mode 2560x1080@200 \| scale 1.5 \| transform 90 \| position 0,0 \| on \| off` | runtime output changes (not persisted, like wlr-randr) |
 | `hecate msg workspaces` | workspaces per output with window counts |
 | `hecate msg keyboard-layout next\|prev\|<n>` | switch layout |
@@ -104,4 +107,4 @@ ones:
 | `hecate msg exit` | quit the session cleanly (stops `graphical-session.target`, with `hecate-session.target` and the units that are part of it) |
 | `kill -TERM <hecate pid>` (or SIGINT) | the same: ends the session cleanly, the last frame left on screen |
 | `hecate msg spawn -- <cmd...>` | run a command with the compositor's environment (`WAYLAND_DISPLAY`, `DISPLAY`, ...) |
-| `hecate msg action power_off_outputs` / `power_on_outputs` | DPMS all outputs (idle scripts); any input turns them back on |
+| `hecate msg action power_off_outputs` / `power_on_outputs` | DPMS all outputs (idle scripts); physical input turns them back on (a key, button, touch, wheel, touchpad gesture or pen coming into proximity, or 10 units of pointer motion within a second; uinput devices such as Sunshine and ydotool don't count), and removes the virtual outputs added while every monitor was off (a virtual output added with a monitor on stays) |

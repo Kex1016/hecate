@@ -496,6 +496,7 @@ impl State {
         }
         if old.outputs != self.hecate.config.outputs {
             self.backend.apply_output_config(&mut self.hecate);
+            self.remove_disabled_virtual_outputs();
         }
         if old.xwayland != self.hecate.config.xwayland {
             self.teardown_xwayland();

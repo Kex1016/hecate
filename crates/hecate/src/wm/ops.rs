@@ -751,28 +751,34 @@ impl State {
             .filter(|w| self.hecate.wm.output_for_window(w) == Some(output))
             .cloned()
             .collect();
-        let area = Wm::usable_area(output, &self.hecate.config);
         for w in windows {
-            let (fullscreen, maximized, snapped, restore) = {
-                let d = w.data();
-                (d.fullscreen, d.maximized, d.snapped, d.restore)
-            };
-            if fullscreen {
-                let geo = Wm::output_geometry(output);
-                self.set_window_rect(&w, geo);
-            } else if maximized != Maximized::No {
-                let rect = self.maximized_rect(output, maximized, restore);
-                self.set_window_rect(&w, rect);
-            } else if let Some(Snap::Edge(edge)) = snapped {
-                let rect =
-                    self.frame_extents()
-                        .inside(snap_rect(area, edge, self.hecate.config.general.gaps));
-                self.set_window_rect(&w, rect);
-            }
-            w.toplevel_surface()
-                .with_pending_state(|s| s.bounds = Some(area.size));
+            self.refit_window(&w, output);
         }
         self.hecate.queue_redraw(output);
+    }
+
+    /// Fit a maximized, fullscreen or snapped window to `output` again, and give any window
+    /// that output's bounds.
+    pub fn refit_window(&mut self, w: &Window, output: &Output) {
+        let area = Wm::usable_area(output, &self.hecate.config);
+        let (fullscreen, maximized, snapped, restore) = {
+            let d = w.data();
+            (d.fullscreen, d.maximized, d.snapped, d.restore)
+        };
+        if fullscreen {
+            let geo = Wm::output_geometry(output);
+            self.set_window_rect(w, geo);
+        } else if maximized != Maximized::No {
+            let rect = self.maximized_rect(output, maximized, restore);
+            self.set_window_rect(w, rect);
+        } else if let Some(Snap::Edge(edge)) = snapped {
+            let rect = self
+                .frame_extents()
+                .inside(snap_rect(area, edge, self.hecate.config.general.gaps));
+            self.set_window_rect(w, rect);
+        }
+        w.toplevel_surface()
+            .with_pending_state(|s| s.bounds = Some(area.size));
     }
 
     pub fn center_window(&mut self, window: &Window) {

@@ -870,6 +870,11 @@ impl Tty {
         self.devices.get_mut(&id.node)?.surfaces.get_mut(&id.crtc)
     }
 
+    /// Whether this session owns the seat (not switched away to another VT).
+    pub fn session_active(&self) -> bool {
+        self.session.is_active()
+    }
+
     pub fn render_node(&self) -> DrmNode {
         self.primary_render_node
     }

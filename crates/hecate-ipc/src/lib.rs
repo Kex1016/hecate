@@ -65,6 +65,7 @@ pub enum Request {
         output: Option<String>,
     },
     Blobs(Blobs),
+    OutputVirtual(OutputVirtual),
     LogLevel(String),
     EventStream,
     KeyStream,
@@ -179,6 +180,47 @@ pub struct Output {
     // hecate additions
     pub is_focused: bool,
     pub usable_area: Option<Rect>,
+    /// Set on virtual outputs only (`hecate msg output-virtual`).
+    #[serde(rename = "virtual", default, skip_serializing_if = "Option::is_none")]
+    pub virtual_info: Option<VirtualInfo>,
+}
+
+/// What `Output` says about a virtual output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualInfo {
+    /// Frame clock rate in millihertz.
+    pub refresh_mhz: u32,
+    /// Whether adding it moved the windows of the powered-off monitors onto it.
+    pub took_over: bool,
+    /// Milliseconds since a client last asked to capture it, if one ever did.
+    #[serde(default)]
+    pub captured_ms_ago: Option<u64>,
+    /// Milliseconds since it was added.
+    pub age_ms: u64,
+}
+
+/// A request about virtual outputs: outputs with no monitor behind them, drawn on a clock at
+/// the client's rate, for streaming.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputVirtual {
+    /// Add one, or change the mode of an existing one: the new `Output`.
+    Add {
+        name: String,
+        width: u32,
+        height: u32,
+        /// Millihertz.
+        refresh_mhz: u32,
+    },
+    /// Remove one, giving the windows back to their monitors. Without `if_exists` a missing
+    /// name is an error.
+    Remove {
+        name: String,
+        #[serde(default)]
+        if_exists: bool,
+    },
+    /// The virtual outputs only: `Payload::Outputs`.
+    List,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +642,78 @@ mod tests {
         assert_eq!(r, Request::Blobs(Blobs::Enable(false)));
         let r: Request = serde_json::from_str(r#"{"blobs":"export"}"#).unwrap();
         assert_eq!(r, Request::Blobs(Blobs::Export));
+    }
+
+    #[test]
+    fn output_virtual_shapes() {
+        let add = OutputVirtual::Add {
+            name: "stream".into(),
+            width: 2560,
+            height: 1440,
+            refresh_mhz: 119_880,
+        };
+        let json = serde_json::to_string(&Request::OutputVirtual(add.clone())).unwrap();
+        assert_eq!(
+            json,
+            r#"{"output_virtual":{"add":{"name":"stream","width":2560,"height":1440,"refresh_mhz":119880}}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(&json).unwrap(),
+            Request::OutputVirtual(add)
+        );
+
+        let r: Request = serde_json::from_str(r#"{"output_virtual":{"remove":{"name":"stream"}}}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::OutputVirtual(OutputVirtual::Remove {
+                name: "stream".into(),
+                if_exists: false
+            })
+        );
+        let rm = Request::OutputVirtual(OutputVirtual::Remove {
+            name: "stream".into(),
+            if_exists: true,
+        });
+        let back: Request = serde_json::from_str(&serde_json::to_string(&rm).unwrap()).unwrap();
+        assert_eq!(back, rm);
+        let r: Request = serde_json::from_str(r#"{"output_virtual":"list"}"#).unwrap();
+        assert_eq!(r, Request::OutputVirtual(OutputVirtual::List));
+    }
+
+    #[test]
+    fn output_virtual_info_is_additive() {
+        let mut o = Output {
+            name: "stream".into(),
+            make: "hecate".into(),
+            model: "virtual".into(),
+            serial: None,
+            physical_size: None,
+            modes: vec![],
+            current_mode: None,
+            vrr_supported: false,
+            vrr_enabled: false,
+            logical: None,
+            is_focused: false,
+            usable_area: None,
+            virtual_info: None,
+        };
+        // A physical output has no `virtual` key, and an old reply without it still parses.
+        let json = serde_json::to_value(&o).unwrap();
+        assert!(json.get("virtual").is_none());
+        assert_eq!(serde_json::from_value::<Output>(json).unwrap(), o);
+        o.virtual_info = Some(VirtualInfo {
+            refresh_mhz: 119_880,
+            took_over: true,
+            captured_ms_ago: Some(8),
+            age_ms: 1500,
+        });
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json["virtual"]["refresh_mhz"], 119_880);
+        assert_eq!(serde_json::from_value::<Output>(json).unwrap(), o);
+        // `captured_ms_ago` may be left out.
+        let v: VirtualInfo =
+            serde_json::from_str(r#"{"refresh_mhz":60000,"took_over":false,"age_ms":3}"#).unwrap();
+        assert_eq!(v.captured_ms_ago, None);
     }
 
     #[test]

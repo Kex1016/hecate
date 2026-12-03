@@ -32,3 +32,9 @@ gold, blue foam, magenta iris, cyan rose, white text, bright black muted.
 `vesktop/` holds the Vesktop theme, which the module does not install either: `haiiro.theme.css`
 for `programs.vesktop.vencord.themes` (enabled as `haiiro.css`) and `shiki.nix`, the Rosé Pine
 theme URL for the ShikiCodeblocks plugin. The consumer wires them (see `docs/nix.md`).
+
+`zellij/` holds the zellij themes, which the module does not install: `haiiro.kdl` defines
+`haiiro` (the 0.42+ component theme) and `haiiro-legacy` (the palette theme) for
+`~/.config/zellij/themes/`. `starship/` holds `starship.nix`, an attrset for
+`programs.starship.settings`. The consumer wires them (see `docs/nix.md`). They use literal Rosé
+Pine hex colours, so the terminal must support truecolor.

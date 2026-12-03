@@ -167,6 +167,11 @@ impl State {
             }),
             is_focused: self.hecate.wm.focused_output.as_ref() == Some(o),
             usable_area: Some(rect(Wm::usable_area(o, &self.hecate.config))),
+            virtual_info: self
+                .hecate
+                .virtual_outputs
+                .get(o)
+                .map(|v| v.info(crate::utils::monotonic_time())),
         }
     }
 

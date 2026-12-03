@@ -26,6 +26,7 @@ mod render;
 mod screencopy;
 mod splash;
 mod sync;
+mod virtual_output;
 mod windows;
 mod workspaces;
 mod xwayland;

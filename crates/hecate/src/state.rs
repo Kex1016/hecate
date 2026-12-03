@@ -163,11 +163,15 @@ pub struct Hecate {
     pub popups: PopupManager,
     pub wm: Wm,
     pub output_state: HashMap<Output, OutputState>,
+    /// Outputs with no monitor, drawn on their own clock (`hecate msg output-virtual`).
+    pub virtual_outputs: crate::virtual_output::VirtualOutputs,
     /// Outputs changed; output-management needs to resend heads.
     pub output_heads_dirty: bool,
     pub satellite: Option<crate::xwayland::Satellite>,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
+    /// Which input devices are virtual (uinput) and how far each pointer moved lately.
+    pub input_devices: crate::input::InputDevices,
     /// The blob background's simulations (`background.blobs`).
     pub blobs: crate::render::blobs::Blobs,
     /// Login splash per output (`splash.enable`), and whether it was dismissed.
@@ -274,6 +278,7 @@ impl State {
     /// Called once per event loop iteration, after dispatching events.
     pub fn refresh_and_flush_clients(&mut self) {
         self.hecate.popups.cleanup();
+        self.on_monitors_added();
         self.hecate.wm.refresh();
         self.refresh_overview();
         self.update_keyboard_focus_if_needed();
@@ -575,9 +580,11 @@ impl Hecate {
             seat,
             popups: PopupManager::default(),
             output_state: HashMap::new(),
+            virtual_outputs: Default::default(),
             output_heads_dirty: true,
             satellite: None,
             wake_outputs_on_input: false,
+            input_devices: Default::default(),
             blobs: Default::default(),
             splash: Default::default(),
             splash_done: false,
@@ -645,7 +652,7 @@ impl Hecate {
         let now = crate::utils::monotonic_time();
         if submitted && let Some(st) = self.output_state.get_mut(output) {
             st.frame_stats.submitted(now, now.saturating_sub(started));
-            if !backend.waits_for_vblank() {
+            if !backend.waits_for_vblank(output) {
                 // No vblank to wait for: the frame is done now.
                 let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1);
                 st.frame_stats
@@ -657,14 +664,19 @@ impl Hecate {
         }
         if let Some(state) = self.output_state.get_mut(output) {
             if submitted {
-                state.waiting_for_vblank = backend.waits_for_vblank();
+                state.waiting_for_vblank = backend.waits_for_vblank(output);
             }
             state.frame_callback_sequence = state.frame_callback_sequence.wrapping_add(1);
             if state.animations_running {
                 state.redraw_queued = true;
             }
         }
-        self.send_frame_callbacks(output);
+        // A powered-off output shows nothing and has no vblank to pace it: answering here
+        // would let an animated layer on it commit, redraw and draw again as fast as it can.
+        // The 1 s fallback covers its surfaces instead.
+        if !self.output_state.get(output).is_some_and(|s| s.powered_off) {
+            self.send_frame_callbacks(output);
+        }
     }
 
     /// Called by the backend once a submitted frame was presented.
@@ -707,14 +719,32 @@ impl Hecate {
         }
     }
 
-    fn send_fallback_frame_callbacks(&self) {
-        // Windows on hidden workspaces still need occasional frame callbacks.
+    /// Once a second: frame callbacks for surfaces no redraw answers, windows on hidden
+    /// workspaces and everything on a powered-off output (layers, lock surfaces).
+    pub fn send_fallback_frame_callbacks(&self) {
         let time = self.start_time.elapsed();
-        let Some(output) = self.wm.outputs().next().cloned() else {
+        let throttle = Some(Duration::from_secs(1));
+        let Some(first) = self.wm.outputs().next().cloned() else {
             return;
         };
         for window in self.wm.all_windows() {
-            window.send_frame(&output, time, Some(Duration::from_secs(1)), |_, _| None);
+            window.send_frame(&first, time, throttle, |_, _| None);
+        }
+        for output in self.wm.outputs() {
+            let map = smithay::desktop::layer_map_for_output(output);
+            for layer in map.layers() {
+                layer.send_frame(output, time, throttle, |_, _| None);
+            }
+            drop(map);
+            if let Some(lock) = self.wm.lock_surface(output) {
+                smithay::desktop::utils::send_frames_surface_tree(
+                    lock.wl_surface(),
+                    output,
+                    time,
+                    throttle,
+                    |_, _| None,
+                );
+            }
         }
     }
 

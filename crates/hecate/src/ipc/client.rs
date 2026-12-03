@@ -155,6 +155,11 @@ pub enum MsgCommand {
         #[command(subcommand)]
         command: Option<BlobsCommand>,
     },
+    /// Virtual outputs: outputs with no monitor, drawn on a clock, for streaming
+    OutputVirtual {
+        #[command(subcommand)]
+        command: OutputVirtualCommand,
+    },
     /// Connected clients
     Clients,
     /// Globals hecate advertises
@@ -209,6 +214,52 @@ pub enum BlobsCommand {
     Export { path: Option<String> },
     /// Continue from exported simulations (`-` reads stdin)
     Import { path: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OutputVirtualCommand {
+    /// Add a virtual output, or change the mode of an existing one: `add stream 2560x1440@119.88`
+    Add {
+        name: String,
+        /// `<W>x<H>` or `<W>x<H>@<Hz>`; the refresh rate may have decimals, and defaults to 60
+        #[arg(value_parser = parse_virtual_mode)]
+        mode: VirtualMode,
+    },
+    /// Remove a virtual output; windows go back to their monitors
+    Remove {
+        /// Succeed when there is no such output
+        #[arg(long)]
+        if_exists: bool,
+        name: String,
+    },
+    /// List the virtual outputs
+    List,
+}
+
+/// A parsed `<W>x<H>[@<Hz>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualMode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+}
+
+pub(crate) fn parse_virtual_mode(s: &str) -> Result<VirtualMode, String> {
+    let bad = || format!("`{s}` is not <W>x<H> or <W>x<H>@<Hz> (for example 2560x1440@119.88)");
+    let (w, h, hz) = crate::config::load::parse_mode(s).ok_or_else(bad)?;
+    let hz = hz.unwrap_or(60.0);
+    if w < 1 || h < 1 || !hz.is_finite() || hz <= 0.0 {
+        return Err(bad());
+    }
+    let mhz = (hz * 1000.0).round();
+    if mhz > u32::MAX as f64 {
+        return Err(bad());
+    }
+    Ok(VirtualMode {
+        width: w as u32,
+        height: h as u32,
+        refresh_mhz: mhz as u32,
+    })
 }
 
 fn connect() -> anyhow::Result<UnixStream> {
@@ -507,9 +558,14 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                     })
                     .unwrap_or_else(|| "-".into());
                 println!(
-                    "{name}{}: {} {} | {mode} | scale {} | {} | at {},{}",
+                    "{name}{}{}: {} {} | {mode} | scale {} | {} | at {},{}",
                     if o["is_focused"].as_bool() == Some(true) {
                         " (focused)"
+                    } else {
+                        ""
+                    },
+                    if o["virtual"].is_object() {
+                        " (virtual)"
                     } else {
                         ""
                     },
@@ -772,6 +828,39 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 request(Request::Blobs(ipc::Blobs::Import(state)))?;
             }
         },
+        MsgCommand::OutputVirtual { command } => match command {
+            OutputVirtualCommand::Add { name, mode } => {
+                request(Request::OutputVirtual(ipc::OutputVirtual::Add {
+                    name,
+                    width: mode.width,
+                    height: mode.height,
+                    refresh_mhz: mode.refresh_mhz,
+                }))?;
+            }
+            OutputVirtualCommand::Remove { name, if_exists } => {
+                request(Request::OutputVirtual(ipc::OutputVirtual::Remove {
+                    name,
+                    if_exists,
+                }))?;
+            }
+            OutputVirtualCommand::List => {
+                out(request(Request::OutputVirtual(ipc::OutputVirtual::List))?, &|v| {
+                    for (name, o) in v.as_object().into_iter().flatten() {
+                        let info = &o["virtual"];
+                        println!(
+                            "{name}: {:.3} Hz{} | up {} ms",
+                            info["refresh_mhz"].as_f64().unwrap_or(0.) / 1000.,
+                            if info["took_over"].as_bool() == Some(true) {
+                                " | took over"
+                            } else {
+                                ""
+                            },
+                            s(info, "age_ms"),
+                        );
+                    }
+                })
+            }
+        },
         MsgCommand::Clients => out(request(Request::Clients)?, &|v| {
             for c in v.as_array().into_iter().flatten() {
                 println!(
@@ -885,6 +974,55 @@ mod tests {
         ] {
             serde_json::from_value::<crate::config::action::Action>(v).unwrap();
         }
+    }
+
+    #[test]
+    fn virtual_mode_parses() {
+        let m = parse_virtual_mode("2560x1440@119.88").unwrap();
+        assert_eq!((m.width, m.height, m.refresh_mhz), (2560, 1440, 119_880));
+        assert_eq!(parse_virtual_mode("1280x720").unwrap().refresh_mhz, 60_000);
+        assert_eq!(parse_virtual_mode("1920x1080@60Hz").unwrap().refresh_mhz, 60_000);
+        for bad in [
+            "",
+            "1280",
+            "x720",
+            "1280x",
+            "0x720",
+            "-1x5",
+            "1280x720@0",
+            "1280x720@abc",
+        ] {
+            assert!(parse_virtual_mode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn output_virtual_cli() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: MsgCommand,
+        }
+        let cli = Cli::try_parse_from(["t", "output-virtual", "add", "stream", "2560x1440@119.88"]).unwrap();
+        match cli.cmd {
+            MsgCommand::OutputVirtual {
+                command: OutputVirtualCommand::Add { name, mode },
+            } => {
+                assert_eq!(name, "stream");
+                assert_eq!(mode.refresh_mhz, 119_880);
+            }
+            other => panic!("{other:?}"),
+        }
+        let cli = Cli::try_parse_from(["t", "output-virtual", "remove", "--if-exists", "stream"]).unwrap();
+        assert!(matches!(
+            cli.cmd,
+            MsgCommand::OutputVirtual {
+                command: OutputVirtualCommand::Remove { if_exists: true, .. }
+            }
+        ));
+        assert!(Cli::try_parse_from(["t", "output-virtual", "add", "stream", "nope"]).is_err());
+        assert!(Cli::try_parse_from(["t", "output-virtual", "list"]).is_ok());
     }
 
     #[test]

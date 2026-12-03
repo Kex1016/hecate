@@ -17,15 +17,24 @@ use super::HecateElement;
 use super::capture::{render_to_dmabuf, render_to_shm};
 use crate::protocols::screencopy::{Screencopy, ScreencopyBuffer};
 use crate::state::{Hecate, State};
+use crate::virtual_output::is_virtual;
 
 impl State {
     /// A client asked to copy a frame: render now, or queue until the output has damage.
+    /// On a virtual output a plain copy is queued too, and served at the next tick.
     pub fn screencopy_frame(&mut self, manager: &ZwlrScreencopyManagerV1, screencopy: Screencopy) {
         if !self.hecate.output_state.contains_key(screencopy.output()) {
             // Dropping fails the frame.
             return;
         }
-        if screencopy.with_damage() {
+        let virtual_output = is_virtual(screencopy.output());
+        if virtual_output && let Some(v) = self.hecate.virtual_outputs.get_mut(screencopy.output()) {
+            v.last_capture_request = Some(crate::utils::monotonic_time());
+        }
+        if virtual_output && !screencopy.with_damage() {
+            // The clock drives the redraw; no need to ask for one.
+            self.hecate.screencopy_state.push(manager, screencopy);
+        } else if screencopy.with_damage() {
             let output = screencopy.output().clone();
             self.hecate.screencopy_state.push(manager, screencopy);
             self.hecate.queue_redraw(&output);
@@ -59,30 +68,37 @@ impl Hecate {
     pub fn render_for_screencopy_with_damage(&mut self, renderer: &mut GlesRenderer, output: &Output) {
         let mut state = std::mem::take(&mut self.screencopy_state);
         state.with_queues_mut(|queue| {
-            let (damage_tracker, Some(screencopy)) = queue.split() else {
+            let (damage_tracker, Some(screencopy)) = queue.split_for(output) else {
                 return;
             };
-            if screencopy.output() != output {
-                return;
-            }
             let elements = self.screencopy_elements(renderer, output, screencopy);
             let (damages, states) = damage_screencopy(output, &elements, damage_tracker, screencopy);
-            let Some(damages) = damages else {
+            // A plain copy on a virtual output is answered at every tick, damage or not.
+            let on_tick = !screencopy.with_damage() && is_virtual(output);
+            if damages.is_none() && !on_tick {
                 // Nothing changed; wait for the next redraw.
                 return;
-            };
-            // Physical back to buffer coordinates.
-            let transform = output.current_transform();
-            let physical_size = transform.transform_size(screencopy.buffer_size());
-            screencopy.damage(damages.iter().map(|d| {
-                d.to_logical(1)
-                    .to_buffer(1, transform.invert(), &physical_size.to_logical(1))
-            }));
+            }
+            if screencopy.with_damage()
+                && let Some(damages) = damages
+            {
+                // Physical back to buffer coordinates.
+                let transform = output.current_transform();
+                let physical_size = transform.transform_size(screencopy.buffer_size());
+                screencopy.damage(damages.iter().map(|d| {
+                    d.to_logical(1)
+                        .to_buffer(1, transform.invert(), &physical_size.to_logical(1))
+                }));
+            }
             match render_screencopy(renderer, damage_tracker, &elements, states, screencopy) {
-                Ok(sync) => queue.pop().submit_after_sync(sync, &self.event_loop),
+                Ok(sync) => {
+                    if let Some(s) = queue.pop_for(output) {
+                        s.submit_after_sync(sync, &self.event_loop);
+                    }
+                }
                 Err(err) => {
                     queue.reset_damage();
-                    queue.pop();
+                    queue.pop_for(output);
                     tracing::warn!("error rendering for screencopy: {err:?}");
                 }
             }

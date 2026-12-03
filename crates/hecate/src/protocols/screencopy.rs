@@ -57,12 +57,18 @@ impl ScreencopyQueue {
         self.pending_frames.is_empty() && self.screencopies.is_empty()
     }
 
-    pub fn split(&mut self) -> (&mut OutputDamageTracker, Option<&Screencopy>) {
-        (&mut self.damage_tracker, self.screencopies.first())
+    /// The damage tracker and the oldest copy waiting on `output`. Copies of other outputs
+    /// queued ahead of it on the same manager don't hold it back (a `copy_with_damage` of a
+    /// dark monitor must not stall a stream's plain copies).
+    pub fn split_for(&mut self, output: &Output) -> (&mut OutputDamageTracker, Option<&Screencopy>) {
+        let first = self.screencopies.iter().find(|s| s.output() == output);
+        (&mut self.damage_tracker, first)
     }
 
-    pub fn pop(&mut self) -> Screencopy {
-        self.screencopies.remove(0)
+    /// Take the oldest copy waiting on `output`.
+    pub fn pop_for(&mut self, output: &Output) -> Option<Screencopy> {
+        let i = self.screencopies.iter().position(|s| s.output() == output)?;
+        Some(self.screencopies.remove(i))
     }
 
     /// Forget damage history so the next copy is complete.
@@ -111,11 +117,11 @@ impl ScreencopyManagerState {
         self.cleanup_queues();
     }
 
-    /// Whether any damage-tracked copy waits on `output`.
+    /// Whether any queued copy waits on `output`.
     pub fn has_pending_for(&self, output: &Output) -> bool {
         self.queues
             .values()
-            .any(|q| q.screencopies.first().is_some_and(|s| s.output() == output))
+            .any(|q| q.screencopies.iter().any(|s| s.output() == output))
     }
 
     pub fn with_queues_mut(&mut self, mut f: impl FnMut(&mut ScreencopyQueue)) {
