@@ -10,16 +10,19 @@
 //!
 //! None of this depends on the backend: tty and headless route here, winit refuses.
 
+use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::desktop::Window;
 use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, PostAction, RegistrationToken};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::presentation::Refresh;
 
 use crate::backend::Backend;
@@ -97,9 +100,31 @@ pub struct VirtualOutput {
     pub added_at: Duration,
 }
 
-/// What a takeover moved, so a removal can put it back. Filled in by the takeover.
-#[derive(Debug, Default)]
-pub struct Takeover {}
+/// What a takeover moved, so a removal can put it back (plan §8a.8, `wm/takeover.rs`).
+#[derive(Debug)]
+pub struct Takeover {
+    /// Every window it moved, hidden workspaces and minimized ones included, with where it was.
+    pub homes: Vec<(Window, Home)>,
+    /// Where the pointer was.
+    pub pointer: Point<f64, Logical>,
+    /// The focused output, by name.
+    pub focused_output: Option<String>,
+    /// `per_output`: the active workspace index (1-based) of every physical output.
+    pub active_index: HashMap<String, usize>,
+}
+
+/// Where a window was before a takeover moved it.
+#[derive(Debug, Clone)]
+pub struct Home {
+    /// The physical output it was on; None when it was on no output at all.
+    pub output: Option<String>,
+    pub loc: Point<i32, Logical>,
+    pub restore: Option<Rectangle<i32, Logical>>,
+    /// Maximized, fullscreen or snapped: its rect came from the output, not from the user.
+    pub fitted: bool,
+    /// `per_output`: its workspace's index (1-based) on that output.
+    pub ws_index: Option<usize>,
+}
 
 impl VirtualOutput {
     /// What IPC reports about it.
@@ -322,14 +347,20 @@ impl State {
         start_clock(&self.hecate.event_loop, name.to_string(), interval).map(Some)
     }
 
-    /// Runs once after a virtual output was added (never on a mode change). The takeover
-    /// (plan §8a.8) goes here.
-    fn virtual_output_added(&mut self, _output: &Output) {}
+    /// Runs once after a virtual output was added (never on a mode change): with every
+    /// monitor off, it takes over their windows (plan §8a.8).
+    fn virtual_output_added(&mut self, output: &Output) {
+        if self.virtual_output_can_take_over(output) {
+            self.virtual_output_take_over(output);
+        }
+    }
 
     /// Runs before a virtual output is removed, while it still exists, whatever removes it
-    /// (IPC, output-management, `outputs.<name>.enable = false`). The restore (plan §8a.8)
-    /// goes here.
-    fn virtual_output_removing(&mut self, _output: &Output) {}
+    /// (IPC, output-management, `outputs.<name>.enable = false`, a physical wake): puts back
+    /// what its takeover moved (plan §8a.8).
+    fn virtual_output_removing(&mut self, output: &Output) {
+        self.virtual_output_restore(output);
+    }
 
     fn virtual_output_set_mode(&mut self, output: &Output, mode: Mode) -> Result<(), String> {
         let Some(vo) = self.hecate.virtual_outputs.get(output) else {

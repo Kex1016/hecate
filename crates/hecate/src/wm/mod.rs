@@ -2,6 +2,7 @@
 
 pub mod geometry;
 pub mod ops;
+mod takeover;
 pub mod window;
 
 use std::collections::HashMap;
@@ -90,6 +91,10 @@ pub struct Wm {
     switches: HashMap<String, WorkspaceSwitch>,
     /// Snapshots of closed windows, fading out.
     pub closing: Vec<Closing>,
+    /// Outputs the pointer can't reach and no output reference picks: the powered-off
+    /// monitors while a virtual output holds their windows (plan §8a.8). Kept by
+    /// `Hecate::update_pointer_bars`.
+    pub barred: Vec<Output>,
 }
 
 /// A workspace switch in progress: the old workspace slides out, the new one in.
@@ -149,6 +154,7 @@ impl Wm {
             anim: Animations::default(),
             switches: HashMap::new(),
             closing: Vec::new(),
+            barred: Vec::new(),
         }
     }
 
@@ -214,6 +220,7 @@ impl Wm {
             }
         }
         self.lock_surfaces.remove(&output.name());
+        self.barred.retain(|o| o != output);
 
         if self.scope == WorkspaceScope::PerOutput {
             // Move the removed output's windows to the first remaining output's active workspace.
@@ -253,9 +260,12 @@ impl Wm {
         self.outputs.iter().find(|o| o.name() == name)
     }
 
+    /// The output under a point. A barred output counts as no output, which is what keeps
+    /// the pointer off dark monitors during a takeover.
     pub fn output_at(&self, point: Point<f64, Logical>) -> Option<&Output> {
         self.outputs
             .iter()
+            .filter(|o| !self.barred.contains(o))
             .find(|o| Self::output_geometry(o).to_f64().contains(point))
     }
 
@@ -289,7 +299,7 @@ impl Wm {
         let c = geometry::center(Self::output_geometry(from));
         self.outputs
             .iter()
-            .filter(|o| *o != from)
+            .filter(|o| *o != from && !self.barred.contains(o))
             .filter_map(|o| {
                 let oc = geometry::center(Self::output_geometry(o));
                 let (dx, dy) = (oc.x - c.x, oc.y - c.y);
@@ -308,16 +318,24 @@ impl Wm {
     /// Output by reference string: direction, next/prev or name.
     pub fn resolve_output(&self, from: &Output, r: &str) -> Option<Output> {
         use crate::config::action::Direction;
-        let idx = self.outputs.iter().position(|o| o == from).unwrap_or(0);
-        let n = self.outputs.len();
+        let reachable: Vec<&Output> = self
+            .outputs
+            .iter()
+            .filter(|o| *o == from || !self.barred.contains(o))
+            .collect();
+        let idx = reachable.iter().position(|o| *o == from).unwrap_or(0);
+        let n = reachable.len();
         match r {
             "left" => self.output_in_direction(from, Direction::Left),
             "right" => self.output_in_direction(from, Direction::Right),
             "up" => self.output_in_direction(from, Direction::Up),
             "down" => self.output_in_direction(from, Direction::Down),
-            "next" if n > 0 => self.outputs.get((idx + 1) % n).cloned(),
-            "prev" | "previous" if n > 0 => self.outputs.get((idx + n - 1) % n).cloned(),
-            name => self.output_by_name(name).cloned(),
+            "next" if n > 0 => reachable.get((idx + 1) % n).map(|o| (*o).clone()),
+            "prev" | "previous" if n > 0 => reachable.get((idx + n - 1) % n).map(|o| (*o).clone()),
+            name => self
+                .output_by_name(name)
+                .filter(|o| !self.barred.contains(o))
+                .cloned(),
         }
     }
 
