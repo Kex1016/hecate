@@ -16,7 +16,7 @@ use super::window::{Maximized, WindowData};
 use super::{WindowExt, Wm};
 use crate::config::{WorkspaceKind, WorkspaceScope};
 use crate::state::{Hecate, State};
-use crate::virtual_output::{Home, Takeover, is_virtual};
+use crate::virtual_output::{Away, Home, Parked, Takeover, is_virtual};
 
 /// Its rect comes from the output (maximized, fullscreen, snapped), not from the user.
 fn is_fitted(d: &WindowData) -> bool {
@@ -25,7 +25,7 @@ fn is_fitted(d: &WindowData) -> bool {
 
 /// Where the top-left `p` of a `size` rect goes when it moves from `from` to `to`: the same
 /// relative spot, kept inside `to` as far as it fits. With no `from`, it is only kept inside.
-fn place(
+pub(super) fn place(
     p: Point<i32, Logical>,
     size: Size<i32, Logical>,
     from: Option<Rectangle<i32, Logical>>,
@@ -90,19 +90,40 @@ impl Wm {
         }
     }
 
-    /// Whether a window is on `virt` and nowhere else it should stay.
-    fn is_on(&self, w: &Window, virt: &Output) -> bool {
+    /// Whether a window is on the output called `name`, whose area is `area`: in its
+    /// workspaces (`per_output`), or mostly inside `area` rather than on another output
+    /// (`global`; outputs in `ignore` don't count). The output may be gone already.
+    pub(super) fn is_on_area(
+        &self,
+        w: &Window,
+        name: &str,
+        area: Rectangle<i32, Logical>,
+        ignore: &[Output],
+    ) -> bool {
         match self.scope {
             WorkspaceScope::PerOutput => {
-                self.workspace_of(w).and_then(|ws| ws.output.as_deref()) == Some(virt.name().as_str())
+                self.workspace_of(w).and_then(|ws| ws.output.as_deref()) == Some(name)
             }
-            WorkspaceScope::Global => Self::most_of(self.outputs.iter(), self.window_rect(w)) == Some(virt),
+            WorkspaceScope::Global => {
+                let rect = self.window_rect(w);
+                let overlap = |g: Rectangle<i32, Logical>| {
+                    g.intersection(rect)
+                        .map_or(0, |r| r.size.w as i64 * r.size.h as i64)
+                };
+                let here = overlap(area);
+                here > 0
+                    && self
+                        .outputs
+                        .iter()
+                        .filter(|o| o.name() != name && !ignore.contains(o))
+                        .all(|o| overlap(Self::output_geometry(o)) <= here)
+            }
         }
     }
 
     /// The workspace at 1-based `index` of an output's group, created in `auto` kind; the
     /// last one when there are fewer.
-    fn workspace_at_index(&mut self, output: &Output, index: usize) -> Option<u64> {
+    pub(super) fn workspace_at_index(&mut self, output: &Output, index: usize) -> Option<u64> {
         self.nth_workspace(output, index.max(1) as u32).or_else(|| {
             let group = self.group_of_output(output);
             self.group_ids(group.as_deref()).last().copied()
@@ -111,7 +132,7 @@ impl Wm {
 
     /// `auto` kind: one empty workspace at the end of every group, after windows moved
     /// without `insert_window`.
-    fn fixup_all_groups(&mut self) {
+    pub(super) fn fixup_all_groups(&mut self) {
         if self.kind != WorkspaceKind::Auto {
             return;
         }
@@ -126,7 +147,7 @@ impl Wm {
         }
     }
 
-    fn all_workspace_windows(&self) -> Vec<Window> {
+    pub(super) fn all_workspace_windows(&self) -> Vec<Window> {
         self.workspaces
             .iter()
             .flat_map(|ws| ws.windows.iter().chain(ws.minimized.iter()))
@@ -136,9 +157,44 @@ impl Wm {
 }
 
 /// A window put somewhere without an animation from where it was.
-fn settle(d: &mut WindowData) {
+pub(super) fn settle(d: &mut WindowData) {
     d.anims.last_target = None;
     d.anims.moving = None;
+}
+
+/// Move a rect by `delta`.
+fn shifted(r: Rectangle<i32, Logical>, delta: Point<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(r.loc + delta, r.size)
+}
+
+/// Put a window back where `home` says, on `out` (its home output, None for a `global`
+/// window that was on no output), relative to where that output is now. `from` is the area
+/// it sits on now, for a restore rect it got there.
+fn put_home(wm: &mut Wm, w: &Window, home: &Home, out: Option<&Output>, from: Rectangle<i32, Logical>) {
+    if let (Some(o), Some(i)) = (out, home.ws_index)
+        && let Some(id) = wm.workspace_at_index(o, i)
+    {
+        wm.move_window_to_workspace_raw(w, id);
+    }
+    let ogeo = out.map(Wm::output_geometry);
+    let delta = ogeo.map_or_else(|| Point::from((0, 0)), |g| g.loc - home.origin);
+    let mut d = w.data();
+    let fitted = is_fitted(&d);
+    if fitted && !home.fitted {
+        // Maximized while streamed: its restore rect is on the area it sits on.
+        d.loc = home.loc + delta;
+        if let Some(to) = ogeo {
+            d.restore = d.restore.map(|r| move_rect(r, Some(from), to));
+        }
+    } else if !fitted && home.fitted {
+        // Unmaximized while streamed: back to where it would have gone at home.
+        d.loc = home.restore.map_or(home.loc, |r| r.loc) + delta;
+        d.restore = None;
+    } else {
+        d.loc = home.loc + delta;
+        d.restore = home.restore.map(|r| shifted(r, delta));
+    }
+    settle(&mut d);
 }
 
 impl Hecate {
@@ -162,18 +218,37 @@ impl State {
     /// A new virtual output takes over when every physical output is powered off (also when
     /// there is none) and no other virtual output already holds the windows.
     pub(crate) fn virtual_output_can_take_over(&self, virt: &Output) -> bool {
-        if self.hecate.virtual_outputs.iter().any(|v| v.takeover.is_some()) {
-            return false;
-        }
+        let added_dark = self
+            .hecate
+            .virtual_outputs
+            .get(virt)
+            .is_some_and(|v| v.added_dark);
+        added_dark && !self.hecate.virtual_outputs.iter().any(|v| v.takeover.is_some())
+    }
+
+    /// Every physical output is powered off; also true when there is none.
+    pub(crate) fn all_monitors_dark(&self) -> bool {
         self.hecate
             .wm
             .outputs()
-            .filter(|o| *o != virt && !is_virtual(o))
+            .filter(|o| !is_virtual(o))
             .all(|o| self.hecate.output_state.get(o).is_some_and(|s| s.powered_off))
     }
 
     /// Move every window of the physical outputs onto `virt`, remembering where each was.
+    /// Windows still waiting for a monitor from an earlier stream (`parked`, `away`) keep
+    /// that home.
     pub(crate) fn virtual_output_take_over(&mut self, virt: &Output) {
+        let parked = self.hecate.virtual_outputs.parked.take();
+        let mut known: Vec<(Window, Home)> = std::mem::take(&mut self.hecate.virtual_outputs.away)
+            .into_iter()
+            .map(|a| (a.window, a.home))
+            .collect();
+        if let Some(p) = &parked {
+            known.extend(p.takeover.homes.iter().cloned());
+        }
+        known.retain(|(w, _)| w.alive());
+
         let wm = &mut self.hecate.wm;
         let per_output = wm.scope == WorkspaceScope::PerOutput;
         let physical: Vec<Output> = wm.outputs().filter(|o| !is_virtual(o)).cloned().collect();
@@ -181,7 +256,9 @@ impl State {
             .focused_output
             .clone()
             .filter(|o| !is_virtual(o))
-            .or_else(|| physical.first().cloned());
+            .map(|o| o.name())
+            .or_else(|| physical.first().map(|o| o.name()))
+            .or_else(|| parked.as_ref().and_then(|p| p.takeover.focused_output.clone()));
         let mut active_index = HashMap::new();
         if per_output {
             for o in &physical {
@@ -190,45 +267,92 @@ impl State {
                 }
             }
         }
+        if let Some(p) = &parked {
+            for (name, i) in &p.takeover.active_index {
+                active_index.entry(name.clone()).or_insert(*i);
+            }
+        }
+        let layout: Vec<(String, Rectangle<i32, Logical>)> = physical
+            .iter()
+            .map(|o| (o.name(), Wm::output_geometry(o)))
+            .chain(
+                parked
+                    .iter()
+                    .flat_map(|p| p.takeover.layout.iter().cloned())
+                    .filter(|(n, _)| !physical.iter().any(|o| o.name() == *n)),
+            )
+            .collect();
 
         let vgeo = Wm::output_geometry(virt);
+        // The area a parked takeover left its windows on (`global`), if they are there.
+        let parked_area = |wm: &Wm, w: &Window| {
+            parked
+                .as_ref()
+                .filter(|p| wm.is_on_area(w, &p.name, p.area, std::slice::from_ref(virt)))
+                .map(|p| p.area)
+        };
         let mut homes = Vec::new();
         for w in wm.all_workspace_windows() {
-            let Some(from) = wm.takeover_source(&w, virt) else {
-                continue;
+            let known_home = known.iter().find(|(k, _)| *k == w).map(|(_, h)| h.clone());
+            let source = wm.takeover_source(&w, virt);
+            // `per_output`: a parked takeover's workspaces went to the first output added,
+            // this one, so its windows are on it already.
+            let on_virt = per_output && wm.is_on_area(&w, &virt.name(), vgeo, &[]);
+            let left_parked = if on_virt { None } else { parked_area(wm, &w) };
+            // Moved from: its physical output, else the area a parked takeover left it on.
+            let from: Option<Rectangle<i32, Logical>> = match &source {
+                Some(Some(o)) => Some(Wm::output_geometry(o)),
+                _ => left_parked,
             };
-            let ws_index = if per_output {
-                wm.workspace_index(w.data().workspace)
-            } else {
-                None
-            };
-            let home = {
-                let d = w.data();
-                Home {
-                    output: from.as_ref().map(|o| o.name()),
-                    loc: d.loc,
-                    restore: d.restore,
-                    fitted: is_fitted(&d),
-                    ws_index,
+            let home = match (known_home, &source) {
+                (Some(h), _) => Some(h),
+                // On another virtual output: left alone.
+                (None, None) => continue,
+                // Opened during an earlier stream and parked with it: no home of its own.
+                (None, Some(None)) if left_parked.is_some() => None,
+                (None, Some(from_output)) => {
+                    let d = w.data();
+                    Some(Home {
+                        output: from_output.as_ref().map(|o| o.name()),
+                        origin: from_output
+                            .as_ref()
+                            .map_or_else(|| Point::from((0, 0)), |o| Wm::output_geometry(o).loc),
+                        loc: d.loc,
+                        restore: d.restore,
+                        fitted: is_fitted(&d),
+                        ws_index: if per_output {
+                            wm.workspace_index(d.workspace)
+                        } else {
+                            None
+                        },
+                    })
                 }
             };
-            if per_output && let Some(id) = wm.workspace_at_index(virt, ws_index.unwrap_or(1)) {
-                wm.move_window_to_workspace_raw(&w, id);
+            if per_output && !on_virt {
+                let index = home
+                    .as_ref()
+                    .and_then(|h| h.ws_index)
+                    .or_else(|| wm.workspace_index(w.data().workspace))
+                    .unwrap_or(1);
+                if let Some(id) = wm.workspace_at_index(virt, index) {
+                    wm.move_window_to_workspace_raw(&w, id);
+                }
             }
-            let fgeo = from.as_ref().map(Wm::output_geometry);
             let size = w.geometry().size;
             {
                 let mut d = w.data();
-                d.loc = place(d.loc, size, fgeo, vgeo);
-                d.restore = d.restore.map(|r| move_rect(r, fgeo, vgeo));
+                d.loc = place(d.loc, size, from, vgeo);
+                d.restore = d.restore.map(|r| move_rect(r, from, vgeo));
                 settle(&mut d);
             }
-            homes.push((w, home));
+            if let Some(h) = home {
+                homes.push((w, h));
+            }
         }
         if per_output {
             let index = focused
                 .as_ref()
-                .and_then(|o| active_index.get(&o.name()))
+                .and_then(|n| active_index.get(n))
                 .copied()
                 .unwrap_or(1);
             if let Some(id) = wm.workspace_at_index(virt, index) {
@@ -244,12 +368,16 @@ impl State {
             self.refit_window(w, virt);
         }
         let count = homes.len();
-        let pointer = self.hecate.pointer_location;
+        let pointer = match &parked {
+            Some(p) if physical.is_empty() => p.takeover.pointer,
+            _ => self.hecate.pointer_location,
+        };
         if let Some(vo) = self.hecate.virtual_outputs.get_mut(virt) {
             vo.takeover = Some(Takeover {
                 homes,
                 pointer,
-                focused_output: focused.map(|o| o.name()),
+                layout,
+                focused_output: focused,
                 active_index,
             });
         }
@@ -264,7 +392,8 @@ impl State {
     }
 
     /// Put back what `virt`'s takeover moved; nothing when it took nothing over. Runs while
-    /// `virt` still exists, before the unplug path.
+    /// `virt` still exists, before the unplug path. With no other output left to put the
+    /// windows on, the takeover is parked until a monitor is added.
     pub(crate) fn virtual_output_restore(&mut self, virt: &Output) {
         let Some(t) = self
             .hecate
@@ -274,69 +403,79 @@ impl State {
         else {
             return;
         };
+        let area = Wm::output_geometry(virt);
+        if !self.hecate.wm.outputs().any(|o| o != virt) {
+            tracing::info!(
+                "virtual output {}: no output left, its {} windows wait for a monitor",
+                virt.name(),
+                t.homes.len()
+            );
+            self.hecate.virtual_outputs.parked = Some(Parked {
+                takeover: t,
+                name: virt.name(),
+                area,
+            });
+            self.hecate.update_pointer_bars();
+            return;
+        }
+        self.restore_takeover(t, Some(virt), &virt.name(), area);
+    }
+
+    /// Put a takeover's windows back. `virt` is the virtual output it moved them onto, or
+    /// None when that is gone already (a parked takeover), `name` and `area` what it was.
+    /// Needs another output to exist.
+    fn restore_takeover(
+        &mut self,
+        t: Takeover,
+        virt: Option<&Output>,
+        name: &str,
+        area: Rectangle<i32, Logical>,
+    ) {
         let wm = &mut self.hecate.wm;
         let per_output = wm.scope == WorkspaceScope::PerOutput;
-        let vgeo = Wm::output_geometry(virt);
-        let other = |wm: &Wm, name: &str| wm.output_by_name(name).filter(|o| *o != virt).cloned();
+        let not_virt = |o: &Output| Some(o) != virt;
+        let other = |wm: &Wm, name: &str| wm.output_by_name(name).filter(|o| not_virt(o)).cloned();
         let fallback = t
             .focused_output
             .as_deref()
             .and_then(|n| other(wm, n))
-            .or_else(|| wm.outputs().find(|o| *o != virt && !is_virtual(o)).cloned())
-            .or_else(|| wm.outputs().find(|o| *o != virt).cloned());
+            .or_else(|| wm.outputs().find(|o| not_virt(o) && !is_virtual(o)).cloned())
+            .or_else(|| wm.outputs().find(|o| not_virt(o)).cloned());
 
         // Lower workspace indices first, so `auto` kind creates them in order.
         let mut homes = t.homes;
         homes.sort_by_key(|(_, h)| h.ws_index.unwrap_or(0));
         let mut placed: Vec<(Window, Option<Output>)> = Vec::new();
+        let mut away: Vec<(Window, Home)> = Vec::new();
         for (w, home) in homes {
             if !w.alive() || wm.workspace_of(&w).is_none() {
                 continue;
             }
-            // Home unplugged meanwhile, or per_output and on no output: goes with the new ones.
             let out = match home.output.as_deref() {
                 Some(n) => match other(wm, n) {
                     Some(o) => Some(o),
-                    None => continue,
+                    // Its monitor is gone: goes with the new ones, and home once it is back.
+                    None => {
+                        away.push((w, home));
+                        continue;
+                    }
                 },
+                // per_output and on no output: goes with the new ones.
                 None if per_output => continue,
                 None => None,
             };
-            if let (Some(o), Some(i)) = (&out, home.ws_index)
-                && let Some(id) = wm.workspace_at_index(o, i)
-            {
-                wm.move_window_to_workspace_raw(&w, id);
-            }
-            let ogeo = out.as_ref().map(Wm::output_geometry);
-            {
-                let mut d = w.data();
-                let fitted = is_fitted(&d);
-                if fitted && !home.fitted {
-                    // Maximized while streamed: its restore rect is on the virtual output.
-                    d.loc = home.loc;
-                    if let Some(to) = ogeo {
-                        d.restore = d.restore.map(|r| move_rect(r, Some(vgeo), to));
-                    }
-                } else if !fitted && home.fitted {
-                    // Unmaximized while streamed: back to where it would have gone at home.
-                    d.loc = home.restore.map_or(home.loc, |r| r.loc);
-                    d.restore = None;
-                } else {
-                    d.loc = home.loc;
-                    d.restore = home.restore;
-                }
-                settle(&mut d);
-            }
+            put_home(wm, &w, &home, out.as_ref(), area);
             placed.push((w, out));
         }
 
         // Windows opened while streamed, or whose monitor is gone.
         if let Some(fb) = &fallback {
             let fgeo = Wm::output_geometry(fb);
+            let ignore: Vec<Output> = virt.into_iter().cloned().collect();
             let rest: Vec<Window> = wm
                 .all_workspace_windows()
                 .into_iter()
-                .filter(|w| !placed.iter().any(|(p, _)| p == w) && wm.is_on(w, virt))
+                .filter(|w| !placed.iter().any(|(p, _)| p == w) && wm.is_on_area(w, name, area, &ignore))
                 .collect();
             for w in rest {
                 if per_output {
@@ -348,8 +487,8 @@ impl State {
                 let size = w.geometry().size;
                 {
                     let mut d = w.data();
-                    d.loc = place(d.loc, size, Some(vgeo), fgeo);
-                    d.restore = d.restore.map(|r| move_rect(r, Some(vgeo), fgeo));
+                    d.loc = place(d.loc, size, Some(area), fgeo);
+                    d.restore = d.restore.map(|r| move_rect(r, Some(area), fgeo));
                     settle(&mut d);
                 }
                 placed.push((w, Some(fb.clone())));
@@ -378,23 +517,158 @@ impl State {
                 self.refit_window(w, o);
             }
         }
+        // Where the restore left the windows of a missing monitor (after the refit), so a
+        // move by the user since can be told apart.
+        let count = placed.len();
+        self.hecate
+            .virtual_outputs
+            .away
+            .extend(away.into_iter().map(|(window, home)| {
+                let put = window.data().loc;
+                Away { window, home, put }
+            }));
         self.hecate.update_pointer_bars();
         let wm = &self.hecate.wm;
-        let pointer = match wm.output_at(t.pointer) {
-            Some(o) if o != virt => Some(t.pointer),
-            _ => fallback
-                .as_ref()
-                .map(|o| geometry::center(Wm::output_geometry(o)).to_f64()),
-        };
+        // The pointer goes back to the same spot of its output, wherever that is now.
+        let pointer = t
+            .layout
+            .iter()
+            .find(|(_, g)| g.to_f64().contains(t.pointer))
+            .and_then(|(n, g)| {
+                other(wm, n).map(|o| t.pointer - g.loc.to_f64() + Wm::output_geometry(&o).loc.to_f64())
+            })
+            .or_else(|| {
+                fallback
+                    .as_ref()
+                    .map(|o| geometry::center(Wm::output_geometry(o)).to_f64())
+            });
         if let Some(p) = pointer {
             self.warp_pointer(p);
         }
         self.focus_topmost();
         self.hecate.queue_redraw_all();
-        tracing::info!(
-            "virtual output {}: put {} windows back",
-            virt.name(),
-            placed.len()
-        );
+        tracing::info!("virtual output {name}: put {count} windows back");
+    }
+
+    /// Runs once per loop iteration with the monitors added since the last one: moves
+    /// virtual outputs out of their way, keeps them dark during a takeover (remote mode),
+    /// restores a parked takeover and sends windows waiting for them home.
+    pub fn on_monitors_added(&mut self) {
+        let added: Vec<Output> = std::mem::take(&mut self.hecate.virtual_outputs.monitors_added)
+            .into_iter()
+            .filter(|o| self.hecate.wm.outputs().any(|x| x == o))
+            .collect();
+        if added.is_empty() {
+            return;
+        }
+        for o in &added {
+            self.clear_virtual_outputs_from(o, &added);
+        }
+        if self.hecate.virtual_outputs.iter().any(|v| v.takeover.is_some()) {
+            for o in &added {
+                self.backend.set_output_powered(&mut self.hecate, o, false);
+            }
+        }
+        if let Some(p) = self.hecate.virtual_outputs.parked.take() {
+            self.restore_takeover(p.takeover, None, &p.name, p.area);
+        }
+        self.bring_away_windows_home();
+    }
+
+    /// Virtual outputs overlapping `monitor` move to the right of every output, with their
+    /// windows and the pointer. `added`: monitors that just arrived, which don't own the
+    /// windows they overlap.
+    fn clear_virtual_outputs_from(&mut self, monitor: &Output, added: &[Output]) {
+        let mgeo = Wm::output_geometry(monitor);
+        let in_the_way: Vec<Output> = self
+            .hecate
+            .virtual_outputs
+            .iter()
+            .map(|v| v.output.clone())
+            .filter(|v| Wm::output_geometry(v).overlaps(mgeo))
+            .collect();
+        for v in in_the_way {
+            let old = Wm::output_geometry(&v);
+            let right = self
+                .hecate
+                .wm
+                .outputs()
+                .filter(|o| **o != v)
+                .map(|o| {
+                    let g = Wm::output_geometry(o);
+                    g.loc.x + g.size.w
+                })
+                .max()
+                .unwrap_or(0);
+            let delta = Point::from((right - old.loc.x, 0));
+            let wm = &self.hecate.wm;
+            let windows: Vec<Window> = wm
+                .all_workspace_windows()
+                .into_iter()
+                .filter(|w| wm.is_on_area(w, &v.name(), old, added))
+                .collect();
+            for w in &windows {
+                let mut d = w.data();
+                d.loc += delta;
+                d.restore = d.restore.map(|r| shifted(r, delta));
+                settle(&mut d);
+            }
+            v.change_current_state(None, None, None, Some(old.loc + delta));
+            self.hecate.output_heads_dirty = true;
+            self.hecate.update_output_buffers(&v);
+            smithay::desktop::layer_map_for_output(&v).arrange();
+            tracing::info!(
+                "virtual output {} moved to x = {} for {}",
+                v.name(),
+                old.loc.x + delta.x,
+                monitor.name()
+            );
+            let p = self.hecate.pointer_location;
+            if old.to_f64().contains(p) {
+                self.warp_pointer(p + delta.to_f64());
+            }
+        }
+        self.hecate.queue_redraw_all();
+    }
+
+    /// Windows a restore put elsewhere go back to their monitor once it exists again,
+    /// unless they were moved since. Dead windows are forgotten.
+    fn bring_away_windows_home(&mut self) {
+        let away = std::mem::take(&mut self.hecate.virtual_outputs.away);
+        let mut waiting = Vec::new();
+        let mut placed = Vec::new();
+        for a in away {
+            let wm = &mut self.hecate.wm;
+            if !a.window.alive() || wm.workspace_of(&a.window).is_none() || a.window.data().loc != a.put {
+                continue;
+            }
+            let Some(out) = a
+                .home
+                .output
+                .as_deref()
+                .and_then(|n| wm.output_by_name(n))
+                .cloned()
+            else {
+                waiting.push(a);
+                continue;
+            };
+            let from = wm
+                .output_for_window(&a.window)
+                .map(Wm::output_geometry)
+                .unwrap_or_else(|| Wm::output_geometry(&out));
+            put_home(wm, &a.window, &a.home, Some(&out), from);
+            placed.push((a.window, out));
+        }
+        self.hecate.virtual_outputs.away = waiting;
+        if placed.is_empty() {
+            return;
+        }
+        self.hecate.wm.fixup_all_groups();
+        self.hecate.wm.workspaces_dirty = true;
+        for (w, o) in &placed {
+            self.refit_window(w, o);
+        }
+        tracing::info!("{} windows back on their monitor", placed.len());
+        self.hecate.queue_redraw_all();
     }
 }

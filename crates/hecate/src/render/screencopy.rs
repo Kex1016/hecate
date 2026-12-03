@@ -68,12 +68,9 @@ impl Hecate {
     pub fn render_for_screencopy_with_damage(&mut self, renderer: &mut GlesRenderer, output: &Output) {
         let mut state = std::mem::take(&mut self.screencopy_state);
         state.with_queues_mut(|queue| {
-            let (damage_tracker, Some(screencopy)) = queue.split() else {
+            let (damage_tracker, Some(screencopy)) = queue.split_for(output) else {
                 return;
             };
-            if screencopy.output() != output {
-                return;
-            }
             let elements = self.screencopy_elements(renderer, output, screencopy);
             let (damages, states) = damage_screencopy(output, &elements, damage_tracker, screencopy);
             // A plain copy on a virtual output is answered at every tick, damage or not.
@@ -94,10 +91,14 @@ impl Hecate {
                 }));
             }
             match render_screencopy(renderer, damage_tracker, &elements, states, screencopy) {
-                Ok(sync) => queue.pop().submit_after_sync(sync, &self.event_loop),
+                Ok(sync) => {
+                    if let Some(s) = queue.pop_for(output) {
+                        s.submit_after_sync(sync, &self.event_loop);
+                    }
+                }
                 Err(err) => {
                     queue.reset_damage();
-                    queue.pop();
+                    queue.pop_for(output);
                     tracing::warn!("error rendering for screencopy: {err:?}");
                 }
             }

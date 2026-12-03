@@ -243,7 +243,6 @@ impl State {
         }
     }
 
-    /// Handle a request without a socket (tests, internal callers).
     /// `Request::OutputVirtual`: add (or change the mode of), remove and list virtual outputs.
     fn ipc_output_virtual(&mut self, request: ipc::OutputVirtual) -> Reply {
         match request {
@@ -275,6 +274,7 @@ impl State {
         }
     }
 
+    /// Handle a request without a socket (tests, internal callers).
     pub fn ipc_request(&mut self, req: Request) -> Option<Reply> {
         self.ipc_handle(0, req)
     }

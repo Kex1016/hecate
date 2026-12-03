@@ -95,6 +95,9 @@ pub struct Wm {
     /// monitors while a virtual output holds their windows (plan §8a.8). Kept by
     /// `Hecate::update_pointer_bars`.
     pub barred: Vec<Output>,
+    /// `per_output`: the last output removed, with its area. Its workspaces and windows
+    /// stay until an output is added, which takes them.
+    detached: Vec<(String, Rectangle<i32, Logical>)>,
 }
 
 /// A workspace switch in progress: the old workspace slides out, the new one in.
@@ -155,6 +158,7 @@ impl Wm {
             switches: HashMap::new(),
             closing: Vec::new(),
             barred: Vec::new(),
+            detached: Vec::new(),
         }
     }
 
@@ -201,10 +205,66 @@ impl Wm {
             self.focused_output = Some(output.clone());
         }
         self.ensure_workspaces(config);
+        self.adopt_detached(&output);
         self.workspaces_dirty = true;
     }
 
+    /// `per_output`: an output added after the last one was removed takes its workspaces
+    /// and windows, by index (its own again when it is the same output).
+    fn adopt_detached(&mut self, output: &Output) {
+        let detached = std::mem::take(&mut self.detached);
+        if self.scope != WorkspaceScope::PerOutput || detached.is_empty() {
+            return;
+        }
+        let name = output.name();
+        let to = Self::output_geometry(output);
+        for (old, from) in detached {
+            let ids = self.group_ids(Some(&old));
+            if old == name {
+                // Its own workspaces, kept as they were: the windows only follow its position.
+                let delta = to.loc - from.loc;
+                for id in ids {
+                    let Some(ws) = self.workspace(id) else { continue };
+                    for w in ws.windows.iter().chain(ws.minimized.iter()) {
+                        let mut d = w.data();
+                        d.loc += delta;
+                        d.restore = d.restore.map(|r| Rectangle::new(r.loc + delta, r.size));
+                        takeover::settle(&mut d);
+                    }
+                }
+                continue;
+            }
+            for (i, id) in ids.iter().enumerate() {
+                let windows: Vec<Window> = self
+                    .workspace(*id)
+                    .map(|ws| ws.windows.iter().chain(ws.minimized.iter()).cloned().collect())
+                    .unwrap_or_default();
+                let Some(target) = self.workspace_at_index(output, i + 1) else {
+                    continue;
+                };
+                for w in windows {
+                    self.move_window_to_workspace_raw(&w, target);
+                    let size = w.geometry().size;
+                    let mut d = w.data();
+                    d.loc = takeover::place(d.loc, size, Some(from), to);
+                    d.restore = d
+                        .restore
+                        .map(|r| Rectangle::new(takeover::place(r.loc, r.size, Some(from), to), r.size));
+                    takeover::settle(&mut d);
+                }
+            }
+            self.workspaces
+                .retain(|ws| ws.output.as_deref() != Some(old.as_str()));
+            self.active.remove(&old);
+            self.previous.remove(&old);
+            self.switches.remove(&old);
+            tracing::info!("{name} took the windows of {old}");
+        }
+        self.fixup_all_groups();
+    }
+
     pub fn remove_output(&mut self, output: &Output) {
+        let geo = Self::output_geometry(output);
         self.outputs.retain(|o| o != output);
         if self.focused_output.as_ref() == Some(output) {
             self.focused_output = self.outputs.first().cloned();
@@ -222,7 +282,12 @@ impl Wm {
         self.lock_surfaces.remove(&output.name());
         self.barred.retain(|o| o != output);
 
-        if self.scope == WorkspaceScope::PerOutput {
+        if self.scope == WorkspaceScope::PerOutput && self.outputs.is_empty() {
+            // Nowhere to put its windows: its workspaces stay, detached, and the next output
+            // added takes them (`adopt_detached`). Dropping them would lose every window.
+            self.detached.retain(|(n, _)| *n != output.name());
+            self.detached.push((output.name(), geo));
+        } else if self.scope == WorkspaceScope::PerOutput {
             // Move the removed output's windows to the first remaining output's active workspace.
             let name = output.name();
             let orphaned: Vec<Window> = self
