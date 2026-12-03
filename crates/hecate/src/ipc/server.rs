@@ -244,10 +244,35 @@ impl State {
     }
 
     /// Handle a request without a socket (tests, internal callers).
-    /// `Request::OutputVirtual`. The one place the virtual-output work plugs in; until the
-    /// registry exists every form answers with this error.
-    fn ipc_output_virtual(&mut self, _request: ipc::OutputVirtual) -> Reply {
-        Reply::error("virtual outputs not implemented yet")
+    /// `Request::OutputVirtual`: add (or change the mode of), remove and list virtual outputs.
+    fn ipc_output_virtual(&mut self, request: ipc::OutputVirtual) -> Reply {
+        match request {
+            ipc::OutputVirtual::Add {
+                name,
+                width,
+                height,
+                refresh_mhz,
+            } => match self.virtual_output_add(&name, width, height, refresh_mhz) {
+                Ok(output) => Reply::ok(Payload::Output(Some(self.ipc_output(&output)))),
+                Err(err) => Reply::error(err),
+            },
+            ipc::OutputVirtual::Remove { name, if_exists } => {
+                if self.virtual_output_remove(&name) || if_exists {
+                    Reply::unit()
+                } else {
+                    Reply::error(format!("no virtual output {name}"))
+                }
+            }
+            ipc::OutputVirtual::List => {
+                let outputs = self
+                    .hecate
+                    .virtual_outputs
+                    .iter()
+                    .map(|v| (v.output.name(), self.ipc_output(&v.output)))
+                    .collect();
+                Reply::ok(Payload::Outputs(outputs))
+            }
+        }
     }
 
     pub fn ipc_request(&mut self, req: Request) -> Option<Reply> {
@@ -457,7 +482,7 @@ impl State {
         let now = Snapshot {
             windows: serde_json::to_string(&windows).unwrap_or_default(),
             workspaces: serde_json::to_string(&workspaces).unwrap_or_default(),
-            outputs: serde_json::to_string(&outputs).unwrap_or_default(),
+            outputs: serde_json::to_string(&without_clocks(&outputs)).unwrap_or_default(),
             focused_window: self.focused_window().map(|w| crate::wm::WindowExt::wid(&w)),
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
@@ -615,6 +640,21 @@ impl State {
             },
         }
     }
+}
+
+/// Outputs with a virtual output's ages zeroed: they change every millisecond, which is not a
+/// change worth an `OutputsChanged` event.
+fn without_clocks(
+    outputs: &std::collections::BTreeMap<String, ipc::Output>,
+) -> std::collections::BTreeMap<String, ipc::Output> {
+    let mut outputs = outputs.clone();
+    for o in outputs.values_mut() {
+        if let Some(v) = o.virtual_info.as_mut() {
+            v.age_ms = 0;
+            v.captured_ms_ago = v.captured_ms_ago.map(|_| 0);
+        }
+    }
+    outputs
 }
 
 #[cfg(test)]
