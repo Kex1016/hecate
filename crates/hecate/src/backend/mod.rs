@@ -383,10 +383,14 @@ impl Hecate {
                 .and_then(|o| o.position)
                 .is_none()
         {
-            // Place to the right of existing outputs.
+            // Place to the right of existing outputs. A monitor ignores virtual outputs, so
+            // one that comes back after an unplug (or a deep-sleep HPD drop) lands where it
+            // was; `on_monitors_added` moves virtual outputs out of its way.
+            let monitor = !crate::virtual_output::is_virtual(&output);
             let x = self
                 .wm
                 .outputs()
+                .filter(|o| !monitor || !crate::virtual_output::is_virtual(o))
                 .map(|o| {
                     let g = crate::wm::Wm::output_geometry(o);
                     g.loc.x + g.size.w
@@ -397,6 +401,9 @@ impl Hecate {
         }
         let config = self.config.clone();
         self.wm.add_output(output.clone(), &config);
+        if !crate::virtual_output::is_virtual(&output) {
+            self.virtual_outputs.monitors_added.push(output.clone());
+        }
         if self
             .config
             .outputs

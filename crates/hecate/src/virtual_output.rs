@@ -47,9 +47,35 @@ pub fn is_virtual(output: &Output) -> bool {
 #[derive(Default)]
 pub struct VirtualOutputs {
     list: Vec<VirtualOutput>,
+    /// A takeover whose virtual output went away while no other output was left, with the
+    /// area that output had: put back when a monitor is added (`wm/takeover.rs`).
+    pub parked: Option<Parked>,
+    /// Windows a restore put on another output because their monitor was gone: they go
+    /// home when it comes back, unless they were moved meanwhile.
+    pub away: Vec<Away>,
+    /// Monitors added since the last `on_monitors_added`.
+    pub monitors_added: Vec<Output>,
     /// Tests: no timerfd, ticks come from `virtual_output_tick` calls only.
     #[cfg(test)]
     pub manual_clock: bool,
+}
+
+/// A takeover kept after its virtual output went away with no output left to restore onto.
+#[derive(Debug)]
+pub struct Parked {
+    pub takeover: Takeover,
+    /// The virtual output's name and area when it went away.
+    pub name: String,
+    pub area: Rectangle<i32, Logical>,
+}
+
+/// A window waiting for its monitor to come back.
+#[derive(Debug)]
+pub struct Away {
+    pub window: Window,
+    pub home: Home,
+    /// Where the restore put it; moved since means the user placed it, and it stays.
+    pub put: Point<i32, Logical>,
 }
 
 impl VirtualOutputs {
@@ -98,6 +124,9 @@ pub struct VirtualOutput {
     pub takeover: Option<Takeover>,
     /// Monotonic time it was added.
     pub added_at: Duration,
+    /// Added while every monitor was powered off (remote mode): a physical wake removes it.
+    /// One added at the desk, with a monitor on, is never touched by input (plan §8a.10).
+    pub added_dark: bool,
 }
 
 /// What a takeover moved, so a removal can put it back (plan §8a.8, `wm/takeover.rs`).
@@ -107,6 +136,9 @@ pub struct Takeover {
     pub homes: Vec<(Window, Home)>,
     /// Where the pointer was.
     pub pointer: Point<f64, Logical>,
+    /// Every physical output's name and area, to put the pointer back relative to its
+    /// output.
+    pub layout: Vec<(String, Rectangle<i32, Logical>)>,
     /// The focused output, by name.
     pub focused_output: Option<String>,
     /// `per_output`: the active workspace index (1-based) of every physical output.
@@ -118,6 +150,9 @@ pub struct Takeover {
 pub struct Home {
     /// The physical output it was on; None when it was on no output at all.
     pub output: Option<String>,
+    /// Where that output was. `loc` and `restore` are put back relative to where it is now,
+    /// so a monitor that was unplugged and placed elsewhere meanwhile keeps its windows.
+    pub origin: Point<i32, Logical>,
     pub loc: Point<i32, Logical>,
     pub restore: Option<Rectangle<i32, Logical>>,
     /// Maximized, fullscreen or snapped: its rect came from the output, not from the user.
@@ -174,7 +209,44 @@ fn validate_name(name: &str) -> Result<(), String> {
             "{name:?} is not a valid output name (1 to 64 of A-Z, a-z, 0-9, - and _)"
         ));
     }
+    if looks_like_connector(name) {
+        return Err(format!(
+            "{name} is the kind of name a monitor gets (DP-1, HDMI-A-1, ...); a monitor plugged in later could take it"
+        ));
+    }
     Ok(())
+}
+
+/// DRM connector types as the kernel and drm-rs spell them; a connector is `<type>-<n>`.
+const CONNECTOR_TYPES: &[&str] = &[
+    "Unknown",
+    "VGA",
+    "DVI-I",
+    "DVI-D",
+    "DVI-A",
+    "Composite",
+    "SVIDEO",
+    "LVDS",
+    "Component",
+    "DIN",
+    "DP",
+    "HDMI-A",
+    "HDMI-B",
+    "TV",
+    "eDP",
+    "Virtual",
+    "DSI",
+    "DPI",
+    "Writeback",
+    "SPI",
+    "USB",
+];
+
+/// Whether a monitor could be called `name` (`DP-3`, `HDMI-A-1`, `Virtual-1`).
+fn looks_like_connector(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(kind, n)| {
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && CONNECTOR_TYPES.contains(&kind)
+    })
 }
 
 fn interval_of(mode: Mode) -> Duration {
@@ -265,6 +337,22 @@ pub fn render(hecate: &mut Hecate, renderer: &mut GlesRenderer, output: &Output)
     true
 }
 
+impl Hecate {
+    /// The virtual output a stream is showing: the one holding a takeover, else the one a
+    /// client captured most recently. None when no virtual output was ever captured.
+    pub fn streamed_output(&self) -> Option<Output> {
+        let list = &self.virtual_outputs;
+        list.iter()
+            .find(|v| v.takeover.is_some())
+            .or_else(|| {
+                list.iter()
+                    .filter(|v| v.last_capture_request.is_some())
+                    .max_by_key(|v| v.last_capture_request)
+            })
+            .map(|v| v.output.clone())
+    }
+}
+
 impl State {
     /// Add a virtual output, or change the mode of an existing one.
     pub fn virtual_output_add(
@@ -314,6 +402,7 @@ impl State {
 
         let interval = interval_of(mode);
         let clock = self.virtual_output_clock(name, interval)?;
+        let added_dark = self.all_monitors_dark();
         self.hecate.virtual_outputs.list.push(VirtualOutput {
             output: output.clone(),
             mode,
@@ -325,6 +414,7 @@ impl State {
             last_capture_request: None,
             takeover: None,
             added_at: crate::utils::monotonic_time(),
+            added_dark,
         });
         self.hecate.add_output(output.clone());
         tracing::info!(
@@ -496,6 +586,13 @@ mod tests {
         assert!(validate_name("HEADLESS-2_b").is_ok());
         for bad in ["", "a.b", "a b", "ä"] {
             assert!(validate_name(bad).is_err(), "{bad:?}");
+        }
+        for connector in ["DP-3", "HDMI-A-1", "eDP-1", "DVI-D-2", "Virtual-1", "Unknown-1"] {
+            let e = validate_name(connector).unwrap_err();
+            assert!(e.contains("a monitor"), "{connector}: {e}");
+        }
+        for fine in ["DP", "DP-", "DP-1a", "dp-1", "stream-2", "HDMI-1"] {
+            assert!(validate_name(fine).is_ok(), "{fine}");
         }
     }
 

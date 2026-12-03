@@ -278,6 +278,7 @@ impl State {
     /// Called once per event loop iteration, after dispatching events.
     pub fn refresh_and_flush_clients(&mut self) {
         self.hecate.popups.cleanup();
+        self.on_monitors_added();
         self.hecate.wm.refresh();
         self.refresh_overview();
         self.update_keyboard_focus_if_needed();
@@ -670,7 +671,12 @@ impl Hecate {
                 state.redraw_queued = true;
             }
         }
-        self.send_frame_callbacks(output);
+        // A powered-off output shows nothing and has no vblank to pace it: answering here
+        // would let an animated layer on it commit, redraw and draw again as fast as it can.
+        // The 1 s fallback covers its surfaces instead.
+        if !self.output_state.get(output).is_some_and(|s| s.powered_off) {
+            self.send_frame_callbacks(output);
+        }
     }
 
     /// Called by the backend once a submitted frame was presented.
@@ -713,14 +719,32 @@ impl Hecate {
         }
     }
 
-    fn send_fallback_frame_callbacks(&self) {
-        // Windows on hidden workspaces still need occasional frame callbacks.
+    /// Once a second: frame callbacks for surfaces no redraw answers, windows on hidden
+    /// workspaces and everything on a powered-off output (layers, lock surfaces).
+    pub fn send_fallback_frame_callbacks(&self) {
         let time = self.start_time.elapsed();
-        let Some(output) = self.wm.outputs().next().cloned() else {
+        let throttle = Some(Duration::from_secs(1));
+        let Some(first) = self.wm.outputs().next().cloned() else {
             return;
         };
         for window in self.wm.all_windows() {
-            window.send_frame(&output, time, Some(Duration::from_secs(1)), |_, _| None);
+            window.send_frame(&first, time, throttle, |_, _| None);
+        }
+        for output in self.wm.outputs() {
+            let map = smithay::desktop::layer_map_for_output(output);
+            for layer in map.layers() {
+                layer.send_frame(output, time, throttle, |_, _| None);
+            }
+            drop(map);
+            if let Some(lock) = self.wm.lock_surface(output) {
+                smithay::desktop::utils::send_frames_surface_tree(
+                    lock.wl_surface(),
+                    output,
+                    time,
+                    throttle,
+                    |_, _| None,
+                );
+            }
         }
     }
 

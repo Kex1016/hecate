@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, InputBackend, InputEvent, KeyState,
-    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TabletToolButtonEvent,
-    TabletToolTipEvent, TabletToolTipState,
+    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, ProximityState,
+    TabletToolButtonEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
 };
 use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::{FilterResult, XkbConfig};
@@ -164,9 +164,21 @@ impl State {
     }
 
     /// Whether `event` counts as the user's input for waking the outputs, and where it came
-    /// from. Keys, buttons, touches and the wheel count; pointer motion counts once a
-    /// device has moved `WAKE_MOTION` units within `WAKE_WINDOW` (the same rule as
-    /// cakeos-remote-root.py). Absolute positions (tablets hovering, stick drift) never do.
+    /// from. This follows cakeos-remote-root.py, which reads the same devices' evdev nodes:
+    /// - keys, buttons, touches and the wheel count (its key presses and wheel events);
+    /// - pointer motion counts once a device has moved `WAKE_MOTION` units, |dx| + |dy|,
+    ///   within `WAKE_WINDOW`. libinput's unaccelerated deltas of a mouse or pointing stick
+    ///   are its raw REL counts, so both count the same units;
+    /// - a touchpad gesture starting (a finger resting or several moving) and a pen coming
+    ///   into proximity count, standing in for the BTN_TOUCH and BTN_TOOL_* presses the
+    ///   watcher sees, which libinput doesn't pass on as such;
+    /// - absolute positions (stick drift, a pen hovering) never count.
+    ///
+    /// What still differs: gamepads (libinput doesn't handle them; the watcher counts their
+    /// buttons), events libinput drops (palm and thumb detection, a motion event whose
+    /// accelerated delta is zero), and a single finger touching a touchpad without moving
+    /// before libinput's hold gesture starts.
+    ///
     /// Also keeps the cache of which devices are virtual.
     fn classify_wake_input<I: InputBackend>(&mut self, event: &InputEvent<I>) -> Option<InputOrigin> {
         let (device, activity): (I::Device, Option<WakeActivity>) = match event {
@@ -203,6 +215,13 @@ impl State {
                 )),
             ),
             InputEvent::TouchDown { event } => (event.device(), Some(WakeActivity::Press)),
+            InputEvent::GestureSwipeBegin { event } => (event.device(), Some(WakeActivity::Press)),
+            InputEvent::GesturePinchBegin { event } => (event.device(), Some(WakeActivity::Press)),
+            InputEvent::GestureHoldBegin { event } => (event.device(), Some(WakeActivity::Press)),
+            InputEvent::TabletToolProximity { event } => (
+                event.device(),
+                (event.state() == ProximityState::In).then_some(WakeActivity::Press),
+            ),
             InputEvent::TabletToolTip { event } => (
                 event.device(),
                 (event.tip_state() == TabletToolTipState::Down).then_some(WakeActivity::Press),
@@ -227,8 +246,9 @@ impl State {
 
     /// The user did something on a device of this origin. Virtual input (uinput: Sunshine,
     /// ydotool) never wakes anything. Physical input powers the outputs back on when
-    /// `power-off-outputs` turned them off, and removes every virtual output, which puts
-    /// the windows back (`virtual_output_removing`).
+    /// `power-off-outputs` turned them off, and removes the virtual outputs that were added
+    /// while every monitor was off (remote mode), which puts the windows back
+    /// (`virtual_output_removing`). One added at the desk, with a monitor on, stays.
     pub fn on_user_input(&mut self, origin: InputOrigin) {
         if origin == InputOrigin::Virtual || !self.hecate.wake_outputs_on_input {
             return;
@@ -239,6 +259,7 @@ impl State {
             .hecate
             .virtual_outputs
             .iter()
+            .filter(|v| v.added_dark)
             .map(|v| v.output.name())
             .collect();
         for name in names {
@@ -614,11 +635,10 @@ impl State {
         if self.hecate.wm.output_at(new).is_some() {
             return new;
         }
-        let output = self
-            .hecate
-            .wm
+        let wm = &self.hecate.wm;
+        let output = wm
             .output_at(old)
-            .or_else(|| self.hecate.wm.outputs().next());
+            .or_else(|| wm.outputs().find(|o| !wm.barred.contains(o)));
         if let Some(o) = output {
             let g = Wm::output_geometry(o).to_f64();
             new.x = new.x.clamp(g.loc.x, g.loc.x + g.size.w - 1.);
@@ -712,9 +732,36 @@ impl State {
         self.hecate.queue_redraw_all();
     }
 
+    /// The output an absolute pointer covers. A virtual one (Sunshine's `… (Absolute)` mouse,
+    /// which Moonlight drives when the mouse isn't captured) moves the pointer on the stream:
+    /// the virtual output holding a takeover, else the one captured most recently. Anything
+    /// else (winit, a VM's absolute mouse) covers `map_to_output`, else the first output.
+    /// Never a barred output.
+    pub(crate) fn absolute_pointer_output<D: Device>(
+        &mut self,
+        device: &D,
+    ) -> Option<smithay::output::Output> {
+        if self.hecate.input_devices.origin_of(device) == InputOrigin::Virtual
+            && let Some(o) = self.hecate.streamed_output()
+        {
+            return Some(o);
+        }
+        let wm = &self.hecate.wm;
+        let kind = crate::config::DeviceKind {
+            pointer: true,
+            ..Default::default()
+        };
+        self.hecate
+            .config
+            .input_for(&device.name(), kind)
+            .map_to_output
+            .and_then(|name| wm.output_by_name(&name).cloned())
+            .filter(|o| !wm.barred.contains(o))
+            .or_else(|| wm.outputs().find(|o| !wm.barred.contains(o)).cloned())
+    }
+
     fn on_pointer_motion_absolute<I: InputBackend>(&mut self, event: I::PointerMotionAbsoluteEvent) {
-        // Absolute events (winit, tablets) map onto the first output's area.
-        let Some(output) = self.hecate.wm.outputs().next().cloned() else {
+        let Some(output) = self.absolute_pointer_output(&event.device()) else {
             return;
         };
         let geo = Wm::output_geometry(&output);

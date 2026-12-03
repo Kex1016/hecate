@@ -1214,3 +1214,617 @@ fn physical_wake_restores_windows() {
     assert!(f.hecate().hecate.wm.barred.is_empty());
     assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
 }
+
+// ---------------------------------------------------------------- X3 review fixes
+
+/// An absolute pointer, physical (a VM's mouse) or uinput (Sunshine's `… (Absolute)` mouse),
+/// that also starts touchpad hold gestures.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AbsPointer {
+    uinput: bool,
+}
+
+impl Device for AbsPointer {
+    fn id(&self) -> String {
+        format!("abs-pointer-{}", self.uinput)
+    }
+    fn name(&self) -> String {
+        "abs pointer (Absolute)".into()
+    }
+    fn has_capability(&self, capability: DeviceCapability) -> bool {
+        capability == DeviceCapability::Pointer
+    }
+    fn usb_id(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn syspath(&self) -> Option<std::path::PathBuf> {
+        Some(if self.uinput {
+            "/sys/devices/virtual/input/input98/event98".into()
+        } else {
+            "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0/input/input5/event4".into()
+        })
+    }
+}
+
+#[derive(Debug)]
+struct AbsInput;
+
+/// A position in 0..1 of the output it maps onto.
+#[derive(Debug)]
+struct AbsMotion(AbsPointer, f64, f64);
+
+impl Event<AbsInput> for AbsMotion {
+    fn time(&self) -> InputTime {
+        InputTime::from_millis(1)
+    }
+    fn device(&self) -> AbsPointer {
+        self.0.clone()
+    }
+}
+
+impl smithay::backend::input::AbsolutePositionEvent<AbsInput> for AbsMotion {
+    fn x(&self) -> f64 {
+        self.1
+    }
+    fn y(&self) -> f64 {
+        self.2
+    }
+    fn x_transformed(&self, width: i32) -> f64 {
+        self.1 * width as f64
+    }
+    fn y_transformed(&self, height: i32) -> f64 {
+        self.2 * height as f64
+    }
+}
+
+impl smithay::backend::input::PointerMotionAbsoluteEvent<AbsInput> for AbsMotion {}
+
+#[derive(Debug)]
+struct Hold(AbsPointer);
+
+impl Event<AbsInput> for Hold {
+    fn time(&self) -> InputTime {
+        InputTime::from_millis(1)
+    }
+    fn device(&self) -> AbsPointer {
+        self.0.clone()
+    }
+}
+
+impl smithay::backend::input::GestureBeginEvent<AbsInput> for Hold {
+    fn fingers(&self) -> u32 {
+        1
+    }
+}
+
+impl smithay::backend::input::GestureHoldBeginEvent<AbsInput> for Hold {}
+
+impl InputBackend for AbsInput {
+    type Device = AbsPointer;
+    type KeyboardKeyEvent = UnusedEvent;
+    type PointerAxisEvent = UnusedEvent;
+    type PointerButtonEvent = UnusedEvent;
+    type PointerMotionEvent = UnusedEvent;
+    type PointerMotionAbsoluteEvent = AbsMotion;
+    type GestureSwipeBeginEvent = UnusedEvent;
+    type GestureSwipeUpdateEvent = UnusedEvent;
+    type GestureSwipeEndEvent = UnusedEvent;
+    type GesturePinchBeginEvent = UnusedEvent;
+    type GesturePinchUpdateEvent = UnusedEvent;
+    type GesturePinchEndEvent = UnusedEvent;
+    type GestureHoldBeginEvent = Hold;
+    type GestureHoldEndEvent = UnusedEvent;
+    type TouchDownEvent = UnusedEvent;
+    type TouchUpEvent = UnusedEvent;
+    type TouchMotionEvent = UnusedEvent;
+    type TouchCancelEvent = UnusedEvent;
+    type TouchFrameEvent = UnusedEvent;
+    type TabletToolAxisEvent = UnusedEvent;
+    type TabletToolProximityEvent = UnusedEvent;
+    type TabletToolTipEvent = UnusedEvent;
+    type TabletToolButtonEvent = UnusedEvent;
+    type SwitchToggleEvent = UnusedEvent;
+    type SpecialEvent = ();
+}
+
+fn move_abs(f: &mut Fixture, uinput: bool, x: f64, y: f64) -> Point<f64, Logical> {
+    f.hecate()
+        .process_input_event(InputEvent::<AbsInput>::PointerMotionAbsolute {
+            event: AbsMotion(AbsPointer { uinput }, x, y),
+        });
+    f.hecate().hecate.pointer_location
+}
+
+fn geo(f: &mut Fixture, name: &str) -> Rectangle<f64, Logical> {
+    Wm::output_geometry(f.hecate().hecate.wm.output_by_name(name).unwrap()).to_f64()
+}
+
+/// H-1: Sunshine's absolute mouse moves the pointer on the stream, never on a dark monitor.
+#[test]
+fn absolute_pointer_follows_the_stream() {
+    let mut f = manual();
+    f.add_output("headless-1", (1920, 1080));
+    f.add_output("headless-2", (1280, 720));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate().hecate.wake_outputs_on_input = false;
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    let vgeo = geo(&mut f, "stream");
+
+    let p = move_abs(&mut f, true, 0.5, 0.5);
+    assert_eq!(
+        p,
+        vgeo.loc + vgeo.size.downscale(2.).to_point(),
+        "the stream's centre"
+    );
+    let p = move_abs(&mut f, true, 0.0, 0.0);
+    assert_eq!(p, vgeo.loc, "the stream's corner");
+    assert_eq!(
+        f.hecate().hecate.wm.focused_output.as_ref().unwrap().name(),
+        "stream"
+    );
+    // A physical absolute pointer can't reach a dark monitor either.
+    let p = move_abs(&mut f, false, 0.1, 0.1);
+    assert!(vgeo.contains(p), "physical absolute pointer on {p:?}");
+
+    // At the desk: a virtual output added with the monitors on, being captured.
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    f.hecate().do_action(Action::PowerOnOutputs, None);
+    ok(f.hecate().ipc_request(add("desk", 1280, 720, 60_000)));
+    let first = geo(&mut f, "headless-1");
+    let desk = geo(&mut f, "desk");
+    let p = move_abs(&mut f, true, 0.5, 0.5);
+    assert!(first.contains(p), "nothing captured yet: today's rule, {p:?}");
+    f.hecate()
+        .hecate
+        .virtual_outputs
+        .by_name_mut("desk")
+        .unwrap()
+        .last_capture_request = Some(crate::utils::monotonic_time());
+    let p = move_abs(&mut f, true, 0.5, 0.5);
+    assert!(desk.contains(p), "the captured virtual output: {p:?}");
+    let p = move_abs(&mut f, false, 0.5, 0.5);
+    assert!(first.contains(p), "a physical one keeps the first output: {p:?}");
+}
+
+/// L-5: the clamp's fallback never picks a barred monitor.
+#[test]
+fn clamp_fallback_skips_dark_monitors() {
+    let mut f = manual();
+    f.add_output("headless-1", (1920, 1080));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate().hecate.wake_outputs_on_input = false;
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    let vgeo = geo(&mut f, "stream");
+    // The monitor goes on, the pointer onto it, and the monitor off again.
+    f.hecate().do_action(Action::PowerOnOutputs, None);
+    f.hecate().warp_pointer((500., 500.).into());
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate().hecate.wake_outputs_on_input = false;
+    let p = move_pointer(&mut f, 5., 5.);
+    assert!(
+        vgeo.contains(p),
+        "clamped onto the stream, not the dark monitor: {p:?}"
+    );
+}
+
+/// M-2: a physical wake leaves a virtual output added at the desk alone.
+#[test]
+fn desk_virtual_output_survives_a_physical_wake() {
+    use crate::input::InputOrigin;
+
+    let mut f = manual();
+    let monitor = f.add_output("headless-1", (1920, 1080));
+    ok(f.hecate().ipc_request(add("tv", 1280, 720, 60_000)));
+    assert!(!took_over(&mut f, "tv"));
+    // The shell's idle handler turns the monitors off; someone nudges the mouse.
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    // Added in the dark, but another one holds the takeover: removed with it.
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    ok(f.hecate().ipc_request(add("other", 1280, 720, 60_000)));
+    assert!(took_over(&mut f, "stream"));
+    f.hecate().on_user_input(InputOrigin::Physical);
+    assert!(!f.hecate().hecate.output_state[&monitor].powered_off);
+    let vo = &f.hecate().hecate.virtual_outputs;
+    assert!(vo.by_name("tv").is_some(), "the TV stream keeps running");
+    assert!(vo.by_name("stream").is_none());
+    assert!(vo.by_name("other").is_none());
+}
+
+/// L-1: a touchpad gesture starting counts as the user being there (the watcher wakes on
+/// BTN_TOUCH); one from a uinput trackpad doesn't.
+#[test]
+fn touchpad_gesture_wakes() {
+    let mut f = manual();
+    let monitor = f.add_output("headless-1", (1920, 1080));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate()
+        .process_input_event(InputEvent::<AbsInput>::GestureHoldBegin {
+            event: Hold(AbsPointer { uinput: true }),
+        });
+    assert!(
+        f.hecate().hecate.output_state[&monitor].powered_off,
+        "uinput: still off"
+    );
+    f.hecate()
+        .process_input_event(InputEvent::<AbsInput>::GestureHoldBegin {
+            event: Hold(AbsPointer { uinput: false }),
+        });
+    assert!(
+        !f.hecate().hecate.output_state[&monitor].powered_off,
+        "physical: on"
+    );
+}
+
+/// M-3: a powered-off monitor's surfaces get no frame callback from its redraws, only one
+/// from the 1 s fallback.
+#[test]
+fn powered_off_output_is_paced_by_the_fallback() {
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+
+    let mut f = manual();
+    let monitor = f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    let layer = f.client(id).create_layer(None, Layer::Top, "bar");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(super::client::LayerConfigureProps {
+        size: Some((0, 30)),
+        anchor: Some(Anchor::Top | Anchor::Left | Anchor::Right),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color(BLUE);
+    layer.set_size(1920, 30);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    let window = f.map_window(id, (200, 100), BLUE, None);
+
+    // On: a redraw answers at once.
+    let cb = frame_callback(&mut f, id, &surface);
+    f.dispatch();
+    f.double_roundtrip(id);
+    assert!(cb.done.load(Ordering::Relaxed), "on: answered by the redraw");
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    let layer_cb = frame_callback(&mut f, id, &surface);
+    let window_cb = frame_callback(&mut f, id, &window);
+    for _ in 0..5 {
+        f.hecate().hecate.queue_redraw(&monitor);
+        f.dispatch();
+    }
+    f.double_roundtrip(id);
+    assert!(
+        !layer_cb.done.load(Ordering::Relaxed),
+        "off: no callback from redraws"
+    );
+    assert!(!window_cb.done.load(Ordering::Relaxed));
+
+    // A second later (the redraw above answered the layer just now).
+    f.hecate().hecate.start_time -= Duration::from_millis(1100);
+    f.hecate().hecate.send_fallback_frame_callbacks();
+    f.double_roundtrip(id);
+    assert!(
+        layer_cb.done.load(Ordering::Relaxed),
+        "the fallback answers the layer"
+    );
+    assert!(window_cb.done.load(Ordering::Relaxed), "and the window");
+
+    // Throttled to one a second: a second fallback right away sends nothing.
+    let layer_cb = frame_callback(&mut f, id, &surface);
+    f.hecate().hecate.send_fallback_frame_callbacks();
+    f.double_roundtrip(id);
+    assert!(!layer_cb.done.load(Ordering::Relaxed), "one per second");
+}
+
+/// L-3: a `copy_with_damage` of a dark monitor queued first doesn't stall the stream's
+/// plain copies on the same screencopy manager.
+#[test]
+fn screencopy_queue_serves_each_output() {
+    let Some((mut f, id, _)) = capture_fixture() else {
+        return;
+    };
+    f.add_output("headless-1", (400, 300));
+    f.dispatch();
+    f.double_roundtrip(id);
+    let monitor = f.client(id).output("headless-1");
+    let stream = f.client(id).output("stream");
+
+    // A first damage-tracked copy of the monitor is served; the second has no damage and
+    // waits.
+    for round in 0..2 {
+        let frame = f.client(id).state.capture_output(&monitor, false);
+        f.double_roundtrip(id);
+        let buf = f.client(id).state.capture_buffer(&frame);
+        frame.copy_with_damage(&buf.buffer);
+        f.double_roundtrip(id);
+        f.dispatch();
+        f.double_roundtrip(id);
+        let ready = f.client(id).state.copy_frame(&frame).ready;
+        assert_eq!(ready, round == 0, "round {round}");
+    }
+
+    let frame = f.client(id).state.capture_output(&stream, false);
+    f.double_roundtrip(id);
+    let buf = f.client(id).state.capture_buffer(&frame);
+    frame.copy(&buf.buffer);
+    f.double_roundtrip(id);
+    tick(&mut f);
+    f.double_roundtrip(id);
+    let info = f.client(id).state.copy_frame(&frame);
+    assert!(
+        info.ready && !info.failed,
+        "the stream's copy is served: {info:?}"
+    );
+    assert_eq!(buf.rgb(200, 150), [255, 0, 0]);
+}
+
+/// L-4: names a monitor could get are refused.
+#[test]
+fn connector_names_are_refused() {
+    let mut f = manual();
+    let e = err(f.hecate().ipc_request(add("DP-3", 1280, 720, 60_000)));
+    assert!(e.contains("a monitor"), "{e}");
+    let e = err(f.hecate().ipc_request(add("HDMI-A-1", 1280, 720, 60_000)));
+    assert!(e.contains("a monitor"), "{e}");
+}
+
+fn x_of(f: &mut Fixture, name: &str) -> i32 {
+    geo(f, name).loc.x as i32
+}
+
+fn inside(f: &mut Fixture, w: &Window, name: &str) -> bool {
+    let rect = f.hecate().hecate.wm.window_rect(w).to_f64();
+    geo(f, name).contains_rect(rect)
+}
+
+/// M-1 A: a monitor removed and added again while streamed (an HPD drop in deep sleep)
+/// comes back somewhere else; its windows go back relative to where it is now, the stream
+/// moves out of its way and the monitor stays dark.
+#[test]
+fn restore_follows_a_monitor_that_moved() {
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    let s3 = f.map_window(id, (500, 400), RED, None);
+    let w3 = newest(&mut f);
+    w1.data().loc = (100, 100).into();
+    w2.data().loc = (1920 + 300, 200).into();
+    f.hecate().do_action(Action::Maximize, Some(w3.clone()));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s3, RED);
+    let w3_restore = w3.data().restore.unwrap();
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    f.hecate().warp_pointer((500., 500.).into());
+    let before2 = spot(&mut f, &w2);
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s3, RED);
+    assert_eq!(x_of(&mut f, "stream"), 3200);
+    f.hecate().hecate.remove_output(&a);
+    f.dispatch();
+    let a = f.add_output("headless-1", (1920, 1080));
+    f.dispatch();
+    assert_eq!(
+        x_of(&mut f, "headless-1"),
+        3200,
+        "placed right of the monitors only"
+    );
+    assert_eq!(
+        x_of(&mut f, "stream"),
+        3200 + 1920,
+        "the stream moved out of its way"
+    );
+    for (i, w) in [&w1, &w2, &w3].into_iter().enumerate() {
+        assert!(inside(&mut f, w, "stream"), "window {i} moved with the stream");
+    }
+    assert!(
+        f.hecate().hecate.output_state[&a].powered_off,
+        "the returning monitor stays dark"
+    );
+    assert!(f.hecate().hecate.wm.barred.contains(&a));
+    assert!(took_over(&mut f, "stream"));
+
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    f.double_roundtrip(id);
+    assert_eq!(
+        w1.data().loc,
+        (3200 + 100, 100).into(),
+        "relative to the monitor's new place"
+    );
+    assert_eq!(spot(&mut f, &w2), before2, "the other monitor didn't move");
+    let home_max = maximized_rect(&mut f, &a);
+    assert_eq!(configured(&mut f, id, &s3), (home_max.size.w, home_max.size.h));
+    f.ack_and_resize(id, &s3, RED);
+    assert_eq!(f.hecate().hecate.wm.window_rect(&w3), home_max);
+    assert_eq!(
+        w3.data().restore.unwrap(),
+        Rectangle::new(w3_restore.loc + Point::from((3200, 0)), w3_restore.size)
+    );
+    assert_eq!(f.hecate().hecate.pointer_location, (3200. + 500., 500.).into());
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
+}
+
+/// M-1 B: every monitor gone when the stream ends. Nothing is dropped; the windows wait,
+/// and go home as the monitors come back, one by one, wherever they are placed.
+fn no_monitor_left_case(per_output: bool) {
+    let mut f = if per_output {
+        Fixture::with_toml("[workspaces]\nscope = \"per_output\"\ncount = 4")
+    } else {
+        Fixture::new()
+    };
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.map_window(id, (500, 350), RED, None);
+    let w3 = newest(&mut f);
+    f.hecate()
+        .do_action(Action::MoveToWorkspace(WorkspaceRef::Index(3)), Some(w3.clone()));
+    f.hecate().hecate.wm.focused_output = Some(b.clone());
+    f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    w1.data().loc = (100, 100).into();
+    w3.data().loc = (200, 150).into();
+    w2.data().loc = (1920 + 300, 200).into();
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let windows = [&w1, &w2, &w3];
+    let before: Vec<Spot> = windows.iter().map(|w| spot(&mut f, w)).collect();
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    f.map_window(id, (200, 200), RED, None);
+    let w6 = newest(&mut f);
+    f.hecate().hecate.remove_output(&a);
+    f.hecate().hecate.remove_output(&b);
+    f.dispatch();
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    f.dispatch();
+    assert!(f.hecate().hecate.wm.outputs().next().is_none());
+    assert!(f.hecate().hecate.virtual_outputs.parked.is_some(), "parked");
+    for (i, w) in [&w1, &w2, &w3, &w6].into_iter().enumerate() {
+        assert!(
+            f.hecate().hecate.wm.workspace_of(w).is_some(),
+            "window {i} still has a workspace"
+        );
+    }
+
+    // The second monitor comes back first, at 0,0.
+    let b = f.add_output("headless-2", (1280, 720));
+    f.dispatch();
+    assert_eq!(x_of(&mut f, "headless-2"), 0);
+    assert!(f.hecate().hecate.virtual_outputs.parked.is_none());
+    let mut want2 = Spot {
+        loc: before[1].loc - Point::from((1920, 0)),
+        ..spot(&mut f, &w2)
+    };
+    want2.group = before[1].group.clone();
+    want2.workspace_index = before[1].workspace_index;
+    assert_eq!(spot(&mut f, &w2), want2, "home, relative to where it is now");
+    for (i, w) in [&w1, &w3, &w6].into_iter().enumerate() {
+        assert!(
+            inside(&mut f, w, "headless-2"),
+            "window {i} waits on the monitor there is"
+        );
+    }
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&w6), Some(&b));
+
+    // Then the first one, right of it.
+    f.add_output("headless-1", (1920, 1080));
+    f.dispatch();
+    assert_eq!(x_of(&mut f, "headless-1"), 1280);
+    for (i, w) in [&w1, &w3].into_iter().enumerate() {
+        let b4 = &before[if i == 0 { 0 } else { 2 }];
+        let want = Spot {
+            loc: b4.loc + Point::from((1280, 0)),
+            restore: None,
+            workspace_index: b4.workspace_index,
+            group: b4.group.clone(),
+            minimized: false,
+        };
+        assert_eq!(spot(&mut f, w), want, "window {i} back on its monitor");
+    }
+    assert!(f.hecate().hecate.virtual_outputs.away.is_empty());
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&w6), Some(&b), "w6 stays");
+}
+
+#[test]
+fn restore_with_no_monitor_left_global() {
+    no_monitor_left_case(false);
+}
+
+#[test]
+fn restore_with_no_monitor_left_per_output() {
+    no_monitor_left_case(true);
+}
+
+/// M-1, pre-existing: in `per_output`, unplugging the last monitor dropped its windows.
+#[test]
+fn last_monitor_unplugged_keeps_windows() {
+    let mut f = Fixture::with_toml("[workspaces]\nscope = \"per_output\"\ncount = 4");
+    let a = f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    f.hecate()
+        .do_action(Action::MoveToWorkspace(WorkspaceRef::Index(2)), Some(w2.clone()));
+    let before = [spot(&mut f, &w1), spot(&mut f, &w2)];
+
+    f.hecate().hecate.remove_output(&a);
+    f.dispatch();
+    assert_eq!([spot(&mut f, &w1), spot(&mut f, &w2)], before, "kept, detached");
+
+    // The same monitor back: its own workspaces again.
+    f.add_output("headless-1", (1920, 1080));
+    f.dispatch();
+    assert_eq!([spot(&mut f, &w1), spot(&mut f, &w2)], before);
+
+    // Another one instead: it takes them, by index.
+    let a = f.hecate().hecate.wm.output_by_name("headless-1").unwrap().clone();
+    f.hecate().hecate.remove_output(&a);
+    f.dispatch();
+    f.add_output("headless-2", (1280, 720));
+    f.dispatch();
+    for (w, b) in [&w1, &w2].into_iter().zip(&before) {
+        let s = spot(&mut f, w);
+        assert_eq!(s.group.as_deref(), Some("headless-2"));
+        assert_eq!(s.workspace_index, b.workspace_index);
+        assert!(inside(&mut f, w, "headless-2"));
+    }
+    assert!(
+        f.hecate()
+            .hecate
+            .wm
+            .workspaces
+            .iter()
+            .all(|ws| ws.output.as_deref() == Some("headless-2")),
+        "the detached workspaces are gone"
+    );
+}
+
+/// M-1: a stream that starts again before the monitors are back takes the parked windows
+/// with their old homes.
+#[test]
+fn new_stream_keeps_parked_homes() {
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    w1.data().loc = (100, 100).into();
+    let before = spot(&mut f, &w1);
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    f.hecate().hecate.remove_output(&a);
+    f.dispatch();
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    f.dispatch();
+    assert!(f.hecate().hecate.virtual_outputs.parked.is_some());
+
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    assert!(took_over(&mut f, "stream"));
+    assert!(f.hecate().hecate.virtual_outputs.parked.is_none());
+    assert!(inside(&mut f, &w1, "stream"));
+
+    let a = f.add_output("headless-1", (1920, 1080));
+    f.dispatch();
+    assert_eq!(x_of(&mut f, "headless-1"), 0);
+    assert_eq!(x_of(&mut f, "stream"), 1920, "moved out of the monitor's way");
+    assert!(f.hecate().hecate.output_state[&a].powered_off);
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    assert_eq!(spot(&mut f, &w1), before);
+}
