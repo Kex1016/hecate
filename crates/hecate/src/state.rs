@@ -170,6 +170,8 @@ pub struct Hecate {
     pub satellite: Option<crate::xwayland::Satellite>,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
+    /// Which input devices are virtual (uinput) and how far each pointer moved lately.
+    pub input_devices: crate::input::InputDevices,
     /// The blob background's simulations (`background.blobs`).
     pub blobs: crate::render::blobs::Blobs,
     /// Login splash per output (`splash.enable`), and whether it was dismissed.
@@ -581,6 +583,7 @@ impl Hecate {
             output_heads_dirty: true,
             satellite: None,
             wake_outputs_on_input: false,
+            input_devices: Default::default(),
             blobs: Default::default(),
             splash: Default::default(),
             splash_done: false,

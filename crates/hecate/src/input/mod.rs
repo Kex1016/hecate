@@ -5,9 +5,14 @@ pub mod grabs;
 pub mod tablet;
 pub mod touch;
 
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState,
-    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, InputBackend, InputEvent, KeyState,
+    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TabletToolButtonEvent,
+    TabletToolTipEvent, TabletToolTipState,
 };
 use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::{FilterResult, XkbConfig};
@@ -22,6 +27,83 @@ use crate::config::binds::{BindValue, MouseContext};
 use crate::config::keys::{Modifiers, Trigger};
 use crate::state::State;
 use crate::wm::{WindowExt, Wm};
+
+/// Pointer travel that counts as the user touching the mouse, as in cakeos-remote-root.py.
+pub const WAKE_MOTION: f64 = 10.0;
+pub const WAKE_WINDOW: Duration = Duration::from_secs(1);
+
+/// Where an input event came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputOrigin {
+    Physical,
+    /// A uinput device (Sunshine, ydotool, Steam Input).
+    Virtual,
+}
+
+enum WakeActivity {
+    Press,
+    /// Pointer travel, |dx| + |dy|.
+    Motion(f64),
+}
+
+/// True for a sysfs path under `/sys/devices/virtual/input/`, where uinput puts its devices.
+/// uhid devices (Bluetooth keyboards and mice) sit under `/sys/devices/virtual/misc/uhid/`
+/// and are physical.
+pub fn is_uinput_syspath(path: &Path) -> bool {
+    path.starts_with("/sys/devices/virtual/input/")
+}
+
+/// Pointer travel of one device over the last `WAKE_WINDOW`.
+#[derive(Debug, Default)]
+pub struct MotionWindow {
+    moves: VecDeque<(Instant, f64)>,
+    total: f64,
+}
+
+impl MotionWindow {
+    /// Adds travel at `now`; true once the window holds `WAKE_MOTION` or more.
+    pub fn add(&mut self, units: f64, now: Instant) -> bool {
+        self.moves.push_back((now, units));
+        self.total += units;
+        while let Some(&(at, old)) = self.moves.front() {
+            if now.saturating_duration_since(at) <= WAKE_WINDOW {
+                break;
+            }
+            self.total -= old;
+            self.moves.pop_front();
+        }
+        self.total >= WAKE_MOTION
+    }
+}
+
+/// What is known about each input device: whether it is virtual, and its recent motion.
+#[derive(Debug, Default)]
+pub struct InputDevices {
+    origin: HashMap<String, InputOrigin>,
+    motion: HashMap<String, MotionWindow>,
+}
+
+impl InputDevices {
+    /// The device's origin, resolved once from its sysfs path. A path that can't be
+    /// resolved counts as physical.
+    pub fn origin_of<D: smithay::backend::input::Device>(&mut self, device: &D) -> InputOrigin {
+        *self.origin.entry(device.id()).or_insert_with(|| {
+            match device.syspath().map(|p| p.canonicalize().unwrap_or(p)) {
+                Some(p) if is_uinput_syspath(&p) => InputOrigin::Virtual,
+                _ => InputOrigin::Physical,
+            }
+        })
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        self.origin.remove(id);
+        self.motion.remove(id);
+    }
+
+    fn motion(&mut self, id: &str, units: f64, now: Instant) -> bool {
+        self.motion.entry(id.to_owned()).or_default().add(units, now)
+    }
+}
 
 /// What's under a point.
 #[derive(Debug, Clone, Default)]
@@ -46,14 +128,8 @@ enum KeyResult {
 impl State {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         self.hecate.idle_notifier_state.notify_activity(&self.hecate.seat);
-        if self.hecate.wake_outputs_on_input
-            && !matches!(
-                event,
-                InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
-            )
-        {
-            self.hecate.wake_outputs_on_input = false;
-            self.backend.set_outputs_powered(&mut self.hecate, true);
+        if let Some(origin) = self.classify_wake_input(&event) {
+            self.on_user_input(origin);
         }
         match event {
             InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
@@ -84,6 +160,89 @@ impl State {
             InputEvent::TabletToolTip { event } => self.on_tablet_tip::<I>(event),
             InputEvent::TabletToolButton { event } => self.on_tablet_button::<I>(event),
             _ => {}
+        }
+    }
+
+    /// Whether `event` counts as the user's input for waking the outputs, and where it came
+    /// from. Keys, buttons, touches and the wheel count; pointer motion counts once a
+    /// device has moved `WAKE_MOTION` units within `WAKE_WINDOW` (the same rule as
+    /// cakeos-remote-root.py). Absolute positions (tablets hovering, stick drift) never do.
+    /// Also keeps the cache of which devices are virtual.
+    fn classify_wake_input<I: InputBackend>(&mut self, event: &InputEvent<I>) -> Option<InputOrigin> {
+        let (device, activity): (I::Device, Option<WakeActivity>) = match event {
+            InputEvent::DeviceAdded { device } => {
+                self.hecate.input_devices.origin_of(device);
+                return None;
+            }
+            InputEvent::DeviceRemoved { device } => {
+                self.hecate.input_devices.forget(&device.id());
+                return None;
+            }
+            InputEvent::Keyboard { event } => (
+                event.device(),
+                (event.state() == KeyState::Pressed).then_some(WakeActivity::Press),
+            ),
+            InputEvent::PointerButton { event } => (
+                event.device(),
+                (event.state() == ButtonState::Pressed).then_some(WakeActivity::Press),
+            ),
+            InputEvent::PointerAxis { event } => {
+                let moved = |axis| {
+                    event.amount(axis).is_some_and(|a| a != 0.0)
+                        || event.amount_v120(axis).is_some_and(|a| a != 0.0)
+                };
+                (
+                    event.device(),
+                    (moved(Axis::Horizontal) || moved(Axis::Vertical)).then_some(WakeActivity::Press),
+                )
+            }
+            InputEvent::PointerMotion { event } => (
+                event.device(),
+                Some(WakeActivity::Motion(
+                    event.delta_x_unaccel().abs() + event.delta_y_unaccel().abs(),
+                )),
+            ),
+            InputEvent::TouchDown { event } => (event.device(), Some(WakeActivity::Press)),
+            InputEvent::TabletToolTip { event } => (
+                event.device(),
+                (event.tip_state() == TabletToolTipState::Down).then_some(WakeActivity::Press),
+            ),
+            InputEvent::TabletToolButton { event } => (
+                event.device(),
+                (event.button_state() == ButtonState::Pressed).then_some(WakeActivity::Press),
+            ),
+            _ => return None,
+        };
+        let origin = self.hecate.input_devices.origin_of(&device);
+        let active = match activity? {
+            WakeActivity::Press => true,
+            WakeActivity::Motion(units) => {
+                self.hecate
+                    .input_devices
+                    .motion(&device.id(), units, Instant::now())
+            }
+        };
+        active.then_some(origin)
+    }
+
+    /// The user did something on a device of this origin. Virtual input (uinput: Sunshine,
+    /// ydotool) never wakes anything. Physical input powers the outputs back on when
+    /// `power-off-outputs` turned them off, and removes every virtual output, which puts
+    /// the windows back (`virtual_output_removing`).
+    pub fn on_user_input(&mut self, origin: InputOrigin) {
+        if origin == InputOrigin::Virtual || !self.hecate.wake_outputs_on_input {
+            return;
+        }
+        self.hecate.wake_outputs_on_input = false;
+        self.backend.set_outputs_powered(&mut self.hecate, true);
+        let names: Vec<String> = self
+            .hecate
+            .virtual_outputs
+            .iter()
+            .map(|v| v.output.name())
+            .collect();
+        for name in names {
+            self.virtual_output_remove(&name);
         }
     }
 

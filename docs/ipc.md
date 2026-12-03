@@ -38,7 +38,7 @@ debugging.
 | `"workspaces"`            | id, name, output (per_output mode), active, urgent, window ids |
 | `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `border_tint` (see below) |
 | `{"blobs": "status"}` / `{"blobs": {"enable": true}}` | the blob background: whether it is drawn, per output its cell size and blob count. `hecate msg blobs on\|off` sets the override (see [config.md](config.md#haiiro-look)) |
-| `{"output_virtual": {"add": {"name": "stream", "width": 2560, "height": 1440, "refresh_mhz": 119880}}}` | add a virtual output (an output with no monitor, drawn on a clock at that rate, for streaming), or change the mode of an existing one: the new output, with a `virtual` object (`refresh_mhz`, `took_over`, `captured_ms_ago`, `age_ms`). Not implemented yet: answers with an error until the virtual-output work lands |
+| `{"output_virtual": {"add": {"name": "stream", "width": 2560, "height": 1440, "refresh_mhz": 119880}}}` | add a virtual output (an output with no monitor, drawn on a clock at that rate, for streaming), or change the mode of an existing one: the new output, with a `virtual` object (`refresh_mhz`, `took_over`, `captured_ms_ago`, `age_ms`). Names are `[A-Za-z0-9_-]{1,64}`, sizes 320x200 to 7680x4320, 1 to 480 Hz. Refused when nested (winit), when `outputs.<name>.enable = false`, or when the name belongs to a connected output. A plain wlr-screencopy `copy` on a virtual output waits for the next tick and is answered then even if nothing changed (up to one frame of latency, even pacing); `copy_with_damage` and ext-image-copy-capture still wait for damage. `captured_ms_ago` counts from the last copy request or image-copy frame |
 | `{"output_virtual": {"remove": {"name": "stream", "if_exists": true}}}` | remove it; an error `no virtual output NAME` unless `if_exists` |
 | `{"output_virtual": "list"}` | the virtual outputs only, shaped like `outputs` |
 | `"focused_window"`        | window or null                               |
@@ -79,7 +79,7 @@ Actions the shell needs that aren't window management (all go through
 `{"action": ...}` like everything else): `switch_keyboard_layout
 next|prev|<index>`, `set_cursor_theme <name> <size>` (re-exports
 `XCURSOR_*` and updates the default cursor), `power_off_outputs` /
-`power_on_outputs` (same effect as wlr-output-power), `focus_output
+`power_on_outputs` (same effect as wlr-output-power; after `power_off_outputs`, physical input powers the outputs on again: a key, button, touch or wheel, or 10 units of pointer motion within a second from one device. Devices under `/sys/devices/virtual/input/` (uinput) never wake them, and a device whose path can't be resolved counts as physical. A wake also removes every virtual output), `focus_output
 <name>`, `move_cursor <x> <y>`.
 
 ### Border tints

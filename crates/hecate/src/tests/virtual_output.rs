@@ -444,8 +444,6 @@ use smithay::utils::{Logical, Point, Rectangle};
 use crate::config::action::{OutputRef, WorkspaceRef};
 use crate::wm::{Maximized, WindowExt, Wm};
 
-const RED: [u8; 4] = [255, 0, 0, 255];
-
 /// Where a window is, to compare before a takeover and after the restore.
 #[derive(Debug, PartialEq)]
 struct Spot {
@@ -935,4 +933,240 @@ fn pointer_confined_during_takeover() {
     assert!(f.hecate().hecate.wm.barred.is_empty(), "free after the restore");
     let p = move_pointer(&mut f, -10_000., -10_000.);
     assert!(Wm::output_geometry(&a).to_f64().contains(p), "{p:?}");
+}
+
+// ---- screencopy on a virtual output (plan 8a.5) ----
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BG: [u8; 3] = [0x10, 0x20, 0x30];
+
+/// The screencopy tests' scene (400×300, background #102030, a 100×100 red window in the middle),
+/// with a manual-clock virtual output as the only output.
+fn capture_fixture() -> Option<(
+    Fixture,
+    super::client::ClientId,
+    wayland_client::protocol::wl_surface::WlSurface,
+)> {
+    let mut f = Fixture::with_toml("[general]\nbackground_color = \"#102030\"\n[border]\nwidth = 0");
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    if !f.enable_rendering() {
+        return None;
+    }
+    f.hecate().virtual_output_add("stream", 400, 300, 60_000).unwrap();
+    let id = f.add_client();
+    let surface = f.map_shm_window(id, (100, 100), RED);
+    // Let the window settle: a few ticks, so later ticks have nothing new to draw.
+    for _ in 0..3 {
+        tick(&mut f);
+    }
+    Some((f, id, surface))
+}
+
+fn tick(f: &mut Fixture) {
+    f.hecate().virtual_output_tick("stream", 1);
+    f.dispatch();
+}
+
+#[test]
+fn screencopy_reads_virtual_output() {
+    let Some((mut f, id, _)) = capture_fixture() else {
+        return;
+    };
+    let o = f.client(id).output("stream");
+
+    // wlr-screencopy: a plain copy is answered by the next tick.
+    let frame = f.client(id).state.capture_output(&o, false);
+    f.double_roundtrip(id);
+    let (format, w, h, stride) = f.client(id).state.copy_frame(&frame).shm.expect("buffer event");
+    assert_eq!(format, wayland_client::protocol::wl_shm::Format::Xrgb8888 as u32);
+    assert_eq!((w, h, stride), (400, 300, 1600));
+    let buf = f.client(id).state.capture_buffer(&frame);
+    frame.copy(&buf.buffer);
+    f.double_roundtrip(id);
+    tick(&mut f);
+    f.double_roundtrip(id);
+    let info = f.client(id).state.copy_frame(&frame);
+    assert!(info.ready && !info.failed, "{info:?}");
+    assert_eq!(buf.rgb(5, 5), BG, "background");
+    assert_eq!(buf.rgb(200, 150), [255, 0, 0], "window");
+    assert_eq!(buf.rgb(260, 150), BG, "right of the window");
+
+    // ext-image-copy-capture: session on the output, one frame, whole buffer damaged.
+    let session = f.client(id).state.capture_session_output(&o);
+    f.double_roundtrip(id);
+    let s = f.client(id).state.capture_session_state(&session);
+    assert_eq!(s.buffer_size, Some((400, 300)), "{s:?}");
+    assert!(s.done >= 1 && !s.stopped, "{s:?}");
+    let buf = f.client(id).state.new_capture_buffer(400, 300);
+    let frame = f
+        .client(id)
+        .state
+        .capture_frame_with_damage(&session, &buf, (0, 0, i32::MAX, i32::MAX));
+    f.double_roundtrip(id);
+    tick(&mut f);
+    f.double_roundtrip(id);
+    f.double_roundtrip(id);
+    let state = f.client(id).state.capture_frame_state(&frame);
+    assert!(state.ready && !state.failed, "{state:?}");
+    assert_eq!(buf.rgb(5, 5), BG, "background");
+    assert_eq!(buf.rgb(200, 150), [255, 0, 0], "window");
+    assert_eq!(buf.rgb(260, 150), BG, "right of the window");
+
+    // Both kinds of request were recorded for `captured_ms_ago`.
+    let requested = f
+        .hecate()
+        .hecate
+        .virtual_outputs
+        .by_name("stream")
+        .unwrap()
+        .last_capture_request;
+    assert!(requested.is_some());
+}
+
+#[test]
+fn copy_is_served_on_tick() {
+    let Some((mut f, id, surface)) = capture_fixture() else {
+        return;
+    };
+    let o = f.client(id).output("stream");
+    assert!(
+        f.hecate()
+            .hecate
+            .virtual_outputs
+            .by_name("stream")
+            .unwrap()
+            .last_capture_request
+            .is_none(),
+        "nothing captured yet"
+    );
+
+    // Plain copy: not ready until a tick, even though the scene is idle (no damage).
+    for round in 0..2 {
+        let frame = f.client(id).state.capture_output(&o, false);
+        f.double_roundtrip(id);
+        let buf = f.client(id).state.capture_buffer(&frame);
+        frame.copy(&buf.buffer);
+        f.double_roundtrip(id);
+        f.dispatch();
+        f.double_roundtrip(id);
+        let info = f.client(id).state.copy_frame(&frame);
+        assert!(
+            !info.ready && !info.failed,
+            "round {round}, before the tick: {info:?}"
+        );
+        tick(&mut f);
+        f.double_roundtrip(id);
+        let info = f.client(id).state.copy_frame(&frame);
+        assert!(
+            info.ready && !info.failed,
+            "round {round}, after the tick: {info:?}"
+        );
+        assert_eq!(buf.rgb(200, 150), [255, 0, 0], "round {round}");
+        assert!(info.damage.is_empty(), "a plain copy carries no damage events");
+    }
+    assert!(
+        f.hecate()
+            .hecate
+            .virtual_outputs
+            .by_name("stream")
+            .unwrap()
+            .last_capture_request
+            .is_some()
+    );
+
+    // copy_with_damage keeps its meaning, driven by ticks: the plain copies above already
+    // showed this scene, so it waits through idle ticks until something changes.
+    let frame = f.client(id).state.capture_output(&o, false);
+    f.double_roundtrip(id);
+    let buf = f.client(id).state.capture_buffer(&frame);
+    frame.copy_with_damage(&buf.buffer);
+    f.double_roundtrip(id);
+    for _ in 0..3 {
+        tick(&mut f);
+        f.double_roundtrip(id);
+    }
+    assert!(
+        !f.client(id).state.copy_frame(&frame).ready,
+        "no damage, no frame"
+    );
+
+    // Repaint the window: the next tick delivers it.
+    let w = f.client(id).window(&surface);
+    w.attach_shm(100, 100, BLUE);
+    w.commit();
+    f.double_roundtrip(id);
+    tick(&mut f);
+    f.double_roundtrip(id);
+    let info = f.client(id).state.copy_frame(&frame);
+    assert!(info.ready, "frame after damage: {info:?}");
+    assert!(!info.damage.is_empty());
+    assert_eq!(buf.rgb(200, 150), [0, 0, 255], "new content");
+}
+
+#[test]
+fn virtual_input_does_not_wake() {
+    use crate::input::InputOrigin;
+
+    let mut f = manual();
+    let monitor = f.add_output("headless-1", (1920, 1080));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate()
+        .virtual_output_add("stream", 1280, 720, 60_000)
+        .unwrap();
+    assert!(f.hecate().hecate.output_state[&monitor].powered_off);
+    assert!(f.hecate().hecate.wake_outputs_on_input);
+
+    f.hecate().on_user_input(InputOrigin::Virtual);
+    assert!(f.hecate().hecate.output_state[&monitor].powered_off, "still off");
+    assert!(f.hecate().hecate.wake_outputs_on_input, "still armed");
+    assert!(f.hecate().hecate.virtual_outputs.by_name("stream").is_some());
+
+    f.hecate().on_user_input(InputOrigin::Physical);
+    assert!(!f.hecate().hecate.output_state[&monitor].powered_off);
+    assert!(!f.hecate().hecate.wake_outputs_on_input);
+    assert!(
+        f.hecate().hecate.virtual_outputs.by_name("stream").is_none(),
+        "a physical wake removes the virtual output"
+    );
+
+    // Not armed (monitors were on): a virtual output added at the desk is left alone.
+    f.hecate().virtual_output_add("desk", 1280, 720, 60_000).unwrap();
+    f.hecate().on_user_input(InputOrigin::Physical);
+    assert!(f.hecate().hecate.virtual_outputs.by_name("desk").is_some());
+}
+
+#[test]
+fn uinput_syspath() {
+    use crate::input::is_uinput_syspath;
+    use std::path::Path;
+
+    assert!(is_uinput_syspath(Path::new(
+        "/sys/devices/virtual/input/input23/event7"
+    )));
+    assert!(!is_uinput_syspath(Path::new(
+        "/sys/devices/virtual/misc/uhid/0005:046D:B023.0003/input/input24/event8"
+    )));
+    assert!(!is_uinput_syspath(Path::new(
+        "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0/input/input5/event4"
+    )));
+}
+
+#[test]
+fn motion_threshold() {
+    use crate::input::MotionWindow;
+
+    let t0 = Instant::now();
+    let ms = |n| t0 + Duration::from_millis(n);
+    let mut w = MotionWindow::default();
+    assert!(!w.add(4.0, ms(0)));
+    assert!(!w.add(5.0, ms(500)), "9 units in a second is not enough");
+    assert!(w.add(1.0, ms(900)), "10 units within a second is");
+
+    // Jitter spread over time never adds up: old travel leaves the window.
+    let mut w = MotionWindow::default();
+    for i in 0..20 {
+        assert!(!w.add(3.0, ms(i * 600)), "step {i}");
+    }
+    // One big move is enough on its own.
+    assert!(w.add(10.0, ms(20 * 600)));
 }

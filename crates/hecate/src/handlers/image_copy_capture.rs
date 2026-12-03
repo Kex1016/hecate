@@ -343,6 +343,14 @@ impl ImageCopyCaptureHandler for State {
             return;
         }
         s.pending_frame = Some(frame);
+        // Capture bookkeeping for virtual outputs (`captured_ms_ago`).
+        let source = s.session.source();
+        if let Some(CaptureTarget::Output(weak)) = target(&source)
+            && let Some(output) = weak.upgrade()
+            && let Some(v) = self.hecate.virtual_outputs.get_mut(&output)
+        {
+            v.last_capture_request = Some(crate::utils::monotonic_time());
+        }
     }
 
     fn frame_aborted(&mut self, frame: FrameRef) {
