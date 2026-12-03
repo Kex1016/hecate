@@ -1170,3 +1170,47 @@ fn motion_threshold() {
     // One big move is enough on its own.
     assert!(w.add(10.0, ms(20 * 600)));
 }
+
+#[test]
+fn physical_wake_restores_windows() {
+    use crate::input::InputOrigin;
+
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    let s2 = f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    w1.data().loc = (100, 100).into();
+    w2.data().loc = (1920 + 100, 100).into();
+    f.hecate().do_action(Action::Maximize, Some(w2.clone()));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s2, RED);
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let home_max = maximized_rect(&mut f, &b);
+    let before = [spot(&mut f, &w1), spot(&mut f, &w2)];
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    assert!(took_over(&mut f, "stream"));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s2, RED);
+
+    // Streamed input changes nothing; a key at the desk ends it all.
+    f.hecate().on_user_input(InputOrigin::Virtual);
+    assert!(took_over(&mut f, "stream"));
+    f.hecate().on_user_input(InputOrigin::Physical);
+    f.double_roundtrip(id);
+    assert!(f.hecate().hecate.wm.output_by_name("stream").is_none());
+    assert!(!f.hecate().hecate.output_state[&a].powered_off);
+    assert_eq!(
+        [spot(&mut f, &w1), spot(&mut f, &w2)],
+        before,
+        "every window back exactly"
+    );
+    assert_eq!(configured(&mut f, id, &s2), (home_max.size.w, home_max.size.h));
+    assert!(f.hecate().hecate.wm.barred.is_empty());
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
+}
