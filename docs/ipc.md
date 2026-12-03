@@ -38,6 +38,9 @@ debugging.
 | `"workspaces"`            | id, name, output (per_output mode), active, urgent, window ids |
 | `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `border_tint` (see below) |
 | `{"blobs": "status"}` / `{"blobs": {"enable": true}}` | the blob background: whether it is drawn, per output its cell size and blob count. `hecate msg blobs on\|off` sets the override (see [config.md](config.md#haiiro-look)) |
+| `{"output_virtual": {"add": {"name": "stream", "width": 2560, "height": 1440, "refresh_mhz": 119880}}}` | add a virtual output (an output with no monitor, drawn on a clock at that rate, for streaming), or change the mode of an existing one: the new output, with a `virtual` object (`refresh_mhz`, `took_over`, `captured_ms_ago`, `age_ms`). Not implemented yet: answers with an error until the virtual-output work lands |
+| `{"output_virtual": {"remove": {"name": "stream", "if_exists": true}}}` | remove it; an error `no virtual output NAME` unless `if_exists` |
+| `{"output_virtual": "list"}` | the virtual outputs only, shaped like `outputs` |
 | `"focused_window"`        | window or null                               |
 | `"keyboard_layouts"`      | names, current index                         |
 | `"layers"`                | layer-shell surfaces: namespace, layer, output, exclusive zone, keyboard mode |
