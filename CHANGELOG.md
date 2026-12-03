@@ -5,6 +5,11 @@
 - haiiro templates for zellij (`nix/haiiro/zellij/haiiro.kdl`: the themes `haiiro` and
   `haiiro-legacy`) and starship (`nix/haiiro/starship/starship.nix`: the `@ ~/path » ` prompt
   line). The module doesn't install them; see `docs/nix.md`.
+- `hecate msg output-virtual add|remove|list` and the `output_virtual` IPC request, with a
+  `virtual` object on `Output`: the interface for virtual outputs (outputs with no monitor, for
+  streaming). The compositor side is not there yet, so the commands answer "virtual outputs not
+  implemented yet". See `docs/ipc.md`.
+
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an
   `x` or a middle click closes one; a workspace strip on top switches workspaces and takes

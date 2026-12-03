@@ -244,6 +244,12 @@ impl State {
     }
 
     /// Handle a request without a socket (tests, internal callers).
+    /// `Request::OutputVirtual`. The one place the virtual-output work plugs in; until the
+    /// registry exists every form answers with this error.
+    fn ipc_output_virtual(&mut self, _request: ipc::OutputVirtual) -> Reply {
+        Reply::error("virtual outputs not implemented yet")
+    }
+
     pub fn ipc_request(&mut self, req: Request) -> Option<Reply> {
         self.ipc_handle(0, req)
     }
@@ -362,6 +368,7 @@ impl State {
                 }
             }
             Request::Blobs(request) => self.ipc_blobs(request),
+            Request::OutputVirtual(request) => self.ipc_output_virtual(request),
             Request::LogLevel(level) => {
                 tracing::info!("log level change requested: {level} (restart with HECATE_LOG to persist)");
                 Reply::unit()
