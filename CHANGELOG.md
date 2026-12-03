@@ -7,8 +7,11 @@
   line). The module doesn't install them; see `docs/nix.md`.
 - `hecate msg output-virtual add|remove|list` and the `output_virtual` IPC request, with a
   `virtual` object on `Output`: the interface for virtual outputs (outputs with no monitor, for
-  streaming). The compositor side is not there yet, so the commands answer "virtual outputs not
-  implemented yet". See `docs/ipc.md`.
+  streaming). Virtual outputs are drawn on a timerfd clock at the requested rate, listed by
+  wlr-output-management (disabling one removes it), and always On for wlr-output-power and
+  `power-off-outputs`. A plain wlr-screencopy `copy` on one is queued and answered at the next
+  tick, damage or not, so a stream's pace follows the output's clock (up to one frame of
+  latency); `captured_ms_ago` reports the last request. See `docs/ipc.md`.
 
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an
