@@ -69,8 +69,10 @@
     };
 
     # Fallback if Tailscale SSH sets none of those (a §12 check): remote mode's
-    # flag file (§5), shown only when ssh_only above stayed quiet.
+    # flag file (§5), shown only when ssh_only above stayed quiet. `when` is sh: starship
+    # runs it with $STARSHIP_SHELL otherwise, which is nu here.
     custom.remote_host = {
+        shell = [ "sh" ];
         when = ''test -e "$XDG_RUNTIME_DIR/cakeos-remote" && test -z "$SSH_CONNECTION$SSH_CLIENT$SSH_TTY"'';
         command = "uname -n";
         format = "[$output]($style) ";
