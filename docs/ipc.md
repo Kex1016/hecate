@@ -79,7 +79,7 @@ Actions the shell needs that aren't window management (all go through
 `{"action": ...}` like everything else): `switch_keyboard_layout
 next|prev|<index>`, `set_cursor_theme <name> <size>` (re-exports
 `XCURSOR_*` and updates the default cursor), `power_off_outputs` /
-`power_on_outputs` (same effect as wlr-output-power), `focus_output
+`power_on_outputs` (same effect as wlr-output-power; after `power_off_outputs`, physical input powers the outputs on again: a key, button, touch or wheel, or 10 units of pointer motion within a second from one device. Devices under `/sys/devices/virtual/input/` (uinput) never wake them, and a device whose path can't be resolved counts as physical. A wake also removes every virtual output), `focus_output
 <name>`, `move_cursor <x> <y>`.
 
 ### Border tints

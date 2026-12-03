@@ -599,3 +599,71 @@ fn copy_is_served_on_tick() {
     assert!(!info.damage.is_empty());
     assert_eq!(buf.rgb(200, 150), [0, 0, 255], "new content");
 }
+
+#[test]
+fn virtual_input_does_not_wake() {
+    use crate::input::InputOrigin;
+
+    let mut f = manual();
+    let monitor = f.add_output("headless-1", (1920, 1080));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate()
+        .virtual_output_add("stream", 1280, 720, 60_000)
+        .unwrap();
+    assert!(f.hecate().hecate.output_state[&monitor].powered_off);
+    assert!(f.hecate().hecate.wake_outputs_on_input);
+
+    f.hecate().on_user_input(InputOrigin::Virtual);
+    assert!(f.hecate().hecate.output_state[&monitor].powered_off, "still off");
+    assert!(f.hecate().hecate.wake_outputs_on_input, "still armed");
+    assert!(f.hecate().hecate.virtual_outputs.by_name("stream").is_some());
+
+    f.hecate().on_user_input(InputOrigin::Physical);
+    assert!(!f.hecate().hecate.output_state[&monitor].powered_off);
+    assert!(!f.hecate().hecate.wake_outputs_on_input);
+    assert!(
+        f.hecate().hecate.virtual_outputs.by_name("stream").is_none(),
+        "a physical wake removes the virtual output"
+    );
+
+    // Not armed (monitors were on): a virtual output added at the desk is left alone.
+    f.hecate().virtual_output_add("desk", 1280, 720, 60_000).unwrap();
+    f.hecate().on_user_input(InputOrigin::Physical);
+    assert!(f.hecate().hecate.virtual_outputs.by_name("desk").is_some());
+}
+
+#[test]
+fn uinput_syspath() {
+    use crate::input::is_uinput_syspath;
+    use std::path::Path;
+
+    assert!(is_uinput_syspath(Path::new(
+        "/sys/devices/virtual/input/input23/event7"
+    )));
+    assert!(!is_uinput_syspath(Path::new(
+        "/sys/devices/virtual/misc/uhid/0005:046D:B023.0003/input/input24/event8"
+    )));
+    assert!(!is_uinput_syspath(Path::new(
+        "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0/input/input5/event4"
+    )));
+}
+
+#[test]
+fn motion_threshold() {
+    use crate::input::MotionWindow;
+
+    let t0 = Instant::now();
+    let ms = |n| t0 + Duration::from_millis(n);
+    let mut w = MotionWindow::default();
+    assert!(!w.add(4.0, ms(0)));
+    assert!(!w.add(5.0, ms(500)), "9 units in a second is not enough");
+    assert!(w.add(1.0, ms(900)), "10 units within a second is");
+
+    // Jitter spread over time never adds up: old travel leaves the window.
+    let mut w = MotionWindow::default();
+    for i in 0..20 {
+        assert!(!w.add(3.0, ms(i * 600)), "step {i}");
+    }
+    // One big move is enough on its own.
+    assert!(w.add(10.0, ms(20 * 600)));
+}
