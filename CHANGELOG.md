@@ -12,6 +12,9 @@
   `power-off-outputs`. A plain wlr-screencopy `copy` on one is queued and answered at the next
   tick, damage or not, so a stream's pace follows the output's clock (up to one frame of
   latency); `captured_ms_ago` reports the last request. See `docs/ipc.md`.
+- After `power-off-outputs`, only physical input wakes the outputs (a key, button, touch or
+  wheel, or 10 units of pointer motion within a second); uinput devices (Sunshine, ydotool)
+  never do, and a physical wake removes every virtual output.
 
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an
