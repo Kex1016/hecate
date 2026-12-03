@@ -12,6 +12,9 @@
   `power-off-outputs`. A plain wlr-screencopy `copy` on one is queued and answered at the next
   tick, damage or not, so a stream's pace follows the output's clock (up to one frame of
   latency); `captured_ms_ago` reports the last request. See `docs/ipc.md`.
+  A virtual output added while every monitor is off takes over all windows (hidden workspaces
+  and minimized ones too) and keeps the pointer on itself; removing it puts every window,
+  workspace and the pointer back exactly. Added with a monitor on, it is just an extra output.
 - After `power-off-outputs`, only physical input wakes the outputs (a key, button, touch or
   wheel, or 10 units of pointer motion within a second); uinput devices (Sunshine, ydotool)
   never do, and a physical wake removes every virtual output.
