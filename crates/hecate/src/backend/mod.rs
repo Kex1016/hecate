@@ -230,6 +230,7 @@ impl Backend {
             b.set_output_powered(hecate, output, on);
         }
         hecate.output_power_state.mode_changed(output, on);
+        hecate.update_pointer_bars();
         if on {
             hecate.queue_redraw(output);
         }

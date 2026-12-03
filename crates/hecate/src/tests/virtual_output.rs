@@ -432,6 +432,509 @@ fn mode_parsing() {
     );
 }
 
+// ---------------------------------------------------------------- takeover and restore (§8a.8)
+
+use smithay::backend::input::{
+    Device, DeviceCapability, Event, InputBackend, InputEvent, InputTime, PointerMotionEvent, UnusedEvent,
+};
+use smithay::desktop::Window;
+use smithay::output::Output;
+use smithay::utils::{Logical, Point, Rectangle};
+
+use crate::config::action::{OutputRef, WorkspaceRef};
+use crate::wm::{Maximized, WindowExt, Wm};
+
+/// Where a window is, to compare before a takeover and after the restore.
+#[derive(Debug, PartialEq)]
+struct Spot {
+    loc: Point<i32, Logical>,
+    restore: Option<Rectangle<i32, Logical>>,
+    workspace_index: Option<usize>,
+    group: Option<String>,
+    minimized: bool,
+}
+
+fn spot(f: &mut Fixture, w: &Window) -> Spot {
+    let wm = &f.hecate().hecate.wm;
+    let d = w.data();
+    Spot {
+        loc: d.loc,
+        restore: d.restore,
+        workspace_index: wm.workspace_index(d.workspace),
+        group: wm.workspace(d.workspace).and_then(|ws| ws.output.clone()),
+        minimized: d.minimized,
+    }
+}
+
+/// The window mapped last.
+fn newest(f: &mut Fixture) -> Window {
+    f.windows().last().unwrap().clone()
+}
+
+/// The size in the last configure the client got.
+fn configured(
+    f: &mut Fixture,
+    id: super::client::ClientId,
+    surface: &wayland_client::protocol::wl_surface::WlSurface,
+) -> (i32, i32) {
+    f.client(id)
+        .window(surface)
+        .configures_received
+        .last()
+        .unwrap()
+        .1
+        .size
+}
+
+fn maximized_rect(f: &mut Fixture, output: &Output) -> Rectangle<i32, Logical> {
+    f.hecate().maximized_rect(output, Maximized::Both, None)
+}
+
+fn took_over(f: &mut Fixture, name: &str) -> bool {
+    f.hecate()
+        .hecate
+        .virtual_outputs
+        .by_name(name)
+        .is_some_and(|v| v.takeover.is_some())
+}
+
+fn active_index(f: &mut Fixture, output: &Output) -> Option<usize> {
+    let wm = &f.hecate().hecate.wm;
+    wm.workspace_index(wm.active_workspace_id(output))
+}
+
+#[test]
+fn takeover_and_restore_global() {
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    let s3 = f.map_window(id, (500, 400), RED, None);
+    let w3 = newest(&mut f);
+    f.map_window(id, (350, 250), RED, None);
+    let w4 = newest(&mut f);
+    f.map_window(id, (320, 240), RED, None);
+    let w5 = newest(&mut f);
+    w1.data().loc = (100, 100).into();
+    w2.data().loc = (1920 + 600, 300).into(); // on the second monitor
+    w4.data().loc = (900, 500).into();
+    w5.data().loc = (1920 + 50, 400).into();
+    // w3 maximized on the first monitor, w4 on a hidden workspace, w5 minimized.
+    f.hecate().do_action(Action::Maximize, Some(w3.clone()));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s3, RED);
+    f.hecate()
+        .do_action(Action::MoveToWorkspace(WorkspaceRef::Index(2)), Some(w4.clone()));
+    f.hecate().do_action(Action::Minimize, Some(w5.clone()));
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let home_max = maximized_rect(&mut f, &a);
+    assert_eq!(f.hecate().hecate.wm.window_rect(&w3), home_max);
+    let windows = [&w1, &w2, &w3, &w4, &w5];
+    let before: Vec<Spot> = windows.iter().map(|w| spot(&mut f, w)).collect();
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&w2), Some(&b));
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    let out = ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    assert_eq!(out["virtual"]["took_over"], true, "{out}");
+    let v = f.hecate().hecate.wm.output_by_name("stream").unwrap().clone();
+    let vgeo = Wm::output_geometry(&v);
+    f.double_roundtrip(id);
+    let v_max = maximized_rect(&mut f, &v);
+    assert_eq!(
+        configured(&mut f, id, &s3),
+        (v_max.size.w, v_max.size.h),
+        "maximized fills it"
+    );
+    f.ack_and_resize(id, &s3, RED);
+
+    for (i, w) in windows.iter().enumerate() {
+        let rect = f.hecate().hecate.wm.window_rect(w);
+        assert!(
+            vgeo.contains_rect(rect),
+            "window {i} at {rect:?} is outside {vgeo:?}"
+        );
+    }
+    assert_eq!(f.hecate().hecate.wm.window_rect(&w3), v_max);
+    assert_eq!(w4.data().workspace, before_ws(&mut f, 2), "hidden workspace kept");
+    assert!(w5.data().minimized, "minimized kept");
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&v));
+    assert!(
+        vgeo.to_f64().contains(f.hecate().hecate.pointer_location),
+        "pointer on it"
+    );
+    let focused = f.focused().expect("a window has focus");
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&focused), Some(&v));
+
+    // Opened while streamed: ends up on the monitor that had focus.
+    f.map_window(id, (200, 200), RED, None);
+    let w6 = newest(&mut f);
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&w6), Some(&v));
+
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    f.double_roundtrip(id);
+    let after: Vec<Spot> = windows.iter().map(|w| spot(&mut f, w)).collect();
+    assert_eq!(after, before, "every window back exactly");
+    assert_eq!(
+        configured(&mut f, id, &s3),
+        (home_max.size.w, home_max.size.h),
+        "maximized window re-fitted at home"
+    );
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&w6), Some(&a));
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
+    assert!(f.hecate().hecate.wm.barred.is_empty());
+}
+
+/// The id of the global workspace at a 1-based index.
+fn before_ws(f: &mut Fixture, index: usize) -> u64 {
+    f.hecate().hecate.wm.workspaces[index - 1].id
+}
+
+fn per_output_case(kind: &str) {
+    let mut f = Fixture::with_toml(&format!(
+        "[workspaces]\nscope = \"per_output\"\nkind = \"{kind}\"\ncount = 4"
+    ));
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+
+    // a: w1 on 1, w3 on 3, active 2. b: w2 maximized on 1, w4 minimized on 2, active 1.
+    // (In `auto` kind an empty workspace in the middle only stays while it is active.)
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.hecate()
+        .do_action(Action::Workspace(WorkspaceRef::Index(2)), None);
+    f.map_window(id, (500, 350), RED, None);
+    let w3 = newest(&mut f);
+    f.hecate()
+        .do_action(Action::MoveToWorkspace(WorkspaceRef::Index(3)), Some(w3.clone()));
+    f.hecate().hecate.wm.focused_output = Some(b.clone());
+    let s2 = f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    f.map_window(id, (320, 240), RED, None);
+    let w4 = newest(&mut f);
+    assert_eq!(f.hecate().hecate.wm.output_for_window(&w2), Some(&b));
+    f.hecate()
+        .do_action(Action::MoveToWorkspace(WorkspaceRef::Index(2)), Some(w4.clone()));
+    f.hecate().do_action(Action::Minimize, Some(w4.clone()));
+    f.hecate().do_action(Action::Maximize, Some(w2.clone()));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s2, RED);
+    let home_max = maximized_rect(&mut f, &b);
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+
+    let windows = [&w1, &w2, &w3, &w4];
+    let before: Vec<Spot> = windows.iter().map(|w| spot(&mut f, w)).collect();
+    assert_eq!(
+        before
+            .iter()
+            .map(|s| (s.group.as_deref().unwrap(), s.workspace_index.unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("headless-1", 1),
+            ("headless-2", 1),
+            ("headless-1", 3),
+            ("headless-2", 2)
+        ],
+        "set-up"
+    );
+    assert_eq!(active_index(&mut f, &a), Some(2));
+    assert_eq!(active_index(&mut f, &b), Some(1));
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    let out = ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    assert_eq!(out["virtual"]["took_over"], true, "{out}");
+    let v = f.hecate().hecate.wm.output_by_name("stream").unwrap().clone();
+    let vgeo = Wm::output_geometry(&v);
+    f.double_roundtrip(id);
+    let v_max = maximized_rect(&mut f, &v);
+    assert_eq!(configured(&mut f, id, &s2), (v_max.size.w, v_max.size.h));
+    f.ack_and_resize(id, &s2, RED);
+
+    let during: Vec<(Option<String>, Option<usize>)> = windows
+        .iter()
+        .map(|w| {
+            let s = spot(&mut f, w);
+            (s.group, s.workspace_index)
+        })
+        .collect();
+    let on_v = |i| (Some("stream".to_string()), Some(i));
+    assert_eq!(
+        during,
+        [on_v(1), on_v(1), on_v(3), on_v(2)],
+        "same indices on the virtual output"
+    );
+    for (i, w) in windows.iter().enumerate() {
+        let rect = f.hecate().hecate.wm.window_rect(w);
+        assert!(
+            vgeo.contains_rect(rect),
+            "window {i} at {rect:?} is outside {vgeo:?}"
+        );
+    }
+    assert_eq!(
+        active_index(&mut f, &v),
+        Some(2),
+        "the focused monitor's active index"
+    );
+    assert_eq!(f.hecate().hecate.wm.window_rect(&w2), v_max);
+    assert!(w4.data().minimized);
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&v));
+
+    // Switching workspaces on the virtual output while streamed is undone by the restore.
+    f.hecate()
+        .do_action(Action::Workspace(WorkspaceRef::Index(1)), None);
+
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    f.double_roundtrip(id);
+    let after: Vec<Spot> = windows.iter().map(|w| spot(&mut f, w)).collect();
+    assert_eq!(after, before, "every window back exactly");
+    assert_eq!(active_index(&mut f, &a), Some(2), "active indices kept");
+    assert_eq!(active_index(&mut f, &b), Some(1));
+    assert_eq!(configured(&mut f, id, &s2), (home_max.size.w, home_max.size.h));
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
+    assert!(
+        f.hecate()
+            .hecate
+            .wm
+            .workspaces
+            .iter()
+            .all(|ws| ws.output.as_deref() != Some("stream")),
+        "the virtual output's workspaces are gone"
+    );
+}
+
+#[test]
+fn takeover_and_restore_per_output() {
+    per_output_case("fixed");
+}
+
+#[test]
+fn takeover_and_restore_per_output_auto() {
+    per_output_case("auto");
+}
+
+#[test]
+fn no_takeover_with_monitors_on() {
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    w2.data().loc = (1920 + 100, 100).into();
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let before = [spot(&mut f, &w1), spot(&mut f, &w2)];
+    let pointer = f.hecate().hecate.pointer_location;
+
+    // One monitor off is not remote mode either.
+    let st = f.hecate().hecate.output_state.get_mut(&b).unwrap();
+    st.powered_off = true;
+    let out = ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    assert_eq!(out["virtual"]["took_over"], false);
+    assert_eq!(out["logical"]["x"], 1920 + 1280, "placed right of the monitors");
+    assert_eq!(
+        [spot(&mut f, &w1), spot(&mut f, &w2)],
+        before,
+        "windows untouched"
+    );
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
+    assert_eq!(f.hecate().hecate.pointer_location, pointer);
+    assert!(f.hecate().hecate.wm.barred.is_empty());
+
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    assert_eq!([spot(&mut f, &w1), spot(&mut f, &w2)], before);
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
+}
+
+#[test]
+fn second_virtual_output_does_not_take_over_again() {
+    let mut f = manual();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    let before = spot(&mut f, &w1);
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    let out = ok(f.hecate().ipc_request(add("other", 1280, 720, 60_000)));
+    assert_eq!(out["virtual"]["took_over"], false);
+    assert!(took_over(&mut f, "stream"));
+    // Removing the bystander changes nothing; removing the one that took over restores.
+    ok(f.hecate().ipc_request(remove("other", false)));
+    assert!(took_over(&mut f, "stream"));
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    assert_eq!(spot(&mut f, &w1), before);
+}
+
+#[test]
+fn unplugged_home_goes_to_the_focused_output() {
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    w2.data().loc = (1920 + 100, 100).into();
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let before = spot(&mut f, &w1);
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    // While streamed, the second monitor goes away.
+    f.hecate().hecate.remove_output(&b);
+    f.hecate().hecate.wm.refresh();
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    assert_eq!(spot(&mut f, &w1), before);
+    let rect = f.hecate().hecate.wm.window_rect(&w2);
+    assert!(
+        Wm::output_geometry(&a).contains_rect(rect),
+        "window of the unplugged monitor moved to the focused one: {rect:?}"
+    );
+}
+
+/// A uinput pointer, the way Moonlight's mouse reaches hecate.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TestPointer;
+
+impl Device for TestPointer {
+    fn id(&self) -> String {
+        "test-pointer".into()
+    }
+    fn name(&self) -> String {
+        "test pointer".into()
+    }
+    fn has_capability(&self, capability: DeviceCapability) -> bool {
+        capability == DeviceCapability::Pointer
+    }
+    fn usb_id(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn syspath(&self) -> Option<std::path::PathBuf> {
+        Some("/sys/devices/virtual/input/input99/event99".into())
+    }
+}
+
+#[derive(Debug)]
+struct TestInput;
+
+#[derive(Debug)]
+struct Motion(f64, f64);
+
+impl Event<TestInput> for Motion {
+    fn time(&self) -> InputTime {
+        InputTime::from_millis(1)
+    }
+    fn device(&self) -> TestPointer {
+        TestPointer
+    }
+}
+
+impl PointerMotionEvent<TestInput> for Motion {
+    fn delta_x(&self) -> f64 {
+        self.0
+    }
+    fn delta_y(&self) -> f64 {
+        self.1
+    }
+    fn delta_x_unaccel(&self) -> f64 {
+        self.0
+    }
+    fn delta_y_unaccel(&self) -> f64 {
+        self.1
+    }
+}
+
+impl InputBackend for TestInput {
+    type Device = TestPointer;
+    type KeyboardKeyEvent = UnusedEvent;
+    type PointerAxisEvent = UnusedEvent;
+    type PointerButtonEvent = UnusedEvent;
+    type PointerMotionEvent = Motion;
+    type PointerMotionAbsoluteEvent = UnusedEvent;
+    type GestureSwipeBeginEvent = UnusedEvent;
+    type GestureSwipeUpdateEvent = UnusedEvent;
+    type GestureSwipeEndEvent = UnusedEvent;
+    type GesturePinchBeginEvent = UnusedEvent;
+    type GesturePinchUpdateEvent = UnusedEvent;
+    type GesturePinchEndEvent = UnusedEvent;
+    type GestureHoldBeginEvent = UnusedEvent;
+    type GestureHoldEndEvent = UnusedEvent;
+    type TouchDownEvent = UnusedEvent;
+    type TouchUpEvent = UnusedEvent;
+    type TouchMotionEvent = UnusedEvent;
+    type TouchCancelEvent = UnusedEvent;
+    type TouchFrameEvent = UnusedEvent;
+    type TabletToolAxisEvent = UnusedEvent;
+    type TabletToolProximityEvent = UnusedEvent;
+    type TabletToolTipEvent = UnusedEvent;
+    type TabletToolButtonEvent = UnusedEvent;
+    type SwitchToggleEvent = UnusedEvent;
+    type SpecialEvent = ();
+}
+
+fn move_pointer(f: &mut Fixture, dx: f64, dy: f64) -> Point<f64, Logical> {
+    f.hecate()
+        .process_input_event(InputEvent::<TestInput>::PointerMotion {
+            event: Motion(dx, dy),
+        });
+    f.hecate().hecate.pointer_location
+}
+
+#[test]
+fn pointer_confined_during_takeover() {
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    f.add_output("headless-2", (1280, 720));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    // Remote input never lights the monitors; keep them dark whatever wakes on input.
+    f.hecate().hecate.wake_outputs_on_input = false;
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    let v = f.hecate().hecate.wm.output_by_name("stream").unwrap().clone();
+    let vgeo = Wm::output_geometry(&v).to_f64();
+    assert_eq!(f.hecate().hecate.wm.barred.len(), 2);
+
+    // -1000 would land on the second monitor; the big ones leave every output.
+    for (dx, dy) in [(-1000., 0.), (-1000., -100.), (0., -10_000.), (10_000., 10_000.)] {
+        let p = move_pointer(&mut f, dx, dy);
+        assert!(vgeo.contains(p), "({dx}, {dy}) left the virtual output: {p:?}");
+    }
+    // Nothing can send focus or the pointer onto a dark monitor either.
+    let wm = &f.hecate().hecate.wm;
+    assert_eq!(wm.output_at((100., 100.).into()), None);
+    assert_eq!(wm.resolve_output(&v, "left"), None);
+    assert_eq!(wm.resolve_output(&v, "next"), Some(v.clone()));
+    assert_eq!(wm.resolve_output(&v, "headless-1"), None);
+    f.hecate()
+        .do_action(Action::FocusOutput(OutputRef("left".into())), None);
+    assert!(vgeo.contains(f.hecate().hecate.pointer_location));
+
+    // A monitor that comes back on is reachable again.
+    f.hecate().do_action(Action::PowerOnOutputs, None);
+    assert!(f.hecate().hecate.wm.barred.is_empty());
+    let center = vgeo.loc + vgeo.size.downscale(2.).to_point();
+    f.hecate().warp_pointer(center);
+    let p = move_pointer(&mut f, -1000., 0.);
+    assert!(!vgeo.contains(p), "back on the monitors: {p:?}");
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate().hecate.wake_outputs_on_input = false;
+    assert_eq!(f.hecate().hecate.wm.barred.len(), 2);
+
+    ok(f.hecate().ipc_request(remove("stream", false)));
+    assert!(f.hecate().hecate.wm.barred.is_empty(), "free after the restore");
+    let p = move_pointer(&mut f, -10_000., -10_000.);
+    assert!(Wm::output_geometry(&a).to_f64().contains(p), "{p:?}");
+}
+
 // ---- screencopy on a virtual output (plan 8a.5) ----
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -666,4 +1169,48 @@ fn motion_threshold() {
     }
     // One big move is enough on its own.
     assert!(w.add(10.0, ms(20 * 600)));
+}
+
+#[test]
+fn physical_wake_restores_windows() {
+    use crate::input::InputOrigin;
+
+    let mut f = manual();
+    let a = f.add_output("headless-1", (1920, 1080));
+    let b = f.add_output("headless-2", (1280, 720));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let w1 = newest(&mut f);
+    let s2 = f.map_window(id, (300, 200), RED, None);
+    let w2 = newest(&mut f);
+    w1.data().loc = (100, 100).into();
+    w2.data().loc = (1920 + 100, 100).into();
+    f.hecate().do_action(Action::Maximize, Some(w2.clone()));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s2, RED);
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let home_max = maximized_rect(&mut f, &b);
+    let before = [spot(&mut f, &w1), spot(&mut f, &w2)];
+
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    ok(f.hecate().ipc_request(add("stream", 1280, 720, 60_000)));
+    assert!(took_over(&mut f, "stream"));
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &s2, RED);
+
+    // Streamed input changes nothing; a key at the desk ends it all.
+    f.hecate().on_user_input(InputOrigin::Virtual);
+    assert!(took_over(&mut f, "stream"));
+    f.hecate().on_user_input(InputOrigin::Physical);
+    f.double_roundtrip(id);
+    assert!(f.hecate().hecate.wm.output_by_name("stream").is_none());
+    assert!(!f.hecate().hecate.output_state[&a].powered_off);
+    assert_eq!(
+        [spot(&mut f, &w1), spot(&mut f, &w2)],
+        before,
+        "every window back exactly"
+    );
+    assert_eq!(configured(&mut f, id, &s2), (home_max.size.w, home_max.size.h));
+    assert!(f.hecate().hecate.wm.barred.is_empty());
+    assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&a));
 }
