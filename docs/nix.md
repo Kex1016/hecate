@@ -209,6 +209,25 @@ square corners):
   Reduce Motion setting can stay off. It names the VGA faces through `local()` (the 2x cut is its
   bold), so the haiiro fonts must be installed.
 
+- **zellij and starship** (not installed by the module): `nix/haiiro/zellij/haiiro.kdl` defines
+  the themes `haiiro` (zellij 0.42+) and `haiiro-legacy` (older zellij), and
+  `nix/haiiro/starship/starship.nix` is a plain attrset of starship settings for the haiiro prompt
+  line, `@ ~/path » `. Wire them with Home Manager:
+
+  ```nix
+  xdg.configFile."zellij/themes/haiiro.kdl".source = "${hecate}/nix/haiiro/zellij/haiiro.kdl";
+  programs.zellij.settings = {
+    theme = "haiiro"; # "haiiro-legacy" before zellij 0.42
+    simplified_ui = true; # the powerline arrows are not in IBM VGA or Unifont
+    ui.pane_frames.rounded_corners = false;
+  };
+  programs.starship.settings = import "${hecate}/nix/haiiro/starship/starship.nix";
+  ```
+
+  Both use literal Rosé Pine hex colours, so the terminal must support truecolor (kitty and foot
+  do). Don't wrap the starship attrset in `mkDefault`: another plain definition would then drop
+  all of it.
+
 - **Cider** (not installed by the module): `nix/haiiro/cider/` has `theme.yml` and `main.css` (the whole
   theme, fonts inlined), `settings.json` (the Cider settings it needs) and a README with the steps.
   Cider is a Flatpak, and its sandbox cannot follow a symlink into `/nix/store`, so the two theme

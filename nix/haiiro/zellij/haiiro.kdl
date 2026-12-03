@@ -1,0 +1,38 @@
+// haiiro for zellij: Rosé Pine (main), mapped like kitty.conf / foot.ini.
+// `haiiro` is the 0.42+ component format (selected frame foam, the rest muted);
+// `haiiro-legacy` is the palette format for older zellij.
+themes {
+    haiiro-legacy {
+        fg "#e0def4"
+        bg "#191724"
+        black "#26233a"
+        red "#eb6f92"
+        green "#31748f"
+        yellow "#f6c177"
+        blue "#9ccfd8"
+        magenta "#c4a7e7"
+        cyan "#ebbcba"
+        white "#e0def4"
+        orange "#f6c177"
+    }
+    haiiro {
+        text_unselected { base "#e0def4"; background "#191724"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        text_selected   { base "#e0def4"; background "#26233a"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        ribbon_unselected { base "#6e6a86"; background "#191724"; emphasis_0 "#eb6f92"; emphasis_1 "#e0def4"; emphasis_2 "#c4a7e7"; emphasis_3 "#9ccfd8"; }
+        ribbon_selected   { base "#e0def4"; background "#26233a"; emphasis_0 "#eb6f92"; emphasis_1 "#f6c177"; emphasis_2 "#c4a7e7"; emphasis_3 "#9ccfd8"; }
+        table_title           { base "#9ccfd8"; background "#191724"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        table_cell_unselected { base "#e0def4"; background "#191724"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        table_cell_selected   { base "#e0def4"; background "#26233a"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        list_unselected { base "#e0def4"; background "#191724"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        list_selected   { base "#e0def4"; background "#26233a"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#31748f"; emphasis_3 "#c4a7e7"; }
+        frame_selected    { base "#9ccfd8"; background "#191724"; emphasis_0 "#f6c177"; emphasis_1 "#9ccfd8"; emphasis_2 "#c4a7e7"; emphasis_3 "#eb6f92"; }
+        frame_highlight   { base "#f6c177"; background "#191724"; emphasis_0 "#f6c177"; emphasis_1 "#f6c177"; emphasis_2 "#f6c177"; emphasis_3 "#f6c177"; }
+        frame_unselected  { base "#403d52"; background "#191724"; emphasis_0 "#6e6a86"; emphasis_1 "#6e6a86"; emphasis_2 "#6e6a86"; emphasis_3 "#6e6a86"; }
+        exit_code_success { base "#31748f"; background "#191724"; emphasis_0 "#31748f"; emphasis_1 "#31748f"; emphasis_2 "#31748f"; emphasis_3 "#31748f"; }
+        exit_code_error   { base "#eb6f92"; background "#191724"; emphasis_0 "#eb6f92"; emphasis_1 "#eb6f92"; emphasis_2 "#eb6f92"; emphasis_3 "#eb6f92"; }
+        multiplayer_user_colors {
+            player_1 "#eb6f92"; player_2 "#9ccfd8"; player_3 "#f6c177"; player_4 "#c4a7e7"; player_5 "#31748f"
+            player_6 "#ebbcba"; player_7 "#e0def4"; player_8 "#908caa"; player_9 "#6e6a86"; player_10 "#403d52"
+        }
+    }
+}
