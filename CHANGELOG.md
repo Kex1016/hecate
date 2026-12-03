@@ -15,9 +15,23 @@
   A virtual output added while every monitor is off takes over all windows (hidden workspaces
   and minimized ones too) and keeps the pointer on itself; removing it puts every window,
   workspace and the pointer back exactly. Added with a monitor on, it is just an extra output.
-- After `power-off-outputs`, only physical input wakes the outputs (a key, button, touch or
-  wheel, or 10 units of pointer motion within a second); uinput devices (Sunshine, ydotool)
-  never do, and a physical wake removes every virtual output.
+  Sunshine's absolute mouse moves the pointer on the streamed virtual output, never on a dark
+  monitor. Windows go back relative to where their monitor is now (one unplugged and added
+  again meanwhile lands elsewhere), wait on another monitor while theirs is gone, and wait for
+  the first output added when none is left; a monitor added during a takeover stays off, and
+  virtual outputs move right to make room for it. Names a monitor could get (`DP-3`) are
+  refused.
+- After `power-off-outputs`, only physical input wakes the outputs (a key, button, touch,
+  wheel, touchpad gesture or pen coming into proximity, or 10 units of pointer motion within a
+  second); uinput devices (Sunshine, ydotool) never do. A physical wake removes the virtual
+  outputs added while every monitor was off; one added with a monitor on stays.
+- Powered-off outputs no longer answer frame callbacks on every redraw (an animated layer on
+  a dark monitor spun as fast as it could); their surfaces get the 1 s fallback, layers and
+  lock surfaces included.
+- `per_output` workspaces: unplugging the last monitor no longer drops its windows; the next
+  output added takes them.
+- wlr-screencopy: a damage-tracked copy of one output no longer holds back copies of another
+  output queued after it on the same manager.
 
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an

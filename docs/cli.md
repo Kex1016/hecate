@@ -107,4 +107,4 @@ ones:
 | `hecate msg exit` | quit the session cleanly (stops `graphical-session.target`, with `hecate-session.target` and the units that are part of it) |
 | `kill -TERM <hecate pid>` (or SIGINT) | the same: ends the session cleanly, the last frame left on screen |
 | `hecate msg spawn -- <cmd...>` | run a command with the compositor's environment (`WAYLAND_DISPLAY`, `DISPLAY`, ...) |
-| `hecate msg action power_off_outputs` / `power_on_outputs` | DPMS all outputs (idle scripts); physical input turns them back on (a key, button, touch or wheel, or 10 units of pointer motion within a second; uinput devices such as Sunshine and ydotool don't count), and removes every virtual output |
+| `hecate msg action power_off_outputs` / `power_on_outputs` | DPMS all outputs (idle scripts); physical input turns them back on (a key, button, touch, wheel, touchpad gesture or pen coming into proximity, or 10 units of pointer motion within a second; uinput devices such as Sunshine and ydotool don't count), and removes the virtual outputs added while every monitor was off (a virtual output added with a monitor on stays) |
