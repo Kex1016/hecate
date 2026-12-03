@@ -244,7 +244,7 @@ pub struct VirtualMode {
     pub refresh_mhz: u32,
 }
 
-fn parse_virtual_mode(s: &str) -> Result<VirtualMode, String> {
+pub(crate) fn parse_virtual_mode(s: &str) -> Result<VirtualMode, String> {
     let bad = || format!("`{s}` is not <W>x<H> or <W>x<H>@<Hz> (for example 2560x1440@119.88)");
     let (w, h, hz) = crate::config::load::parse_mode(s).ok_or_else(bad)?;
     let hz = hz.unwrap_or(60.0);

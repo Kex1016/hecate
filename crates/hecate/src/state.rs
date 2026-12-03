@@ -163,6 +163,8 @@ pub struct Hecate {
     pub popups: PopupManager,
     pub wm: Wm,
     pub output_state: HashMap<Output, OutputState>,
+    /// Outputs with no monitor, drawn on their own clock (`hecate msg output-virtual`).
+    pub virtual_outputs: crate::virtual_output::VirtualOutputs,
     /// Outputs changed; output-management needs to resend heads.
     pub output_heads_dirty: bool,
     pub satellite: Option<crate::xwayland::Satellite>,
@@ -575,6 +577,7 @@ impl Hecate {
             seat,
             popups: PopupManager::default(),
             output_state: HashMap::new(),
+            virtual_outputs: Default::default(),
             output_heads_dirty: true,
             satellite: None,
             wake_outputs_on_input: false,
@@ -645,7 +648,7 @@ impl Hecate {
         let now = crate::utils::monotonic_time();
         if submitted && let Some(st) = self.output_state.get_mut(output) {
             st.frame_stats.submitted(now, now.saturating_sub(started));
-            if !backend.waits_for_vblank() {
+            if !backend.waits_for_vblank(output) {
                 // No vblank to wait for: the frame is done now.
                 let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1);
                 st.frame_stats
@@ -657,7 +660,7 @@ impl Hecate {
         }
         if let Some(state) = self.output_state.get_mut(output) {
             if submitted {
-                state.waiting_for_vblank = backend.waits_for_vblank();
+                state.waiting_for_vblank = backend.waits_for_vblank(output);
             }
             state.frame_callback_sequence = state.frame_callback_sequence.wrapping_add(1);
             if state.animations_running {
