@@ -50,12 +50,14 @@ Singleton {
     // "off". librepods does that to AirPods when it thinks both buds left the
     // ears, and nothing turns it back on unless its ear detection sees them go
     // in again. Listed so a click can bring the sink back (wakeOutput).
-    function hasNode(address): bool {
+    // Only sinks count: WirePlumber keeps a bluez_input source (its headset
+    // autoswitch loopback) around even while the card has no output.
+    function hasSink(address): bool {
         const a = address.toUpperCase();
-        return Pipewire.nodes.values.some(node => (node.properties?.["api.bluez5.address"] ?? "").toUpperCase() === a);
+        return root.outputDevices.some(node => (node.properties?.["api.bluez5.address"] ?? "").toUpperCase() === a);
     }
     readonly property list<var> sleepingOutputs: Bluetooth.devices.values.filter(d => {
-        return (d.connected || d.batteryAvailable) && (d.icon ?? "").startsWith("audio") && !!d.address && !root.hasNode(d.address);
+        return (d.connected || d.batteryAvailable) && (d.icon ?? "").startsWith("audio") && !!d.address && !root.hasSink(d.address);
     })
     // address whose sink becomes the default as soon as it shows up
     property string pendingDefault: ""
