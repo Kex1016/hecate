@@ -1,0 +1,25 @@
+[package]
+name = "spike-gpui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of hecate's workspace: a throwaway spike with its own lock.
+[workspace]
+exclude = ["zed"]
+
+[dependencies]
+# Zed's gpui at v1.30.2, the newest tag nixpkgs' rustc (1.98) builds; the same pin as the
+# Attic appliance. `fetch-zed.sh` checks it out into ./zed with patches/ applied.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "610ea4b8de1c6e887f03563f067278002f41256e" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "610ea4b8de1c6e887f03563f067278002f41256e", default-features = false, features = ["wayland"] }
+unicode-segmentation = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# The session-lock patch (patches/session-lock.patch) lives in gpui and gpui_linux.
+[patch."https://github.com/zed-industries/zed"]
+gpui = { path = "zed/crates/gpui" }
+gpui_linux = { path = "zed/crates/gpui_linux" }
+
+[profile.release]
+debug = "line-tables-only"

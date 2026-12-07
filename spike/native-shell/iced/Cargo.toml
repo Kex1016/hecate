@@ -1,0 +1,18 @@
+[package]
+name = "spike-iced"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of hecate's workspace: a throwaway spike with its own lock.
+[workspace]
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "crisp", "tokio", "advanced"] }
+iced_layershell = { version = "0.19", default-features = false }
+iced_sessionlock = "0.19"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tokio = { version = "1", features = ["time"] }
+
+[profile.release]
+debug = "line-tables-only"

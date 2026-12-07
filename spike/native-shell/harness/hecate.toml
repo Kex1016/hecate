@@ -1,0 +1,15 @@
+# headless hecate for the N1 measurements: two 1920x1080 outputs side by side, nothing animated
+[splash]
+enable = false
+
+[animations]
+enable = false
+
+[background.blobs]
+enable = false
+
+[outputs.headless-1]
+position = [0, 0]
+
+[outputs.headless-2]
+position = [1920, 0]
