@@ -6,8 +6,8 @@ use haiiro_iced::iced;
 use haiiro_iced::press::{Status as PressStatus, press};
 use haiiro_iced::tokens::Role;
 use haiiro_iced::{
-    Frame, Ink, InkButton, Pixelate, Slider, TextInput, badge, body, caption, deco, dith, hr, label, scroll,
-    segmented, text,
+    Frame, Ink, InkButton, Pixelate, Slider, TextInput, badge, body, caption, deco, dith, hr, label, rich,
+    scroll, seg, segmented, text,
 };
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack};
@@ -223,10 +223,8 @@ fn slider_row<'a>(
     };
     let head = row![
         text(Role::Code, name.to_owned()),
-        text(Role::Caption, detail)
-            .ink(Ink::Muted)
-            .truncate()
-            .width(Length::Fill),
+        text(Role::Caption, detail).ink(Ink::Muted).truncate(),
+        Space::new().width(Length::Fill),
         text(Role::Code, number).ink(Ink::InkMuted),
     ]
     .spacing(8);
@@ -344,40 +342,42 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
             .width(Length::Fill),
         caption(age(n.time, q.now_ms)).ink(Ink::Muted),
     ]);
+    // sender: message, or whichever of the two there is
     let summary = plain(&n.summary);
     let body_text = plain(&n.body);
-    if !summary.is_empty() {
-        c = c.push(
-            text(Role::Body, summary)
-                .ink(Ink::Pine)
-                .truncate()
-                .width(Length::Fill),
-        );
+    let is_path = body_text.starts_with(['~', '/']) && !body_text.contains(char::is_whitespace);
+    let body_ink = if is_path { Ink::Iris } else { Ink::Text };
+    let line = match (summary.is_empty(), body_text.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some(vec![seg(clip_body(&body_text), body_ink)]),
+        (false, true) => Some(vec![seg(summary, Ink::Text)]),
+        (false, false) => Some(vec![
+            seg(summary, Ink::Pine),
+            seg(": ", Ink::Text),
+            seg(clip_body(&body_text), body_ink),
+        ]),
+    };
+    if let Some(line) = line {
+        c = c.push(rich(line));
     }
-    if !body_text.is_empty() {
-        let is_path = body_text.starts_with(['~', '/']) && !body_text.contains(char::is_whitespace);
-        c = c.push(
-            body(clip_body(&body_text))
-                .ink(if is_path { Ink::Iris } else { Ink::Text })
-                .wrap()
-                .width(Length::Fill),
-        );
-    }
+    // the buttons only when there are actions; "dismiss" comes with them
     let actions: Vec<&notifications::Action> =
         n.actions.iter().filter(|a| a.identifier != "default").collect();
-    let mut buttons = Row::new().spacing(8);
-    for (i, a) in actions.iter().enumerate() {
-        let label = if a.text.is_empty() { &a.identifier } else { &a.text };
-        let b =
-            InkButton::new(label.to_lowercase()).on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
-        buttons = buttons.push(if i == 0 { b.gold() } else { b.flat() });
+    if !actions.is_empty() {
+        let mut buttons = Row::new().spacing(8);
+        for (i, a) in actions.iter().enumerate() {
+            let label = if a.text.is_empty() { &a.identifier } else { &a.text };
+            let b = InkButton::new(label.to_lowercase())
+                .on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
+            buttons = buttons.push(if i == 0 { b.gold() } else { b.flat() });
+        }
+        buttons = buttons.push(
+            InkButton::new("dismiss")
+                .ink(Ink::Muted)
+                .on_press(Message::NoteDiscard(n.id)),
+        );
+        c = c.push(buttons.wrap());
     }
-    buttons = buttons.push(
-        InkButton::new("dismiss")
-            .ink(Ink::Muted)
-            .on_press(Message::NoteDiscard(n.id)),
-    );
-    c = c.push(buttons);
     let boxed = deco(c).width(Length::Fill).padding(10.).under(move |r, b| {
         if critical {
             draw::outline(r, b, 1., Ink::Love);

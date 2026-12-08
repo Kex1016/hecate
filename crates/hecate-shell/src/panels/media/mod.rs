@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{BAR_HEIGHT, PANEL_WIDTH, Role};
-use haiiro_iced::{
-    Frame, Ink, InkButton, Pixelate, Slider, Toggle, body, caption, hint, hr, label, text, transport,
-};
+use haiiro_iced::{Frame, Ink, Pixelate, Slider, Toggle, body, caption, hint, hr, label, text, transport};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, Row, Space, image, row};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
@@ -52,7 +50,6 @@ pub enum Message {
     /// The seek slider moves (seconds).
     Seek(f32),
     SeekEnd,
-    Equalizer,
 }
 
 #[derive(Default)]
@@ -176,7 +173,7 @@ pub fn clock(seconds: i64) -> String {
 
 /// How tall the window is, so the layer is just big enough.
 pub fn height(has_player: bool) -> f32 {
-    if has_player { 470. } else { 150. }
+    if has_player { 385. } else { 150. }
 }
 
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
@@ -209,7 +206,8 @@ impl Panel for Media {
                         (PANEL_WIDTH + 2. * PAD) as u32,
                         (height(self.active().is_some()) + 2. * PAD) as u32,
                     ),
-                    exclusive_zone: Some(0),
+                    // the bar's zone doesn't push it down: the margin counts from the screen's edge
+                    exclusive_zone: Some(-1),
                     margin: Some(Margin {
                         top: TOP - PAD as i32,
                         left: LEFT - PAD as i32,
@@ -280,9 +278,6 @@ impl Panel for Media {
                 if let Some(s) = self.seeking.take() {
                     return self.send(Command::SetPosition(None, (s as f64 * 1e6) as i64));
                 }
-            }
-            Message::Equalizer => {
-                return Task::perform(support::shell_msg("equalizer", "toggle"), |_| Message::Nop);
             }
         }
         Task::none()
@@ -377,7 +372,7 @@ impl Media {
                 .height(192)
                 .filter_method(image::FilterMethod::Nearest)
                 .into(),
-            None => haiiro_iced::dith(haiiro_iced::dither::Dith::Pine)
+            None => haiiro_iced::dith(haiiro_iced::dither::Dith::Muted)
                 .size(192., 192.)
                 .into(),
         };
@@ -476,9 +471,6 @@ impl Media {
                     .on_toggle(move |_| Message::Pick(bus.clone())),
             );
         }
-        players = players
-            .push(Space::new().width(Length::Fill))
-            .push(InkButton::new("equalizer").flat().on_press(Message::Equalizer));
         f = f.push(players.wrap());
         f = f.push(
             caption("Order: spotify and cider first, whichever played last; a browser or mpv only when neither is open.")

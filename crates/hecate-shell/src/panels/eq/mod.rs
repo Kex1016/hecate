@@ -361,7 +361,7 @@ impl Eq {
 }
 
 pub fn height(prompt: bool, warning: bool) -> f32 {
-    500. + if prompt { 40. } else { 0. } + if warning { 40. } else { 0. }
+    465. + if prompt { 40. } else { 0. } + if warning { 40. } else { 0. }
 }
 
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
@@ -394,7 +394,8 @@ impl Panel for Eq {
                         (WIDTH + 2. * PAD) as u32,
                         (height(self.prompt.is_some(), self.needs_manual_save) + 2. * PAD) as u32,
                     ),
-                    exclusive_zone: Some(0),
+                    // the bar's zone doesn't push it down: the margin counts from the screen's edge
+                    exclusive_zone: Some(-1),
                     margin: Some(Margin {
                         top: TOP - PAD as i32,
                         left: LEFT - PAD as i32,
@@ -606,14 +607,12 @@ impl Eq {
         }
         f = f.push(chips.wrap());
 
-        f = f.push(Space::new().height(6));
         f = f.push(bands::Bands::new(self.bands, Message::Band));
         let mut labels = Row::new().spacing(10);
         for l in LABELS {
             labels = labels.push(caption(l).ink(Ink::Muted).center().width(Length::Fill));
         }
         f = f.push(labels);
-        f = f.push(Space::new().height(4));
         f = f.push(slider_row(
             "preamp",
             Slider::new(-12.0..=12.0, self.preamp, Message::Preamp).step(1.),

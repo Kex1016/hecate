@@ -500,6 +500,7 @@ impl Updater {
     fn overview<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
         f = f.push(rich(
             PromptLine::new()
+                .at()
                 .path("/etc/cakeos")
                 .arrow()
                 .cmd("update-cakeos")
@@ -576,6 +577,7 @@ impl Updater {
     fn password_page<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
         f = f.push(rich(
             PromptLine::new()
+                .at()
                 .path("/etc/cakeos")
                 .arrow()
                 .cmd("sudo update-cakeos")

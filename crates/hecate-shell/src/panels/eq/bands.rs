@@ -19,7 +19,7 @@ pub const RANGE: f32 = 12.;
 /// Height of the bars.
 pub const BAR_HEIGHT: f32 = 220.;
 /// Room above for the number.
-const HEAD: f32 = 18.;
+const HEAD: f32 = 14.;
 const GAP: f32 = 10.;
 
 pub struct Bands<'a, M> {
