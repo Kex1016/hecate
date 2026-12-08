@@ -5,6 +5,10 @@
 //! where no `dbus-daemon` is installed, so the crate's tests still run in a bare build sandbox.
 //! Every service is one instance per process, so each service has one test that walks through
 //! its cases in order.
+//!
+//! With `HECATE_TEST_PIPEWIRE` set to directories holding `pipewire`, `wireplumber`,
+//! `pipewire-pulse` and `pactl` (colon-separated), the bus also starts a PipeWire with its
+//! PulseAudio server for the audio test, and points `$PULSE_SERVER` and `$PATH` at them.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -12,7 +16,10 @@ use std::sync::OnceLock;
 
 pub struct Bus {
     pub address: String,
+    /// Whether a PipeWire runs for the audio test.
+    pub pipewire: bool,
     _daemon: Child,
+    _audio: Vec<Child>,
     _dir: tempfile::TempDir,
 }
 
@@ -63,6 +70,7 @@ fn start() -> Option<Bus> {
     for d in ["cache", "state", "config", "run"] {
         std::fs::create_dir_all(home.join(d)).ok()?;
     }
+    let (audio, pulse, path) = pipewire(&home.join("run"), &address).unwrap_or_default();
     // SAFETY: set once, before any service or bus connection exists (the first call of
     // `bus()` in the test binary, under the OnceLock); nothing else in the tests sets them.
     unsafe {
@@ -71,9 +79,15 @@ fn start() -> Option<Bus> {
         std::env::set_var("XDG_CACHE_HOME", home.join("cache"));
         std::env::set_var("XDG_STATE_HOME", home.join("state"));
         std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        if let Some(pulse) = &pulse {
+            std::env::set_var("PULSE_SERVER", pulse);
+            std::env::set_var("PATH", path);
+        }
     }
     Some(Bus {
         address,
+        pipewire: pulse.is_some(),
+        _audio: audio,
         _daemon: child,
         _dir: dir,
     })
@@ -116,4 +130,35 @@ pub async fn wait_file(path: &Path) -> bool {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     false
+}
+
+/// PipeWire + WirePlumber + pipewire-pulse, when `HECATE_TEST_PIPEWIRE` names their
+/// directories: (processes, `$PULSE_SERVER`, the new `$PATH`).
+fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String)> {
+    let dirs = std::env::var("HECATE_TEST_PIPEWIRE").ok()?;
+    let path = format!("{dirs}:{}", std::env::var("PATH").unwrap_or_default());
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(run, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let mut children = Vec::new();
+    for program in ["pipewire", "wireplumber", "pipewire-pulse"] {
+        let child = Command::new(program)
+            .env("PATH", &path)
+            .env("XDG_RUNTIME_DIR", run)
+            .env("DBUS_SESSION_BUS_ADDRESS", bus)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        children.push(child);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let socket = run.join("pulse/native");
+    for _ in 0..50 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let pulse = format!("unix:{}", socket.display());
+    Some((children, Some(pulse), path))
 }
