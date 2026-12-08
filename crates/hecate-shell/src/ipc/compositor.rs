@@ -34,6 +34,8 @@ pub struct State {
     pub focused_window: Option<u64>,
     pub focused_output: Option<String>,
     pub overview_open: bool,
+    /// The session is locked, by this shell or any other locker (hecate's `LockChanged`).
+    pub session_locked: bool,
 }
 
 impl State {
@@ -90,6 +92,7 @@ impl State {
                 }
             }
             Event::OverviewChanged { open } => self.overview_open = *open,
+            Event::LockChanged { locked } => self.session_locked = *locked,
             Event::KeyboardLayoutsChanged { .. }
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }
