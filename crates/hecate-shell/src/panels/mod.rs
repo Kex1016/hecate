@@ -13,6 +13,7 @@ pub mod launcher;
 pub mod polkit;
 pub mod region;
 pub mod session;
+pub mod settings;
 pub mod share;
 
 /// Every native panel, switched on or off by the core.
@@ -30,6 +31,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(polkit::Polkit::default()),
         Box::new(share::Share::default()),
         Box::new(region::Region::default()),
+        Box::new(settings::Settings::default()),
         Box::new(alt_tab::AltTab::default()),
     ]
 }

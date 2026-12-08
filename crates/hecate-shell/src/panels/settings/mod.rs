@@ -1,0 +1,1503 @@
+//! `settings`: the dashboard (Mod+Esc), `modules/ii/settings` of the QML shell. One full-screen
+//! panel on the focused output, a heavy veil over the blobs, and the home and settings pages
+//! with the nav at the bottom. The settings page is a `grep` prompt, the `ls` rail of pages
+//! and the open page as `cat <page>.toml`.
+//!
+//! Every row writes the same key as the QML page did: `key:` rows to the shell's config file
+//! (the QML shell sees the change through its watch), `hecateKey:` rows to
+//! `~/.config/hecate/shell.json` and `shell.toml`, and the calendar accounts to
+//! `calendars.toml`. See [`model`] for the pages, [`items`] for what they show now.
+//!
+//! Keys, as in the QML: ↑ ↓ move, → or Enter goes into a page, ← or Esc comes back to the
+//! rail, Tab swaps home and settings, typing anywhere searches.
+
+mod about;
+mod calendars;
+mod hecate;
+mod home;
+mod items;
+pub mod model;
+mod search;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use haiiro_iced::iced;
+use iced::keyboard::{self, Key, key::Named};
+use iced::{Element, Subscription, Task, event};
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
+use crate::ipc::Checked;
+use crate::panels::common;
+use items::{Control, Field, Op, Setting};
+use model::{Act, Page};
+
+pub use items::fmt_num;
+
+/// The one text field of the page being edited, and the grep prompt.
+pub const EDIT_ID: &str = "settings-edit";
+pub const GREP_ID: &str = "settings-grep";
+pub const PAGE_SCROLL: &str = "settings-page";
+
+/// Where the keys go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Zone {
+    #[default]
+    Rail,
+    Page,
+    Search,
+}
+
+/// Which sign-in form is open on the calendars page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormKind {
+    Icloud,
+    Caldav,
+    Ics,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Form {
+    pub kind: FormKind,
+    /// The account being signed in again, or empty.
+    pub editing: String,
+    pub name: String,
+    pub url: String,
+    pub user: String,
+    pub password: String,
+    pub error: String,
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Key(Key, keyboard::Modifiers, bool),
+    Close,
+    Closed,
+    Go(bool),
+    Select(String),
+    Query(String),
+    Hit(usize),
+    HoverHit(usize),
+    /// A control of a row was used with the mouse.
+    Toggle(String),
+    Pick(String, usize),
+    Step(String, u8, i32),
+    Press(String, usize),
+    Input(String, String),
+    Commit(String),
+    /// A button outside the ↑ ↓ walk.
+    Action(Op),
+    OpenPanel(&'static str),
+    /// A page of the settings, from a tile.
+    Open(&'static str),
+    FlipTodo(usize),
+    Tick,
+    Mpris(Arc<crate::services::mpris::State>),
+    Notifications(Arc<crate::services::notifications::State>),
+    Scrolled(f32, f32),
+    Loaded(Value, Vec<hecate::Display>),
+    ReloadDue(u64),
+    SystemInfo(about::SystemInfo),
+    Cakeos(Option<Value>),
+    Account(Result<Option<calendars::Account>, String>, String),
+    Form(Result<calendars::Account, String>),
+    Rechecked(String, Result<Option<calendars::Account>, String>),
+    Nothing,
+}
+
+pub struct Settings {
+    pub open: bool,
+    mapped: bool,
+    /// 0 home, 1 settings; kept across openings.
+    pub home: bool,
+    pub page: String,
+    pub zone: Zone,
+    /// The id of the row under the cursor, on the page.
+    pub cursor: String,
+    /// Which button of a row of buttons.
+    pub sub: usize,
+    pub query: String,
+    pub hit: usize,
+    /// The text field being edited: the row's id and what is in it.
+    pub edit: Option<(String, String)>,
+    cfg_arc: Arc<Config>,
+    cfg: Value,
+    shadow: BTreeMap<String, Value>,
+    pub hecate: hecate::Settings,
+    pub displays: Vec<hecate::Display>,
+    reload_gen: u64,
+    pub accounts: Vec<calendars::Account>,
+    pub cal_status: BTreeMap<String, Value>,
+    pub form: Option<Form>,
+    pub info: about::SystemInfo,
+    pub cakeos: Option<Value>,
+    pub cakeos_installed: bool,
+    pub race: String,
+    pub klass: String,
+    outputs: Vec<String>,
+    pub is_hecate: bool,
+    started: bool,
+    scroll: (f32, f32),
+    pub home_data: home::Data,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::new(Arc::new(Config::default()))
+    }
+}
+
+impl Settings {
+    pub fn new(config: Arc<Config>) -> Settings {
+        let cfg = serde_json::to_value(&*config).unwrap_or(Value::Null);
+        Settings {
+            open: false,
+            mapped: false,
+            home: true,
+            page: "general".into(),
+            zone: Zone::Rail,
+            cursor: String::new(),
+            sub: 0,
+            query: String::new(),
+            hit: 0,
+            edit: None,
+            cfg_arc: config,
+            cfg,
+            shadow: BTreeMap::new(),
+            hecate: hecate::Settings::new(hecate::dir()),
+            displays: Vec::new(),
+            reload_gen: 0,
+            accounts: Vec::new(),
+            cal_status: BTreeMap::new(),
+            form: None,
+            info: about::SystemInfo::default(),
+            cakeos: None,
+            cakeos_installed: false,
+            race: "human".into(),
+            klass: "nix tinkerer".into(),
+            outputs: Vec::new(),
+            is_hecate: false,
+            started: false,
+            scroll: (0.0, 600.0),
+            home_data: home::Data::default(),
+        }
+    }
+
+    // ── what the config says ─────────────────────────────────────────────────────────
+
+    /// A dotted key of the config, with what was just written over it.
+    pub fn get(&self, key: &str) -> Value {
+        if let Some(v) = self.shadow.get(key) {
+            return v.clone();
+        }
+        hecate::lookup(&self.cfg, key).cloned().unwrap_or(Value::Null)
+    }
+
+    fn sync(&mut self, ctx: &Ctx) {
+        if !Arc::ptr_eq(&self.cfg_arc, &ctx.config) {
+            self.cfg_arc = ctx.config.clone();
+            self.cfg = serde_json::to_value(&*self.cfg_arc).unwrap_or(Value::Null);
+            let cfg = &self.cfg;
+            self.shadow.retain(|k, v| hecate::lookup(cfg, k) != Some(&*v));
+        }
+        self.outputs = ctx.outputs.iter().cloned().collect();
+        self.is_hecate = crate::ipc::compositor::socket().is_some();
+    }
+
+    fn write_cfg(&mut self, key: &str, value: Value) {
+        self.shadow.insert(key.to_owned(), value.clone());
+        common::set_config(key, value);
+    }
+
+    pub fn aliases(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self
+            .get("launcher.aliases")
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    pub fn monitor_names(&self) -> Vec<String> {
+        self.outputs.clone()
+    }
+
+    pub fn monitor_shown(&self) -> String {
+        let names = self.monitor_names();
+        let want = self.get("background.widgets.monitor");
+        match want.as_str() {
+            Some(w) if names.iter().any(|n| n == w) => w.to_owned(),
+            _ => names.first().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn widgets_state_path() -> std::path::PathBuf {
+        calendars::state_dir()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default()
+            .join("desktop-widgets.json")
+    }
+
+    fn load_profile(&mut self) {
+        let st: Value = std::fs::read_to_string(Self::widgets_state_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        let p = st.get("profile");
+        self.race = p
+            .and_then(|p| p.get("race"))
+            .and_then(Value::as_str)
+            .unwrap_or("human")
+            .to_owned();
+        self.klass = p
+            .and_then(|p| p.get("klass"))
+            .and_then(Value::as_str)
+            .unwrap_or("nix tinkerer")
+            .to_owned();
+    }
+
+    /// `DesktopWidgets.setProfile`, into the file the widgets keep their state in.
+    fn save_profile(&mut self, race: &str, klass: &str) {
+        let path = Self::widgets_state_path();
+        let mut st: Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| json!({}));
+        if !st.is_object() {
+            st = json!({});
+        }
+        st["profile"] = json!({ "race": race, "klass": klass });
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, serde_json::to_string_pretty(&st).unwrap_or_default());
+        self.race = race.to_owned();
+        self.klass = klass.to_owned();
+    }
+
+    // ── what is open ─────────────────────────────────────────────────────────────────
+
+    pub fn pages(&self) -> Vec<&'static Page> {
+        model::pages(self.is_hecate)
+    }
+
+    pub fn current_page(&self) -> &'static Page {
+        let pages = self.pages();
+        pages
+            .iter()
+            .find(|p| p.id == self.page)
+            .copied()
+            .unwrap_or(pages[0])
+    }
+
+    pub fn columns(&self) -> Vec<items::Column> {
+        self.columns_of(self.current_page())
+    }
+
+    /// The rail's quiet text after a page: how many settings it has, or what is worth knowing.
+    pub fn meta(&self, page: &Page) -> String {
+        match page.id {
+            "calendars" => {
+                let mut kinds: Vec<&str> = Vec::new();
+                for a in &self.accounts {
+                    if !kinds.contains(&a.kind.as_str()) {
+                        kinds.push(&a.kind);
+                    }
+                }
+                if kinds.is_empty() {
+                    "none".into()
+                } else {
+                    kinds.join(" · ")
+                }
+            }
+            "displays" => {
+                let n = self.displays.len();
+                if n == 1 {
+                    "1 screen".into()
+                } else {
+                    format!("{n} screens")
+                }
+            }
+            "about" => {
+                let b = self.behind();
+                if b > 0 { format!("↑{b}") } else { String::new() }
+            }
+            _ => match search::count(page) {
+                0 => String::new(),
+                n => n.to_string(),
+            },
+        }
+    }
+
+    pub fn results(&self) -> Vec<search::Hit> {
+        if self.query.trim().is_empty() {
+            Vec::new()
+        } else {
+            search::search(&self.query, self.is_hecate, 40)
+        }
+    }
+
+    /// The rows ↑ ↓ stop on, in order.
+    fn walk_ids(&self) -> Vec<String> {
+        let cols = self.columns();
+        items::walk(&cols)
+            .into_iter()
+            .filter(|s| s.focusable())
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    fn setting(&self, id: &str) -> Option<Setting> {
+        let cols = self.columns();
+        items::walk(&cols).into_iter().find(|s| s.id == id).cloned()
+    }
+
+    // ── opening, closing, moving ─────────────────────────────────────────────────────
+
+    fn start(&mut self, ctx: &Ctx) -> Task<Message> {
+        self.sync(ctx);
+        if self.started {
+            return Task::none();
+        }
+        self.started = true;
+        self.hecate.load();
+        self.accounts = calendars::load();
+        self.cal_status = calendars::load_status();
+        self.load_profile();
+        self.cakeos_installed = about::cakeos_updater().is_some();
+        Task::batch([self.fetch_hecate(), self.fetch_info(), self.fetch_cakeos()])
+    }
+
+    fn fetch_hecate(&self) -> Task<Message> {
+        if self.is_hecate || crate::ipc::compositor::socket().is_some() {
+            Task::perform(hecate::fetch_in_runtime(), |(c, d)| Message::Loaded(c, d))
+        } else {
+            Task::none()
+        }
+    }
+
+    fn fetch_info(&self) -> Task<Message> {
+        Task::perform(
+            async {
+                crate::services::hub::runtime()
+                    .spawn_blocking(about::gather)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::SystemInfo,
+        )
+    }
+
+    fn fetch_cakeos(&self) -> Task<Message> {
+        Task::perform(
+            async {
+                crate::services::hub::runtime()
+                    .spawn_blocking(about::cakeos_status)
+                    .await
+                    .ok()
+                    .flatten()
+            },
+            Message::Cakeos,
+        )
+    }
+
+    fn set_open(&mut self, open: bool, ctx: &Ctx) -> Task<Message> {
+        if open == self.open {
+            return Task::none();
+        }
+        let start = self.start(ctx);
+        self.open = open;
+        if !open {
+            self.finish_edit(ctx);
+            return Task::none();
+        }
+        self.mapped = true;
+        self.zone = Zone::Rail;
+        self.query.clear();
+        self.edit = None;
+        self.accounts = calendars::load();
+        self.cal_status = calendars::load_status();
+        self.load_profile();
+        Task::batch([start, self.fetch_hecate(), self.fetch_info()])
+    }
+
+    fn open_page(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        let t = self.set_open(true, ctx);
+        self.home = false;
+        if model::page_by_id(id).is_some() {
+            self.page = id.to_owned();
+        }
+        self.zone = Zone::Rail;
+        t
+    }
+
+    fn go(&mut self, home: bool, ctx: &Ctx) -> Task<Message> {
+        self.finish_edit(ctx);
+        self.home = home;
+        self.zone = Zone::Rail;
+        self.query.clear();
+        if home {
+            self.home_data.refresh(&self.accounts);
+        }
+        Task::none()
+    }
+
+    fn select(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        self.finish_edit(ctx);
+        self.page = id.to_owned();
+        self.cursor.clear();
+        self.sub = 0;
+        let mut tasks = vec![iced::widget::operation::scroll_to(
+            iced::widget::Id::new(PAGE_SCROLL),
+            iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
+        )];
+        match id {
+            "about" => {
+                tasks.push(self.fetch_info());
+                tasks.push(self.fetch_cakeos());
+            }
+            "displays" => tasks.push(self.fetch_hecate()),
+            "calendars" => {
+                self.accounts = calendars::load();
+                self.cal_status = calendars::load_status();
+            }
+            _ => {}
+        }
+        Task::batch(tasks)
+    }
+
+    fn move_rail(&mut self, dir: i32, ctx: &Ctx) -> Task<Message> {
+        let pages = self.pages();
+        let i = pages.iter().position(|p| p.id == self.page).unwrap_or(0) as i32;
+        let next = (i + dir).clamp(0, pages.len() as i32 - 1) as usize;
+        let id = pages[next].id;
+        self.select(id, ctx)
+    }
+
+    fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
+        let ids = self.walk_ids();
+        let Some(first) = ids.first().cloned() else {
+            return Task::none();
+        };
+        self.zone = Zone::Page;
+        self.focus_row(&first, ctx)
+    }
+
+    fn back_to_rail(&mut self, ctx: &Ctx) -> Task<Message> {
+        self.finish_edit(ctx);
+        self.zone = Zone::Rail;
+        Task::none()
+    }
+
+    fn start_search(&mut self, text: &str, ctx: &Ctx) -> Task<Message> {
+        self.finish_edit(ctx);
+        self.home = false;
+        self.zone = Zone::Search;
+        self.query = text.to_owned();
+        self.hit = 0;
+        common::focus(GREP_ID)
+    }
+
+    fn end_search(&mut self, ctx: &Ctx) -> Task<Message> {
+        self.query.clear();
+        self.back_to_rail(ctx)
+    }
+
+    /// Opens a hit: its page, with the row lit.
+    fn open_hit(&mut self, hit: Option<search::Hit>, ctx: &Ctx) -> Task<Message> {
+        let Some(hit) = hit else {
+            return Task::none();
+        };
+        self.query.clear();
+        let mut tasks = vec![self.select(hit.page, ctx)];
+        self.zone = Zone::Page;
+        let ids = self.walk_ids();
+        let target = if hit.is_page {
+            ids.first().cloned()
+        } else {
+            let cols = self.columns();
+            items::walk(&cols)
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case(&hit.label))
+                .map(|s| s.id.clone())
+                .or_else(|| ids.first().cloned())
+        };
+        match target {
+            Some(id) => tasks.push(self.focus_row(&id, ctx)),
+            None => self.zone = Zone::Rail,
+        }
+        Task::batch(tasks)
+    }
+
+    /// Puts the cursor on a row, committing what the last one was typing, and brings it into
+    /// view.
+    fn focus_row(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        if self.cursor != id {
+            self.finish_edit(ctx);
+            self.sub = 0;
+        }
+        self.cursor = id.to_owned();
+        let mut tasks = vec![self.ensure_visible(id)];
+        if let Some(s) = self.setting(id)
+            && let Control::Text { value, .. } = &s.ctl
+        {
+            if !matches!(&self.edit, Some((e, _)) if e == id) {
+                self.edit = Some((id.to_owned(), value.clone()));
+            }
+            tasks.push(common::focus(EDIT_ID));
+        }
+        Task::batch(tasks)
+    }
+
+    fn move_row(&mut self, dir: i32, ctx: &Ctx) -> Task<Message> {
+        let ids = self.walk_ids();
+        let at = ids.iter().position(|i| *i == self.cursor);
+        let next = match at {
+            Some(i) => i as i32 + dir,
+            None => 0,
+        };
+        if next < 0 {
+            return self.back_to_rail(ctx);
+        }
+        match ids.get(next as usize).cloned() {
+            Some(id) => self.focus_row(&id, ctx),
+            None => Task::none(),
+        }
+    }
+
+    /// Writes what the text row under the cursor was given, as editingFinished did.
+    fn finish_edit(&mut self, ctx: &Ctx) {
+        let Some((id, text)) = self.edit.take() else {
+            return;
+        };
+        let _ = self.commit_text(&id, &text, ctx);
+    }
+
+    fn commit_text(&mut self, id: &str, text: &str, ctx: &Ctx) -> Task<Message> {
+        self.sync(ctx);
+        let Some(s) = self.setting(id) else {
+            return Task::none();
+        };
+        let Control::Text { value, clear, .. } = &s.ctl else {
+            return Task::none();
+        };
+        if text == value && !matches!(s.op, Op::NewAlias) {
+            return Task::none();
+        }
+        let _ = clear;
+        match &s.op {
+            Op::Cfg(key) => {
+                let key = key.clone();
+                self.write_cfg(&key, json!(text));
+            }
+            Op::Profile(class) => {
+                let t = text.trim();
+                if *class {
+                    let r = self.race.clone();
+                    self.save_profile(&r, if t.is_empty() { "nix tinkerer" } else { t });
+                } else {
+                    let k = self.klass.clone();
+                    self.save_profile(if t.is_empty() { "human" } else { t }, &k);
+                }
+            }
+            Op::NewAlias => {
+                if let Some((name, app)) = parse_alias(text) {
+                    let mut map: serde_json::Map<String, Value> =
+                        self.aliases().into_iter().map(|(k, v)| (k, json!(v))).collect();
+                    map.insert(name, json!(app));
+                    self.write_cfg("launcher.aliases", Value::Object(map));
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn ensure_visible(&self, id: &str) -> Task<Message> {
+        let cols = self.columns();
+        let width = (self.scroll.0.max(600.0) / cols.len().max(1) as f32 - 40.0).max(200.0);
+        let Some((top, bottom)) = view::row_span(&cols, id, width) else {
+            return Task::none();
+        };
+        let (offset, height) = (self.scroll.0, self.scroll.1);
+        let want = if top < offset {
+            Some((top - 8.0).max(0.0))
+        } else if bottom > offset + height {
+            Some(bottom - height + 8.0)
+        } else {
+            None
+        };
+        match want {
+            Some(y) => iced::widget::operation::scroll_to(
+                iced::widget::Id::new(PAGE_SCROLL),
+                iced::widget::scrollable::AbsoluteOffset { x: 0., y },
+            ),
+            None => Task::none(),
+        }
+    }
+
+    // ── changing a setting ───────────────────────────────────────────────────────────
+
+    fn write(&mut self, s: &Setting, value: Value, ctx: &Ctx) -> Task<Message> {
+        self.sync(ctx);
+        match &s.op {
+            Op::Cfg(key) => {
+                let key = key.clone();
+                self.write_cfg(&key, value);
+                Task::none()
+            }
+            Op::Hecate(path) => {
+                if self.hecate.set(path, value) {
+                    self.schedule_reload()
+                } else {
+                    Task::none()
+                }
+            }
+            Op::CalTarget => {
+                self.write_cfg("calendars.newEventsTo", value);
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn schedule_reload(&mut self) -> Task<Message> {
+        self.reload_gen += 1;
+        let gen_ = self.reload_gen;
+        Task::perform(common::sleep(Duration::from_millis(300)), move |_| {
+            Message::ReloadDue(gen_)
+        })
+    }
+
+    fn toggle(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        let Some(s) = self.setting(id) else {
+            return Task::none();
+        };
+        if !s.enabled {
+            return Task::none();
+        }
+        let tail = self.focus_row(id, ctx);
+        match &s.ctl {
+            Control::Toggle { on, .. } => {
+                // the model's `inverted` flag flips both sides, so the written value is simply
+                // the opposite of what the key holds now
+                let current = items::truthy(&s.fallback);
+                let _ = current;
+                let w = self.toggle_value(&s, *on);
+                Task::batch([tail, self.write(&s, w, ctx)])
+            }
+            Control::Chip { on, .. } => {
+                if let Op::CalShown(account, href) = &s.op {
+                    self.set_shown(account, href, !on);
+                }
+                tail
+            }
+            _ => tail,
+        }
+    }
+
+    fn toggle_value(&self, s: &Setting, on: bool) -> Value {
+        // every toggle row of the pages is plain (no `inverted` one exists yet): flip the key
+        let _ = s;
+        json!(!on)
+    }
+
+    fn pick(&mut self, id: &str, index: usize, ctx: &Ctx) -> Task<Message> {
+        let Some(s) = self.setting(id) else {
+            return Task::none();
+        };
+        if !s.enabled {
+            return Task::none();
+        }
+        let tail = self.focus_row(id, ctx);
+        match s.values.get(index).cloned() {
+            Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
+            None => tail,
+        }
+    }
+
+    /// ← → on a spin, or a click on its arrow.
+    fn step(&mut self, id: &str, sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
+        let Some(s) = self.setting(id) else {
+            return Task::none();
+        };
+        if !s.enabled {
+            return Task::none();
+        }
+        let tail = self.focus_row(id, ctx);
+        let Some((from, to, step)) = s.range else {
+            return tail;
+        };
+        let d = f64::from(dir);
+        match &s.op {
+            Op::Mode(name) => {
+                let Some(display) = self.displays.iter().find(|d| d.name == *name).cloned() else {
+                    return tail;
+                };
+                let at = s.fallback.as_u64().unwrap_or(0) as f64;
+                let next = (at + d).clamp(from, to) as usize;
+                if let Some(m) = display.modes.get(next) {
+                    let path = format!("outputs.{name}.mode");
+                    if self.hecate.set(&path, json!(m.value)) {
+                        return Task::batch([tail, self.schedule_reload()]);
+                    }
+                }
+                tail
+            }
+            Op::Monitor => {
+                let names = self.monitor_names();
+                let at = s.fallback.as_u64().unwrap_or(0) as f64;
+                let next = (at + d).clamp(from, to) as usize;
+                if let Some(n) = names.get(next) {
+                    let n = n.clone();
+                    self.write_cfg("background.widgets.monitor", json!(n));
+                }
+                tail
+            }
+            Op::CalTarget => {
+                let at = s.fallback.as_u64().unwrap_or(0) as f64;
+                let next = (at + d).clamp(from, to) as usize;
+                match s.values.get(next).cloned() {
+                    Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
+                    None => tail,
+                }
+            }
+            Op::Position(name) => {
+                let path = format!("outputs.{name}.position");
+                let cur = s.fallback.clone();
+                let (mut x, mut y) = (
+                    cur.get(0).and_then(Value::as_f64).unwrap_or(0.0),
+                    cur.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+                );
+                if sub == 0 {
+                    x = (x + d * step).clamp(from, to);
+                } else {
+                    y = (y + d * step).clamp(from, to);
+                }
+                let v = json!([x as i64, y as i64]);
+                if self.hecate.set(&path, v) {
+                    return Task::batch([tail, self.schedule_reload()]);
+                }
+                tail
+            }
+            _ => {
+                let Some(n) = s.num else {
+                    return tail;
+                };
+                let current = match &s.op {
+                    Op::Cfg(k) => self.get(k),
+                    Op::Hecate(p) => self.hecate.value(p, &s.fallback),
+                    _ => Value::Null,
+                };
+                let shown = current.as_f64().unwrap_or(0.0) / n.divisor;
+                let next = (shown + d * n.step).clamp(n.from, n.to);
+                // as SetNumber: Math.round(v * divisor * 1000) / 1000
+                let stored = (next * n.divisor * 1000.0).round() / 1000.0;
+                let v = items::json_num(stored);
+                Task::batch([tail, self.write(&s, v, ctx)])
+            }
+        }
+    }
+
+    fn press(&mut self, id: &str, button: usize, ctx: &Ctx) -> Task<Message> {
+        let Some(s) = self.setting(id) else {
+            return Task::none();
+        };
+        if !s.enabled {
+            return Task::none();
+        }
+        let tail = self.focus_row(id, ctx);
+        match s.op.clone() {
+            Op::Act(act) => {
+                self.act(act, button, ctx);
+                if matches!(act, Act::Wallpapers | Act::Updater) {
+                    return Task::batch([tail, self.set_open(false, ctx)]);
+                }
+                tail
+            }
+            Op::Alias(name) => {
+                let mut map: serde_json::Map<String, Value> =
+                    self.aliases().into_iter().map(|(k, v)| (k, json!(v))).collect();
+                map.remove(&name);
+                self.write_cfg("launcher.aliases", Value::Object(map));
+                tail
+            }
+            Op::CalEdit(account) => {
+                if self.account_has_edit(&account) && button == 0 {
+                    self.start_form(None, Some(&account), ctx)
+                } else {
+                    self.remove_account(&account);
+                    tail
+                }
+            }
+            _ => tail,
+        }
+    }
+
+    fn account_has_edit(&self, id: &str) -> bool {
+        self.accounts.iter().any(|a| a.id == id && a.kind != "ics")
+    }
+
+    fn act(&mut self, act: Act, button: usize, ctx: &Ctx) {
+        let terminal = ctx.config.apps.terminal.clone();
+        match act {
+            Act::Wallpapers => about::msg("wallpaperSelector", "toggle"),
+            Act::Updater => about::msg("cakeosUpdater", "open"),
+            Act::AppleSignIn => {
+                let apple_id = self.apple_id();
+                if button == 0 {
+                    about::sign_in_photos(&apple_id, &terminal);
+                } else {
+                    let remote = self.get("apple.drive.remote");
+                    about::sign_in_drive(remote.as_str().unwrap_or(""), &apple_id, &terminal);
+                }
+            }
+        }
+    }
+
+    // ── calendars ────────────────────────────────────────────────────────────────────
+
+    fn set_shown(&mut self, account: &str, href: &str, shown: bool) {
+        if let Some(a) = self.accounts.iter_mut().find(|a| a.id == account) {
+            for c in &mut a.calendars {
+                if c.href == href {
+                    c.shown = shown;
+                }
+            }
+        }
+        calendars::save(&self.accounts);
+    }
+
+    fn remove_account(&mut self, id: &str) {
+        self.accounts.retain(|a| a.id != id);
+        calendars::save(&self.accounts);
+        calendars::drop_status(&mut self.cal_status, id);
+        let id = id.to_owned();
+        crate::services::hub::runtime().spawn(async move { calendars::clear_secret(&id).await });
+    }
+
+    fn start_form(&mut self, kind: Option<FormKind>, editing: Option<&str>, _ctx: &Ctx) -> Task<Message> {
+        let (kind, a) = match editing {
+            Some(id) => {
+                let Some(a) = self.accounts.iter().find(|a| a.id == id).cloned() else {
+                    return Task::none();
+                };
+                let k = if a.kind == "icloud" {
+                    FormKind::Icloud
+                } else {
+                    FormKind::Caldav
+                };
+                (k, Some(a))
+            }
+            None => (kind.unwrap_or(FormKind::Icloud), None),
+        };
+        self.form = Some(Form {
+            kind,
+            editing: a.as_ref().map_or_else(String::new, |a| a.id.clone()),
+            name: a.as_ref().map_or_else(String::new, |a| a.name.clone()),
+            url: a.as_ref().map_or_else(String::new, |a| a.url.clone()),
+            user: a.as_ref().map_or_else(String::new, |a| a.user.clone()),
+            password: String::new(),
+            error: String::new(),
+            busy: false,
+        });
+        self.edit = None;
+        // the first field takes the cursor
+        let first = match kind {
+            FormKind::Ics => "form:name",
+            FormKind::Caldav => "form:url",
+            FormKind::Icloud => "form:user",
+        };
+        self.zone = Zone::Page;
+        self.focus_row(first, _ctx)
+    }
+
+    fn cancel_form(&mut self) {
+        self.form = None;
+        self.edit = None;
+    }
+
+    fn submit_form(&mut self) -> Task<Message> {
+        let Some(f) = self.form.as_mut() else {
+            return Task::none();
+        };
+        if f.busy {
+            return Task::none();
+        }
+        f.busy = true;
+        f.error.clear();
+        let f = f.clone();
+        match f.kind {
+            FormKind::Ics => Task::perform(calendars::add_ics(f.name, f.url), Message::Form),
+            kind => {
+                let (k, url) = if kind == FormKind::Icloud {
+                    ("icloud", calendars::ICLOUD_URL.to_owned())
+                } else {
+                    ("caldav", f.url.trim().to_owned())
+                };
+                let existing = self.accounts.iter().find(|a| a.id == f.editing).cloned();
+                Task::perform(
+                    calendars::add_caldav(
+                        k.to_owned(),
+                        url,
+                        f.user.trim().to_owned(),
+                        f.password,
+                        existing,
+                        false,
+                    ),
+                    Message::Form,
+                )
+            }
+        }
+    }
+
+    fn put_account(&mut self, acc: calendars::Account) {
+        let at = self.accounts.iter().position(|a| a.id == acc.id);
+        match at {
+            Some(i) => self.accounts[i] = acc.clone(),
+            None => self.accounts.push(acc.clone()),
+        }
+        calendars::save(&self.accounts);
+        calendars::set_status(
+            &mut self.cal_status,
+            &acc.id,
+            json!({ "state": "ok", "message": "", "checked": calendars::now_iso() }),
+        );
+    }
+
+    fn request_sync(&mut self) -> Task<Message> {
+        calendars::request_sync(&mut self.cal_status);
+        let tasks: Vec<Task<Message>> = self
+            .accounts
+            .iter()
+            .map(|a| {
+                calendars::set_status(&mut self.cal_status, &a.id, json!({ "state": "checking" }));
+                let id = a.id.clone();
+                Task::perform(calendars::recheck(a.clone()), move |r| {
+                    Message::Rechecked(id.clone(), r)
+                })
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+
+    fn field(&mut self, field: Field, text: String) {
+        if let Some(f) = self.form.as_mut() {
+            match field {
+                Field::Name => f.name = text,
+                Field::Url => f.url = text,
+                Field::User => f.user = text,
+                Field::Password => f.password = text,
+            }
+        }
+    }
+
+    // ── keys ─────────────────────────────────────────────────────────────────────────
+
+    fn typed(key: &Key, mods: keyboard::Modifiers) -> Option<String> {
+        if mods.control() || mods.alt() || mods.logo() {
+            return None;
+        }
+        match key.as_ref() {
+            Key::Character(c) if c.chars().count() == 1 && !c.chars().all(char::is_whitespace) => {
+                Some(c.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
+        if !self.open {
+            return Task::none();
+        }
+        self.sync(ctx);
+        let esc = matches!(key, Key::Named(Named::Escape));
+        let tab = matches!(key, Key::Named(Named::Tab));
+        if esc && !captured_esc_is_ours(self.zone, captured) {
+            return Task::none();
+        }
+        if esc {
+            return match self.zone {
+                Zone::Search => self.end_search(ctx),
+                Zone::Page => {
+                    // an edit is reverted
+                    self.edit = None;
+                    self.back_to_rail(ctx)
+                }
+                Zone::Rail => self.set_open(false, ctx),
+            };
+        }
+        if tab {
+            let home = !self.home;
+            return self.go(home, ctx);
+        }
+        if self.home {
+            if let Some(c) = Self::typed(&key, mods) {
+                return self.start_search(&c, ctx);
+            }
+            if matches!(key.as_ref(), Key::Character("/")) {
+                return self.start_search("", ctx);
+            }
+            return Task::none();
+        }
+        match self.zone {
+            Zone::Search => {
+                let n = self.results().len();
+                match key.as_ref() {
+                    Key::Named(Named::ArrowDown) if n > 0 => {
+                        self.hit = (self.hit + 1).min(n - 1);
+                    }
+                    Key::Named(Named::ArrowUp) => self.hit = self.hit.saturating_sub(1),
+                    Key::Named(Named::Enter) if !captured => {
+                        let hit = self.results().get(self.hit).cloned();
+                        return self.open_hit(hit, ctx);
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            Zone::Rail => match key.as_ref() {
+                Key::Named(Named::ArrowUp) => self.move_rail(-1, ctx),
+                Key::Named(Named::ArrowDown) => self.move_rail(1, ctx),
+                Key::Named(Named::ArrowRight | Named::Enter) => self.enter_page(ctx),
+                Key::Character("/") => self.start_search("", ctx),
+                _ => match Self::typed(&key, mods) {
+                    Some(c) => self.start_search(&c, ctx),
+                    None => Task::none(),
+                },
+            },
+            Zone::Page => self.page_key(key, mods, captured, ctx),
+        }
+    }
+
+    fn page_key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
+        let on_text = self.edit.is_some();
+        match key.as_ref() {
+            Key::Named(Named::ArrowUp) => return self.move_row(-1, ctx),
+            Key::Named(Named::ArrowDown) => return self.move_row(1, ctx),
+            _ => {}
+        }
+        if captured {
+            return Task::none();
+        }
+        if on_text {
+            // the field has the keys; a slash is a slash
+            return Task::none();
+        }
+        if matches!(key.as_ref(), Key::Character("/")) {
+            return self.start_search("", ctx);
+        }
+        if matches!(key.as_ref(), Key::Character("r"))
+            && !mods.control()
+            && self.form.is_none()
+            && self.current_page().id == "calendars"
+        {
+            return self.request_sync();
+        }
+        let Some(s) = self.setting(&self.cursor.clone()) else {
+            return match key.as_ref() {
+                Key::Named(Named::ArrowLeft) => self.back_to_rail(ctx),
+                _ => Task::none(),
+            };
+        };
+        let id = s.id.clone();
+        let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
+        match (&s.ctl, key.as_ref()) {
+            (_, Key::Named(Named::ArrowLeft))
+                if !matches!(
+                    s.ctl,
+                    Control::Segments { .. }
+                        | Control::Spin { .. }
+                        | Control::Pair { .. }
+                        | Control::Buttons { .. }
+                ) =>
+            {
+                self.back_to_rail(ctx)
+            }
+            (Control::Toggle { .. } | Control::Chip { .. }, _) if space_or_enter => self.toggle(&id, ctx),
+            (Control::Segments { selected, .. }, Key::Named(Named::ArrowLeft)) => {
+                if *selected > 0 {
+                    self.pick(&id, selected - 1, ctx)
+                } else {
+                    self.back_to_rail(ctx)
+                }
+            }
+            (Control::Segments { selected, labels }, Key::Named(Named::ArrowRight)) => {
+                if selected + 1 < labels.len() {
+                    self.pick(&id, selected + 1, ctx)
+                } else {
+                    Task::none()
+                }
+            }
+            (Control::Spin { .. }, Key::Named(Named::ArrowLeft)) => self.step(&id, 0, -1, ctx),
+            (Control::Spin { .. }, Key::Named(Named::ArrowRight)) => self.step(&id, 0, 1, ctx),
+            (Control::Pair { .. }, Key::Named(Named::ArrowLeft)) => {
+                if self.sub == 0 {
+                    self.step(&id, 0, -1, ctx)
+                } else {
+                    self.step(&id, 1, -1, ctx)
+                }
+            }
+            (Control::Pair { .. }, Key::Named(Named::ArrowRight)) => {
+                if self.sub == 0 {
+                    self.step(&id, 0, 1, ctx)
+                } else {
+                    self.step(&id, 1, 1, ctx)
+                }
+            }
+            (Control::Buttons { buttons, .. }, Key::Named(Named::ArrowLeft)) => {
+                if self.sub > 0 {
+                    self.sub -= 1;
+                    Task::none()
+                } else {
+                    let _ = buttons;
+                    self.back_to_rail(ctx)
+                }
+            }
+            (Control::Buttons { buttons, .. }, Key::Named(Named::ArrowRight)) => {
+                if self.sub + 1 < buttons.len() {
+                    self.sub += 1;
+                }
+                Task::none()
+            }
+            (Control::Buttons { .. }, _) if space_or_enter => {
+                let b = self.sub;
+                self.press(&id, b, ctx)
+            }
+            _ => Task::none(),
+        }
+    }
+}
+
+/// Esc is the dashboard's even where a field has the keys, but a field that took it (an open
+/// choice) says so with `captured`.
+fn captured_esc_is_ours(zone: Zone, captured: bool) -> bool {
+    !captured || matches!(zone, Zone::Search | Zone::Page)
+}
+
+/// `files = yazi`: the name and the app of an alias.
+pub fn parse_alias(text: &str) -> Option<(String, String)> {
+    let (name, app) = text.split_once('=')?;
+    let name = name.trim();
+    let app = app.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) || app.is_empty() {
+        return None;
+    }
+    Some((name.to_owned(), app.to_owned()))
+}
+
+fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        }
+        _ => None,
+    }
+}
+
+impl Panel for Settings {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "settings"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        if !self.mapped {
+            return vec![];
+        }
+        let keyboard = if self.open {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
+        vec![Surface::layer(
+            "main",
+            On::Focused,
+            common::fullscreen(Layer::Overlay, keyboard, 0),
+        )]
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        view::view(self, ctx)
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        self.sync(ctx);
+        match message {
+            Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::Close => self.set_open(false, ctx),
+            Message::Closed => {
+                if !self.open {
+                    self.mapped = false;
+                }
+                Task::none()
+            }
+            Message::Go(home) => self.go(home, ctx),
+            Message::Select(id) => {
+                self.zone = Zone::Rail;
+                self.select(&id, ctx)
+            }
+            Message::Query(q) => {
+                self.query = q;
+                self.hit = 0;
+                Task::none()
+            }
+            Message::Hit(i) => {
+                let hit = self.results().get(i).cloned();
+                self.open_hit(hit, ctx)
+            }
+            Message::HoverHit(i) => {
+                self.hit = i;
+                Task::none()
+            }
+            Message::Toggle(id) => {
+                self.zone = Zone::Page;
+                self.toggle(&id, ctx)
+            }
+            Message::Pick(id, i) => {
+                self.zone = Zone::Page;
+                self.pick(&id, i, ctx)
+            }
+            Message::Step(id, sub, dir) => {
+                self.zone = Zone::Page;
+                self.step(&id, sub, dir, ctx)
+            }
+            Message::Press(id, b) => {
+                self.zone = Zone::Page;
+                self.press(&id, b, ctx)
+            }
+            Message::Input(id, text) => {
+                self.zone = Zone::Page;
+                // form fields are read when the form is sent
+                if let Some(s) = self.setting(&id)
+                    && let Op::CalField(f) = s.op
+                {
+                    self.field(f, text.clone());
+                }
+                if !matches!(&self.edit, Some((e, _)) if *e == id) {
+                    self.finish_edit(ctx);
+                }
+                self.edit = Some((id, text));
+                Task::none()
+            }
+            Message::Commit(id) => {
+                self.zone = Zone::Page;
+                let text = match &self.edit {
+                    Some((e, t)) if *e == id => t.clone(),
+                    _ => return Task::none(),
+                };
+                let Some(s) = self.setting(&id) else {
+                    return Task::none();
+                };
+                match s.op {
+                    Op::CalField(_) => {
+                        // enter in the last field sends the form (the url of an .ics, the password)
+                        let last = matches!(&s.op, Op::CalField(Field::Password))
+                            || self.form.as_ref().is_some_and(|f| {
+                                f.kind == FormKind::Ics && matches!(&s.op, Op::CalField(Field::Url))
+                            });
+                        if last { self.submit_form() } else { Task::none() }
+                    }
+                    Op::NewAlias => {
+                        let t = self.commit_text(&id, &text, ctx);
+                        self.edit = Some((id, String::new()));
+                        t
+                    }
+                    _ => {
+                        let t = self.commit_text(&id, &text, ctx);
+                        self.edit = Some((id, text));
+                        t
+                    }
+                }
+            }
+            Message::Action(op) => {
+                self.zone = Zone::Page;
+                match op {
+                    Op::CalStart(kind) => self.start_form(Some(kind), None, ctx),
+                    Op::CalCancel => {
+                        self.cancel_form();
+                        Task::none()
+                    }
+                    Op::CalSubmit => self.submit_form(),
+                    _ => Task::none(),
+                }
+            }
+            Message::OpenPanel(name) => {
+                match name {
+                    "media" => about::msg("mediaControls", "toggle"),
+                    "wallpapers" => about::msg("wallpaperSelector", "toggle"),
+                    "updater" => about::msg("cakeosUpdater", "open"),
+                    _ => {}
+                }
+                self.set_open(false, ctx)
+            }
+            Message::Open(page) => {
+                self.home = false;
+                self.zone = Zone::Rail;
+                self.select(page, ctx)
+            }
+            Message::FlipTodo(i) => {
+                self.home_data.flip_todo(i);
+                Task::none()
+            }
+            Message::Tick => {
+                if self.open && self.home {
+                    self.home_data.tick();
+                }
+                Task::none()
+            }
+            Message::Mpris(state) => {
+                self.home_data.playing = state.active().map(|p| {
+                    (
+                        p.track.title.clone(),
+                        p.track.artist.clone(),
+                        p.playback == crate::services::mpris::Playback::Playing,
+                    )
+                });
+                Task::none()
+            }
+            Message::Notifications(state) => {
+                self.home_data.notifications = state.list.len();
+                Task::none()
+            }
+            Message::Scrolled(y, h) => {
+                self.scroll = (y, h);
+                Task::none()
+            }
+            Message::Loaded(config, displays) => {
+                self.hecate.effective = config;
+                self.displays = displays;
+                Task::none()
+            }
+            Message::ReloadDue(gen_) => {
+                if gen_ != self.reload_gen {
+                    return Task::none();
+                }
+                Task::perform(hecate::reload_in_runtime(), |(c, d)| Message::Loaded(c, d))
+            }
+            Message::SystemInfo(i) => {
+                self.info = i;
+                Task::none()
+            }
+            Message::Cakeos(c) => {
+                self.cakeos = c;
+                Task::none()
+            }
+            Message::Account(..) | Message::Nothing => Task::none(),
+            Message::Form(result) => {
+                match result {
+                    Ok(acc) => {
+                        self.put_account(acc);
+                        self.cancel_form();
+                    }
+                    Err(e) => {
+                        if let Some(f) = self.form.as_mut() {
+                            f.busy = false;
+                            f.error = e;
+                            f.password.clear();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::Rechecked(id, result) => {
+                match result {
+                    Ok(Some(acc)) => self.put_account(acc),
+                    Ok(None) => calendars::set_status(
+                        &mut self.cal_status,
+                        &id,
+                        json!({ "state": "ok", "message": "", "checked": calendars::now_iso() }),
+                    ),
+                    Err(e) => calendars::set_status(
+                        &mut self.cal_status,
+                        &id,
+                        json!({ "state": "error", "message": e }),
+                    ),
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(true) => self.start(ctx),
+            Event::Enabled(false) => {
+                self.open = false;
+                self.mapped = false;
+                Task::none()
+            }
+            Event::Config | Event::Outputs => {
+                self.sync(ctx);
+                Task::none()
+            }
+            Event::Compositor(_) => Task::none(),
+        }
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        if !self.open {
+            return Subscription::none();
+        }
+        let mut subs = vec![event::listen_with(keys)];
+        if self.home {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+            subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));
+            subs.push(
+                crate::services::watch::<crate::services::notifications::Notifications>(ctx)
+                    .map(Message::Notifications),
+            );
+        }
+        Subscription::batch(subs)
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["settings"]
+    }
+
+    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
+        let task = match call.function() {
+            "toggle" => {
+                let open = !self.open;
+                self.set_open(open, ctx)
+            }
+            "open" => self.set_open(true, ctx),
+            "close" => self.set_open(false, ctx),
+            // `hecate-shell msg settings page calendars`: open the dashboard on one page
+            "page" => {
+                let id = call.str_arg(0).to_owned();
+                self.open_page(&id, ctx)
+            }
+            _ => return Answer::Pass,
+        };
+        Answer::ok(task)
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["settingsToggle"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        if pressed && name == "settingsToggle" {
+            let open = !self.open;
+            return self.set_open(open, ctx);
+        }
+        Task::none()
+    }
+}
