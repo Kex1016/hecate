@@ -212,7 +212,10 @@ async fn serve(io: &mut Io<Idle>) -> Result<(), String> {
                 };
                 if let Some(read) = queue.prepare_read() {
                     match read.read() {
-                        Ok(_) => {}
+                        Ok(n) if n > 0 => {}
+                        // With the `system` backend a read with nothing to read returns Ok(0),
+                        // not WouldBlock: without clearing here the loop never sleeps.
+                        Ok(_) => ready.clear_ready(),
                         Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             ready.clear_ready();
                         }
