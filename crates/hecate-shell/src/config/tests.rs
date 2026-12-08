@@ -16,14 +16,14 @@ fn empty_file_is_the_defaults() {
     assert!(s.warnings().is_empty());
     assert_eq!(s.config().bar.workspaces.shown, 10);
     assert_eq!(s.config().tray.pinned_items, vec![json!("Fcitx")]);
-    assert!(s.config().native.panels.is_empty());
+    assert!(s.config().native_shell.panels.is_empty());
 }
 
 #[test]
 fn reads_qml_keys() {
     let s = store(json!({
         "bar": { "weather": { "enableGPS": false, "useUSCS": true, "city": "Oslo" } },
-        "native": { "panels": ["bar", "osd"] },
+        "nativeShell": { "panels": ["bar", "osd"] },
         "time": { "format": "h:mm ap" },
         "audio": { "protection": { "maxAllowed": 80 } },
     }));
@@ -31,7 +31,7 @@ fn reads_qml_keys() {
     assert!(!c.bar.weather.enable_gps);
     assert!(c.bar.weather.use_uscs);
     assert_eq!(c.bar.weather.city, "Oslo");
-    assert_eq!(c.native.panels, ["bar", "osd"]);
+    assert_eq!(c.native_shell.panels, ["bar", "osd"]);
     assert_eq!(c.time.format, "h:mm ap");
     // An integer where Config.qml has a real.
     assert_eq!(c.audio.protection.max_allowed, 80.0);
@@ -42,16 +42,16 @@ fn a_bad_key_costs_only_itself() {
     let s = store(json!({
         "bar": { "workspaces": { "shown": "many", "showNumberDelay": 500 } },
         "osd": { "timeout": 900 },
-        "native": { "panels": "bar" },
+        "nativeShell": { "panels": "bar" },
     }));
     let c = s.config();
     assert_eq!(c.bar.workspaces.shown, 10);
     assert_eq!(c.bar.workspaces.show_number_delay, 500);
     assert_eq!(c.osd.timeout, 900);
-    assert!(c.native.panels.is_empty());
+    assert!(c.native_shell.panels.is_empty());
     let keys: Vec<&str> = s.warnings().iter().map(|w| w.key.as_str()).collect();
     assert!(keys.contains(&"bar.workspaces.shown"), "{keys:?}");
-    assert!(keys.contains(&"native.panels"), "{keys:?}");
+    assert!(keys.contains(&"nativeShell.panels"), "{keys:?}");
     // The file itself keeps what the user wrote.
     assert_eq!(s.raw()["bar"]["workspaces"]["shown"], "many");
 }
@@ -96,11 +96,11 @@ fn set_follows_set_nested_value() {
     s.set("bar.autoHide.enable", json!("true")).unwrap();
     s.set("osd.timeout", json!(" 1200 ")).unwrap();
     s.set("profile.displayName", json!("cakes")).unwrap();
-    s.set("native.panels", json!(["probe"])).unwrap();
+    s.set("nativeShell.panels", json!(["probe"])).unwrap();
     assert!(s.config().bar.auto_hide.enable);
     assert_eq!(s.config().osd.timeout, 1200);
     assert_eq!(s.config().profile.display_name, "cakes");
-    assert_eq!(s.config().native.panels, ["probe"]);
+    assert_eq!(s.config().native_shell.panels, ["probe"]);
     let again = Store::load(&path).unwrap();
     assert_eq!(again.config(), s.config());
     assert!(s.set("bar..x", json!(1)).is_err());
@@ -133,9 +133,46 @@ fn broken_json_is_an_error() {
 }
 
 #[test]
-fn written_text_is_two_space_json() {
+fn written_text_is_four_space_json() {
     let s = store(json!({ "osd": { "timeout": 10 } }));
-    assert_eq!(s.to_text(), "{\n  \"osd\": {\n    \"timeout\": 10\n  }\n}\n");
+    assert_eq!(
+        s.to_text(),
+        "{\n    \"osd\": {\n        \"timeout\": 10\n    }\n}\n"
+    );
+}
+
+/// The file the QML shell writes on its first start (captured from it in headless hecate,
+/// with the home directory replaced).
+const QML_DEFAULTS: &str = include_str!("fixtures/qml-defaults.json");
+
+#[test]
+fn the_qml_shells_own_file_reads_clean_and_writes_back_unchanged() {
+    let raw: Value = serde_json::from_str(QML_DEFAULTS).unwrap();
+    let s = store(raw);
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    let mut expected = Config::default();
+    expected.screen_record.save_path = "/home/alice/Videos".into();
+    // Everything typed equals our defaults; the legacy keys sit in `extra`.
+    let mut typed = (**s.config()).clone();
+    strip_extra(&mut typed);
+    assert_eq!(typed, expected);
+    assert_eq!(s.to_text(), QML_DEFAULTS);
+}
+
+/// Clear every `extra` map, to compare the typed part only.
+fn strip_extra(c: &mut Config) {
+    let mut v = serde_json::to_value(&*c).unwrap();
+    let typed = serde_json::to_value(Config::default()).unwrap();
+    fn keep(v: &mut Value, shape: &Value) {
+        if let (Value::Object(m), Value::Object(s)) = (v, shape) {
+            m.retain(|k, _| s.contains_key(k));
+            for (k, sub) in m.iter_mut() {
+                keep(sub, &s[k]);
+            }
+        }
+    }
+    keep(&mut v, &typed);
+    *c = serde_json::from_value(v).unwrap();
 }
 
 #[test]
@@ -145,7 +182,7 @@ fn schema_names_the_qml_keys() {
         "enableGPS",
         "useUSCS",
         "autoHide",
-        "native",
+        "nativeShell",
         "panels",
         "monitorWallpapers",
     ] {
@@ -268,7 +305,7 @@ fn defaults_match_config_qml() {
     // `launcher.aliases` is an empty object: a leaf on both sides.
     let mut problems = Vec::new();
     for (key, value) in &ours {
-        if key.starts_with("native.") {
+        if key.starts_with("nativeShell.") {
             continue;
         }
         match qml.get(key) {
@@ -302,5 +339,5 @@ fn config_qml_declares_the_native_switch() {
         return;
     };
     let qml = qml_defaults(&src);
-    assert_eq!(qml.get("native.panels"), Some(&Some(json!([]))));
+    assert_eq!(qml.get("nativeShell.panels"), Some(&Some(json!([]))));
 }

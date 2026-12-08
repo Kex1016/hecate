@@ -8,12 +8,12 @@ import qs.modules.common
 // one (settings, overview, ...) was ready.
 //
 // `panel` names it for the move to the native shell: while the name is in the config's
-// `native.panels`, hecate-shell draws it and this loader stays empty (its IPC targets go with
+// `nativeShell.panels`, hecate-shell draws it and this loader stays empty (its IPC targets go with
 // it, so `hecate-shell msg` reaches the native one).
 LazyLoader {
     property bool extraCondition: true
     property string panel: ""
-    readonly property bool native: panel !== "" && Config.ready
-        && Config.options.native.panels.indexOf(panel) !== -1
-    activeAsync: Config.ready && extraCondition && !native
+    readonly property bool drawnNatively: panel !== "" && Config.ready
+        && Config.options.nativeShell.panels.indexOf(panel) !== -1
+    activeAsync: Config.ready && extraCondition && !drawnNatively
 }

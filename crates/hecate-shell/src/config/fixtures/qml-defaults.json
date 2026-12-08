@@ -1,0 +1,285 @@
+{
+    "apple": {
+        "airpods": {
+            "enable": false,
+            "pauseOnRemove": true
+        },
+        "appleId": "",
+        "cider": {
+            "enable": false,
+            "token": "",
+            "url": "http://localhost:10767"
+        },
+        "drive": {
+            "enable": false,
+            "path": "~/iCloud",
+            "remote": "icloud"
+        },
+        "photos": {
+            "rotate": 60,
+            "syncHours": 6
+        }
+    },
+    "apps": {
+        "bluetooth": "kcmshell6 kcm_bluetooth",
+        "bootWindows": "~/.local/bin/boot-windows",
+        "changePassword": "kitty -1 --hold=yes fish -i -c 'passwd'",
+        "network": "kcmshell6 kcm_networkmanagement",
+        "networkEthernet": "kcmshell6 kcm_networkmanagement",
+        "taskManager": "plasma-systemmonitor --page-name Processes",
+        "terminal": "kitty -1",
+        "volumeMixer": "~/.config/hypr/hyprland/scripts/launch_first_available.sh \"pavucontrol-qt\" \"pavucontrol\""
+    },
+    "audio": {
+        "protection": {
+            "enable": false,
+            "maxAllowed": 99,
+            "maxAllowedIncrease": 10
+        }
+    },
+    "background": {
+        "album": "",
+        "clock": {
+            "corner": "bottomLeft",
+            "narration": true,
+            "style": "display"
+        },
+        "dither": true,
+        "lockWall": "",
+        "mode": "blobs",
+        "monitorWallpapers": [
+        ],
+        "perMonitor": false,
+        "showGrid": true,
+        "source": "folder",
+        "wallpaperPath": "",
+        "widgets": {
+            "form": "free",
+            "monitor": "",
+            "screens": "all"
+        },
+        "widgetsLocked": false
+    },
+    "bar": {
+        "aiUsage": {
+            "tokenLimit": 1000000,
+            "updateInterval": 60
+        },
+        "autoHide": {
+            "enable": false,
+            "showWhenPressingSuper": {
+                "enable": true
+            }
+        },
+        "resources": {
+            "cpuWarningThreshold": 90,
+            "memoryWarningThreshold": 95,
+            "swapWarningThreshold": 85
+        },
+        "weather": {
+            "city": "",
+            "enable": false,
+            "enableGPS": true,
+            "fetchInterval": 10,
+            "useUSCS": false
+        },
+        "workspaces": {
+            "showNumberDelay": 300,
+            "shown": 10
+        }
+    },
+    "battery": {
+        "automaticSuspend": true,
+        "critical": 5,
+        "full": 101,
+        "low": 20,
+        "suspend": 3
+    },
+    "calendars": {
+        "newEventsTo": "local",
+        "syncInterval": 15
+    },
+    "claude": {
+        "bridge": {
+            "enable": true,
+            "notifications": true
+        },
+        "enable": false
+    },
+    "conflictKiller": {
+        "autoKillNotificationDaemons": false,
+        "autoKillTrays": false
+    },
+    "greeter": {
+        "displays": true,
+        "input": true,
+        "share": true,
+        "showStatusText": true,
+        "statusText": ""
+    },
+    "hacks": {
+        "arbitraryRaceConditionDelay": 20
+    },
+    "hyprland": {
+        "autostartApps": {
+            "apps": [
+            ],
+            "enable": false
+        },
+        "idle": {
+            "lock": 300,
+            "screenOff": 600,
+            "suspend": 10800
+        }
+    },
+    "language": {
+        "translator": {
+            "targetLanguage": "auto"
+        },
+        "ui": "auto"
+    },
+    "launcher": {
+        "aliases": {
+        }
+    },
+    "light": {
+        "antiFlashbang": {
+            "enable": false
+        },
+        "night": {
+            "automatic": true,
+            "colorTemperature": 5000,
+            "from": "19:00",
+            "to": "06:30"
+        }
+    },
+    "lock": {
+        "launchOnStartup": false,
+        "notifications": "count",
+        "security": {
+            "requirePasswordToPower": false,
+            "unlockKeyring": true
+        },
+        "showMedia": true,
+        "useHyprlock": false
+    },
+    "media": {
+        "filterDuplicatePlayers": true
+    },
+    "motion": {
+        "reduced": false
+    },
+    "nativeShell": {
+        "panels": [
+        ]
+    },
+    "notifications": {
+        "silentInFullscreen": true,
+        "sounds": false,
+        "timeout": 5000
+    },
+    "osd": {
+        "timeout": 1500
+    },
+    "profile": {
+        "displayName": ""
+    },
+    "regionSelector": {
+        "annotation": {
+            "useSatty": false
+        },
+        "circle": {
+            "padding": 10,
+            "strokeWidth": 6
+        },
+        "rect": {
+            "showAimLines": true
+        },
+        "targetRegions": {
+            "content": true,
+            "contentRegionOpacity": 0.8,
+            "layers": false,
+            "opacity": 0.3,
+            "selectionPadding": 5,
+            "showLabel": false,
+            "windows": true
+        }
+    },
+    "repos": {
+        "fetch": true,
+        "path": "~/src"
+    },
+    "resources": {
+        "historyLength": 60,
+        "updateInterval": 3000
+    },
+    "screenRecord": {
+        "microphone": false,
+        "savePath": "/home/alice/Videos",
+        "systemAudio": false
+    },
+    "screenSnip": {
+        "savePath": ""
+    },
+    "search": {
+        "clipboardPins": [
+        ],
+        "engineBaseUrl": "https://duckduckgo.com/?q=",
+        "excludedSites": [
+            "quora.com",
+            "facebook.com"
+        ],
+        "imageSearch": {
+            "imageSearchEngineBaseUrl": "https://lens.google.com/uploadbyurl?url=",
+            "useCircleSelection": false
+        },
+        "nonAppResultDelay": 30,
+        "sloppy": false
+    },
+    "settings": {
+        "collapsedSections": [
+        ],
+        "style": "default"
+    },
+    "sounds": {
+        "battery": false,
+        "pomodoro": false,
+        "theme": "freedesktop"
+    },
+    "time": {
+        "dateFormat": "ddd, dd/MM",
+        "dateWithYearFormat": "dd/MM/yyyy",
+        "format": "hh:mm",
+        "pomodoro": {
+            "breakTime": 300,
+            "cyclesBeforeLongBreak": 4,
+            "focus": 1500,
+            "longBreak": 900
+        },
+        "secondPrecision": false,
+        "shortDateFormat": "dd/MM"
+    },
+    "tray": {
+        "filterPassive": true,
+        "invertPinnedItems": true,
+        "monochromeIcons": true,
+        "pinnedItems": [
+            "Fcitx"
+        ],
+        "showItemId": false
+    },
+    "updates": {
+        "adviseUpdateThreshold": 75,
+        "checkInterval": 120,
+        "enableCheck": true,
+        "stronglyAdviseUpdateThreshold": 200
+    },
+    "wallpaperSelector": {
+        "closeAfterSelection": true,
+        "sortMode": "time"
+    },
+    "windows": {
+        "centerTitle": true,
+        "showTitlebar": true
+    }
+}

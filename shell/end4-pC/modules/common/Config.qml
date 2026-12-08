@@ -465,7 +465,8 @@ Singleton {
             // here is drawn by hecate-shell and skipped by this shell (PanelLoader's `panel`).
             // `hecate-shell panels` lists the names.
 
-            property JsonObject native: JsonObject {
+            // (`native` is a reserved word in QML, hence nativeShell.)
+            property JsonObject nativeShell: JsonObject {
                 property list<string> panels: []
             }
 

@@ -39,8 +39,8 @@ Scope {
     Timer {
         interval: 300
         // A panel the native shell draws counts as up here.
-        running: WM.compositor === "hecate" && (background.item !== null || background.native)
-            && (bar.item !== null || bar.native) && !GlobalStates.startupLockPending
+        running: WM.compositor === "hecate" && (background.item !== null || background.drawnNatively)
+            && (bar.item !== null || bar.drawnNatively) && !GlobalStates.startupLockPending
         onTriggered: Quickshell.execDetached(["hecate", "msg", "action", "splash-done"])
     }
 

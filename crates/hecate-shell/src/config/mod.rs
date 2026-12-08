@@ -149,9 +149,13 @@ impl Store {
         self.write()
     }
 
-    /// The text written to the file: what Quickshell's JsonAdapter writes (two-space indent).
+    /// The text written to the file, in the shape Qt's `QJsonDocument::Indented` gives it
+    /// (what Quickshell's JsonAdapter writes): keys sorted, four-space indent, empty arrays
+    /// and objects split over two lines, a final newline. A file the QML shell wrote comes
+    /// back byte for byte when nothing changed.
     pub fn to_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(&self.raw).unwrap_or_else(|_| "{}".into());
+        let mut text = String::new();
+        qt_indented(&self.raw, 0, &mut text);
         text.push('\n');
         text
     }
@@ -164,6 +168,35 @@ impl Store {
         }
         std::fs::write(&self.path, self.to_text())
             .map_err(|e| anyhow::anyhow!("{}: {e}", self.path.display()))
+    }
+}
+
+fn qt_indented(v: &Value, depth: usize, out: &mut String) {
+    let pad = |n: usize, out: &mut String| out.extend(std::iter::repeat_n("    ", n));
+    match v {
+        Value::Object(map) => {
+            out.push_str("{\n");
+            for (i, (k, v)) in map.iter().enumerate() {
+                pad(depth + 1, out);
+                out.push_str(&Value::String(k.clone()).to_string());
+                out.push_str(": ");
+                qt_indented(v, depth + 1, out);
+                out.push_str(if i + 1 < map.len() { ",\n" } else { "\n" });
+            }
+            pad(depth, out);
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push_str("[\n");
+            for (i, v) in items.iter().enumerate() {
+                pad(depth + 1, out);
+                qt_indented(v, depth + 1, out);
+                out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            pad(depth, out);
+            out.push(']');
+        }
+        scalar => out.push_str(&scalar.to_string()),
     }
 }
 

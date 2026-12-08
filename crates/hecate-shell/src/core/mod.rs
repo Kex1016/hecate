@@ -29,7 +29,7 @@ use crate::ipc::{Request, Response, compositor};
 use panel::{Answer, AnyMessage, Ctx, Erased, Event};
 use surfaces::{Kind, Placed, Step, SurfaceKey};
 
-/// Overrides `native.panels` (comma-separated), for demo runs and tests.
+/// Overrides `nativeShell.panels` (comma-separated), for demo runs and tests.
 pub const PANELS_ENV: &str = "HECATE_SHELL_PANELS";
 
 #[to_exwlshell_message]
@@ -61,6 +61,15 @@ impl Default for Options {
 
 /// Run the shell until it is killed.
 pub fn run(options: Options) -> anyhow::Result<()> {
+    // One shell per user: a second one would draw every surface twice.
+    if std::os::unix::net::UnixStream::connect(&options.socket).is_ok() {
+        anyhow::bail!(
+            "{} answers already: another hecate-shell is running",
+            options.socket.display()
+        );
+    }
+    wayland_reachable()?;
+    let fonts = fonts();
     let (broadcast, shell_events) = iced_exwlshell::shell::channel();
     let mut app = iced_exwlshell::daemon(
         move || Shell::new(options.clone(), shell_events.clone()),
@@ -83,10 +92,36 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         shell_broadcast: broadcast,
         ..Default::default()
     });
-    for font in fonts() {
+    if !fonts.is_empty() {
+        app = app.default_font(iced::Font::with_name("IBM VGA 8x16"));
+    }
+    for font in fonts {
         app = app.font(font);
     }
     app.run().map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Fail with a message, not iced's `NoCompositor` panic, when there is no Wayland display.
+fn wayland_reachable() -> anyhow::Result<()> {
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return Ok(());
+    }
+    let display = std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!("WAYLAND_DISPLAY is not set: run hecate-shell inside a Wayland session")
+        })?;
+    let path = PathBuf::from(&display);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is not set"))?;
+        PathBuf::from(dir).join(path)
+    };
+    std::os::unix::net::UnixStream::connect(&path)
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("no Wayland compositor at {}: {e}", path.display()))
 }
 
 /// What a message can change on screen.
@@ -164,11 +199,11 @@ impl Shell {
         (shell, task)
     }
 
-    /// The names switched on: `$HECATE_SHELL_PANELS`, else the config's `native.panels`.
+    /// The names switched on: `$HECATE_SHELL_PANELS`, else the config's `nativeShell.panels`.
     fn wanted_names(&self) -> Vec<String> {
         self.panels_override
             .clone()
-            .unwrap_or_else(|| self.ctx.config.native.panels.clone())
+            .unwrap_or_else(|| self.ctx.config.native_shell.panels.clone())
     }
 
     /// Switch panels on and off to match the config. Unknown names are logged once per load.
@@ -176,7 +211,7 @@ impl Shell {
         let names = self.wanted_names();
         for n in &names {
             if !panels::known(n) {
-                tracing::warn!("native.panels: unknown panel {n:?}");
+                tracing::warn!("nativeShell.panels: unknown panel {n:?}");
             }
         }
         let mut tasks = Vec::new();

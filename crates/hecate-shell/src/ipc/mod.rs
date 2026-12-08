@@ -12,7 +12,7 @@
 //! ```
 //!
 //! `not_mine` means the native shell doesn't draw that part (its panel isn't in
-//! `native.panels`, or isn't ported yet): `hecate-shell msg` then hands the call to the QML
+//! `nativeShell.panels`, or isn't ported yet): `hecate-shell msg` then hands the call to the QML
 //! shell, so callers never need to know which shell answers.
 
 pub mod client;

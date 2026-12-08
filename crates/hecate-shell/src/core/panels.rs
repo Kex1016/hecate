@@ -1,4 +1,4 @@
-//! The names of the per-panel switch (`native.panels` in the config).
+//! The names of the per-panel switch (`nativeShell.panels` in the config).
 //!
 //! Each name is one `PanelLoader` in the QML shell's `IllogicalImpulseFamily.qml`, which skips
 //! it while the name is listed, and one native panel, which draws it while the name is listed.

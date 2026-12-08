@@ -6,7 +6,7 @@
 //!                                      call the shell (native first, then the QML shell)
 //! hecate-shell msg --targets           list the old IPC targets and their functions
 //! hecate-shell msg --native            list the targets the running native shell answers
-//! hecate-shell panels                  list the names `native.panels` takes
+//! hecate-shell panels                  list the names `nativeShell.panels` takes
 //! hecate-shell config path|check [file]|schema|get <key>|set <key> <value>
 //! ```
 
