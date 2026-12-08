@@ -47,6 +47,11 @@ fn find(program: &str) -> Option<PathBuf> {
 }
 
 fn start() -> Option<Bus> {
+    // `HECATE_SHELL_LOG=debug` shows the services' logs in a failing test.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_env("HECATE_SHELL_LOG"))
+        .with_test_writer()
+        .try_init();
     let daemon = find("dbus-daemon")?;
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("bus.conf");
@@ -71,6 +76,7 @@ fn start() -> Option<Bus> {
         std::fs::create_dir_all(home.join(d)).ok()?;
     }
     let (audio, pulse, path) = pipewire(&home.join("run"), &address).unwrap_or_default();
+    let (backlight, ddcutil) = fake_brightness(&home).ok()?;
     // SAFETY: set once, before any service or bus connection exists (the first call of
     // `bus()` in the test binary, under the OnceLock); nothing else in the tests sets them.
     unsafe {
@@ -79,6 +85,9 @@ fn start() -> Option<Bus> {
         std::env::set_var("XDG_CACHE_HOME", home.join("cache"));
         std::env::set_var("XDG_STATE_HOME", home.join("state"));
         std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        std::env::set_var("HECATE_SHELL_BACKLIGHT_DIR", &backlight);
+        std::env::set_var("HECATE_SHELL_DDCUTIL", &ddcutil);
+        std::env::set_var("XDG_SESSION_ID", "test-session");
         if let Some(pulse) = &pulse {
             std::env::set_var("PULSE_SERVER", pulse);
             std::env::set_var("PATH", path);
@@ -161,4 +170,37 @@ fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String
     }
     let pulse = format!("unix:{}", socket.display());
     Some((children, Some(pulse), path))
+}
+
+/// A backlight in a fake sysfs (`intel_backlight`, on `card1-eDP-1`) and a fake `ddcutil` with
+/// one display on `DP-2`, bus 7, keeping its value in a file.
+fn fake_brightness(home: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
+    let class = home.join("sys/class/backlight");
+    let device = home.join("sys/devices/card1-eDP-1");
+    std::fs::create_dir_all(&device)?;
+    let bl = class.join("intel_backlight");
+    std::fs::create_dir_all(&bl)?;
+    std::fs::write(bl.join("brightness"), "600\n")?;
+    std::fs::write(bl.join("max_brightness"), "1200\n")?;
+    std::os::unix::fs::symlink(&device, bl.join("device"))?;
+    let ddc_value = home.join("ddc-value");
+    std::fs::write(&ddc_value, "30")?;
+    let script = home.join("ddcutil");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  "detect --brief") printf 'Display 1\n   I2C bus:  /dev/i2c-7\n   DRM connector:  card1-DP-2\n   Monitor:  FAKE\n\n' ;;
+  "-b 7 getvcp 10 --brief") echo "VCP 10 C $(cat {v}) 100" ;;
+  "-b 7 setvcp 10 "*) echo "$5" > {v}; echo "$*" >> {v}.log ;;
+  *) exit 1 ;;
+esac
+"#,
+            v = ddc_value.display()
+        ),
+    )?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok((class, script))
 }
