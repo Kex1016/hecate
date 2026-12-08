@@ -287,6 +287,10 @@ impl State {
                 self.hecate.queue_redraw_all();
             }
             Action::ToggleOverview => self.toggle_overview(),
+            Action::AltTabNext => self.alt_tab(1),
+            Action::AltTabPrev => self.alt_tab(-1),
+            Action::AltTabCommit => self.alt_tab_commit(),
+            Action::AltTabCancel => self.alt_tab_cancel(),
             Action::ToggleShowDesktop => {
                 self.hecate.wm.show_desktop = !self.hecate.wm.show_desktop;
                 self.focus_topmost();

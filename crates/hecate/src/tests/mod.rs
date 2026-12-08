@@ -2,6 +2,7 @@
 //! to it over a socket pair. Render tests use a surfaceless EGL renderer (Mesa llvmpipe in the
 //! Nix devShell) and check pixels.
 
+mod alt_tab;
 mod animations;
 mod blobs;
 mod blur;
