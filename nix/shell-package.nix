@@ -47,8 +47,9 @@ let
       xdg-user-dirs
       dbus
       pythonEnv
-      # audio
-      lxqt.pavucontrol-qt
+      # audio: the volume mixer's default command falls back to this when pavucontrol-qt is not
+      # installed (the Qt build would bring Qt back into the shell's closure)
+      pavucontrol
       # pactl: the volume, and turning a bluetooth card profile back on
       pulseaudio
       # backlight
