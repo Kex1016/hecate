@@ -32,6 +32,12 @@ let
   # it both skip themselves, so the tests that guard the switch from QML would silently pass.
   # Only `test` takes this source: a QML edit must not rebuild the compositor or the shell.
   qmlTree = lib.fileset.difference ../shell/end4-pC ../shell/end4-pC/screenshots;
+  # Files only the test targets read (`include_str!`), so clippy's `--all-targets` needs them
+  # too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.
+  testFiles = [
+    # The Alt+Tab test checks every signal the binds send is forwarded to hecate.
+    ../nix/shell-binds.nix
+  ];
 in
 rec {
   src = lib.fileset.toSource {
@@ -39,9 +45,14 @@ rec {
     fileset = lib.fileset.unions workspaceFiles;
   };
 
+  lintSrc = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions (workspaceFiles ++ testFiles);
+  };
+
   testSrc = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions (workspaceFiles ++ [ qmlTree ]);
+    fileset = lib.fileset.unions (workspaceFiles ++ testFiles ++ [ qmlTree ]);
   };
 
   commonArgs = {
