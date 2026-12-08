@@ -17,6 +17,7 @@ pub mod polkit;
 pub mod region;
 pub mod session;
 pub mod share;
+pub mod updater;
 
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
@@ -37,5 +38,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(quick::Quick::default()),
         Box::new(media::Media::default()),
         Box::new(eq::Eq::default()),
+        Box::new(updater::Updater::default()),
     ]
 }
