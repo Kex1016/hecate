@@ -12,6 +12,7 @@ pub mod login;
 pub mod mpris;
 pub mod notifications;
 pub mod notify;
+pub mod tray;
 pub mod upower;
 pub mod value;
 

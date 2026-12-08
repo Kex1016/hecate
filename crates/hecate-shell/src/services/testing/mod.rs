@@ -12,7 +12,6 @@ use std::sync::OnceLock;
 
 pub struct Bus {
     pub address: String,
-    pub home: PathBuf,
     _daemon: Child,
     _dir: tempfile::TempDir,
 }
@@ -75,7 +74,6 @@ fn start() -> Option<Bus> {
     }
     Some(Bus {
         address,
-        home,
         _daemon: child,
         _dir: dir,
     })

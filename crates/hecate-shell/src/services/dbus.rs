@@ -127,3 +127,25 @@ pub async fn has_owner(conn: &Connection, name: &str) -> bool {
     };
     dbus.name_has_owner(name).await.unwrap_or(false)
 }
+
+/// Every signal of `iface`, from anyone, on any path.
+pub async fn signals_any(conn: &Connection, iface: &'static str) -> zbus::Result<BoxStream<'static, zbus::Message>> {
+    let rule = MatchRule::builder().msg_type(Type::Signal).interface(iface)?.build();
+    let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
+    Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
+}
+
+/// Signal `member` of `iface`, from anyone, on any path.
+pub async fn signals_any_member(
+    conn: &Connection,
+    iface: &'static str,
+    member: &'static str,
+) -> zbus::Result<BoxStream<'static, zbus::Message>> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface(iface)?
+        .member(member)?
+        .build();
+    let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
+    Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
+}
