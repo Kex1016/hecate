@@ -28,6 +28,10 @@ pub struct Ctx {
     /// The session is locked: the compositor confirmed the shell's ext-session-lock, and a lock
     /// surface covers every output (see [`Panel::session_lock`]).
     pub locked: bool,
+    /// The session lock is asked for or held: from the shell's lock request until the unlock,
+    /// so a step ahead of [`Ctx::locked`]. What must not show through the lock screen hides on
+    /// this, before the compositor draws the first locked frame.
+    pub locking: bool,
 }
 
 impl Ctx {
@@ -37,6 +41,7 @@ impl Ctx {
             compositor: compositor::State::default(),
             outputs: BTreeSet::new(),
             locked: false,
+            locking: false,
         }
     }
 }

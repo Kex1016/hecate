@@ -12,7 +12,12 @@
 //! Not ported here: the Claude widgets (N11, which builds their services; they stay off while
 //! `background` is listed), the Apple widgets (AirPods, iCloud Drive, Lyrics, Up next), the
 //! weather's GPS (`enableGPS`: the city is used, else the sun's times fall back to 06:00 and
-//! 18:00), hiding the widgets while locked (N13), and the wallpaper picker's live preview.
+//! 18:00) and the wallpaper picker's live preview.
+//!
+//! While the session is locked ([`Ctx::locking`]) only the clock shows, as in QML
+//! (`WidgetsLoader.qml`): this layer is drawn under the translucent lock screen, and a todo, the
+//! next event or the clipboard must not be readable through it (R4 #4). The clock drops its
+//! narration line too, which can name the next event.
 
 pub mod art;
 pub mod desk;
@@ -492,6 +497,12 @@ fn weather_on(ctx: &Ctx) -> bool {
     ctx.config.bar.weather.enable && !ctx.config.bar.weather.city.trim().is_empty()
 }
 
+/// Whether the widget `key` may show now: while the session is locked only the clock does
+/// (QML's `WidgetsLoader.qml`: `!GlobalStates.screenLocked || key === "clock"`).
+fn shows_now(key: &str, ctx: &Ctx) -> bool {
+    !ctx.locking || key == "clock"
+}
+
 impl Panel for Widgets {
     type Message = Message;
 
@@ -546,7 +557,7 @@ impl Panel for Widgets {
             .enumerate()
             .map(|(i, e)| {
                 let slot = self.slots.get(e.key).copied().unwrap_or_default();
-                if !slot.present {
+                if !slot.present || !shows_now(e.key, ctx) {
                     return Item {
                         content: Space::new().into(),
                         place: state::Place::At(0., 0.),
@@ -585,7 +596,7 @@ impl Panel for Widgets {
         let out = output.clone();
         let mut d = Desk::new(items, Message::Drop, Message::Raise)
             .on_menu(move |w, p| Message::OpenMenu(out.clone(), w, p));
-        if let Some(m) = self.menu.as_ref().filter(|m| m.output == output) {
+        if let Some(m) = self.menu.as_ref().filter(|m| m.output == output && !ctx.locking) {
             d = d.menu(m.at, views::menu(&v, m), Message::CloseMenu);
         }
         stack![wall, d].into()
@@ -1048,5 +1059,28 @@ impl Widgets {
         if let Err(e) = sources::write_file(&sources::note_file(), &self.data.note) {
             tracing::warn!("widgets: note: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use std::sync::Arc;
+
+    use super::{CATALOG, shows_now};
+    use crate::config::Config;
+    use crate::core::panel::Ctx;
+
+    /// R4 #4: nothing but the clock is drawn under the lock screen.
+    #[test]
+    fn while_locked_only_the_clock_shows() {
+        let mut ctx = Ctx::new(Arc::new(Config::default()));
+        assert!(CATALOG.iter().all(|e| shows_now(e.key, &ctx)));
+        ctx.locking = true;
+        let shown: Vec<&str> = CATALOG
+            .iter()
+            .map(|e| e.key)
+            .filter(|k| shows_now(k, &ctx))
+            .collect();
+        assert_eq!(shown, ["clock"]);
     }
 }

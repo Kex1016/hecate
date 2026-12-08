@@ -366,6 +366,11 @@ impl Shell {
         };
         let reconcile = self.reconcile();
         let lock = self.reconcile_lock();
+        let locking = self.lock != LockPhase::Idle;
+        if locking != self.ctx.locking {
+            self.ctx.locking = locking;
+            self.touched = Touched::All;
+        }
         let redraw = self.redraw();
         Task::batch([task, reconcile, lock, redraw])
     }
