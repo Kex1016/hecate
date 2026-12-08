@@ -200,7 +200,9 @@ xray = true                    # blur only the wallpaper (background/bottom laye
 match = { namespace = "quickshell:background" }
 blur = false
 show_when_locked = true        # keep drawing it under the lock screen (no input reaches it);
-                               # the shell's lock is its wallpaper layer seen through the lock
+                               # the shell's lock is its wallpaper layer seen through the lock.
+                               # Drawn only where the lock screen has drawn: before that, and
+                               # with no lock screen, the lock shows the blobs or black
 
 [[layer_rules]]
 match = { namespace = "quickshell:bar" }

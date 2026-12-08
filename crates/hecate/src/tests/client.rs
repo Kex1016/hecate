@@ -558,14 +558,15 @@ impl Client {
     }
 
     /// Give every lock surface a buffer of `w`×`h` (a viewported single pixel), so it maps.
-    pub fn draw_lock_surfaces(&mut self, w: i32, h: i32) {
+    pub fn draw_lock_surfaces(&mut self, w: i32, h: i32, rgba: [u8; 4]) {
         let state = &mut self.state;
         let spbm = state.spbm.clone().unwrap();
         let viewporter = state.viewporter.clone().unwrap();
         for (_, surface, _) in &state.lock_surfaces {
             let viewport = viewporter.get_viewport(surface, &state.qh, ());
             viewport.set_destination(w, h);
-            let buffer = spbm.create_u32_rgba_buffer(0, 0, 0, u32::MAX, &state.qh, ());
+            let [r, g, b, a] = spb_channels(rgba);
+            let buffer = spbm.create_u32_rgba_buffer(r, g, b, a, &state.qh, ());
             surface.attach(Some(&buffer), 0, 0);
             surface.commit();
         }

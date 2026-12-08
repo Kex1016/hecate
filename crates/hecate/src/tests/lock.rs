@@ -169,7 +169,7 @@ fn the_pointer_leaves_the_hidden_window_when_the_session_locks() {
     assert_eq!(pointer_focus(&mut f), None, "no lock surface has a buffer yet");
 
     // The lock screen draws: its surface under the resting pointer gets it.
-    f.client(locker).draw_lock_surfaces(1920, 1080);
+    f.client(locker).draw_lock_surfaces(1920, 1080, [0, 0, 0, 255]);
     f.double_roundtrip(locker);
     assert_eq!(
         pointer_focus(&mut f).as_ref(),
