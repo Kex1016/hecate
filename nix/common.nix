@@ -95,6 +95,11 @@ rec {
   };
   shellArtifacts = craneLib.buildDepsOnly shellArgs;
 
-  # The whole workspace, for clippy and the tests, which run on every member.
-  workspaceArtifacts = craneLib.buildDepsOnly (withoutRev commonArgs);
+  # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
+  # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
+  # `default-members` when it sets them, and the shell's tests would silently stop running.
+  workspaceArgs = commonArgs // {
+    cargoExtraArgs = "--locked --workspace";
+  };
+  workspaceArtifacts = craneLib.buildDepsOnly (withoutRev workspaceArgs);
 }

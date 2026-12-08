@@ -18,6 +18,8 @@
   pkgs,
   # crates/hecate-shell, built by nix/shell-native.nix.
   hecate-shell-native,
+  # The faces the native shell draws in.
+  haiiro-fonts,
   # More commands for the shell's PATH (the Home Manager module adds hecate itself).
   extraPackages ? [ ],
 }:
@@ -182,7 +184,8 @@ stdenv.mkDerivation {
     # `qs ipc call` (hecate-shell-ipc); pointing it at `hecate-shell msg` itself would loop.
     makeWrapper ${hecate-shell-native}/bin/hecate-shell $out/bin/hecate-shell \
       --prefix PATH : ${lib.makeBinPath runtimeTools} \
-      --set-default HECATE_SHELL_QML_IPC $out/bin/hecate-shell-ipc
+      --set-default HECATE_SHELL_QML_IPC $out/bin/hecate-shell-ipc \
+      --set-default HAIIRO_FONTS_DIR ${haiiro-fonts}
 
     # Run the QML shell. The shell calls itself as `qs -c end4-pC`, so prefer that name when the
     # config is linked into ~/.config/quickshell (the Home Manager module does), else the store.

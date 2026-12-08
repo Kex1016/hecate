@@ -11,6 +11,7 @@
   nodejs,
   qt6,
   quickshell,
+  dbus,
 }:
 let
   shell = ../shell/end4-pC;
@@ -29,7 +30,7 @@ let
 in
 {
   clippy = craneLib.cargoClippy (
-    common.commonArgs
+    common.workspaceArgs
     // {
       cargoArtifacts = common.workspaceArtifacts;
       cargoClippyExtraArgs = "--all-targets -- --deny warnings -A dead_code";
@@ -41,9 +42,11 @@ in
   # With the QML tree in the sources (common.testSrc): the native shell's tests compare its
   # config defaults and IPC targets with the QML shell's.
   test = craneLib.cargoTest (
-    common.commonArgs
+    common.workspaceArgs
     // {
       src = common.testSrc;
+      # The D-Bus services' tests start a private bus; without the daemon they return early.
+      nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [ dbus ];
       cargoArtifacts = common.workspaceArtifacts;
       # Software EGL for the headless render tests.
       __EGL_VENDOR_LIBRARY_FILENAMES = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";

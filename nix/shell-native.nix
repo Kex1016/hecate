@@ -8,6 +8,8 @@
   vulkan-loader,
   wayland,
   libxkbcommon,
+  # The faces the shell draws in (flake.nix passes packages.haiiro-fonts).
+  haiiro-fonts,
 }:
 let
   # Loaded with dlopen at runtime (wgpu's Vulkan and EGL backends, the Wayland client and
@@ -24,6 +26,9 @@ craneLib.buildPackage (
   common.shellArgs
   // {
     cargoArtifacts = common.shellArtifacts;
+    # Where the faces are, for the kit to find at run time when the wrapper's variable is gone.
+    # Set here and not in the dependency build, so a font change rebuilds no dependency.
+    HAIIRO_FONTS_DIR = "${haiiro-fonts}";
     # Tests run in the separate `checks.test` derivation, which also has the QML tree.
     doCheck = false;
     # The fixup phase shrinks RPATHs to what's linked; the dlopen libraries must stay.

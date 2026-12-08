@@ -114,7 +114,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Shift+Q`                | `shell:regionAsk` (ask Claude about a region) |
 | `Mod+Shift+R`, `Mod+Alt+R`   | `shell:regionRecord`                    |
 | `Mod+Shift+C`                | `shell:regionPick` (colour picker)      |
-| `Mod+Ctrl+R`                 | restart the shell (`systemctl --user restart hecate-shell`) |
+| `Mod+Ctrl+R`                 | restart both shells (`systemctl --user restart hecate-shell hecate-shell-qml`) |
 | `Mod+Shift+N` / `B` / `P` / `M` | media next / previous / play-pause / mute |
 | `Mod+Alt+M`                  | mic mute                                |
 
