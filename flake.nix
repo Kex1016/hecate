@@ -95,6 +95,8 @@
             foot
             xwayland-satellite
           ];
+          # The shell's lock links libpam.
+          buildInputs = [ pkgs.linux-pam ];
           LD_LIBRARY_PATH = lib.makeLibraryPath (
             with pkgs;
             [

@@ -5,6 +5,11 @@
 //! outputs, each panel's own) turn into [`Message`]s; [`Shell::update`] routes them; after
 //! each one [`Shell::reconcile`] asks the enabled panels which surfaces they want and opens,
 //! changes or closes layer surfaces to match ([`surfaces::plan`]).
+//!
+//! The session lock is apart from that: while a panel wants it ([`panel::Panel::session_lock`])
+//! the core asks for ext-session-lock, and `iced_exwlshell` makes a lock surface on every
+//! output (and on outputs plugged in while locked); the core routes those to the panel. It
+//! unlocks only when that panel lets go.
 
 pub mod panel;
 pub mod panels;
@@ -20,13 +25,13 @@ use iced::{Element, Subscription, Task};
 use iced_exwlshell::actions::IcedNewPopupSettings;
 use iced_exwlshell::reexport::{NewLayerShellSettings, OutputOption, PixelSize, Position};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
-use iced_exwlshell::shell::{ShellEvent, ShellReceiver};
+use iced_exwlshell::shell::{ShellEvent, ShellReceiver, ShellType};
 use iced_exwlshell::to_exwlshell_message;
 
 use crate::config::{self, Store};
 use crate::ipc::server::{self, Incoming, ServerEvent};
 use crate::ipc::{Request, Response, compositor};
-use panel::{Answer, AnyMessage, Ctx, Erased, Event};
+use panel::{Answer, AnyMessage, Ctx, Erased, Event, LockEvent};
 use surfaces::{Kind, Placed, Step, SurfaceKey};
 
 /// Overrides `nativeShell.panels` (comma-separated), for demo runs and tests.
@@ -42,6 +47,8 @@ pub enum Message {
     Panel(usize, AnyMessage),
     Opened(Id),
     Closed(Id),
+    /// `iced_exwlshell` made a session-lock surface (before its first frame).
+    LockSurface(Id),
 }
 
 /// Options for [`run`].
@@ -87,6 +94,8 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         text_color: iced::Color::WHITE,
     })
     .redraw_scope(redraw_scope)
+    // Known before the first frame, so a lock surface never shows a frame of nothing.
+    .on_new_shell(|info| (info.shell == ShellType::SessionLock).then_some(Message::LockSurface(info.window)))
     .wl_settings(ExWlSettings {
         layer_settings: LayerShellSettings {
             // No surface of its own: every surface comes from a panel.
@@ -145,6 +154,26 @@ struct Open {
     stamp: Option<u64>,
 }
 
+/// Where the session lock is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LockPhase {
+    #[default]
+    Idle,
+    /// Asked for, no answer yet.
+    Requested,
+    /// The compositor confirmed it.
+    Locked,
+    /// The compositor refused; asked again once no panel wants it.
+    Refused,
+}
+
+/// A session-lock surface: its output (once Wayland says) and the stamp at its last redraw.
+#[derive(Debug, Default)]
+struct LockWindow {
+    output: Option<String>,
+    stamp: Option<u64>,
+}
+
 /// Which panels a message reached, so which surfaces may need a redraw.
 #[derive(Debug, Default)]
 enum Touched {
@@ -191,6 +220,10 @@ pub struct Shell {
     outputs: BTreeMap<u32, String>,
     shell_events: ShellReceiver,
     panels_override: Option<Vec<String>>,
+    lock: LockPhase,
+    /// The panel the lock is for, from the request until it is unlocked.
+    lock_owner: Option<usize>,
+    lock_windows: BTreeMap<Id, LockWindow>,
 }
 
 impl Shell {
@@ -220,6 +253,9 @@ impl Shell {
             outputs: BTreeMap::new(),
             shell_events,
             panels_override,
+            lock: LockPhase::Idle,
+            lock_owner: None,
+            lock_windows: BTreeMap::new(),
         };
         let task = shell.apply_enabled();
         (shell, task)
@@ -242,7 +278,9 @@ impl Shell {
         }
         let mut tasks = Vec::new();
         for i in 0..self.panels.len() {
-            let on = names.iter().any(|n| n == self.panels[i].name());
+            // The panel that holds the lock stays on until it unlocks: switching it off must not
+            // be a way to unlock without it.
+            let on = names.iter().any(|n| n == self.panels[i].name()) || self.lock_owner == Some(i);
             if on != self.enabled[i] {
                 tracing::info!("{}: {}", self.panels[i].name(), if on { "native" } else { "off" });
                 self.enabled[i] = on;
@@ -313,7 +351,9 @@ impl Shell {
                 _ => Task::none(),
             },
             Message::Opened(id) => self.opened(id),
+            Message::LockSurface(id) => self.lock_surface(id, None),
             Message::Closed(id) => {
+                self.lock_windows.remove(&id);
                 self.closing.remove(&id);
                 if let Some(key) = self.by_id.remove(&id) {
                     tracing::debug!("surface closed: {key}");
@@ -325,8 +365,100 @@ impl Shell {
             _ => Task::none(),
         };
         let reconcile = self.reconcile();
+        let lock = self.reconcile_lock();
         let redraw = self.redraw();
-        Task::batch([task, reconcile, redraw])
+        Task::batch([task, reconcile, lock, redraw])
+    }
+
+    /// A session-lock surface came (or Wayland named its output): it is the lock owner's.
+    fn lock_surface(&mut self, id: Id, output: Option<String>) -> Task<Message> {
+        let window = self.lock_windows.entry(id).or_default();
+        if output.is_some() {
+            window.output = output;
+        }
+        tracing::debug!("lock surface {id:?} on {:?}", window.output);
+        if let Some(i) = self.lock_owner {
+            self.touched.panel(i);
+        }
+        // Drawn now even if the owner's stamp didn't change.
+        window.stamp = None;
+        Task::done(Message::RedrawWindow(id))
+    }
+
+    /// Lock or unlock to match what the panels want. The lock is asked for once a panel wants
+    /// it, and let go only once its owner, confirmed locked, no longer does.
+    fn reconcile_lock(&mut self) -> Task<Message> {
+        let wanted = (0..self.panels.len()).find(|&i| self.enabled[i] && self.panels[i].session_lock());
+        let owner_wants = self
+            .lock_owner
+            .is_some_and(|i| self.enabled[i] && self.panels[i].session_lock());
+        match self.lock {
+            LockPhase::Idle => match wanted {
+                Some(i) => {
+                    tracing::info!(
+                        "lock: asking hecate to lock the session for {}",
+                        self.panels[i].name()
+                    );
+                    self.lock = LockPhase::Requested;
+                    self.lock_owner = Some(i);
+                    Task::done(Message::Lock)
+                }
+                None => Task::none(),
+            },
+            // An unlock while the request is pending would race it: wait for the answer.
+            LockPhase::Requested => Task::none(),
+            LockPhase::Locked if !owner_wants => {
+                tracing::info!("lock: unlocking the session");
+                self.lock = LockPhase::Idle;
+                self.ctx.locked = false;
+                self.lock_owner = None;
+                self.touched = Touched::All;
+                let enabled = self.apply_enabled();
+                Task::batch([Task::done(Message::UnLock), enabled])
+            }
+            LockPhase::Locked => Task::none(),
+            LockPhase::Refused if !owner_wants => {
+                self.lock = LockPhase::Idle;
+                self.lock_owner = None;
+                self.apply_enabled()
+            }
+            LockPhase::Refused => Task::none(),
+        }
+    }
+
+    /// The compositor's answer, passed to the lock's owner.
+    fn lock_answer(&mut self, event: LockEvent) -> Task<Message> {
+        match (self.lock, event) {
+            (LockPhase::Requested, LockEvent::Locked) => {
+                tracing::info!("lock: locked");
+                self.lock = LockPhase::Locked;
+                self.ctx.locked = true;
+            }
+            (LockPhase::Requested, LockEvent::Denied) => {
+                tracing::warn!("lock: hecate refused to lock the session");
+                self.lock = LockPhase::Refused;
+            }
+            (LockPhase::Locked, LockEvent::Finished) => {
+                tracing::warn!("lock: hecate ended the lock");
+                self.lock = LockPhase::Idle;
+                self.ctx.locked = false;
+                self.lock_windows.clear();
+            }
+            (phase, event) => {
+                tracing::debug!("lock: {event:?} while {phase:?}, ignored");
+                return Task::none();
+            }
+        }
+        self.touched = Touched::All;
+        let Some(i) = self.lock_owner else {
+            return Task::none();
+        };
+        if self.lock == LockPhase::Idle {
+            self.lock_owner = None;
+        }
+        let task = self.panels[i].lock_event(event, &self.ctx);
+        let enabled = self.apply_enabled();
+        Task::batch([task.map(move |m| Message::Panel(i, m)), enabled])
     }
 
     /// iced has the surface now: close it if the core already gave it up, else note its stamp
@@ -373,11 +505,41 @@ impl Shell {
             open.stamp = stamp;
             tasks.push(Task::done(Message::RedrawWindow(open.id)));
         }
+        if let Some(i) = self.lock_owner.filter(|&i| touched.has(i)) {
+            for (id, window) in &mut self.lock_windows {
+                let key = SurfaceKey {
+                    panel: self.panels[i].name(),
+                    key: "lock".into(),
+                    output: window.output.clone(),
+                };
+                let stamp = self.panels[i].stamp(&key, &self.ctx);
+                if stamp.is_some() && stamp == window.stamp {
+                    continue;
+                }
+                window.stamp = stamp;
+                tasks.push(Task::done(Message::RedrawWindow(*id)));
+            }
+        }
         Task::batch(tasks)
     }
 
     fn wayland(&mut self, event: ShellEvent) -> Task<Message> {
         match event {
+            ShellEvent::NewShell(info) if info.shell == ShellType::SessionLock => {
+                return self.lock_surface(info.window, None);
+            }
+            ShellEvent::WindowOutputChanged { window, output } if self.lock_windows.contains_key(&window) => {
+                let name = output.map(|o| {
+                    o.info
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("wl-output-{}", o.info.id))
+                });
+                return self.lock_surface(window, name);
+            }
+            ShellEvent::Locked => return self.lock_answer(LockEvent::Locked),
+            ShellEvent::LockDenied => return self.lock_answer(LockEvent::Denied),
+            ShellEvent::LockedFinished => return self.lock_answer(LockEvent::Finished),
             ShellEvent::OutputAdded(o) | ShellEvent::OutputUpdated(o) => {
                 let name = o
                     .info
@@ -637,6 +799,19 @@ impl Shell {
     }
 
     fn view(&self, id: Id) -> Element<'_, Message> {
+        if let Some(window) = self.lock_windows.get(&id) {
+            let Some(i) = self.lock_owner else {
+                return iced::widget::Space::new().into();
+            };
+            let key = SurfaceKey {
+                panel: self.panels[i].name(),
+                key: "lock".into(),
+                output: window.output.clone(),
+            };
+            return self.panels[i]
+                .view(&key, &self.ctx)
+                .map(move |m| Message::Panel(i, m));
+        }
         let Some(key) = self.by_id.get(&id) else {
             return iced::widget::Space::new().into();
         };

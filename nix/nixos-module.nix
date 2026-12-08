@@ -82,6 +82,15 @@ in
       (lib.mkIf cfg.shell.enable {
         # QuickShell's lock screen authenticates through PAM.
         security.pam.services.quickshell = { };
+        # The native lock screen (hecate-shell's `lock` panel): passwords here, fingerprints in
+        # a conversation of their own below, so no fingerprint step blocks the password prompt.
+        security.pam.services.hecate-shell.fprintAuth = false;
+        security.pam.services.hecate-shell-fingerprint = lib.mkIf config.services.fprintd.enable {
+          text = ''
+            auth sufficient ${config.services.fprintd.package}/lib/security/pam_fprintd.so
+            auth required pam_deny.so
+          '';
+        };
         services.geoclue2.enable = lib.mkDefault true;
         services.upower.enable = lib.mkDefault true;
         networking.networkmanager.enable = lib.mkDefault true;

@@ -1,0 +1,736 @@
+//! `lock`: the lock screen, the QML shell's `Lock` (`LockScreen`, `LockContext`, `LockSurface`).
+//!
+//! - **Surfaces**: ext-session-lock through the core ([`Panel::session_lock`]): one lock
+//!   surface per output, outputs plugged in while locked included. The core keeps the session
+//!   locked until this panel lets go, which it does only on the authenticator's success
+//!   ([`auth`]). No IPC call, shortcut, config change or Esc unlocks it.
+//! - **Auth**: [`auth::Auth`] on PAM in a helper process ([`pam`]), and a second PAM
+//!   conversation for fingerprints when fprintd knows the user's fingers (`LockContext`'s
+//!   `fingerPam`). hecate-greetd's greeter reuses [`view`] and [`auth`] with its own backend.
+//! - **Keys**: the view's [`view::KeyTrap`] takes every key on a lock surface and marks it
+//!   captured, so the field needs no focus (no `Pixelate` focus race, R2 #3) and panels that
+//!   listen to every window's keys see them as taken.
+//! - **Sleep**: locks before the machine sleeps and on logind's `Lock` ([`sleep`]).
+//! - **Restart**: a file in `$XDG_RUNTIME_DIR` says the session is locked; a shell started
+//!   while it exists (after a crash: hecate keeps the session locked) locks again at once.
+//!
+//! IPC: `lock activate`, `lock focus`; shortcuts `lock`, `lockFocus`.
+
+pub mod auth;
+pub mod idle;
+pub mod pam;
+pub mod secret;
+pub mod sleep;
+pub mod view;
+
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use haiiro_iced::iced;
+use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::{Element, Subscription, Task};
+
+use crate::core::panel::{Answer, Ctx, Event, LockEvent, Panel};
+use crate::core::surfaces::SurfaceKey;
+use crate::ipc::Checked;
+use crate::panels::bar::fmt::{Now, qt_format};
+use crate::panels::common;
+use crate::services::{mpris, notifications, upower};
+use auth::{Auth, Backend, Effect, Outcome, Target};
+use view::KeyPress;
+
+/// Seconds after the last keystroke before the field clears (`passwordClearTimer`).
+pub const CLEAR_AFTER: Duration = Duration::from_secs(10);
+/// Fingerprint attempts in a row that fail before it stops retrying (a reader that is gone
+/// would otherwise retry forever).
+pub const FINGER_TRIES: u32 = 5;
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Key(KeyPress),
+    Modifiers(Modifiers),
+    /// An event of password conversation `serial`.
+    Auth(u64, auth::Event),
+    /// An event of fingerprint conversation `serial`.
+    Finger(u64, auth::Event),
+    FingersEnrolled(bool),
+    /// The clear timer of generation `n` ran out.
+    Expire(u64),
+    Tick,
+    Arm(Target),
+    Suspend,
+    Media(mpris::Command),
+    MediaState(Arc<mpris::State>),
+    Power(Arc<upower::State>),
+    Notes(Arc<notifications::State>),
+    Logind(sleep::Sleep),
+    /// Retry the fingerprint after a failure.
+    FingerRetry(u64),
+}
+
+/// The fingerprint conversation.
+#[derive(Default)]
+struct Finger {
+    /// fprintd knows a finger of this user.
+    enrolled: bool,
+    serial: u64,
+    answers: Option<futures::channel::mpsc::UnboundedSender<Option<secret::Secret>>>,
+    failures: u32,
+}
+
+pub struct Lock {
+    /// The session lock is wanted (until authenticated).
+    want: bool,
+    /// The compositor confirmed it.
+    locked: bool,
+    pub auth: Auth,
+    answers: Option<futures::channel::mpsc::UnboundedSender<Option<secret::Secret>>>,
+    backend: Arc<dyn Backend>,
+    finger_backend: Option<Arc<dyn Backend>>,
+    finger: Finger,
+    ctrl: bool,
+    clear_generation: u64,
+    now: Now,
+    /// When the lock came up, in minutes since the epoch.
+    locked_at: i64,
+    media: Option<Arc<mpris::State>>,
+    power: Option<Arc<upower::State>>,
+    notes: Option<Arc<notifications::State>>,
+    layouts: Option<hecate_ipc::KeyboardLayouts>,
+    pub user: String,
+    pub host: String,
+    /// Where "the session is locked" is kept across a crash.
+    flag: PathBuf,
+    started: bool,
+}
+
+impl Default for Lock {
+    fn default() -> Self {
+        Lock::new(
+            Arc::new(pam::Pam::new(pam::password_service(), None)),
+            pam::finger_service().map(|(s, dir)| Arc::new(pam::Pam::new(s, dir)) as Arc<dyn Backend>),
+        )
+    }
+}
+
+impl Lock {
+    pub fn new(backend: Arc<dyn Backend>, finger_backend: Option<Arc<dyn Backend>>) -> Lock {
+        Lock {
+            want: false,
+            locked: false,
+            auth: Auth::default(),
+            answers: None,
+            backend,
+            finger_backend,
+            finger: Finger::default(),
+            ctrl: false,
+            clear_generation: 0,
+            now: Now::local(),
+            locked_at: 0,
+            media: None,
+            power: None,
+            notes: None,
+            layouts: None,
+            user: common::user(),
+            host: hostname(),
+            flag: flag_path(),
+            started: false,
+        }
+    }
+
+    pub fn wants_lock(&self) -> bool {
+        self.want
+    }
+
+    /// `lock activate`: lock unless locked.
+    pub fn activate(&mut self, ctx: &Ctx) -> Task<Message> {
+        if self.want {
+            return Task::none();
+        }
+        tracing::info!("lock: locking");
+        self.want = true;
+        self.auth.reset();
+        self.auth.failed = false;
+        self.auth.failure = None;
+        self.auth.failures = 0;
+        self.auth.keep_password = ctx.config.lock.security.unlock_keyring;
+        self.now = Now::local();
+        self.locked_at = minutes_now();
+        self.finger.failures = 0;
+        if let Some(dir) = self.flag.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&self.flag, b"") {
+            tracing::warn!("lock: {}: {e}", self.flag.display());
+        }
+        Task::none()
+    }
+
+    fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
+        self.ctrl = press.modifiers.control();
+        let effect = match press.key.as_ref() {
+            Key::Named(Named::Escape) => {
+                self.auth.clear();
+                Effect::None
+            }
+            Key::Named(Named::Backspace) => {
+                self.auth.backspace();
+                Effect::None
+            }
+            Key::Named(Named::Enter) => self.auth.submit(press.modifiers.control()),
+            _ => {
+                let m = press.modifiers;
+                if let Some(t) = press.text.as_deref()
+                    && !m.control()
+                    && !m.alt()
+                    && !m.logo()
+                {
+                    self.auth.type_text(t);
+                }
+                Effect::None
+            }
+        };
+        let timer = self.restart_clear_timer();
+        Task::batch([timer, self.apply(effect, ctx)])
+    }
+
+    fn restart_clear_timer(&mut self) -> Task<Message> {
+        self.clear_generation += 1;
+        let generation = self.clear_generation;
+        Task::perform(common::sleep(CLEAR_AFTER), move |_| Message::Expire(generation))
+    }
+
+    /// Do what the machine says.
+    fn apply(&mut self, effect: Effect, ctx: &Ctx) -> Task<Message> {
+        match effect {
+            Effect::None => Task::none(),
+            Effect::Start(serial) => {
+                // A password goes first: the fingerprint conversation stops (`stopFingerPam`).
+                self.stop_finger();
+                let conversation = self.backend.start(&self.user);
+                self.answers = Some(conversation.answers);
+                Task::run(conversation.events, move |e| Message::Auth(serial, e))
+            }
+            Effect::Answer(secret) => {
+                if let Some(a) = &self.answers {
+                    let _ = a.unbounded_send(Some(secret));
+                }
+                Task::none()
+            }
+            Effect::Cancel => {
+                self.answers = None;
+                Task::none()
+            }
+            Effect::Unlocked {
+                target,
+                keep_awake,
+                password,
+            } => self.unlocked(target, keep_awake, password, ctx),
+        }
+    }
+
+    /// Authenticated: unlock, or shut down or reboot (still locked, as in QML).
+    fn unlocked(
+        &mut self,
+        target: Target,
+        keep_awake: bool,
+        password: Option<secret::Secret>,
+        ctx: &Ctx,
+    ) -> Task<Message> {
+        self.answers = None;
+        self.stop_finger();
+        match target {
+            Target::Poweroff => {
+                crate::panels::launcher::apps::sh("systemctl poweroff || loginctl poweroff");
+                return Task::none();
+            }
+            Target::Reboot => {
+                crate::panels::launcher::apps::sh("reboot || loginctl reboot");
+                return Task::none();
+            }
+            Target::Unlock => {}
+        }
+        tracing::info!("lock: authenticated, unlocking");
+        self.want = false;
+        let _ = std::fs::remove_file(&self.flag);
+        if let Some(p) = password
+            && ctx.config.lock.security.unlock_keyring
+        {
+            unlock_keyring(p);
+        }
+        if keep_awake {
+            crate::services::Handle::<crate::services::idle::Idle>::get()
+                .send(crate::services::idle::Command::Inhibit(Some(true)));
+        }
+        Task::none()
+    }
+
+    fn start_finger(&mut self) -> Task<Message> {
+        if !self.locked || !self.finger.enrolled || self.finger.answers.is_some() || self.auth.busy() {
+            return Task::none();
+        }
+        if self.finger.failures >= FINGER_TRIES {
+            return Task::none();
+        }
+        let Some(backend) = self.finger_backend.clone() else {
+            return Task::none();
+        };
+        self.finger.serial += 1;
+        let serial = self.finger.serial;
+        let conversation = backend.start(&self.user);
+        self.finger.answers = Some(conversation.answers);
+        Task::run(conversation.events, move |e| Message::Finger(serial, e))
+    }
+
+    fn stop_finger(&mut self) {
+        // Dropping the sender kills the helper.
+        self.finger.answers = None;
+        self.finger.serial += 1;
+    }
+
+    fn finger_event(&mut self, serial: u64, event: auth::Event, ctx: &Ctx) -> Task<Message> {
+        if serial != self.finger.serial || !self.want {
+            return Task::none();
+        }
+        match event {
+            auth::Event::Done(Outcome::Success) => {
+                tracing::info!("lock: fingerprint matched");
+                let target = self.auth.target;
+                self.auth.cancel();
+                self.auth.reset();
+                self.unlocked(target, false, None, ctx)
+            }
+            auth::Event::Done(Outcome::Failure(why)) => {
+                self.finger.answers = None;
+                self.finger.failures += 1;
+                tracing::debug!("lock: fingerprint: {why}");
+                let serial = self.finger.serial;
+                Task::perform(common::sleep(Duration::from_secs(2)), move |_| {
+                    Message::FingerRetry(serial)
+                })
+            }
+            // pam_fprintd asks nothing; anything it asks gets no answer.
+            auth::Event::Prompt { .. } => {
+                if let Some(a) = &self.finger.answers {
+                    let _ = a.unbounded_send(None);
+                }
+                Task::none()
+            }
+            auth::Event::Info(_) | auth::Event::Error(_) => Task::none(),
+        }
+    }
+
+    /// The minute shown, for "locked 4 minutes ago".
+    fn locked_minutes(&self) -> i64 {
+        (minutes_now() - self.locked_at).max(0)
+    }
+
+    /// Everything the view shows, as strings, for [`view::view`] and the stamp.
+    pub fn shown(&self, ctx: &Ctx) -> view::Shown {
+        let (prompt, secret) = self.auth.prompt();
+        let typed = if secret {
+            "*".repeat(self.auth.typed.chars())
+        } else {
+            self.auth.typed.as_str().to_owned()
+        };
+        let cfg = &ctx.config;
+        let media = self
+            .media
+            .as_ref()
+            .filter(|_| cfg.lock.show_media)
+            .and_then(|m| m.active())
+            .map(|p| view::Media {
+                words: if p.track.artist.is_empty() {
+                    format!("♪ {}", p.track.title)
+                } else {
+                    format!("♪ {} — {}", p.track.title, p.track.artist)
+                },
+                playing: p.is_playing(),
+                can_previous: p.can_go_previous,
+                can_toggle: p.can_toggle(),
+                can_next: p.can_go_next,
+            });
+        let battery = self
+            .power
+            .as_ref()
+            .and_then(|p| p.battery().cloned())
+            .map(|b| view::Battery {
+                charging: b.state == upower::Charge::Charging,
+                percent: b.percentage.round() as i64,
+                low: b.state != upower::Charge::Charging && b.percentage <= cfg.battery.low as f64,
+            });
+        let notes = self.notes.as_ref().filter(|_| cfg.lock.notifications != "none");
+        let hint = if self.auth.busy() {
+            "checking…".to_owned()
+        } else {
+            match self.auth.target {
+                Target::Poweroff => "enter to shut down".into(),
+                Target::Reboot => "enter to reboot".into(),
+                Target::Unlock if self.ctrl => "enter to unlock and keep the screen awake".into(),
+                Target::Unlock
+                    if self.finger.enrolled
+                        && self.finger_backend.is_some()
+                        && self.auth.typed.is_empty() =>
+                {
+                    "touch the fingerprint reader · or type your password".into()
+                }
+                Target::Unlock => "enter to unlock · esc to clear".into(),
+            }
+        };
+        let minutes = self.locked_minutes();
+        view::Shown {
+            time: qt_format(&self.now, &cfg.time.format),
+            date: qt_format(&self.now, "dddd, d MMMM").to_lowercase(),
+            status: "The screen is locked. It waits for you.".into(),
+            user: self.user.clone(),
+            host: if self.host.is_empty() {
+                "cakeos".into()
+            } else {
+                self.host.clone()
+            },
+            locked: if minutes < 1 {
+                "locked just now".into()
+            } else if minutes == 1 {
+                "locked 1 minute ago".into()
+            } else {
+                format!("locked {minutes} minutes ago")
+            },
+            prompt,
+            typed,
+            secret,
+            busy: self.auth.busy(),
+            hint,
+            info: self.auth.info.clone(),
+            failed: self.auth.failed,
+            // The lock always says "That's not it."; the greeter shows greetd's words.
+            failure: None,
+            target: self.auth.target,
+            require_password_to_power: cfg.lock.security.require_password_to_power,
+            media,
+            layout: self
+                .layouts
+                .as_ref()
+                .and_then(|l| l.names.get(l.current_idx as usize))
+                .map(|n| crate::panels::bar::layout_code(n))
+                .unwrap_or_default(),
+            battery,
+            unread: notes.map_or(0, |n| n.unread),
+            recent: notes
+                .filter(|_| cfg.lock.notifications == "all")
+                .map(|n| {
+                    n.list
+                        .iter()
+                        .rev()
+                        .take(3)
+                        .rev()
+                        .map(|n| format!("{}: {}", n.app_name, n.summary))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            reduced_motion: common::reduced_motion(ctx),
+        }
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/hecate-shell/locked`: there while the session is locked.
+fn flag_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    dir.join("hecate-shell").join("locked")
+}
+
+fn minutes_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64 / 60)
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// `scripts/keyring/unlock.sh`, with the password on its stdin (not in its environment, where
+/// QML put it). Zeroed once written.
+fn unlock_keyring(password: secret::Secret) {
+    let script = crate::services::claude::bridge::script("keyring/unlock.sh");
+    crate::services::hub::runtime().spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let child = tokio::process::Command::new("bash")
+            .arg(&script)
+            .env_remove("UNLOCK_PASSWORD")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::debug!("lock: keyring: {e}");
+                return;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut line = Vec::with_capacity(password.as_bytes().len() + 1);
+            line.extend_from_slice(password.as_bytes());
+            line.push(b'\n');
+            drop(password);
+            let _ = stdin.write_all(&line).await;
+            zeroize::Zeroize::zeroize(&mut line);
+        }
+        let _ = child.wait().await;
+    });
+}
+
+/// fprintd knows a finger of `user` (`fprintd-list`, as `LockContext` asks).
+async fn fingers_enrolled(user: String) -> bool {
+    let out = crate::services::hub::runtime()
+        .spawn(async move {
+            tokio::process::Command::new("fprintd-list")
+                .arg(user)
+                .stderr(std::process::Stdio::null())
+                .output()
+                .await
+        })
+        .await;
+    match out {
+        Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).contains("Fingerprints for user"),
+        _ => false,
+    }
+}
+
+impl Panel for Lock {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "lock"
+    }
+
+    fn session_lock(&self) -> bool {
+        self.want
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        view::view(self.shown(ctx))
+    }
+
+    fn stamp(&self, _: &SurfaceKey, ctx: &Ctx) -> Option<u64> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.shown(ctx).hash(&mut h);
+        Some(h.finish())
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Key(press) => {
+                if !self.want {
+                    return Task::none();
+                }
+                self.key(press, ctx)
+            }
+            Message::Modifiers(m) => {
+                self.ctrl = m.control();
+                Task::none()
+            }
+            Message::Auth(serial, event) => {
+                let failed_before = self.auth.failures;
+                let effect = self.auth.event(serial, event);
+                let mut tasks = vec![self.apply(effect, ctx)];
+                if self.auth.phase == auth::Phase::Idle {
+                    self.answers = None;
+                }
+                if self.auth.failures > failed_before {
+                    tracing::info!("lock: authentication failed ({} so far)", self.auth.failures);
+                    // `tryFingerUnlock` after a failed password.
+                    self.finger.failures = 0;
+                    tasks.push(self.start_finger());
+                }
+                Task::batch(tasks)
+            }
+            Message::Finger(serial, event) => self.finger_event(serial, event, ctx),
+            Message::FingerRetry(serial) => {
+                if serial == self.finger.serial {
+                    self.start_finger()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::FingersEnrolled(on) => {
+                self.finger.enrolled = on;
+                self.start_finger()
+            }
+            Message::Expire(generation) => {
+                if generation == self.clear_generation {
+                    self.auth.expire();
+                }
+                Task::none()
+            }
+            Message::Tick => {
+                self.now = Now::local();
+                Task::none()
+            }
+            Message::Arm(target) => {
+                if !ctx.config.lock.security.require_password_to_power {
+                    // `requirePasswordToPower` off: the button does it at once, as in QML.
+                    return self.unlocked(target, false, None, ctx);
+                }
+                self.auth.arm(target);
+                self.restart_clear_timer()
+            }
+            Message::Suspend => {
+                crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
+                Task::none()
+            }
+            Message::Media(cmd) => {
+                crate::services::Handle::<mpris::Mpris>::get().send(cmd);
+                Task::none()
+            }
+            Message::MediaState(s) => {
+                self.media = Some(s);
+                Task::none()
+            }
+            Message::Power(s) => {
+                self.power = Some(s);
+                Task::none()
+            }
+            Message::Notes(s) => {
+                self.notes = Some(s);
+                Task::none()
+            }
+            Message::Logind(sleep::Sleep::Preparing | sleep::Sleep::LockRequested) => {
+                let task = self.activate(ctx);
+                if self.locked {
+                    sleep::release();
+                }
+                task
+            }
+            Message::Logind(sleep::Sleep::Woke) => Task::none(),
+        }
+    }
+
+    fn lock_event(&mut self, event: LockEvent, _: &Ctx) -> Task<Message> {
+        match event {
+            LockEvent::Locked => {
+                self.locked = true;
+                // Locked before the machine sleeps: let it.
+                sleep::release();
+                let user = self.user.clone();
+                Task::perform(fingers_enrolled(user), Message::FingersEnrolled)
+            }
+            LockEvent::Denied | LockEvent::Finished => {
+                tracing::warn!("lock: the compositor {event:?} the lock");
+                self.want = false;
+                self.locked = false;
+                self.answers = None;
+                self.auth.cancel();
+                self.stop_finger();
+                let _ = std::fs::remove_file(&self.flag);
+                Task::none()
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(true) if !self.started => {
+                self.started = true;
+                // A shell that died while locked left the session locked: lock again.
+                let relock = self.flag.exists();
+                let at_start = ctx.config.lock.launch_on_startup && new_compositor_instance();
+                if relock || at_start {
+                    tracing::info!(
+                        "lock: locking at start ({})",
+                        if relock { "was locked" } else { "launchOnStartup" }
+                    );
+                    return self.activate(ctx);
+                }
+                Task::none()
+            }
+            Event::Enabled(false) => {
+                self.started = false;
+                Task::none()
+            }
+            Event::Compositor(e) => {
+                match &**e {
+                    hecate_ipc::Event::KeyboardLayoutsChanged { keyboard_layouts } => {
+                        self.layouts = Some(keyboard_layouts.clone());
+                    }
+                    hecate_ipc::Event::KeyboardLayoutSwitched { idx } => {
+                        if let Some(l) = &mut self.layouts {
+                            l.current_idx = *idx;
+                        }
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            Event::Config => {
+                self.auth.keep_password = ctx.config.lock.security.unlock_keyring;
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        let mut subs = vec![sleep::watch().map(Message::Logind)];
+        if self.want {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+            subs.push(crate::services::watch::<upower::UPower>(ctx).map(Message::Power));
+            if ctx.config.lock.show_media {
+                subs.push(crate::services::watch::<mpris::Mpris>(ctx).map(Message::MediaState));
+            }
+            // Only when the native shell is the notification server already: watching would
+            // start the server and take the bus name from the QML shell.
+            if ctx.config.lock.notifications != "none"
+                && ctx.config.native_shell.panels.iter().any(|p| p == "notify")
+            {
+                subs.push(crate::services::watch::<notifications::Notifications>(ctx).map(Message::Notes));
+            }
+        }
+        Subscription::batch(subs)
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["lock"]
+    }
+
+    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
+        match call.function() {
+            "activate" => Answer::ok(self.activate(ctx)),
+            // Keys reach the lock without focus; nothing to re-focus.
+            "focus" => Answer::ok(Task::none()),
+            _ => Answer::Pass,
+        }
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["lock", "lockFocus"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        match (name, pressed) {
+            ("lock", true) => self.activate(ctx),
+            _ => Task::none(),
+        }
+    }
+}
+
+/// Whether this hecate started after the last shell that ran under it (`Persistent`'s
+/// `isNewHyprlandInstance`): the compositor's socket path is remembered in the runtime dir.
+fn new_compositor_instance() -> bool {
+    let Ok(socket) = std::env::var("HECATE_SOCKET") else {
+        return false;
+    };
+    let seen = flag_path().with_file_name("compositor");
+    let old = std::fs::read_to_string(&seen).unwrap_or_default();
+    let _ = std::fs::write(&seen, &socket);
+    old != socket
+}
+
+#[cfg(test)]
+mod tests;

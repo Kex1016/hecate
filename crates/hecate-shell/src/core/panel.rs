@@ -25,6 +25,9 @@ pub struct Ctx {
     pub compositor: compositor::State,
     /// Every output's name, from Wayland (works on any compositor).
     pub outputs: BTreeSet<String>,
+    /// The session is locked: the compositor confirmed the shell's ext-session-lock, and a lock
+    /// surface covers every output (see [`Panel::session_lock`]).
+    pub locked: bool,
 }
 
 impl Ctx {
@@ -33,6 +36,7 @@ impl Ctx {
             config,
             compositor: compositor::State::default(),
             outputs: BTreeSet::new(),
+            locked: false,
         }
     }
 }
@@ -49,6 +53,18 @@ pub enum Event {
     Compositor(Arc<hecate_ipc::Event>),
     /// Outputs came or went (`Ctx::outputs`).
     Outputs,
+}
+
+/// What happened to the session lock a panel asked for ([`Panel::session_lock`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockEvent {
+    /// The compositor confirmed it: every output shows a lock surface now.
+    Locked,
+    /// The compositor refused it (another client holds the lock, or there is no
+    /// ext-session-lock). Ask again by wanting it again after not wanting it.
+    Denied,
+    /// The compositor ended the lock on its own.
+    Finished,
 }
 
 /// What a panel does with an IPC call.
@@ -94,6 +110,20 @@ pub trait Panel: 'static {
     }
 
     fn event(&mut self, _event: &Event, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    /// Whether it wants the session locked (ext-session-lock). While one does, the core locks
+    /// the session and gives this panel a lock surface on every output, outputs plugged in
+    /// later included, drawn by [`Panel::view`] with the key `lock`. The session unlocks only
+    /// when the panel stops wanting it; switching the panel off doesn't unlock (the core keeps
+    /// it on until it lets go).
+    fn session_lock(&self) -> bool {
+        false
+    }
+
+    /// The compositor's answer to [`Panel::session_lock`].
+    fn lock_event(&mut self, _event: LockEvent, _ctx: &Ctx) -> Task<Self::Message> {
         Task::none()
     }
 
@@ -175,6 +205,8 @@ pub trait Erased {
     fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage>;
     fn stamp(&self, surface: &SurfaceKey, ctx: &Ctx) -> Option<u64>;
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage>;
+    fn session_lock(&self) -> bool;
+    fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage>;
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
     fn targets(&self) -> &'static [&'static str];
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage>;
@@ -211,6 +243,14 @@ impl<P: Panel> Erased for P {
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage> {
         Panel::event(self, event, ctx).map(AnyMessage::new)
+    }
+
+    fn session_lock(&self) -> bool {
+        Panel::session_lock(self)
+    }
+
+    fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage> {
+        Panel::lock_event(self, event, ctx).map(AnyMessage::new)
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage> {

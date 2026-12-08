@@ -21,7 +21,10 @@ Singleton {
     }
 
     function lock() {
-        if (WM.niriLike) {
+        // The native lock answers `hecate-shell msg` (the QML lock target is unloaded then).
+        if (Config.options.nativeShell.panels.indexOf("lock") !== -1) {
+            Quickshell.execDetached(["hecate-shell", "msg", "lock", "activate"]);
+        } else if (WM.niriLike) {
             Quickshell.execDetached(["qs", "-c", "end4-pC", "ipc", "call", "lock", "activate"]);
         } else {
             Quickshell.execDetached(["loginctl", "lock-session"]);

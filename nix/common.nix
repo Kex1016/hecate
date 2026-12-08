@@ -16,6 +16,8 @@
   pixman,
   libdisplay-info_0_3,
   vulkan-loader,
+  # The lock screen's PAM conversation (crates/hecate-shell/src/panels/lock/pam.rs links it).
+  linux-pam,
 }:
 let
   workspaceFiles = [
@@ -103,6 +105,7 @@ rec {
       libxkbcommon
       libGL
       vulkan-loader
+      linux-pam
     ];
     cargoExtraArgs = "--locked -p hecate-shell";
   };
@@ -112,6 +115,7 @@ rec {
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
   workspaceArgs = commonArgs // {
+    buildInputs = commonArgs.buildInputs ++ [ linux-pam ];
     cargoExtraArgs = "--locked --workspace";
   };
   workspaceArtifacts = craneLib.buildDepsOnly (withoutRev workspaceArgs);

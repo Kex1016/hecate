@@ -14,6 +14,11 @@ Scope {
     readonly property var idle: Config.options.hyprland.idle
 
     function lock() {
+        // The native lock (`lock` in nativeShell.panels) leaves this shell's lock unloaded.
+        if (Config.options.nativeShell.panels.indexOf("lock") !== -1) {
+            Quickshell.execDetached(["hecate-shell", "msg", "lock", "activate"]);
+            return;
+        }
         if (!GlobalStates.screenLocked) GlobalStates.screenLocked = true;
     }
 
