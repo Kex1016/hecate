@@ -300,7 +300,10 @@ Singleton {
         root.restartDelay = Math.min(root.restartDelay * 2, 30000);
     }
 
-    readonly property bool wanted: root.enabled && Config.ready
+    // While `claudeSessions` is in nativeShell.panels, hecate-shell runs the bridge (one socket,
+    // one owner), so this one stays down and the bar segment sees no sessions.
+    readonly property bool drawnNatively: Config.ready && Config.options.nativeShell.panels.indexOf("claudeSessions") !== -1
+    readonly property bool wanted: root.enabled && Config.ready && !root.drawnNatively
     onWantedChanged: {
         restart.stop();
         root.restartDelay = 1000;

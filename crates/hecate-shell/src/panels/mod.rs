@@ -2,6 +2,7 @@
 //! on while its name is in `nativeShell.panels`.
 
 pub mod bar;
+pub mod claude;
 pub mod notify;
 pub mod osd;
 pub mod quick;
@@ -43,5 +44,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(eq::Eq::default()),
         Box::new(updater::Updater::default()),
         Box::new(widgets::Widgets::default()),
+        Box::new(claude::ClaudeSessions::default()),
+        Box::new(claude::ClaudeAsk::default()),
     ]
 }
