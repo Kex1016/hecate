@@ -3,6 +3,11 @@
 
 use crate::core::panel::Erased;
 
+pub mod common;
+pub mod launcher;
+pub mod polkit;
+pub mod session;
+
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
     use crate::services::targets::{BrightnessTarget, MprisTarget};
@@ -10,5 +15,8 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(crate::core::probe::Probe::default()),
         Box::new(MprisTarget::default()),
         Box::new(BrightnessTarget::default()),
+        Box::new(launcher::Launcher::default()),
+        Box::new(session::Session::default()),
+        Box::new(polkit::Polkit::default()),
     ]
 }

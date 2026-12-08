@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 hecate-ipc = { path = "../hecate-ipc" }
+# the haiiro component kit (N2); N7's panels draw with it
+haiiro-iced = { path = "../haiiro-iced" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,6 +36,8 @@ png = "0.17"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 md5 = "0.7"
+# launcher (N7): the web search URL, encoded as encodeURIComponent did
+percent-encoding = "2"
 
 [dev-dependencies]
 tempfile = "3"

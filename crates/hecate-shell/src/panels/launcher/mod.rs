@@ -1,0 +1,666 @@
+//! `launcher`: the launcher (Mod+A, `searchToggle`), the QML shell's `Overview` +
+//! `Launcher` + `LauncherSearch`. A veil over the desktop under the bar, the launcher window
+//! 160px from the top, and `man launch` under it while no prefix is in use. Mod+V and Mod+.
+//! open it in the clipboard and emoji modes.
+//!
+//! The query keeps its prefix (`v foo`); the field holds only what follows it. Results come in
+//! labelled groups ([`sources`]); the slow sources (qalc, trans, file search) answer after a
+//! pause in typing, like the QML timers.
+
+pub mod apps;
+pub mod matching;
+pub mod sources;
+mod view;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use haiiro_iced::iced;
+use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::{Element, Subscription, Task, event};
+
+use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
+use crate::ipc::Checked;
+use crate::panels::common;
+use apps::App;
+use matching::Mode;
+use sources::{Act, FileHit, Inputs};
+
+/// The field's widget id.
+pub const FIELD: &str = "launcher-field";
+/// The result list's scrollable.
+pub const LIST: &str = "launcher-list";
+/// Emoji per grid row.
+pub const GRID_COLUMNS: usize = 10;
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// The field's new text (after the prefix).
+    Input(String),
+    /// A key, and whether a widget (the field) took it already.
+    Key(Key, Modifiers, bool),
+    Hover(usize),
+    Activate(usize, bool),
+    Close,
+    /// The close frames have played.
+    Closed,
+    Apps(Arc<Vec<App>>),
+    Clips(Vec<String>),
+    /// The pause after typing is over.
+    Typed(u64),
+    Translate(u64),
+    Files(u64),
+    Math(String, String),
+    Translated(String, String),
+    FileHits(String, Vec<FileHit>),
+    Scrolled(f32, f32),
+}
+
+#[derive(Default)]
+pub struct Launcher {
+    open: bool,
+    /// Mapped from the open until the close frames have played.
+    mapped: bool,
+    query: String,
+    selected: usize,
+    inputs: Inputs,
+    /// Bumped on every query change: a slow answer for an old query is dropped.
+    generation: u64,
+    /// The field just took an edit (Backspace then removed a character, not the mode).
+    edited: bool,
+    /// The list's scroll offset and height, to keep the selection in view.
+    scroll: (f32, f32),
+}
+
+impl Launcher {
+    fn mode(&self) -> Mode {
+        matching::parse(&self.query).mode
+    }
+
+    fn text(&self) -> &str {
+        matching::parse(&self.query).text
+    }
+
+    pub fn groups(&self) -> Vec<sources::Group> {
+        sources::groups(&self.query, &self.inputs)
+    }
+
+    fn sync_inputs(&mut self, ctx: &Ctx) {
+        let c = &ctx.config;
+        self.inputs.aliases = matching::normalize_aliases(&serde_json::Value::Object(c.launcher.aliases.clone()));
+        self.inputs.engine_base_url = c.search.engine_base_url.clone();
+        self.inputs.excluded_sites = c.search.excluded_sites.clone();
+        self.inputs.claude_ready = c.claude.enable;
+        self.inputs.pins = c
+            .search
+            .clipboard_pins
+            .iter()
+            .map(|p| {
+                let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                (s("id"), s("text"))
+            })
+            .collect();
+    }
+
+    /// Opens with `query`, or closes when the same mode is asked for again.
+    fn open_in(&mut self, mode: Mode) -> Task<Message> {
+        if self.open && self.mode() == mode {
+            return self.close();
+        }
+        self.show(matching::prefix_for(mode).to_owned())
+    }
+
+    fn toggle(&mut self) -> Task<Message> {
+        if self.open { self.close() } else { self.show(String::new()) }
+    }
+
+    fn show(&mut self, query: String) -> Task<Message> {
+        let opening = !self.open;
+        self.open = true;
+        self.mapped = true;
+        let mut tasks = vec![self.set_query(query), common::focus(FIELD)];
+        if opening {
+            tasks.push(load_apps());
+            tasks.push(load_clips());
+        }
+        Task::batch(tasks)
+    }
+
+    fn close(&mut self) -> Task<Message> {
+        self.open = false;
+        Task::none()
+    }
+
+    fn set_query(&mut self, query: String) -> Task<Message> {
+        let entering_clipboard =
+            matching::parse(&query).mode == Mode::Clipboard && self.mode() != Mode::Clipboard;
+        self.query = query;
+        self.selected = 0;
+        self.generation += 1;
+        let generation = self.generation;
+        let mut tasks = vec![
+            iced::widget::operation::scroll_to(
+                iced::widget::Id::new(LIST),
+                iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
+            ),
+            later(Duration::from_millis(30), Message::Typed(generation)),
+        ];
+        if entering_clipboard && self.open {
+            tasks.push(load_clips());
+        }
+        Task::batch(tasks)
+    }
+
+    /// What the QML `startAsync` did after the pause.
+    fn start_async(&mut self) -> Task<Message> {
+        let t = self.text().trim().to_owned();
+        let mode = self.mode();
+        let generation = self.generation;
+        let mut tasks = vec![];
+        let wants_math = mode == Mode::Calc || (mode == Mode::Search && matching::looks_like_math(&t));
+        if wants_math && !t.is_empty() && self.inputs.math.as_ref().is_none_or(|(f, _)| *f != t) {
+            tasks.push(Task::perform(qalc(t.clone()), |(e, r)| Message::Math(e, r)));
+        }
+        if mode == Mode::Translate
+            && !t.is_empty()
+            && self.inputs.translation.as_ref().is_none_or(|(s, _)| *s != t)
+        {
+            // trans is slow and online: wait for a pause in typing
+            tasks.push(later(Duration::from_millis(400), Message::Translate(generation)));
+        }
+        let wants_files = matches!(mode, Mode::Files | Mode::Search)
+            && t.chars().count() > if mode == Mode::Files { 0 } else { 1 };
+        if wants_files && self.inputs.files.as_ref().is_none_or(|(n, _)| *n != t) {
+            tasks.push(later(Duration::from_millis(150), Message::Files(generation)));
+        } else if !wants_files {
+            self.inputs.files = None;
+        }
+        Task::batch(tasks)
+    }
+
+    fn rows_len(&self) -> usize {
+        self.groups().iter().map(|g| g.rows.len()).sum()
+    }
+
+    fn grid_mode(&self) -> bool {
+        self.mode() == Mode::Emoji
+    }
+
+    fn step(&mut self, delta: i64) -> Task<Message> {
+        let n = self.rows_len();
+        if n == 0 {
+            return Task::none();
+        }
+        self.selected = (self.selected as i64 + delta).clamp(0, n as i64 - 1) as usize;
+        self.ensure_visible()
+    }
+
+    fn next_group(&mut self, dir: i64) -> Task<Message> {
+        let groups = self.groups();
+        let flat = sources::flatten(&groups);
+        let Some(&(gi, _)) = flat.get(self.selected) else {
+            return Task::none();
+        };
+        let n = groups.len() as i64;
+        if n < 2 {
+            return Task::none();
+        }
+        let target = ((gi as i64 + dir + n) % n) as usize;
+        self.selected = flat.iter().position(|(g, _)| *g == target).unwrap_or(0);
+        self.ensure_visible()
+    }
+
+    fn ensure_visible(&self) -> Task<Message> {
+        let groups = self.groups();
+        let Some((y, h)) = view::row_box(self, &groups, self.selected) else {
+            return Task::none();
+        };
+        let (offset, height) = self.scroll;
+        let to = if y < offset {
+            y
+        } else if height > 0. && y + h > offset + height {
+            y + h - height
+        } else {
+            return Task::none();
+        };
+        iced::widget::operation::scroll_to(
+            iced::widget::Id::new(LIST),
+            iced::widget::scrollable::AbsoluteOffset { x: 0., y: to },
+        )
+    }
+
+    /// Clipboard numbers: the n-th unpinned entry, 1-based; 0 for a pinned one.
+    pub fn clip_number(rows: &[(usize, &sources::Row)], index: usize) -> usize {
+        if rows.get(index).is_some_and(|(_, r)| r.pinned) {
+            return 0;
+        }
+        rows.iter().take(index + 1).filter(|(_, r)| !r.pinned).count()
+    }
+
+    fn activate(&mut self, index: usize, alternate: bool, ctx: &Ctx) -> Task<Message> {
+        let groups = self.groups();
+        let flat = sources::flatten(&groups);
+        let Some((_, row)) = flat.get(index) else {
+            return Task::none();
+        };
+        if row.placeholder || row.act == Act::Nothing {
+            return Task::none();
+        }
+        let terminal = &ctx.config.apps.terminal;
+        match &row.act {
+            Act::App(i) => {
+                if let Some(app) = self.inputs.apps.get(*i) {
+                    let argv = app.argv();
+                    if app.terminal {
+                        apps::in_terminal(terminal, &argv.join(" "));
+                    } else {
+                        apps::spawn(&argv);
+                    }
+                }
+            }
+            Act::Run(t) if t.starts_with("sudo ") => apps::in_terminal(terminal, t),
+            Act::Run(t) | Act::Sh(t) => apps::sh(t),
+            Act::Terminal(t) => apps::in_terminal(terminal, t),
+            Act::Copy(t) => common::copy_text(t),
+            Act::Clip(entry) => {
+                apps::sh_args("printf '%s' \"$1\" | cliphist decode | wl-copy", &[entry]);
+                type_into_focused(None);
+            }
+            Act::Emoji { glyph, name } => {
+                common::copy_text(glyph);
+                let entry = (glyph.clone(), name.clone());
+                self.inputs.recent_emoji.retain(|e| *e != entry);
+                self.inputs.recent_emoji.insert(0, entry);
+                self.inputs.recent_emoji.truncate(20);
+                if !alternate {
+                    type_into_focused(Some(glyph));
+                }
+            }
+            Act::Url(url) => apps::open(url),
+            Act::File(path) => {
+                let home = std::env::var("HOME").unwrap_or_default();
+                apps::open(&format!("file://{home}/{path}"));
+            }
+            Act::Claude(t) => apps::spawn(&[
+                "hecate-shell".into(),
+                "msg".into(),
+                "claudeAsk".into(),
+                "ask".into(),
+                t.clone(),
+            ]),
+            Act::Nothing => {}
+        }
+        self.close()
+    }
+
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
+        if !self.open {
+            return Task::none();
+        }
+        let edited = std::mem::take(&mut self.edited);
+        let grid = self.grid_mode();
+        let groups = self.groups();
+        let flat = sources::flatten(&groups);
+        let current = flat.get(self.selected).map(|(_, r)| (*r).clone());
+        match key.as_ref() {
+            // the field takes these for its caret; in the grid they move the choice too
+            Key::Named(Named::ArrowLeft) if grid => self.step(-1),
+            Key::Named(Named::ArrowRight) if grid => self.step(1),
+            Key::Named(Named::Backspace) => {
+                // backspace on an empty field leaves the mode
+                if !edited && self.text().is_empty() && self.mode() != Mode::Search {
+                    self.set_query(String::new())
+                } else {
+                    Task::none()
+                }
+            }
+            Key::Named(Named::Delete) if self.mode() == Mode::Clipboard => match current.map(|r| r.act) {
+                Some(Act::Clip(entry)) => delete_clip(entry),
+                _ => Task::none(),
+            },
+            _ if captured => Task::none(),
+            Key::Named(Named::Escape) => self.close(),
+            Key::Named(Named::ArrowDown) => self.step(if grid { GRID_COLUMNS as i64 } else { 1 }),
+            Key::Named(Named::ArrowUp) => self.step(if grid { -(GRID_COLUMNS as i64) } else { -1 }),
+            Key::Named(Named::PageDown) => self.step(8),
+            Key::Named(Named::PageUp) => self.step(-8),
+            Key::Named(Named::Tab) => self.next_group(if mods.shift() { -1 } else { 1 }),
+            Key::Named(Named::Enter) => self.activate(self.selected, mods.shift(), ctx),
+            Key::Character("p") if mods.control() && self.mode() == Mode::Clipboard => {
+                if let Some(Act::Clip(entry)) = current.map(|r| r.act) {
+                    self.toggle_pin(&entry);
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn toggle_pin(&mut self, entry: &str) {
+        let mut pins = self.inputs.pins.clone();
+        match sources::pin_index(&pins, entry) {
+            Some(i) => {
+                pins.remove(i);
+            }
+            None => pins.push((
+                sources::clip_id(entry).to_owned(),
+                if sources::clip_image(entry).is_some() {
+                    String::new()
+                } else {
+                    sources::clip_text(entry).to_owned()
+                },
+            )),
+        }
+        self.inputs.pins = pins.clone();
+        let value = serde_json::Value::Array(
+            pins.into_iter()
+                .map(|(id, text)| serde_json::json!({ "id": id, "text": text }))
+                .collect(),
+        );
+        common::set_config("search.clipboardPins", value);
+    }
+
+    fn input(&mut self, text: String) -> Task<Message> {
+        // 1-9 picks a clipboard entry while nothing is typed
+        if self.mode() == Mode::Clipboard
+            && self.text().is_empty()
+            && text.len() == 1
+            && let Some(want) = text.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d > 0)
+        {
+            let groups = self.groups();
+            let flat = sources::flatten(&groups);
+            if let Some(i) = (0..flat.len()).find(|&i| Self::clip_number(&flat, i) == want as usize) {
+                return Task::done(Message::Activate(i, false));
+            }
+            return Task::none();
+        }
+        self.edited = true;
+        // Typing a prefix at the start of a plain search switches the mode and drops it from
+        // the field; the prefix of the current mode stays in front of the field's text.
+        let prefix = matching::parse(&self.query).prefix;
+        self.set_query(format!("{prefix}{text}"))
+    }
+}
+
+/// `msg` after `delay`.
+fn later(delay: Duration, msg: Message) -> Task<Message> {
+    Task::perform(common::sleep(delay), move |_| msg.clone())
+}
+
+/// A command's stdout, or empty.
+async fn output(argv: Vec<String>) -> String {
+    let fut = async move {
+        let (program, args) = argv.split_first()?;
+        let out = tokio::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    crate::services::hub::runtime()
+        .spawn(fut)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+async fn qalc(expr: String) -> (String, String) {
+    let out = output(vec!["qalc".into(), "-t".into(), expr.clone()]).await;
+    (expr, out.trim().to_owned())
+}
+
+fn load_apps() -> Task<Message> {
+    Task::perform(
+        async {
+            crate::services::hub::runtime()
+                .spawn_blocking(|| apps::load(&apps::data_dirs()))
+                .await
+                .unwrap_or_default()
+        },
+        |a| Message::Apps(Arc::new(a)),
+    )
+}
+
+fn load_clips() -> Task<Message> {
+    Task::perform(output(vec!["cliphist".into(), "list".into()]), |out| {
+        Message::Clips(out.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect())
+    })
+}
+
+fn delete_clip(entry: String) -> Task<Message> {
+    Task::perform(
+        output(vec![
+            "bash".into(),
+            "-c".into(),
+            "printf '%s\\n' \"$1\" | cliphist delete".into(),
+            "_".into(),
+            entry,
+        ]),
+        |_| (),
+    )
+    .then(|_| load_clips())
+}
+
+/// Types into the window that had focus once the launcher has gone: `text`, or Ctrl+V.
+fn type_into_focused(text: Option<&str>) {
+    match text {
+        None => apps::sh(
+            "sleep 0.2; if command -v wtype >/dev/null; then wtype -M ctrl -k v -m ctrl; \
+             elif command -v ydotool >/dev/null; then ydotool key 29:1 47:1 47:0 29:0; fi",
+        ),
+        Some(t) => apps::sh_args("sleep 0.2; command -v wtype >/dev/null && wtype -- \"$1\"", &[t]),
+    }
+}
+
+/// The file search: fd when it is there, else find; `mtime<TAB>path` relative to `~`.
+const FILES_SCRIPT: &str = "q=$1; n=$2; cd \"$HOME\" || exit 0\n\
+{ if command -v fd >/dev/null; then timeout 3 fd --type f --fixed-strings --ignore-case --max-results \"$n\" -- \"$q\" . ;\n\
+  else g=${q//[\\*\\?\\[\\]]/}; timeout 3 find . -maxdepth 6 \\( -path '*/.*' -o -name node_modules -o -name target \\) -prune -o -type f -iname \"*$g*\" -print | head -n \"$n\"; fi; } 2>/dev/null |\n\
+while IFS= read -r f; do f=${f#./}; printf '%s\\t%s\\n' \"$(stat -c %Y -- \"$f\" 2>/dev/null || echo 0)\" \"$f\"; done";
+
+async fn find_files(needle: String, limit: usize) -> (String, Vec<FileHit>) {
+    let out = output(vec![
+        "bash".into(),
+        "-c".into(),
+        FILES_SCRIPT.into(),
+        "launcher-files".into(),
+        needle.clone(),
+        limit.to_string(),
+    ])
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64());
+    let lower = needle.to_lowercase();
+    let mut hits: Vec<(bool, i64, String)> = out
+        .lines()
+        .filter_map(|l| {
+            let (t, path) = l.split_once('\t')?;
+            let base = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+            Some((base.starts_with(&lower), t.parse().unwrap_or(0), path.to_owned()))
+        })
+        .collect();
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    let hits = hits
+        .into_iter()
+        .map(|(_, mtime, path)| FileHit {
+            path,
+            age: matching::age(now - mtime as f64),
+        })
+        .collect();
+    (needle, hits)
+}
+
+fn translate_argv(ctx: &Ctx, source: &str) -> Vec<String> {
+    let tr = &ctx.config.language.translator;
+    let extra = |k: &str| tr.extra.get(k).and_then(|v| v.as_str()).filter(|v| *v != "auto");
+    vec![
+        "trans".into(),
+        "-brief".into(),
+        "-no-ansi".into(),
+        "-e".into(),
+        extra("engine").unwrap_or("google").into(),
+        "-s".into(),
+        extra("sourceLanguage").unwrap_or("auto").into(),
+        "-t".into(),
+        Some(tr.target_language.as_str())
+            .filter(|v| *v != "auto")
+            .unwrap_or("en")
+            .into(),
+        source.into(),
+    ]
+}
+
+fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        }
+        _ => None,
+    }
+}
+
+impl Panel for Launcher {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "launcher"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        if !self.mapped {
+            return vec![];
+        }
+        let keyboard = if self.open {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
+        vec![Surface::layer("main", On::Focused, common::fullscreen(Layer::Top, keyboard, 0))]
+    }
+
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        view::view(self, surface, ctx)
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Input(text) => self.input(text),
+            Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::Hover(i) => {
+                self.selected = i;
+                Task::none()
+            }
+            Message::Activate(i, alt) => self.activate(i, alt, ctx),
+            Message::Close => self.close(),
+            Message::Closed => {
+                if !self.open {
+                    self.mapped = false;
+                }
+                Task::none()
+            }
+            Message::Apps(apps) => {
+                self.inputs.searchable = Arc::new(apps.iter().map(App::searchable).collect());
+                self.inputs.apps = apps;
+                Task::none()
+            }
+            Message::Clips(clips) => {
+                self.inputs.clips = clips;
+                Task::none()
+            }
+            Message::Typed(g) if g == self.generation => self.start_async(),
+            Message::Translate(g) if g == self.generation => {
+                let source = self.text().trim().to_owned();
+                self.inputs.translating = true;
+                let argv = translate_argv(ctx, &source);
+                Task::perform(output(argv), move |out| Message::Translated(source.clone(), out.trim().to_owned()))
+            }
+            Message::Files(g) if g == self.generation => {
+                let needle = self.text().trim().to_owned();
+                let limit = if self.mode() == Mode::Files { 40 } else { 12 };
+                Task::perform(find_files(needle, limit), |(n, h)| Message::FileHits(n, h))
+            }
+            Message::Typed(_) | Message::Translate(_) | Message::Files(_) => Task::none(),
+            Message::Math(expr, result) => {
+                self.inputs.math = Some((expr, result));
+                Task::none()
+            }
+            Message::Translated(source, result) => {
+                self.inputs.translating = false;
+                self.inputs.translation = Some((source, result));
+                Task::none()
+            }
+            Message::FileHits(needle, hits) => {
+                self.inputs.files = Some((needle, hits));
+                Task::none()
+            }
+            Message::Scrolled(offset, height) => {
+                self.scroll = (offset, height);
+                Task::none()
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(true) | Event::Config => self.sync_inputs(ctx),
+            Event::Enabled(false) => {
+                self.open = false;
+                self.mapped = false;
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["search"]
+    }
+
+    fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        let task = match call.function() {
+            "toggle" => self.toggle(),
+            "close" => self.close(),
+            "open" => self.open_in(Mode::Search),
+            // with a query, prefix included: `hecate-shell msg search query "v "`
+            "query" => self.show(call.str_arg(0).to_owned()),
+            "clipboardToggle" => self.open_in(Mode::Clipboard),
+            "emojiToggle" => self.open_in(Mode::Emoji),
+            _ => return Answer::Pass,
+        };
+        Answer::ok(task)
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["searchToggle", "overviewClipboardToggle", "overviewEmojiToggle"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, _: &Ctx) -> Task<Message> {
+        if !pressed {
+            return Task::none();
+        }
+        match name {
+            "searchToggle" => self.toggle(),
+            "overviewClipboardToggle" => self.open_in(Mode::Clipboard),
+            "overviewEmojiToggle" => self.open_in(Mode::Emoji),
+            _ => Task::none(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

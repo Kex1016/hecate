@@ -1628,6 +1628,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "futures",
+ "haiiro-iced",
  "hecate-ipc",
  "iced",
  "iced_exwlshell",
@@ -1635,6 +1636,7 @@ dependencies = [
  "libc",
  "md5",
  "notify",
+ "percent-encoding",
  "png 0.17.16",
  "schemars",
  "serde",

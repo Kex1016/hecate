@@ -4,12 +4,16 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Services.Polkit
+import qs.modules.common
 
 Singleton {
     id: root
-    property alias agent: polkitAgent
-    property alias active: polkitAgent.isActive
-    property alias flow: polkitAgent.flow
+    // polkitd takes one agent per session: while hecate-shell draws the dialog (`polkit` in
+    // `nativeShell.panels`) its own agent registers, and this one stays unloaded.
+    readonly property bool native: (Config.options?.nativeShell?.panels ?? []).indexOf("polkit") !== -1
+    readonly property var agent: agentLoader.item
+    readonly property bool active: root.agent?.isActive ?? false
+    readonly property var flow: root.agent?.flow ?? null
     property bool interactionAvailable: false
     property string cleanMessage: {
         if (!root.flow) return "";
@@ -40,10 +44,13 @@ Singleton {
         }
     }
 
-    PolkitAgent {
-        id: polkitAgent
-        onAuthenticationRequestStarted: {
-            root.interactionAvailable = true;
+    LazyLoader {
+        id: agentLoader
+        active: !root.native
+        PolkitAgent {
+            onAuthenticationRequestStarted: {
+                root.interactionAvailable = true;
+            }
         }
     }
 }
