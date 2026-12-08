@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CStr;
+use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -209,7 +210,13 @@ struct Active {
     begin: Begin,
     request: Request,
     helper: Option<Helper>,
+    /// Helper runs in a row that broke before PAM said anything (no socket, no helper, it
+    /// crashed): retried with a growing delay, then the request fails.
+    broken: u32,
 }
+
+/// Broken helper runs before a request gives up.
+const BROKEN_LIMIT: u32 = 3;
 
 struct Helper {
     serial: u64,
@@ -231,6 +238,8 @@ enum Line {
     Error(String),
     Info(String),
     Done(bool),
+    /// The helper couldn't run or quit without an answer (not a PAM failure).
+    Broken(String),
 }
 
 async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
@@ -305,9 +314,10 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                 begin,
                 request,
                 helper: None,
+                broken: 0,
             };
             serial += 1;
-            start_helper(&mut a, serial, &lines_tx);
+            start_helper(&mut a, serial, &lines_tx, Duration::ZERO);
             active = Some(a);
         }
         io.state.modify(|s| {
@@ -335,7 +345,10 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                     continue;
                 }
                 match line {
-                    Line::Prompt(p) => a.request.prompt = Some(p),
+                    Line::Prompt(p) => {
+                        a.broken = 0;
+                        a.request.prompt = Some(p);
+                    }
                     Line::Error(e) => a.request.error = Some(e),
                     Line::Info(i) => a.request.info = Some(i),
                     Line::Done(true) => finish(&mut active, Ok(())),
@@ -346,7 +359,20 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                             a.request.error = Some("Authentication failed".into());
                         }
                         serial += 1;
-                        start_helper(a, serial, &lines_tx);
+                        start_helper(a, serial, &lines_tx, Duration::ZERO);
+                    }
+                    Line::Broken(e) => {
+                        a.broken += 1;
+                        if a.broken >= BROKEN_LIMIT {
+                            tracing::warn!("polkit: giving up on {}: the helper broke {BROKEN_LIMIT} times: {e}", a.request.action_id);
+                            finish(&mut active, Err(AgentError::Failed(format!("the polkit helper can't run: {e}"))));
+                            continue;
+                        }
+                        a.request.prompt = None;
+                        a.request.error = Some(e);
+                        serial += 1;
+                        // 1 s, then 2 s.
+                        start_helper(a, serial, &lines_tx, Duration::from_secs(1 << (a.broken - 1)));
                     }
                 }
             }
@@ -370,8 +396,9 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                         a.request.prompt = None;
                         a.request.error = None;
                         a.request.info = None;
+                        a.broken = 0;
                         serial += 1;
-                        start_helper(a, serial, &lines_tx);
+                        start_helper(a, serial, &lines_tx, Duration::ZERO);
                     }
                     Command::SelectUser(_) => {}
                 }
@@ -390,18 +417,18 @@ fn finish(active: &mut Option<Active>, result: Result<(), AgentError>) {
     }
 }
 
-fn start_helper(a: &mut Active, serial: u64, lines: &mpsc::UnboundedSender<(u64, Line)>) {
+fn start_helper(a: &mut Active, serial: u64, lines: &mpsc::UnboundedSender<(u64, Line)>, delay: Duration) {
     a.helper = None;
     let user = a.request.users[a.request.user].name.clone();
     let cookie = a.begin.cookie.clone();
     let (answers, rx) = mpsc::unbounded_channel();
     let lines = lines.clone();
     let task = tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
         let result = converse(&user, &cookie, serial, &lines, rx).await;
         if let Err(e) = result {
             tracing::warn!("polkit: helper: {e}");
-            let _ = lines.send((serial, Line::Error(e)));
-            let _ = lines.send((serial, Line::Done(false)));
+            let _ = lines.send((serial, Line::Broken(e)));
         }
     });
     a.helper = Some(Helper {

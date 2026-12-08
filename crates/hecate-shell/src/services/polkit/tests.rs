@@ -211,6 +211,21 @@ async fn authenticates_through_the_helper() {
     let s = h.wait_for(Duration::from_secs(5), |s| s.request.is_none()).await;
     assert!(s.is_some(), "nothing left");
 
+    // A helper that quits at once is retried after 1 s and 2 s, then the request fails.
+    let started = std::time::Instant::now();
+    let e = begin("broken").await.unwrap().expect_err("gave up");
+    assert!(e.to_string().contains("Failed"), "{e}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(2900),
+        "backed off: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        h.wait_for(Duration::from_secs(5), |s| s.request.is_none())
+            .await
+            .is_some()
+    );
+
     // The helper got the user and each cookie on stdin (two runs for the first: one retry).
     let log = std::fs::read_to_string(testing::polkit_log()).unwrap();
     let runs: Vec<&str> = log.lines().collect();
