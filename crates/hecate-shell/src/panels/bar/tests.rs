@@ -119,14 +119,24 @@ fn hover_opens_after_the_delay_and_swaps_at_once() {
     assert_eq!(bar.popup.as_ref().map(|p| p.seg.clone()), Some(Seg::Clock));
     assert_eq!(bar.surfaces(&ctx).len(), 2);
     // along the bar: swaps without waiting
-    let _ = bar.update(Message::Exit, &ctx);
+    let _ = bar.update(Message::Exit(Seg::Clock), &ctx);
     let _ = bar.update(Message::Enter(out.clone(), Seg::Kbd), &ctx);
+    let _ = bar.update(Message::Pointer(out.clone(), 1700.), &ctx);
+    let _ = bar.update(Message::OpenAfter(bar.hover_gen), &ctx);
     assert_eq!(bar.popup.as_ref().map(|p| p.seg.clone()), Some(Seg::Kbd));
+    assert_eq!(bar.popup.as_ref().map(|p| p.x), Some(1700.));
+    // a jump: the next enter comes before the last exit, which then does nothing
+    let _ = bar.update(Message::Enter(out.clone(), Seg::Logo), &ctx);
+    let _ = bar.update(Message::Exit(Seg::Kbd), &ctx);
+    let _ = bar.update(Message::OpenAfter(bar.hover_gen), &ctx);
+    let g2 = bar.hover_gen;
+    let _ = bar.update(Message::CloseAfter(g2), &ctx);
+    assert_eq!(bar.popup.as_ref().map(|p| p.seg.clone()), Some(Seg::Logo));
     // a stale close timer does nothing
     let _ = bar.update(Message::CloseAfter(g), &ctx);
     assert!(bar.popup.is_some());
     // off the bar and the window: closes
-    let _ = bar.update(Message::Exit, &ctx);
+    let _ = bar.update(Message::Exit(Seg::Logo), &ctx);
     let g = bar.hover_gen;
     let _ = bar.update(Message::CloseAfter(g), &ctx);
     assert!(bar.popup.is_none());

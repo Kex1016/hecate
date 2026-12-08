@@ -77,7 +77,8 @@ pub enum Message {
     /// The pointer moved on the bar of this output.
     Pointer(Option<String>, f32),
     Enter(Option<String>, Seg),
-    Exit,
+    /// Left a segment (it is named: the next one's enter can come first).
+    Exit(Seg),
     PopupEnter,
     PopupExit,
     OpenAfter(u64),
@@ -294,13 +295,14 @@ impl Bar {
         let s2 = seg.clone();
         let s3 = seg.clone();
         let s4 = seg.clone();
+        let s5 = seg.clone();
         mouse_area(
             container(content.into())
                 .height(Length::Fill)
                 .center_y(Length::Fill),
         )
         .on_enter(Message::Enter(output.clone(), seg))
-        .on_exit(Message::Exit)
+        .on_exit(Message::Exit(s5))
         .on_press(Message::Click(s1, mouse::Button::Left))
         .on_right_press(Message::Click(s2, mouse::Button::Right))
         .on_middle_press(Message::Click(s3, mouse::Button::Middle))
@@ -999,13 +1001,19 @@ impl Panel for Bar {
                 }
                 if self.popup.is_some() {
                     if self.popup.as_ref().map(|p| &p.seg) != Some(&seg) {
-                        return self.open_popup(o, seg);
+                        // at once, but after this frame's pointer move: the
+                        // window goes under the new x
+                        return Task::done(Message::OpenAfter(self.hover_gen));
                     }
                     return Task::none();
                 }
                 return later(250, Message::OpenAfter(self.hover_gen));
             }
-            Message::Exit => {
+            Message::Exit(seg) => {
+                // iced delivers the next segment's enter before this exit
+                if self.hovered.as_ref().map(|(_, s)| s) != Some(&seg) {
+                    return Task::none();
+                }
                 self.hovered = None;
                 self.hover_gen += 1;
                 return later(200, Message::CloseAfter(self.hover_gen));
