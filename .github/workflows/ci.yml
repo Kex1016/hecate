@@ -5,6 +5,8 @@ name: CI
 #               machine, the cakeos desktop CI and `./hecate-vm.sh` build from (cakeos's
 #               hecate input follows its nixpkgs).
 #
+# cakeos-build also writes a table of build times per derivation to the run's summary.
+#
 # Both pull from CakeOS's Attic cache and push what they built to it (.github/cache/attic.sh),
 # crane's dependency builds included, so a commit that only touches hecate's own crates
 # compiles just those. Pushing needs the ATTIC_TOKEN secret (a push token for the `cakeos`
@@ -88,12 +90,23 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Record the store
         run: .github/cache/attic.sh snapshot "$RUNNER_TEMP/store-before"
+      # One build per derivation, in dependency order, each timed, so the summary shows what the
+      # native shell adds to a CI run (a cache hit takes seconds; a cold build is the real cost).
       - name: Build the packages with CakeOS's nixpkgs
         run: |
-          nix build -L --no-link --no-write-lock-file \
-            --override-input nixpkgs '${{ steps.nixpkgs.outputs.ref }}' \
-            .#packages.x86_64-linux.hecate .#packages.x86_64-linux.hecate-shell \
-            .#packages.x86_64-linux.haiiro-fonts
+          {
+            echo "### Build times"
+            echo
+            echo "| Derivation | Seconds |"
+            echo "| --- | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for attr in hecate-deps hecate-shell-deps hecate hecate-shell-native hecate-shell haiiro-fonts; do
+            start=$(date +%s)
+            nix build -L --no-link --no-write-lock-file \
+              --override-input nixpkgs '${{ steps.nixpkgs.outputs.ref }}' \
+              ".#packages.x86_64-linux.$attr"
+            echo "| $attr | $(( $(date +%s) - start )) |" >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: Push to the cache
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:

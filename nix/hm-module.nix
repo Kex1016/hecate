@@ -182,6 +182,17 @@ in
         description = "The shell package.";
       };
 
+      native.enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Run the native shell (`hecate-shell`) beside the QML one. It draws the panels named
+          in `nativeShell.panels` in the shell's config (`hecate-shell panels` lists them), answers
+          their IPC targets and passes every other call on to the QML shell. Binds go through
+          `hecate-shell msg` either way, so turning this off leaves the QML shell as it was.
+        '';
+      };
+
       extraPackages = lib.mkOption {
         type = lib.types.listOf lib.types.package;
         default = [ ];
@@ -357,15 +368,33 @@ in
           }
         );
 
-        systemd.user.services.hecate-shell = {
+        # The QML shell. It keeps drawing everything `nativeShell.panels` does not name.
+        systemd.user.services.hecate-shell-qml = {
           Unit = {
-            Description = "hecate desktop shell (end4-pC)";
+            Description = "hecate desktop shell (end4-pC, QML)";
             PartOf = [ "graphical-session.target" ];
             After = [ "graphical-session.target" ];
             ConditionEnvironment = "WAYLAND_DISPLAY";
           };
           Service = {
-            ExecStart = lib.getExe shellCfg.finalPackage;
+            ExecStart = "${shellCfg.finalPackage}/bin/hecate-shell-qml";
+            Restart = "on-failure";
+            RestartSec = 1;
+          };
+          Install.WantedBy = [ "hecate-session.target" ];
+        };
+
+        # The native shell: its own process, so a panic in one shell leaves the other's panels
+        # up. Both read ~/.config/illogical-impulse/config.json.
+        systemd.user.services.hecate-shell = lib.mkIf shellCfg.native.enable {
+          Unit = {
+            Description = "hecate desktop shell (native)";
+            PartOf = [ "graphical-session.target" ];
+            After = [ "graphical-session.target" ];
+            ConditionEnvironment = "WAYLAND_DISPLAY";
+          };
+          Service = {
+            ExecStart = "${shellCfg.finalPackage}/bin/hecate-shell";
             Restart = "on-failure";
             RestartSec = 1;
           };

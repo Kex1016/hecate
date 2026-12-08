@@ -2,10 +2,12 @@
 # global shortcuts become calls into the shell's `shortcut` IPC target.
 { shell }:
 let
-  ipc = "${shell}/bin/hecate-shell-ipc";
+  # Native shell first, then the QML shell for what is not ported yet.
+  ipc = "${shell}/bin/hecate-shell";
   trigger = name: {
     spawn = [
       ipc
+      "msg"
       "shortcut"
       "trigger"
       name
@@ -14,12 +16,14 @@ let
   hold = name: {
     on_press.spawn = [
       ipc
+      "msg"
       "shortcut"
       "press"
       name
     ];
     on_release.spawn = [
       ipc
+      "msg"
       "shortcut"
       "release"
       name
@@ -75,12 +79,13 @@ in
   "Mod+L" = {
     spawn = [
       ipc
+      "msg"
       "lock"
       "activate"
     ];
     allow_when_locked = true;
   };
-  "Mod+Ctrl+R" = sh "systemctl --user restart hecate-shell";
+  "Mod+Ctrl+R" = sh "systemctl --user restart hecate-shell hecate-shell-qml";
 
   # Window keys that the shell profile reassigns (docs/keybinds.md, conflicts).
   "Mod+F" = "toggle_fullscreen";

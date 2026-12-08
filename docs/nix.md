@@ -8,12 +8,15 @@ Nix attrsets.
 
 ```
 packages.<system>.default        hecate (compositor + `msg` CLI)
-packages.<system>.hecate-shell   bundled end4-pC shell, wrapped with QuickShell, Qt modules, tools, Python env
+packages.<system>.hecate-shell   the native shell (`hecate-shell`) and the end4-pC QML shell it replaces one panel at a time (`hecate-shell-qml`), wrapped with QuickShell, Qt modules, tools, Python env
+packages.<system>.hecate-shell-native   the native shell binary on its own
+packages.<system>.hecate-deps, hecate-shell-deps, hecate-workspace-deps
+                                 crane's dependency builds: compositor, native shell, whole workspace
 overlays.default                 pkgs.hecate, pkgs.hecate-shell
 nixosModules.default             programs.hecate
 homeManagerModules.default       wayland.windowManager.hecate
 devShells.<system>.default       rust toolchain, rust-analyzer, deps, wayland-info, foot, xwayland-satellite
-checks.<system>.*                hecate, hecate-shell, clippy, fmt, test, hm (Home Manager build
+checks.<system>.*                hecate, hecate-shell, hecate-shell-native, clippy, fmt, test, hm (Home Manager build
                                  with the shell, config validated), keybind-docs, vm, vm-shell
 formatter.<system>               nixfmt
 ```
@@ -223,9 +226,14 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 
 - `share/hecate-shell/end4-pC/`: the patched QML tree from `shell/end4-pC`,
   read-only in the store. The Nix build disables the self-updater.
-- `bin/hecate-shell`: runs `qs -c end4-pC` (the HM module links the config into
+- `bin/hecate-shell`: the native shell (`crates/hecate-shell`, built by
+  `nix/shell-native.nix` from its own crane dependency build, so the compositor never waits
+  for iced and wgpu). `hecate-shell msg <target> <function>` calls it first and the QML shell
+  second; `HECATE_SHELL_QML_IPC` is set to `bin/hecate-shell-ipc`, the real `qs ipc call`
+  (pointing it at `hecate-shell msg` would loop, and the client refuses to).
+- `bin/hecate-shell-qml`: runs `qs -c end4-pC` (the HM module links the config into
   `~/.config/quickshell`) or `qs -p <store path>`; `bin/hecate-shell-ipc` calls into
-  the running shell. Both go through a wrapper built from
+  the running QML shell. Both go through a wrapper built from
   dots-hyprland's `sdata/dist-nix/home-manager/quickshell.nix`:
   `wrapQtAppsHook` with qt5compat, qtdeclarative, qtimageformats,
   qtmultimedia, qtpositioning, qtquicktimeline, qtsensors, qtsvg,
@@ -245,9 +253,11 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 
 What the HM module does with it:
 
-- `systemd.user.services.hecate-shell`: `ExecStart=hecate-shell`,
-  `WantedBy=hecate-session.target`, `PartOf=graphical-session.target` (so it stops when
-  hecate exits), restart on failure.
+- `systemd.user.services.hecate-shell-qml` (`ExecStart=hecate-shell-qml`) and
+  `hecate-shell` (the native shell; `shell.native.enable`, on by default), both
+  `WantedBy=hecate-session.target`, `PartOf=graphical-session.target` (so they stop when
+  hecate exits), restart on failure. Separate processes: a crash in one leaves the other's
+  panels up.
 - Adds the shell keybind profile to the generated hecate config (your own
   `settings.binds` still win).
 - Adds `include = [ "shell.toml" ]` so the shell's settings UI can write
