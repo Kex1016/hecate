@@ -211,8 +211,12 @@ async fn serve(io: &mut Io<Idle>) -> Result<(), String> {
                     Err(e) => break Err(e.to_string()),
                 };
                 if let Some(read) = queue.prepare_read() {
+                    // libwayland reads everything the socket holds, and with wayland-client's
+                    // system backend an empty read is `Ok(0)`, not `WouldBlock`. Either way
+                    // the socket is drained now: clear readiness, or `readable()` answers at
+                    // once forever and the loop spins a core.
                     match read.read() {
-                        Ok(_) => {}
+                        Ok(_) => ready.clear_ready(),
                         Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             ready.clear_ready();
                         }

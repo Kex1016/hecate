@@ -67,7 +67,12 @@ async fn keeps_awake_and_idles() {
         );
         assert_eq!(s.status, Status::Ready, "{s:?}");
         assert!(s.can_inhibit);
+        let before = services_cpu_ticks();
         tokio::time::sleep(Duration::from_millis(2500)).await;
+        let spent = services_cpu_ticks() - before;
+        eprintln!("idle: services threads used {spent} CPU ticks in 2.5 s");
+        // A spinning read loop is the whole 2.5 s (250 ticks at 100 Hz).
+        assert!(spent < 50, "the services idle: {spent} ticks in 2.5 s");
         assert_eq!(
             h.state().idled,
             Idled::default(),
@@ -94,4 +99,23 @@ async fn keeps_awake_and_idles() {
             .expect("both times pass without keep-awake");
         assert!(!s.idled.suspend, "suspend is 0 = never");
     }
+}
+
+/// CPU ticks (user + system) of the services runtime's threads so far.
+fn services_cpu_ticks() -> u64 {
+    let mut total = 0;
+    for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+        let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+        if comm.trim() != "hecate-services" {
+            continue;
+        }
+        let stat = std::fs::read_to_string(task.path().join("stat")).unwrap_or_default();
+        let Some((_, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let n = |i: usize| fields.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        total += n(11) + n(12);
+    }
+    total
 }
