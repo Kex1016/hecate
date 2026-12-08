@@ -31,17 +31,20 @@ in
   clippy = craneLib.cargoClippy (
     common.commonArgs
     // {
-      inherit (common) cargoArtifacts;
+      cargoArtifacts = common.workspaceArtifacts;
       cargoClippyExtraArgs = "--all-targets -- --deny warnings -A dead_code";
     }
   );
 
   fmt = craneLib.cargoFmt { inherit (common) src; };
 
+  # With the QML tree in the sources (common.testSrc): the native shell's tests compare its
+  # config defaults and IPC targets with the QML shell's.
   test = craneLib.cargoTest (
     common.commonArgs
     // {
-      inherit (common) cargoArtifacts;
+      src = common.testSrc;
+      cargoArtifacts = common.workspaceArtifacts;
       # Software EGL for the headless render tests.
       __EGL_VENDOR_LIBRARY_FILENAMES = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
       LIBGL_ALWAYS_SOFTWARE = "1";
