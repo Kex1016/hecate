@@ -102,7 +102,9 @@ pub fn scan(projects: &Path, now: i64) -> (u64, i64) {
         return (0, 0);
     };
     for dir in dirs.flatten() {
-        let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
         for file in files.flatten() {
             let path = file.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
@@ -130,7 +132,9 @@ fn read_file(path: &Path, now: i64, entries: &mut HashMap<(String, String), (i64
         if !line.contains("\"usage\"") {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         let Some(ts) = v.get("timestamp").and_then(Value::as_str).and_then(parse_time) else {
             continue;
         };
@@ -138,11 +142,17 @@ fn read_file(path: &Path, now: i64, entries: &mut HashMap<(String, String), (i64
             continue;
         }
         let Some(message) = v.get("message") else { continue };
-        let Some(usage) = message.get("usage") else { continue };
+        let Some(usage) = message.get("usage") else {
+            continue;
+        };
         let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
         let tokens = n("input_tokens") + n("output_tokens") + n("cache_creation_input_tokens");
         let id = message.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-        let request = v.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+        let request = v
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
         entries.insert((id, request), (ts, tokens));
     }
 }
@@ -243,17 +253,31 @@ mod tests {
         .join("\n");
         std::fs::write(p.join("s.jsonl"), text).unwrap();
         // the scan skips files untouched for ten hours, by the clock `now` stands for
-        let at = std::time::UNIX_EPOCH + Duration::from_secs(parse_time("2026-12-08T09:30:00Z").unwrap() as u64);
-        std::fs::File::options().write(true).open(p.join("s.jsonl")).unwrap().set_modified(at).unwrap();
+        let at =
+            std::time::UNIX_EPOCH + Duration::from_secs(parse_time("2026-12-08T09:30:00Z").unwrap() as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(p.join("s.jsonl"))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
         std::fs::write(p.join("other.txt"), "x").unwrap();
         let now = parse_time("2026-12-08T10:00:00Z").unwrap();
-        assert_eq!(scan(dir.path(), now), (33, parse_time("2026-12-08T14:00:00Z").unwrap()));
+        assert_eq!(
+            scan(dir.path(), now),
+            (33, parse_time("2026-12-08T14:00:00Z").unwrap())
+        );
         assert_eq!(scan(&dir.path().join("missing"), now), (0, 0));
     }
 
     #[test]
     fn the_bar_needs_a_limit_and_a_window() {
-        let mut s = State { known: true, tokens: 500, resets_at: 10, limit: 1000 };
+        let mut s = State {
+            known: true,
+            tokens: 500,
+            resets_at: 10,
+            limit: 1000,
+        };
         assert!(s.shown());
         assert_eq!(s.fraction(), 0.5);
         s.tokens = 5000;

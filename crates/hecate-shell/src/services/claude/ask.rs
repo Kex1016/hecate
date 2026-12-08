@@ -90,7 +90,8 @@ pub fn find_claude() -> Option<PathBuf> {
     }
     let executable = |p: &Path| {
         use std::os::unix::fs::PermissionsExt;
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     };
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
@@ -195,7 +196,8 @@ pub fn encode_image(path: &Path) -> Option<String> {
         img
     };
     let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
     Some(base64(&png))
 }
 
@@ -208,8 +210,16 @@ pub fn base64(bytes: &[u8]) -> String {
             | *chunk.get(2).unwrap_or(&0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -423,7 +433,10 @@ async fn find(io: &Io<Ask>) {
         .ok()
         .flatten();
     io.state.modify(|s| {
-        s.claude_path = found.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        s.claude_path = found
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         s.available = found.is_some();
         s.checked = true;
     });

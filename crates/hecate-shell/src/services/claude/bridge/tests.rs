@@ -23,7 +23,10 @@ fn a_state_line_replaces_the_lists() {
     assert_eq!(receive(&mut s, &state_line()).as_deref(), Some("state"));
     assert_eq!(s.sessions.len(), 1);
     let session = &s.sessions[0];
-    assert_eq!((session.state.as_str(), session.waiting_for.as_str()), ("waiting", "permission"));
+    assert_eq!(
+        (session.state.as_str(), session.waiting_for.as_str()),
+        ("waiting", "permission")
+    );
     assert_eq!(session.terminal.pid, 4242);
     assert_eq!(session.terminal.window_id, "7");
     assert_eq!(session.requests, ["r1"]);
@@ -36,10 +39,16 @@ fn a_state_line_replaces_the_lists() {
 #[test]
 fn hello_error_look_and_noise() {
     let mut s = State::default();
-    assert_eq!(receive(&mut s, r#"{"type":"hello","v":1,"socket":"/run/user/1/x.sock"}"#).as_deref(), Some("hello"));
+    assert_eq!(
+        receive(&mut s, r#"{"type":"hello","v":1,"socket":"/run/user/1/x.sock"}"#).as_deref(),
+        Some("hello")
+    );
     assert!(s.available);
     assert_eq!(s.socket, "/run/user/1/x.sock");
-    receive(&mut s, r#"{"type":"error","code":"running","message":"another bridge"}"#);
+    receive(
+        &mut s,
+        r#"{"type":"error","code":"running","message":"another bridge"}"#,
+    );
     assert_eq!(s.error, "another bridge");
     receive(&mut s, r#"{"type":"hello","v":1,"socket":"/s"}"#);
     assert_eq!(s.error, "");
@@ -48,7 +57,10 @@ fn hello_error_look_and_noise() {
     assert_eq!((s.looks, s.look.as_str()), (2, "s9"));
     // events that only repeat what the state said change nothing
     let before = s.clone();
-    receive(&mut s, r#"{"type":"event","name":"sessionDone","session":{"id":"x"}}"#);
+    receive(
+        &mut s,
+        r#"{"type":"event","name":"sessionDone","session":{"id":"x"}}"#,
+    );
     assert_eq!(s, before);
     assert_eq!(receive(&mut s, "garbage"), None);
     assert_eq!(receive(&mut s, "[1]"), None);
@@ -57,18 +69,38 @@ fn hello_error_look_and_noise() {
 #[test]
 fn answers_as_the_bridge_reads_them() {
     let v = |c: Command| serde_json::from_str::<Value>(&encode(&c)).unwrap();
-    assert_eq!(v(Command::Allow("r1".into())), json!({"type":"decide","id":"r1","behavior":"allow","scope":"once"}));
-    assert_eq!(v(Command::AllowAlways("r1".into())), json!({"type":"decide","id":"r1","behavior":"allow","scope":"always"}));
     assert_eq!(
-        v(Command::Deny { id: "r1".into(), message: String::new(), stop: false }),
+        v(Command::Allow("r1".into())),
+        json!({"type":"decide","id":"r1","behavior":"allow","scope":"once"})
+    );
+    assert_eq!(
+        v(Command::AllowAlways("r1".into())),
+        json!({"type":"decide","id":"r1","behavior":"allow","scope":"always"})
+    );
+    assert_eq!(
+        v(Command::Deny {
+            id: "r1".into(),
+            message: String::new(),
+            stop: false
+        }),
         json!({"type":"decide","id":"r1","behavior":"deny"})
     );
     assert_eq!(
-        v(Command::Deny { id: "r1".into(), message: "no".into(), stop: true }),
+        v(Command::Deny {
+            id: "r1".into(),
+            message: "no".into(),
+            stop: true
+        }),
         json!({"type":"decide","id":"r1","behavior":"deny","message":"no","interrupt":true})
     );
-    assert_eq!(v(Command::HandBack("r1".into())), json!({"type":"pass","id":"r1"}));
-    assert_eq!(v(Command::Dismiss("s1".into())), json!({"type":"dismiss","session":"s1"}));
+    assert_eq!(
+        v(Command::HandBack("r1".into())),
+        json!({"type":"pass","id":"r1"})
+    );
+    assert_eq!(
+        v(Command::Dismiss("s1".into())),
+        json!({"type":"dismiss","session":"s1"})
+    );
     assert!(encode(&Command::Allow("r".into())).ends_with('\n'));
 }
 
@@ -93,7 +125,12 @@ fn a_hook_request_is_answered_through_the_service() {
     use crate::services::hub::Handle;
 
     let hook = script("claude/hook.py");
-    if std::process::Command::new("python3").arg("--version").output().is_err() || !hook.exists() {
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+        || !hook.exists()
+    {
         eprintln!("skipped: no python3 or hook.py");
         return;
     }
@@ -124,7 +161,12 @@ fn a_hook_request_is_answered_through_the_service() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
 
     let seen = rt.block_on(handle.wait_for(Duration::from_secs(10), |s| !s.requests.is_empty()));
     let seen = seen.expect("the request did not arrive");

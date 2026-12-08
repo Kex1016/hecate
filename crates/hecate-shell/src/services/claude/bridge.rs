@@ -118,11 +118,7 @@ pub enum Command {
     /// Allow it and stop asking for calls like it: the rule Claude Code itself suggested.
     AllowAlways(String),
     /// Deny it; `stop` also ends Claude's turn, as Esc does in the terminal.
-    Deny {
-        id: String,
-        message: String,
-        stop: bool,
-    },
+    Deny { id: String, message: String, stop: bool },
     /// Give no answer: the prompt in the terminal stands.
     HandBack(String),
     /// Drop a done or ended session from the list.
@@ -145,7 +141,9 @@ pub fn script(rel: &str) -> PathBuf {
     }
     let config = std::env::var("XDG_CONFIG_HOME")
         .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
-    candidates.push(PathBuf::from(format!("{config}/quickshell/end4-pC/scripts/{rel}")));
+    candidates.push(PathBuf::from(format!(
+        "{config}/quickshell/end4-pC/scripts/{rel}"
+    )));
     if let Ok(ipc) = std::env::var(crate::ipc::client::QML_IPC_ENV)
         && let Some(bin) = std::path::Path::new(&ipc).parent()
     {
@@ -230,7 +228,9 @@ fn list<T: for<'de> Deserialize<'de>>(message: &Value, key: &str) -> Vec<T> {
 pub fn encode(command: &Command) -> String {
     let v = match command {
         Command::Allow(id) => json!({ "type": "decide", "id": id, "behavior": "allow", "scope": "once" }),
-        Command::AllowAlways(id) => json!({ "type": "decide", "id": id, "behavior": "allow", "scope": "always" }),
+        Command::AllowAlways(id) => {
+            json!({ "type": "decide", "id": id, "behavior": "allow", "scope": "always" })
+        }
         Command::Deny { id, message, stop } => {
             let mut d = json!({ "type": "decide", "id": id, "behavior": "deny" });
             if !message.is_empty() {
@@ -261,8 +261,14 @@ fn start() -> std::io::Result<Running> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
-    let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdout"))?;
     Ok(Running {
         child,
         stdin,
@@ -290,7 +296,8 @@ impl Service for Bridge {
             let mut run = match start() {
                 Ok(r) => r,
                 Err(e) => {
-                    io.state.modify(|s| s.error = format!("cannot run python3 bridge.py: {e}"));
+                    io.state
+                        .modify(|s| s.error = format!("cannot run python3 bridge.py: {e}"));
                     backoff.wait().await;
                     continue;
                 }
@@ -358,7 +365,10 @@ async fn serve(io: &mut Io<Bridge>, run: &mut Running, config: &mut Arc<Config>)
 }
 
 async fn send_config(stdin: &mut ChildStdin, notifications: bool) {
-    let line = format!("{}\n", json!({ "type": "config", "notifications": notifications }));
+    let line = format!(
+        "{}\n",
+        json!({ "type": "config", "notifications": notifications })
+    );
     let _ = stdin.write_all(line.as_bytes()).await;
 }
 

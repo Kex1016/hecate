@@ -156,7 +156,8 @@ fn finish(lang: &str, mut lines: Vec<String>, open: bool) -> Code {
             .filter_map(|l| {
                 let t = l.trim_start();
                 let rest = t.strip_prefix(['$', '#', '%', '>'])?;
-                rest.strip_prefix(char::is_whitespace).map(|c| c.trim_start().to_owned())
+                rest.strip_prefix(char::is_whitespace)
+                    .map(|c| c.trim_start().to_owned())
             })
             .collect();
         if !cmds.is_empty() {
@@ -355,7 +356,9 @@ pub fn prompt(question: &str, sent: &Sent) -> String {
         out.push(format!("Focused window: {app}{title}"));
     }
     if let Some(s) = sent.selection.as_ref().filter(|s| !s.is_empty()) {
-        out.push(format!("Selected text in that window:\n<selection>\n{s}\n</selection>"));
+        out.push(format!(
+            "Selected text in that window:\n<selection>\n{s}\n</selection>"
+        ));
     }
     if let Some(c) = sent.clipboard.as_ref().filter(|s| !s.is_empty()) {
         out.push(format!("Clipboard:\n<clipboard>\n{c}\n</clipboard>"));
@@ -364,7 +367,9 @@ pub fn prompt(question: &str, sent: &Sent) -> String {
         out.push("A screenshot of the screen is attached.".into());
     }
     if let Some((w, h)) = sent.region {
-        out.push(format!("A {w}×{h} region the user selected on screen is attached."));
+        out.push(format!(
+            "A {w}×{h} region the user selected on screen is attached."
+        ));
     }
     if sent.clipboard_image {
         out.push("An image from the clipboard is attached.".into());
@@ -429,7 +434,11 @@ pub fn event(line: &str) -> Option<Event> {
             }
         }
         "assistant" => {
-            if let Some(content) = obj.get("message").and_then(|m| m.get("content")).and_then(Value::as_array) {
+            if let Some(content) = obj
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+            {
                 let mut text = String::new();
                 for b in content {
                     if b.get("type").and_then(Value::as_str) == Some("text") {
@@ -450,8 +459,15 @@ pub fn event(line: &str) -> Option<Event> {
             if is_error || (!subtype.is_empty() && subtype != "success") {
                 r.error = Some(if !result.is_empty() {
                     result.to_owned()
-                } else if let Some(errs) = obj.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
-                    errs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+                } else if let Some(errs) = obj
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .filter(|e| !e.is_empty())
+                {
+                    errs.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 } else if !subtype.is_empty() {
                     subtype.to_owned()
                 } else {
@@ -470,11 +486,29 @@ pub fn event(line: &str) -> Option<Event> {
 pub fn explain(error: &str) -> &'static str {
     let e = error.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
-    if has(&["login", "log in", "not logged", "authenticat", "credential", "api key", "oauth", "401"]) {
+    if has(&[
+        "login",
+        "log in",
+        "not logged",
+        "authenticat",
+        "credential",
+        "api key",
+        "oauth",
+        "401",
+    ]) {
         "Claude Code is not logged in. Run claude in a terminal and log in, then ask again."
     } else if has(&["rate", "limit", "429", "overloaded", "529"]) {
         "Claude is busy or the usage limit is reached. Try again later."
-    } else if has(&["enotfound", "econnrefused", "network", "connect", "offline", "timed out", "timeout", "time out"]) {
+    } else if has(&[
+        "enotfound",
+        "econnrefused",
+        "network",
+        "connect",
+        "offline",
+        "timed out",
+        "timeout",
+        "time out",
+    ]) {
         "Claude could not be reached. Check the network and try again."
     } else {
         ""
