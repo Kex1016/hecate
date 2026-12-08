@@ -1455,7 +1455,7 @@ impl Panel for Settings {
         if !self.open {
             return Subscription::none();
         }
-        let mut subs = vec![event::listen_with(keys)];
+        let mut subs = vec![];
         if self.home {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));
@@ -1465,6 +1465,14 @@ impl Panel for Settings {
             );
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
     }
 
     fn targets(&self) -> &'static [&'static str] {

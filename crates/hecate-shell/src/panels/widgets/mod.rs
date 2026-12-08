@@ -913,7 +913,6 @@ impl Panel for Widgets {
         }
         let mut subs = vec![
             Subscription::run_with(self.files(), |paths| files::watch(paths.clone())).map(Message::File),
-            iced::event::listen_with(escape),
         ];
         // seconds while something shows them, else whole minutes
         let seconds = self.shown("vgaClock")
@@ -952,6 +951,14 @@ impl Panel for Widgets {
             subs.push(services::watch::<mpris::Mpris>(ctx).map(Message::Mpris));
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.enabled {
+            iced::event::listen_with(escape)
+        } else {
+            Subscription::none()
+        }
     }
 }
 

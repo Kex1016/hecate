@@ -894,8 +894,6 @@ impl Panel for Quick {
             subs.push(services::watch::<idle::Idle>(ctx).map(Message::Idle));
             subs.push(iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick));
             if self.open {
-                subs.push(event::listen_with(keys));
-                subs.push(haiiro_iced::focus::listen().map(Message::Focus));
                 subs.push(iced::time::every(Duration::from_secs(4)).map(|_| Message::VpnPoll));
                 if self.tab == Tab::Timer && self.timers.stopwatch.running {
                     subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::StopwatchTick));
@@ -906,6 +904,17 @@ impl Panel for Quick {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::TimerTick));
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.mapped && self.open {
+            Subscription::batch([
+                event::listen_with(keys),
+                haiiro_iced::focus::listen().map(Message::Focus),
+            ])
+        } else {
+            Subscription::none()
+        }
     }
 
     fn targets(&self) -> &'static [&'static str] {

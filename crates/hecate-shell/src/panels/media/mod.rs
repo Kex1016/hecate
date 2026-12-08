@@ -177,10 +177,15 @@ pub fn height(has_player: bool) -> f32 {
 }
 
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
+    support::keys(event, status, id).map(|(k, m, c)| Message::Key(k, m, c))
+}
+
+/// The window's focus, apart from [`keys`]: it closes when something else takes it.
+fn focus(event: iced::Event, _: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::Focus(true)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Focus(false)),
-        other => support::keys(other, status, id).map(|(k, m, c)| Message::Key(k, m, c)),
+        _ => None,
     }
 }
 
@@ -297,12 +302,20 @@ impl Panel for Media {
         }
         let mut subs = vec![services::watch::<Mpris>(ctx).map(Message::State)];
         if self.open {
-            subs.push(event::listen_with(keys));
+            subs.push(event::listen_with(focus));
             if self.active().is_some_and(Player::is_playing) {
                 subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             }
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.mapped && self.open {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
     }
 
     fn targets(&self) -> &'static [&'static str] {

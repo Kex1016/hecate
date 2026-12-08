@@ -127,7 +127,18 @@ pub trait Panel: 'static {
         Task::none()
     }
 
+    /// Everything it listens to but the keyboard. Keyboard listeners go in [`Panel::keys`].
     fn subscription(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
+        Subscription::none()
+    }
+
+    /// Its keyboard listeners: `iced::event::listen_with` and `haiiro_iced::focus::listen`.
+    /// They are kept apart from [`Panel::subscription`] because iced hands every window's keys
+    /// to every listener, the lock surfaces' too: the core subscribes to them only while the
+    /// panel may hear the keyboard. While the session is locked (from the request until the
+    /// unlock), that is the lock's owner alone, so nothing typed on the lock screen reaches
+    /// another panel (R4 #3, #5). Never listen to the keyboard in `subscription`.
+    fn keys(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
         Subscription::none()
     }
 
@@ -208,6 +219,7 @@ pub trait Erased {
     fn session_lock(&self) -> bool;
     fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage>;
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
+    fn keys(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
     fn targets(&self) -> &'static [&'static str];
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage>;
     fn shortcuts(&self) -> &'static [&'static str];
@@ -255,6 +267,10 @@ impl<P: Panel> Erased for P {
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
         Panel::subscription(self, ctx).map(AnyMessage::new)
+    }
+
+    fn keys(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
+        Panel::keys(self, ctx).map(AnyMessage::new)
     }
 
     fn targets(&self) -> &'static [&'static str] {
