@@ -11,6 +11,7 @@ pub mod dbus;
 pub mod hub;
 pub mod login;
 pub mod mpris;
+pub mod network;
 pub mod notifications;
 pub mod notify;
 pub mod tray;
