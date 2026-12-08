@@ -83,6 +83,21 @@ let
       )
     )
     ++ (cfg.settings.layer_rules or [ ]);
+  steamSession = cfg.gaming.steamSession.enable;
+  # Steam's big-screen UI in gamescope (nix/steam-session): a plain fullscreen window, no frame,
+  # no open animation, tearing allowed. First, so `settings.window_rules` can override it.
+  windowRules =
+    lib.optional steamSession {
+      match.app_id = "gamescope";
+      fullscreen = true;
+      border = {
+        width = 0;
+        radius = 0;
+      };
+      no_animations = true;
+      tearing = true;
+    }
+    ++ (cfg.settings.window_rules or [ ]);
   # Included in this order, later wins: what the shell's settings page writes (shell.toml),
   # then yours. The colours are haiiro's and fixed, so nothing is generated from the wallpaper.
   includes =
@@ -101,6 +116,7 @@ let
       }
     ) cfg.settings
     // lib.optionalAttrs (layerRules != [ ]) { layer_rules = layerRules; }
+    // lib.optionalAttrs (windowRules != [ ]) { window_rules = windowRules; }
     // lib.optionalAttrs (includes != [ ]) { include = includes; }
   );
   dots = "${self}/shell/dots-hyprland/dots/.config";
@@ -170,6 +186,23 @@ in
         when hecate starts (WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP and the like always
         are). Same as the option other Home Manager window manager modules have.
       '';
+    };
+
+    gaming.steamSession = {
+      enable = lib.mkEnableOption ''
+        `hecate-steam`: Steam's big-screen UI fullscreen in gamescope on the output you are on,
+        started from the launcher ("Steam (gamescope)") or `hecate-steam --run <appid>`. It
+        needs `programs.hecate.gaming.enable` and Steam (`programs.steam.enable`) on the system
+      '';
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam.override {
+          hecate = cfg.package;
+        };
+        defaultText = lib.literalExpression "inputs.hecate.packages.\${system}.hecate-steam";
+        description = "The hecate-steam package.";
+      };
     };
 
     shell = {
@@ -324,6 +357,10 @@ in
           };
         };
       }
+
+      (lib.mkIf steamSession {
+        home.packages = [ cfg.gaming.steamSession.package ];
+      })
 
       (lib.mkIf shellCfg.enable {
         home.packages = [

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Helpers that would change the machine on Steam's say-so (format a card, rename the host, factory
+# reset, BIOS and dock firmware): the system is NixOS, so settings come from its config.
+echo "[hecate-steam] ${0##*/}: not available on CakeOS, change it in the system configuration" >&2
+exit 1

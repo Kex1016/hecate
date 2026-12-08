@@ -48,6 +48,8 @@
           mkdir -p $out/bin
           ln -s ${hecate}/bin/hecate-mcp $out/bin/hecate-mcp
         '';
+        # Steam's big-screen UI fullscreen in gamescope, with the SteamOS shims it needs.
+        hecate-steam = pkgs.callPackage ./nix/steam-session { inherit hecate; };
         default = hecate;
       });
 
@@ -58,6 +60,7 @@
         hecate = self.packages.${final.stdenv.hostPlatform.system}.hecate;
         hecate-shell = self.packages.${final.stdenv.hostPlatform.system}.hecate-shell;
         haiiro-fonts = self.packages.${final.stdenv.hostPlatform.system}.haiiro-fonts;
+        hecate-steam = self.packages.${final.stdenv.hostPlatform.system}.hecate-steam;
       };
 
       devShells = forAllSystems (pkgs: {
@@ -93,6 +96,7 @@
         {
           hecate = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate;
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
+          hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
@@ -122,6 +126,7 @@
                   wayland.windowManager.hecate = {
                     enable = true;
                     shell.enable = true;
+                    gaming.steamSession.enable = true;
                     settings.binds."Mod+T".spawn = [ "foot" ];
                   };
                 }
@@ -140,6 +145,7 @@
             ]
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
+          vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
           vm-shell = import ./nix/tests/vm-shell.nix { inherit self pkgs home-manager; };
         }
       );
