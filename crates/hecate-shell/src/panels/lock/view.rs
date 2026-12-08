@@ -107,6 +107,8 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
     let login_top = (size.height * 470. / 900.).round();
     let clock = column![
         haiiro_iced::display(s.time.clone(), 150.).title_shadow(),
+        // QML's display line is taller than iced's: the date sits 22px lower there.
+        Space::new().height(10.),
         haiiro_iced::text(Role::Nav, s.date.clone()),
         haiiro_iced::body(s.status.clone()).ink(Ink::Rose),
     ]
