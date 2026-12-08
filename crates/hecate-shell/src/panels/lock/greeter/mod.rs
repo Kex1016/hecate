@@ -103,6 +103,11 @@ pub struct Greeter {
     exit_on_close: bool,
     /// Cut instead of pixelating (`motion.reduced`).
     reduced: bool,
+    /// The last key pressed, until it is let go: pressed again before that, it is a repeat.
+    /// `iced_exwlshell` marks its own repeats as fresh presses, and a compositor that stalls
+    /// (applying a user's monitors, say) can let the client repeat a tapped key, which would
+    /// skip a user or double a letter of the password. Only Backspace repeats.
+    down: Option<Key>,
 }
 
 /// A conversation with greetd, through the supervisor.
@@ -135,6 +140,7 @@ impl Default for Greeter {
             host: hostname(),
             exit_on_close: true,
             reduced: false,
+            down: None,
         }
     }
 }
@@ -225,6 +231,7 @@ impl Greeter {
         self.auth.typed.clear();
         self.auth.failed = false;
         self.auth.failure = None;
+        tracing::info!("greeter: {name} selected");
         self.user = name.to_owned();
         self.session = self.session_for(name, Some(self.session.clone()));
         if let Some(link) = &self.link {
@@ -266,6 +273,11 @@ impl Greeter {
             return Task::none();
         }
         let m = press.modifiers;
+        let repeat = press.repeat || self.down.as_ref() == Some(&press.key);
+        if repeat && press.key != Key::Named(Named::Backspace) {
+            return Task::none();
+        }
+        self.down = Some(press.key.clone());
         let effect = match press.key.as_ref() {
             Key::Named(Named::Tab) => {
                 self.cycle_user(if m.shift() { -1 } else { 1 });
@@ -528,6 +540,12 @@ impl Greeter {
     fn view_message(&mut self, m: LockMessage) -> Task<Message> {
         match m {
             LockMessage::Key(press) => self.key(press),
+            LockMessage::KeyUp(key) => {
+                if self.down.as_ref() == Some(&key) {
+                    self.down = None;
+                }
+                Task::none()
+            }
             LockMessage::PickUser(name) => {
                 self.select(&name);
                 Task::none()

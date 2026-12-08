@@ -30,6 +30,8 @@ pub struct KeyPress {
     pub key: Key,
     pub text: Option<iced::advanced::graphics::core::SmolStr>,
     pub modifiers: Modifiers,
+    /// Sent by key repeat (a held key); the greeter doesn't cycle on those.
+    pub repeat: bool,
 }
 
 impl std::fmt::Debug for KeyPress {
@@ -39,7 +41,7 @@ impl std::fmt::Debug for KeyPress {
             Key::Named(n) => format!("{n:?}"),
             _ => "…".into(),
         };
-        write!(f, "KeyPress({key}, {:?})", self.modifiers)
+        write!(f, "KeyPress({key}, {:?}, repeat {})", self.modifiers, self.repeat)
     }
 }
 
@@ -424,12 +426,17 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
     ) {
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
-                key, text, modifiers, ..
+                key,
+                text,
+                modifiers,
+                repeat,
+                ..
             }) => {
                 shell.publish(Message::Key(KeyPress {
                     key: key.clone(),
                     text: text.clone(),
                     modifiers: *modifiers,
+                    repeat: *repeat,
                 }));
                 shell.capture_event();
             }
@@ -437,7 +444,8 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
                 shell.publish(Message::Modifiers(*m));
                 shell.capture_event();
             }
-            Event::Keyboard(keyboard::Event::KeyReleased { .. }) => {
+            Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
+                shell.publish(Message::KeyUp(key.clone()));
                 shell.capture_event();
             }
             _ => self

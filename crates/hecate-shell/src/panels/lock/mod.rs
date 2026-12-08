@@ -51,6 +51,8 @@ pub const FINGER_TRIES: u32 = 5;
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(KeyPress),
+    /// A key let go (the greeter tells a held key from a new press by it).
+    KeyUp(Key),
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
     Auth(u64, auth::Event),
@@ -619,7 +621,7 @@ impl Panel for Lock {
             }
             Message::Logind(sleep::Sleep::Woke) => Task::none(),
             // The greeter's chips; the lock has none.
-            Message::PickUser(_) | Message::PickSession(_) => Task::none(),
+            Message::PickUser(_) | Message::PickSession(_) | Message::KeyUp(_) => Task::none(),
         }
     }
 
