@@ -4,12 +4,14 @@
 pub mod bar;
 pub mod notify;
 pub mod osd;
+pub mod quick;
 
 use crate::core::panel::Erased;
 
 pub mod alt_tab;
 pub mod common;
 pub mod launcher;
+pub mod media;
 pub mod polkit;
 pub mod region;
 pub mod session;
@@ -31,5 +33,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(share::Share::default()),
         Box::new(region::Region::default()),
         Box::new(alt_tab::AltTab::default()),
+        Box::new(quick::Quick::default()),
+        Box::new(media::Media::default()),
     ]
 }
