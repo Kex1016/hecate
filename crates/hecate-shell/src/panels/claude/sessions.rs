@@ -956,8 +956,6 @@ impl Panel for ClaudeSessions {
         let mut subs = vec![services::watch::<Bridge>(ctx).map(Message::Bridge)];
         if self.open {
             subs.push(services::watch::<Usage>(ctx).map(Message::Usage));
-            subs.push(event::listen_with(keys));
-            subs.push(haiiro_iced::focus::listen().map(Message::Focus));
         }
         let working = self.open && self.bridge.sessions.iter().any(|s| s.state == "working");
         if working || self.toasts.ticking() {
@@ -970,6 +968,17 @@ impl Panel for ClaudeSessions {
             subs.push(iced::time::every(Duration::from_millis(tint::RENEW_MS)).map(|_| Message::Renew));
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            Subscription::batch([
+                event::listen_with(keys),
+                haiiro_iced::focus::listen().map(Message::Focus),
+            ])
+        } else {
+            Subscription::none()
+        }
     }
 
     fn targets(&self) -> &'static [&'static str] {

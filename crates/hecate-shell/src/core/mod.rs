@@ -372,6 +372,11 @@ impl Shell {
         };
         let reconcile = self.reconcile();
         let lock = self.reconcile_lock();
+        let locking = self.lock != LockPhase::Idle;
+        if locking != self.ctx.locking {
+            self.ctx.locking = locking;
+            self.touched = Touched::All;
+        }
         let redraw = self.redraw();
         Task::batch([task, reconcile, lock, redraw])
     }
@@ -849,6 +854,39 @@ impl Shell {
                 );
             }
         }
+        subs.extend(self.key_subscriptions());
         Subscription::batch(subs)
     }
+
+    fn key_subscriptions(&self) -> Vec<Subscription<Message>> {
+        key_subscriptions(&self.panels, &self.enabled, &self.ctx, self.lock, self.lock_owner)
+    }
 }
+
+/// The keyboard listeners ([`panel::Panel::keys`]) of the enabled panels that may hear the
+/// keyboard now ([`hears_keys`]).
+fn key_subscriptions(
+    panels: &[Box<dyn Erased>],
+    enabled: &[bool],
+    ctx: &Ctx,
+    lock: LockPhase,
+    owner: Option<usize>,
+) -> Vec<Subscription<Message>> {
+    (0..panels.len())
+        .filter(|&i| enabled[i] && hears_keys(lock, owner, i))
+        .map(|i| panels[i].keys(ctx).with(i).map(|(i, m)| Message::Panel(i, m)))
+        .collect()
+}
+
+/// Whether panel `i` may hear the keyboard. iced gives every window's keys to every keyboard
+/// listener, and a lock surface's keys are the unlock password and whatever else is typed at
+/// the locked machine: from the lock request until the unlock, only the lock's owner hears
+/// them. Its own surfaces take keys through their widgets anyway; this keeps an open Claude
+/// ask from running its command on Ctrl+Enter, the polkit dialog from denying on Esc and the
+/// launcher from deleting a clipboard entry on Delete (R4 #3, #5).
+fn hears_keys(lock: LockPhase, owner: Option<usize>, i: usize) -> bool {
+    lock == LockPhase::Idle || owner == Some(i)
+}
+
+#[cfg(test)]
+mod tests;
