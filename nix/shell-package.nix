@@ -1,5 +1,10 @@
-# The bundled desktop shell: end4-pC (QuickShell) patched for hecate, with its Qt modules,
-# runtime tools and Python environment. See docs/shell.md.
+# The bundled desktop shell: the native shell (crates/hecate-shell) next to end4-pC (QuickShell)
+# patched for hecate, with its Qt modules, runtime tools and Python environment, until the QML
+# shell is gone. See docs/shell.md.
+#
+# bin/hecate-shell      the native shell, which also takes `msg` (native first, then QML)
+# bin/hecate-shell-qml  the QML shell
+# bin/hecate-shell-ipc  `qs ipc call` into the QML shell, which `hecate-shell msg` falls back to
 {
   lib,
   stdenv,
@@ -11,6 +16,8 @@
   python3,
   gsettings-desktop-schemas,
   pkgs,
+  # crates/hecate-shell, built by nix/shell-native.nix.
+  hecate-shell-native,
   # More commands for the shell's PATH (the Home Manager module adds hecate itself).
   extraPackages ? [ ],
 }:
@@ -171,9 +178,15 @@ stdenv.mkDerivation {
       --set ILLOGICAL_IMPULSE_VIRTUAL_ENV ${venv} \
       --set HECATE_SHELL_NIX 1
 
-    # Run the shell. The shell calls itself as `qs -c end4-pC`, so prefer that name when the
+    # The native shell. Calls it doesn't answer go to the QML shell through the real
+    # `qs ipc call` (hecate-shell-ipc); pointing it at `hecate-shell msg` itself would loop.
+    makeWrapper ${hecate-shell-native}/bin/hecate-shell $out/bin/hecate-shell \
+      --prefix PATH : ${lib.makeBinPath runtimeTools} \
+      --set-default HECATE_SHELL_QML_IPC $out/bin/hecate-shell-ipc
+
+    # Run the QML shell. The shell calls itself as `qs -c end4-pC`, so prefer that name when the
     # config is linked into ~/.config/quickshell (the Home Manager module does), else the store.
-    cat > $out/bin/hecate-shell <<EOF
+    cat > $out/bin/hecate-shell-qml <<EOF
     #!${stdenv.shell}
     if [ -e "\''${XDG_CONFIG_HOME:-\$HOME/.config}/quickshell/end4-pC/shell.qml" ]; then
       exec $out/bin/qs -c end4-pC "\$@"
@@ -200,10 +213,10 @@ stdenv.mkDerivation {
     ${pkgs.coreutils}/bin/mkfifo "\$dir/answer" || exit 1
     # xdg-desktop-portal-wlr doesn't say who asks; the app that has focus almost always does.
     app=\$(hecate msg --json focused-window 2>/dev/null | ${pkgs.jq}/bin/jq -r '.app_id // empty' 2>/dev/null)
-    $out/bin/hecate-shell-ipc sharePicker pickFor "\$dir/answer" "\$app" >/dev/null || exit 1
+    $out/bin/hecate-shell msg sharePicker pickFor "\$dir/answer" "\$app" >/dev/null || exit 1
     ${pkgs.coreutils}/bin/timeout 600 ${pkgs.coreutils}/bin/cat "\$dir/answer"
     EOF
-    chmod +x $out/bin/hecate-shell $out/bin/hecate-shell-ipc $out/bin/hecate-share-picker
+    chmod +x $out/bin/hecate-shell-qml $out/bin/hecate-shell-ipc $out/bin/hecate-share-picker
 
     runHook postInstall
   '';
@@ -216,11 +229,12 @@ stdenv.mkDerivation {
 
   passthru = {
     inherit pythonEnv venv;
+    native = hecate-shell-native;
     config = "share/hecate-shell/end4-pC";
   };
 
   meta = {
-    description = "end-4's illogical-impulse shell (end4-pC) for hecate";
+    description = "The haiiro shell for hecate: native, with end-4's illogical-impulse (end4-pC) for what is not ported";
     homepage = "https://github.com/pctrade/end4-pC";
     license = lib.licenses.gpl3Only;
     mainProgram = "hecate-shell";

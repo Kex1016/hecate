@@ -46,7 +46,20 @@
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
         };
-        hecate-shell = pkgs.callPackage ./nix/shell-package.nix { };
+        # The dependency builds, one per set of packages (nix/common.nix): compositor, native
+        # shell, whole workspace (clippy and tests). Outputs so CI can time and cache them.
+        hecate-deps = (common pkgs).cargoArtifacts;
+        hecate-shell-deps = (common pkgs).shellArtifacts;
+        hecate-workspace-deps = (common pkgs).workspaceArtifacts;
+        # The native shell binary on its own (crates/hecate-shell).
+        hecate-shell-native = pkgs.callPackage ./nix/shell-native.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        # The shell: the native binary and the QML shell it replaces one panel at a time.
+        hecate-shell = pkgs.callPackage ./nix/shell-package.nix {
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) hecate-shell-native;
+        };
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
         haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
@@ -101,6 +114,7 @@
         {
           hecate = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate;
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
+          hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
