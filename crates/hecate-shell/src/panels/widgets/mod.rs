@@ -291,7 +291,9 @@ impl Widgets {
     /// Data a widget that just came in needs at once.
     fn fetch_for_new(&mut self, ctx: &Ctx) -> Task<Message> {
         let mut t = Vec::new();
-        if self.any(&["meters", "network", "disks"]) && self.data.polls == 0 {
+        if (self.any(&["meters", "network", "disks"]) && self.data.polls == 0)
+            || (self.shown("disks") && self.data.disks.is_none())
+        {
             t.push(Task::done(Message::Poll));
         }
         if self.any(&["weather", "sky", "narrator", "clock"])
@@ -685,7 +687,8 @@ impl Panel for Widgets {
             }
             Message::Poll => {
                 let gpu = self.data.gpu_file.get_or_insert_with(sources::gpu_file).clone();
-                let disks = self.shown("disks") && self.data.polls.is_multiple_of(10);
+                let disks =
+                    self.shown("disks") && (self.data.polls.is_multiple_of(10) || self.data.disks.is_none());
                 self.data.polls += 1;
                 Task::perform(sources::sample(self.data.counters, disks, gpu), |s| {
                     Message::Sample(Box::new(s))
