@@ -16,8 +16,11 @@ pub async fn fetch() -> std::io::Result<String> {
 
 async fn request() -> std::io::Result<String> {
     let mut s = TcpStream::connect((HOST, 80)).await?;
-    s.write_all(format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nUser-Agent: hecate-shell\r\n\r\n").as_bytes())
-        .await?;
+    s.write_all(
+        format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nUser-Agent: hecate-shell\r\n\r\n")
+            .as_bytes(),
+    )
+    .await?;
     let mut buf = Vec::new();
     s.take(4096).read_to_end(&mut buf).await?;
     parse(&String::from_utf8_lossy(&buf))
@@ -38,8 +41,14 @@ pub fn parse(reply: &str) -> Option<String> {
 mod tests {
     #[test]
     fn parses_only_an_address() {
-        assert_eq!(super::parse("HTTP/1.1 200 OK\r\nA: b\r\n\r\n1.2.3.4"), Some("1.2.3.4".into()));
-        assert_eq!(super::parse("HTTP/1.1 200 OK\r\n\r\n2001:db8::1\n"), Some("2001:db8::1".into()));
+        assert_eq!(
+            super::parse("HTTP/1.1 200 OK\r\nA: b\r\n\r\n1.2.3.4"),
+            Some("1.2.3.4".into())
+        );
+        assert_eq!(
+            super::parse("HTTP/1.1 200 OK\r\n\r\n2001:db8::1\n"),
+            Some("2001:db8::1".into())
+        );
         assert_eq!(super::parse("HTTP/1.1 200 OK\r\n\r\n<html>"), None);
         assert_eq!(super::parse("HTTP/1.1 503 Busy\r\n\r\n1.2.3.4"), None);
     }

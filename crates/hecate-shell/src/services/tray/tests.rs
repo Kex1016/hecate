@@ -10,6 +10,9 @@ use super::*;
 use crate::services::hub::Handle;
 use crate::services::testing;
 
+/// The SNI `ToolTip`: icon name, pixmaps, title, text.
+type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
+
 #[derive(Default)]
 struct Log(Mutex<Vec<String>>);
 
@@ -47,7 +50,11 @@ impl FakeItem {
         self.log.0.lock().unwrap().push(format!("Activate {x} {y}"));
     }
     fn scroll(&self, delta: i32, orientation: &str) {
-        self.log.0.lock().unwrap().push(format!("Scroll {delta} {orientation}"));
+        self.log
+            .0
+            .lock()
+            .unwrap()
+            .push(format!("Scroll {delta} {orientation}"));
     }
     #[zbus(property)]
     fn id(&self) -> String {
@@ -71,7 +78,7 @@ impl FakeItem {
         vec![(1, 1, vec![0x80, 0x10, 0x20, 0x30])]
     }
     #[zbus(property)]
-    fn tool_tip(&self) -> (String, Vec<(i32, i32, Vec<u8>)>, String, String) {
+    fn tool_tip(&self) -> ToolTip {
         (String::new(), vec![], "Tip".into(), "More".into())
     }
     #[zbus(property)]
@@ -94,7 +101,12 @@ struct FakeMenu {
 fn node(id: i32, props: &[(&str, Value<'static>)], children: Vec<menu::Node>) -> menu::Node {
     let props: HashMap<String, OwnedValue> = props
         .iter()
-        .map(|(k, v)| (k.to_string(), OwnedValue::try_from(v.try_clone().unwrap()).unwrap()))
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                OwnedValue::try_from(v.try_clone().unwrap()).unwrap(),
+            )
+        })
         .collect();
     let children = children
         .into_iter()
@@ -141,7 +153,13 @@ impl FakeMenu {
 async fn fake_item(bus: &testing::Bus, log: Arc<Log>) -> zbus::Connection {
     let conn = testing::client(bus).await;
     conn.object_server()
-        .at("/StatusNotifierItem", FakeItem { log: log.clone(), status: "Active".into() })
+        .at(
+            "/StatusNotifierItem",
+            FakeItem {
+                log: log.clone(),
+                status: "Active".into(),
+            },
+        )
         .await
         .unwrap();
     conn.object_server()
@@ -177,7 +195,9 @@ async fn hosts_items_and_menus() {
 
     let h = Handle::<Tray>::get();
     let s = h
-        .wait_for(t, |s| s.mode == Mode::Host && s.items.iter().any(|i| i.id == "fake-app"))
+        .wait_for(t, |s| {
+            s.mode == Mode::Host && s.items.iter().any(|i| i.id == "fake-app")
+        })
         .await
         .expect("hosted the other watcher's item");
     assert_eq!(hosts.take().len(), 1, "registered as a host");
@@ -190,7 +210,10 @@ async fn hosts_items_and_menus() {
 
     // The other watcher leaves: we take the name and serve the list.
     drop(other);
-    assert!(h.wait_for(t, |s| s.mode == Mode::Watcher).await.is_some(), "took the watcher over");
+    assert!(
+        h.wait_for(t, |s| s.mode == Mode::Watcher).await.is_some(),
+        "took the watcher over"
+    );
     // The app registers again with us (items do when the watcher changes hands).
     app.call_method(
         Some(watcher::NAME),
@@ -208,8 +231,16 @@ async fn hosts_items_and_menus() {
     assert_eq!(s.items.len(), 1);
 
     // Clicks and scrolls go to the app.
-    h.send(Command::Activate { key: key.clone(), x: 10, y: 20 });
-    h.send(Command::Scroll { key: key.clone(), delta: -1, orientation: Orientation::Vertical });
+    h.send(Command::Activate {
+        key: key.clone(),
+        x: 10,
+        y: 20,
+    });
+    h.send(Command::Scroll {
+        key: key.clone(),
+        delta: -1,
+        orientation: Orientation::Vertical,
+    });
 
     // Its menu.
     h.send(Command::OpenMenu(key.clone()));
@@ -219,22 +250,34 @@ async fn hosts_items_and_menus() {
         .expect("menu fetched");
     let m = &s.menus[&key];
     assert_eq!(m.entries.len(), 3);
-    assert_eq!((m.entries[0].label.as_str(), m.entries[0].mnemonic), ("Quit", Some('Q')));
+    assert_eq!(
+        (m.entries[0].label.as_str(), m.entries[0].mnemonic),
+        ("Quit", Some('Q'))
+    );
     assert!(m.entries[1].separator);
     let more = m.find(4).unwrap();
     assert!(more.submenu && more.toggle == Toggle::Checkmark && more.toggled == Some(true));
     assert_eq!(more.children[0].label, "Inner");
 
     // The app changes its menu while it's open.
-    let iface = app.object_server().interface::<_, FakeMenu>("/MenuBar").await.unwrap();
+    let iface = app
+        .object_server()
+        .interface::<_, FakeMenu>("/MenuBar")
+        .await
+        .unwrap();
     iface.get_mut().await.revision = 2;
-    FakeMenu::layout_updated(iface.signal_emitter(), 2, 0).await.unwrap();
+    FakeMenu::layout_updated(iface.signal_emitter(), 2, 0)
+        .await
+        .unwrap();
     let s = h
         .wait_for(t, |s| s.menus.get(&key).is_some_and(|m| m.revision == 2))
         .await
         .expect("menu followed");
     assert_eq!(s.menus[&key].entries[0].label, "Quit now");
-    h.send(Command::MenuClick { key: key.clone(), id: 1 });
+    h.send(Command::MenuClick {
+        key: key.clone(),
+        id: 1,
+    });
 
     // A status change is picked up from the item's signal.
     let item_iface = app
@@ -243,15 +286,22 @@ async fn hosts_items_and_menus() {
         .await
         .unwrap();
     item_iface.get_mut().await.status = "Passive".into();
-    FakeItem::new_status(item_iface.signal_emitter(), "Passive").await.unwrap();
+    FakeItem::new_status(item_iface.signal_emitter(), "Passive")
+        .await
+        .unwrap();
     let s = h
-        .wait_for(t, |s| s.item(&key).is_some_and(|i| i.status == ItemStatus::Passive))
+        .wait_for(t, |s| {
+            s.item(&key).is_some_and(|i| i.status == ItemStatus::Passive)
+        })
         .await
         .expect("status followed");
     // Passive items are hidden by default; pins put it in the pinned area or the tray.
     let c = TrayConfig::default();
     assert!(s.pinned(&c).is_empty() && s.unpinned(&c).is_empty());
-    let c = TrayConfig { filter_passive: false, ..TrayConfig::default() };
+    let c = TrayConfig {
+        filter_passive: false,
+        ..TrayConfig::default()
+    };
     assert_eq!(s.pinned(&c).len(), 1, "invertPinnedItems: unlisted is pinned");
     let c = TrayConfig {
         filter_passive: false,
@@ -273,11 +323,19 @@ async fn hosts_items_and_menus() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    assert!(tokio::time::timeout(t, ok).await.is_ok(), "calls: {:?}", log.0.lock().unwrap());
+    assert!(
+        tokio::time::timeout(t, ok).await.is_ok(),
+        "calls: {:?}",
+        log.0.lock().unwrap()
+    );
 
     // The app quits: its item goes.
     drop(item_iface);
     drop(iface);
     drop(app);
-    assert!(h.wait_for(t, |s| s.items.is_empty() && s.menus.is_empty()).await.is_some());
+    assert!(
+        h.wait_for(t, |s| s.items.is_empty() && s.menus.is_empty())
+            .await
+            .is_some()
+    );
 }

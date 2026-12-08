@@ -11,13 +11,22 @@ use crate::services::testing;
 fn parses_the_helper() {
     assert_eq!(
         parse("PAM_PROMPT_ECHO_OFF Password: "),
-        Some(Line::Prompt(Prompt { text: "Password: ".into(), echo: false }))
+        Some(Line::Prompt(Prompt {
+            text: "Password: ".into(),
+            echo: false
+        }))
     );
     assert_eq!(
         parse("PAM_PROMPT_ECHO_ON Login\\072"),
-        Some(Line::Prompt(Prompt { text: "Login:".into(), echo: true }))
+        Some(Line::Prompt(Prompt {
+            text: "Login:".into(),
+            echo: true
+        }))
     );
-    assert_eq!(parse("PAM_TEXT_INFO a\\tb\\\\c\\\"d"), Some(Line::Info("a\tb\\c\"d".into())));
+    assert_eq!(
+        parse("PAM_TEXT_INFO a\\tb\\\\c\\\"d"),
+        Some(Line::Info("a\tb\\c\"d".into()))
+    );
     assert_eq!(parse("PAM_ERROR_MSG Sorry"), Some(Line::Error("Sorry".into())));
     assert_eq!(parse("SUCCESS"), Some(Line::Done(true)));
     assert_eq!(parse("FAILURE"), Some(Line::Done(false)));
@@ -34,7 +43,11 @@ fn identities_become_users_me_first() {
             HashMap::from([(key.to_string(), OwnedValue::from(v))]),
         )
     };
-    let u = users(&[id("unix-user", "uid", 0), id("unix-user", "uid", me), id("unix-user", "uid", me)]);
+    let u = users(&[
+        id("unix-user", "uid", 0),
+        id("unix-user", "uid", me),
+        id("unix-user", "uid", me),
+    ]);
     assert_eq!(u[0].uid, me);
     assert_eq!(u.iter().filter(|x| x.uid == me).count(), 1, "no duplicates");
     assert!(users(&[id("unix-netgroup", "name", 1)]).is_empty());
@@ -62,7 +75,11 @@ impl FakeAuthority {
             .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
             .unwrap_or_default();
         let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
-        self.0.lock().unwrap().agents.push((sender, subject.0, session, path));
+        self.0
+            .lock()
+            .unwrap()
+            .agents
+            .push((sender, subject.0, session, path));
     }
 }
 
@@ -83,7 +100,10 @@ async fn authenticates_through_the_helper() {
         .await
         .expect("registered");
     let (agent, kind, session, path) = registered.lock().unwrap().agents[0].clone();
-    assert_eq!((kind.as_str(), session.as_str(), path.as_str()), ("unix-session", "test-session", PATH));
+    assert_eq!(
+        (kind.as_str(), session.as_str(), path.as_str()),
+        ("unix-session", "test-session", PATH)
+    );
 
     let me = unsafe { libc::getuid() };
     let name = user_name(me).expect("the test user has a name");
@@ -120,20 +140,30 @@ async fn authenticates_through_the_helper() {
     let first = begin("cookie-1");
     let s = h
         .wait_for(Duration::from_secs(5), |s| {
-            s.request.as_ref().is_some_and(|r| r.prompt.is_some() && r.info.is_some())
+            s.request
+                .as_ref()
+                .is_some_and(|r| r.prompt.is_some() && r.info.is_some())
         })
         .await
         .expect("asked for a password");
     let r = s.request.clone().unwrap();
     assert_eq!(r.clean_message(), "Authentication is required to reboot");
     assert_eq!(r.users[r.user].name, name);
-    assert_eq!(r.prompt, Some(Prompt { text: "Password: ".into(), echo: false }));
+    assert_eq!(
+        r.prompt,
+        Some(Prompt {
+            text: "Password: ".into(),
+            echo: false
+        })
+    );
     assert_eq!(r.info.as_deref(), Some("Hello there"));
     let serial = r.serial;
     h.send(Command::Submit("wrong".into()));
     let s = h
         .wait_for(Duration::from_secs(5), |s| {
-            s.request.as_ref().is_some_and(|r| r.failures == 1 && r.prompt.is_some())
+            s.request
+                .as_ref()
+                .is_some_and(|r| r.failures == 1 && r.prompt.is_some())
         })
         .await
         .expect("asked again after a wrong password");
@@ -143,13 +173,17 @@ async fn authenticates_through_the_helper() {
 
     // A second request waits behind the first.
     let second = begin("cookie-2");
-    h.wait_for(Duration::from_secs(5), |s| s.queued == 1).await.expect("queued");
+    h.wait_for(Duration::from_secs(5), |s| s.queued == 1)
+        .await
+        .expect("queued");
     h.send(Command::Submit("hunter2".into()));
     first.await.unwrap().expect("authenticated");
 
     // The second: cancelled by the user.
     h.wait_for(Duration::from_secs(5), |s| {
-        s.request.as_ref().is_some_and(|r| r.serial != serial && r.prompt.is_some())
+        s.request
+            .as_ref()
+            .is_some_and(|r| r.serial != serial && r.prompt.is_some())
     })
     .await
     .expect("the queued request comes up");
@@ -159,7 +193,9 @@ async fn authenticates_through_the_helper() {
 
     // The third: cancelled by polkit.
     let third = begin("cookie-3");
-    h.wait_for(Duration::from_secs(5), |s| s.request.is_some()).await.expect("third");
+    h.wait_for(Duration::from_secs(5), |s| s.request.is_some())
+        .await
+        .expect("third");
     client
         .call_method(
             Some(agent.as_str()),

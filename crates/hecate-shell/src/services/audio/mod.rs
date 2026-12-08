@@ -90,7 +90,9 @@ pub enum Command {
     MoveSinkInput(u32, String),
     /// Turn a Bluetooth card's A2DP profile back on and make its sink the default once it
     /// shows up (`Audio.wakeOutput`).
-    WakeOutput { address: String },
+    WakeOutput {
+        address: String,
+    },
 }
 
 pub struct Audio;
@@ -170,7 +172,9 @@ impl Dirty {
 
     /// One `pactl subscribe` line (`Event 'change' on sink #53`).
     pub fn add(&mut self, line: &str) {
-        let Some(on) = line.split(" on ").nth(1) else { return };
+        let Some(on) = line.split(" on ").nth(1) else {
+            return;
+        };
         let kind = on.split(" #").next().unwrap_or(on).trim();
         match kind {
             "sink" => self.sinks = true,
@@ -266,7 +270,8 @@ async fn follow(io: &mut Io<Audio>) -> Result<(), String> {
             && let Some((volume, reason)) = guard.check(sink.volume, &protection)
         {
             serial += 1;
-            io.state.modify(|s| s.protection = Some((serial, reason.to_owned())));
+            io.state
+                .modify(|s| s.protection = Some((serial, reason.to_owned())));
             let pct = format!("{}%", (volume * 100.0).round() as i64);
             if let Err(e) = run(&["set-sink-volume", &sink.name, &pct]).await {
                 tracing::debug!("audio: protection: {e}");
@@ -275,7 +280,10 @@ async fn follow(io: &mut Io<Audio>) -> Result<(), String> {
 
         // A woken Bluetooth output becomes the default as soon as it shows up.
         if let Some(address) = state.pending_default.clone()
-            && let Some(node) = state.sinks.iter().find(|n| n.bluez_address.eq_ignore_ascii_case(&address))
+            && let Some(node) = state
+                .sinks
+                .iter()
+                .find(|n| n.bluez_address.eq_ignore_ascii_case(&address))
         {
             let name = node.name.clone();
             io.state.modify(|s| s.pending_default = None);
@@ -330,7 +338,8 @@ async fn command_(io: &Io<Audio>, command: Command) -> Result<(), String> {
         Command::MoveSinkInput(i, sink) => run(&["move-sink-input", &i.to_string(), &sink]).await?,
         Command::WakeOutput { address } => {
             let card = format!("bluez_card.{}", address.to_uppercase().replace(':', "_"));
-            io.state.modify(|s| s.pending_default = Some(address.to_uppercase()));
+            io.state
+                .modify(|s| s.pending_default = Some(address.to_uppercase()));
             let mut last = Err(String::new());
             for profile in ["a2dp-sink", "a2dp-sink-aac", "a2dp-sink-sbc_xq", "a2dp-sink-sbc"] {
                 last = run(&["set-card-profile", &card, profile]).await;

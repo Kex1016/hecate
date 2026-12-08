@@ -82,7 +82,9 @@ pub struct Node(pub i32, pub HashMap<String, OwnedValue>, pub Vec<OwnedValue>);
 
 /// One `(ia{sv}av)` node held in a variant (a child).
 pub fn parse_node(v: &Value<'_>) -> Option<Entry> {
-    let Value::Structure(s) = unwrap(v) else { return None };
+    let Value::Structure(s) = unwrap(v) else {
+        return None;
+    };
     let f = s.fields();
     let id = value::i64(f.first()?)? as i32;
     let props: Props = value::dict(f.get(1)?);
@@ -138,9 +140,13 @@ fn entry(id: i32, props: &Props, children: Vec<Entry>) -> Entry {
 impl Menu {
     pub fn find(&self, id: i32) -> Option<&Entry> {
         fn find(entries: &[Entry], id: i32) -> Option<&Entry> {
-            entries
-                .iter()
-                .find_map(|e| if e.id == id { Some(e) } else { find(&e.children, id) })
+            entries.iter().find_map(|e| {
+                if e.id == id {
+                    Some(e)
+                } else {
+                    find(&e.children, id)
+                }
+            })
         }
         find(&self.entries, id)
     }

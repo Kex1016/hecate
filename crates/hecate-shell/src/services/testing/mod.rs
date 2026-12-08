@@ -47,7 +47,10 @@ fn find(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .chain([PathBuf::from("/usr/bin"), PathBuf::from("/run/current-system/sw/bin")])
+        .chain([
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/run/current-system/sw/bin"),
+        ])
         .map(|d| d.join(program))
         .find(|p| p.is_file())
 }
@@ -239,10 +242,14 @@ fn hecate(home: &Path) -> Option<(Child, PathBuf)> {
         .spawn()
         .ok()?;
     for _ in 0..100 {
-        let socket = std::fs::read_dir(&run).ok()?.flatten().map(|e| e.path()).find(|p| {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with("wayland-") && !name.ends_with(".lock")
-        });
+        let socket = std::fs::read_dir(&run)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                name.starts_with("wayland-") && !name.ends_with(".lock")
+            });
         if let Some(socket) = socket {
             return Some((child, socket));
         }

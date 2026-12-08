@@ -50,7 +50,11 @@ pub const PANELS: &[PanelName] = &[
 pub const NATIVE_ONLY: &[PanelName] = &[
     p("probe", "(none: a label per output, to check the core)", "N3"),
     p("mpris", "(MprisController's `mpris` target, a service)", "N4"),
-    p("brightness", "(Brightness' target and shortcuts, a service)", "N4"),
+    p(
+        "brightness",
+        "(Brightness' target and shortcuts, a service)",
+        "N4",
+    ),
 ];
 
 pub fn known(name: &str) -> bool {

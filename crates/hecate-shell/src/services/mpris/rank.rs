@@ -45,7 +45,10 @@ pub fn short_name(identity: &str, bus_name: &str) -> String {
     let mut name = identity.trim().to_lowercase();
     if name.is_empty() {
         let bus = bus_name.to_lowercase();
-        let bus = bus.strip_prefix("org.mpris.mediaplayer2.").unwrap_or(&bus).to_owned();
+        let bus = bus
+            .strip_prefix("org.mpris.mediaplayer2.")
+            .unwrap_or(&bus)
+            .to_owned();
         name = match bus.rfind(".instance") {
             Some(i) if bus[i + 9..].chars().all(|c| c.is_ascii_digit()) => bus[..i].to_owned(),
             _ => bus,
@@ -154,8 +157,14 @@ mod tests {
     #[test]
     fn duplicates_are_filtered() {
         assert!(!is_real_player("org.mpris.MediaPlayer2.playerctld", false));
-        assert!(!is_real_player("org.mpris.MediaPlayer2.firefox.instance_1_2", true));
-        assert!(is_real_player("org.mpris.MediaPlayer2.firefox.instance_1_2", false));
+        assert!(!is_real_player(
+            "org.mpris.MediaPlayer2.firefox.instance_1_2",
+            true
+        ));
+        assert!(is_real_player(
+            "org.mpris.MediaPlayer2.firefox.instance_1_2",
+            false
+        ));
         assert!(!is_real_player("org.mpris.MediaPlayer2.foo.mpd", false));
         assert!(is_real_player("org.mpris.MediaPlayer2.mpd", false));
     }

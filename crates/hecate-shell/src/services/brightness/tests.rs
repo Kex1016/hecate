@@ -54,11 +54,24 @@ async fn backlight_and_ddc() {
     let Some(bus) = testing::bus() else { return };
     let t = Duration::from_secs(5);
     let dir = PathBuf::from(std::env::var_os("HECATE_SHELL_BACKLIGHT_DIR").unwrap());
-    let ddc_value = dir.parent().unwrap().parent().unwrap().parent().unwrap().join("ddc-value");
+    let ddc_value = dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("ddc-value");
     let conn = testing::client(bus).await;
-    conn.object_server().at("/org/freedesktop/login1", Login).await.unwrap();
     conn.object_server()
-        .at("/org/freedesktop/login1/session/test", Session { dir: dir.clone() })
+        .at("/org/freedesktop/login1", Login)
+        .await
+        .unwrap();
+    conn.object_server()
+        .at(
+            "/org/freedesktop/login1/session/test",
+            Session { dir: dir.clone() },
+        )
         .await
         .unwrap();
     conn.request_name("org.freedesktop.login1").await.unwrap();
@@ -73,8 +86,15 @@ async fn backlight_and_ddc() {
     assert_eq!(s.monitor("DP-2").unwrap().brightness, 0.3);
 
     // The keys step the focused output by 5 %.
-    h.send(Command::Step { output: Some("eDP-1".into()), up: true });
-    assert!(h.wait_for(t, |s| s.monitor("eDP-1").is_some_and(|m| m.brightness == 0.55)).await.is_some());
+    h.send(Command::Step {
+        output: Some("eDP-1".into()),
+        up: true,
+    });
+    assert!(
+        h.wait_for(t, |s| s.monitor("eDP-1").is_some_and(|m| m.brightness == 0.55))
+            .await
+            .is_some()
+    );
     let mut written = String::new();
     for _ in 0..50 {
         written = std::fs::read_to_string(dir.join("intel_backlight/brightness")).unwrap();
@@ -87,9 +107,16 @@ async fn backlight_and_ddc() {
 
     // DDC writes are debounced: a burst ends in one write of the last value.
     for v in [0.4, 0.5, 0.6] {
-        h.send(Command::Set { output: "DP-2".into(), value: v });
+        h.send(Command::Set {
+            output: "DP-2".into(),
+            value: v,
+        });
     }
-    assert!(h.wait_for(t, |s| s.monitor("DP-2").is_some_and(|m| m.brightness == 0.6)).await.is_some());
+    assert!(
+        h.wait_for(t, |s| s.monitor("DP-2").is_some_and(|m| m.brightness == 0.6))
+            .await
+            .is_some()
+    );
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(std::fs::read_to_string(&ddc_value).unwrap().trim(), "60");
     let log = std::fs::read_to_string(ddc_value.with_extension("log")).unwrap();
@@ -103,7 +130,9 @@ async fn backlight_and_ddc() {
     let _ = panel.shortcut("brightnessDecrease", true, &ctx);
     let _ = panel.shortcut("brightnessDecrease", false, &ctx);
     assert!(
-        h.wait_for(t, |s| s.monitor("DP-2").is_some_and(|m| m.brightness == 0.55)).await.is_some(),
+        h.wait_for(t, |s| s.monitor("DP-2").is_some_and(|m| m.brightness == 0.55))
+            .await
+            .is_some(),
         "one step down on press only"
     );
 }

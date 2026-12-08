@@ -166,7 +166,9 @@ pub fn parse_detect(out: &str) -> Vec<(String, String)> {
                     .find_map(|l| l.strip_prefix(k).map(|v| v.trim().to_owned()))
             };
             let bus = field("I2C bus:")?.rsplit("/dev/i2c-").next()?.to_owned();
-            let output = field("DRM connector:").and_then(|c| connector(&c)).unwrap_or_default();
+            let output = field("DRM connector:")
+                .and_then(|c| connector(&c))
+                .unwrap_or_default();
             Some((output, bus))
         })
         .collect()
@@ -188,10 +190,16 @@ async fn ddc_monitors() -> Vec<Monitor> {
     };
     let mut monitors = Vec::new();
     for (output, bus) in parse_detect(&String::from_utf8_lossy(&out.stdout)) {
-        let Ok(v) = ddcutil().args(["-b", &bus, "getvcp", "10", "--brief"]).output().await else {
+        let Ok(v) = ddcutil()
+            .args(["-b", &bus, "getvcp", "10", "--brief"])
+            .output()
+            .await
+        else {
             continue;
         };
-        let Some((cur, max)) = parse_vcp(&String::from_utf8_lossy(&v.stdout)) else { continue };
+        let Some((cur, max)) = parse_vcp(&String::from_utf8_lossy(&v.stdout)) else {
+            continue;
+        };
         monitors.push(Monitor {
             output,
             kind: Kind::Ddc { bus },

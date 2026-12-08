@@ -52,7 +52,9 @@ impl Watcher {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) {
         let sender = header.sender().map(|s| s.to_string());
-        let Some(key) = item_key(service, sender.as_deref()) else { return };
+        let Some(key) = item_key(service, sender.as_deref()) else {
+            return;
+        };
         let added = {
             let mut r = self.registry.lock().unwrap_or_else(|e| e.into_inner());
             if r.items.contains(&key) {
@@ -103,10 +105,16 @@ impl Watcher {
     }
 
     #[zbus(signal)]
-    pub async fn status_notifier_item_registered(emitter: &SignalEmitter<'_>, service: &str) -> zbus::Result<()>;
+    pub async fn status_notifier_item_registered(
+        emitter: &SignalEmitter<'_>,
+        service: &str,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub async fn status_notifier_item_unregistered(emitter: &SignalEmitter<'_>, service: &str) -> zbus::Result<()>;
+    pub async fn status_notifier_item_unregistered(
+        emitter: &SignalEmitter<'_>,
+        service: &str,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;

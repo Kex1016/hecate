@@ -243,11 +243,15 @@ impl Cache {
     }
 
     fn device_type(&self, d: &str) -> i64 {
-        self.props(d, iface::DEVICE).and_then(|p| p.i64("DeviceType")).unwrap_or(0)
+        self.props(d, iface::DEVICE)
+            .and_then(|p| p.i64("DeviceType"))
+            .unwrap_or(0)
     }
 
     fn device_state(&self, d: &str) -> i64 {
-        self.props(d, iface::DEVICE).and_then(|p| p.i64("State")).unwrap_or(0)
+        self.props(d, iface::DEVICE)
+            .and_then(|p| p.i64("State"))
+            .unwrap_or(0)
     }
 
     pub fn wifi_device(&self) -> Option<zbus::zvariant::OwnedObjectPath> {
@@ -305,7 +309,9 @@ pub fn derive(c: &Cache, saved: &BTreeSet<String>) -> Derived {
     let mut by_ssid: Vec<AccessPoint> = Vec::new();
     if let Some(d) = wifi {
         for path in c.paths(d, iface::WIRELESS, "AccessPoints") {
-            let Some(ap) = c.ap(&path, active_ap.as_deref(), saved) else { continue };
+            let Some(ap) = c.ap(&path, active_ap.as_deref(), saved) else {
+                continue;
+            };
             if ap.ssid.is_empty() {
                 continue;
             }
@@ -352,7 +358,10 @@ pub fn derive(c: &Cache, saved: &BTreeSet<String>) -> Derived {
             .str("HwAddress")
             .or_else(|| c.props(d, iface::WIRELESS).and_then(|w| w.str("HwAddress")))
             .unwrap_or_default();
-        if let Some(ip) = c.path(d, iface::DEVICE, "Ip4Config").and_then(|ip| c.props(&ip, iface::IP4).cloned()) {
+        if let Some(ip) = c
+            .path(d, iface::DEVICE, "Ip4Config")
+            .and_then(|ip| c.props(&ip, iface::IP4).cloned())
+        {
             gateway = ip.str("Gateway").unwrap_or_default();
             if let Some(Value::Array(a)) = ip.get("AddressData").map(|v| &**v) {
                 ip_address = a

@@ -65,7 +65,8 @@ impl Device {
         let n = self.name.replace(':', "-");
         n.len() == 17
             && n.split('-').count() == 6
-            && n.split('-').all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+            && n.split('-')
+                .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
     }
 
     fn merge(&mut self, p: &Props) {
@@ -258,13 +259,19 @@ impl Known {
         if let Some(p) = ifaces.get(ADAPTER) {
             self.adapters
                 .entry(path.to_owned())
-                .or_insert_with(|| Adapter { path: path.to_owned(), ..Default::default() })
+                .or_insert_with(|| Adapter {
+                    path: path.to_owned(),
+                    ..Default::default()
+                })
                 .merge(p);
         }
         if let Some(p) = ifaces.get(DEVICE) {
             self.devices
                 .entry(path.to_owned())
-                .or_insert_with(|| Device { path: path.to_owned(), ..Default::default() })
+                .or_insert_with(|| Device {
+                    path: path.to_owned(),
+                    ..Default::default()
+                })
                 .merge(p);
         }
         if let Some(p) = ifaces.get(BATTERY)
@@ -298,7 +305,12 @@ fn publish(io: &Io<Bluetooth>, k: &Known) {
     io.state.modify(|s| {
         s.status = Status::Ready;
         s.adapters = k.adapters.values().cloned().collect();
-        let busy: Vec<String> = s.devices.iter().filter(|d| d.busy).map(|d| d.path.clone()).collect();
+        let busy: Vec<String> = s
+            .devices
+            .iter()
+            .filter(|d| d.busy)
+            .map(|d| d.path.clone())
+            .collect();
         s.devices = k
             .devices
             .values()
@@ -313,7 +325,13 @@ fn publish(io: &Io<Bluetooth>, k: &Known) {
 
 async fn load(conn: &Connection) -> zbus::Result<Known> {
     let managed: Managed = conn
-        .call_method(Some(DEST), "/", Some("org.freedesktop.DBus.ObjectManager"), "GetManagedObjects", &())
+        .call_method(
+            Some(DEST),
+            "/",
+            Some("org.freedesktop.DBus.ObjectManager"),
+            "GetManagedObjects",
+            &(),
+        )
         .await?
         .body()
         .deserialize()?;
@@ -328,8 +346,20 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
     let mut changes = dbus::properties_changed(&conn, "/org/bluez").await?;
-    let mut added = dbus::signals(&conn, "/", "org.freedesktop.DBus.ObjectManager", "InterfacesAdded").await?;
-    let mut removed = dbus::signals(&conn, "/", "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved").await?;
+    let mut added = dbus::signals(
+        &conn,
+        "/",
+        "org.freedesktop.DBus.ObjectManager",
+        "InterfacesAdded",
+    )
+    .await?;
+    let mut removed = dbus::signals(
+        &conn,
+        "/",
+        "org.freedesktop.DBus.ObjectManager",
+        "InterfacesRemoved",
+    )
+    .await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
     let mut known = Known::default();
@@ -337,7 +367,8 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
         known = load(&conn).await?;
         publish(io, &known);
     } else {
-        io.state.modify(|s| s.status = Status::Unavailable("bluetoothd is not running".into()));
+        io.state
+            .modify(|s| s.status = Status::Unavailable("bluetoothd is not running".into()));
     }
     loop {
         tokio::select! {
@@ -408,12 +439,18 @@ async fn command_(
         Command::SetPowered(_) | Command::TogglePower if adapter.is_none() => {}
         Command::SetPowered(on) => {
             let a = adapter.unwrap_or_default();
-            set_error(&a, dbus::set(conn, DEST, &a, ADAPTER, "Powered", Value::Bool(on)).await);
+            set_error(
+                &a,
+                dbus::set(conn, DEST, &a, ADAPTER, "Powered", Value::Bool(on)).await,
+            );
         }
         Command::TogglePower => {
             let a = adapter.unwrap_or_default();
             let on = !state.enabled();
-            set_error(&a, dbus::set(conn, DEST, &a, ADAPTER, "Powered", Value::Bool(on)).await);
+            set_error(
+                &a,
+                dbus::set(conn, DEST, &a, ADAPTER, "Powered", Value::Bool(on)).await,
+            );
         }
         Command::StartDiscovery | Command::StopDiscovery => {
             if let Some(a) = adapter {
@@ -430,7 +467,10 @@ async fn command_(
             }
         }
         Command::SetTrusted(path, on) => {
-            set_error(&path, dbus::set(conn, DEST, &path, DEVICE, "Trusted", Value::Bool(on)).await);
+            set_error(
+                &path,
+                dbus::set(conn, DEST, &path, DEVICE, "Trusted", Value::Bool(on)).await,
+            );
         }
         Command::Forget(path) => {
             let adapter = state

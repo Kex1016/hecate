@@ -43,10 +43,18 @@ async fn settle(server: &ObjectServer, ap: Option<&str>, state: u32, reason: u32
         d.reason = reason;
     }
     dev.get().await.state_changed(dev.signal_emitter()).await.unwrap();
-    dev.get().await.state_reason_changed(dev.signal_emitter()).await.unwrap();
+    dev.get()
+        .await
+        .state_reason_changed(dev.signal_emitter())
+        .await
+        .unwrap();
     let w = server.interface::<_, Wireless>(DEV).await.unwrap();
     w.get_mut().await.active = op(ap.unwrap_or("/"));
-    w.get().await.active_access_point_changed(w.signal_emitter()).await.unwrap();
+    w.get()
+        .await
+        .active_access_point_changed(w.signal_emitter())
+        .await
+        .unwrap();
 }
 
 #[interface(name = "org.freedesktop.NetworkManager")]
@@ -101,7 +109,11 @@ impl Nm {
             .get("802-11-wireless-security")
             .and_then(|s| s.get("psk"))
             .and_then(|v| crate::services::value::str(v));
-        self.log.0.lock().unwrap().push(format!("AddAndActivate {ap} {psk:?}"));
+        self.log
+            .0
+            .lock()
+            .unwrap()
+            .push(format!("AddAndActivate {ap} {psk:?}"));
         match psk.as_deref() {
             Some("right") | None => settle(server, Some(ap.as_str()), 100, 0).await,
             // A wrong password: NM gives up asking for secrets.
@@ -214,7 +226,10 @@ impl Ip4 {
     #[zbus(property)]
     fn address_data(&self) -> Vec<HashMap<String, OwnedValue>> {
         let mut a = HashMap::new();
-        a.insert("address".into(), OwnedValue::try_from(Value::from("192.168.1.20")).unwrap());
+        a.insert(
+            "address".into(),
+            OwnedValue::try_from(Value::from("192.168.1.20")).unwrap(),
+        );
         a.insert("prefix".into(), OwnedValue::from(24u32));
         vec![a]
     }
@@ -255,7 +270,10 @@ struct Profile {
 impl Profile {
     fn get_settings(&self) -> HashMap<String, HashMap<String, OwnedValue>> {
         let mut wifi = HashMap::new();
-        wifi.insert("ssid".into(), OwnedValue::try_from(Value::from(b"Home".to_vec())).unwrap());
+        wifi.insert(
+            "ssid".into(),
+            OwnedValue::try_from(Value::from(b"Home".to_vec())).unwrap(),
+        );
         let mut conn = HashMap::new();
         conn.insert("id".into(), OwnedValue::try_from(Value::from("Home")).unwrap());
         let mut s = HashMap::new();
@@ -286,7 +304,10 @@ fn security_names() {
 fn one_access_point_per_ssid() {
     let mut c = Cache::default();
     let mut root = Props::new();
-    root.insert("Devices".into(), OwnedValue::try_from(Value::from(vec![op(DEV)])).unwrap());
+    root.insert(
+        "Devices".into(),
+        OwnedValue::try_from(Value::from(vec![op(DEV)])).unwrap(),
+    );
     root.insert("WirelessEnabled".into(), OwnedValue::from(true));
     c.put("/org/freedesktop/NetworkManager", iface::NM, root);
     let mut dev = Props::new();
@@ -299,15 +320,26 @@ fn one_access_point_per_ssid() {
         OwnedValue::try_from(Value::from(vec![op(AP_HOME), op(AP_HOME_5G), op(AP_CAFE)])).unwrap(),
     );
     c.put(DEV, iface::WIRELESS, w);
-    for (p, ssid, strength) in [(AP_HOME, "Home", 40u8), (AP_HOME_5G, "Home", 70), (AP_CAFE, "Cafe", 90)] {
+    for (p, ssid, strength) in [
+        (AP_HOME, "Home", 40u8),
+        (AP_HOME_5G, "Home", 70),
+        (AP_CAFE, "Cafe", 90),
+    ] {
         let mut a = Props::new();
-        a.insert("Ssid".into(), OwnedValue::try_from(Value::from(ssid.as_bytes().to_vec())).unwrap());
+        a.insert(
+            "Ssid".into(),
+            OwnedValue::try_from(Value::from(ssid.as_bytes().to_vec())).unwrap(),
+        );
         a.insert("Strength".into(), OwnedValue::from(strength));
         c.put(p, iface::AP, a);
     }
     assert!(c.missing().is_empty());
     let d = derive(&c, &BTreeSet::from(["Home".to_string()]));
-    let aps: Vec<(&str, u8, bool)> = d.access_points.iter().map(|a| (a.ssid.as_str(), a.strength, a.known)).collect();
+    let aps: Vec<(&str, u8, bool)> = d
+        .access_points
+        .iter()
+        .map(|a| (a.ssid.as_str(), a.strength, a.known))
+        .collect();
     assert_eq!(aps, vec![("Cafe", 90, false), ("Home", 70, true)]);
     assert_eq!(d.wifi_status, WifiStatus::Disconnected);
 }
@@ -319,8 +351,26 @@ async fn follows_network_manager() {
     let log = Arc::new(Log::default());
     let conn = testing::client(bus).await;
     let srv = conn.object_server();
-    srv.at(ROOT, Nm { wifi: true, connectivity: 4, primary: op(ACTIVE), log: log.clone() }).await.unwrap();
-    srv.at(DEV, Device { state: 100, reason: 0 }).await.unwrap();
+    srv.at(
+        ROOT,
+        Nm {
+            wifi: true,
+            connectivity: 4,
+            primary: op(ACTIVE),
+            log: log.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    srv.at(
+        DEV,
+        Device {
+            state: 100,
+            reason: 0,
+        },
+    )
+    .await
+    .unwrap();
     srv.at(
         DEV,
         Wireless {
@@ -331,10 +381,46 @@ async fn follows_network_manager() {
     )
     .await
     .unwrap();
-    srv.at(AP_HOME, Ap { ssid: "Home", strength: 50, rsn: 0x100 }).await.unwrap();
-    srv.at(AP_HOME_5G, Ap { ssid: "Home", strength: 80, rsn: 0x100 }).await.unwrap();
-    srv.at(AP_CAFE, Ap { ssid: "Cafe", strength: 60, rsn: 0 }).await.unwrap();
-    srv.at(AP_LOCKED, Ap { ssid: "Locked", strength: 30, rsn: 0x100 }).await.unwrap();
+    srv.at(
+        AP_HOME,
+        Ap {
+            ssid: "Home",
+            strength: 50,
+            rsn: 0x100,
+        },
+    )
+    .await
+    .unwrap();
+    srv.at(
+        AP_HOME_5G,
+        Ap {
+            ssid: "Home",
+            strength: 80,
+            rsn: 0x100,
+        },
+    )
+    .await
+    .unwrap();
+    srv.at(
+        AP_CAFE,
+        Ap {
+            ssid: "Cafe",
+            strength: 60,
+            rsn: 0,
+        },
+    )
+    .await
+    .unwrap();
+    srv.at(
+        AP_LOCKED,
+        Ap {
+            ssid: "Locked",
+            strength: 30,
+            rsn: 0x100,
+        },
+    )
+    .await
+    .unwrap();
     srv.at(IP4, Ip4).await.unwrap();
     srv.at(ACTIVE, Active).await.unwrap();
     srv.at(SETTINGS, Settings).await.unwrap();
@@ -349,23 +435,45 @@ async fn follows_network_manager() {
     assert_eq!(s.wifi_status, WifiStatus::Connected);
     assert_eq!(s.connectivity, Connectivity::Full);
     assert_eq!(s.network_name, "Home");
-    assert_eq!((s.interface.as_str(), s.ip_address.as_str(), s.gateway.as_str()), ("wlan0", "192.168.1.20", "192.168.1.1"));
+    assert_eq!(
+        (s.interface.as_str(), s.ip_address.as_str(), s.gateway.as_str()),
+        ("wlan0", "192.168.1.20", "192.168.1.1")
+    );
     assert_eq!(s.mac_address, "AA:BB:CC:00:11:22");
     // The active AP wins its SSID over a stronger one of the same name.
-    let names: Vec<(&str, bool, bool)> = s.access_points.iter().map(|a| (a.ssid.as_str(), a.active, a.known)).collect();
-    assert_eq!(names, vec![("Home", true, true), ("Cafe", false, false), ("Locked", false, false)]);
+    let names: Vec<(&str, bool, bool)> = s
+        .access_points
+        .iter()
+        .map(|a| (a.ssid.as_str(), a.active, a.known))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("Home", true, true),
+            ("Cafe", false, false),
+            ("Locked", false, false)
+        ]
+    );
     assert_eq!(s.strength, 50);
     assert_eq!(s.access_points[0].security, "WPA2");
 
     // A strength change arrives as a PropertiesChanged alone.
     let ap = srv.interface::<_, Ap>(AP_HOME).await.unwrap();
     ap.get_mut().await.strength = 55;
-    ap.get().await.strength_changed(ap.signal_emitter()).await.unwrap();
+    ap.get()
+        .await
+        .strength_changed(ap.signal_emitter())
+        .await
+        .unwrap();
     assert!(h.wait_for(t, |s| s.strength == 55).await.is_some());
 
     // Radio off.
     h.send(Command::ToggleWifi);
-    assert!(h.wait_for(t, |s| !s.wifi_enabled && s.wifi_status == WifiStatus::Disabled).await.is_some());
+    assert!(
+        h.wait_for(t, |s| !s.wifi_enabled && s.wifi_status == WifiStatus::Disabled)
+            .await
+            .is_some()
+    );
     h.send(Command::SetWifiEnabled(true));
     assert!(h.wait_for(t, |s| s.wifi_enabled).await.is_some());
 
@@ -373,36 +481,61 @@ async fn follows_network_manager() {
     assert!(h.wait_for(t, |s| s.scanning).await.is_some());
 
     // An open network: a new profile, no password.
-    h.send(Command::Connect { ssid: "Cafe".into(), password: None });
+    h.send(Command::Connect {
+        ssid: "Cafe".into(),
+        password: None,
+    });
     assert!(
-        h.wait_for(t, |s| s.connecting.is_none() && s.access_points.iter().any(|a| a.ssid == "Cafe" && a.active))
+        h.wait_for(t, |s| s.connecting.is_none()
+            && s.access_points.iter().any(|a| a.ssid == "Cafe" && a.active))
             .await
             .is_some()
     );
 
     // A secured one with no profile: the password is asked for before anything is tried.
-    h.send(Command::Connect { ssid: "Locked".into(), password: None });
-    assert!(h.wait_for(t, |s| s.asking_password.as_deref() == Some("Locked")).await.is_some());
+    h.send(Command::Connect {
+        ssid: "Locked".into(),
+        password: None,
+    });
+    assert!(
+        h.wait_for(t, |s| s.asking_password.as_deref() == Some("Locked"))
+            .await
+            .is_some()
+    );
     // A wrong one: NM fails for lack of secrets, and it is asked again.
-    h.send(Command::Connect { ssid: "Locked".into(), password: Some("wrong".into()) });
+    h.send(Command::Connect {
+        ssid: "Locked".into(),
+        password: Some("wrong".into()),
+    });
     assert!(h.wait_for(t, |s| s.asking_password.is_none()).await.is_some());
     assert!(
-        h.wait_for(t, |s| s.asking_password.as_deref() == Some("Locked") && s.connecting.is_none())
+        h.wait_for(t, |s| s.asking_password.as_deref() == Some("Locked")
+            && s.connecting.is_none())
             .await
             .is_some(),
         "asked again after the wrong password"
     );
-    h.send(Command::Connect { ssid: "Locked".into(), password: Some("right".into()) });
+    h.send(Command::Connect {
+        ssid: "Locked".into(),
+        password: Some("right".into()),
+    });
     assert!(
-        h.wait_for(t, |s| s.connecting.is_none() && s.access_points.iter().any(|a| a.ssid == "Locked" && a.active))
+        h.wait_for(t, |s| s.connecting.is_none()
+            && s.access_points.iter().any(|a| a.ssid == "Locked" && a.active))
             .await
             .is_some()
     );
 
     // A saved one: its profile is activated, and a new password updates it first.
-    h.send(Command::ChangePassword { ssid: "Home".into(), password: "new".into() });
+    h.send(Command::ChangePassword {
+        ssid: "Home".into(),
+        password: "new".into(),
+    });
     assert!(
-        h.wait_for(t, |s| s.access_points.iter().any(|a| a.ssid == "Home" && a.active))
+        h.wait_for(t, |s| s
+            .access_points
+            .iter()
+            .any(|a| a.ssid == "Home" && a.active))
             .await
             .is_some()
     );

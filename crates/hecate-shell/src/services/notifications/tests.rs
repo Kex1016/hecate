@@ -37,8 +37,22 @@ fn popups_time_out_but_stay_in_the_history() {
 #[test]
 fn the_apps_own_timeout_wins_and_zero_never_expires() {
     let mut s = Store::new(vec![]);
-    let a = s.notify(Incoming { expire_timeout: 100, ..incoming("a") }, 0, 5000);
-    let b = s.notify(Incoming { expire_timeout: 0, ..incoming("b") }, 0, 5000);
+    let a = s.notify(
+        Incoming {
+            expire_timeout: 100,
+            ..incoming("a")
+        },
+        0,
+        5000,
+    );
+    let b = s.notify(
+        Incoming {
+            expire_timeout: 0,
+            ..incoming("b")
+        },
+        0,
+        5000,
+    );
     assert_eq!(s.get(a).unwrap().expires, Some(100));
     assert_eq!(s.get(b).unwrap().expires, None);
     assert!(s.get(b).unwrap().popup);
@@ -47,7 +61,14 @@ fn the_apps_own_timeout_wins_and_zero_never_expires() {
 #[test]
 fn transient_ones_leave_when_they_time_out() {
     let mut s = Store::new(vec![]);
-    let id = s.notify(Incoming { transient: true, ..incoming("t") }, 0, 10);
+    let id = s.notify(
+        Incoming {
+            transient: true,
+            ..incoming("t")
+        },
+        0,
+        10,
+    );
     assert_eq!(s.tick(10), vec![Outgoing::Closed(id, CloseReason::Expired)]);
     assert!(s.list.is_empty());
 }
@@ -55,9 +76,18 @@ fn transient_ones_leave_when_they_time_out() {
 #[test]
 fn urgent_ones_never_time_out() {
     let cases = [
-        Incoming { urgency: Urgency::Critical, ..incoming("x") },
-        Incoming { category: "permission".into(), ..incoming("x") },
-        Incoming { app_name: "Claude Code".into(), ..incoming("Allow Bash?") },
+        Incoming {
+            urgency: Urgency::Critical,
+            ..incoming("x")
+        },
+        Incoming {
+            category: "permission".into(),
+            ..incoming("x")
+        },
+        Incoming {
+            app_name: "Claude Code".into(),
+            ..incoming("Allow Bash?")
+        },
     ];
     for c in cases {
         assert!(store::is_urgent(&c), "{c:?}");
@@ -66,21 +96,38 @@ fn urgent_ones_never_time_out() {
         assert_eq!(s.get(id).unwrap().expires, None);
         assert!(s.get(id).unwrap().popup);
     }
-    assert!(!store::is_urgent(&Incoming { app_name: "Claude".into(), ..incoming("done") }));
+    assert!(!store::is_urgent(&Incoming {
+        app_name: "Claude".into(),
+        ..incoming("done")
+    }));
 }
 
 #[test]
 fn do_not_disturb_and_claude_requests_skip_the_popup() {
     let mut s = Store::new(vec![]);
     s.silent = true;
-    let a = s.notify(Incoming { urgency: Urgency::Critical, ..incoming("a") }, 0, 10);
+    let a = s.notify(
+        Incoming {
+            urgency: Urgency::Critical,
+            ..incoming("a")
+        },
+        0,
+        10,
+    );
     assert!(!s.get(a).unwrap().popup, "nothing gets through do-not-disturb");
     s.silent = false;
     s.popups_inhibited = true;
     let b = s.notify(incoming("b"), 0, 10);
     assert!(!s.get(b).unwrap().popup);
     s.popups_inhibited = false;
-    let c = s.notify(Incoming { claude_request: true, ..incoming("c") }, 0, 10);
+    let c = s.notify(
+        Incoming {
+            claude_request: true,
+            ..incoming("c")
+        },
+        0,
+        10,
+    );
     assert!(!s.get(c).unwrap().popup);
     assert_eq!(s.unread, 0);
     assert_eq!(s.list.len(), 3);
@@ -91,12 +138,26 @@ fn replacing_keeps_the_id_and_moves_it_last() {
     let mut s = Store::new(vec![]);
     let a = s.notify(incoming("one"), 0, 10);
     let _b = s.notify(incoming("two"), 0, 10);
-    let again = s.notify(Incoming { replaces_id: a, ..incoming("one again") }, 5, 10);
+    let again = s.notify(
+        Incoming {
+            replaces_id: a,
+            ..incoming("one again")
+        },
+        5,
+        10,
+    );
     assert_eq!(again, a);
     assert_eq!(s.list.len(), 2);
     assert_eq!(s.list.last().unwrap().summary, "one again");
     // An unknown id gets a new one.
-    let c = s.notify(Incoming { replaces_id: 999, ..incoming("c") }, 0, 10);
+    let c = s.notify(
+        Incoming {
+            replaces_id: 999,
+            ..incoming("c")
+        },
+        0,
+        10,
+    );
     assert_eq!(c, 3);
 }
 
@@ -104,10 +165,23 @@ fn replacing_keeps_the_id_and_moves_it_last() {
 fn actions_signal_then_discard_unless_resident() {
     let mut s = Store::new(vec![]);
     let acts = vec![
-        Action { identifier: "default".into(), text: "Open".into() },
-        Action { identifier: "reply".into(), text: "Reply".into() },
+        Action {
+            identifier: "default".into(),
+            text: "Open".into(),
+        },
+        Action {
+            identifier: "reply".into(),
+            text: "Reply".into(),
+        },
     ];
-    let id = s.notify(Incoming { actions: acts.clone(), ..incoming("a") }, 0, 10);
+    let id = s.notify(
+        Incoming {
+            actions: acts.clone(),
+            ..incoming("a")
+        },
+        0,
+        10,
+    );
     let n = s.get(id).unwrap();
     assert!(n.has_default_action);
     assert_eq!(n.actions.len(), 1, "default is not a button");
@@ -118,8 +192,19 @@ fn actions_signal_then_discard_unless_resident() {
             Outgoing::Closed(id, CloseReason::Dismissed)
         ]
     );
-    let r = s.notify(Incoming { actions: acts, resident: true, ..incoming("r") }, 0, 10);
-    assert_eq!(s.invoke(r, "default"), vec![Outgoing::Action(r, "default".into())]);
+    let r = s.notify(
+        Incoming {
+            actions: acts,
+            resident: true,
+            ..incoming("r")
+        },
+        0,
+        10,
+    );
+    assert_eq!(
+        s.invoke(r, "default"),
+        vec![Outgoing::Action(r, "default".into())]
+    );
     assert!(s.get(r).is_some());
     // An unknown action still dismisses.
     assert_eq!(s.invoke(r, "nope"), vec![]);
@@ -128,11 +213,28 @@ fn actions_signal_then_discard_unless_resident() {
 #[test]
 fn the_file_round_trips_and_ids_start_above_it() {
     let mut s = Store::new(vec![]);
-    s.notify(Incoming { urgency: Urgency::Critical, ..incoming("a") }, 1234, 10);
+    s.notify(
+        Incoming {
+            urgency: Urgency::Critical,
+            ..incoming("a")
+        },
+        1234,
+        10,
+    );
     let text = s.to_json();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let e = &v[0];
-    for k in ["notificationId", "actions", "appIcon", "appName", "body", "image", "summary", "time", "urgency"] {
+    for k in [
+        "notificationId",
+        "actions",
+        "appIcon",
+        "appName",
+        "body",
+        "image",
+        "summary",
+        "time",
+        "urgency",
+    ] {
         assert!(e.get(k).is_some(), "{k} missing in {e}");
     }
     let list = parse(&text);
@@ -156,19 +258,52 @@ fn pixels_become_rgba() {
     let (w, h, rgba) = store::to_rgba(2, 1, 8, false, 8, 3, &data).unwrap();
     assert_eq!((w, h), (2, 1));
     assert_eq!(rgba, vec![1, 2, 3, 255, 4, 5, 6, 255]);
-    assert!(store::to_rgba(2, 2, 8, false, 8, 3, &data).is_none(), "short data");
-    assert!(store::to_rgba(1, 1, 4, true, 8, 3, &data).is_none(), "alpha/channels mismatch");
+    assert!(
+        store::to_rgba(2, 2, 8, false, 8, 3, &data).is_none(),
+        "short data"
+    );
+    assert!(
+        store::to_rgba(1, 1, 4, true, 8, 3, &data).is_none(),
+        "alpha/channels mismatch"
+    );
 }
 
 #[test]
 fn groups_put_the_latest_app_first() {
     let mut s = Store::new(vec![]);
-    s.notify(Incoming { app_name: "a".into(), ..incoming("1") }, 1, 10);
-    s.notify(Incoming { app_name: "b".into(), ..incoming("2") }, 2, 10);
-    s.notify(Incoming { app_name: "a".into(), ..incoming("3") }, 3, 10);
-    let state = State { list: s.list.clone(), ..Default::default() };
+    s.notify(
+        Incoming {
+            app_name: "a".into(),
+            ..incoming("1")
+        },
+        1,
+        10,
+    );
+    s.notify(
+        Incoming {
+            app_name: "b".into(),
+            ..incoming("2")
+        },
+        2,
+        10,
+    );
+    s.notify(
+        Incoming {
+            app_name: "a".into(),
+            ..incoming("3")
+        },
+        3,
+        10,
+    );
+    let state = State {
+        list: s.list.clone(),
+        ..Default::default()
+    };
     let g = state.groups();
-    assert_eq!(g.iter().map(|(a, l)| (*a, l.len())).collect::<Vec<_>>(), vec![("a", 2), ("b", 1)]);
+    assert_eq!(
+        g.iter().map(|(a, l)| (*a, l.len())).collect::<Vec<_>>(),
+        vec![("a", 2), ("b", 1)]
+    );
 }
 
 #[zbus::proxy(
@@ -209,11 +344,19 @@ async fn serves_the_bus() {
     let s = h.wait_for(t, |s| s.ownership == Ownership::Waiting).await;
     assert!(s.is_some(), "queued behind the other owner");
     other.release_name(BUS_NAME).await.unwrap();
-    assert!(h.wait_for(t, |s| s.ownership == Ownership::Owned).await.is_some(), "took over");
+    assert!(
+        h.wait_for(t, |s| s.ownership == Ownership::Owned).await.is_some(),
+        "took over"
+    );
 
     let conn = testing::client(bus).await;
     let c = ClientProxy::new(&conn).await.unwrap();
-    assert!(c.get_capabilities().await.unwrap().contains(&"actions".to_string()));
+    assert!(
+        c.get_capabilities()
+            .await
+            .unwrap()
+            .contains(&"actions".to_string())
+    );
     assert_eq!(c.get_server_information().await.unwrap().3, "1.2");
     let mut closed = c.receive_notification_closed().await.unwrap();
     let mut invoked = c.receive_action_invoked().await.unwrap();
@@ -232,11 +375,22 @@ async fn serves_the_bus() {
     hints.insert("image-data", pixels);
     hints.insert("urgency", Value::U8(1));
     let id = c
-        .notify("app", 0, "icon", "Hello", "<b>body</b>", &["open", "Open"], hints, 60_000)
+        .notify(
+            "app",
+            0,
+            "icon",
+            "Hello",
+            "<b>body</b>",
+            &["open", "Open"],
+            hints,
+            60_000,
+        )
         .await
         .unwrap();
     let s = h
-        .wait_for(t, |s| s.list.iter().any(|n| n.id == id && n.image.ends_with(".png")))
+        .wait_for(t, |s| {
+            s.list.iter().any(|n| n.id == id && n.image.ends_with(".png"))
+        })
         .await
         .expect("listed with its image");
     let n = s.list.iter().find(|n| n.id == id).unwrap();
@@ -246,23 +400,44 @@ async fn serves_the_bus() {
     assert!(testing::wait_file(&store::path()).await, "history written");
 
     // Invoking the action signals the app and dismisses it.
-    h.send(Command::Invoke { id, action: "open".into(), activation_token: None });
+    h.send(Command::Invoke {
+        id,
+        action: "open".into(),
+        activation_token: None,
+    });
     let a = tokio::time::timeout(t, invoked.next()).await.unwrap().unwrap();
     assert_eq!(a.args().unwrap().action_key, "open");
     let cl = tokio::time::timeout(t, closed.next()).await.unwrap().unwrap();
     assert_eq!(*cl.args().unwrap().reason(), CloseReason::Dismissed as u32);
-    assert!(h.wait_for(t, |s| s.list.iter().all(|n| n.id != id)).await.is_some());
+    assert!(
+        h.wait_for(t, |s| s.list.iter().all(|n| n.id != id))
+            .await
+            .is_some()
+    );
 
     // A transient one with a short timeout closes as expired.
     let mut hints = HashMap::new();
     hints.insert("transient", Value::Bool(true));
-    let id = c.notify("app", 0, "", "Brief", "", &[], hints, 150).await.unwrap();
+    let id = c
+        .notify("app", 0, "", "Brief", "", &[], hints, 150)
+        .await
+        .unwrap();
     let cl = tokio::time::timeout(t, closed.next()).await.unwrap().unwrap();
-    assert_eq!((cl.args().unwrap().id, cl.args().unwrap().reason), (id, CloseReason::Expired as u32));
+    assert_eq!(
+        (cl.args().unwrap().id, cl.args().unwrap().reason),
+        (id, CloseReason::Expired as u32)
+    );
 
     // The app closes one itself.
-    let id = c.notify("app", 0, "", "Gone", "", &[], HashMap::new(), 0).await.unwrap();
-    assert!(h.wait_for(t, |s| s.list.iter().any(|n| n.id == id)).await.is_some());
+    let id = c
+        .notify("app", 0, "", "Gone", "", &[], HashMap::new(), 0)
+        .await
+        .unwrap();
+    assert!(
+        h.wait_for(t, |s| s.list.iter().any(|n| n.id == id))
+            .await
+            .is_some()
+    );
     c.close_notification(id).await.unwrap();
     let cl = tokio::time::timeout(t, closed.next()).await.unwrap().unwrap();
     assert_eq!(*cl.args().unwrap().reason(), CloseReason::Closed as u32);
@@ -270,8 +445,14 @@ async fn serves_the_bus() {
     // Do-not-disturb holds popups off.
     h.send(Command::SetSilent(true));
     assert!(h.wait_for(t, |s| s.silent).await.is_some());
-    let id = c.notify("app", 0, "", "Quiet", "", &[], HashMap::new(), -1).await.unwrap();
-    let s = h.wait_for(t, |s| s.list.iter().any(|n| n.id == id)).await.unwrap();
+    let id = c
+        .notify("app", 0, "", "Quiet", "", &[], HashMap::new(), -1)
+        .await
+        .unwrap();
+    let s = h
+        .wait_for(t, |s| s.list.iter().any(|n| n.id == id))
+        .await
+        .unwrap();
     assert!(!s.list.iter().find(|n| n.id == id).unwrap().popup);
 
     // Stopping the service gives the name back.

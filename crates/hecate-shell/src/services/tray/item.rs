@@ -162,7 +162,9 @@ pub fn pixmaps(v: &Value<'_>) -> Vec<Pixmap> {
     let Value::Array(a) = unwrap(v) else { return vec![] };
     a.iter()
         .filter_map(|e| {
-            let Value::Structure(s) = unwrap(e) else { return None };
+            let Value::Structure(s) = unwrap(e) else {
+                return None;
+            };
             let f = s.fields();
             let (Some(Value::I32(w)), Some(Value::I32(h))) = (f.first(), f.get(1)) else {
                 return None;
@@ -191,8 +193,8 @@ pub fn argb_to_rgba(w: i32, h: i32, data: &[u8]) -> Option<Pixmap> {
         return None;
     }
     let mut rgba = Vec::with_capacity(data.len());
-    for px in data.chunks_exact(4).take((w * h) as usize) {
-        rgba.extend_from_slice(&[px[1], px[2], px[3], px[0]]);
+    for [a, r, g, b] in data.as_chunks::<4>().0.iter().take((w * h) as usize) {
+        rgba.extend_from_slice(&[*r, *g, *b, *a]);
     }
     Some(Pixmap {
         width: w as u32,
@@ -203,7 +205,9 @@ pub fn argb_to_rgba(w: i32, h: i32, data: &[u8]) -> Option<Pixmap> {
 
 /// `(sa(iiay)ss)`: icon name, pixmaps, title, description.
 fn tooltip(v: &Value<'_>) -> Tooltip {
-    let Value::Structure(s) = unwrap(v) else { return Tooltip::default() };
+    let Value::Structure(s) = unwrap(v) else {
+        return Tooltip::default();
+    };
     let f = s.fields();
     let str_at = |i: usize| f.get(i).and_then(crate::services::value::str).unwrap_or_default();
     Tooltip {

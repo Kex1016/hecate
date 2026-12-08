@@ -246,7 +246,11 @@ impl Store {
 
     /// The next popup timeout, if any.
     pub fn next_expiry(&self) -> Option<i64> {
-        self.list.iter().filter(|n| n.popup).filter_map(|n| n.expires).min()
+        self.list
+            .iter()
+            .filter(|n| n.popup)
+            .filter_map(|n| n.expires)
+            .min()
     }
 
     /// Time popups out. Transient ones leave the history too.
@@ -464,7 +468,12 @@ pub fn to_rgba(
     if width <= 0 || height <= 0 || bits != 8 || !(3..=4).contains(&channels) {
         return None;
     }
-    let (w, h, stride, ch) = (width as usize, height as usize, rowstride as usize, channels as usize);
+    let (w, h, stride, ch) = (
+        width as usize,
+        height as usize,
+        rowstride as usize,
+        channels as usize,
+    );
     if has_alpha != (ch == 4) || stride < w * ch || data.len() < stride * (h - 1) + w * ch {
         return None;
     }

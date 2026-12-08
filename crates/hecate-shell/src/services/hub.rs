@@ -188,11 +188,7 @@ where
     }
 
     /// Wait until the state passes `f` (for tests and one-shot callers), up to `timeout`.
-    pub async fn wait_for(
-        &self,
-        timeout: Duration,
-        f: impl Fn(&S::State) -> bool,
-    ) -> Option<Arc<S::State>> {
+    pub async fn wait_for(&self, timeout: Duration, f: impl Fn(&S::State) -> bool) -> Option<Arc<S::State>> {
         let mut rx = self.0.state.clone();
         tokio::time::timeout(timeout, async {
             loop {

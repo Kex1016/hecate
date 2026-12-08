@@ -126,7 +126,12 @@ fn names_that_are_addresses_sort_last() {
         ..Default::default()
     };
     let s = State {
-        devices: vec![d("AA-BB-CC-DD-EE-FF", false), d("zebra", false), d("Apple", false), d("mouse", true)],
+        devices: vec![
+            d("AA-BB-CC-DD-EE-FF", false),
+            d("zebra", false),
+            d("Apple", false),
+            d("mouse", true),
+        ],
         ..Default::default()
     };
     let names: Vec<&str> = s.friendly().iter().map(|d| d.name.as_str()).collect();
@@ -140,11 +145,25 @@ async fn follows_bluez() {
     let conn = testing::client(bus).await;
     let srv = conn.object_server();
     srv.at("/", zbus::fdo::ObjectManager).await.unwrap();
-    srv.at("/org/bluez/hci0", FakeAdapter { powered: false, discovering: false }).await.unwrap();
+    srv.at(
+        "/org/bluez/hci0",
+        FakeAdapter {
+            powered: false,
+            discovering: false,
+        },
+    )
+    .await
+    .unwrap();
     let headset = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF";
     srv.at(
         headset,
-        FakeDevice { name: "Headset".into(), connected: false, paired: true, trusted: false, needs_pin: false },
+        FakeDevice {
+            name: "Headset".into(),
+            connected: false,
+            paired: true,
+            trusted: false,
+            needs_pin: false,
+        },
     )
     .await
     .unwrap();
@@ -169,7 +188,9 @@ async fn follows_bluez() {
 
     h.send(Command::Connect(headset.into()));
     assert!(
-        h.wait_for(t, |s| s.device(headset).is_some_and(|d| d.busy)).await.is_some(),
+        h.wait_for(t, |s| s.device(headset).is_some_and(|d| d.busy))
+            .await
+            .is_some(),
         "busy while connecting"
     );
     let s = h
@@ -190,16 +211,19 @@ async fn follows_bluez() {
     let keyboard = "/org/bluez/hci0/dev_11_22_33_44_55_66";
     srv.at(
         keyboard,
-        FakeDevice { name: "Keyboard".into(), connected: false, paired: false, trusted: false, needs_pin: true },
+        FakeDevice {
+            name: "Keyboard".into(),
+            connected: false,
+            paired: false,
+            trusted: false,
+            needs_pin: true,
+        },
     )
     .await
     .unwrap();
     assert!(h.wait_for(t, |s| s.device(keyboard).is_some()).await.is_some());
     h.send(Command::Pair(keyboard.into()));
-    let s = h
-        .wait_for(t, |s| s.error.is_some())
-        .await
-        .expect("pair failed");
+    let s = h.wait_for(t, |s| s.error.is_some()).await.expect("pair failed");
     assert!(s.error.as_ref().unwrap().1.contains("Authentication Failed"));
     assert!(!s.device(keyboard).unwrap().busy);
 

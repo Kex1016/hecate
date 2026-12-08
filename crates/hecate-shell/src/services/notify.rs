@@ -7,7 +7,13 @@ use zbus::zvariant::Value;
 use super::hub::bus;
 
 /// Send one notification. `critical` sets urgency 2, `transient` keeps it out of the history.
-pub async fn send(app: &str, summary: &str, body: &str, critical: bool, transient: bool) -> zbus::Result<u32> {
+pub async fn send(
+    app: &str,
+    summary: &str,
+    body: &str,
+    critical: bool,
+    transient: bool,
+) -> zbus::Result<u32> {
     let conn = bus::session().await?;
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("urgency", Value::U8(if critical { 2 } else { 1 }));

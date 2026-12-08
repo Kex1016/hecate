@@ -16,16 +16,12 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 
 use tokio::io::unix::AsyncFd;
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_compositor, wl_registry, wl_seat, wl_surface};
-use wayland_client::backend::WaylandError;
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
-use wayland_protocols::ext::idle_notify::v1::client::{
-    ext_idle_notification_v1, ext_idle_notifier_v1,
-};
-use wayland_protocols::wp::idle_inhibit::zv1::client::{
-    zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1,
-};
+use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notifier_v1};
+use wayland_protocols::wp::idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1};
 
 use super::hub::{Backoff, Io, Service, Status};
 use crate::config::Config;
@@ -178,12 +174,7 @@ async fn serve(io: &mut Io<Idle>) -> Result<(), String> {
             wl.idled = [false; 3];
             for (i, secs) in now.seconds().into_iter().enumerate() {
                 if secs > 0 {
-                    notifications.push(notifier.get_idle_notification(
-                        secs * 1000,
-                        &seat,
-                        &qh,
-                        Slot(i),
-                    ));
+                    notifications.push(notifier.get_idle_notification(secs * 1000, &seat, &qh, Slot(i)));
                 }
             }
             times = Some(now);
@@ -291,9 +282,7 @@ fn states_file() -> PathBuf {
     let dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-        });
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
     dir.join("quickshell/states.json")
 }
 
@@ -314,9 +303,7 @@ fn save_inhibit(on: bool) -> std::io::Result<()> {
         .filter(|v| v.is_object())
         .unwrap_or_else(|| serde_json::json!({}));
     let obj = root.as_object_mut().expect("checked above");
-    let idle = obj
-        .entry("idle")
-        .or_insert_with(|| serde_json::json!({}));
+    let idle = obj.entry("idle").or_insert_with(|| serde_json::json!({}));
     if !idle.is_object() {
         *idle = serde_json::json!({});
     }

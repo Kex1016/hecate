@@ -61,8 +61,14 @@ impl FakePlayer {
     fn metadata(&self) -> HashMap<String, OwnedValue> {
         let mut m = HashMap::new();
         let id = ObjectPath::try_from("/track/1").unwrap();
-        m.insert("mpris:trackid".into(), OwnedValue::try_from(Value::from(id)).unwrap());
-        m.insert("xesam:title".into(), OwnedValue::try_from(Value::from(self.title.as_str())).unwrap());
+        m.insert(
+            "mpris:trackid".into(),
+            OwnedValue::try_from(Value::from(id)).unwrap(),
+        );
+        m.insert(
+            "xesam:title".into(),
+            OwnedValue::try_from(Value::from(self.title.as_str())).unwrap(),
+        );
         m.insert(
             "xesam:artist".into(),
             OwnedValue::try_from(Value::from(vec!["A", "B"])).unwrap(),
@@ -103,10 +109,21 @@ impl FakePlayer {
     async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
 }
 
-async fn fake(bus: &testing::Bus, name: &str, identity: &str, status: &str, log: Arc<Log>) -> zbus::Connection {
+async fn fake(
+    bus: &testing::Bus,
+    name: &str,
+    identity: &str,
+    status: &str,
+    log: Arc<Log>,
+) -> zbus::Connection {
     let conn = testing::client(bus).await;
     conn.object_server()
-        .at(PATH, Root { identity: identity.into() })
+        .at(
+            PATH,
+            Root {
+                identity: identity.into(),
+            },
+        )
         .await
         .unwrap();
     conn.object_server()
@@ -132,9 +149,20 @@ async fn follows_players_on_the_bus() {
     assert!(h.wait_for(t, |s| s.status.is_ready()).await.is_some());
 
     let mpv_log = Arc::new(Log::default());
-    let mpv = fake(bus, "org.mpris.MediaPlayer2.mpv", "mpv", "Playing", mpv_log.clone()).await;
+    let mpv = fake(
+        bus,
+        "org.mpris.MediaPlayer2.mpv",
+        "mpv",
+        "Playing",
+        mpv_log.clone(),
+    )
+    .await;
     let s = h
-        .wait_for(t, |s| s.players.iter().any(|p| p.identity == "mpv" && p.track.title == "Song"))
+        .wait_for(t, |s| {
+            s.players
+                .iter()
+                .any(|p| p.identity == "mpv" && p.track.title == "Song")
+        })
         .await
         .expect("mpv listed with its track");
     let p = s.active().unwrap();
@@ -142,11 +170,22 @@ async fn follows_players_on_the_bus() {
     assert!(p.is_playing());
     assert_eq!(p.track.artist, "A, B");
     assert_eq!(p.track.length, 180_000_000);
-    assert!(h.wait_for(t, |s| s.active().is_some_and(|p| p.position == 42_000_000)).await.is_some());
+    assert!(
+        h.wait_for(t, |s| s.active().is_some_and(|p| p.position == 42_000_000))
+            .await
+            .is_some()
+    );
 
     // A paused Spotify still wins over a playing mpv.
     let spotify_log = Arc::new(Log::default());
-    let spotify = fake(bus, "org.mpris.MediaPlayer2.spotify", "Spotify", "Paused", spotify_log.clone()).await;
+    let spotify = fake(
+        bus,
+        "org.mpris.MediaPlayer2.spotify",
+        "Spotify",
+        "Paused",
+        spotify_log.clone(),
+    )
+    .await;
     let s = h
         .wait_for(t, |s| s.active().is_some_and(|p| p.identity == "Spotify"))
         .await
@@ -155,7 +194,14 @@ async fn follows_players_on_the_bus() {
     let serial = s.track_serial;
 
     // playerctld copies other players: filtered.
-    let ctld = fake(bus, "org.mpris.MediaPlayer2.playerctld", "playerctld", "Playing", Arc::new(Log::default())).await;
+    let ctld = fake(
+        bus,
+        "org.mpris.MediaPlayer2.playerctld",
+        "playerctld",
+        "Playing",
+        Arc::new(Log::default()),
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(h.state().players.len(), 2);
     drop(ctld);
@@ -187,7 +233,10 @@ async fn follows_players_on_the_bus() {
 
     // Picking by hand overrides the rank, until picked again.
     h.send(Command::Pick(Some("org.mpris.MediaPlayer2.mpv".into())));
-    let s = h.wait_for(t, |s| s.active().is_some_and(|p| p.identity == "mpv")).await.unwrap();
+    let s = h
+        .wait_for(t, |s| s.active().is_some_and(|p| p.identity == "mpv"))
+        .await
+        .unwrap();
     assert!(s.track_serial > serial);
     h.send(Command::Pick(Some("org.mpris.MediaPlayer2.mpv".into())));
     assert!(h.wait_for(t, |s| s.manual.is_none()).await.is_some());

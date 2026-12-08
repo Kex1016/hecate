@@ -112,7 +112,12 @@ impl Player {
     }
 
     pub fn can_toggle(&self) -> bool {
-        self.can_control && (if self.is_playing() { self.can_pause } else { self.can_play })
+        self.can_control
+            && (if self.is_playing() {
+                self.can_pause
+            } else {
+                self.can_play
+            })
     }
 
     /// The position (µs) at `now_ms`, moving on from the sample while it plays.
@@ -345,7 +350,9 @@ async fn watch_player(conn: Connection, name: String, tx: mpsc::UnboundedSender<
         let mut changed = props.receive_properties_changed().await?;
         let mut seeked = player.receive_signal("Seeked").await?;
         for iface in [ROOT, PLAYER] {
-            let all = props.get_all(InterfaceName::from_static_str_unchecked(iface)).await?;
+            let all = props
+                .get_all(InterfaceName::from_static_str_unchecked(iface))
+                .await?;
             let _ = tx.send(Update::Props(name.clone(), all));
         }
         if let Ok(v) = props
@@ -496,12 +503,16 @@ fn publish(io: &Io<Mpris>, players: &Players) {
         .collect();
     rank::rank(&mut list);
     io.state.modify(|s| {
-        let before = s.active().map(|p| (p.bus_name.clone(), p.track.id.clone(), p.track.title.clone()));
+        let before = s
+            .active()
+            .map(|p| (p.bus_name.clone(), p.track.id.clone(), p.track.title.clone()));
         s.players = list;
         if s.manual.as_ref().is_some_and(|m| s.player(m).is_none()) {
             s.manual = None;
         }
-        let after = s.active().map(|p| (p.bus_name.clone(), p.track.id.clone(), p.track.title.clone()));
+        let after = s
+            .active()
+            .map(|p| (p.bus_name.clone(), p.track.id.clone(), p.track.title.clone()));
         if before != after {
             s.track_serial += 1;
         }
@@ -614,7 +625,9 @@ async fn command_(
                 let tx = tx.clone();
                 let name = p.bus_name.clone();
                 tokio::spawn(async move {
-                    let Ok(props) = props_proxy(&conn, &name).await else { return };
+                    let Ok(props) = props_proxy(&conn, &name).await else {
+                        return;
+                    };
                     if let Ok(v) = props
                         .get(InterfaceName::from_static_str_unchecked(PLAYER), "Position")
                         .await

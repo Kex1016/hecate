@@ -245,8 +245,10 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
     let session = login::session_id()
         .await
         .map_err(|e| format!("no login session: {e}"))?;
-    let subject: (&str, HashMap<&str, Value>) =
-        ("unix-session", HashMap::from([("session-id", Value::from(session.as_str()))]));
+    let subject: (&str, HashMap<&str, Value>) = (
+        "unix-session",
+        HashMap::from([("session-id", Value::from(session.as_str()))]),
+    );
     let locale = std::env::var("LC_ALL")
         .or_else(|_| std::env::var("LC_MESSAGES"))
         .or_else(|_| std::env::var("LANG"))
@@ -287,7 +289,11 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                 action_id: begin.action_id.clone(),
                 message: begin.message.clone(),
                 icon_name: begin.icon_name.clone(),
-                details: begin.details.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                details: begin
+                    .details
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
                 users: begin.users.clone(),
                 user,
                 prompt: None,
@@ -585,13 +591,15 @@ fn user_name(uid: u32) -> Option<String> {
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result = std::ptr::null_mut();
     // SAFETY: buffers sized as given; the result points into `pwd`/`buf`, read before they drop.
-    let rc = unsafe {
-        libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut result)
-    };
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut result) };
     if rc != 0 || result.is_null() {
         return None;
     }
-    Some(unsafe { CStr::from_ptr(pwd.pw_name) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { CStr::from_ptr(pwd.pw_name) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 fn user_id(name: &str) -> Option<u32> {
@@ -601,7 +609,13 @@ fn user_id(name: &str) -> Option<u32> {
     let mut result = std::ptr::null_mut();
     // SAFETY: as in `user_name`.
     let rc = unsafe {
-        libc::getpwnam_r(name.as_ptr(), &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut result)
+        libc::getpwnam_r(
+            name.as_ptr(),
+            &mut pwd,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut result,
+        )
     };
     (rc == 0 && !result.is_null()).then_some(pwd.pw_uid)
 }
@@ -611,9 +625,7 @@ fn group_members(gid: u32) -> Vec<String> {
     let mut grp: libc::group = unsafe { std::mem::zeroed() };
     let mut result = std::ptr::null_mut();
     // SAFETY: as in `user_name`; `gr_mem` is a NULL-terminated array inside `buf`.
-    let rc = unsafe {
-        libc::getgrgid_r(gid, &mut grp, buf.as_mut_ptr().cast(), buf.len(), &mut result)
-    };
+    let rc = unsafe { libc::getgrgid_r(gid, &mut grp, buf.as_mut_ptr().cast(), buf.len(), &mut result) };
     if rc != 0 || result.is_null() {
         return vec![];
     }

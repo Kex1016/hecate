@@ -69,7 +69,9 @@ fn prop(v: &Value, k: &str) -> String {
 
 /// The channels' average, 65536 = 1.0.
 pub fn volume(v: &Value) -> f64 {
-    let Some(Value::Object(ch)) = v.get("volume") else { return 0.0 };
+    let Some(Value::Object(ch)) = v.get("volume") else {
+        return 0.0;
+    };
     let vals: Vec<f64> = ch
         .values()
         .filter_map(|c| c.get("value").and_then(Value::as_f64))
@@ -91,7 +93,11 @@ pub fn nodes(json: &str, sources: bool) -> Vec<Node> {
             Node {
                 index: v.get("index").and_then(Value::as_u64).unwrap_or(0) as u32,
                 name: s(v, "name"),
-                description: if !nick.is_empty() { nick } else { s(v, "description") },
+                description: if !nick.is_empty() {
+                    nick
+                } else {
+                    s(v, "description")
+                },
                 volume: volume(v),
                 mute: v.get("mute").and_then(Value::as_bool).unwrap_or(false),
                 bluez_address: prop(v, "api.bluez5.address"),

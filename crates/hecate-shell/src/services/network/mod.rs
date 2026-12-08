@@ -66,11 +66,17 @@ pub enum Command {
     Rescan,
     /// Connect to an SSID: its saved profile when there is one, else a new profile (with the
     /// password, for a secured network).
-    Connect { ssid: String, password: Option<String> },
+    Connect {
+        ssid: String,
+        password: Option<String>,
+    },
     /// Take the wifi connection down.
     Disconnect,
     /// Store a new password in the saved profile and connect again.
-    ChangePassword { ssid: String, password: String },
+    ChangePassword {
+        ssid: String,
+        password: String,
+    },
     /// The password prompt was dismissed.
     CancelPassword,
 }
@@ -125,7 +131,13 @@ async fn fill(conn: &Connection, cache: &mut Cache) {
 async fn saved(conn: &Connection) -> HashMap<String, OwnedObjectPath> {
     let mut out = HashMap::new();
     let Ok(reply) = conn
-        .call_method(Some(DEST), SETTINGS, Some(iface::SETTINGS), "ListConnections", &())
+        .call_method(
+            Some(DEST),
+            SETTINGS,
+            Some(iface::SETTINGS),
+            "ListConnections",
+            &(),
+        )
         .await
     else {
         return out;
@@ -135,7 +147,13 @@ async fn saved(conn: &Connection) -> HashMap<String, OwnedObjectPath> {
     };
     for p in paths {
         let Ok(r) = conn
-            .call_method(Some(DEST), p.as_str(), Some(iface::CONNECTION), "GetSettings", &())
+            .call_method(
+                Some(DEST),
+                p.as_str(),
+                Some(iface::CONNECTION),
+                "GetSettings",
+                &(),
+            )
             .await
         else {
             continue;
@@ -143,7 +161,11 @@ async fn saved(conn: &Connection) -> HashMap<String, OwnedObjectPath> {
         let Ok(settings) = r.body().deserialize::<HashMap<String, Props>>() else {
             continue;
         };
-        if let Some(ssid) = settings.get("802-11-wireless").and_then(|w| w.get("ssid")).map(|v| model::ssid(v)) {
+        if let Some(ssid) = settings
+            .get("802-11-wireless")
+            .and_then(|w| w.get("ssid"))
+            .map(|v| model::ssid(v))
+        {
             out.insert(ssid, p);
         }
     }
@@ -211,7 +233,8 @@ async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
         known = saved(&conn).await;
         publish(io, &cache, &known);
     } else {
-        io.state.modify(|s| s.status = Status::Unavailable("NetworkManager is not running".into()));
+        io.state
+            .modify(|s| s.status = Status::Unavailable("NetworkManager is not running".into()));
     }
     let mut scan_done: Option<tokio::time::Instant> = None;
     loop {
@@ -279,7 +302,10 @@ async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
             }));
-        } else if !want && s.connectivity != Connectivity::Full && let Some(t) = ip_task.take() {
+        } else if !want
+            && s.connectivity != Connectivity::Full
+            && let Some(t) = ip_task.take()
+        {
             t.abort();
         }
     }
@@ -314,7 +340,13 @@ async fn command_(
             if let Some(dev) = wifi_dev {
                 let opts: HashMap<&str, Value<'_>> = HashMap::new();
                 if let Err(e) = conn
-                    .call_method(Some(DEST), dev.as_str(), Some(iface::WIRELESS), "RequestScan", &(opts,))
+                    .call_method(
+                        Some(DEST),
+                        dev.as_str(),
+                        Some(iface::WIRELESS),
+                        "RequestScan",
+                        &(opts,),
+                    )
                     .await
                 {
                     // NM refuses scans more often than every few seconds; not worth a toast.
@@ -337,7 +369,13 @@ async fn command_(
                 io.state.modify(|s| s.error = Some("No wifi device".into()));
                 return;
             };
-            let ap = io.state.get().access_points.iter().find(|a| a.ssid == ssid).cloned();
+            let ap = io
+                .state
+                .get()
+                .access_points
+                .iter()
+                .find(|a| a.ssid == ssid)
+                .cloned();
             let secured = ap.as_ref().is_some_and(|a| !a.security.is_empty());
             io.state.modify(|s| {
                 s.asking_password = None;
@@ -346,12 +384,24 @@ async fn command_(
             let root = OwnedObjectPath::try_from("/").expect("root path");
             let result = match (known.get(&ssid), password) {
                 (Some(profile), None) => conn
-                    .call_method(Some(DEST), ROOT, Some(iface::NM), "ActivateConnection", &(profile, &dev, &root))
+                    .call_method(
+                        Some(DEST),
+                        ROOT,
+                        Some(iface::NM),
+                        "ActivateConnection",
+                        &(profile, &dev, &root),
+                    )
                     .await
                     .map(|_| ()),
                 (Some(profile), Some(pw)) => match update_psk(conn, profile, &pw).await {
                     Ok(()) => conn
-                        .call_method(Some(DEST), ROOT, Some(iface::NM), "ActivateConnection", &(profile, &dev, &root))
+                        .call_method(
+                            Some(DEST),
+                            ROOT,
+                            Some(iface::NM),
+                            "ActivateConnection",
+                            &(profile, &dev, &root),
+                        )
                         .await
                         .map(|_| ()),
                     Err(e) => Err(e),
@@ -391,7 +441,13 @@ async fn command_(
                 if let Some(dev) = wifi_dev {
                     let root = OwnedObjectPath::try_from("/").expect("root path");
                     match conn
-                        .call_method(Some(DEST), ROOT, Some(iface::NM), "ActivateConnection", &(profile, &dev, &root))
+                        .call_method(
+                            Some(DEST),
+                            ROOT,
+                            Some(iface::NM),
+                            "ActivateConnection",
+                            &(profile, &dev, &root),
+                        )
                         .await
                     {
                         Ok(_) => io.state.modify(|s| {
@@ -403,7 +459,17 @@ async fn command_(
                 }
             }
             None => {
-                Box::pin(command_(io, conn, cache, known, Command::Connect { ssid, password: Some(password) })).await
+                Box::pin(command_(
+                    io,
+                    conn,
+                    cache,
+                    known,
+                    Command::Connect {
+                        ssid,
+                        password: Some(password),
+                    },
+                ))
+                .await
             }
         },
     }
@@ -429,9 +495,16 @@ fn new_profile<'a>(ssid: &'a str, password: Option<&'a str>) -> Settings<'a> {
 /// Put a new PSK into a saved profile (the QML shell's `nmcli connection modify ... psk`).
 async fn update_psk(conn: &Connection, profile: &OwnedObjectPath, password: &str) -> zbus::Result<()> {
     let r = conn
-        .call_method(Some(DEST), profile.as_str(), Some(iface::CONNECTION), "GetSettings", &())
+        .call_method(
+            Some(DEST),
+            profile.as_str(),
+            Some(iface::CONNECTION),
+            "GetSettings",
+            &(),
+        )
         .await?;
-    let mut settings: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> = r.body().deserialize()?;
+    let mut settings: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> =
+        r.body().deserialize()?;
     let sec = settings.entry("802-11-wireless-security".into()).or_default();
     sec.entry("key-mgmt".into())
         .or_insert_with(|| zbus::zvariant::OwnedValue::try_from(Value::from("wpa-psk")).expect("str value"));
@@ -448,9 +521,15 @@ async fn update_psk(conn: &Connection, profile: &OwnedObjectPath, password: &str
         ip4.remove("addresses");
         ip4.remove("routes");
     }
-    conn.call_method(Some(DEST), profile.as_str(), Some(iface::CONNECTION), "Update", &(settings,))
-        .await
-        .map(|_| ())
+    conn.call_method(
+        Some(DEST),
+        profile.as_str(),
+        Some(iface::CONNECTION),
+        "Update",
+        &(settings,),
+    )
+    .await
+    .map(|_| ())
 }
 
 #[cfg(test)]

@@ -31,20 +31,24 @@ pub async fn properties_changed(
         .path_namespace(namespace)?
         .build();
     let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
-    Ok(stream.filter_map(|m| async move {
-        let m = m.ok()?;
-        let path = OwnedObjectPath::from(m.header().path()?.to_owned());
-        let body = m.body();
-        let (iface, changed, invalidated): (String, std::collections::HashMap<&str, Value<'_>>, Vec<String>) =
-            body.deserialize().ok()?;
-        Some(PropChange {
-            path,
-            iface,
-            changed: owned(&changed),
-            invalidated,
+    Ok(stream
+        .filter_map(|m| async move {
+            let m = m.ok()?;
+            let path = OwnedObjectPath::from(m.header().path()?.to_owned());
+            let body = m.body();
+            let (iface, changed, invalidated): (
+                String,
+                std::collections::HashMap<&str, Value<'_>>,
+                Vec<String>,
+            ) = body.deserialize().ok()?;
+            Some(PropChange {
+                path,
+                iface,
+                changed: owned(&changed),
+                invalidated,
+            })
         })
-    })
-    .boxed())
+        .boxed())
 }
 
 /// Every signal `member` of `iface` under `namespace`, as (path, message).
@@ -79,7 +83,13 @@ pub async fn get_all(conn: &Connection, dest: &str, path: &str, iface: &str) -> 
 }
 
 /// `Get` of one property.
-pub async fn get(conn: &Connection, dest: &str, path: &str, iface: &str, prop: &str) -> zbus::Result<zbus::zvariant::OwnedValue> {
+pub async fn get(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+) -> zbus::Result<zbus::zvariant::OwnedValue> {
     let reply = conn
         .call_method(
             Some(dest),
@@ -93,7 +103,14 @@ pub async fn get(conn: &Connection, dest: &str, path: &str, iface: &str, prop: &
 }
 
 /// `Set` of one property.
-pub async fn set(conn: &Connection, dest: &str, path: &str, iface: &str, prop: &str, value: Value<'_>) -> zbus::Result<()> {
+pub async fn set(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+    value: Value<'_>,
+) -> zbus::Result<()> {
     conn.call_method(
         Some(dest),
         path,
@@ -106,10 +123,7 @@ pub async fn set(conn: &Connection, dest: &str, path: &str, iface: &str, prop: &
 }
 
 /// The bus name's owner changes (`None` when it left).
-pub async fn owner_changes(
-    conn: &Connection,
-    name: &'static str,
-) -> zbus::Result<BoxStream<'static, bool>> {
+pub async fn owner_changes(conn: &Connection, name: &'static str) -> zbus::Result<BoxStream<'static, bool>> {
     let dbus = zbus::fdo::DBusProxy::new(conn).await?;
     let stream = dbus.receive_name_owner_changed_with_args(&[(0, name)]).await?;
     Ok(stream
@@ -129,8 +143,14 @@ pub async fn has_owner(conn: &Connection, name: &str) -> bool {
 }
 
 /// Every signal of `iface`, from anyone, on any path.
-pub async fn signals_any(conn: &Connection, iface: &'static str) -> zbus::Result<BoxStream<'static, zbus::Message>> {
-    let rule = MatchRule::builder().msg_type(Type::Signal).interface(iface)?.build();
+pub async fn signals_any(
+    conn: &Connection,
+    iface: &'static str,
+) -> zbus::Result<BoxStream<'static, zbus::Message>> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface(iface)?
+        .build();
     let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
     Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
 }

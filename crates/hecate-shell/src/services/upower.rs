@@ -62,10 +62,35 @@ impl Kind {
     pub fn from_u32(n: u32) -> Kind {
         use Kind::*;
         const ALL: [Kind; 29] = [
-            Unknown, LinePower, Battery, Ups, Monitor, Mouse, Keyboard, Pda, Phone, MediaPlayer,
-            Tablet, Computer, GamingInput, Pen, Touchpad, Modem, Network, Headset, Speakers,
-            Headphones, Video, OtherAudio, RemoteControl, Printer, Scanner, Camera, Wearable,
-            Toy, BluetoothGeneric,
+            Unknown,
+            LinePower,
+            Battery,
+            Ups,
+            Monitor,
+            Mouse,
+            Keyboard,
+            Pda,
+            Phone,
+            MediaPlayer,
+            Tablet,
+            Computer,
+            GamingInput,
+            Pen,
+            Touchpad,
+            Modem,
+            Network,
+            Headset,
+            Speakers,
+            Headphones,
+            Video,
+            OtherAudio,
+            RemoteControl,
+            Printer,
+            Scanner,
+            Camera,
+            Wearable,
+            Toy,
+            BluetoothGeneric,
         ];
         ALL.get(n as usize).copied().unwrap_or(Unknown)
     }
@@ -135,13 +160,16 @@ impl Device {
 
     /// Charging, or plugged in and waiting to charge.
     pub fn is_plugged_in(&self) -> bool {
-        matches!(self.state, Charge::Charging | Charge::PendingCharge | Charge::FullyCharged)
+        matches!(
+            self.state,
+            Charge::Charging | Charge::PendingCharge | Charge::FullyCharged
+        )
     }
 
     /// Health in % as `Battery.qml` showed it (0.01 for a reported 0, fractions scaled).
     pub fn health(&self) -> f64 {
         match self.capacity {
-            c if c == 0.0 => 0.0,
+            0.0 => 0.0,
             c if c < 1.0 => c * 100.0,
             c => c,
         }
@@ -298,7 +326,11 @@ pub mod alerts {
             out.push(Alert::Full);
         }
         if b.plugged != a.plugged {
-            out.push(if b.plugged { Alert::PluggedIn } else { Alert::Unplugged });
+            out.push(if b.plugged {
+                Alert::PluggedIn
+            } else {
+                Alert::Unplugged
+            });
         }
         out
     }
@@ -377,11 +409,7 @@ fn publish(io: &Io<UPower>, k: &Known) {
     io.state.modify(|s| {
         s.status = Status::Ready;
         s.on_battery = k.on_battery;
-        s.display = k
-            .display_path
-            .as_ref()
-            .and_then(|p| k.devices.get(p))
-            .cloned();
+        s.display = k.display_path.as_ref().and_then(|p| k.devices.get(p)).cloned();
         s.devices = k
             .devices
             .iter()
@@ -407,7 +435,8 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
         known = load(&conn).await?;
         publish(io, &known);
     } else {
-        io.state.modify(|s| s.status = Status::Unavailable("UPower is not running".into()));
+        io.state
+            .modify(|s| s.status = Status::Unavailable("UPower is not running".into()));
     }
     let mut last: Option<alerts::Reading> = None;
     loop {
@@ -476,13 +505,21 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
 async fn fire(alert: alerts::Alert, c: &crate::config::schema::Battery) {
     use alerts::Alert::*;
     let (summary, body, critical) = match alert {
-        Low => ("Low battery".to_owned(), "Consider plugging in your device".to_owned(), true),
+        Low => (
+            "Low battery".to_owned(),
+            "Consider plugging in your device".to_owned(),
+            true,
+        ),
         Critical => (
             "Critically low battery".to_owned(),
             format!("Please charge!\nAutomatic suspend triggers at {}%", c.suspend),
             true,
         ),
-        Full => ("Battery full".to_owned(), "Please unplug the charger".to_owned(), false),
+        Full => (
+            "Battery full".to_owned(),
+            "Please unplug the charger".to_owned(),
+            false,
+        ),
         Suspend => {
             if let Err(e) = super::login::suspend().await {
                 tracing::warn!("upower: suspend: {e}");

@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
+use zbus::interface;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Structure, Value};
-use zbus::interface;
 
 pub use store::{Action, CloseReason, Notification, Urgency};
 use store::{Incoming, Outgoing, Store};
@@ -211,7 +211,12 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
 
     // Our own connection: dropping it (the service stopping) gives the name back.
     let conn = zbus::connection::Builder::session()?
-        .serve_at(PATH, Server { shared: shared.clone() })?
+        .serve_at(
+            PATH,
+            Server {
+                shared: shared.clone(),
+            },
+        )?
         .build()
         .await?;
     let dbus = DBusProxy::new(&conn).await?;
@@ -380,7 +385,9 @@ impl Server {
             let path = store::images_dir().join(format!("{id}-{now}.png"));
             let saved = {
                 let path = path.clone();
-                super::hub::runtime().spawn_blocking(move || store::write_png(&path, w, h, &rgba)).await
+                super::hub::runtime()
+                    .spawn_blocking(move || store::write_png(&path, w, h, &rgba))
+                    .await
             };
             match saved {
                 Ok(Ok(())) => {
@@ -474,9 +481,7 @@ pub(crate) fn incoming(
         })
         .map(Urgency::from_byte)
         .unwrap_or_default();
-    let image = s("image-path")
-        .or_else(|| s("image_path"))
-        .unwrap_or_default();
+    let image = s("image-path").or_else(|| s("image_path")).unwrap_or_default();
     Incoming {
         app_name,
         replaces_id,

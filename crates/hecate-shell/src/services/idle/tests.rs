@@ -10,13 +10,21 @@ fn times_come_from_the_config_in_seconds() {
     let mut c = Config::default();
     assert_eq!(
         Times::from_config(&c),
-        Times { lock: 300, screen_off: 600, suspend: 10800 }
+        Times {
+            lock: 300,
+            screen_off: 600,
+            suspend: 10800
+        }
     );
     c.hyprland.idle.lock = -5;
     c.hyprland.idle.suspend = i64::MAX;
     let t = Times::from_config(&c);
     assert_eq!(t.lock, 0, "negative is never");
-    assert_eq!(t.suspend, u32::MAX / 1000, "milliseconds still fit the protocol's u32");
+    assert_eq!(
+        t.suspend,
+        u32::MAX / 1000,
+        "milliseconds still fit the protocol's u32"
+    );
 }
 
 /// Keep-awake from `states.json` at start, toggled, saved with the file's other keys kept;
@@ -36,16 +44,30 @@ async fn keeps_awake_and_idles() {
 
     let h = Handle::<Idle>::get();
     let s = h
-        .wait_for(Duration::from_secs(5), |s| s.inhibit && s.status != Status::Starting)
+        .wait_for(Duration::from_secs(5), |s| {
+            s.inhibit && s.status != Status::Starting
+        })
         .await
         .expect("keep-awake read from states.json");
 
     if bus.compositor {
-        assert_eq!(s.times, Times { lock: 1, screen_off: 2, suspend: 0 }, "{s:?}");
+        assert_eq!(
+            s.times,
+            Times {
+                lock: 1,
+                screen_off: 2,
+                suspend: 0
+            },
+            "{s:?}"
+        );
         assert_eq!(s.status, Status::Ready, "{s:?}");
         assert!(s.can_inhibit);
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        assert_eq!(h.state().idled, Idled::default(), "keep-awake holds the times off");
+        assert_eq!(
+            h.state().idled,
+            Idled::default(),
+            "keep-awake holds the times off"
+        );
     } else {
         eprintln!("no HECATE_TEST_COMPOSITOR: skipping the Wayland half of the idle test");
     }

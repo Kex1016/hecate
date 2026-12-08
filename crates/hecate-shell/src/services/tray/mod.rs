@@ -91,18 +91,40 @@ pub enum Orientation {
 #[derive(Debug, Clone)]
 pub enum Command {
     /// Left click (x, y in screen coordinates, for apps that place a window).
-    Activate { key: String, x: i32, y: i32 },
+    Activate {
+        key: String,
+        x: i32,
+        y: i32,
+    },
     /// Middle click.
-    SecondaryActivate { key: String, x: i32, y: i32 },
+    SecondaryActivate {
+        key: String,
+        x: i32,
+        y: i32,
+    },
     /// Ask the app to show its own menu (items without a dbusmenu).
-    ContextMenu { key: String, x: i32, y: i32 },
-    Scroll { key: String, delta: i32, orientation: Orientation },
+    ContextMenu {
+        key: String,
+        x: i32,
+        y: i32,
+    },
+    Scroll {
+        key: String,
+        delta: i32,
+        orientation: Orientation,
+    },
     /// Fetch and follow an item's menu.
     OpenMenu(String),
     CloseMenu(String),
     /// A submenu is about to open (apps fill some in lazily).
-    MenuAboutToShow { key: String, id: i32 },
-    MenuClick { key: String, id: i32 },
+    MenuAboutToShow {
+        key: String,
+        id: i32,
+    },
+    MenuClick {
+        key: String,
+        id: i32,
+    },
 }
 
 pub struct Tray;
@@ -139,7 +161,7 @@ struct Known {
 
 enum Event {
     /// An item's props were fetched again.
-    Item(String, Option<item::Item>),
+    Item(String, Option<Box<item::Item>>),
     Menu(String, Option<Menu>),
 }
 
@@ -160,10 +182,20 @@ async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
     let dbus_proxy = DBusProxy::new(&conn).await?;
     let mut acquired = dbus_proxy.receive_name_acquired().await?;
     let mut owners = dbus_proxy.receive_name_owner_changed().await?;
-    let mut other_registered =
-        dbus::signals(&conn, watcher::PATH, watcher::NAME, "StatusNotifierItemRegistered").await?;
-    let mut other_unregistered =
-        dbus::signals(&conn, watcher::PATH, watcher::NAME, "StatusNotifierItemUnregistered").await?;
+    let mut other_registered = dbus::signals(
+        &conn,
+        watcher::PATH,
+        watcher::NAME,
+        "StatusNotifierItemRegistered",
+    )
+    .await?;
+    let mut other_unregistered = dbus::signals(
+        &conn,
+        watcher::PATH,
+        watcher::NAME,
+        "StatusNotifierItemUnregistered",
+    )
+    .await?;
     let mut item_signals = item_signals(&conn).await?;
     let mut menu_signals = dbus::signals_any_member(&conn, menu::IFACE, "LayoutUpdated").await?;
     let mut menu_props = dbus::signals_any_member(&conn, menu::IFACE, "ItemsPropertiesUpdated").await?;
@@ -269,7 +301,7 @@ async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
             Some(ev) = ev_rx.recv() => match ev {
                 Event::Item(key, Some(fresh)) => io.state.modify(|s| {
                     if let Some(i) = s.items.iter_mut().find(|i| i.key == key) {
-                        *i = fresh;
+                        *i = *fresh;
                     }
                 }),
                 Event::Item(..) => {}
@@ -330,7 +362,11 @@ async fn sync(
         let (bus, path) = watcher::split(key);
         let owner = match DBusProxy::new(conn).await {
             Ok(p) => match zbus::names::BusName::try_from(bus) {
-                Ok(b) => p.get_name_owner(b).await.map(|o| o.to_string()).unwrap_or_default(),
+                Ok(b) => p
+                    .get_name_owner(b)
+                    .await
+                    .map(|o| o.to_string())
+                    .unwrap_or_default(),
                 Err(_) => String::new(),
             },
             Err(_) => String::new(),
@@ -393,12 +429,18 @@ fn fetch_item(conn: &Connection, key: &str, k: &Known, ev_tx: &mpsc::UnboundedSe
                 None
             }
         };
-        let _ = tx.send(Event::Item(key, item));
+        let _ = tx.send(Event::Item(key, item.map(Box::new)));
     });
 }
 
 fn fetch_menu(conn: &Connection, key: &str, k: &Known, path: &str, ev_tx: &mpsc::UnboundedSender<Event>) {
-    let (conn, key, bus, path, tx) = (conn.clone(), key.to_owned(), k.bus.clone(), path.to_owned(), ev_tx.clone());
+    let (conn, key, bus, path, tx) = (
+        conn.clone(),
+        key.to_owned(),
+        k.bus.clone(),
+        path.to_owned(),
+        ev_tx.clone(),
+    );
     tokio::spawn(async move {
         let _ = menu::about_to_show(&conn, &bus, &path, 0).await;
         let m = match menu::layout(&conn, &bus, &path).await {
@@ -420,7 +462,9 @@ fn menu_changed(
     ev_tx: &mpsc::UnboundedSender<Event>,
 ) {
     let header = m.header();
-    let (Some(sender), Some(path)) = (header.sender(), header.path()) else { return };
+    let (Some(sender), Some(path)) = (header.sender(), header.path()) else {
+        return;
+    };
     let state = io.state.get();
     for key in state.menus.keys() {
         if let (Some(k), Some(item)) = (known.get(key), state.item(key))
@@ -461,20 +505,33 @@ async fn command_(
                 None => Ok(()),
             }
         }
-        Command::Scroll { key, delta, orientation } => match call(key, "Scroll") {
+        Command::Scroll {
+            key,
+            delta,
+            orientation,
+        } => match call(key, "Scroll") {
             Some((bus, path, iface, method)) => {
                 let o = match orientation {
                     Orientation::Vertical => "vertical",
                     Orientation::Horizontal => "horizontal",
                 };
-                conn.call_method(Some(bus.as_str()), path.as_str(), Some(iface), method, &(*delta, o))
-                    .await
-                    .map(|_| ())
+                conn.call_method(
+                    Some(bus.as_str()),
+                    path.as_str(),
+                    Some(iface),
+                    method,
+                    &(*delta, o),
+                )
+                .await
+                .map(|_| ())
             }
             None => Ok(()),
         },
         Command::OpenMenu(key) => {
-            if let (Some(k), Some(path)) = (known.get(key), io.state.get().item(key).and_then(|i| i.menu.clone())) {
+            if let (Some(k), Some(path)) = (
+                known.get(key),
+                io.state.get().item(key).and_then(|i| i.menu.clone()),
+            ) {
                 io.state.modify(|s| {
                     s.menus.entry(key.clone()).or_default();
                 });
@@ -489,15 +546,22 @@ async fn command_(
             Ok(())
         }
         Command::MenuAboutToShow { key, id } => {
-            if let (Some(k), Some(path)) = (known.get(key), io.state.get().item(key).and_then(|i| i.menu.clone()))
-                && menu::about_to_show(conn, &k.bus, &path, *id).await.unwrap_or(false)
+            if let (Some(k), Some(path)) = (
+                known.get(key),
+                io.state.get().item(key).and_then(|i| i.menu.clone()),
+            ) && menu::about_to_show(conn, &k.bus, &path, *id)
+                .await
+                .unwrap_or(false)
             {
                 fetch_menu(conn, key, k, &path, ev_tx);
             }
             Ok(())
         }
         Command::MenuClick { key, id } => {
-            match (known.get(key), io.state.get().item(key).and_then(|i| i.menu.clone())) {
+            match (
+                known.get(key),
+                io.state.get().item(key).and_then(|i| i.menu.clone()),
+            ) {
                 (Some(k), Some(path)) => menu::click(conn, &k.bus, &path, *id).await,
                 _ => Ok(()),
             }

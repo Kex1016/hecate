@@ -20,7 +20,13 @@ pub async fn suspend() -> zbus::Result<()> {
 pub async fn session_path() -> zbus::Result<OwnedObjectPath> {
     let conn = bus::system().await?;
     let by_pid = conn
-        .call_method(Some(DEST), PATH, Some(MANAGER), "GetSessionByPID", &(std::process::id(),))
+        .call_method(
+            Some(DEST),
+            PATH,
+            Some(MANAGER),
+            "GetSessionByPID",
+            &(std::process::id(),),
+        )
         .await
         .and_then(|r| r.body().deserialize::<OwnedObjectPath>());
     match by_pid {
@@ -46,7 +52,13 @@ pub async fn session_id() -> zbus::Result<String> {
 pub async fn set_brightness(subsystem: &str, name: &str, value: u32) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let path = session_path().await?;
-    conn.call_method(Some(DEST), path.as_str(), Some(SESSION), "SetBrightness", &(subsystem, name, value))
-        .await
-        .map(|_| ())
+    conn.call_method(
+        Some(DEST),
+        path.as_str(),
+        Some(SESSION),
+        "SetBrightness",
+        &(subsystem, name, value),
+    )
+    .await
+    .map(|_| ())
 }

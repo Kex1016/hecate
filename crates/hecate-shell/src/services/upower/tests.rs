@@ -13,19 +13,44 @@ use crate::services::testing;
 #[test]
 fn alerts_fire_once_on_the_way_in() {
     let c = Battery::default(); // low 20, critical 5, suspend 3, full 101
-    let r = |p: f64, charging: bool| Reading { percentage: p, charging, plugged_in: charging };
-    assert!(crossed(None, &r(4.0, false), &c).is_empty(), "first reading fires nothing");
-    assert_eq!(crossed(Some(&r(21.0, false)), &r(20.0, false), &c), vec![Alert::Low]);
+    let r = |p: f64, charging: bool| Reading {
+        percentage: p,
+        charging,
+        plugged_in: charging,
+    };
+    assert!(
+        crossed(None, &r(4.0, false), &c).is_empty(),
+        "first reading fires nothing"
+    );
+    assert_eq!(
+        crossed(Some(&r(21.0, false)), &r(20.0, false), &c),
+        vec![Alert::Low]
+    );
     assert!(crossed(Some(&r(20.0, false)), &r(19.0, false), &c).is_empty());
     assert_eq!(
         crossed(Some(&r(6.0, false)), &r(3.0, false), &c),
         vec![Alert::Critical, Alert::Suspend]
     );
-    assert_eq!(crossed(Some(&r(3.0, false)), &r(3.0, true), &c), vec![Alert::PluggedIn]);
-    let full = Battery { full: 95, ..Battery::default() };
-    assert_eq!(crossed(Some(&r(94.0, true)), &r(95.0, true), &full), vec![Alert::Full]);
-    let no_suspend = Battery { automatic_suspend: false, ..Battery::default() };
-    assert_eq!(crossed(Some(&r(6.0, false)), &r(3.0, false), &no_suspend), vec![Alert::Critical]);
+    assert_eq!(
+        crossed(Some(&r(3.0, false)), &r(3.0, true), &c),
+        vec![Alert::PluggedIn]
+    );
+    let full = Battery {
+        full: 95,
+        ..Battery::default()
+    };
+    assert_eq!(
+        crossed(Some(&r(94.0, true)), &r(95.0, true), &full),
+        vec![Alert::Full]
+    );
+    let no_suspend = Battery {
+        automatic_suspend: false,
+        ..Battery::default()
+    };
+    assert_eq!(
+        crossed(Some(&r(6.0, false)), &r(3.0, false), &no_suspend),
+        vec![Alert::Critical]
+    );
 }
 
 struct Daemon {
@@ -102,11 +127,39 @@ async fn follows_the_daemon() {
     let bat = "/org/freedesktop/UPower/devices/battery_BAT0";
     let display = "/org/freedesktop/UPower/devices/DisplayDevice";
     let pad = "/org/freedesktop/UPower/devices/gaming_input_pad";
-    srv.at(display, Dev { kind: 2, power_supply: true, percentage: 50.0, state: 2, model: String::new() }).await.unwrap();
-    srv.at(bat, Dev { kind: 2, power_supply: true, percentage: 50.0, state: 2, model: "BAT".into() }).await.unwrap();
-    srv.at(PATH, Daemon { on_battery: true, devices: vec![OwnedObjectPath::try_from(bat).unwrap()] })
-        .await
-        .unwrap();
+    srv.at(
+        display,
+        Dev {
+            kind: 2,
+            power_supply: true,
+            percentage: 50.0,
+            state: 2,
+            model: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    srv.at(
+        bat,
+        Dev {
+            kind: 2,
+            power_supply: true,
+            percentage: 50.0,
+            state: 2,
+            model: "BAT".into(),
+        },
+    )
+    .await
+    .unwrap();
+    srv.at(
+        PATH,
+        Daemon {
+            on_battery: true,
+            devices: vec![OwnedObjectPath::try_from(bat).unwrap()],
+        },
+    )
+    .await
+    .unwrap();
     conn.request_name(DEST).await.unwrap();
 
     let s = h
@@ -120,7 +173,12 @@ async fn follows_the_daemon() {
     // A change on the display device.
     let iface = srv.interface::<_, Dev>(display).await.unwrap();
     iface.get_mut().await.percentage = 42.0;
-    iface.get().await.percentage_changed(iface.signal_emitter()).await.unwrap();
+    iface
+        .get()
+        .await
+        .percentage_changed(iface.signal_emitter())
+        .await
+        .unwrap();
     assert!(
         h.wait_for(t, |s| s.battery().is_some_and(|b| b.percentage == 42.0))
             .await
@@ -128,9 +186,22 @@ async fn follows_the_daemon() {
     );
 
     // A pad shows up.
-    srv.at(pad, Dev { kind: 12, power_supply: false, percentage: 80.0, state: 2, model: "Pad".into() }).await.unwrap();
+    srv.at(
+        pad,
+        Dev {
+            kind: 12,
+            power_supply: false,
+            percentage: 80.0,
+            state: 2,
+            model: "Pad".into(),
+        },
+    )
+    .await
+    .unwrap();
     let emitter = SignalEmitter::new(&conn, PATH).unwrap();
-    Daemon::device_added(&emitter, OwnedObjectPath::try_from(pad).unwrap()).await.unwrap();
+    Daemon::device_added(&emitter, OwnedObjectPath::try_from(pad).unwrap())
+        .await
+        .unwrap();
     let s = h
         .wait_for(t, |s| s.peripherals().any(|d| d.kind == Kind::GamingInput))
         .await
@@ -140,7 +211,8 @@ async fn follows_the_daemon() {
     // The daemon goes away.
     conn.release_name(DEST).await.unwrap();
     assert!(
-        h.wait_for(t, |s| matches!(s.status, Status::Unavailable(_)) && s.display.is_none())
+        h.wait_for(t, |s| matches!(s.status, Status::Unavailable(_))
+            && s.display.is_none())
             .await
             .is_some()
     );

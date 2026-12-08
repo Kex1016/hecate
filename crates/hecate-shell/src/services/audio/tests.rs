@@ -16,11 +16,17 @@ fn reads_pactl_json() {
     let sinks = model::nodes(SINKS, false);
     assert_eq!(sinks.len(), 1);
     let s = &sinks[0];
-    assert_eq!((s.index, s.name.as_str(), s.description.as_str()), (53, "test", "Speakers"));
+    assert_eq!(
+        (s.index, s.name.as_str(), s.description.as_str()),
+        (53, "test", "Speakers")
+    );
     assert_eq!(s.volume, 1.0);
     assert!(!s.mute);
     let sources = model::nodes(SOURCES, true);
-    assert!(sources.iter().all(|n| !n.name.ends_with(".monitor")), "monitors left out");
+    assert!(
+        sources.iter().all(|n| !n.name.ends_with(".monitor")),
+        "monitors left out"
+    );
     assert_eq!(model::defaults(INFO), ("test".into(), "mic".into()));
     assert_eq!(
         model::defaults(r#"{"default_sink_name":"x","default_source_name":"@DEFAULT_SOURCE@"}"#),
@@ -36,7 +42,10 @@ fn streams_and_cards() {
         "properties":{"application.name":"Zen","media.name":"Video","application.process.binary":"zen"}},
         {"index":8,"sink":53,"mute":false,"volume":{},"properties":{"media.name":"Only media"}}]"#;
     let s = model::streams(inputs, "sink");
-    assert_eq!((s[0].app_name.as_str(), s[0].device, s[0].volume, s[0].mute), ("Zen", 53, 0.5, true));
+    assert_eq!(
+        (s[0].app_name.as_str(), s[0].device, s[0].volume, s[0].mute),
+        ("Zen", 53, 0.5, true)
+    );
     assert_eq!(s[1].app_name, "Only media");
     let cards = r#"[{"index":1,"name":"bluez_card.AA_BB","active_profile":"off",
         "profiles":{"off":{},"a2dp-sink":{}},"properties":{"api.bluez5.address":"AA:BB"}}]"#;
@@ -57,7 +66,12 @@ fn volume_keys() {
 
 #[test]
 fn protection_puts_jumps_back() {
-    let on = AudioProtection { enable: true, max_allowed_increase: 10.0, max_allowed: 90.0, ..Default::default() };
+    let on = AudioProtection {
+        enable: true,
+        max_allowed_increase: 10.0,
+        max_allowed: 90.0,
+        ..Default::default()
+    };
     let mut p = Protection::default();
     p.seen(Some(0.3));
     assert_eq!(p.check(0.35, &on), None);
@@ -95,7 +109,12 @@ async fn drives_pipewire() {
     // Two null sinks to switch between.
     for (name, desc) in [("one", "One"), ("two", "Two")] {
         let ok = tokio::process::Command::new("pactl")
-            .args(["load-module", "module-null-sink", &format!("sink_name={name}"), &format!("sink_properties=device.description={desc}")])
+            .args([
+                "load-module",
+                "module-null-sink",
+                &format!("sink_name={name}"),
+                &format!("sink_properties=device.description={desc}"),
+            ])
             .status()
             .await
             .unwrap()
@@ -104,17 +123,40 @@ async fn drives_pipewire() {
     }
     let h = Handle::<Audio>::get();
     let s = h
-        .wait_for(t, |s| s.sinks.iter().filter(|n| n.name == "one" || n.name == "two").count() == 2)
+        .wait_for(t, |s| {
+            s.sinks
+                .iter()
+                .filter(|n| n.name == "one" || n.name == "two")
+                .count()
+                == 2
+        })
         .await
         .expect("both sinks listed");
     assert!(s.status.is_ready());
 
     h.send(Command::SetDefaultSink("two".into()));
-    assert!(h.wait_for(t, |s| s.default_sink == "two").await.is_some(), "default followed");
+    assert!(
+        h.wait_for(t, |s| s.default_sink == "two").await.is_some(),
+        "default followed"
+    );
     h.send(Command::SetVolume(Target::DefaultSink, 0.4));
-    assert!(h.wait_for(t, |s| s.sink().is_some_and(|n| (n.volume - 0.4).abs() < 0.01)).await.is_some());
+    assert!(
+        h.wait_for(t, |s| s.sink().is_some_and(|n| (n.volume - 0.4).abs() < 0.01))
+            .await
+            .is_some()
+    );
     h.send(Command::Increment);
-    assert!(h.wait_for(t, |s| (s.value() - 0.42).abs() < 0.005).await.is_some(), "+2 %");
+    assert!(
+        h.wait_for(t, |s| (s.value() - 0.42).abs() < 0.005)
+            .await
+            .is_some(),
+        "+2 %"
+    );
     h.send(Command::SetMute(Target::DefaultSink, None));
-    assert!(h.wait_for(t, |s| s.sink().is_some_and(|n| n.mute)).await.is_some(), "muted");
+    assert!(
+        h.wait_for(t, |s| s.sink().is_some_and(|n| n.mute))
+            .await
+            .is_some(),
+        "muted"
+    );
 }
