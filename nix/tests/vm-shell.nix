@@ -99,10 +99,10 @@ pkgs.testers.runNixOSTest {
         f"systemctl --user set-environment WAYLAND_DISPLAY={disp} HECATE_SOCKET={sock} "
         "XDG_CURRENT_DESKTOP=hecate QT_QUICK_BACKEND=software"
     ))
-    machine.succeed(as_alice("systemctl --user start hecate-shell"))
+    machine.succeed(as_alice("systemctl --user start hecate-shell-qml"))
 
     def dump():
-        print(machine.execute(as_alice("journalctl --user -u hecate-shell --no-pager | grep -v icon | tail -80"))[1])
+        print(machine.execute(as_alice("journalctl --user -u hecate-shell-qml --no-pager | grep -v icon | tail -80"))[1])
         print(machine.execute(as_alice(f"HECATE_SOCKET={sock} hecate msg --json layers"))[1])
         print(machine.execute(as_alice("timeout 15 qs list --all; echo qs-list-rc=$?"))[1])
         print(machine.execute(as_alice("timeout 15 hecate-shell-ipc shortcut list; echo ipc-rc=$?"))[1])
@@ -122,7 +122,14 @@ pkgs.testers.runNixOSTest {
         machine.fail(has_layer("sidebarRight"))
         machine.succeed(as_alice("timeout 15 hecate-shell-ipc shortcut trigger sidebarRightToggle"))
         machine.wait_until_succeeds(has_layer("sidebarRight"), timeout=30)
+
+        # The native shell beside it: up, answering on its socket, and passing the QML shell's
+        # targets through (`hecate-shell msg` is what the binds call).
+        machine.succeed(as_alice("systemctl --user start hecate-shell"))
+        machine.wait_until_succeeds(as_alice("hecate-shell msg --native"), timeout=60)
+        machine.succeed(as_alice("timeout 15 hecate-shell msg shortcut list | grep -q sidebarRightToggle"))
         machine.succeed(as_alice("systemctl --user is-active hecate-shell"))
+        machine.succeed(as_alice("systemctl --user is-active hecate-shell-qml"))
 
         # Nothing the shell loaded may have failed to compile or bind: a component that cannot
         # load is dropped silently by its loader, so the journal is the only place it shows.
@@ -136,7 +143,7 @@ pkgs.testers.runNixOSTest {
         )
         errors = machine.execute(
             as_alice(
-                "journalctl --user -u hecate-shell --no-pager | grep -v icon "
+                "journalctl --user -u hecate-shell-qml --no-pager | grep -v icon "
                 '| grep -v "qml: \\[" '
                 f'| grep -E "{qml_errors}"'
             )
@@ -156,7 +163,7 @@ pkgs.testers.runNixOSTest {
         alice_state = "/home/alice/.local/state/quickshell/user/desktop-widgets.json"
 
         def journal_cursor():
-            out = machine.succeed(as_alice("journalctl --user -u hecate-shell --no-pager -n 0 --show-cursor"))
+            out = machine.succeed(as_alice("journalctl --user -u hecate-shell-qml --no-pager -n 0 --show-cursor"))
             return out.split("cursor:")[-1].strip()
 
         def set_style(style):
@@ -166,8 +173,8 @@ pkgs.testers.runNixOSTest {
             # The loader reads the style from the config file the shell watches, so what it
             # shows is what the file says; the journal since `cursor` is what the widgets said.
             machine.succeed(f"grep -Eq '\"form\": *\"{style}\"' {alice_config}")
-            machine.succeed(as_alice("systemctl --user is-active hecate-shell"))
-            log = machine.succeed(as_alice(f"journalctl --user -u hecate-shell --no-pager --after-cursor={cursor}"))
+            machine.succeed(as_alice("systemctl --user is-active hecate-shell-qml"))
+            log = machine.succeed(as_alice(f"journalctl --user -u hecate-shell-qml --no-pager --after-cursor={cursor}"))
             problems = widget_log.widget_problems(log)
             assert not problems, f"widgets logged problems in the {style} style:\n" + "\n".join(problems)
 
@@ -176,12 +183,12 @@ pkgs.testers.runNixOSTest {
         settle = 30
 
         for style in ("free", "window"):
-            machine.succeed(as_alice("systemctl --user stop hecate-shell"))
+            machine.succeed(as_alice("systemctl --user stop hecate-shell-qml"))
             machine.succeed(as_alice("mkdir -p ~/.config/illogical-impulse ~/.local/state/quickshell/user"))
             set_style(style)
             machine.succeed(f"install -o alice -m 644 ${widgetState} {alice_state}")
             cursor = journal_cursor()
-            machine.succeed(as_alice("systemctl --user start hecate-shell"))
+            machine.succeed(as_alice("systemctl --user start hecate-shell-qml"))
             machine.wait_until_succeeds(has_layer("background"), timeout=180)
             machine.sleep(settle)
             check_widgets(style, cursor)

@@ -27,7 +27,7 @@ let
   ];
 in
 craneLib.buildPackage (
-  common.commonArgs
+  common.compositorArgs
   // {
     inherit (common) cargoArtifacts;
     # Tests run in the separate `checks.test` derivation (they need software EGL).

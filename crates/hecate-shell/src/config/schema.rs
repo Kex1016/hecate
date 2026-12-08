@@ -1,0 +1,603 @@
+//! The shell's settings: the same JSON file and the same keys as the QML shell's
+//! `modules/common/Config.qml`, so a user's settings survive the switch.
+//!
+//! Every object keeps the keys it doesn't know in `extra`, so a write from the native shell
+//! never drops a key the QML shell (or a newer native shell) still reads. The defaults here
+//! are Config.qml's; `defaults_match_config_qml` in the tests checks them against the file.
+//!
+//! Keys Config.qml marks "Legacy" are not typed: they stay in `extra` until their module is
+//! ported or deleted, so new code can't start reading them.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Keys this version doesn't type, kept as they are.
+pub type Extra = Map<String, Value>;
+
+macro_rules! section {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $(
+                $(#[$fmeta:meta])*
+                $field:ident : $ty:ty = $default:expr
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(default, rename_all = "camelCase")]
+        pub struct $name {
+            $(
+                $(#[$fmeta])*
+                pub $field: $ty,
+            )*
+            /// Keys this version doesn't know, written back unchanged.
+            #[serde(flatten)]
+            #[schemars(skip)]
+            pub extra: Extra,
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self {
+                    $( $field: $default, )*
+                    extra: Extra::new(),
+                }
+            }
+        }
+    };
+}
+
+fn s(v: &str) -> String {
+    v.to_owned()
+}
+
+section! {
+    /// The whole file (`~/.config/illogical-impulse/config.json`).
+    pub struct Config {
+        // ── general ──
+        apps: Apps = Apps::default(),
+        audio: Audio = Audio::default(),
+        battery: Battery = Battery::default(),
+        light: Light = Light::default(),
+        /// Reduced motion: every transition is a cut and the background is one still frame.
+        motion: Motion = Motion::default(),
+        profile: Profile = Profile::default(),
+        resources: Resources = Resources::default(),
+        sounds: Sounds = Sounds::default(),
+        time: Time = Time::default(),
+        updates: Updates = Updates::default(),
+        /// Hyprland's names; on hecate these are the shell's own (autostart, idle).
+        hyprland: Hyprland = Hyprland::default(),
+        // ── bar ──
+        bar: Bar = Bar::default(),
+        tray: Tray = Tray::default(),
+        // ── desktop ──
+        background: Background = Background::default(),
+        lock: Lock = Lock::default(),
+        notifications: Notifications = Notifications::default(),
+        osd: Osd = Osd::default(),
+        // ── panels ──
+        launcher: Launcher = Launcher::default(),
+        search: Search = Search::default(),
+        language: Language = Language::default(),
+        media: Media = Media::default(),
+        region_selector: RegionSelector = RegionSelector::default(),
+        screen_record: ScreenRecord = ScreenRecord::default(),
+        screen_snip: ScreenSnip = ScreenSnip::default(),
+        // ── calendars ──
+        calendars: Calendars = Calendars::default(),
+        // ── services ──
+        claude: Claude = Claude::default(),
+        apple: Apple = Apple::default(),
+        conflict_killer: ConflictKiller = ConflictKiller::default(),
+        hacks: Hacks = Hacks::default(),
+        repos: Repos = Repos::default(),
+        // ── login screen ──
+        greeter: Greeter = Greeter::default(),
+        // ── the move to the native shell ──
+        /// Which panels the native shell draws; the QML shell skips them. (`native` is a
+        /// reserved word in QML, so the key is `nativeShell`.)
+        native_shell: NativeShell = NativeShell::default(),
+    }
+}
+
+section! {
+    /// The per-panel switch between the QML shell and the native one.
+    pub struct NativeShell {
+        /// Panel names (`hecate-shell msg --panels` lists them). A listed panel is drawn by
+        /// the native shell and skipped by the QML shell; the rest stay in QML.
+        panels: Vec<String> = Vec::new(),
+    }
+}
+
+section! {
+    pub struct Apps {
+        bluetooth: String = s("kcmshell6 kcm_bluetooth"),
+        change_password: String = s("kitty -1 --hold=yes fish -i -c 'passwd'"),
+        network: String = s("kcmshell6 kcm_networkmanagement"),
+        network_ethernet: String = s("kcmshell6 kcm_networkmanagement"),
+        task_manager: String = s("plasma-systemmonitor --page-name Processes"),
+        /// Run as root (after a password prompt) by the session menu's Boot Windows.
+        boot_windows: String = s("~/.local/bin/boot-windows"),
+        terminal: String = s("kitty -1"),
+        volume_mixer: String = s(
+            "~/.config/hypr/hyprland/scripts/launch_first_available.sh \"pavucontrol-qt\" \"pavucontrol\""
+        ),
+    }
+}
+
+section! {
+    pub struct Audio {
+        protection: AudioProtection = AudioProtection::default(),
+    }
+}
+
+section! {
+    /// Values in %.
+    pub struct AudioProtection {
+        enable: bool = false,
+        max_allowed_increase: f64 = 10.0,
+        max_allowed: f64 = 99.0,
+    }
+}
+
+section! {
+    pub struct Battery {
+        low: i64 = 20,
+        critical: i64 = 5,
+        full: i64 = 101,
+        automatic_suspend: bool = true,
+        suspend: i64 = 3,
+    }
+}
+
+section! {
+    pub struct Light {
+        night: NightLight = NightLight::default(),
+    }
+}
+
+section! {
+    pub struct NightLight {
+        automatic: bool = true,
+        /// "HH:mm", 24-hour.
+        from: String = s("19:00"),
+        to: String = s("06:30"),
+        color_temperature: i64 = 5000,
+    }
+}
+
+section! {
+    pub struct Motion {
+        reduced: bool = false,
+    }
+}
+
+section! {
+    pub struct Profile {
+        display_name: String = String::new(),
+    }
+}
+
+section! {
+    pub struct Resources {
+        update_interval: i64 = 3000,
+        history_length: i64 = 60,
+    }
+}
+
+section! {
+    pub struct Sounds {
+        battery: bool = false,
+        pomodoro: bool = false,
+        theme: String = s("freedesktop"),
+    }
+}
+
+section! {
+    /// Formats are Qt's (`QTime::toString`): "hh:mm" is 24h, "h:mm ap" 12h.
+    pub struct Time {
+        format: String = s("hh:mm"),
+        short_date_format: String = s("dd/MM"),
+        date_with_year_format: String = s("dd/MM/yyyy"),
+        date_format: String = s("ddd, dd/MM"),
+        pomodoro: Pomodoro = Pomodoro::default(),
+        /// Seconds in the bar.
+        second_precision: bool = false,
+    }
+}
+
+section! {
+    /// Seconds.
+    pub struct Pomodoro {
+        break_time: i64 = 300,
+        cycles_before_long_break: i64 = 4,
+        focus: i64 = 1500,
+        long_break: i64 = 900,
+    }
+}
+
+section! {
+    pub struct Updates {
+        enable_check: bool = true,
+        /// Minutes.
+        check_interval: i64 = 120,
+        advise_update_threshold: i64 = 75,
+        strongly_advise_update_threshold: i64 = 200,
+    }
+}
+
+section! {
+    pub struct Hyprland {
+        autostart_apps: AutostartApps = AutostartApps::default(),
+        idle: Idle = Idle::default(),
+    }
+}
+
+section! {
+    pub struct AutostartApps {
+        enable: bool = false,
+        apps: Vec<Value> = Vec::new(),
+    }
+}
+
+section! {
+    /// Seconds.
+    pub struct Idle {
+        lock: i64 = 300,
+        screen_off: i64 = 600,
+        suspend: i64 = 10800,
+    }
+}
+
+section! {
+    /// One bar, always at the top, with fixed segments.
+    pub struct Bar {
+        /// Mod+J hides and shows it.
+        auto_hide: BarAutoHide = BarAutoHide::default(),
+        workspaces: BarWorkspaces = BarWorkspaces::default(),
+        resources: BarResources = BarResources::default(),
+        /// The weather service's settings.
+        weather: Weather = Weather::default(),
+        /// The Claude usage service's settings.
+        ai_usage: AiUsage = AiUsage::default(),
+    }
+}
+
+section! {
+    pub struct BarAutoHide {
+        enable: bool = false,
+        show_when_pressing_super: Enable = Enable { enable: true, extra: Extra::new() },
+    }
+}
+
+section! {
+    pub struct Enable {
+        enable: bool = false,
+    }
+}
+
+section! {
+    pub struct BarWorkspaces {
+        shown: i64 = 10,
+        /// Holding Super names each workspace's top app after this long (ms).
+        show_number_delay: i64 = 300,
+    }
+}
+
+section! {
+    pub struct BarResources {
+        memory_warning_threshold: i64 = 95,
+        swap_warning_threshold: i64 = 85,
+        cpu_warning_threshold: i64 = 90,
+    }
+}
+
+section! {
+    pub struct Weather {
+        enable: bool = false,
+        #[serde(rename = "enableGPS")]
+        enable_gps: bool = true,
+        /// When `enableGPS` is off.
+        city: String = String::new(),
+        /// US customary units instead of metric.
+        #[serde(rename = "useUSCS")]
+        use_uscs: bool = false,
+        /// Minutes.
+        fetch_interval: i64 = 10,
+    }
+}
+
+section! {
+    pub struct AiUsage {
+        token_limit: i64 = 1_000_000,
+        update_interval: i64 = 60,
+    }
+}
+
+section! {
+    pub struct Tray {
+        monochrome_icons: bool = true,
+        show_item_id: bool = false,
+        /// Makes `pinnedItems` a whitelist for the tray and a blacklist for the pinned area.
+        invert_pinned_items: bool = true,
+        pinned_items: Vec<Value> = vec![Value::String(s("Fcitx"))],
+        filter_passive: bool = true,
+    }
+}
+
+section! {
+    pub struct Background {
+        /// "blobs" (drawn by the compositor) or "wallpaper".
+        mode: String = s("blobs"),
+        /// Wallpaper only: press the picture into two tones of the palette.
+        dither: bool = true,
+        /// Wallpaper only: a picture per monitor (`monitorWallpapers`).
+        per_monitor: bool = false,
+        wallpaper_path: String = String::new(),
+        /// `[{ monitor: "DP-1", path: "/..." }]`; the rest show `wallpaperPath`.
+        monitor_wallpapers: Vec<Value> = Vec::new(),
+        /// Wallpaper only: "folder" or "icloudAlbum" (`album` names it).
+        source: String = s("folder"),
+        album: String = String::new(),
+        clock: DesktopClock = DesktopClock::default(),
+        widgets: DesktopWidgets = DesktopWidgets::default(),
+    }
+}
+
+section! {
+    pub struct DesktopClock {
+        /// "display", "vga" or "none".
+        style: String = s("display"),
+        /// The rose sentence under the clock.
+        narration: bool = true,
+        /// "bottomLeft", "bottomRight" or "centre".
+        corner: String = s("bottomLeft"),
+    }
+}
+
+section! {
+    pub struct DesktopWidgets {
+        /// "all" or "one" (just `monitor`).
+        screens: String = s("all"),
+        monitor: String = String::new(),
+        /// "free" or "window".
+        form: String = s("free"),
+    }
+}
+
+section! {
+    pub struct Lock {
+        launch_on_startup: bool = false,
+        show_media: bool = true,
+        /// "none", "count" or "all".
+        notifications: String = s("count"),
+        security: LockSecurity = LockSecurity::default(),
+    }
+}
+
+section! {
+    pub struct LockSecurity {
+        unlock_keyring: bool = true,
+        require_password_to_power: bool = false,
+    }
+}
+
+section! {
+    pub struct Notifications {
+        /// Milliseconds.
+        timeout: i64 = 5000,
+        silent_in_fullscreen: bool = true,
+        sounds: bool = false,
+    }
+}
+
+section! {
+    pub struct Osd {
+        /// Milliseconds.
+        timeout: i64 = 1500,
+    }
+}
+
+section! {
+    pub struct Launcher {
+        /// Your own names for apps: `{ "files": "yazi" }`. An exact alias wins.
+        aliases: Map<String, Value> = Map::new(),
+    }
+}
+
+section! {
+    pub struct Search {
+        non_app_result_delay: i64 = 30,
+        engine_base_url: String = s("https://duckduckgo.com/?q="),
+        excluded_sites: Vec<String> = vec![s("quora.com"), s("facebook.com")],
+        clipboard_pins: Vec<Value> = Vec::new(),
+        sloppy: bool = false,
+        image_search: ImageSearch = ImageSearch::default(),
+    }
+}
+
+section! {
+    pub struct ImageSearch {
+        image_search_engine_base_url: String = s("https://lens.google.com/uploadbyurl?url="),
+        use_circle_selection: bool = false,
+    }
+}
+
+section! {
+    pub struct Language {
+        translator: Translator = Translator::default(),
+    }
+}
+
+section! {
+    pub struct Translator {
+        target_language: String = s("auto"),
+    }
+}
+
+section! {
+    pub struct Media {
+        filter_duplicate_players: bool = true,
+    }
+}
+
+section! {
+    pub struct RegionSelector {
+        target_regions: TargetRegions = TargetRegions::default(),
+        rect: RegionRect = RegionRect::default(),
+        circle: RegionCircle = RegionCircle::default(),
+        annotation: RegionAnnotation = RegionAnnotation::default(),
+    }
+}
+
+section! {
+    pub struct TargetRegions {
+        windows: bool = true,
+        layers: bool = false,
+        content: bool = true,
+        show_label: bool = false,
+        opacity: f64 = 0.3,
+        content_region_opacity: f64 = 0.8,
+        selection_padding: i64 = 5,
+    }
+}
+
+section! {
+    pub struct RegionRect {
+        show_aim_lines: bool = true,
+    }
+}
+
+section! {
+    pub struct RegionCircle {
+        stroke_width: i64 = 6,
+        padding: i64 = 10,
+    }
+}
+
+section! {
+    pub struct RegionAnnotation {
+        use_satty: bool = false,
+    }
+}
+
+section! {
+    pub struct ScreenRecord {
+        /// Config.qml writes the XDG videos directory here on first start; empty means that
+        /// directory too.
+        save_path: String = String::new(),
+        system_audio: bool = false,
+        microphone: bool = false,
+    }
+}
+
+section! {
+    pub struct ScreenSnip {
+        /// Only copy to the clipboard when empty.
+        save_path: String = String::new(),
+    }
+}
+
+section! {
+    pub struct Calendars {
+        /// Minutes.
+        sync_interval: i64 = 15,
+        /// "local", or an account's calendar such as "icloud: home".
+        new_events_to: String = s("local"),
+    }
+}
+
+section! {
+    /// Claude is opt-in: nothing is installed or sent until this is on.
+    pub struct Claude {
+        enable: bool = false,
+        bridge: ClaudeBridge = ClaudeBridge::default(),
+    }
+}
+
+section! {
+    pub struct ClaudeBridge {
+        enable: bool = true,
+        notifications: bool = true,
+    }
+}
+
+section! {
+    pub struct Apple {
+        apple_id: String = String::new(),
+        airpods: AirPods = AirPods::default(),
+        photos: Photos = Photos::default(),
+        drive: Drive = Drive::default(),
+        cider: Cider = Cider::default(),
+    }
+}
+
+section! {
+    pub struct AirPods {
+        enable: bool = false,
+        pause_on_remove: bool = true,
+    }
+}
+
+section! {
+    pub struct Photos {
+        /// Minutes.
+        rotate: i64 = 60,
+        sync_hours: i64 = 6,
+    }
+}
+
+section! {
+    pub struct Drive {
+        enable: bool = false,
+        remote: String = s("icloud"),
+        path: String = s("~/iCloud"),
+    }
+}
+
+section! {
+    pub struct Cider {
+        enable: bool = false,
+        url: String = s("http://localhost:10767"),
+        /// Empty reads it from the keyring.
+        token: String = String::new(),
+    }
+}
+
+section! {
+    pub struct ConflictKiller {
+        auto_kill_notification_daemons: bool = false,
+        auto_kill_trays: bool = false,
+    }
+}
+
+section! {
+    pub struct Hacks {
+        /// Milliseconds.
+        arbitrary_race_condition_delay: i64 = 20,
+    }
+}
+
+section! {
+    /// The repos desktop widget.
+    pub struct Repos {
+        path: String = s("~/src"),
+        fetch: bool = true,
+    }
+}
+
+section! {
+    /// hecate-greetd.
+    pub struct Greeter {
+        share: bool = true,
+        displays: bool = true,
+        input: bool = true,
+        show_status_text: bool = true,
+        /// Empty means "Locked", like the lock screen.
+        status_text: String = String::new(),
+    }
+}

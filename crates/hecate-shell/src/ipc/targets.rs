@@ -1,0 +1,267 @@
+//! The QML shell's 27 IPC targets (`IpcHandler` blocks), with every function's arguments and
+//! return type, as `qs ipc show` lists them. `hecate-shell msg` takes the same names, so the
+//! binds, `hecate-share-picker` and hecate-greetd change only the command they run.
+//!
+//! `panel` is the native-switch name (see [`crate::core::panels`]) whose panel answers the
+//! target once it is native; `None` marks a service target, answered by whichever native
+//! service registers it (N4 and later).
+
+/// An argument's type, as Quickshell's IPC types it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ty {
+    Str,
+    Int,
+    Bool,
+}
+
+/// One function of a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Function {
+    pub name: &'static str,
+    pub args: &'static [(&'static str, Ty)],
+    /// `None` is `void`.
+    pub returns: Option<Ty>,
+}
+
+/// One target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub name: &'static str,
+    pub panel: Option<&'static str>,
+    pub functions: &'static [Function],
+}
+
+const fn f(name: &'static str) -> Function {
+    Function {
+        name,
+        args: &[],
+        returns: None,
+    }
+}
+
+const fn fa(name: &'static str, args: &'static [(&'static str, Ty)]) -> Function {
+    Function {
+        name,
+        args,
+        returns: None,
+    }
+}
+
+const fn fr(name: &'static str, returns: Ty) -> Function {
+    Function {
+        name,
+        args: &[],
+        returns: Some(returns),
+    }
+}
+
+use Ty::*;
+
+const OPEN_CLOSE: &[Function] = &[f("toggle"), f("open"), f("close")];
+
+/// Every target, sorted by name.
+pub const TARGETS: &[Target] = &[
+    Target {
+        name: "airpods",
+        panel: None,
+        functions: &[fr("status", Str), fa("noise", &[("mode", Str)])],
+    },
+    Target {
+        name: "bar",
+        panel: Some("bar"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "brightness",
+        panel: None,
+        functions: &[f("increment"), f("decrement")],
+    },
+    Target {
+        name: "cakeosUpdater",
+        panel: Some("updater"),
+        functions: &[f("open")],
+    },
+    Target {
+        name: "cider",
+        panel: None,
+        functions: &[f("addToLibrary"), fr("status", Str)],
+    },
+    Target {
+        name: "claudeAsk",
+        panel: Some("claudeAsk"),
+        functions: &[
+            f("toggle"),
+            f("open"),
+            f("close"),
+            fa("ask", &[("text", Str)]),
+            fa("region", &[("path", Str), ("width", Int), ("height", Int)]),
+        ],
+    },
+    Target {
+        name: "claudeSessions",
+        panel: Some("claudeSessions"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "cliphistService",
+        panel: None,
+        functions: &[f("update")],
+    },
+    Target {
+        name: "equalizer",
+        panel: Some("eq"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "gameMode",
+        panel: Some("quick"),
+        functions: &[f("toggle"), f("enable"), f("disable"), fr("isOn", Bool)],
+    },
+    Target {
+        name: "icloudDrive",
+        panel: None,
+        functions: &[f("mount"), f("unmount"), fr("status", Str)],
+    },
+    Target {
+        name: "icloudPhotos",
+        panel: None,
+        functions: &[f("next"), f("sync"), fr("status", Str)],
+    },
+    Target {
+        name: "lock",
+        panel: Some("lock"),
+        functions: &[f("activate"), f("focus")],
+    },
+    Target {
+        name: "mediaControls",
+        panel: Some("media"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "mpris",
+        panel: None,
+        functions: &[f("pauseAll"), f("playPause"), f("previous"), f("next")],
+    },
+    Target {
+        name: "osdVolume",
+        panel: Some("osd"),
+        functions: &[f("trigger"), f("hide"), f("toggle")],
+    },
+    Target {
+        name: "quickPanel",
+        panel: Some("quick"),
+        functions: &[fa("list", &[("name", Str)]), fa("tab", &[("name", Str)])],
+    },
+    Target {
+        name: "region",
+        panel: Some("region"),
+        functions: &[
+            f("screenshot"),
+            f("search"),
+            f("ocr"),
+            f("ask"),
+            f("translate"),
+            f("pick"),
+            f("record"),
+            f("recordWithSound"),
+        ],
+    },
+    Target {
+        name: "screenTranslator",
+        panel: Some("screenTranslator"),
+        functions: &[f("translate")],
+    },
+    Target {
+        name: "search",
+        panel: Some("launcher"),
+        functions: &[
+            f("toggle"),
+            f("close"),
+            f("open"),
+            fa("query", &[("text", Str)]),
+            f("clipboardToggle"),
+            f("emojiToggle"),
+        ],
+    },
+    Target {
+        name: "session",
+        panel: Some("session"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "settings",
+        panel: Some("settings"),
+        functions: &[f("toggle"), f("open"), f("close"), fa("page", &[("id", Str)])],
+    },
+    Target {
+        name: "sharePicker",
+        panel: Some("share"),
+        functions: &[
+            fa("pick", &[("answerPath", Str)]),
+            fa("pickFor", &[("answerPath", Str), ("requester", Str)]),
+        ],
+    },
+    Target {
+        name: "shortcut",
+        panel: None,
+        functions: &[
+            fa("press", &[("name", Str)]),
+            fa("release", &[("name", Str)]),
+            fa("trigger", &[("name", Str)]),
+            fr("list", Str),
+        ],
+    },
+    Target {
+        name: "sidebarRight",
+        panel: Some("quick"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "wallpaperSelector",
+        panel: Some("wallpaperSelector"),
+        functions: &[f("toggle"), f("random")],
+    },
+    Target {
+        name: "wallpapers",
+        panel: None,
+        functions: &[
+            fa("apply", &[("path", Str)]),
+            fa("setSortMode", &[("mode", Str)]),
+            fa("moveWallpaper", &[("fromIndex", Int), ("toIndex", Int)]),
+        ],
+    },
+];
+
+pub fn target(name: &str) -> Option<&'static Target> {
+    TARGETS.iter().find(|t| t.name == name)
+}
+
+impl Target {
+    pub fn function(&self, name: &str) -> Option<&'static Function> {
+        self.functions.iter().find(|f| f.name == name)
+    }
+}
+
+impl Ty {
+    pub fn name(self) -> &'static str {
+        match self {
+            Str => "string",
+            Int => "int",
+            Bool => "bool",
+        }
+    }
+}
+
+impl std::fmt::Display for Function {
+    /// `qs ipc show`'s form: `function name(arg: type): type`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "function {}(", self.name)?;
+        for (i, (name, ty)) in self.args.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{name}: {}", ty.name())?;
+        }
+        write!(f, "): {}", self.returns.map_or("void", Ty::name))
+    }
+}

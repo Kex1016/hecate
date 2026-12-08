@@ -1,6 +1,14 @@
 {
   description = "hecate: a stacking Wayland compositor";
 
+  # CakeOS's Attic cache, which this repository's CI pushes to (.github/workflows/ci.yml).
+  # Only asked for when building this flake directly; a flake that has hecate as an input
+  # (cakeos) ignores it and brings its own.
+  nixConfig = {
+    extra-substituters = [ "https://attic.haiiro.moe/cakeos" ];
+    extra-trusted-public-keys = [ "cakeos:YT2vPHhA+R6JUREc4X8PYPgkzswRbCra2g/risqzCMI=" ];
+  };
+
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.xz";
     crane.url = "git+https://github.com/ipetkov/crane?shallow=1";
@@ -38,7 +46,21 @@
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
         };
-        hecate-shell = pkgs.callPackage ./nix/shell-package.nix { };
+        # The dependency builds, one per set of packages (nix/common.nix): compositor, native
+        # shell, whole workspace (clippy and tests). Outputs so CI can time and cache them.
+        hecate-deps = (common pkgs).cargoArtifacts;
+        hecate-shell-deps = (common pkgs).shellArtifacts;
+        hecate-workspace-deps = (common pkgs).workspaceArtifacts;
+        # The native shell binary on its own (crates/hecate-shell).
+        hecate-shell-native = pkgs.callPackage ./nix/shell-native.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        # The shell: the native binary and the QML shell it replaces one panel at a time.
+        hecate-shell = pkgs.callPackage ./nix/shell-package.nix {
+          inherit hecate-shell-native haiiro-fonts;
+        };
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
         haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
@@ -93,6 +115,7 @@
         {
           hecate = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate;
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
+          hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
