@@ -69,7 +69,10 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         );
     }
     wayland_reachable()?;
-    let fonts = fonts();
+    let fonts = haiiro_iced::fonts::files();
+    if !fonts.missing.is_empty() {
+        tracing::warn!("haiiro fonts missing: {}", fonts.missing.join(", "));
+    }
     let (broadcast, shell_events) = iced_exwlshell::shell::channel();
     let mut app = iced_exwlshell::daemon(
         move || Shell::new(options.clone(), shell_events.clone()),
@@ -92,10 +95,10 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         shell_broadcast: broadcast,
         ..Default::default()
     });
-    if !fonts.is_empty() {
-        app = app.default_font(iced::Font::with_name("IBM VGA 8x16"));
+    if !fonts.fonts.is_empty() {
+        app = app.default_font(haiiro_iced::fonts::MONO);
     }
-    for font in fonts {
+    for font in fonts.fonts {
         app = app.font(font);
     }
     app.run().map_err(|e| anyhow::anyhow!("{e}"))
@@ -131,22 +134,6 @@ fn redraw_scope(message: &Message) -> iced_exwlshell::redraw::Scope {
         Message::Ipc(ServerEvent::Listening(_) | ServerEvent::Failed(_)) | Message::Closed(_) => Scope::None,
         _ => Scope::All,
     }
-}
-
-/// The haiiro fonts from `$HAIIRO_FONTS_DIR` (hecate's `haiiro-fonts`), until the kit loads
-/// its own.
-fn fonts() -> Vec<Vec<u8>> {
-    let Some(dir) = std::env::var_os("HAIIRO_FONTS_DIR") else {
-        return Vec::new();
-    };
-    let dir = PathBuf::from(dir);
-    [
-        "share/fonts/truetype/haiiro/IBMVGA8x16-Regular.ttf",
-        "share/fonts/opentype/haiiro/Unifont.otf",
-    ]
-    .iter()
-    .filter_map(|f| std::fs::read(dir.join(f)).ok())
-    .collect()
 }
 
 struct Open {

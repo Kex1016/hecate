@@ -1,0 +1,1254 @@
+//! `bar`: the 40px bar at the top of every output (`modules/ii/bar/`), on the haiiro kit.
+//!
+//! Left: the ☼ mark, the workspaces, the focused window. Centre: the clock and the date.
+//! Right: now playing, the tray, the keyboard layout, volume, network, battery, unread
+//! notifications. Resting the pointer on a segment opens its window under it after 250 ms
+//! (an xdg_popup on the bar); once one is open, moving along the bar swaps it at once; it closes
+//! 200 ms after the pointer leaves both. A click closes it and does the segment's action.
+//!
+//! IPC: the `bar` target (`toggle`, `open`, `close`) and the `barToggle`, `barOpen`, `barClose`
+//! and `workspaceNumber` (held Super spells out each workspace) shortcuts.
+//!
+//! Not ported yet (no native service): the updates count (N9's updater), the Claude segment
+//! (N11), the AirPods segment, the weather window and the power-profile chips.
+
+pub mod fmt;
+pub mod resources;
+pub mod tray;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use haiiro_iced::shell as kit;
+use haiiro_iced::slider::{Job, Slider, progress};
+use haiiro_iced::{Frame, Ink, ListRow, Role, text};
+use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row};
+use iced::{Element, Length, Point, Subscription, Task, mouse};
+
+use self::fmt::Now;
+use self::resources::Usage;
+use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::surfaces::{Anchor, LayerSize, LayerSpec, On, Surface, SurfaceKey};
+use crate::ipc::Checked;
+use crate::ipc::compositor;
+use crate::services::{self, Handle, audio, mpris, network, notifications, tray as tray_svc, upower};
+
+/// The bar's height and the 3px seam's.
+const HEIGHT: u32 = 40;
+/// The gap between the bar and a hover window's frame, and the room around it.
+const GAP: f32 = 24.;
+const NOTCH: f32 = 12.;
+
+/// One segment with a hover window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seg {
+    Logo,
+    Clock,
+    Media,
+    Tray(String),
+    /// A tray item's menu (right click).
+    Menu(String),
+    Kbd,
+    Volume,
+    Network,
+    Battery,
+    Notify,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Open {
+    output: Option<String>,
+    seg: Seg,
+    /// The pointer's x on the bar when it opened.
+    x: f32,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Tick,
+    Audio(Arc<audio::State>),
+    Network(Arc<network::State>),
+    Power(Arc<upower::State>),
+    Notes(Arc<notifications::State>),
+    Mpris(Arc<mpris::State>),
+    Tray(Arc<tray_svc::State>),
+    Usage(Usage),
+    /// The pointer moved on the bar of this output.
+    Pointer(Option<String>, f32),
+    Enter(Option<String>, Seg),
+    Exit,
+    PopupEnter,
+    PopupExit,
+    OpenAfter(u64),
+    CloseAfter(u64),
+    Spell(u64),
+    Click(Seg, mouse::Button),
+    Wheel(Seg, bool),
+    Workspace(u64, Option<String>),
+    WorkspaceStep(bool),
+    Layout(usize),
+    SetVolume(audio::Target, f32),
+    Transport(mpris::Command),
+    MenuClick(String, i32),
+    Done,
+}
+
+pub struct Bar {
+    open: bool,
+    /// Held Super, after `bar.workspaces.showNumberDelay`.
+    spelled: bool,
+    super_down: bool,
+    now: Now,
+    audio: Arc<audio::State>,
+    network: Arc<network::State>,
+    power: Arc<upower::State>,
+    notes: Arc<notifications::State>,
+    mpris: Arc<mpris::State>,
+    tray: Arc<tray_svc::State>,
+    icons: std::cell::RefCell<tray::Icons>,
+    layouts: Option<hecate_ipc::KeyboardLayouts>,
+    usage: Option<Usage>,
+    pointer: BTreeMap<Option<String>, f32>,
+    hovered: Option<(Option<String>, Seg)>,
+    popup_hovered: bool,
+    popup: Option<Open>,
+    hover_gen: u64,
+    spell_gen: u64,
+    /// Service handles held for commands (the subscriptions hold their own).
+    handles: Option<Handles>,
+}
+
+struct Handles {
+    audio: Handle<audio::Audio>,
+    /// Holds the battery warnings on (see `Battery.qml`'s `nativeAlerts`).
+    power: Handle<upower::UPower>,
+    mpris: Handle<mpris::Mpris>,
+    tray: Handle<tray_svc::Tray>,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        Bar {
+            open: true,
+            spelled: false,
+            super_down: false,
+            now: Now::local(),
+            audio: Default::default(),
+            network: Default::default(),
+            power: Default::default(),
+            notes: Default::default(),
+            mpris: Default::default(),
+            tray: Default::default(),
+            icons: Default::default(),
+            layouts: None,
+            usage: None,
+            pointer: BTreeMap::new(),
+            hovered: None,
+            popup_hovered: false,
+            popup: None,
+            hover_gen: 0,
+            spell_gen: 0,
+            handles: None,
+        }
+    }
+}
+
+fn later(ms: u64, m: Message) -> Task<Message> {
+    Task::perform(
+        async move { tokio::time::sleep(Duration::from_millis(ms)).await },
+        move |_| m.clone(),
+    )
+}
+
+/// Call a target the way a bind does (`hecate-shell msg`: the native shell first, then QML).
+fn call_shell(target: &str, function: &str) -> Task<Message> {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
+    let (t, f) = (target.to_owned(), function.to_owned());
+    Task::perform(
+        async move {
+            let r = tokio::process::Command::new(exe)
+                .args(["msg", &t, &f])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .await;
+            if let Err(e) = r {
+                tracing::warn!("bar: hecate-shell msg {t} {f}: {e}");
+            }
+        },
+        |_| Message::Done,
+    )
+}
+
+fn hecate_action(action: serde_json::Value) -> Task<Message> {
+    Task::perform(
+        async move {
+            if let Err(e) = compositor::action(action).await {
+                tracing::warn!("bar: {e}");
+            }
+        },
+        |_| Message::Done,
+    )
+}
+
+/// Workspaces as the bar shows them: on this output (or global), in order, at most `shown`.
+pub fn workspace_cells(
+    c: &compositor::State,
+    output: Option<&str>,
+    shown: usize,
+    spelled: bool,
+) -> Vec<(u64, u8, String, kit::Ws)> {
+    let mut list: Vec<&hecate_ipc::Workspace> = c
+        .workspaces
+        .iter()
+        .filter(|w| w.output.is_none() || output.is_none() || w.output.as_deref() == output)
+        .collect();
+    list.sort_by_key(|w| (w.idx, w.id));
+    list.truncate(shown);
+    list.into_iter()
+        .map(|w| {
+            let here: Vec<&hecate_ipc::Window> = c
+                .windows
+                .iter()
+                .filter(|x| x.workspace_id == Some(w.id))
+                .collect();
+            let top = here
+                .iter()
+                .find(|x| x.is_focused)
+                .or_else(|| here.iter().find(|x| Some(x.id) == w.active_window_id))
+                .or_else(|| {
+                    here.iter()
+                        .max_by_key(|x| x.geometry.width as i64 * x.geometry.height as i64)
+                });
+            let ws = if w.is_active {
+                kit::Ws::On
+            } else if w.is_urgent {
+                kit::Ws::Urgent
+            } else if here.is_empty() {
+                kit::Ws::Empty
+            } else {
+                kit::Ws::Busy
+            };
+            let mut label = w.idx.to_string();
+            if spelled {
+                match top {
+                    Some(t) => {
+                        let app = fmt::app_name(t.app_id.as_deref().unwrap_or(""));
+                        let same = here
+                            .iter()
+                            .filter(|x| fmt::app_name(x.app_id.as_deref().unwrap_or("")) == app)
+                            .count();
+                        label.push(' ');
+                        label.push_str(&app);
+                        if same > 1 {
+                            label.push_str(&format!(" ×{same}"));
+                        }
+                    }
+                    None => label.push_str(" —"),
+                }
+            }
+            (w.id, w.idx, label, ws)
+        })
+        .collect()
+}
+
+/// The network segment's two words and whether it is up (`NetworkIndicator.qml`).
+pub fn net_words(n: &network::State) -> (&'static str, String, bool) {
+    use network::WifiStatus as W;
+    let wifi_up = n.wifi_enabled && matches!(n.wifi_status, W::Connected | W::Limited);
+    if n.ethernet {
+        ("eth", "up".into(), true)
+    } else if wifi_up {
+        ("wlan", n.strength.to_string(), true)
+    } else if n.wifi_status == W::Connecting {
+        ("wlan", "…".into(), false)
+    } else if n.wifi_status == W::Disabled {
+        ("net", "off".into(), false)
+    } else {
+        ("net", "—".into(), false)
+    }
+}
+
+/// The battery's state word (`charging`, `full`, `plugged in`, `discharging`).
+pub fn charge_word(d: &upower::Device, on_battery: bool) -> &'static str {
+    match d.state {
+        upower::Charge::Charging => "charging",
+        upower::Charge::FullyCharged => "full",
+        _ if !on_battery => "plugged in",
+        _ => "discharging",
+    }
+}
+
+impl Bar {
+    fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {
+        d.state != upower::Charge::Charging && d.percentage <= cfg.battery.low as f64
+    }
+
+    fn segment<'a>(
+        &self,
+        output: &Option<String>,
+        seg: Seg,
+        content: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let s1 = seg.clone();
+        let s2 = seg.clone();
+        let s3 = seg.clone();
+        let s4 = seg.clone();
+        mouse_area(
+            container(content.into())
+                .height(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .on_enter(Message::Enter(output.clone(), seg))
+        .on_exit(Message::Exit)
+        .on_press(Message::Click(s1, mouse::Button::Left))
+        .on_right_press(Message::Click(s2, mouse::Button::Right))
+        .on_middle_press(Message::Click(s3, mouse::Button::Middle))
+        .on_scroll(move |d| {
+            let y = match d {
+                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            Message::Wheel(s4.clone(), y > 0.)
+        })
+        .interaction(mouse::Interaction::Pointer)
+        .into()
+    }
+
+    fn bar_view<'a>(&'a self, output: &Option<String>, ctx: &'a Ctx) -> Element<'a, Message> {
+        let cfg = &ctx.config;
+        // left
+        let cells = workspace_cells(
+            &ctx.compositor,
+            output.as_deref(),
+            cfg.bar.workspaces.shown.max(1) as usize,
+            self.spelled,
+        );
+        let ids: Vec<(u64, Option<String>)> = cells
+            .iter()
+            .map(|(id, ..)| {
+                let o = ctx
+                    .compositor
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .and_then(|w| w.output.clone());
+                (*id, o)
+            })
+            .collect();
+        let strip = kit::workspaces(cells.into_iter().map(|(_, _, l, ws)| (l, ws)), move |i| {
+            let (id, o) = ids[i].clone();
+            Message::Workspace(id, o)
+        });
+        let strip = mouse_area(strip).on_scroll(|d| {
+            let y = match d {
+                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            Message::WorkspaceStep(y < 0.)
+        });
+        let title = ctx
+            .compositor
+            .focused_window()
+            .map(|w| {
+                fmt::window_label(
+                    w.app_id.as_deref().unwrap_or(""),
+                    w.title.as_deref().unwrap_or(""),
+                )
+            })
+            .unwrap_or_default();
+        let mut left: Vec<Element<'a, Message>> =
+            vec![self.segment(output, Seg::Logo, kit::bar_mark()), strip.into()];
+        if !title.is_empty() {
+            left.push(kit::bar_title(title));
+        }
+
+        // centre
+        let format = fmt::clock_format(&cfg.time.format, cfg.time.second_precision);
+        let time = fmt::qt_format(&self.now, &format).to_lowercase();
+        let date = fmt::qt_format(&self.now, "ddd d MMM").to_lowercase();
+        let centre = vec![self.segment(
+            output,
+            Seg::Clock,
+            Row::with_children(kit::bar_clock(time, date)).spacing(16),
+        )];
+
+        // right
+        let mut right: Vec<Element<'a, Message>> = Vec::new();
+        if let Some(p) = self.mpris.active().filter(|p| !p.track.title.is_empty()) {
+            let mut words = format!("♪ {}", p.track.title);
+            if !p.track.artist.is_empty() {
+                words.push_str(" — ");
+                words.push_str(&p.track.artist);
+            }
+            right.push(self.segment(output, Seg::Media, kit::bar_playing(words)));
+        }
+        let items = self.tray.pinned(&cfg.tray);
+        if !items.is_empty() {
+            let mut icons = self.icons.borrow_mut();
+            let keys: Vec<&str> = self.tray.items.iter().map(|i| i.key.as_str()).collect();
+            icons.retain(&keys);
+            let slots: Vec<Element<'a, Message>> = items
+                .iter()
+                .map(|item| {
+                    let icon: Option<Element<'a, Message>> =
+                        icons.get(&item.key, item.shown_icon()).map(|h| {
+                            image(h)
+                                .width(16)
+                                .height(16)
+                                .filter_method(image::FilterMethod::Nearest)
+                                .into()
+                        });
+                    self.segment(
+                        output,
+                        Seg::Tray(item.key.clone()),
+                        kit::tray_icon(icon, haiiro_iced::dither::Dith::Muted),
+                    )
+                })
+                .collect();
+            right.push(kit::tray(slots));
+        }
+        if let Some(l) = &self.layouts
+            && let Some(name) = l.names.get(l.current_idx as usize)
+        {
+            right.push(self.segment(output, Seg::Kbd, text(Role::Body, layout_code(name))));
+        }
+        if let Some(sink) = self.audio.sink() {
+            let v = if sink.mute {
+                Row::with_children([
+                    text(Role::Body, "vol").into(),
+                    text(Role::Body, "mute").ink(Ink::Muted).into(),
+                ])
+                .spacing(8)
+                .into()
+            } else {
+                kit::bar_value("vol", format!("{:.0}", sink.volume * 100.))
+            };
+            right.push(self.segment(output, Seg::Volume, v));
+        }
+        let (kind, value, up) = net_words(&self.network);
+        right.push(
+            self.segment(
+                output,
+                Seg::Network,
+                row![
+                    text(Role::Body, kind),
+                    text(Role::Body, value).ink(if up { Ink::Foam } else { Ink::Muted })
+                ]
+                .spacing(8),
+            ),
+        );
+        if let Some(b) = self.power.battery() {
+            let low = self.is_low(b, cfg);
+            let charging = b.state == upower::Charge::Charging;
+            right.push(
+                self.segment(
+                    output,
+                    Seg::Battery,
+                    row![
+                        text(Role::Body, "bat"),
+                        text(
+                            Role::Body,
+                            format!("{:.0}%{}", b.percentage, if charging { "+" } else { "" })
+                        )
+                        .ink(if low { Ink::Love } else { Ink::Foam })
+                    ]
+                    .spacing(8),
+                ),
+            );
+        }
+        if self.notes.unread > 0 || self.notes.silent {
+            let mut r = Row::new().spacing(8).align_y(iced::Alignment::Center);
+            if self.notes.silent {
+                r = r.push(text(Role::Body, "dnd").ink(Ink::Muted));
+            }
+            if self.notes.unread > 0 {
+                r = r.push(haiiro_iced::ink_block(self.notes.unread.to_string(), Ink::Love));
+            }
+            right.push(self.segment(output, Seg::Notify, r));
+        }
+
+        let o = output.clone();
+        mouse_area(kit::bar(left, centre, right))
+            .on_move(move |p: Point| Message::Pointer(o.clone(), p.x))
+            .into()
+    }
+
+    /// The hover window's width and an estimate of its height (the popup surface's size).
+    fn popup_size(&self, seg: &Seg) -> (f32, f32) {
+        let line = 18.;
+        let lines = |n: usize| n as f32 * line;
+        let (w, h) = match seg {
+            Seg::Logo => (320., lines(0) + 3. * 32. + 20.),
+            Seg::Clock => (300., 7. * 22. + 18.),
+            Seg::Media => (360., lines(3) + 36. + 40.),
+            Seg::Tray(_) => (260., lines(3)),
+            Seg::Menu(key) => {
+                let n = self
+                    .tray
+                    .menus
+                    .get(key)
+                    .map(|m| m.entries.iter().filter(|e| e.visible).count())
+                    .unwrap_or(1)
+                    .max(1);
+                (260., n as f32 * 26.)
+            }
+            Seg::Kbd => {
+                let n = self.layouts.as_ref().map(|l| l.names.len()).unwrap_or(1).max(1);
+                (280., n as f32 * 26.)
+            }
+            Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
+            Seg::Network => (320., 4. * 40.),
+            Seg::Battery => (300., 30. + 46.),
+            Seg::Notify => {
+                let n = self.notes.list.len().min(3);
+                (360., n as f32 * 44. + line)
+            }
+        };
+        // the frame's chrome: 2 x 20px
+        (w, h + 40.)
+    }
+
+    fn popup_body<'a>(&'a self, seg: &Seg, ctx: &'a Ctx) -> (String, Ink, Element<'a, Message>) {
+        match seg {
+            Seg::Logo => {
+                let u = self.usage.unwrap_or_default();
+                let mut c = Column::new().spacing(10).push(progress(
+                    "cpu",
+                    format!("{:.0}%", u.cpu * 100.),
+                    Job::Running(u.cpu as f32),
+                ));
+                let frac = |a: u64, b: u64| if b > 0 { a as f32 / b as f32 } else { 0. };
+                c = c.push(progress(
+                    "ram",
+                    format!(
+                        "{} / {:.0} GiB",
+                        resources::gib(u.mem_used),
+                        u.mem_total as f64 / 1048576.
+                    ),
+                    Job::Running(frac(u.mem_used, u.mem_total)),
+                ));
+                if u.swap_total > 1 {
+                    c = c.push(progress(
+                        "swap",
+                        format!(
+                            "{} / {:.0} GiB",
+                            resources::gib(u.swap_used),
+                            u.swap_total as f64 / 1048576.
+                        ),
+                        Job::Running(frac(u.swap_used, u.swap_total)),
+                    ));
+                }
+                ("htop: ~".into(), Ink::Pine, c.into())
+            }
+            Seg::Clock => {
+                let heads = ["mo", "tu", "we", "th", "fr", "sa", "su"];
+                let days = fmt::month_grid(self.now.year, self.now.month)
+                    .into_iter()
+                    .map(|(d, this)| {
+                        let kind = if !this {
+                            kit::Day::Other
+                        } else if d == self.now.day {
+                            kit::Day::Today
+                        } else {
+                            kit::Day::Plain
+                        };
+                        (d.to_string(), kind)
+                    })
+                    .collect();
+                ("cal".into(), Ink::Pine, kit::calendar(heads, days))
+            }
+            Seg::Media => {
+                let Some(p) = self.mpris.active() else {
+                    return ("mpris".into(), Ink::Pine, Space::new().into());
+                };
+                let name = fmt::app_name(if p.identity.is_empty() {
+                    &p.desktop_entry
+                } else {
+                    &p.identity
+                });
+                let mut c = Column::new().push(
+                    text(Role::Body, p.track.title.clone())
+                        .truncate()
+                        .width(Length::Fill),
+                );
+                if !p.track.artist.is_empty() {
+                    c = c.push(
+                        text(Role::Body, p.track.artist.clone())
+                            .ink(Ink::Foam)
+                            .truncate()
+                            .width(Length::Fill),
+                    );
+                }
+                if !p.track.album.is_empty() {
+                    c = c.push(
+                        text(Role::Caption, p.track.album.clone())
+                            .ink(Ink::Muted)
+                            .truncate()
+                            .width(Length::Fill),
+                    );
+                }
+                let playing = p.playback == mpris::Playback::Playing;
+                let bus = Some(p.bus_name.clone());
+                c = c.push(Space::new().height(12)).push(kit::transport(
+                    playing,
+                    p.can_go_previous
+                        .then(|| Message::Transport(mpris::Command::Previous(bus.clone()))),
+                    (p.can_play || p.can_pause)
+                        .then(|| Message::Transport(mpris::Command::PlayPause(bus.clone()))),
+                    p.can_go_next
+                        .then(|| Message::Transport(mpris::Command::Next(bus.clone()))),
+                    true,
+                ));
+                (format!("mpris: {name}"), Ink::Pine, c.into())
+            }
+            Seg::Tray(key) => {
+                let Some(item) = self.tray.item(key) else {
+                    return ("tray".into(), Ink::Pine, Space::new().into());
+                };
+                let tip = fmt::one_line(&item.tooltip.description);
+                let name = [&item.tooltip.title, &item.title, &item.id]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "tray".into())
+                    .to_lowercase();
+                let body = if tip.is_empty() {
+                    text(Role::Body, item.id.clone())
+                        .ink(Ink::InkMuted)
+                        .wrap()
+                        .width(Length::Fill)
+                } else {
+                    text(Role::Body, tip).wrap().width(Length::Fill)
+                };
+                (name, Ink::Pine, body.into())
+            }
+            Seg::Menu(key) => {
+                let name = self
+                    .tray
+                    .item(key)
+                    .map(|i| {
+                        if i.title.is_empty() {
+                            i.id.to_lowercase()
+                        } else {
+                            i.title.to_lowercase()
+                        }
+                    })
+                    .unwrap_or_default();
+                let rows: Vec<Element<'a, Message>> = self
+                    .tray
+                    .menus
+                    .get(key)
+                    .map(|m| {
+                        m.entries
+                            .iter()
+                            .filter(|e| e.visible)
+                            .map(|e| {
+                                if e.separator {
+                                    haiiro_iced::list::hr()
+                                } else {
+                                    let mut r = ListRow::new(e.label.clone()).disabled(!e.enabled);
+                                    if e.toggled == Some(true) {
+                                        r = r.marker("✓", Ink::Foam);
+                                    }
+                                    if e.submenu {
+                                        r = r.meta("»");
+                                    }
+                                    if e.enabled && !e.submenu {
+                                        r = r.on_press(Message::MenuClick(key.clone(), e.id));
+                                    }
+                                    r.into()
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let body: Element<'a, Message> = if rows.is_empty() {
+                    text(Role::Body, "…").ink(Ink::Muted).into()
+                } else {
+                    Column::with_children(rows).into()
+                };
+                (name, Ink::Pine, body)
+            }
+            Seg::Kbd => {
+                let l = self.layouts.as_ref();
+                let rows: Vec<Element<'a, Message>> = l
+                    .map(|l| {
+                        l.names
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| {
+                                ListRow::new(n.clone())
+                                    .selected(i == l.current_idx as usize)
+                                    .on_press(Message::Layout(i))
+                                    .into()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ("kbd".into(), Ink::Pine, Column::with_children(rows).into())
+            }
+            Seg::Volume => {
+                let mut c = Column::new().spacing(8);
+                let name = |n: &audio::Node| n.description.to_lowercase();
+                if let Some(s) = self.audio.sink() {
+                    c = c
+                        .push(
+                            text(Role::Caption, name(s))
+                                .ink(Ink::InkMuted)
+                                .truncate()
+                                .width(Length::Fill),
+                        )
+                        .push(slider_line(
+                            "out",
+                            s.volume as f32,
+                            s.mute,
+                            audio::Target::DefaultSink,
+                        ));
+                }
+                if let Some(s) = self.audio.source() {
+                    c = c
+                        .push(
+                            text(Role::Caption, name(s))
+                                .ink(Ink::InkMuted)
+                                .truncate()
+                                .width(Length::Fill),
+                        )
+                        .push(slider_line(
+                            "mic",
+                            s.volume as f32,
+                            s.mute,
+                            audio::Target::DefaultSource,
+                        ));
+                }
+                ("vol".into(), Ink::Pine, c.into())
+            }
+            Seg::Network => {
+                let n = &self.network;
+                let (kind, _, _) = net_words(n);
+                let wifi_up = !n.ethernet && net_words(n).2;
+                let rows = [
+                    (
+                        "network",
+                        if n.ethernet {
+                            "wired".to_owned()
+                        } else if n.network_name.is_empty() {
+                            "none".into()
+                        } else {
+                            n.network_name.clone()
+                        },
+                    ),
+                    (
+                        "signal",
+                        if wifi_up {
+                            format!("{}%", n.strength)
+                        } else {
+                            String::new()
+                        },
+                    ),
+                    ("address", n.ip_address.clone()),
+                    ("gateway", n.gateway.clone()),
+                ];
+                let c =
+                    Column::with_children(rows.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| {
+                        kit::kv(k, text(Role::Body, v).size(18.).truncate().width(Length::Fill))
+                    }))
+                    .spacing(8);
+                let iface = if n.interface.is_empty() {
+                    kind.to_owned()
+                } else {
+                    n.interface.clone()
+                };
+                (format!("net: {iface}"), Ink::Pine, c.into())
+            }
+            Seg::Battery => {
+                let Some(b) = self.power.battery() else {
+                    return ("bat".into(), Ink::Pine, Space::new().into());
+                };
+                let low = self.is_low(b, &ctx.config);
+                let mut c = Column::new().spacing(8).push(progress(
+                    charge_word(b, self.power.on_battery),
+                    format!("{:.0}%", b.percentage),
+                    Job::Running((b.percentage / 100.) as f32),
+                ));
+                let charging = b.state == upower::Charge::Charging;
+                let secs = if charging { b.time_to_full } else { b.time_to_empty };
+                if secs > 0 {
+                    c = c.push(kit::kv(
+                        if charging { "until full" } else { "time left" },
+                        text(Role::Body, fmt::duration(secs)).size(18.),
+                    ));
+                }
+                ("bat".into(), if low { Ink::Love } else { Ink::Pine }, c.into())
+            }
+            Seg::Notify => {
+                let latest: Vec<&notifications::Notification> =
+                    self.notes.list.iter().rev().take(3).collect();
+                let mut c = Column::new().spacing(8);
+                for n in &latest {
+                    let app = fmt::app_name(&n.app_name);
+                    c = c.push(column![
+                        text(Role::Body, if app.is_empty() { "notify".into() } else { app })
+                            .ink(Ink::Foam)
+                            .truncate()
+                            .width(Length::Fill),
+                        text(Role::Body, fmt::one_line(&n.summary))
+                            .truncate()
+                            .width(Length::Fill),
+                    ]);
+                }
+                let unread = self.notes.unread as usize;
+                if unread > latest.len() {
+                    let words = if latest.is_empty() {
+                        format!("{unread} unread")
+                    } else {
+                        format!("and {} more", unread - latest.len())
+                    };
+                    c = c.push(text(Role::Caption, words).ink(Ink::InkMuted));
+                }
+                ("notify".into(), Ink::Pine, c.into())
+            }
+        }
+    }
+
+    fn popup_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Message> {
+        let Some(open) = &self.popup else {
+            return Space::new().into();
+        };
+        let (w, _) = self.popup_size(&open.seg);
+        let (label, tone, body) = self.popup_body(&open.seg, ctx);
+        let frame = Frame::new().label(label).tone(tone).width(w).push(body);
+        mouse_area(container(frame).padding(iced::Padding {
+            top: GAP,
+            right: NOTCH,
+            bottom: NOTCH,
+            left: NOTCH,
+        }))
+        .on_enter(Message::PopupEnter)
+        .on_exit(Message::PopupExit)
+        .into()
+    }
+
+    fn handles(&mut self) -> &Handles {
+        self.handles.get_or_insert_with(|| Handles {
+            audio: Handle::get(),
+            power: Handle::get(),
+            mpris: Handle::get(),
+            tray: Handle::get(),
+        })
+    }
+
+    fn close_popup(&mut self) {
+        self.hover_gen += 1;
+        if let Some(Open {
+            seg: Seg::Menu(key), ..
+        }) = self.popup.take()
+        {
+            self.handles().tray.send(tray_svc::Command::CloseMenu(key));
+        }
+    }
+
+    fn open_popup(&mut self, output: Option<String>, seg: Seg) -> Task<Message> {
+        let x = self.pointer.get(&output).copied().unwrap_or(0.);
+        if let Some(Open {
+            seg: Seg::Menu(key), ..
+        }) = &self.popup
+            && seg != Seg::Menu(key.clone())
+        {
+            let key = key.clone();
+            self.handles().tray.send(tray_svc::Command::CloseMenu(key));
+        }
+        let first_logo = seg == Seg::Logo && !matches!(self.popup, Some(Open { seg: Seg::Logo, .. }));
+        self.popup = Some(Open { output, seg, x });
+        if first_logo {
+            let last = self.usage.map(|u| u.counters).unwrap_or_default();
+            return Task::perform(resources::sample(last), Message::Usage);
+        }
+        Task::none()
+    }
+
+    fn spell_delay(&self, ctx: &Ctx) -> u64 {
+        ctx.config.bar.workspaces.show_number_delay.max(0) as u64
+    }
+}
+
+/// The layout's short code (`English (US)` -> `us`).
+pub fn layout_code(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if let Some(inner) = lower.split('(').nth(1).and_then(|s| s.split(')').next())
+        && (2..=3).contains(&inner.trim().len())
+    {
+        return inner.trim().to_owned();
+    }
+    lower.chars().take(2).collect()
+}
+
+fn slider_line<'a>(name: &str, v: f32, muted: bool, target: audio::Target) -> Element<'a, Message> {
+    let number = if muted {
+        "mute".to_owned()
+    } else {
+        format!("{:.0}", v * 100.)
+    };
+    row![
+        text(Role::Body, name.to_owned()).width(4. * 8.),
+        Slider::new(0.0..=1.0, v.min(1.0), move |x| Message::SetVolume(
+            target.clone(),
+            x
+        ))
+        .step(0.01),
+        text(Role::Body, number).right().width(4. * 8.),
+    ]
+    .spacing(12)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+impl Panel for Bar {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "bar"
+    }
+
+    fn surfaces(&self, _ctx: &Ctx) -> Vec<Surface> {
+        if !self.open {
+            return vec![];
+        }
+        let mut out = vec![Surface::layer(
+            "main",
+            On::Each,
+            LayerSpec {
+                anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                size: LayerSize::fill_width(HEIGHT),
+                exclusive_zone: Some(HEIGHT as i32),
+                ..Default::default()
+            },
+        )];
+        if let Some(open) = &self.popup {
+            let (w, h) = self.popup_size(&open.seg);
+            let full_w = w + 2. * NOTCH;
+            let x = (open.x - full_w / 2.).max(GAP - NOTCH).round() as i32;
+            let mut s = Surface::popup(
+                "hover",
+                "main",
+                (full_w.ceil() as u32, (h + GAP + NOTCH).ceil() as u32),
+                (x, HEIGHT as i32 - 1, 1, 1),
+            );
+            // only on the output it was opened on
+            if let Some(o) = &open.output {
+                s.on = On::Named(o.clone());
+            }
+            out.push(s);
+        }
+        out
+    }
+
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        match surface.key.as_str() {
+            "hover" => self.popup_view(ctx),
+            _ => self.bar_view(&surface.output, ctx),
+        }
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Tick => self.now = Now::local(),
+            Message::Audio(s) => self.audio = s,
+            Message::Network(s) => self.network = s,
+            Message::Power(s) => self.power = s,
+            Message::Notes(s) => {
+                if self.notes.unread == 0
+                    && s.unread == 0
+                    && matches!(self.popup, Some(Open { seg: Seg::Notify, .. }))
+                {
+                    self.close_popup();
+                }
+                self.notes = s
+            }
+            Message::Mpris(s) => self.mpris = s,
+            Message::Tray(s) => self.tray = s,
+            Message::Usage(u) => {
+                self.usage = Some(u);
+                if matches!(self.popup, Some(Open { seg: Seg::Logo, .. })) {
+                    let last = u.counters;
+                    return Task::perform(
+                        async move {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            resources::sample(last).await
+                        },
+                        Message::Usage,
+                    );
+                }
+            }
+            Message::Pointer(o, x) => {
+                self.pointer.insert(o, x);
+            }
+            Message::Enter(o, seg) => {
+                if seg == Seg::Notify && self.notes.unread == 0 {
+                    return Task::none();
+                }
+                self.hover_gen += 1;
+                self.hovered = Some((o.clone(), seg.clone()));
+                // a menu stays until it is used or left
+                if matches!(
+                    self.popup,
+                    Some(Open {
+                        seg: Seg::Menu(_),
+                        ..
+                    })
+                ) {
+                    return Task::none();
+                }
+                if self.popup.is_some() {
+                    if self.popup.as_ref().map(|p| &p.seg) != Some(&seg) {
+                        return self.open_popup(o, seg);
+                    }
+                    return Task::none();
+                }
+                return later(250, Message::OpenAfter(self.hover_gen));
+            }
+            Message::Exit => {
+                self.hovered = None;
+                self.hover_gen += 1;
+                return later(200, Message::CloseAfter(self.hover_gen));
+            }
+            Message::PopupEnter => {
+                self.popup_hovered = true;
+                self.hover_gen += 1;
+            }
+            Message::PopupExit => {
+                self.popup_hovered = false;
+                self.hover_gen += 1;
+                return later(200, Message::CloseAfter(self.hover_gen));
+            }
+            Message::OpenAfter(g) => {
+                if g == self.hover_gen
+                    && let Some((o, seg)) = self.hovered.clone()
+                {
+                    return self.open_popup(o, seg);
+                }
+            }
+            Message::CloseAfter(g) => {
+                if g == self.hover_gen && self.hovered.is_none() && !self.popup_hovered {
+                    self.close_popup();
+                }
+            }
+            Message::Spell(g) => {
+                if g == self.spell_gen && self.super_down {
+                    self.spelled = true;
+                }
+            }
+            Message::Click(seg, button) => {
+                self.close_popup();
+                return self.click(seg, button, ctx);
+            }
+            Message::Wheel(seg, up) => match seg {
+                Seg::Volume => {
+                    let h = &self.handles().audio;
+                    h.send(if up {
+                        audio::Command::Increment
+                    } else {
+                        audio::Command::Decrement
+                    });
+                }
+                Seg::Kbd => {
+                    return hecate_action(
+                        serde_json::json!({ "switch_keyboard_layout": if up { "prev" } else { "next" } }),
+                    );
+                }
+                Seg::Tray(key) => self.handles().tray.send(tray_svc::Command::Scroll {
+                    key,
+                    delta: if up { 120 } else { -120 },
+                    orientation: tray_svc::Orientation::Vertical,
+                }),
+                _ => {}
+            },
+            Message::Workspace(id, output) => {
+                let Some(ws) = ctx.compositor.workspaces.iter().find(|w| w.id == id) else {
+                    return Task::none();
+                };
+                let idx = ws.idx;
+                let focus_first = output.filter(|o| ctx.compositor.focused_output.as_ref() != Some(o));
+                return Task::perform(
+                    async move {
+                        if let Some(o) = focus_first {
+                            let _ = compositor::action(serde_json::json!({ "focus_output": o })).await;
+                        }
+                        if let Err(e) = compositor::action(serde_json::json!({ "workspace": idx })).await {
+                            tracing::warn!("bar: workspace {idx}: {e}");
+                        }
+                    },
+                    |_| Message::Done,
+                );
+            }
+            Message::WorkspaceStep(next) => {
+                return hecate_action(serde_json::json!({ "workspace": if next { "next" } else { "prev" } }));
+            }
+            Message::Layout(i) => {
+                self.close_popup();
+                return hecate_action(serde_json::json!({ "switch_keyboard_layout": i }));
+            }
+            Message::SetVolume(target, v) => {
+                self.handles()
+                    .audio
+                    .send(audio::Command::SetVolume(target, v as f64));
+            }
+            Message::Transport(cmd) => self.handles().mpris.send(cmd),
+            Message::MenuClick(key, id) => {
+                self.handles().tray.send(tray_svc::Command::MenuClick { key, id });
+                self.close_popup();
+            }
+            Message::Done => {}
+        }
+        Task::none()
+    }
+
+    fn event(&mut self, event: &Event, _ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(on) => {
+                // The battery warnings move with the bar: Battery.qml stops sending them while
+                // `bar` is native.
+                if *on {
+                    self.handles().power.send(upower::Command::Alerts(true));
+                } else {
+                    if let Some(h) = self.handles.take() {
+                        h.power.send(upower::Command::Alerts(false));
+                    }
+                    self.popup = None;
+                    self.hovered = None;
+                }
+            }
+            Event::Compositor(e) => match &**e {
+                hecate_ipc::Event::KeyboardLayoutsChanged { keyboard_layouts } => {
+                    self.layouts = Some(keyboard_layouts.clone());
+                }
+                hecate_ipc::Event::KeyboardLayoutSwitched { idx } => {
+                    if let Some(l) = &mut self.layouts {
+                        l.current_idx = *idx;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        let tick = if ctx.config.time.second_precision {
+            Duration::from_secs(1)
+        } else {
+            // the minute turns over within a second of this
+            let left = 60 - self.now.second.min(59) as u64;
+            Duration::from_secs(left.max(1))
+        };
+        Subscription::batch([
+            iced::time::every(tick).map(|_| Message::Tick),
+            services::watch::<audio::Audio>(ctx).map(Message::Audio),
+            services::watch::<network::Network>(ctx).map(Message::Network),
+            services::watch::<upower::UPower>(ctx).map(Message::Power),
+            services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
+            services::watch::<mpris::Mpris>(ctx).map(Message::Mpris),
+            services::watch::<tray_svc::Tray>(ctx).map(Message::Tray),
+        ])
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["bar"]
+    }
+
+    fn ipc(&mut self, call: &Checked, _ctx: &Ctx) -> Answer<Message> {
+        match call.function() {
+            "toggle" => self.open = !self.open,
+            "open" => self.open = true,
+            "close" => self.open = false,
+            _ => return Answer::Pass,
+        }
+        if !self.open {
+            self.close_popup();
+        }
+        Answer::ok(Task::none())
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["barToggle", "barOpen", "barClose", "workspaceNumber"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        match (name, pressed) {
+            ("workspaceNumber", true) => {
+                self.super_down = true;
+                self.spell_gen += 1;
+                return later(self.spell_delay(ctx), Message::Spell(self.spell_gen));
+            }
+            ("workspaceNumber", false) => {
+                self.super_down = false;
+                self.spelled = false;
+                self.spell_gen += 1;
+            }
+            ("barToggle", true) => self.open = !self.open,
+            ("barOpen", true) => self.open = true,
+            ("barClose", true) => self.open = false,
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+impl Bar {
+    fn click(&mut self, seg: Seg, button: mouse::Button, ctx: &Ctx) -> Task<Message> {
+        let _ = ctx;
+        let quick = || call_shell("sidebarRight", "toggle");
+        match (seg, button) {
+            (Seg::Logo, mouse::Button::Left) => call_shell("search", "toggle"),
+            (Seg::Clock | Seg::Network | Seg::Battery | Seg::Notify, mouse::Button::Left) => quick(),
+            (Seg::Volume, mouse::Button::Middle) => {
+                self.handles()
+                    .audio
+                    .send(audio::Command::SetMute(audio::Target::DefaultSink, None));
+                Task::none()
+            }
+            (Seg::Volume, mouse::Button::Left) => quick(),
+            (Seg::Media, mouse::Button::Middle) => {
+                self.handles().mpris.send(mpris::Command::PlayPause(None));
+                Task::none()
+            }
+            (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle"),
+            (Seg::Kbd, mouse::Button::Left) => {
+                hecate_action(serde_json::json!({ "switch_keyboard_layout": "next" }))
+            }
+            (Seg::Tray(key), b) => {
+                let x = self.pointer.values().next().copied().unwrap_or(0.) as i32;
+                let has_menu = self.tray.item(&key).is_some_and(|i| i.menu.is_some());
+                let menu_only = self.tray.item(&key).is_some_and(|i| i.item_is_menu);
+                match b {
+                    mouse::Button::Left if !menu_only => {
+                        self.handles().tray.send(tray_svc::Command::Activate {
+                            key,
+                            x,
+                            y: HEIGHT as i32,
+                        })
+                    }
+                    mouse::Button::Middle => self.handles().tray.send(tray_svc::Command::SecondaryActivate {
+                        key,
+                        x,
+                        y: HEIGHT as i32,
+                    }),
+                    _ if has_menu => {
+                        self.handles().tray.send(tray_svc::Command::OpenMenu(key.clone()));
+                        let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
+                        return self.open_popup(output, Seg::Menu(key));
+                    }
+                    _ => self.handles().tray.send(tray_svc::Command::ContextMenu {
+                        key,
+                        x,
+                        y: HEIGHT as i32,
+                    }),
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

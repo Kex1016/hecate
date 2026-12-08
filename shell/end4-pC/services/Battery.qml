@@ -15,6 +15,9 @@ Singleton {
     property bool isPluggedIn: isCharging || chargeState == UPowerDeviceState.PendingCharge
     property real percentage: UPower.displayDevice?.percentage ?? 1
     readonly property bool allowAutomaticSuspend: Config.options.battery.automaticSuspend
+    // While the native bar is on, hecate-shell's UPower service warns and suspends (the sounds
+    // stay here).
+    readonly property bool nativeAlerts: Config.ready && Config.options.nativeShell.panels.indexOf("bar") !== -1
     readonly property bool soundEnabled: Config.options.sounds.battery
 
     property bool isLow: available && (percentage <= Config.options.battery.low / 100)
@@ -62,7 +65,7 @@ Singleton {
 
     onIsLowAndNotChargingChanged: {
         if (!root.available || !isLowAndNotCharging) return;
-        Quickshell.execDetached([
+        if (!root.nativeAlerts) Quickshell.execDetached([
             "notify-send", 
             Translation.tr("Low battery"), 
             Translation.tr("Consider plugging in your device"), 
@@ -76,7 +79,7 @@ Singleton {
 
     onIsCriticalAndNotChargingChanged: {
         if (!root.available || !isCriticalAndNotCharging) return;
-        Quickshell.execDetached([
+        if (!root.nativeAlerts) Quickshell.execDetached([
             "notify-send", 
             Translation.tr("Critically low battery"), 
             Translation.tr("Please charge!\nAutomatic suspend triggers at %1%").arg(Config.options.battery.suspend), 
@@ -89,14 +92,14 @@ Singleton {
     }
 
     onIsSuspendingAndNotChargingChanged: {
-        if (root.available && isSuspendingAndNotCharging) {
+        if (root.available && isSuspendingAndNotCharging && !root.nativeAlerts) {
             Quickshell.execDetached(["bash", "-c", `systemctl suspend || loginctl suspend`]);
         }
     }
 
     onIsFullAndChargingChanged: {
         if (!root.available || !isFullAndCharging) return;
-        Quickshell.execDetached([
+        if (!root.nativeAlerts) Quickshell.execDetached([
             "notify-send",
             Translation.tr("Battery full"),
             Translation.tr("Please unplug the charger"),
