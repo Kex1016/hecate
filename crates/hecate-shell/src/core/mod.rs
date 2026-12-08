@@ -1,0 +1,570 @@
+//! The shell process: one iced daemon on `iced_exwlshell`, holding every panel, the config,
+//! the compositor state, the IPC socket and the surfaces.
+//!
+//! Flow: subscriptions (config watch, hecate's event stream, the shell socket, Wayland
+//! outputs, each panel's own) turn into [`Message`]s; [`Shell::update`] routes them; after
+//! each one [`Shell::reconcile`] asks the enabled panels which surfaces they want and opens,
+//! changes or closes layer surfaces to match ([`surfaces::plan`]).
+
+pub mod panel;
+pub mod panels;
+pub mod probe;
+pub mod surfaces;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::window::Id;
+use iced::{Element, Subscription, Task};
+use iced_exwlshell::actions::IcedNewPopupSettings;
+use iced_exwlshell::reexport::{NewLayerShellSettings, OutputOption, PixelSize, Position};
+use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
+use iced_exwlshell::shell::{ShellEvent, ShellReceiver};
+use iced_exwlshell::to_exwlshell_message;
+
+use crate::config::{self, Store};
+use crate::ipc::server::{self, Incoming, ServerEvent};
+use crate::ipc::{Request, Response, compositor};
+use panel::{Answer, AnyMessage, Ctx, Erased, Event};
+use surfaces::{Kind, Placed, Step, SurfaceKey};
+
+/// Overrides `nativeShell.panels` (comma-separated), for demo runs and tests.
+pub const PANELS_ENV: &str = "HECATE_SHELL_PANELS";
+
+#[to_exwlshell_message]
+#[derive(Debug, Clone)]
+pub enum Message {
+    Config(config::watch::Update),
+    Compositor(compositor::Update),
+    Wayland(ShellEvent),
+    Ipc(ServerEvent),
+    Panel(usize, AnyMessage),
+    Closed(Id),
+}
+
+/// Options for [`run`].
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub config: PathBuf,
+    pub socket: PathBuf,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            config: config::path(),
+            socket: crate::ipc::socket_path(),
+        }
+    }
+}
+
+/// Run the shell until it is killed.
+pub fn run(options: Options) -> anyhow::Result<()> {
+    // One shell per user: a second one would draw every surface twice.
+    if std::os::unix::net::UnixStream::connect(&options.socket).is_ok() {
+        anyhow::bail!(
+            "{} answers already: another hecate-shell is running",
+            options.socket.display()
+        );
+    }
+    wayland_reachable()?;
+    let fonts = fonts();
+    let (broadcast, shell_events) = iced_exwlshell::shell::channel();
+    let mut app = iced_exwlshell::daemon(
+        move || Shell::new(options.clone(), shell_events.clone()),
+        || "hecate-shell".to_owned(),
+        Shell::update,
+        Shell::view,
+    )
+    .subscription(Shell::subscription)
+    .style(|_, _| iced::theme::Style {
+        background_color: iced::Color::TRANSPARENT,
+        text_color: iced::Color::WHITE,
+    })
+    .redraw_scope(redraw_scope)
+    .wl_settings(ExWlSettings {
+        layer_settings: LayerShellSettings {
+            // No surface of its own: every surface comes from a panel.
+            start_mode: StartMode::Background,
+            ..Default::default()
+        },
+        shell_broadcast: broadcast,
+        ..Default::default()
+    });
+    if !fonts.is_empty() {
+        app = app.default_font(iced::Font::with_name("IBM VGA 8x16"));
+    }
+    for font in fonts {
+        app = app.font(font);
+    }
+    app.run().map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Fail with a message, not iced's `NoCompositor` panic, when there is no Wayland display.
+fn wayland_reachable() -> anyhow::Result<()> {
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return Ok(());
+    }
+    let display = std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!("WAYLAND_DISPLAY is not set: run hecate-shell inside a Wayland session")
+        })?;
+    let path = PathBuf::from(&display);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is not set"))?;
+        PathBuf::from(dir).join(path)
+    };
+    std::os::unix::net::UnixStream::connect(&path)
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("no Wayland compositor at {}: {e}", path.display()))
+}
+
+/// What a message can change on screen.
+fn redraw_scope(message: &Message) -> iced_exwlshell::redraw::Scope {
+    use iced_exwlshell::redraw::Scope;
+    match message {
+        Message::Ipc(ServerEvent::Listening(_) | ServerEvent::Failed(_)) | Message::Closed(_) => Scope::None,
+        _ => Scope::All,
+    }
+}
+
+/// The haiiro fonts from `$HAIIRO_FONTS_DIR` (hecate's `haiiro-fonts`), until the kit loads
+/// its own.
+fn fonts() -> Vec<Vec<u8>> {
+    let Some(dir) = std::env::var_os("HAIIRO_FONTS_DIR") else {
+        return Vec::new();
+    };
+    let dir = PathBuf::from(dir);
+    [
+        "share/fonts/truetype/haiiro/IBMVGA8x16-Regular.ttf",
+        "share/fonts/opentype/haiiro/Unifont.otf",
+    ]
+    .iter()
+    .filter_map(|f| std::fs::read(dir.join(f)).ok())
+    .collect()
+}
+
+struct Open {
+    id: Id,
+    placed: Placed,
+}
+
+pub struct Shell {
+    options: Options,
+    store: Store,
+    ctx: Ctx,
+    panels: Vec<Box<dyn Erased>>,
+    enabled: Vec<bool>,
+    /// What is on screen.
+    open: BTreeMap<SurfaceKey, Open>,
+    by_id: HashMap<Id, SurfaceKey>,
+    /// Wayland outputs: registry name -> output name.
+    outputs: BTreeMap<u32, String>,
+    shell_events: ShellReceiver,
+    panels_override: Option<Vec<String>>,
+}
+
+impl Shell {
+    fn new(options: Options, shell_events: ShellReceiver) -> (Shell, Task<Message>) {
+        // The config arrives from the watch's first load; until then, the defaults.
+        let store = Store::defaults(options.config.clone());
+        let panels_override = std::env::var(PANELS_ENV).ok().map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
+        let ctx = Ctx::new(store.config().clone());
+        let panels = crate::panels::all();
+        let enabled = vec![false; panels.len()];
+        let mut shell = Shell {
+            options,
+            store,
+            ctx,
+            panels,
+            enabled,
+            open: BTreeMap::new(),
+            by_id: HashMap::new(),
+            outputs: BTreeMap::new(),
+            shell_events,
+            panels_override,
+        };
+        let task = shell.apply_enabled();
+        (shell, task)
+    }
+
+    /// The names switched on: `$HECATE_SHELL_PANELS`, else the config's `nativeShell.panels`.
+    fn wanted_names(&self) -> Vec<String> {
+        self.panels_override
+            .clone()
+            .unwrap_or_else(|| self.ctx.config.native_shell.panels.clone())
+    }
+
+    /// Switch panels on and off to match the config. Unknown names are logged once per load.
+    fn apply_enabled(&mut self) -> Task<Message> {
+        let names = self.wanted_names();
+        for n in &names {
+            if !panels::known(n) {
+                tracing::warn!("nativeShell.panels: unknown panel {n:?}");
+            }
+        }
+        let mut tasks = Vec::new();
+        for i in 0..self.panels.len() {
+            let on = names.iter().any(|n| n == self.panels[i].name());
+            if on != self.enabled[i] {
+                tracing::info!("{}: {}", self.panels[i].name(), if on { "native" } else { "off" });
+                self.enabled[i] = on;
+                let task = self.panels[i].event(&Event::Enabled(on), &self.ctx);
+                tasks.push(task.map(move |m| Message::Panel(i, m)));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Tell every enabled panel.
+    fn broadcast(&mut self, event: Event) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for (i, p) in self.panels.iter_mut().enumerate() {
+            if self.enabled[i] {
+                tasks.push(p.event(&event, &self.ctx).map(move |m| Message::Panel(i, m)));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        let task = match message {
+            Message::Config(config::watch::Update::Loaded(store)) => {
+                self.store = *store;
+                self.ctx.config = self.store.config().clone();
+                Task::batch([self.broadcast(Event::Config), self.apply_enabled()])
+            }
+            Message::Config(config::watch::Update::Failed(e)) => {
+                tracing::warn!("config: {e}; keeping the last good one");
+                Task::none()
+            }
+            Message::Compositor(update) => {
+                match &update {
+                    compositor::Update::Disconnected(e) => tracing::info!("hecate: {e}"),
+                    compositor::Update::Unavailable => {
+                        tracing::info!("hecate: no HECATE_SOCKET, running without it")
+                    }
+                    _ => {}
+                }
+                self.ctx.compositor.apply(&update);
+                match update {
+                    compositor::Update::Event(e) => self.broadcast(Event::Compositor(Arc::new(*e))),
+                    _ => Task::none(),
+                }
+            }
+            Message::Wayland(event) => self.wayland(event),
+            Message::Ipc(ServerEvent::Listening(path)) => {
+                tracing::info!("ipc: listening on {}", path.display());
+                Task::none()
+            }
+            Message::Ipc(ServerEvent::Failed(e)) => {
+                tracing::error!("ipc: {e}");
+                Task::none()
+            }
+            Message::Ipc(ServerEvent::Request(incoming)) => self.ipc(incoming),
+            Message::Panel(i, m) => match self.panels.get_mut(i) {
+                Some(p) if self.enabled[i] => p.update(m, &self.ctx).map(move |m| Message::Panel(i, m)),
+                _ => Task::none(),
+            },
+            Message::Closed(id) => {
+                if let Some(key) = self.by_id.remove(&id) {
+                    tracing::debug!("surface closed: {key}");
+                    self.open.remove(&key);
+                }
+                Task::none()
+            }
+            // The layer-shell actions never come back here.
+            _ => Task::none(),
+        };
+        Task::batch([task, self.reconcile()])
+    }
+
+    fn wayland(&mut self, event: ShellEvent) -> Task<Message> {
+        match event {
+            ShellEvent::OutputAdded(o) | ShellEvent::OutputUpdated(o) => {
+                let name = o
+                    .info
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("wl-output-{}", o.info.id));
+                if self.outputs.insert(o.info.id, name.clone()).as_ref() != Some(&name) {
+                    tracing::info!("output {name}");
+                }
+            }
+            ShellEvent::OutputRemoved(o) => {
+                if let Some(name) = self.outputs.remove(&o.info.id) {
+                    tracing::info!("output {name} gone");
+                }
+            }
+            _ => return Task::none(),
+        }
+        let names: BTreeSet<String> = self.outputs.values().cloned().collect();
+        if names == self.ctx.outputs {
+            return Task::none();
+        }
+        self.ctx.outputs = names;
+        self.broadcast(Event::Outputs)
+    }
+
+    fn ipc(&mut self, incoming: Incoming) -> Task<Message> {
+        let Incoming { request, responder } = incoming;
+        let call = match request {
+            Request::Targets => {
+                let mut names: BTreeSet<&str> = BTreeSet::new();
+                for (i, p) in self.panels.iter().enumerate() {
+                    if self.enabled[i] {
+                        names.extend(p.targets());
+                        if !p.shortcuts().is_empty() {
+                            names.insert("shortcut");
+                        }
+                    }
+                }
+                responder.send(Response::Targets(names.into_iter().map(str::to_owned).collect()));
+                return Task::none();
+            }
+            Request::Call(call) => call,
+        };
+        if call.target == "shortcut" {
+            return self.shortcut_call(&call, &responder);
+        }
+        let Some(i) = (0..self.panels.len())
+            .find(|&i| self.enabled[i] && self.panels[i].targets().contains(&call.target.as_str()))
+        else {
+            responder.send(Response::NotMine);
+            return Task::none();
+        };
+        let checked = match call.check() {
+            Ok(c) => c,
+            Err(e) => {
+                responder.send(Response::Error(e));
+                return Task::none();
+            }
+        };
+        match self.panels[i].ipc(&checked, &self.ctx) {
+            Answer::Pass => {
+                responder.send(Response::NotMine);
+                Task::none()
+            }
+            Answer::Done(result, task) => {
+                responder.send(match result {
+                    Ok(v) => Response::Ok(v),
+                    Err(e) => Response::Error(e),
+                });
+                task.map(move |m| Message::Panel(i, m))
+            }
+        }
+    }
+
+    /// `shortcut press|release|trigger|list`, answered for the shortcuts native panels own.
+    fn shortcut_call(&mut self, call: &crate::ipc::Call, responder: &server::Responder) -> Task<Message> {
+        let checked = match call.check() {
+            Ok(c) => c,
+            Err(e) => {
+                responder.send(Response::Error(e));
+                return Task::none();
+            }
+        };
+        if checked.function() == "list" {
+            let mut names: Vec<&str> = (0..self.panels.len())
+                .filter(|&i| self.enabled[i])
+                .flat_map(|i| self.panels[i].shortcuts().iter().copied())
+                .collect();
+            names.sort_unstable();
+            responder.send(Response::Ok(Some(names.join("\n"))));
+            return Task::none();
+        }
+        let name = checked.str_arg(0).to_owned();
+        let Some(i) = (0..self.panels.len())
+            .find(|&i| self.enabled[i] && self.panels[i].shortcuts().contains(&name.as_str()))
+        else {
+            responder.send(Response::NotMine);
+            return Task::none();
+        };
+        let presses: &[bool] = match checked.function() {
+            "press" => &[true],
+            "release" => &[false],
+            _ => &[true, false],
+        };
+        let mut tasks = Vec::new();
+        for &pressed in presses {
+            let task = self.panels[i].shortcut(&name, pressed, &self.ctx);
+            tasks.push(task.map(move |m| Message::Panel(i, m)));
+        }
+        responder.send(Response::Ok(None));
+        Task::batch(tasks)
+    }
+
+    /// Open, change and close surfaces until they match what the enabled panels want.
+    fn reconcile(&mut self) -> Task<Message> {
+        let wanted: Vec<(&'static str, Vec<surfaces::Surface>)> = self
+            .panels
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.enabled[*i])
+            .map(|(_, p)| (p.name(), p.surfaces(&self.ctx)))
+            .collect();
+        let pinned = self
+            .open
+            .keys()
+            .map(|k| ((k.panel, k.key.clone()), k.output.clone()))
+            .collect();
+        let placed = surfaces::expand(
+            &wanted,
+            &self.ctx.outputs,
+            self.ctx.compositor.focused_output.as_deref(),
+            &pinned,
+        );
+        let current: BTreeMap<SurfaceKey, Placed> = self
+            .open
+            .iter()
+            .map(|(k, o)| (k.clone(), o.placed.clone()))
+            .collect();
+        let steps = surfaces::plan(&current, &placed);
+        let tasks: Vec<Task<Message>> = steps.into_iter().filter_map(|s| self.step(s)).collect();
+        Task::batch(tasks)
+    }
+
+    fn output_option(&self, output: &Option<String>) -> OutputOption {
+        match output {
+            None => OutputOption::Active,
+            Some(name) => match self.outputs.iter().find(|(_, n)| *n == name) {
+                Some((global, _)) => OutputOption::GlobalName(*global),
+                None => OutputOption::OutputName(name.clone()),
+            },
+        }
+    }
+
+    fn step(&mut self, step: Step) -> Option<Task<Message>> {
+        match step {
+            Step::Close(key) => {
+                let open = self.open.remove(&key)?;
+                self.by_id.remove(&open.id);
+                tracing::debug!("close {key}");
+                Some(iced::window::close(open.id))
+            }
+            Step::Change(key, from, to) => {
+                let id = self.open.get(&key)?.id;
+                let mut tasks = Vec::new();
+                if from.anchor != to.anchor || from.size != to.size {
+                    tasks.push(Task::done(Message::LayoutChange {
+                        id,
+                        anchor: to.anchor,
+                        size: to.size,
+                    }));
+                }
+                if from.layer != to.layer {
+                    tasks.push(Task::done(Message::LayerChange { id, layer: to.layer }));
+                }
+                if from.margin != to.margin {
+                    tasks.push(Task::done(Message::MarginChange {
+                        id,
+                        margin: to.margin.unwrap_or_default(),
+                    }));
+                }
+                if from.exclusive_zone != to.exclusive_zone {
+                    tasks.push(Task::done(Message::ExclusiveZoneChange {
+                        id,
+                        zone_size: to.exclusive_zone.unwrap_or(0),
+                    }));
+                }
+                if from.keyboard != to.keyboard {
+                    tasks.push(Task::done(Message::KeyboardInteractivityChange {
+                        id,
+                        keyboard_interactivity: to.keyboard,
+                    }));
+                }
+                if let Some(open) = self.open.get_mut(&key) {
+                    open.placed.kind = Kind::Layer(to);
+                }
+                Some(Task::batch(tasks))
+            }
+            Step::Open(key, placed) => {
+                let id = Id::unique();
+                let task = match &placed.kind {
+                    Kind::Layer(spec) => Task::done(Message::NewLayerShell {
+                        settings: NewLayerShellSettings {
+                            size: spec.size,
+                            layer: spec.layer,
+                            anchor: spec.anchor,
+                            exclusive_zone: spec.exclusive_zone,
+                            margin: spec.margin,
+                            keyboard_interactivity: spec.keyboard,
+                            output_option: self.output_option(&key.output),
+                            events_transparent: spec.events_transparent,
+                            namespace: Some(placed.namespace.clone()),
+                            ..Default::default()
+                        },
+                        id,
+                    }),
+                    Kind::Popup(pop) => {
+                        let parent = SurfaceKey {
+                            panel: key.panel,
+                            key: pop.parent.clone(),
+                            output: key.output.clone(),
+                        };
+                        let parent = self.open.get(&parent)?.id;
+                        let (x, y, w, h) = pop.anchor_rect;
+                        Task::done(Message::NewPopUp {
+                            settings: IcedNewPopupSettings::new(
+                                parent,
+                                PixelSize::px(pop.width, pop.height),
+                                Position::new(x, y),
+                                PixelSize::px(w.max(1), h.max(1)),
+                            ),
+                            id,
+                        })
+                    }
+                };
+                tracing::debug!("open {key} as {}", placed.namespace);
+                self.by_id.insert(id, key.clone());
+                self.open.insert(key, Open { id, placed });
+                Some(task)
+            }
+        }
+    }
+
+    fn view(&self, id: Id) -> Element<'_, Message> {
+        let Some(key) = self.by_id.get(&id) else {
+            return iced::widget::Space::new().into();
+        };
+        let Some(i) = self.panels.iter().position(|p| p.name() == key.panel) else {
+            return iced::widget::Space::new().into();
+        };
+        self.panels[i]
+            .view(key, &self.ctx)
+            .map(move |m| Message::Panel(i, m))
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            Subscription::run_with(self.options.config.clone(), |p| config::watch::watch(p.clone()))
+                .map(Message::Config),
+            Subscription::run(compositor::events).map(Message::Compositor),
+            Subscription::run_with(self.options.socket.clone(), |p| server::serve(p.clone()))
+                .map(Message::Ipc),
+            self.shell_events.listen().map(Message::Wayland),
+            iced::window::close_events().map(Message::Closed),
+        ];
+        for (i, p) in self.panels.iter().enumerate() {
+            if self.enabled[i] {
+                subs.push(
+                    p.subscription(&self.ctx)
+                        .with(i)
+                        .map(|(i, m)| Message::Panel(i, m)),
+                );
+            }
+        }
+        Subscription::batch(subs)
+    }
+}
