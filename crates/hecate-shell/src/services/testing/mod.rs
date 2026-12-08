@@ -1,0 +1,121 @@
+//! Test support: one private D-Bus daemon for the whole test binary, standing in for both the
+//! session and the system bus, and a temporary cache/state/runtime home.
+//!
+//! Tests that need it call [`bus`]; it returns `None` (and the test returns early, saying so)
+//! where no `dbus-daemon` is installed, so the crate's tests still run in a bare build sandbox.
+//! Every service is one instance per process, so each service has one test that walks through
+//! its cases in order.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+
+pub struct Bus {
+    pub address: String,
+    pub home: PathBuf,
+    _daemon: Child,
+    _dir: tempfile::TempDir,
+}
+
+const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=@DIR@</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
+fn find(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .chain([PathBuf::from("/usr/bin"), PathBuf::from("/run/current-system/sw/bin")])
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+}
+
+fn start() -> Option<Bus> {
+    let daemon = find("dbus-daemon")?;
+    let dir = tempfile::tempdir().ok()?;
+    let config = dir.path().join("bus.conf");
+    std::fs::write(&config, CONFIG.replace("@DIR@", &dir.path().to_string_lossy())).ok()?;
+    let mut child = Command::new(daemon)
+        .arg(format!("--config-file={}", config.display()))
+        .args(["--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    use std::io::Read;
+    while out.read(&mut byte).ok()? == 1 && byte[0] != b'\n' {
+        buf.push(byte[0]);
+    }
+    let address = String::from_utf8(buf).ok()?;
+    let home = dir.path().join("home");
+    for d in ["cache", "state", "config", "run"] {
+        std::fs::create_dir_all(home.join(d)).ok()?;
+    }
+    // SAFETY: set once, before any service or bus connection exists (the first call of
+    // `bus()` in the test binary, under the OnceLock); nothing else in the tests sets them.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address);
+        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &address);
+        std::env::set_var("XDG_CACHE_HOME", home.join("cache"));
+        std::env::set_var("XDG_STATE_HOME", home.join("state"));
+        std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+    }
+    Some(Bus {
+        address,
+        home,
+        _daemon: child,
+        _dir: dir,
+    })
+}
+
+/// The test bus, or `None` without a `dbus-daemon`.
+pub fn bus() -> Option<&'static Bus> {
+    static BUS: OnceLock<Option<Bus>> = OnceLock::new();
+    let bus = BUS.get_or_init(start).as_ref();
+    if bus.is_none() {
+        eprintln!("no dbus-daemon: skipping a D-Bus test");
+    }
+    bus
+}
+
+/// A client connection to the test bus.
+pub async fn client(bus: &Bus) -> zbus::Connection {
+    zbus::connection::Builder::address(bus.address.as_str())
+        .expect("address")
+        .build()
+        .await
+        .expect("connect to the test bus")
+}
+
+/// A connection that serves fakes and owns `names`.
+pub async fn peer(bus: &Bus, names: &[&str]) -> zbus::Connection {
+    let conn = client(bus).await;
+    for n in names {
+        conn.request_name(*n).await.expect("own a fake's name");
+    }
+    conn
+}
+
+/// Wait for a file to exist (written off-thread), up to 5 s.
+pub async fn wait_file(path: &Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}

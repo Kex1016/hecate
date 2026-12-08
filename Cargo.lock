@@ -1577,7 +1577,9 @@ dependencies = [
  "hecate-ipc",
  "iced",
  "iced_exwlshell",
+ "libc",
  "notify",
+ "png",
  "schemars",
  "serde",
  "serde_json",
@@ -1587,6 +1589,9 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus",
 ]
 
 [[package]]
@@ -4227,6 +4232,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
