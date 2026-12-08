@@ -1026,7 +1026,7 @@ fn meters_window<'a>(v: &V<'a>) -> El<'a> {
 }
 
 /// The last `n` of `values`, zeros in front, each over the larger of its max and 32 kB/s.
-fn tail(values: &[f64], n: usize) -> Vec<f32> {
+pub(super) fn tail(values: &[f64], n: usize) -> Vec<f32> {
     let max = values.iter().copied().fold(32_000., f64::max);
     let v = &values[values.len().saturating_sub(n)..];
     std::iter::repeat_n(0., n - v.len())
