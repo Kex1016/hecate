@@ -7,6 +7,7 @@
 //! hecate-shell msg --targets           list the old IPC targets and their functions
 //! hecate-shell msg --native            list the targets the running native shell answers
 //! hecate-shell panels                  list the names `nativeShell.panels` takes
+//! hecate-shell greeter                 hecate-greetd's login screen (hecate-greetd starts it)
 //! hecate-shell config path|check [file]|schema|get <key>|set <key> <value>
 //! ```
 
@@ -21,13 +22,20 @@ const USAGE: &str = "usage:
   hecate-shell msg <target> <function> [args...]
   hecate-shell msg --targets | --native
   hecate-shell panels
+  hecate-shell greeter                   hecate-greetd's login screen (hecate-greetd ui starts it)
   hecate-shell config path | check [file] | schema | get <key> | set <key> <value>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] | ["run"] => run(),
+        [] | ["run"] => run(core::Options::default()),
+        ["greeter"] => run(core::Options {
+            // Its own socket: `hecate-greetd preview` runs it next to the session's shell.
+            socket: ipc::socket_path().with_file_name("hecate-shell-greeter.sock"),
+            panels: Some(vec![hecate_shell::panels::lock::greeter::NAME.to_owned()]),
+            ..core::Options::default()
+        }),
         ["msg", "--targets"] => {
             for t in targets::TARGETS {
                 let panel = t
@@ -84,7 +92,7 @@ fn fail(msg: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run() -> ExitCode {
+fn run(options: core::Options) -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("HECATE_SHELL_LOG")
@@ -92,7 +100,7 @@ fn run() -> ExitCode {
         )
         .with_writer(std::io::stderr)
         .init();
-    match core::run(core::Options::default()) {
+    match core::run(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(&e.to_string()),
     }

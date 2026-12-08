@@ -56,6 +56,9 @@ pub enum Message {
 pub struct Options {
     pub config: PathBuf,
     pub socket: PathBuf,
+    /// The panels switched on, over `$HECATE_SHELL_PANELS` and the config (`hecate-shell
+    /// greeter` runs the greeter alone).
+    pub panels: Option<Vec<String>>,
 }
 
 impl Default for Options {
@@ -63,6 +66,7 @@ impl Default for Options {
         Options {
             config: config::path(),
             socket: crate::ipc::socket_path(),
+            panels: None,
         }
     }
 }
@@ -230,12 +234,14 @@ impl Shell {
     fn new(options: Options, shell_events: ShellReceiver) -> (Shell, Task<Message>) {
         // The config arrives from the watch's first load; until then, the defaults.
         let store = Store::defaults(options.config.clone());
-        let panels_override = std::env::var(PANELS_ENV).ok().map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
+        let panels_override = options.panels.clone().or_else(|| {
+            std::env::var(PANELS_ENV).ok().map(|v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
         });
         let ctx = Ctx::new(store.config().clone());
         let panels = crate::panels::all();

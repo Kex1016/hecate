@@ -223,6 +223,7 @@ fn press(key: Key, text: Option<&str>) -> Message {
         key,
         text: text.map(Into::into),
         modifiers: Modifiers::empty(),
+        repeat: false,
     })
 }
 
@@ -354,6 +355,7 @@ fn key_presses_never_print_what_was_typed() {
         key: Key::Character("s".into()),
         text: Some("s".into()),
         modifiers: Modifiers::empty(),
+        repeat: false,
     };
     let shown = format!("{:?}", Message::Key(k));
     assert!(!shown.contains('s') || !shown.contains("\"s\""), "{shown}");

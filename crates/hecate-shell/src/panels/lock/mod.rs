@@ -17,6 +17,7 @@
 //! IPC: `lock activate`, `lock focus`; shortcuts `lock`, `lockFocus`.
 
 pub mod auth;
+pub mod greeter;
 pub mod idle;
 pub mod pam;
 pub mod secret;
@@ -50,6 +51,8 @@ pub const FINGER_TRIES: u32 = 5;
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(KeyPress),
+    /// A key let go (the greeter tells a held key from a new press by it).
+    KeyUp(Key),
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
     Auth(u64, auth::Event),
@@ -68,6 +71,10 @@ pub enum Message {
     Logind(sleep::Sleep),
     /// Retry the fingerprint after a failure.
     FingerRetry(u64),
+    /// A user chip was clicked (the greeter's; the lock shows none).
+    PickUser(String),
+    /// A session chip was clicked (the greeter's).
+    PickSession(String),
 }
 
 /// The fingerprint conversation.
@@ -430,6 +437,10 @@ impl Lock {
                 })
                 .unwrap_or_default(),
             reduced_motion: common::reduced_motion(ctx),
+            users: Vec::new(),
+            sessions: Vec::new(),
+            leaving: false,
+            unveiled: false,
         }
     }
 }
@@ -609,6 +620,8 @@ impl Panel for Lock {
                 task
             }
             Message::Logind(sleep::Sleep::Woke) => Task::none(),
+            // The greeter's chips; the lock has none.
+            Message::PickUser(_) | Message::PickSession(_) | Message::KeyUp(_) => Task::none(),
         }
     }
 

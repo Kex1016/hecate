@@ -55,6 +55,11 @@ pub const NATIVE_ONLY: &[PanelName] = &[
         "(Brightness' target and shortcuts, a service)",
         "N4",
     ),
+    p(
+        "greeter",
+        "(hecate-greetd's login screen; `hecate-shell greeter` runs it alone)",
+        "N14",
+    ),
 ];
 
 pub fn known(name: &str) -> bool {
