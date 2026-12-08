@@ -304,13 +304,18 @@ struct KeyStream {
 
 impl KeyStream {
     fn open(f: &mut Fixture, name: &str) -> Self {
+        Self::open_request(f, name, "key_stream")
+    }
+
+    /// A socket of its own, switched to `request`'s stream.
+    fn open_request(f: &mut Fixture, name: &str, request: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("hecate-keys-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ipc.sock");
         crate::ipc::IpcServer::listen(f.hecate(), path.clone()).unwrap();
         let mut sock = UnixStream::connect(&path).unwrap();
         sock.set_nonblocking(true).unwrap();
-        sock.write_all(b"\"key_stream\"\n").unwrap();
+        sock.write_all(format!("\"{request}\"\n").as_bytes()).unwrap();
         let mut stream = KeyStream {
             sock,
             buf: Vec::new(),
@@ -406,6 +411,55 @@ fn key_stream_does_not_report_the_release_of_a_key_pressed_while_locked() {
         "unlocked keys are reported"
     );
     assert_eq!(keys.next(&mut f).unwrap()["pressed"], false);
+}
+
+/// The next `LockChanged` on an event stream, if one comes.
+fn next_lock_changed(f: &mut Fixture, events: &mut KeyStream) -> Option<bool> {
+    while let Some(e) = events.next(f) {
+        if let Some(l) = e.get("LockChanged") {
+            return l["locked"].as_bool();
+        }
+    }
+    None
+}
+
+/// The session lock is announced on the event stream, whoever holds it, and is part of the full
+/// state a stream starts with, so shells hide what must not show through the lock (R4 #4, #16).
+#[test]
+fn the_event_stream_says_when_the_session_locks_and_unlocks() {
+    let (mut f, _) = setup();
+    let mut events = KeyStream::open_request(&mut f, "lock-events", "event_stream");
+    assert_eq!(
+        next_lock_changed(&mut f, &mut events),
+        Some(false),
+        "the full state says unlocked"
+    );
+
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    assert_eq!(next_lock_changed(&mut f, &mut events), Some(true), "locked");
+
+    // (A new listener replaces the server, and with it the first stream.)
+    drop(events);
+    let mut late = KeyStream::open_request(&mut f, "lock-events-late", "event_stream");
+    assert_eq!(
+        next_lock_changed(&mut f, &mut late),
+        Some(true),
+        "a stream opened while locked starts locked"
+    );
+
+    let lock = f.client(locker).state.session_lock.take().unwrap();
+    lock.unlock_and_destroy();
+    f.double_roundtrip(locker);
+    // A stream that starts between two changes may hear `true` again first.
+    let mut after = next_lock_changed(&mut f, &mut late);
+    while after == Some(true) {
+        after = next_lock_changed(&mut f, &mut late);
+    }
+    assert_eq!(after, Some(false), "unlocked");
 }
 
 /// R4 #2: nor the admin password typed into the polkit dialog.

@@ -31,6 +31,7 @@ struct Snapshot {
     focused_window: Option<u64>,
     focused_output: Option<String>,
     layouts: String,
+    locked: bool,
 }
 
 struct IpcClient {
@@ -432,6 +433,9 @@ impl State {
             Event::KeyboardLayoutsChanged {
                 keyboard_layouts: self.ipc_keyboard_layouts(),
             },
+            Event::LockChanged {
+                locked: self.hecate.wm.is_locked(),
+            },
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -459,6 +463,7 @@ impl State {
             focused_window: self.focused_window().map(|w| crate::wm::WindowExt::wid(&w)),
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
+            locked: self.hecate.wm.is_locked(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();
         if now == server.last {
@@ -488,6 +493,9 @@ impl State {
             events.push(Event::KeyboardLayoutSwitched {
                 idx: layouts.current_idx,
             });
+        }
+        if now.locked != server.last.locked {
+            events.push(Event::LockChanged { locked: now.locked });
         }
         server.last = now;
         let ids: Vec<u64> = server
