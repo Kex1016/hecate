@@ -34,7 +34,7 @@ impl V<'_> {
         f.contains("ap") || f.contains("AP")
     }
 
-    fn clock(&self, ms: time::Ms) -> String {
+    pub fn clock(&self, ms: time::Ms) -> String {
         Local::at(ms).hhmm(self.h12())
     }
 
@@ -75,7 +75,7 @@ impl V<'_> {
         narration::line(&self.now, &facts)
     }
 
-    fn player(&self) -> Option<&mpris::Player> {
+    pub fn player(&self) -> Option<&mpris::Player> {
         self.w.data.mpris.as_ref().and_then(|m| m.active())
     }
 }
@@ -155,7 +155,10 @@ pub fn view<'a>(v: &V<'a>, key: &str, free: bool, clearing: bool) -> Option<El<'
         ("repos", false) => repos_window(v),
         ("updates", true) => updates_free(v, clearing),
         ("updates", false) => updates_window(v),
-        _ => return None,
+        _ => {
+            return super::claude_views::view(v, key, free, clearing)
+                .or_else(|| super::apple_views::view(v, key, free, clearing));
+        }
     };
     Some(e)
 }
@@ -876,7 +879,7 @@ fn mm_ss(us: i64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn cover<'a>(v: &V<'a>, side: f32) -> El<'a> {
+pub fn cover<'a>(v: &V<'a>, side: f32) -> El<'a> {
     let handle = v
         .player()
         .and_then(|p| v.w.data.art.get(&p.track.art_url))

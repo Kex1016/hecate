@@ -46,5 +46,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(widgets::Widgets::default()),
         Box::new(claude::ClaudeSessions::default()),
         Box::new(claude::ClaudeAsk::default()),
+        Box::new(claude::ClaudeFailToast::default()),
     ]
 }

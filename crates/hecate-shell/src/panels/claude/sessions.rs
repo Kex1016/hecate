@@ -39,6 +39,8 @@ use crate::services::{self, Handle};
 const LEFT: f32 = 60.;
 const TOP: f32 = 30.;
 const WIDTH: f32 = 620.;
+/// How tall the Claude toast stack is now, for the failed-command toast to sit under.
+pub static TOASTS_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Room around each toast for the pixelate margin.
 const PAD: f32 = 12.;
 /// A key answers only this long after the request on screen changed, so a keystroke meant for
@@ -858,6 +860,14 @@ impl Panel for ClaudeSessions {
         // a fullscreen window on this output hides the toasts; the bar's count says what waits
         let hidden =
             crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
+        TOASTS_HEIGHT.store(
+            if self.toasts.any() && !hidden {
+                self.toasts_height().ceil() as u32 + 8
+            } else {
+                0
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if self.toasts.any() && !hidden {
             out.push(
                 Surface::layer(
