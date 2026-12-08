@@ -460,6 +460,15 @@ Singleton {
                 property string statusText: "" // "" = "Locked", like the lock screen
             }
 
+            // ── the native shell ─────────────────────────────────────────────────────────
+            // The move to the native shell (hecate-shell), one panel at a time: a panel named
+            // here is drawn by hecate-shell and skipped by this shell (PanelLoader's `panel`).
+            // `hecate-shell panels` lists the names.
+
+            property JsonObject native: JsonObject {
+                property list<string> panels: []
+            }
+
             // ── Legacy sections ──────────────────────────────────────────────────────────
             // Whole sections that belong to modules being deleted or rebuilt. None of them is
             // a setting any more.

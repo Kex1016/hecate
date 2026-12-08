@@ -1,0 +1,224 @@
+//! The contract between the core and a panel (or a service that answers IPC).
+//!
+//! A panel is plain state with typed messages. The core owns the event loop, the surfaces,
+//! the config and the compositor state; a panel gets them through [`Ctx`], says which
+//! surfaces it wants ([`Panel::surfaces`]), draws each one ([`Panel::view`]) and answers its
+//! IPC targets and shortcuts. [`Erased`] lets the core hold panels of different message types
+//! in one list.
+
+use std::any::Any;
+use std::collections::BTreeSet;
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use iced::{Element, Subscription, Task};
+
+use super::surfaces::{Surface, SurfaceKey};
+use crate::config::Config;
+use crate::ipc::Checked;
+use crate::ipc::compositor;
+
+/// What every panel can read.
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    pub config: Arc<Config>,
+    pub compositor: compositor::State,
+    /// Every output's name, from Wayland (works on any compositor).
+    pub outputs: BTreeSet<String>,
+}
+
+impl Ctx {
+    pub fn new(config: Arc<Config>) -> Ctx {
+        Ctx {
+            config,
+            compositor: compositor::State::default(),
+            outputs: BTreeSet::new(),
+        }
+    }
+}
+
+/// Things that happen to every panel.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// The config changed on disk (`Ctx::config` is already the new one).
+    Config,
+    /// The panel was switched on (listed in `native.panels`) or off. Off is the last thing a
+    /// panel hears until it is switched on again; its surfaces close after.
+    Enabled(bool),
+    /// A compositor event (`Ctx::compositor` already has it folded in).
+    Compositor(Arc<hecate_ipc::Event>),
+    /// Outputs came or went (`Ctx::outputs`).
+    Outputs,
+}
+
+/// What a panel does with an IPC call.
+pub enum Answer<M> {
+    /// Not this panel's target or function.
+    Pass,
+    /// Done: the return value (`None` for void) and any work to run.
+    Done(Result<Option<String>, String>, Task<M>),
+}
+
+impl<M> Answer<M> {
+    pub fn ok(task: Task<M>) -> Answer<M> {
+        Answer::Done(Ok(None), task)
+    }
+
+    pub fn value(v: impl ToString) -> Answer<M> {
+        Answer::Done(Ok(Some(v.to_string())), Task::none())
+    }
+}
+
+pub trait Panel: 'static {
+    type Message: Clone + Debug + Send + 'static;
+
+    /// The name in `native.panels` (see [`super::panels::PANELS`]).
+    fn name(&self) -> &'static str;
+
+    /// Which surfaces it wants now. Called after every update.
+    fn surfaces(&self, _ctx: &Ctx) -> Vec<Surface> {
+        Vec::new()
+    }
+
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Self::Message>;
+
+    fn update(&mut self, message: Self::Message, ctx: &Ctx) -> Task<Self::Message>;
+
+    fn event(&mut self, _event: &Event, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    fn subscription(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
+        Subscription::none()
+    }
+
+    /// The old IPC targets it answers, from [`crate::ipc::targets::TARGETS`].
+    fn targets(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// A call to one of its targets, already checked against the target's signature.
+    fn ipc(&mut self, _call: &Checked, _ctx: &Ctx) -> Answer<Self::Message> {
+        Answer::Pass
+    }
+
+    /// The `shortcut` target's names it answers (what the binds call, e.g. `barToggle`).
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// `shortcut press|release|trigger <name>` (trigger is a press then a release).
+    fn shortcut(&mut self, _name: &str, _pressed: bool, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
+}
+
+/// A panel message with its type erased, so every panel shares the app's message type.
+pub struct AnyMessage(Box<dyn DynMessage>);
+
+trait DynMessage: Send {
+    fn clone_box(&self) -> Box<dyn DynMessage>;
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+    fn debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result;
+}
+
+impl<T: Clone + Debug + Send + 'static> DynMessage for T {
+    fn clone_box(&self) -> Box<dyn DynMessage> {
+        Box::new(self.clone())
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+
+    fn debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(self, f)
+    }
+}
+
+impl AnyMessage {
+    pub fn new<T: Clone + Debug + Send + 'static>(m: T) -> AnyMessage {
+        AnyMessage(Box::new(m))
+    }
+
+    fn downcast<T: 'static>(self) -> Option<T> {
+        self.0.into_any().downcast::<T>().ok().map(|b| *b)
+    }
+}
+
+impl Clone for AnyMessage {
+    fn clone(&self) -> Self {
+        AnyMessage(self.0.clone_box())
+    }
+}
+
+impl Debug for AnyMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.debug(f)
+    }
+}
+
+/// A panel as the core holds it.
+pub trait Erased {
+    fn name(&self) -> &'static str;
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface>;
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, AnyMessage>;
+    fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage>;
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage>;
+    fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
+    fn targets(&self) -> &'static [&'static str];
+    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage>;
+    fn shortcuts(&self) -> &'static [&'static str];
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<AnyMessage>;
+}
+
+impl<P: Panel> Erased for P {
+    fn name(&self) -> &'static str {
+        Panel::name(self)
+    }
+
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        Panel::surfaces(self, ctx)
+    }
+
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, AnyMessage> {
+        Panel::view(self, surface, ctx).map(AnyMessage::new)
+    }
+
+    fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage> {
+        match message.downcast::<P::Message>() {
+            Some(m) => Panel::update(self, m, ctx).map(AnyMessage::new),
+            None => {
+                tracing::error!("{}: a message of another panel's type", Panel::name(self));
+                Task::none()
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage> {
+        Panel::event(self, event, ctx).map(AnyMessage::new)
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
+        Panel::subscription(self, ctx).map(AnyMessage::new)
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        Panel::targets(self)
+    }
+
+    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage> {
+        match Panel::ipc(self, call, ctx) {
+            Answer::Pass => Answer::Pass,
+            Answer::Done(r, task) => Answer::Done(r, task.map(AnyMessage::new)),
+        }
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        Panel::shortcuts(self)
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<AnyMessage> {
+        Panel::shortcut(self, name, pressed, ctx).map(AnyMessage::new)
+    }
+}
