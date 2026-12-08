@@ -1,0 +1,770 @@
+//! `session`: the session menu (`./session.sh` in a pine window over the heavy veil), the QML
+//! shell's `SessionScreen` + `BootWindowsDialog`. Choose with the arrow keys and Enter, or the
+//! key beside the row; Esc or a click outside cancels. Log out, reboot, shut down and firmware
+//! settings ask first while a package manager or a download runs.
+
+use haiiro_iced::iced;
+use haiiro_iced::text::seg;
+use haiiro_iced::tokens::{BAR_HEIGHT, LINE};
+use haiiro_iced::{Frame, Ink, InkButton, ListRow, Pixelate, PromptLine, TextInput, hint, hr, keycap};
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
+use iced::{Alignment, Element, Length, Subscription, Task, event};
+
+use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
+use crate::ipc::Checked;
+use crate::panels::common;
+use crate::panels::launcher::apps;
+
+pub const PASSWORD: &str = "session-boot-password";
+
+/// One choice of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Lock,
+    Sleep,
+    Logout,
+    Hibernate,
+    Reboot,
+    Shutdown,
+    Windows,
+    Firmware,
+}
+
+pub struct Item {
+    pub choice: Choice,
+    pub text: &'static str,
+    pub key: &'static str,
+    pub ink: Ink,
+    /// Asks first while something that would be interrupted runs.
+    pub warn: bool,
+    /// A rule above it.
+    pub rule: bool,
+}
+
+const fn item(
+    choice: Choice,
+    text: &'static str,
+    key: &'static str,
+    ink: Ink,
+    warn: bool,
+    rule: bool,
+) -> Item {
+    Item {
+        choice,
+        text,
+        key,
+        ink,
+        warn,
+        rule,
+    }
+}
+
+pub const ITEMS: &[Item] = &[
+    item(Choice::Lock, "lock", "l", Ink::Text, false, false),
+    item(Choice::Sleep, "sleep", "s", Ink::Text, false, false),
+    item(Choice::Logout, "log out", "o", Ink::Text, true, false),
+    item(Choice::Hibernate, "hibernate", "h", Ink::Text, false, false),
+    item(Choice::Reboot, "reboot", "r", Ink::Gold, true, true),
+    item(Choice::Shutdown, "shut down", "p", Ink::Love, true, false),
+    item(Choice::Windows, "boot windows", "w", Ink::Iris, false, false),
+    item(
+        Choice::Firmware,
+        "firmware settings",
+        "f",
+        Ink::Muted,
+        true,
+        false,
+    ),
+];
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Key(Key, keyboard::Modifiers, bool),
+    Hover(usize),
+    Choose(usize),
+    Confirm,
+    Refuse,
+    Close,
+    Closed,
+    Warnings(bool, bool),
+    /// The boot-to-Windows dialog.
+    Password(String),
+    BootSubmit,
+    BootCancel,
+    BootDone(Result<(), String>),
+    BootClosed,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Boot {
+    pub open: bool,
+    pub password: String,
+    pub busy: bool,
+    pub error: String,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub open: bool,
+    mapped: bool,
+    pub current: usize,
+    /// The choice waiting for a yes or no; `last_pending` keeps its words while the warning
+    /// pixelates out.
+    pub pending: Option<Choice>,
+    last_pending: Option<Choice>,
+    pub package_manager: bool,
+    pub download: bool,
+    pub boot: Boot,
+    boot_mapped: bool,
+}
+
+impl Session {
+    fn set_open(&mut self, open: bool) -> Task<Message> {
+        if open == self.open {
+            return Task::none();
+        }
+        self.open = open;
+        if !open {
+            self.pending = None;
+            return Task::none();
+        }
+        self.mapped = true;
+        self.current = 0;
+        self.pending = None;
+        self.boot = Boot::default();
+        self.package_manager = false;
+        self.download = false;
+        Task::perform(warnings(), |(p, d)| Message::Warnings(p, d))
+    }
+
+    fn warned(&self) -> bool {
+        self.package_manager || self.download
+    }
+
+    fn choose(&mut self, index: usize, ctx: &Ctx) -> Task<Message> {
+        let Some(it) = ITEMS.get(index) else {
+            return Task::none();
+        };
+        self.current = index;
+        if it.choice == Choice::Windows {
+            self.boot = Boot {
+                open: true,
+                ..Boot::default()
+            };
+            self.boot_mapped = true;
+            return common::focus(PASSWORD);
+        }
+        if it.warn && self.warned() {
+            self.pending = Some(it.choice);
+            self.last_pending = Some(it.choice);
+            return Task::none();
+        }
+        run(it.choice, ctx);
+        self.set_open(false)
+    }
+
+    fn confirm(&mut self, ctx: &Ctx) -> Task<Message> {
+        if let Some(choice) = self.pending.take() {
+            run(choice, ctx);
+            return self.set_open(false);
+        }
+        Task::none()
+    }
+
+    fn key(&mut self, key: Key, captured: bool, ctx: &Ctx) -> Task<Message> {
+        if !self.open {
+            return Task::none();
+        }
+        if self.boot.open {
+            // the password field has the keys; Esc cancels
+            if matches!(key, Key::Named(Named::Escape)) {
+                return self.update(Message::BootCancel, ctx);
+            }
+            return Task::none();
+        }
+        if captured {
+            return Task::none();
+        }
+        if self.pending.is_some() {
+            return match key.as_ref() {
+                Key::Character("y") | Key::Named(Named::Enter) => self.confirm(ctx),
+                Key::Character("n") | Key::Named(Named::Escape) => {
+                    self.pending = None;
+                    Task::none()
+                }
+                _ => Task::none(),
+            };
+        }
+        let n = ITEMS.len();
+        match key.as_ref() {
+            Key::Named(Named::Escape) => self.set_open(false),
+            Key::Named(Named::ArrowDown) | Key::Character("j") => {
+                self.current = (self.current + 1) % n;
+                Task::none()
+            }
+            Key::Named(Named::ArrowUp) | Key::Character("k") => {
+                self.current = (self.current + n - 1) % n;
+                Task::none()
+            }
+            Key::Named(Named::Tab) => {
+                self.current = (self.current + 1) % n;
+                Task::none()
+            }
+            Key::Named(Named::Enter) => self.choose(self.current, ctx),
+            Key::Character(c) => match ITEMS.iter().position(|i| i.key == c.to_lowercase()) {
+                Some(hit) => self.choose(hit, ctx),
+                None => Task::none(),
+            },
+            _ => Task::none(),
+        }
+    }
+}
+
+/// `SessionWarnings.qml`: is a package manager or a download running?
+async fn warnings() -> (bool, bool) {
+    let ok = |script: &'static str| async move {
+        let fut = tokio::process::Command::new("bash")
+            .args(["-c", script])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        crate::services::hub::runtime()
+            .spawn(fut)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|s| s.success())
+    };
+    let p = ok("pidof yay paru dnf zypper apt apx xbps snap apk yum epsi pikman nix nixos-rebuild || ls /var/lib/pacman/db.lck").await;
+    let d = ok("pidof curl wget aria2c yt-dlp || ls ~/Downloads | grep -E '\\.crdownload$|\\.part$'").await;
+    (p, d)
+}
+
+/// `Session.qml`'s functions.
+pub fn run(choice: Choice, ctx: &Ctx) {
+    let windows: Vec<u64> = ctx.compositor.windows.iter().map(|w| w.id).collect();
+    match choice {
+        Choice::Lock => apps::spawn(&[
+            "hecate-shell".into(),
+            "msg".into(),
+            "lock".into(),
+            "activate".into(),
+        ]),
+        Choice::Sleep => apps::sh("systemctl suspend || loginctl suspend"),
+        Choice::Hibernate => apps::sh("systemctl hibernate || loginctl hibernate"),
+        Choice::Logout => close_all_then(windows, None),
+        Choice::Shutdown => close_all_then(windows, Some("systemctl poweroff || loginctl poweroff")),
+        Choice::Reboot => close_all_then(windows, Some("reboot || loginctl reboot")),
+        Choice::Firmware => close_all_then(
+            windows,
+            Some("systemctl reboot --firmware-setup || loginctl reboot --firmware-setup"),
+        ),
+        Choice::Windows => {}
+    }
+}
+
+/// Asks every window to close (`closeAllWindows`), then runs `then`, or ends the hecate
+/// session when it is `None`.
+fn close_all_then(windows: Vec<u64>, then: Option<&'static str>) {
+    crate::services::hub::runtime().spawn(async move {
+        use crate::ipc::compositor;
+        for id in windows {
+            let _ = compositor::request(hecate_ipc::Request::Action {
+                action: serde_json::json!("close"),
+                target: Some(hecate_ipc::Selector::Id(id)),
+            })
+            .await;
+        }
+        match then {
+            Some(cmd) => apps::sh(cmd),
+            None => {
+                if compositor::action(serde_json::json!("exit")).await.is_err() {
+                    apps::spawn(&["hecate".into(), "msg".into(), "exit".into()]);
+                }
+            }
+        }
+    });
+}
+
+/// The boot-to-Windows script as root: `sudo -S -k`, the password on stdin, the user's PATH.
+async fn boot_windows(script: String, password: String) -> Result<(), String> {
+    let fut = async move {
+        use tokio::io::AsyncWriteExt;
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut child = tokio::process::Command::new("sudo")
+            .args(["-S", "-k", "-p", "", "env", &format!("PATH={path}"), &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut line = password;
+            line.push('\n');
+            let _ = stdin.write_all(line.as_bytes()).await;
+            // SAFETY: zeroing keeps the string valid UTF-8.
+            unsafe { line.as_bytes_mut().fill(0) };
+        }
+        let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        Err(boot_error(&text, &script, out.status.code()))
+    };
+    crate::services::hub::runtime()
+        .spawn(fut)
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+/// What the dialog says when the script failed.
+pub fn boot_error(out: &str, script: &str, code: Option<i32>) -> String {
+    let lower = out.to_lowercase();
+    if ["incorrect password", "try again", "no password was provided"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
+        return "Wrong password.".into();
+    }
+    if lower.contains("command not found") || lower.contains("no such file") {
+        return format!("{script} doesn't exist.");
+    }
+    out.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_owned())
+        .unwrap_or_else(|| format!("Failed (exit code {}).", code.unwrap_or(-1)))
+}
+
+fn expand_home(path: &str) -> String {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", std::env::var("HOME").unwrap_or_default())
+        }
+        _ => path.to_owned(),
+    }
+}
+
+fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        }
+        _ => None,
+    }
+}
+
+impl Panel for Session {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "session"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        if !self.mapped {
+            return vec![];
+        }
+        let keyboard = if self.open {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
+        vec![Surface::layer(
+            "main",
+            On::Focused,
+            common::fullscreen(Layer::Overlay, keyboard, BAR_HEIGHT as i32),
+        )]
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        view(self, ctx)
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Key(key, _, captured) => self.key(key, captured, ctx),
+            Message::Hover(i) => {
+                self.current = i;
+                Task::none()
+            }
+            Message::Choose(i) => self.choose(i, ctx),
+            Message::Confirm => self.confirm(ctx),
+            Message::Refuse => {
+                self.pending = None;
+                Task::none()
+            }
+            Message::Close => self.set_open(false),
+            Message::Closed => {
+                if !self.open {
+                    self.mapped = false;
+                    self.boot_mapped = false;
+                }
+                Task::none()
+            }
+            Message::Warnings(p, d) => {
+                self.package_manager = p;
+                self.download = d;
+                Task::none()
+            }
+            Message::Password(p) => {
+                self.boot.password = p;
+                Task::none()
+            }
+            Message::BootSubmit => {
+                if self.boot.busy || self.boot.password.is_empty() {
+                    return Task::none();
+                }
+                self.boot.error.clear();
+                self.boot.busy = true;
+                let password = std::mem::take(&mut self.boot.password);
+                let script = expand_home(&ctx.config.apps.boot_windows);
+                Task::perform(boot_windows(script, password), Message::BootDone)
+            }
+            Message::BootDone(result) => {
+                self.boot.busy = false;
+                match result {
+                    // rebooting
+                    Ok(()) => Task::none(),
+                    Err(e) => {
+                        self.boot.error = e.replace(
+                            &expand_home(&ctx.config.apps.boot_windows),
+                            &ctx.config.apps.boot_windows,
+                        );
+                        common::focus(PASSWORD)
+                    }
+                }
+            }
+            Message::BootCancel => {
+                if !self.boot.busy {
+                    self.boot.open = false;
+                    self.boot.password.clear();
+                }
+                Task::none()
+            }
+            Message::BootClosed => {
+                if !self.boot.open {
+                    self.boot_mapped = false;
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(false) = event {
+            self.open = false;
+            self.mapped = false;
+        }
+        Task::none()
+    }
+
+    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["session"]
+    }
+
+    fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        let open = match call.function() {
+            "toggle" => !self.open,
+            "open" => true,
+            "close" => false,
+            _ => return Answer::Pass,
+        };
+        Answer::ok(self.set_open(open))
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["sessionToggle", "sessionOpen", "sessionClose"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, _: &Ctx) -> Task<Message> {
+        if !pressed {
+            return Task::none();
+        }
+        match name {
+            "sessionToggle" => self.set_open(!self.open),
+            "sessionOpen" => self.set_open(true),
+            "sessionClose" => self.set_open(false),
+            _ => Task::none(),
+        }
+    }
+}
+
+fn menu<'a>(s: &'a Session) -> Element<'a, Message> {
+    let mut rows = Column::new().width(Length::Fill);
+    for (i, it) in ITEMS.iter().enumerate() {
+        if it.rule {
+            rows = rows.push(hr());
+        }
+        let r = ListRow::new(it.text)
+            .label_ink(it.ink)
+            .selected(s.current == i)
+            .tab_stop(false)
+            .push(keycap(it.key))
+            .on_press(Message::Choose(i));
+        rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
+    }
+    Frame::new()
+        .label("hecate: ~/session")
+        .width(560.)
+        .gap(10.)
+        .push(haiiro_iced::rich(
+            PromptLine::shell("~", "./session.sh").segments(),
+        ))
+        .push(Space::new().height(LINE))
+        .push(
+            haiiro_iced::body("The computer hums. It seems to be giving you a choice.")
+                .ink(Ink::Rose)
+                .wrap()
+                .width(Length::Fill),
+        )
+        .push(Space::new().height(LINE))
+        .push(rows)
+        .foot(hint("↑↓", "move"))
+        .foot(hint("enter", "do it"))
+        .foot(hint("esc", "or click outside: cancel"))
+        .into()
+}
+
+fn warning<'a>(s: &Session) -> Element<'a, Message> {
+    let what = s
+        .last_pending
+        .and_then(|c| ITEMS.iter().find(|i| i.choice == c))
+        .map_or("", |i| i.text);
+    let why = if s.package_manager {
+        "Your package manager is running."
+    } else {
+        "There might be a download in progress. Check your Downloads folder."
+    };
+    Frame::new()
+        .label("wait")
+        .gold()
+        .width(560.)
+        .gap(8.)
+        .push(haiiro_iced::body(why).wrap().width(Length::Fill))
+        .push(haiiro_iced::body(format!("{what} anyway?")).ink(Ink::Muted))
+        .push(
+            row![
+                InkButton::new("yes").gold().on_press(Message::Confirm),
+                InkButton::new("no").love().on_press(Message::Refuse),
+            ]
+            .spacing(8.),
+        )
+        .into()
+}
+
+fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
+    let b = &s.boot;
+    let user = common::user();
+    let ready = !b.busy && !b.password.is_empty();
+    let mut f = Frame::new()
+        .label("sudo: boot-windows")
+        .width(540.)
+        .gap(12.)
+        .push(
+            haiiro_iced::body(if b.busy {
+                "The other drive hums. Hold on."
+            } else {
+                "You reach for the other drive. It asks who you are."
+            })
+            .ink(Ink::Rose)
+            .wrap()
+            .width(Length::Fill),
+        )
+        .push(haiiro_iced::rich([
+            seg("Next boot goes to ", Ink::Text),
+            seg("Windows Boot Manager", Ink::Iris),
+            seg(", once.", Ink::Text),
+        ]))
+        .push(
+            row![
+                haiiro_iced::rich([
+                    seg("[sudo]", Ink::Gold),
+                    seg(" password for ", Ink::Text),
+                    seg(format!("{user}:"), Ink::Pine),
+                    seg(" ", Ink::Text),
+                ]),
+                TextInput::new(&b.password)
+                    .id(PASSWORD)
+                    .secret()
+                    .disabled(b.busy)
+                    .on_input(Message::Password)
+                    .on_submit(Message::BootSubmit),
+            ]
+            .align_y(Alignment::Center),
+        );
+    if !b.error.is_empty() {
+        f = f.push(
+            haiiro_iced::body(b.error.clone())
+                .ink(Ink::Love)
+                .wrap()
+                .width(Length::Fill),
+        );
+    }
+    f.push(
+        row![
+            InkButton::new("reboot into windows")
+                .ink(Ink::Iris)
+                .disabled(!ready)
+                .on_press(Message::BootSubmit),
+            InkButton::new("cancel")
+                .muted()
+                .disabled(b.busy)
+                .on_press(Message::BootCancel),
+        ]
+        .spacing(8.),
+    )
+    .foot(hint(
+        "enter",
+        if b.busy { "working" } else { "reboot into windows" },
+    ))
+    .foot(hint("esc", "cancel"))
+    .into()
+}
+
+fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
+    let reduced = common::reduced_motion(ctx);
+    // A hidden copy of the warning above the menu keeps the menu centred whether or not the
+    // warning shows under it.
+    let spacer = Pixelate::new(warning(s), false).initial(false);
+    let stack_ = column![
+        spacer,
+        Space::new().height(30.),
+        Pixelate::new(menu(s), s.open)
+            .reduced_motion(reduced)
+            .on_closed(Message::Closed),
+        Space::new().height(30.),
+        Pixelate::new(warning(s), s.pending.is_some())
+            .index(1)
+            .reduced_motion(reduced),
+    ]
+    .align_x(Alignment::Center);
+    let mut layers: Vec<Element<'a, Message>> = vec![
+        common::veil(true, s.open.then_some(Message::Close)),
+        container(stack_).center(Length::Fill).into(),
+    ];
+    if s.boot_mapped {
+        layers.push(common::veil(false, s.boot.open.then_some(Message::BootCancel)));
+        layers.push(
+            container(
+                Pixelate::new(boot_dialog(s), s.boot.open)
+                    .reduced_motion(reduced)
+                    .on_closed(Message::BootClosed),
+            )
+            .center(Length::Fill)
+            .into(),
+        );
+    }
+    stack(layers).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use std::sync::Arc;
+
+    fn ctx() -> Ctx {
+        Ctx::new(Arc::new(Config::default()))
+    }
+
+    #[test]
+    fn opens_moves_and_closes() {
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        assert!(s.open && s.mapped);
+        let _ = s.update(
+            Message::Key(Key::Named(Named::ArrowUp), Default::default(), false),
+            &ctx(),
+        );
+        assert_eq!(s.current, ITEMS.len() - 1);
+        let _ = s.update(
+            Message::Key(Key::Character("j".into()), Default::default(), false),
+            &ctx(),
+        );
+        assert_eq!(s.current, 0);
+        let _ = s.update(
+            Message::Key(Key::Named(Named::Escape), Default::default(), false),
+            &ctx(),
+        );
+        assert!(!s.open && s.mapped);
+        let _ = s.update(Message::Closed, &ctx());
+        assert!(s.surfaces(&ctx()).is_empty());
+    }
+
+    #[test]
+    fn asks_first_while_something_runs() {
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(true, false), &ctx());
+        // `r` reboots: asked first
+        let _ = s.update(
+            Message::Key(Key::Character("r".into()), Default::default(), false),
+            &ctx(),
+        );
+        assert_eq!(s.pending, Some(Choice::Reboot));
+        assert!(s.open);
+        let _ = s.update(
+            Message::Key(Key::Character("n".into()), Default::default(), false),
+            &ctx(),
+        );
+        assert_eq!(s.pending, None);
+        assert!(s.open);
+    }
+
+    #[test]
+    fn boot_windows_opens_its_dialog() {
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(
+            Message::Key(Key::Character("w".into()), Default::default(), false),
+            &ctx(),
+        );
+        assert!(s.boot.open);
+        // keys go to the field, Esc cancels the dialog only
+        let _ = s.update(
+            Message::Key(Key::Named(Named::Escape), Default::default(), false),
+            &ctx(),
+        );
+        assert!(!s.boot.open && s.open);
+    }
+
+    #[test]
+    fn boot_errors() {
+        assert_eq!(boot_error("Sorry, try again.\n", "x", Some(1)), "Wrong password.");
+        assert_eq!(
+            boot_error("env: x: No such file or directory", "~/x", Some(127)),
+            "~/x doesn't exist."
+        );
+        assert_eq!(
+            boot_error("one\nefibootmgr: oops\n\n", "x", Some(1)),
+            "efibootmgr: oops"
+        );
+        assert_eq!(boot_error("", "x", Some(3)), "Failed (exit code 3).");
+    }
+
+    #[test]
+    fn ipc_and_shortcuts() {
+        let mut s = Session::default();
+        let call = crate::ipc::Call::new("session", "toggle", &[]).check().unwrap();
+        let _ = s.ipc(&call, &ctx());
+        assert!(s.open);
+        let _ = s.shortcut("sessionClose", true, &ctx());
+        assert!(!s.open);
+    }
+}
