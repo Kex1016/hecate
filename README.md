@@ -2,11 +2,12 @@
 
 A stacking Wayland compositor written in Rust on Smithay, in the spirit of
 [labwc](https://github.com/labwc/labwc) without the Openbox baggage, plus a
-bundled desktop shell ([end4-pC](https://github.com/pctrade/end4-pC) on
-[illogical-impulse](https://github.com/end-4/dots-hyprland), patched for
-hecate) and a Nix flake that installs both.
+bundled desktop shell (`crates/hecate-shell`, native Rust on iced, descended from
+[end4-pC](https://github.com/pctrade/end4-pC) and
+[illogical-impulse](https://github.com/end-4/dots-hyprland)) and a Nix flake that
+installs both.
 
-Focus: QuickShell, gaming (native, Wine, Proton), and NixOS flakes with
+Focus: a native shell, gaming (native, Wine, Proton), and NixOS flakes with
 config written in pure Nix. Window decorations are just a border with
 configurable width and per-corner radii.
 
@@ -21,7 +22,7 @@ configurable width and per-corner radii.
   workspace switches and border colours.
 - **Shell support**: layer-shell, session lock, foreign-toplevel (wlr and ext),
   ext-workspace, screencopy and image-copy-capture, output management and
-  power, gamma control, Hyprland's focus grab. Any QuickShell config works.
+  power, gamma control, Hyprland's focus grab. Any layer-shell shell works (QuickShell too), not only the bundled one.
 - **Gaming**: xwayland-satellite on demand, VRR with fullscreen, tearing
   control, drm-syncobj, fifo and commit-timing, DRM leasing for VR headsets,
   `hecate msg gaming` and `hecate msg frames`.
@@ -82,5 +83,5 @@ and put `resources/hecate.desktop` in `/usr/share/wayland-sessions`.
 ## License
 
 GPL-3.0-or-later. Code adapted from [niri](https://github.com/YaLTeR/niri)
-(same license) is marked at the top of each file. The bundled shell under
-`shell/` is GPL-3.0 and keeps its upstream license and credits.
+(same license) is marked at the top of each file. The dotfiles in `nix/dotfiles/` come
+from dots-hyprland (GPL-3.0) and keep its license and credits.
