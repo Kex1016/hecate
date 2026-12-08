@@ -139,6 +139,10 @@ pub struct Placed {
 ///
 /// `outputs` is every output's name; `focused` is hecate's focused output; `pinned` holds
 /// where each open `On::Focused` surface went, so it doesn't follow focus around.
+///
+/// Until Wayland has named an output nothing is placed: a surface opened then would land where
+/// the compositor picks, and a second one opens on the output once it is known (R3 #1). Every
+/// compositor announces its outputs at once (unnamed ones are called `wl-output-<id>`).
 pub fn expand(
     wanted: &[(&'static str, Vec<Surface>)],
     outputs: &BTreeSet<String>,
@@ -146,19 +150,14 @@ pub fn expand(
     pinned: &BTreeMap<(&'static str, String), Option<String>>,
 ) -> BTreeMap<SurfaceKey, Placed> {
     let mut out = BTreeMap::new();
+    if outputs.is_empty() {
+        return out;
+    }
     for (panel, surfaces) in wanted {
         for s in surfaces {
             let namespace = format!("hecate-shell:{}", s.namespace.as_deref().unwrap_or(panel));
             let targets: Vec<Option<String>> = match &s.on {
-                On::Each => {
-                    if outputs.is_empty() {
-                        // No output names known (not hecate, or not yet): one surface where
-                        // the compositor puts it.
-                        vec![None]
-                    } else {
-                        outputs.iter().cloned().map(Some).collect()
-                    }
-                }
+                On::Each => outputs.iter().cloned().map(Some).collect(),
                 On::Named(name) => {
                     if outputs.contains(name) {
                         vec![Some(name.clone())]

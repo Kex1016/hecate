@@ -84,6 +84,15 @@ pub trait Panel: 'static {
 
     fn update(&mut self, message: Self::Message, ctx: &Ctx) -> Task<Self::Message>;
 
+    /// A fingerprint of what [`Panel::view`] draws on `surface` now, read after every message
+    /// the panel handles: the core redraws the surface only when it changed. Hash everything
+    /// the view shows, from `ctx` too (a clock that draws minutes hashes the minute, not the
+    /// second). `None`, the default, redraws the panel's surfaces after each of its messages.
+    /// Another panel's messages never redraw this one's surfaces.
+    fn stamp(&self, _surface: &SurfaceKey, _ctx: &Ctx) -> Option<u64> {
+        None
+    }
+
     fn event(&mut self, _event: &Event, _ctx: &Ctx) -> Task<Self::Message> {
         Task::none()
     }
@@ -164,6 +173,7 @@ pub trait Erased {
     fn surfaces(&self, ctx: &Ctx) -> Vec<Surface>;
     fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, AnyMessage>;
     fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage>;
+    fn stamp(&self, surface: &SurfaceKey, ctx: &Ctx) -> Option<u64>;
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage>;
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
     fn targets(&self) -> &'static [&'static str];
@@ -193,6 +203,10 @@ impl<P: Panel> Erased for P {
                 Task::none()
             }
         }
+    }
+
+    fn stamp(&self, surface: &SurfaceKey, ctx: &Ctx) -> Option<u64> {
+        Panel::stamp(self, surface, ctx)
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage> {
