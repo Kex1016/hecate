@@ -26,6 +26,9 @@ futures = "0.3"
 schemars = "1"
 serde_path_to_error = "0.1"
 notify = { version = "8", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+png = "0.17"
+md5 = "0.7"
 
 [dev-dependencies]
 tempfile = "3"
