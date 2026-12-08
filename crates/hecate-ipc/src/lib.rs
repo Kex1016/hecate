@@ -68,6 +68,12 @@ pub enum Request {
     LogLevel(String),
     EventStream,
     KeyStream,
+    /// Switches the connection to a stream of `InputActivity` events: which kind of input
+    /// device was used, never what was typed. At most one per source per 100 ms.
+    InputActivityStream,
+    /// Hide the pointer until it next moves (8 px), clicks, scrolls or a touch lands.
+    /// The shell sends it on entering gamepad mode.
+    HidePointer,
 }
 
 fn default_identify_ms() -> u32 {
@@ -547,6 +553,21 @@ pub enum Event {
     OverviewChanged {
         open: bool,
     },
+    /// Input reached hecate, on an `input_activity_stream` connection only. Carries the kind
+    /// of device and nothing else: no key codes, symbols, positions or targets.
+    InputActivity {
+        source: InputSource,
+    },
+}
+
+/// What kind of device an `InputActivity` event came from. Tablets and touchpad gestures
+/// count as `Pointer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSource {
+    Keyboard,
+    Pointer,
+    Touch,
 }
 
 /// One line on a `key_stream` connection.
@@ -584,6 +605,25 @@ pub fn socket_path(runtime_dir: &str, wayland_display: &str, pid: u32) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_activity_shapes() {
+        assert_eq!(
+            serde_json::to_string(&Request::InputActivityStream).unwrap(),
+            r#""input_activity_stream""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::HidePointer).unwrap(),
+            r#""hide_pointer""#
+        );
+        let e = Event::InputActivity {
+            source: InputSource::Keyboard,
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"InputActivity":{"source":"keyboard"}}"#
+        );
+    }
 
     #[test]
     fn request_shapes() {

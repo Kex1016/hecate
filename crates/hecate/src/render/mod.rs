@@ -860,6 +860,10 @@ impl Hecate {
             );
         }
 
+        // Hidden for gamepad mode until the pointer is used again (ipc::activity).
+        if self.ipc.as_ref().is_some_and(|s| s.activity.pointer_hidden()) {
+            return;
+        }
         match &self.cursor_status {
             CursorImageStatus::Hidden => {}
             CursorImageStatus::Surface(surface) => {

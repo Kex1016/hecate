@@ -55,6 +55,15 @@ impl State {
             self.hecate.wake_outputs_on_input = false;
             self.backend.set_outputs_powered(&mut self.hecate, true);
         }
+        let seen = crate::ipc::activity::Seen::of(&event);
+        let before = self.hecate.pointer_location;
+        self.dispatch_input_event(event);
+        if let Some(seen) = seen {
+            self.note_input_activity(seen, before);
+        }
+    }
+
+    fn dispatch_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
             InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),

@@ -85,6 +85,8 @@ ones:
 | `hecate msg watch [--filter windows,workspaces,...]` | pretty-printed live event stream |
 | `hecate msg event-stream` | raw JSON event stream |
 | `hecate msg keys` | while running, prints every key and button press as hecate sees it (keysym, keycode, modifiers, the bind string to write in the config, and which bind fired if any). Like `wev`, but in the compositor's own naming |
+| `hecate msg activity` | prints `keyboard`, `pointer` or `touch` as those devices are used, the way the shell's gamepad mode sees it: no keys, at most one line per kind per 100 ms, pointer motion under 8 px ignored |
+| `hecate msg hide-pointer` | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands |
 | `hecate msg binds [--conflicts]` | resolved binds after base/shell/personal layering; `--conflicts` shows what overrode what |
 | `hecate msg gaming` | per output: refresh, VRR on/off, tearing active, direct scanout active (and why not if not: overlapping surface, rounded clip, animation, unsupported format), explicit sync in use; per window: content type, tearing request, pointer lock/confine. The first thing to check when a game feels off |
 | `hecate msg frames [--output DP-1]` | frame timing: render time (split into scene, draw and queue), presentation latency, missed frames |

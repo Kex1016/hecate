@@ -248,6 +248,67 @@ fn real_socket_roundtrip_and_event_stream() {
         }
     }
     assert_eq!(seen, vec![true, false], "OverviewChanged events");
+
+    // Input activity goes only to connections that asked, and says only what kind of device.
+    let mut act = UnixStream::connect(&path).unwrap();
+    act.set_nonblocking(true).unwrap();
+    act.write_all(b"\"input_activity_stream\"\n").unwrap();
+    let mut abuf = Vec::new();
+    let mut read_act = |f: &mut Fixture, sock: &mut UnixStream| -> Option<Value> {
+        for _ in 0..500 {
+            f.dispatch();
+            let mut chunk = [0u8; 4096];
+            if let Ok(n) = sock.read(&mut chunk) {
+                abuf.extend_from_slice(&chunk[..n]);
+            }
+            if let Some(pos) = abuf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = abuf.drain(..=pos).collect();
+                return Some(serde_json::from_slice(&line).unwrap());
+            }
+        }
+        None
+    };
+    assert_eq!(read_act(&mut f, &mut act), Some(json!({"ok": {}})));
+    use crate::ipc::activity::Seen;
+    let here = f.hecate().hecate.pointer_location;
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(
+        read_act(&mut f, &mut act),
+        Some(json!({"InputActivity": {"source": "keyboard"}}))
+    );
+    // Throttled: a second press right away sends nothing.
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(read_act(&mut f, &mut act), None);
+    // hide_pointer hides it until the pointer is used, and restarts the throttle.
+    act.write_all(b"\"hide_pointer\"\n").unwrap();
+    assert_eq!(read_act(&mut f, &mut act), Some(json!({"ok": {}})));
+    let hidden = |f: &mut Fixture| f.hecate().hecate.ipc.as_ref().unwrap().activity.pointer_hidden();
+    assert!(hidden(&mut f));
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(
+        read_act(&mut f, &mut act),
+        Some(json!({"InputActivity": {"source": "keyboard"}}))
+    );
+    assert!(hidden(&mut f), "keys leave the pointer hidden");
+    f.hecate().note_input_activity(Seen::Motion(3.0), here);
+    assert!(hidden(&mut f), "a 3 px bump leaves it hidden");
+    f.hecate().note_input_activity(Seen::Motion(6.0), here);
+    assert!(!hidden(&mut f));
+    assert_eq!(
+        read_act(&mut f, &mut act),
+        Some(json!({"InputActivity": {"source": "pointer"}}))
+    );
+    // The plain event stream never saw any of it.
+    for _ in 0..50 {
+        f.dispatch();
+        let mut chunk = [0u8; 65536];
+        if let Ok(n) = sock.read(&mut chunk) {
+            assert!(
+                !String::from_utf8_lossy(&chunk[..n]).contains("InputActivity"),
+                "activity leaked to event_stream"
+            );
+        }
+    }
     let _ = Payload::Unit(hecate_ipc::Ack {});
     std::fs::remove_dir_all(&dir).ok();
 }

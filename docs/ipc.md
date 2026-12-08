@@ -63,6 +63,8 @@ debugging.
 | `{"output": {"name": ..., "mode" \| "scale" \| "transform" \| "position" \| "power": ...}}` | runtime output change, not persisted |
 | `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`) |
 | `"event_stream"`          | switches the connection to an event stream (below) |
+| `"input_activity_stream"` | switches the connection to a stream of `InputActivity` events (below) |
+| `"hide_pointer"`          | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands (the shell sends it on entering gamepad mode) |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
 `{"pid": 1234}`, `"focused"`, or `"pick"`, optionally with `workspace` /
@@ -113,6 +115,20 @@ After `"event_stream"`, the server first sends full state
 `OverviewChanged` says the window overview (`toggle_overview`) opened or
 closed: `{"OverviewChanged": {"open": true}}`. It has no initial state; the
 overview is closed when a stream starts unless one of these says otherwise.
+
+### Input activity
+
+The shell can't see input that goes to other clients, so its gamepad mode
+learns from hecate when the keyboard, mouse or a touchscreen is used. After
+`"input_activity_stream"` the connection gets
+`{"InputActivity": {"source": "keyboard" | "pointer" | "touch"}}`, and
+nothing else is in it: no key codes, symbols, positions or windows. Key
+releases don't count, at most one event per source is sent per 100 ms, and
+pointer motion counts only once it adds up to 8 logical px (a bumped desk
+isn't using the mouse). Tablets and touchpad gestures are `pointer`. The
+plain `event_stream` never carries these. `hide_pointer` also restarts the
+100 ms window, so the first input after entering gamepad mode always gets
+through.
 
 ## CLI
 
