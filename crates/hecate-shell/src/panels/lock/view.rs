@@ -2,9 +2,10 @@
 //! and a strip along the bottom (media, keyboard layout, battery, unread count, sleep, reboot,
 //! shutdown). The surface is clear: hecate's blobs show through a checker veil.
 //!
-//! [`view`] draws from [`Shown`] alone (plain strings and flags), so hecate-greetd's greeter can
-//! fill one from greetd's conversation and draw the same screen: it maps its own messages with
-//! [`Element::map`] from [`Message`].
+//! [`view`] draws from [`Shown`] alone (plain strings and flags), so hecate-greetd's greeter
+//! ([`super::greeter`]) fills one from greetd's conversation and draws the same screen. The
+//! greeter's parts are empty or off on the lock: the user and session chips ([`Shown::users`],
+//! [`Shown::sessions`]) and the way out at login ([`Shown::leaving`], [`Shown::unveiled`]).
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
@@ -16,7 +17,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::{self, Key, Modifiers};
-use iced::widget::{Space, column, container, responsive, row, stack};
+use iced::widget::{Space, column, container, mouse_area, responsive, row, stack};
 use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
 
 use super::Message;
@@ -92,6 +93,23 @@ pub struct Shown {
     /// The last notifications, `app: summary` (`lock.notifications` = "all").
     pub recent: Vec<String>,
     pub reduced_motion: bool,
+    /// The greeter's accounts, when it offers more than one (empty on the lock).
+    pub users: Vec<Pick>,
+    /// The greeter's sessions, when there is more than one (empty on the lock).
+    pub sessions: Vec<Pick>,
+    /// Logging in: every part pixelates out.
+    pub leaving: bool,
+    /// The veil is lifted too: nothing but the blobs, the frame the session carries on from.
+    pub unveiled: bool,
+}
+
+/// One chip of a choice (a user, a session).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Pick {
+    /// What the click sends ([`Message::PickUser`], [`Message::PickSession`]).
+    pub id: String,
+    pub label: String,
+    pub on: bool,
 }
 
 const WINDOW_WIDTH: f32 = 520.;
@@ -152,9 +170,15 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
         .label(format!("login: {}", s.host))
         .tone(if power { Ink::Gold } else { Ink::Pine })
         .width(WINDOW_WIDTH)
-        .push(who)
-        .push(prompt)
-        .push(haiiro_iced::caption(s.hint.clone()).ink(if power { Ink::Gold } else { Ink::Muted }));
+        .push(who);
+    if !s.users.is_empty() {
+        login = login.push(picks(None, &s.users, Message::PickUser));
+    }
+    login = login.push(prompt);
+    if !s.sessions.is_empty() {
+        login = login.push(picks(Some("session"), &s.sessions, Message::PickSession));
+    }
+    login = login.push(haiiro_iced::caption(s.hint.clone()).ink(if power { Ink::Gold } else { Ink::Muted }));
     if let Some(info) = &s.info {
         login = login.push(haiiro_iced::caption(info.clone()).ink(Ink::Rose));
     }
@@ -186,38 +210,55 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             ]),
         });
 
+    let shown = !s.leaving;
     let windows = column![
-        Pixelate::new(login, true).reduced_motion(s.reduced_motion),
+        Pixelate::new(login, shown).reduced_motion(s.reduced_motion),
         Space::new().height(20.),
-        Pixelate::new(fail, s.failed).reduced_motion(s.reduced_motion),
+        Pixelate::new(fail, s.failed && shown).reduced_motion(s.reduced_motion),
     ]
     .align_x(iced::Alignment::Center);
 
     let middle = column![
         Space::new().height(clock_top),
-        container(clock).center_x(Length::Fill)
+        container(
+            Pixelate::new(clock, shown)
+                .index(1)
+                .initial(false)
+                .reduced_motion(s.reduced_motion)
+        )
+        .center_x(Length::Fill)
     ];
     let upper = column![
         Space::new().height(login_top),
         container(windows).center_x(Length::Fill),
     ];
 
-    stack([
+    let veil: Element<'a, Message> = if s.unveiled {
+        Space::new().width(Length::Fill).height(Length::Fill).into()
+    } else {
         haiiro_iced::veil(false)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into(),
+            .into()
+    };
+    stack([
+        veil,
         middle.width(Length::Fill).height(Length::Fill).into(),
         upper.width(Length::Fill).height(Length::Fill).into(),
-        container(bottom(s, size))
-            .align_bottom(Length::Fill)
-            .padding(iced::Padding {
-                top: 0.,
-                right: 24.,
-                bottom: 20.,
-                left: 24.,
-            })
-            .into(),
+        container(
+            Pixelate::new(bottom(s, size), shown)
+                .index(2)
+                .initial(false)
+                .reduced_motion(s.reduced_motion),
+        )
+        .align_bottom(Length::Fill)
+        .padding(iced::Padding {
+            top: 0.,
+            right: 24.,
+            bottom: 20.,
+            left: 24.,
+        })
+        .into(),
     ])
     .width(Length::Fill)
     .height(Length::Fill)
@@ -297,6 +338,26 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
     ]
     .width(Length::Fill)
     .into()
+}
+
+/// A row of chips, the one in use checked; a click on another sends `pick` with its id.
+fn picks<'a>(label: Option<&str>, items: &[Pick], pick: fn(String) -> Message) -> Element<'a, Message> {
+    let mut r = row![].spacing(8.).align_y(iced::Alignment::Center);
+    if let Some(l) = label {
+        r = r.push(haiiro_iced::caption(l.to_owned()).ink(Ink::Muted));
+    }
+    for p in items {
+        let chip = haiiro_iced::chip(p.label.clone(), p.on);
+        r = r.push(if p.on {
+            chip
+        } else {
+            mouse_area(chip)
+                .on_press(pick(p.id.clone()))
+                .interaction(mouse::Interaction::Pointer)
+                .into()
+        });
+    }
+    r.wrap().into()
 }
 
 /// Takes every key pressed on its surface and marks it captured: the lock's field needs no
