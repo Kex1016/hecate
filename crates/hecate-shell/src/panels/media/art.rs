@@ -9,9 +9,9 @@ pub const CELLS: u32 = 96;
 
 /// The 8x8 Bayer matrix, thresholds 0..63.
 const BAYER: [u8; 64] = [
-    0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62,
-    30, 54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55,
-    23, 61, 29, 53, 21,
+    0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52,
+    20, 62, 30, 54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45,
+    5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
 ];
 
 fn rgb(hex: u32) -> [u8; 3] {
@@ -59,7 +59,10 @@ pub async fn load(url: String) -> Option<image::Handle> {
 
 async fn fetch(url: &str) -> Option<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
-        let path = percent_encoding::percent_decode_str(path).decode_utf8().ok()?.into_owned();
+        let path = percent_encoding::percent_decode_str(path)
+            .decode_utf8()
+            .ok()?
+            .into_owned();
         return std::fs::read(path).ok();
     }
     if url.starts_with('/') {
@@ -114,7 +117,11 @@ mod tests {
 
     #[test]
     fn a_flat_picture_is_one_ink() {
-        let img = ::image::DynamicImage::ImageRgba8(::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([90, 90, 90, 255])));
+        let img = ::image::DynamicImage::ImageRgba8(::image::RgbaImage::from_pixel(
+            16,
+            16,
+            ::image::Rgba([90, 90, 90, 255]),
+        ));
         let px = dither(&img, 16, [0, 0, 0], [255, 255, 255]);
         // no range to stretch: everything sits at the bottom of the matrix
         let lit = px.chunks(4).filter(|c| c[0] == 255).count();

@@ -10,6 +10,7 @@ use crate::core::panel::Erased;
 
 pub mod alt_tab;
 pub mod common;
+pub mod eq;
 pub mod launcher;
 pub mod media;
 pub mod polkit;
@@ -35,5 +36,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(alt_tab::AltTab::default()),
         Box::new(quick::Quick::default()),
         Box::new(media::Media::default()),
+        Box::new(eq::Eq::default()),
     ]
 }

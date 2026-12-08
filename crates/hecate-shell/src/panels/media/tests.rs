@@ -11,7 +11,11 @@ fn player(bus: &str, playing: bool) -> Player {
     Player {
         bus_name: bus.into(),
         short_name: bus.into(),
-        playback: if playing { mpris::Playback::Playing } else { mpris::Playback::Paused },
+        playback: if playing {
+            mpris::Playback::Playing
+        } else {
+            mpris::Playback::Paused
+        },
         can_seek: true,
         can_control: true,
         track: mpris::Track {

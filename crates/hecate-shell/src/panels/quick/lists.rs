@@ -1,10 +1,10 @@
 //! The list a long-pressed chip opens, in place of the sliders and notifications: « back, its
 //! name, its own actions, then the list (`QuickList.qml` and `lists/`).
 
-use haiiro_iced::tokens::Role;
-use haiiro_iced::{Ink, InkButton, ListRow, Slider, body, caption, hr, label, scroll, text};
 use haiiro_iced::iced::widget::{Column, Space, column, row};
 use haiiro_iced::iced::{Alignment, Element, Length, Padding};
+use haiiro_iced::tokens::Role;
+use haiiro_iced::{Ink, InkButton, ListRow, Slider, body, caption, hr, label, scroll, text};
 
 use super::{Knob, ListKind, Message, Quick, WIFI_FIELD};
 use crate::core::panel::Ctx;
@@ -15,12 +15,22 @@ pub fn view<'a>(q: &'a Quick, kind: ListKind, ctx: &Ctx) -> Element<'a, Message>
         ListKind::Wifi => (wifi_actions(q), wifi(q)),
         ListKind::Bluetooth => (bluetooth_actions(q), bluetooth(q)),
         ListKind::Vpn => (
-            vec![InkButton::new("import").flat().on_press(Message::VpnImport).into()],
+            vec![
+                InkButton::new("import")
+                    .flat()
+                    .on_press(Message::VpnImport)
+                    .into(),
+            ],
             vpn(q),
         ),
         ListKind::NightLight => (vec![], night_light(q, ctx)),
         ListKind::Sink | ListKind::Source => (
-            vec![InkButton::new("mixer").flat().on_press(Message::MixerSettings).into()],
+            vec![
+                InkButton::new("mixer")
+                    .flat()
+                    .on_press(Message::MixerSettings)
+                    .into(),
+            ],
             audio_list(q, kind),
         ),
     };
@@ -33,22 +43,25 @@ pub fn view<'a>(q: &'a Quick, kind: ListKind, ctx: &Ctx) -> Element<'a, Message>
     for a in actions {
         head = head.push(a);
     }
-    column![head, hr(), content].spacing(8).height(Length::Fill).into()
+    column![head, hr(), content]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
 }
 
 fn empty<'a>(words: &str) -> Element<'a, Message> {
-    body(words.to_owned()).ink(Ink::Rose).wrap().width(Length::Fill).into()
+    body(words.to_owned())
+        .ink(Ink::Rose)
+        .wrap()
+        .width(Length::Fill)
+        .into()
 }
 
 fn scrolled<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    scroll(
-        Column::with_children(rows)
-            .width(Length::Fill)
-            .padding(Padding {
-                right: 10.,
-                ..Padding::ZERO
-            }),
-    )
+    scroll(Column::with_children(rows).width(Length::Fill).padding(Padding {
+        right: 10.,
+        ..Padding::ZERO
+    }))
     .height(Length::Fill)
     .into()
 }
@@ -63,7 +76,11 @@ fn wifi_actions<'a>(q: &Quick) -> Vec<Element<'a, Message>> {
             .into(),
         InkButton::new("settings")
             .flat()
-            .on_press(Message::Settings(if q.net.ethernet { "ethernet" } else { "wifi" }))
+            .on_press(Message::Settings(if q.net.ethernet {
+                "ethernet"
+            } else {
+                "wifi"
+            }))
             .into(),
     ]
 }
@@ -76,7 +93,13 @@ fn wifi<'a>(q: &'a Quick) -> Element<'a, Message> {
         } else {
             format!(": {}", q.net.network_name)
         };
-        rows.push(body(format!("On a cable{name}.")).ink(Ink::Foam).truncate().width(Length::Fill).into());
+        rows.push(
+            body(format!("On a cable{name}."))
+                .ink(Ink::Foam)
+                .truncate()
+                .width(Length::Fill)
+                .into(),
+        );
     }
     let mut aps: Vec<&crate::services::network::model::AccessPoint> = q.net.access_points.iter().collect();
     aps.sort_by(|a, b| b.active.cmp(&a.active).then(b.strength.cmp(&a.strength)));
@@ -95,7 +118,11 @@ fn wifi<'a>(q: &'a Quick) -> Element<'a, Message> {
             if secured { "secured" } else { "open" },
             ap.strength
         );
-        let name = if ap.ssid.is_empty() { "hidden network".to_owned() } else { ap.ssid.clone() };
+        let name = if ap.ssid.is_empty() {
+            "hidden network".to_owned()
+        } else {
+            ap.ssid.clone()
+        };
         let mut r = ListRow::new(name)
             .meta(meta)
             .selected(ap.active)
@@ -121,11 +148,13 @@ fn wifi<'a>(q: &'a Quick) -> Element<'a, Message> {
         }
     }
     if q.net.access_points.is_empty() && !q.net.ethernet {
-        rows.push(empty(if q.net.scanning || q.net.wifi_status == WifiStatus::Disabled {
-            "Listening for networks..."
-        } else {
-            "No networks in range."
-        }));
+        rows.push(empty(
+            if q.net.scanning || q.net.wifi_status == WifiStatus::Disabled {
+                "Listening for networks..."
+            } else {
+                "No networks in range."
+            },
+        ));
     }
     scrolled(rows)
 }
@@ -173,7 +202,12 @@ fn bluetooth<'a>(q: &'a Quick) -> Element<'a, Message> {
             .disabled(d.busy)
             .on_press(Message::BtTap(d.path.clone()));
         if d.paired {
-            r = r.push(InkButton::new("forget").ink(Ink::Love).flat().on_press(Message::BtForget(d.path.clone())));
+            r = r.push(
+                InkButton::new("forget")
+                    .ink(Ink::Love)
+                    .flat()
+                    .on_press(Message::BtForget(d.path.clone())),
+            );
         }
         rows.push(r.into());
     }
@@ -236,16 +270,17 @@ fn night_light<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
         Some((Knob::Dim, v)) => v,
         _ => q.gamma as f32,
     };
-    let setting = |name: &'static str, description: String, on: bool, message: Message| -> Element<'a, Message> {
-        haiiro_iced::SettingRow::new(name)
-            .description(description)
-            .control(
-                haiiro_iced::Toggle::new(on)
-                    .words("on", "off")
-                    .on_toggle(move |_| message.clone()),
-            )
-            .into()
-    };
+    let setting =
+        |name: &'static str, description: String, on: bool, message: Message| -> Element<'a, Message> {
+            haiiro_iced::SettingRow::new(name)
+                .description(description)
+                .control(
+                    haiiro_iced::Toggle::new(on)
+                        .words("on", "off")
+                        .on_toggle(move |_| message.clone()),
+                )
+                .into()
+        };
     let knob = |name: &'static str, shown: String, slider: Slider<'a, Message>| -> Element<'a, Message> {
         column![
             hr(),
@@ -279,9 +314,12 @@ fn night_light<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
         knob(
             "warmth",
             format!("{}K", (warmth / 100.).round() as i64 * 100),
-            Slider::new(1200.0..=6500.0, 7700. - warmth, |v| Message::Slide(Knob::Warmth, 7700. - v))
-                .step(100.)
-                .on_release(Message::SlideEnd),
+            Slider::new(1200.0..=6500.0, 7700. - warmth, |v| Message::Slide(
+                Knob::Warmth,
+                7700. - v
+            ))
+            .step(100.)
+            .on_release(Message::SlideEnd),
         ),
         knob(
             "dim",
@@ -305,7 +343,8 @@ fn audio_list<'a>(q: &'a Quick, kind: ListKind) -> Element<'a, Message> {
     } else {
         (&q.audio.sources, &q.audio.default_source, &q.audio.source_outputs)
     };
-    let mut rows: Vec<Element<'a, Message>> = vec![label(if sink { "devices" } else { "microphones" }).into()];
+    let mut rows: Vec<Element<'a, Message>> =
+        vec![label(if sink { "devices" } else { "microphones" }).into()];
     for n in nodes {
         let meta = if n.mute {
             "muted".to_owned()
@@ -324,9 +363,13 @@ fn audio_list<'a>(q: &'a Quick, kind: ListKind) -> Element<'a, Message> {
     rows.push(label("apps").into());
     if streams.is_empty() {
         rows.push(
-            body(if sink { "Nothing is playing." } else { "Nothing is listening." })
-                .ink(Ink::Rose)
-                .into(),
+            body(if sink {
+                "Nothing is playing."
+            } else {
+                "Nothing is listening."
+            })
+            .ink(Ink::Rose)
+            .into(),
         );
     }
     for s in streams {
@@ -335,7 +378,11 @@ fn audio_list<'a>(q: &'a Quick, kind: ListKind) -> Element<'a, Message> {
         } else {
             format!("{} · {}", s.app_name, s.media_name).to_lowercase()
         };
-        let knob = if sink { Knob::SinkApp(s.index) } else { Knob::SourceApp(s.index) };
+        let knob = if sink {
+            Knob::SinkApp(s.index)
+        } else {
+            Knob::SourceApp(s.index)
+        };
         let shown = match q.drag {
             Some((k, v)) if k == knob => v,
             _ => (s.volume * 100.) as f32,

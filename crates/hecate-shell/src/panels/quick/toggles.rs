@@ -8,7 +8,10 @@ use super::support::{ok, out, q, run};
 
 /// What Game Mode sets in hecate: set one by one, so a key a build doesn't know can't block
 /// the rest.
-pub const GAME_MODE_KEYS: [(&str, &str); 2] = [("animations.enable", "false"), ("gaming.allow_tearing", "\"always\"")];
+pub const GAME_MODE_KEYS: [(&str, &str); 2] = [
+    ("animations.enable", "false"),
+    ("gaming.allow_tearing", "\"always\""),
+];
 
 pub fn game_mode_script(on: bool) -> String {
     GAME_MODE_KEYS
@@ -213,7 +216,11 @@ pub async fn vpn_import() {
     if file.is_empty() {
         return;
     }
-    let kind = if file.to_lowercase().ends_with(".ovpn") { "openvpn" } else { "wireguard" };
+    let kind = if file.to_lowercase().ends_with(".ovpn") {
+        "openvpn"
+    } else {
+        "wireguard"
+    };
     vpn_run(format!("connection import type {kind} file {}", q(file))).await;
 }
 
@@ -243,7 +250,10 @@ mod tests {
 
     #[test]
     fn nmcli_fields_unescape() {
-        assert_eq!(split_fields(r"my\:vpn:uuid-1:vpn"), vec!["my:vpn", "uuid-1", "vpn"]);
+        assert_eq!(
+            split_fields(r"my\:vpn:uuid-1:vpn"),
+            vec!["my:vpn", "uuid-1", "vpn"]
+        );
     }
 
     #[test]
@@ -253,7 +263,11 @@ mod tests {
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[1].name, "work");
         assert!(profiles[0].wireguard && !profiles[1].wireguard);
-        let v = Vpn { profiles, active, busy: false };
+        let v = Vpn {
+            profiles,
+            active,
+            busy: false,
+        };
         assert_eq!(v.active_profile().map(|p| p.uuid.as_str()), Some("u3"));
     }
 }

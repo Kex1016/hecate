@@ -29,9 +29,7 @@ use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKe
 use crate::ipc::Checked;
 use crate::panels::bar::fmt::Now;
 use crate::panels::common;
-use crate::services::{
-    self, Handle, audio, bluetooth, brightness, idle, network, notifications,
-};
+use crate::services::{self, Handle, audio, bluetooth, brightness, idle, network, notifications};
 use timer::Timers;
 use todo::Item;
 
@@ -354,7 +352,12 @@ impl Quick {
         Task::batch([
             Task::perform(toggles::night_active(), Message::NightIs),
             Task::perform(
-                async { (toggles::easyeffects_available().await, toggles::easyeffects_active().await) },
+                async {
+                    (
+                        toggles::easyeffects_available().await,
+                        toggles::easyeffects_active().await,
+                    )
+                },
                 |(a, b)| Message::EasyIs(a, b),
             ),
             Task::perform(toggles::vpn_list(), Message::VpnList),
@@ -453,7 +456,8 @@ impl Quick {
                 self.easy_active = on;
                 return Task::perform(toggles::set_easyeffects(on), |_| Message::Nop);
             }
-            Chip::Mic => Handle::<audio::Audio>::get().send(audio::Command::SetMute(audio::Target::DefaultSource, None)),
+            Chip::Mic => Handle::<audio::Audio>::get()
+                .send(audio::Command::SetMute(audio::Target::DefaultSource, None)),
         }
         Task::none()
     }
@@ -483,7 +487,8 @@ impl Quick {
                 .send(audio::Command::SetVolume(audio::Target::DefaultSource, frac)),
             Knob::Brightness => {
                 if let Some(output) = self.output(ctx) {
-                    Handle::<brightness::Brightness>::get().send(brightness::Command::Set { output, value: frac });
+                    Handle::<brightness::Brightness>::get()
+                        .send(brightness::Command::Set { output, value: frac });
                 }
             }
             Knob::SinkApp(i) => Handle::<audio::Audio>::get()
@@ -550,7 +555,9 @@ impl Quick {
         let title = a.title;
         crate::panels::launcher::apps::sh_args("notify-send \"$1\" \"$2\" -a Shell", &[title, &message]);
         if ctx.config.sounds.pomodoro {
-            crate::panels::launcher::apps::sh("canberra-gtk-play -i alarm-clock-elapsed 2>/dev/null || paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga 2>/dev/null");
+            crate::panels::launcher::apps::sh(
+                "canberra-gtk-play -i alarm-clock-elapsed 2>/dev/null || paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga 2>/dev/null",
+            );
         }
     }
 }
@@ -653,7 +660,12 @@ impl Panel for Quick {
                 }
             }
             Message::NoteClick(id) => {
-                let has_default = self.notes.list.iter().find(|n| n.id == id).is_some_and(|n| n.has_default_action);
+                let has_default = self
+                    .notes
+                    .list
+                    .iter()
+                    .find(|n| n.id == id)
+                    .is_some_and(|n| n.has_default_action);
                 if has_default {
                     self.send_note(notifications::Command::Invoke {
                         id,
@@ -700,7 +712,8 @@ impl Panel for Quick {
             Message::WifiSubmit => {
                 if let Some(ssid) = self.net.asking_password.clone() {
                     let password = std::mem::take(&mut self.wifi_password);
-                    Handle::<network::Network>::get().send(network::Command::ChangePassword { ssid, password });
+                    Handle::<network::Network>::get()
+                        .send(network::Command::ChangePassword { ssid, password });
                 }
             }
             Message::BtTap(path) => {
@@ -712,7 +725,9 @@ impl Panel for Quick {
                     None => {}
                 }
             }
-            Message::BtForget(path) => Handle::<bluetooth::Bluetooth>::get().send(bluetooth::Command::Forget(path)),
+            Message::BtForget(path) => {
+                Handle::<bluetooth::Bluetooth>::get().send(bluetooth::Command::Forget(path))
+            }
             Message::BtScan => {
                 let h = Handle::<bluetooth::Bluetooth>::get();
                 if self.bt.adapter().is_some_and(|a| a.discovering) {
@@ -755,7 +770,11 @@ impl Panel for Quick {
                     toggles::vpn_down(&uuid)
                 } else if let Some(active) = self.vpn.active_profile() {
                     // switch: down the current one, then up the new one
-                    format!("{} && nmcli {}", toggles::vpn_down(&active.uuid), toggles::vpn_up(&uuid))
+                    format!(
+                        "{} && nmcli {}",
+                        toggles::vpn_down(&active.uuid),
+                        toggles::vpn_up(&uuid)
+                    )
                 } else {
                     toggles::vpn_up(&uuid)
                 };
@@ -797,7 +816,10 @@ impl Panel for Quick {
             Message::TodoAdd => {
                 let t = self.todo_input.trim().to_owned();
                 if !t.is_empty() {
-                    self.todo.push(Item { content: t, done: false });
+                    self.todo.push(Item {
+                        content: t,
+                        done: false,
+                    });
                     todo::save(&self.todo);
                 }
                 self.todo_input.clear();

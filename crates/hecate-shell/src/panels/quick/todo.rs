@@ -58,14 +58,20 @@ mod tests {
 
     #[test]
     fn open_tasks_come_first_and_keep_their_index() {
-        let list = vec![item("a", true), item("b", false), item("c", true), item("d", false)];
+        let list = vec![
+            item("a", true),
+            item("b", false),
+            item("c", true),
+            item("d", false),
+        ];
         let order: Vec<usize> = ordered(&list).iter().map(|(i, _)| *i).collect();
         assert_eq!(order, vec![1, 3, 0, 2]);
     }
 
     #[test]
     fn reads_what_the_qml_shell_wrote() {
-        let list: Vec<Item> = serde_json::from_str(r#"[{"content":"x","done":false},{"content":"y","done":true}]"#).unwrap();
+        let list: Vec<Item> =
+            serde_json::from_str(r#"[{"content":"x","done":false},{"content":"y","done":true}]"#).unwrap();
         assert_eq!(list, vec![item("x", false), item("y", true)]);
     }
 }

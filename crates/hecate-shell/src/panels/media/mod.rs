@@ -11,13 +11,17 @@ use std::time::Duration;
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{BAR_HEIGHT, PANEL_WIDTH, Role};
-use haiiro_iced::{Frame, Ink, InkButton, Pixelate, Slider, Toggle, body, caption, hint, hr, label, text, transport};
+use haiiro_iced::{
+    Frame, Ink, InkButton, Pixelate, Slider, Toggle, body, caption, hint, hr, label, text, transport,
+};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, Row, Space, image, row};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 
 use crate::core::panel::{Answer, Ctx, Event, Panel};
-use crate::core::surfaces::{Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
+use crate::core::surfaces::{
+    Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
+};
 use crate::ipc::Checked;
 use crate::panels::quick::support;
 use crate::services::mpris::{self, Command, Loop, Mpris, Player};
@@ -92,7 +96,11 @@ impl Media {
 
     /// Start loading the art of the shown player when it changed.
     fn want_art(&mut self) -> Task<Message> {
-        let url = self.state.active().map(|p| p.track.art_url.clone()).unwrap_or_default();
+        let url = self
+            .state
+            .active()
+            .map(|p| p.track.art_url.clone())
+            .unwrap_or_default();
         if url == self.art_wanted {
             return Task::none();
         }
@@ -124,8 +132,13 @@ impl Media {
             return Task::none();
         }
         let current = self.active().map(|p| p.bus_name.clone());
-        let i = players.iter().position(|p| Some(&p.bus_name) == current.as_ref()).unwrap_or(0);
-        self.send(Command::Pick(Some(players[(i + 1) % players.len()].bus_name.clone())))
+        let i = players
+            .iter()
+            .position(|p| Some(&p.bus_name) == current.as_ref())
+            .unwrap_or(0);
+        self.send(Command::Pick(Some(
+            players[(i + 1) % players.len()].bus_name.clone(),
+        )))
     }
 
     fn key(&mut self, key: Key, modifiers: keyboard::Modifiers, captured: bool) -> Task<Message> {
@@ -138,7 +151,9 @@ impl Media {
             Key::Named(Named::Tab) if has => return self.next_player(),
             Key::Named(Named::ArrowLeft) if has && !captured => return self.seek_by(-5),
             Key::Named(Named::ArrowRight) if has && !captured => return self.seek_by(5),
-            Key::Named(Named::Space) | Key::Character(" ") if has && !captured => return self.send(Command::PlayPause(None)),
+            Key::Named(Named::Space) | Key::Character(" ") if has && !captured => {
+                return self.send(Command::PlayPause(None));
+            }
             Key::Character("e") if has && !captured => {
                 return Task::perform(support::shell_msg("equalizer", "toggle"), |_| Message::Nop);
             }
@@ -214,7 +229,10 @@ impl Panel for Media {
         let window = Pixelate::new(self.window(), self.open)
             .reduced_motion(ctx.config.motion.reduced)
             .on_closed(Message::Closed);
-        iced::widget::container(window).padding(PAD).align_y(Alignment::Start).into()
+        iced::widget::container(window)
+            .padding(PAD)
+            .align_y(Alignment::Start)
+            .into()
     }
 
     fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
@@ -342,8 +360,16 @@ impl Media {
         let position_s = p.position_at(self.now_ms) / 1_000_000;
         let can_seek = p.can_seek && length_s > 0;
         let shown = self.seeking.unwrap_or(position_s as f32);
-        let title = if p.track.title.is_empty() { "unknown title" } else { &p.track.title };
-        let artist = if p.track.artist.is_empty() { "unknown artist" } else { &p.track.artist };
+        let title = if p.track.title.is_empty() {
+            "unknown title"
+        } else {
+            &p.track.title
+        };
+        let artist = if p.track.artist.is_empty() {
+            "unknown artist"
+        } else {
+            &p.track.artist
+        };
 
         let art: Element<'a, Message> = match &self.art {
             Some((_, h)) => image(h.clone())
@@ -351,22 +377,44 @@ impl Media {
                 .height(192)
                 .filter_method(image::FilterMethod::Nearest)
                 .into(),
-            None => haiiro_iced::dith(haiiro_iced::dither::Dith::Pine).size(192., 192.).into(),
+            None => haiiro_iced::dith(haiiro_iced::dither::Dith::Pine)
+                .size(192., 192.)
+                .into(),
         };
         let mut info = Column::new().spacing(6).width(Length::Fill).height(192);
         info = info
             .push(label(p.short_name.clone()))
             .push(text(Role::Nav, title.to_owned()).truncate().width(Length::Fill))
-            .push(body(artist.to_owned()).ink(Ink::Foam).truncate().width(Length::Fill));
+            .push(
+                body(artist.to_owned())
+                    .ink(Ink::Foam)
+                    .truncate()
+                    .width(Length::Fill),
+            );
         if !p.track.album.is_empty() {
-            info = info.push(body(p.track.album.clone()).ink(Ink::Muted).truncate().width(Length::Fill));
+            info = info.push(
+                body(p.track.album.clone())
+                    .ink(Ink::Muted)
+                    .truncate()
+                    .width(Length::Fill),
+            );
         }
         info = info
             .push(Space::new().height(Length::Fill))
             .push(row![
-                caption(if length_s > 0 { clock(shown as i64) } else { "-:--".into() }).ink(Ink::InkMuted),
+                caption(if length_s > 0 {
+                    clock(shown as i64)
+                } else {
+                    "-:--".into()
+                })
+                .ink(Ink::InkMuted),
                 Space::new().width(Length::Fill),
-                caption(if length_s > 0 { clock(length_s) } else { "-:--".into() }).ink(Ink::InkMuted),
+                caption(if length_s > 0 {
+                    clock(length_s)
+                } else {
+                    "-:--".into()
+                })
+                .ink(Ink::InkMuted),
             ])
             .push(
                 Slider::new(0.0..=(length_s.max(1) as f32), shown, Message::Seek)
@@ -400,8 +448,16 @@ impl Media {
                 Space::new().width(Length::Fill),
                 Toggle::new(loop_state != Loop::None)
                     .words(
-                        if loop_state == Loop::Track { "repeat one" } else { "repeat" },
-                        if loop_state == Loop::Track { "repeat one" } else { "repeat" },
+                        if loop_state == Loop::Track {
+                            "repeat one"
+                        } else {
+                            "repeat"
+                        },
+                        if loop_state == Loop::Track {
+                            "repeat one"
+                        } else {
+                            "repeat"
+                        },
                     )
                     .disabled(p.loop_status.is_none() || !p.can_control)
                     .on_toggle(move |_| Message::Loop(next_loop)),
@@ -420,9 +476,9 @@ impl Media {
                     .on_toggle(move |_| Message::Pick(bus.clone())),
             );
         }
-        players = players.push(Space::new().width(Length::Fill)).push(
-            InkButton::new("equalizer").flat().on_press(Message::Equalizer),
-        );
+        players = players
+            .push(Space::new().width(Length::Fill))
+            .push(InkButton::new("equalizer").flat().on_press(Message::Equalizer));
         f = f.push(players.wrap());
         f = f.push(
             caption("Order: spotify and cider first, whichever played last; a browser or mpv only when neither is open.")

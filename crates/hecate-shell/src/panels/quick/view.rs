@@ -75,9 +75,15 @@ fn header<'a>(q: &'a Quick) -> Element<'a, Message> {
             caption(format!("up {}", q.uptime)).ink(Ink::Muted),
         ]
         .width(Length::Fill),
-        InkButton::new("lock").ink(Ink::Muted).on_press(Message::Then(Then::Lock)),
-        InkButton::new("settings").ink(Ink::Pine).on_press(Message::Then(Then::Settings)),
-        InkButton::new("power").ink(Ink::Love).on_press(Message::Then(Then::Power)),
+        InkButton::new("lock")
+            .ink(Ink::Muted)
+            .on_press(Message::Then(Then::Lock)),
+        InkButton::new("settings")
+            .ink(Ink::Pine)
+            .on_press(Message::Then(Then::Settings)),
+        InkButton::new("power")
+            .ink(Ink::Love)
+            .on_press(Message::Then(Then::Power)),
     ]
     .spacing(12)
     .align_y(Alignment::Center)
@@ -102,7 +108,11 @@ fn chip<'a>(
     which: Chip,
     list: Option<ListKind>,
 ) -> Element<'a, Message> {
-    let shown = if on { format!("✓ {words}") } else { words.to_owned() };
+    let shown = if on {
+        format!("✓ {words}")
+    } else {
+        words.to_owned()
+    };
     let mut p = press(text(Role::Caption, shown))
         .width(Length::Fill)
         .padding(CHIP_PAD)
@@ -129,7 +139,9 @@ fn chip<'a>(
             Key::Named(Named::Enter) if mods.shift() => Some(Message::Open(kind)),
             _ => None,
         });
-        return mouse_area(Element::from(p)).on_right_press(Message::Open(kind)).into();
+        return mouse_area(Element::from(p))
+            .on_right_press(Message::Open(kind))
+            .into();
     }
     p.into()
 }
@@ -144,13 +156,31 @@ fn chips<'a>(q: &'a Quick) -> Element<'a, Message> {
             Chip::Wifi,
             Some(ListKind::Wifi),
         ),
-        chip("bluetooth", q.bt.enabled(), bt_ok, Chip::Bluetooth, Some(ListKind::Bluetooth)),
+        chip(
+            "bluetooth",
+            q.bt.enabled(),
+            bt_ok,
+            Chip::Bluetooth,
+            Some(ListKind::Bluetooth),
+        ),
         chip("vpn", q.vpn.connected(), true, Chip::Vpn, Some(ListKind::Vpn)),
-        chip("night light", q.night, true, Chip::NightLight, Some(ListKind::NightLight)),
+        chip(
+            "night light",
+            q.night,
+            true,
+            Chip::NightLight,
+            Some(ListKind::NightLight),
+        ),
         chip("do not disturb", q.notes.silent, true, Chip::Dnd, None),
         chip("idle inhibit", q.idle.inhibit, true, Chip::IdleInhibit, None),
         chip("game mode", q.game_mode, true, Chip::GameMode, None),
-        chip("easyeffects", q.easy_active, q.easy_available, Chip::EasyEffects, None),
+        chip(
+            "easyeffects",
+            q.easy_active,
+            q.easy_available,
+            Chip::EasyEffects,
+            None,
+        ),
         chip(
             "mic off",
             q.audio.source().is_some_and(|s| s.mute),
@@ -186,10 +216,17 @@ fn slider_row<'a>(
         Some((k, v)) if k == knob => v,
         _ => value.unwrap_or(0.),
     };
-    let number = if enabled { format!("{:.0}", shown) } else { "--".into() };
+    let number = if enabled {
+        format!("{:.0}", shown)
+    } else {
+        "--".into()
+    };
     let head = row![
         text(Role::Code, name.to_owned()),
-        text(Role::Caption, detail).ink(Ink::Muted).truncate().width(Length::Fill),
+        text(Role::Caption, detail)
+            .ink(Ink::Muted)
+            .truncate()
+            .width(Length::Fill),
         text(Role::Code, number).ink(Ink::InkMuted),
     ]
     .spacing(8);
@@ -310,7 +347,12 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
     let summary = plain(&n.summary);
     let body_text = plain(&n.body);
     if !summary.is_empty() {
-        c = c.push(text(Role::Body, summary).ink(Ink::Pine).truncate().width(Length::Fill));
+        c = c.push(
+            text(Role::Body, summary)
+                .ink(Ink::Pine)
+                .truncate()
+                .width(Length::Fill),
+        );
     }
     if !body_text.is_empty() {
         let is_path = body_text.starts_with(['~', '/']) && !body_text.contains(char::is_whitespace);
@@ -321,14 +363,20 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
                 .width(Length::Fill),
         );
     }
-    let actions: Vec<&notifications::Action> = n.actions.iter().filter(|a| a.identifier != "default").collect();
+    let actions: Vec<&notifications::Action> =
+        n.actions.iter().filter(|a| a.identifier != "default").collect();
     let mut buttons = Row::new().spacing(8);
     for (i, a) in actions.iter().enumerate() {
         let label = if a.text.is_empty() { &a.identifier } else { &a.text };
-        let b = InkButton::new(label.to_lowercase()).on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
+        let b =
+            InkButton::new(label.to_lowercase()).on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
         buttons = buttons.push(if i == 0 { b.gold() } else { b.flat() });
     }
-    buttons = buttons.push(InkButton::new("dismiss").ink(Ink::Muted).on_press(Message::NoteDiscard(n.id)));
+    buttons = buttons.push(
+        InkButton::new("dismiss")
+            .ink(Ink::Muted)
+            .on_press(Message::NoteDiscard(n.id)),
+    );
     c = c.push(buttons);
     let boxed = deco(c).width(Length::Fill).padding(10.).under(move |r, b| {
         if critical {
@@ -367,7 +415,11 @@ fn tabs<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     let mut head = Row::new().spacing(24).align_y(Alignment::Center);
     for t in super::Tab::ALL {
         let current = q.tab == t;
-        let words = if current { format!("[{}]", t.name()) } else { t.name().to_owned() };
+        let words = if current {
+            format!("[{}]", t.name())
+        } else {
+            t.name().to_owned()
+        };
         head = head.push(
             press(text(Role::Body, words).ink(if current { Ink::Pine } else { Ink::Muted }))
                 .on_press(Message::Tab(t))
@@ -401,9 +453,13 @@ fn tabs<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
         super::Tab::Todo => todo_tab(q),
         super::Tab::Timer => timer_tab(q, ctx),
     };
-    column![hr(), head, container(content).height(TAB_BODY).width(Length::Fill)]
-        .spacing(8)
-        .into()
+    column![
+        hr(),
+        head,
+        container(content).height(TAB_BODY).width(Length::Fill)
+    ]
+    .spacing(8)
+    .into()
 }
 
 fn calendar<'a>(q: &Quick) -> Element<'a, Message> {
@@ -448,7 +504,11 @@ fn todo_tab<'a>(q: &'a Quick) -> Element<'a, Message> {
             row![
                 press(
                     row![
-                        text(Role::Body, if done { "[x]" } else { "[ ]" }).ink(if done { Ink::Muted } else { Ink::Gold }),
+                        text(Role::Body, if done { "[x]" } else { "[ ]" }).ink(if done {
+                            Ink::Muted
+                        } else {
+                            Ink::Gold
+                        }),
                         text(Role::Body, t.content.clone())
                             .ink(if done { Ink::Muted } else { Ink::Text })
                             .truncate()
@@ -458,7 +518,10 @@ fn todo_tab<'a>(q: &'a Quick) -> Element<'a, Message> {
                 )
                 .width(Length::Fill)
                 .on_press(Message::TodoToggle(i)),
-                InkButton::new("del").ink(Ink::Love).flat().on_press(Message::TodoDelete(i)),
+                InkButton::new("del")
+                    .ink(Ink::Love)
+                    .flat()
+                    .on_press(Message::TodoDelete(i)),
             ]
             .align_y(Alignment::Center)
             .into()
@@ -499,7 +562,11 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
             t.stopwatch.running,
             timer::stopwatch_text(t.stopwatch.time),
             match t.stopwatch.laps.last() {
-                Some(last) => format!("{} laps, last {}", t.stopwatch.laps.len(), timer::stopwatch_text(*last)),
+                Some(last) => format!(
+                    "{} laps, last {}",
+                    t.stopwatch.laps.len(),
+                    timer::stopwatch_text(*last)
+                ),
                 None => "no laps".into(),
             },
         ),
@@ -530,7 +597,11 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     }
     buttons = buttons.push(InkButton::new("reset").muted().on_press(Message::TimerReset));
     column![
-        segmented(["pomodoro", "stopwatch", "countdown"], q.timer_mode, Message::TimerMode),
+        segmented(
+            ["pomodoro", "stopwatch", "countdown"],
+            q.timer_mode,
+            Message::TimerMode
+        ),
         text(Role::Nav, time).ink(if running { Ink::Text } else { Ink::Subtle }),
         caption(sub).ink(Ink::Muted),
         Space::new().height(Length::Fill),
