@@ -77,6 +77,8 @@ let
       cava
       lxqt.pavucontrol-qt
       wireplumber
+      # pactl: turning a bluetooth card profile back on (Audio.wakeOutput)
+      pulseaudio
       playerctl
       # backlight
       brightnessctl

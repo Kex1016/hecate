@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import qs.modules.common
 import QtQuick
 import Quickshell
+import Quickshell.Bluetooth
 import Quickshell.Services.Pipewire
 
 /**
@@ -44,6 +45,40 @@ Singleton {
     readonly property list<var> inputAppNodes: root.appNodes(false)
     readonly property list<var> outputDevices: root.devices(true)
     readonly property list<var> inputDevices: root.devices(false)
+
+    // Connected bluetooth audio devices with no sink: their card's profile is
+    // "off". librepods does that to AirPods when it thinks both buds left the
+    // ears, and nothing turns it back on unless its ear detection sees them go
+    // in again. Listed so a click can bring the sink back (wakeOutput).
+    // Only sinks count: WirePlumber keeps a bluez_input source (its headset
+    // autoswitch loopback) around even while the card has no output.
+    function hasSink(address): bool {
+        const a = address.toUpperCase();
+        return root.outputDevices.some(node => (node.properties?.["api.bluez5.address"] ?? "").toUpperCase() === a);
+    }
+    readonly property list<var> sleepingOutputs: Bluetooth.devices.values.filter(d => {
+        return (d.connected || d.batteryAvailable) && (d.icon ?? "").startsWith("audio") && !!d.address && !root.hasSink(d.address);
+    })
+    // address whose sink becomes the default as soon as it shows up
+    property string pendingDefault: ""
+    function wakeOutput(device) {
+        const card = "bluez_card." + device.address.toUpperCase().replace(/:/g, "_");
+        root.pendingDefault = device.address.toUpperCase();
+        Quickshell.execDetached(["bash", "-c",
+            'for p in a2dp-sink a2dp-sink-aac a2dp-sink-sbc_xq a2dp-sink-sbc; do pactl set-card-profile "$1" "$p" 2>/dev/null && exit 0; done; notify-send "Could not turn on $2" "pactl set-card-profile $1 a2dp-sink failed"',
+            "wake-output", card, device.name || device.address]);
+    }
+    Connections {
+        target: Pipewire.nodes
+        enabled: root.pendingDefault !== ""
+        function onValuesChanged() {
+            const node = root.outputDevices.find(n => (n.properties?.["api.bluez5.address"] ?? "").toUpperCase() === root.pendingDefault);
+            if (!node)
+                return;
+            root.pendingDefault = "";
+            root.setDefaultSink(node);
+        }
+    }
 
     // Signals
     signal sinkProtectionTriggered(string reason);
