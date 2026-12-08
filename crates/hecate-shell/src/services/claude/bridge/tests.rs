@@ -124,6 +124,9 @@ fn a_hook_request_is_answered_through_the_service() {
 
     use crate::services::hub::Handle;
 
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let hook = script("claude/hook.py");
     if std::process::Command::new("python3")
         .arg("--version")

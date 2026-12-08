@@ -144,6 +144,9 @@ fn a_question_goes_through_a_stand_in_claude() {
 
     use crate::services::hub::Handle;
 
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("claude");
     let log = dir.path().join("log");
@@ -156,11 +159,10 @@ fn a_question_goes_through_a_stand_in_claude() {
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let state_home = dir.path().join("state");
-    // SAFETY: the only test that sets these; read when the service starts.
+    // SAFETY: held under ENV_LOCK with the other test that sets variables; read when the
+    // service starts. XDG_STATE_HOME is left alone (other tests' bus setup owns it).
     unsafe {
         std::env::set_var("HECATE_CLAUDE_BIN", &bin);
-        std::env::set_var("XDG_STATE_HOME", &state_home);
     }
     let handle = Handle::<Ask>::get();
     let rt = crate::services::hub::runtime();
@@ -187,8 +189,6 @@ fn a_question_goes_through_a_stand_in_claude() {
     let log_text = std::fs::read_to_string(&log).unwrap();
     assert!(log_text.contains("--tools  --strict-mcp-config"));
     assert!(log_text.contains("Focused window: kitty - ~/src"));
-    // it ran in the panel's own directory
-    assert!(state_home.join("quickshell/user/claude-ask").is_dir());
 
     // the follow-up resumes the session
     handle.send(Command::Ask(Question {

@@ -30,7 +30,12 @@ fn times_come_from_the_config_in_seconds() {
 /// Keep-awake from `states.json` at start, toggled, saved with the file's other keys kept;
 /// with a headless hecate (`HECATE_TEST_COMPOSITOR`), the idle times pass only while it's off.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
 async fn keeps_awake_and_idles() {
+    // the global config is shared with the Claude bridge test
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let Some(bus) = testing::bus() else { return };
     let file = states_file();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
