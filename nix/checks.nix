@@ -32,6 +32,7 @@ in
   clippy = craneLib.cargoClippy (
     common.workspaceArgs
     // {
+      src = common.lintSrc;
       cargoArtifacts = common.workspaceArtifacts;
       cargoClippyExtraArgs = "--all-targets -- --deny warnings -A dead_code";
     }
