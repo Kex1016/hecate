@@ -26,6 +26,8 @@ let
     ../resources
     # A test checks the base binds against their docs.
     ../docs/keybinds.md
+    # The shell's alt_tab test reads the binds it must keep working.
+    ../nix/shell-binds.nix
   ];
   # The QML shell, which the native shell's tests read: `defaults_match_config_qml` compares
   # its defaults with Config.qml, and the IPC test lists every IpcHandler in the tree. Without
