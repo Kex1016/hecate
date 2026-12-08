@@ -187,7 +187,7 @@ in
         default = true;
         description = ''
           Run the native shell (`hecate-shell`) beside the QML one. It draws the panels named
-          in `native.panels` in the shell's config (`hecate-shell panels` lists them), answers
+          in `nativeShell.panels` in the shell's config (`hecate-shell panels` lists them), answers
           their IPC targets and passes every other call on to the QML shell. Binds go through
           `hecate-shell msg` either way, so turning this off leaves the QML shell as it was.
         '';
@@ -368,7 +368,7 @@ in
           }
         );
 
-        # The QML shell. It keeps drawing everything `native.panels` does not name.
+        # The QML shell. It keeps drawing everything `nativeShell.panels` does not name.
         systemd.user.services.hecate-shell-qml = {
           Unit = {
             Description = "hecate desktop shell (end4-pC, QML)";
