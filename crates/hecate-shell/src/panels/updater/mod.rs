@@ -84,6 +84,8 @@ pub enum Message {
     Reboot,
     TryAgain,
     Key(iced::keyboard::Key),
+    /// Tab and Shift+Tab walk the buttons.
+    Walk(haiiro_iced::focus::Step),
 }
 
 #[derive(Default)]
@@ -435,6 +437,7 @@ impl Panel for Updater {
                 self.outcome = Outcome::None;
                 self.step = Some(Page::Overview);
             }
+            Message::Walk(step) => return haiiro_iced::focus::apply(step),
             Message::Key(key) => {
                 if self.open
                     && matches!(
@@ -459,7 +462,10 @@ impl Panel for Updater {
 
     fn subscription(&self, _: &Ctx) -> Subscription<Message> {
         if self.open {
-            event::listen_with(keys)
+            Subscription::batch([
+                event::listen_with(keys),
+                haiiro_iced::focus::listen().map(Message::Walk),
+            ])
         } else {
             Subscription::none()
         }

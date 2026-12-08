@@ -90,6 +90,8 @@ pub enum Message {
     Tags(String, Vec<String>, Vec<String>),
     Key(Key, keyboard::Modifiers, bool),
     Focus(bool),
+    /// Tab and Shift+Tab walk the chips, bars and buttons.
+    Walk(haiiro_iced::focus::Step),
     Close,
     Closed,
 }
@@ -528,6 +530,7 @@ impl Panel for Eq {
                 }
                 self.focused = f || self.focused;
             }
+            Message::Walk(step) => return haiiro_iced::focus::apply(step),
             Message::Close => return self.set_open(false),
             Message::Closed => {
                 if !self.open {
@@ -565,6 +568,7 @@ impl Panel for Eq {
         }
         if self.mapped {
             subs.push(event::listen_with(keys));
+            subs.push(haiiro_iced::focus::listen().map(Message::Walk));
         }
         Subscription::batch(subs)
     }

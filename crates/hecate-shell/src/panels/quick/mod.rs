@@ -136,6 +136,8 @@ pub enum Then {
 pub enum Message {
     Nop,
     Key(Key, keyboard::Modifiers, bool),
+    /// Tab and Shift+Tab walk the chips, sliders and buttons.
+    Focus(haiiro_iced::focus::Step),
     Close,
     Closed,
     Notes(Arc<notifications::State>),
@@ -599,6 +601,7 @@ impl Panel for Quick {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Nop => {}
+            Message::Focus(step) => return haiiro_iced::focus::apply(step),
             Message::Key(key, modifiers, captured) => return self.key(key, modifiers, captured, ctx),
             Message::Close => return self.set_open(false, ctx),
             Message::Closed => {
@@ -892,6 +895,7 @@ impl Panel for Quick {
             subs.push(iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick));
             if self.open {
                 subs.push(event::listen_with(keys));
+                subs.push(haiiro_iced::focus::listen().map(Message::Focus));
                 subs.push(iced::time::every(Duration::from_secs(4)).map(|_| Message::VpnPoll));
                 if self.tab == Tab::Timer && self.timers.stopwatch.running {
                     subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::StopwatchTick));
