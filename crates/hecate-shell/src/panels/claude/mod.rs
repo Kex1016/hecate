@@ -3,11 +3,11 @@
 //! `AskPanel`). What they run on is in `services/claude`; the Python hook bridge stays.
 //!
 //! Not ported here: `appleCards` (the launcher's calendar and music cards) needs the calendar
-//! and Cider services, which no native task owns yet, and `claudeFailToast` is drawn from a
-//! desktop widget (`ClaudeFailToastWidget`), which is N10's. Both stay QML while their names
-//! are not in `nativeShell.panels`.
+//! and Cider services, which no native task owns yet. It stays QML while its name is not in
+//! `nativeShell.panels`. `claudeFailToast` is `fail_toast`.
 
 pub mod ask;
+pub mod fail_toast;
 pub mod format;
 pub mod sessions;
 pub mod tint;
@@ -16,6 +16,7 @@ pub mod toasts;
 use std::process::{Command, Stdio};
 
 pub use ask::ClaudeAsk;
+pub use fail_toast::ClaudeFailToast;
 pub use sessions::ClaudeSessions;
 
 pub fn now_ms() -> i64 {
