@@ -17,6 +17,7 @@ pub mod mpris;
 pub mod network;
 pub mod notifications;
 pub mod notify;
+pub mod polkit;
 pub mod tray;
 pub mod upower;
 pub mod value;

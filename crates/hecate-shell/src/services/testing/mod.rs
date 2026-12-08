@@ -83,6 +83,7 @@ fn start() -> Option<Bus> {
     }
     let (audio, pulse, path) = pipewire(&home.join("run"), &address).unwrap_or_default();
     let (backlight, ddcutil) = fake_brightness(&home).ok()?;
+    let polkit_helper = fake_polkit_helper(&home).ok()?;
     let (compositor, wayland) = match hecate(&home) {
         Some((c, w)) => (Some(c), Some(w)),
         None => (None, None),
@@ -98,6 +99,7 @@ fn start() -> Option<Bus> {
         std::env::set_var("HECATE_SHELL_BACKLIGHT_DIR", &backlight);
         std::env::set_var("HECATE_SHELL_DDCUTIL", &ddcutil);
         std::env::set_var("XDG_SESSION_ID", "test-session");
+        std::env::set_var("HECATE_SHELL_POLKIT_HELPER", &polkit_helper);
         if let Some(pulse) = &pulse {
             std::env::set_var("PULSE_SERVER", pulse);
             std::env::set_var("PATH", path);
@@ -186,6 +188,37 @@ fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String
     }
     let pulse = format!("unix:{}", socket.display());
     Some((children, Some(pulse), path))
+}
+
+/// Where the fake polkit helper writes `<user> <cookie>` per run.
+pub fn polkit_log() -> PathBuf {
+    let helper = std::env::var_os("HECATE_SHELL_POLKIT_HELPER").expect("bus() first");
+    PathBuf::from(helper).with_file_name("polkit-helper.log")
+}
+
+/// A `polkit-agent-helper-1` that says hello, asks for a password and takes `hunter2`.
+fn fake_polkit_helper(home: &Path) -> std::io::Result<PathBuf> {
+    let script = home.join("polkit-agent-helper-1");
+    let log = home.join("polkit-helper.log");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+read cookie
+echo "$1 $cookie" >> '{log}'
+printf 'PAM_TEXT_INFO Hello\\040there\n'
+printf 'PAM_PROMPT_ECHO_OFF Password: \n'
+read answer || exit 1
+if [ "$answer" = hunter2 ]; then echo SUCCESS; exit 0; fi
+echo 'PAM_ERROR_MSG Wrong password'
+echo FAILURE
+"#,
+            log = log.display()
+        ),
+    )?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
 }
 
 /// A headless hecate, from `HECATE_TEST_COMPOSITOR`, and the path of its socket.
