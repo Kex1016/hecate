@@ -128,6 +128,11 @@ impl State {
                 let under_fullscreen = layer.layer() != wlr_layer::Layer::Overlay
                     && self.fullscreen_window_on(&output).is_some();
                 if can_focus && is_newly_focusable && !under_fullscreen && !self.hecate.wm.is_locked() {
+                    if interactivity == wlr_layer::KeyboardInteractivity::Exclusive {
+                        // Another client's open menu would keep the keyboard through its grab.
+                        let client = smithay::reexports::wayland_server::Resource::client(root);
+                        self.end_grabs(client.as_ref());
+                    }
                     let keyboard = self.hecate.seat.get_keyboard().unwrap();
                     keyboard.set_focus(
                         self,
