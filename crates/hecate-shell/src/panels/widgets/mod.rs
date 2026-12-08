@@ -15,6 +15,8 @@
 //! 18:00), hiding the widgets while locked (N13), and the wallpaper picker's live preview.
 
 pub mod art;
+pub mod claude;
+mod claude_views;
 pub mod desk;
 pub mod files;
 pub mod narration;
@@ -49,6 +51,7 @@ use time::{Local, Ms};
 pub enum Field {
     Todo,
     Note,
+    Prompt,
 }
 
 /// An open menu.
@@ -91,6 +94,12 @@ pub enum Message {
     UPower(Arc<upower::State>),
     Mpris(Arc<mpris::State>),
     Transport(mpris::Command),
+    Claude(claude::Msg),
+    ClaudeTick,
+    Notifs(Arc<crate::services::notifications::State>),
+    ClipPoll,
+    ClearDigest(Vec<u32>),
+    CopyText(String),
     Art(String, Option<Handle>),
     Wallpaper(String, (u32, u32), Option<Handle>),
     Dithered(String, (u32, u32), Result<String, String>),
@@ -158,6 +167,7 @@ pub struct Data {
     pub upower: Option<Arc<upower::State>>,
     pub mpris: Option<Arc<mpris::State>>,
     pub art: HashMap<String, Option<Handle>>,
+    pub notifications: Option<Arc<crate::services::notifications::State>>,
 }
 
 #[derive(Default)]
@@ -182,6 +192,7 @@ pub struct Widgets {
     /// Dithered copies made (or failed) this session: (picture, size) to file.
     dithered: HashMap<(String, (u32, u32)), Result<String, String>>,
     told: Option<(bool, bool)>,
+    claude: claude::State,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -193,7 +204,7 @@ struct Wall {
     loading: bool,
 }
 
-/// The widgets this port draws (the Apple and Claude ones are not here yet).
+/// The widgets this port draws (the Apple ones are not here yet).
 pub const PORTED: &[&str] = &[
     "clock",
     "vgaClock",
@@ -212,6 +223,13 @@ pub const PORTED: &[&str] = &[
     "disks",
     "repos",
     "updates",
+    "claudeUsage",
+    "claudeSessions",
+    "claudeBrief",
+    "claudeUpdates",
+    "claudeDigest",
+    "claudeSettings",
+    "claudeClipboard",
 ];
 
 fn ported(key: &str) -> bool {
@@ -291,6 +309,15 @@ impl Widgets {
     /// Data a widget that just came in needs at once.
     fn fetch_for_new(&mut self, ctx: &Ctx) -> Task<Message> {
         let mut t = Vec::new();
+        if self.shown("claudeBrief") && !self.claude.brief.loaded {
+            t.push(Task::done(Message::Claude(claude::Msg::Load)));
+        }
+        if self.shown("claudeSettings") && self.claude.flat.is_empty() {
+            self.claude.reload_flat();
+        }
+        if self.shown("claudeClipboard") {
+            t.push(Task::done(Message::ClipPoll));
+        }
         if (self.any(&["meters", "network", "disks"]) && self.data.polls == 0)
             || (self.shown("disks") && self.data.disks.is_none())
         {
@@ -762,6 +789,32 @@ impl Panel for Widgets {
                 }
                 Task::none()
             }
+            Message::Claude(m) => {
+                if matches!(m, claude::Msg::Prompt(_)) {
+                    self.editing = Some(Field::Prompt);
+                }
+                let on = Self::claude(ctx);
+                self.claude.update(m, on, time::now_ms()).map(Message::Claude)
+            }
+            Message::ClaudeTick => self.claude_tick(ctx),
+            Message::Notifs(n) => {
+                self.data.notifications = Some(n);
+                Task::none()
+            }
+            Message::ClearDigest(ids) => {
+                services::hub::Handle::<crate::services::notifications::Notifications>::get()
+                    .send(crate::services::notifications::Command::Discard(ids.clone()));
+                self.claude
+                    .update(claude::Msg::ClearRest(ids), true, 0)
+                    .map(Message::Claude)
+            }
+            Message::CopyText(t) => {
+                common::copy_text(&t);
+                Task::none()
+            }
+            Message::ClipPoll => Task::perform(claude::clip_latest(), |e| {
+                Message::Claude(claude::Msg::ClipEntry(e))
+            }),
             Message::Transport(c) => {
                 services::hub::Handle::<mpris::Mpris>::get().send(c);
                 Task::none()
@@ -957,8 +1010,46 @@ impl Panel for Widgets {
         if self.shown("nowPlaying") {
             subs.push(services::watch::<mpris::Mpris>(ctx).map(Message::Mpris));
         }
+        if self.any(&["claudeSessions", "claudeUsage"]) && native_bridge(ctx) {
+            subs.push(
+                services::watch::<crate::services::claude::Bridge>(ctx)
+                    .map(|s| Message::Claude(claude::Msg::Bridge(s))),
+            );
+        }
+        if self.any(&["claudeUsage", "claudeSessions"]) {
+            subs.push(
+                services::watch::<crate::services::claude::Usage>(ctx)
+                    .map(|s| Message::Claude(claude::Msg::Usage(s))),
+            );
+        }
+        if self.any(&["claudeDigest", "claudeBrief"]) {
+            subs.push(
+                services::watch::<crate::services::idle::Idle>(ctx)
+                    .map(|s| Message::Claude(claude::Msg::Locked(s.idled.lock))),
+            );
+        }
+        if self.shown("claudeDigest") {
+            subs.push(
+                services::watch::<crate::services::notifications::Notifications>(ctx).map(Message::Notifs),
+            );
+        }
+        if self.shown("claudeBrief") {
+            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClaudeTick));
+        }
+        if self.shown("claudeClipboard") {
+            subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::ClipPoll));
+        }
         Subscription::batch(subs)
     }
+}
+
+/// The sessions panel is native: the native bridge is the one that runs (the QML one is off).
+fn native_bridge(ctx: &Ctx) -> bool {
+    ctx.config
+        .native_shell
+        .panels
+        .iter()
+        .any(|p| p == "claudeSessions")
 }
 
 fn escape(event: iced::Event, _: iced::event::Status, _: iced::window::Id) -> Option<Message> {
@@ -988,6 +1079,40 @@ fn ticks(secs: u64) -> impl futures::Stream<Item = ()> {
 }
 
 impl Widgets {
+    /// What the brief sends: now, the weather, the next event, repos that need you, updates.
+    pub fn brief_lines(&self) -> Vec<String> {
+        let d = &self.data;
+        let now = format!("{} {}", self.now.weekday_name(), self.now.hhmm(false));
+        let event = d.next_event.as_ref().map(|e| {
+            let t = Local::at(e.start);
+            (
+                e.title.as_str(),
+                format!("{} {}", &t.weekday_name()[..3], t.hhmm(false)),
+            )
+        });
+        claude::brief_context(
+            &now,
+            d.weather.as_ref().map(|w| (w.description.as_str(), w.temp)),
+            event.as_ref().map(|(a, b)| (*a, b.as_str())),
+            d.repos.as_deref().unwrap_or(&[]),
+            d.updates.as_ref(),
+        )
+    }
+
+    /// A minute passed: write the brief again when it is due and nobody is away.
+    fn claude_tick(&mut self, ctx: &Ctx) -> Task<Message> {
+        let b = &self.claude.brief;
+        let due = b.scheduled && !b.run.running && b.loaded && time::now_ms() >= b.next_at();
+        if due && !self.claude.locked && Self::claude(ctx) {
+            let lines = self.brief_lines();
+            return self
+                .claude
+                .update(claude::Msg::Generate(lines), true, time::now_ms())
+                .map(Message::Claude);
+        }
+        Task::none()
+    }
+
     fn playing(&self) -> bool {
         self.data
             .mpris

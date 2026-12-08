@@ -34,7 +34,7 @@ impl V<'_> {
         f.contains("ap") || f.contains("AP")
     }
 
-    fn clock(&self, ms: time::Ms) -> String {
+    pub fn clock(&self, ms: time::Ms) -> String {
         Local::at(ms).hhmm(self.h12())
     }
 
@@ -155,7 +155,7 @@ pub fn view<'a>(v: &V<'a>, key: &str, free: bool, clearing: bool) -> Option<El<'
         ("repos", false) => repos_window(v),
         ("updates", true) => updates_free(v, clearing),
         ("updates", false) => updates_window(v),
-        _ => return None,
+        _ => return super::claude_views::view(v, key, free, clearing),
     };
     Some(e)
 }
