@@ -423,13 +423,17 @@ fn state_word(c: &Card<'_>) -> (String, Ink) {
 }
 
 /// Lines of a command for a code block, at most ten.
-fn code_lines(command: &str) -> Vec<Vec<haiiro_iced::text::Seg>> {
-    command
-        .lines()
+fn code_lines(command: &str, cells: usize) -> Vec<Vec<haiiro_iced::text::Seg>> {
+    format::wrap_lines(command, cells)
+        .into_iter()
         .take(10)
-        .map(|l| vec![seg(l.to_owned(), Ink::Text)])
+        .map(|l| vec![seg(l, Ink::Text)])
         .collect()
 }
+
+/// Characters that fit a command line in a toast and in the panel.
+const TOAST_CELLS: usize = 50;
+const PANEL_CELLS: usize = 76;
 
 fn session_card<'a>(
     c: Card<'a>,
@@ -502,7 +506,7 @@ fn session_card<'a>(
                 .cloned()
                 .unwrap_or_default();
             let (shown, more) = format::clip(&source, 600);
-            body = body.push(code_block(code_lines(&shown)));
+            body = body.push(code_block(code_lines(&shown, PANEL_CELLS)));
             if more > 0 {
                 body = body.push(
                     caption(format!(
@@ -707,7 +711,7 @@ impl ClaudeSessions {
                     seg(e.subject.clone(), Ink::Gold),
                 ]);
                 if !cmd.is_empty() && cmd != e.subject {
-                    t = t.push(code_block(code_lines(&cmd)));
+                    t = t.push(code_block(code_lines(&cmd, TOAST_CELLS)));
                 }
                 if more > 0 {
                     t = t.push(
@@ -801,7 +805,7 @@ pub fn toast_height(e: &toasts::Entry) -> f32 {
             let (cmd, more) = format::clip(&e.command, 240);
             if !cmd.is_empty() && cmd != e.subject {
                 // the title wraps in 380px (47 cells); a command block is 14px lines
-                h += cmd.lines().take(10).count().max(1) as f32 * 16. + 12. + 8.;
+                h += format::wrap_lines(&cmd, TOAST_CELLS).len().clamp(1, 10) as f32 * 16. + 12. + 8.;
             }
             if more > 0 {
                 h += 2. * 18. + 6.;

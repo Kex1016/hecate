@@ -82,6 +82,36 @@ pub fn clip(command: &str, max: usize) -> (String, usize) {
     }
 }
 
+/// A command cut into lines of at most `cells` characters: at the last space when there is
+/// one, anywhere when a word is longer than the line (a code block does not wrap by itself).
+pub fn wrap_lines(text: &str, cells: usize) -> Vec<String> {
+    let cells = cells.max(1);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut rest: Vec<char> = line.chars().collect();
+        if rest.is_empty() {
+            out.push(String::new());
+        }
+        while !rest.is_empty() {
+            if rest.len() <= cells {
+                out.push(rest.iter().collect());
+                break;
+            }
+            let at = rest[..=cells]
+                .iter()
+                .rposition(|c| *c == ' ')
+                .filter(|i| *i > 0)
+                .unwrap_or(cells);
+            out.push(rest[..at].iter().collect());
+            rest.drain(..at);
+            while rest.first() == Some(&' ') {
+                rest.remove(0);
+            }
+        }
+    }
+    out
+}
+
 /// The request a session waits on (the oldest one).
 pub fn request_of<'a>(session: &Session, requests: &'a [Request]) -> Option<&'a Request> {
     requests.iter().find(|r| r.session_id == session.id)
@@ -154,6 +184,19 @@ mod tests {
         ];
         let ids: Vec<&str> = order(&list).iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, ["c", "d", "b", "a", "e"]);
+    }
+
+    #[test]
+    fn long_commands_are_cut_into_lines() {
+        assert_eq!(wrap_lines("nix build x", 20), ["nix build x"]);
+        assert_eq!(wrap_lines("aaa bbb ccc", 7), ["aaa bbb", "ccc"]);
+        assert_eq!(wrap_lines("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap_lines("a\n\nb", 4), ["a", "", "b"]);
+        assert!(
+            wrap_lines(&"x".repeat(100), 30)
+                .iter()
+                .all(|l| l.chars().count() <= 30)
+        );
     }
 
     #[test]
