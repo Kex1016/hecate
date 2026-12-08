@@ -477,6 +477,8 @@ impl SessionLockHandler for State {
         self.end_grabs(None);
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         keyboard.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+        // The pointer, a pen and fingers already down still point at the hidden desktop.
+        self.lock_pointing_devices();
         self.hecate.queue_redraw_all();
     }
 
@@ -484,6 +486,9 @@ impl SessionLockHandler for State {
         self.hecate.session_lock_owner = None;
         self.hecate.wm.unlock();
         self.focus_topmost();
+        // What is under the pointer gets it back, without waiting for it to move.
+        let pos = self.hecate.seat.get_pointer().unwrap().current_location();
+        self.warp_pointer(pos);
         self.hecate.queue_redraw_all();
     }
 
@@ -498,6 +503,7 @@ impl SessionLockHandler for State {
         surface.send_configure();
         let wl = surface.wl_surface().clone();
         self.hecate.wm.set_lock_surface(&output, surface);
+        self.keep_lock_pointer();
         if self.hecate.wm.focused_output.as_ref() == Some(&output) || self.hecate.wm.outputs().count() == 1 {
             let keyboard = self.hecate.seat.get_keyboard().unwrap();
             keyboard.set_focus(self, Some(wl), smithay::utils::SERIAL_COUNTER.next_serial());

@@ -202,6 +202,8 @@ pub struct Hecate {
     pub mods_changed_pending: bool,
     /// Buttons whose press triggered a mouse bind.
     pub suppressed_buttons: Vec<u32>,
+    /// Touch points down at a client, where they are now: the lock cancels them.
+    pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
     pub gestures: crate::input::gestures::GestureState,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -323,6 +325,7 @@ impl State {
             self.focus_topmost();
         }
         self.keep_lock_focus();
+        self.keep_lock_pointer();
     }
 }
 
@@ -602,6 +605,7 @@ impl Hecate {
             transparent_holds: Vec::new(),
             mods_changed_pending: false,
             suppressed_buttons: Vec::new(),
+            touch_points: Vec::new(),
             gestures: Default::default(),
             pending_mod_tap: None,
             reload_pending: false,

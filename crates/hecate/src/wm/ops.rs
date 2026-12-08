@@ -433,6 +433,76 @@ impl State {
         }
     }
 
+    /// While locked, the pointer goes to the lock surface under it, or to nothing. Run every
+    /// loop iteration, so it is picked again when the lock comes on and when lock surfaces
+    /// map or go, without waiting for the pointer to move: buttons, scrolls and gestures go to
+    /// the pointer's focus, and a tap, a two-finger scroll or a click without motion went to
+    /// the hidden window that was under it when the lock came on (R4 #15).
+    pub fn keep_lock_pointer(&mut self) {
+        if !self.hecate.wm.is_locked() {
+            return;
+        }
+        let pointer = self.hecate.seat.get_pointer().unwrap();
+        // A grab while locked is a lock surface's own click: it keeps its focus until released.
+        if pointer.is_grabbed() {
+            return;
+        }
+        let pos = pointer.current_location();
+        let under = self.contents_under(pos).surface;
+        if pointer.current_focus().as_ref() == under.as_ref().map(|(s, _)| s) {
+            return;
+        }
+        pointer.motion(
+            self,
+            under,
+            &smithay::input::pointer::MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: smithay::backend::input::InputTime::now(),
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// The lock came on: take every pointing device off what it was over (R4 #15). Fingers
+    /// already down are cancelled, a pen in proximity leaves its surface, and the pointer is
+    /// picked again (nothing, until a lock surface maps under it). Run after the grabs ended.
+    pub fn lock_pointing_devices(&mut self) {
+        use smithay::input::tablet::TabletSeatTrait;
+        use smithay::input::tablet::tool::MotionEvent;
+        let time = smithay::backend::input::InputTime::now();
+        let points = std::mem::take(&mut self.hecate.touch_points);
+        if let Some(touch) = self.hecate.seat.get_touch()
+            && !points.is_empty()
+        {
+            // Each point gets an event without its frame, so the cancel ends the sequence: a
+            // cancel after a frame is a no-op.
+            for (slot, location) in points {
+                let event = smithay::input::touch::MotionEvent { slot, location, time };
+                touch.motion(self, None, &event);
+            }
+            touch.cancel(self);
+        }
+        for tool in self.hecate.seat.tablet_seat().get_tools().into_values() {
+            let Some(location) = tool.current_location() else {
+                continue;
+            };
+            tool.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            let serial = SERIAL_COUNTER.next_serial();
+            tool.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            tool.frame(self, time);
+        }
+        self.keep_lock_pointer();
+    }
+
     /// Locked: a click gives the keyboard to that monitor's lock surface.
     pub fn focus_lock_surface_at(&mut self, point: smithay::utils::Point<f64, smithay::utils::Logical>) {
         let Some(output) = self.hecate.wm.output_at(point).cloned() else {
