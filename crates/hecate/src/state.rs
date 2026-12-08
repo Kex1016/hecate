@@ -114,6 +114,10 @@ pub struct Hecate {
     pub kde_decoration_state: KdeDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub session_lock_state: SessionLockManagerState,
+    /// The lock that holds the session, while its client is alive. A second lock request is
+    /// refused while it is; once its client is gone the session stays locked and a new
+    /// locker may take over.
+    pub session_lock_owner: Option<smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub dmabuf_state: DmabufState,
@@ -531,6 +535,7 @@ impl Hecate {
             kde_decoration_state,
             layer_shell_state,
             session_lock_state,
+            session_lock_owner: None,
             shm_state,
             output_manager_state,
             dmabuf_state,

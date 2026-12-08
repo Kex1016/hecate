@@ -81,3 +81,30 @@ fn clicking_a_monitor_while_locked_gives_its_lock_surface_the_keyboard() {
     );
     assert_eq!(f.hecate().hecate.wm.focused_output.as_ref(), Some(&other_output));
 }
+
+#[test]
+fn a_second_locker_is_refused_while_the_lock_screen_holds_the_session() {
+    let (mut f, first) = locked();
+    let owned = lock_surface_of(&mut f, "headless-1");
+
+    let second = f.add_client();
+    f.double_roundtrip(second);
+    f.client(second).lock_session();
+    f.double_roundtrip(second);
+    f.double_roundtrip(second);
+
+    assert!(
+        !f.client(second).state.session_locked,
+        "the second lock gets `finished`"
+    );
+    assert!(
+        f.client(first).state.session_locked,
+        "the first lock still holds the session"
+    );
+    assert!(f.hecate().hecate.wm.is_locked());
+    assert_eq!(
+        lock_surface_of(&mut f, "headless-1").wl_surface(),
+        owned.wl_surface(),
+        "the second client's surfaces never replace the lock screen's"
+    );
+}

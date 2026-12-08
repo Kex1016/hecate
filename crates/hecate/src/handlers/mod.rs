@@ -451,6 +451,21 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        // Only one locker at a time: while the lock that holds the session is alive, a second
+        // request is refused (dropping the locker sends `finished`), or it could unlock the
+        // session from under the lock screen. A lock whose client died leaves the session
+        // locked, and then a new locker (the restarted shell) may take over.
+        if self.hecate.wm.is_locked()
+            && self
+                .hecate
+                .session_lock_owner
+                .as_ref()
+                .is_some_and(|l| l.is_alive())
+        {
+            tracing::warn!("refusing a second session lock while the session is locked");
+            return;
+        }
+        self.hecate.session_lock_owner = Some(confirmation.ext_session_lock().clone());
         // The desktop as it is now becomes the next login's splash.
         self.backend.with_renderer(|r| self.hecate.save_snapshots(r));
         self.hecate.wm.lock = crate::wm::LockState::Locked;
@@ -463,6 +478,7 @@ impl SessionLockHandler for State {
     }
 
     fn unlock(&mut self) {
+        self.hecate.session_lock_owner = None;
         self.hecate.wm.unlock();
         self.focus_topmost();
         self.hecate.queue_redraw_all();
