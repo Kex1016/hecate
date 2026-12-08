@@ -6,6 +6,7 @@
 //! [`crate::core::panel::Panel`] with no surfaces ([`panels`]), switched on by its name in
 //! `native.panels` like any panel.
 
+pub mod apple;
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;

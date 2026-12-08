@@ -14,6 +14,8 @@
 //! weather's GPS (`enableGPS`: the city is used, else the sun's times fall back to 06:00 and
 //! 18:00), hiding the widgets while locked (N13), and the wallpaper picker's live preview.
 
+pub mod apple;
+mod apple_views;
 pub mod art;
 pub mod claude;
 mod claude_views;
@@ -95,6 +97,8 @@ pub enum Message {
     Mpris(Arc<mpris::State>),
     Transport(mpris::Command),
     Claude(claude::Msg),
+    Apple(apple::Msg),
+    AppleTick,
     ClaudeTick,
     Notifs(Arc<crate::services::notifications::State>),
     ClipPoll,
@@ -193,6 +197,7 @@ pub struct Widgets {
     dithered: HashMap<(String, (u32, u32)), Result<String, String>>,
     told: Option<(bool, bool)>,
     claude: claude::State,
+    apple: apple::State,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -204,7 +209,7 @@ struct Wall {
     loading: bool,
 }
 
-/// The widgets this port draws (the Apple ones are not here yet).
+/// The widgets this port draws.
 pub const PORTED: &[&str] = &[
     "clock",
     "vgaClock",
@@ -230,6 +235,10 @@ pub const PORTED: &[&str] = &[
     "claudeDigest",
     "claudeSettings",
     "claudeClipboard",
+    "airpods",
+    "icloudDrive",
+    "lyrics",
+    "queue",
 ];
 
 fn ported(key: &str) -> bool {
@@ -796,6 +805,11 @@ impl Panel for Widgets {
                 let on = Self::claude(ctx);
                 self.claude.update(m, on, time::now_ms()).map(Message::Claude)
             }
+            Message::Apple(m) => self.apple.update(m, time::now_ms()).map(Message::Apple),
+            Message::AppleTick => self
+                .apple
+                .update(apple::Msg::Tick, time::now_ms())
+                .map(Message::Apple),
             Message::ClaudeTick => self.claude_tick(ctx),
             Message::Notifs(n) => {
                 self.data.notifications = Some(n);
@@ -1038,6 +1052,52 @@ impl Panel for Widgets {
         }
         if self.shown("claudeClipboard") {
             subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::ClipPoll));
+        }
+        if self.shown("airpods") {
+            subs.push(
+                services::watch::<crate::services::apple::AirPods>(ctx)
+                    .map(|s| Message::Apple(apple::Msg::AirPods(s))),
+            );
+        }
+        if self.shown("icloudDrive") {
+            subs.push(
+                services::watch::<crate::services::apple::Drive>(ctx)
+                    .map(|s| Message::Apple(apple::Msg::Drive(s))),
+            );
+            let syncing = self.apple.drive.as_ref().is_some_and(|d| d.uploading > 0);
+            if syncing {
+                subs.push(
+                    iced::time::every(Duration::from_millis(500)).map(|_| Message::Apple(apple::Msg::Step)),
+                );
+            }
+        }
+        if self.any(&["lyrics", "queue"]) {
+            subs.push(
+                services::watch::<crate::services::apple::Cider>(ctx)
+                    .map(|s| Message::Apple(apple::Msg::Cider(s))),
+            );
+        }
+        if self.shown("lyrics") {
+            let playing = self
+                .apple
+                .cider
+                .as_ref()
+                .is_some_and(|c| c.playing && matches!(c.lyrics_status.as_str(), "ok" | "unsynced"));
+            if playing {
+                subs.push(iced::time::every(Duration::from_millis(100)).map(|_| Message::AppleTick));
+            } else {
+                subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::AppleTick));
+            }
+            if self
+                .apple
+                .cider
+                .as_ref()
+                .is_some_and(|c| c.lyrics_status == "ok" && c.lines.len() > 1)
+            {
+                subs.push(
+                    iced::time::every(Duration::from_secs(1)).map(|_| Message::Apple(apple::Msg::Step)),
+                );
+            }
         }
         Subscription::batch(subs)
     }
