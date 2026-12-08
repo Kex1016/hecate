@@ -60,3 +60,34 @@ fn the_cells_cycle_through_three() {
         assert_eq!(s.step, want);
     }
 }
+
+#[test]
+fn the_look_moves_with_the_line_the_characters_and_the_second_and_holds_when_paused() {
+    let mut c = cider::State {
+        playing: true,
+        lyrics_status: "ok".into(),
+        position: 10.,
+        position_at: 0,
+        lines: vec![
+            cider::Line {
+                time: 10.,
+                text: "abcdefghij".into(),
+            },
+            cider::Line {
+                time: 20.,
+                text: "next".into(),
+            },
+        ],
+        ..Default::default()
+    };
+    // 10 s in: the first line, nothing sung yet (a little lead is allowed)
+    let a = look(&c, 0);
+    // half a second later no new character yet, a second later one more
+    assert_eq!(look(&c, 100).0, a.0);
+    assert!(look(&c, 2_000).1 > a.1);
+    // the next line
+    assert_eq!(look(&c, 10_000).0, 1);
+    // paused: the same picture whenever you look
+    c.playing = false;
+    assert_eq!(look(&c, 0), look(&c, 5_000));
+}

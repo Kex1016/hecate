@@ -70,6 +70,7 @@ impl State {
             Msg::AddToLibrary => Handle::<Cider>::get().send(cider::Command::AddToLibrary),
             Msg::Step => self.step = (self.step + 1) % 3,
             Msg::Tick => {
+                self.step = (self.step + 1) % 3;
                 // lyrics: hide once a song has been without them for a while
                 let none = self.lyrics_missing();
                 if !none {
@@ -90,6 +91,64 @@ impl State {
         let problem = !c.open || c.status == "off" || c.status == "token";
         !problem && c.lyrics_status == "none"
     }
+}
+
+/// What the lyrics widget draws that moves with the song: the line, how many characters of it
+/// are sung, and the whole second (the clock, the countdown). It changes when the picture does.
+pub fn look(c: &cider::State, now_ms: i64) -> (i32, usize, i64) {
+    let pos = c.current_position(now_ms);
+    let idx = c.line_index(pos);
+    let sung = usize::try_from(idx)
+        .ok()
+        .and_then(|i| c.lines.get(i).map(|l| (i, l)))
+        .map_or(0, |(i, l)| {
+            let end = c.lines.get(i + 1).map_or(f64::INFINITY, |n| n.time);
+            let span = end - l.time;
+            if span > 0. && span.is_finite() {
+                let frac = ((pos - l.time) / span).clamp(0., 1.);
+                (frac * l.text.chars().count() as f64).floor() as usize
+            } else {
+                0
+            }
+        });
+    (idx, sung, pos.floor() as i64)
+}
+
+/// A song's timing, as the stream below is keyed on it: it starts over when any of it changes.
+#[derive(Clone)]
+pub struct Timing(pub Arc<cider::State>);
+
+impl std::hash::Hash for Timing {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        let c = &self.0;
+        c.track.as_ref().map(|t| &t.id).hash(h);
+        c.position_at.hash(h);
+        c.position.to_bits().hash(h);
+        c.playing.hash(h);
+        c.lyrics_status.hash(h);
+        c.lines.len().hash(h);
+    }
+}
+
+/// A tick whenever [`look`] changes, and nothing while it holds (paused, or between lines of a
+/// long one): every message redraws the desk.
+pub fn timing_ticks(t: &Timing) -> impl futures::Stream<Item = ()> + use<> {
+    let c = t.0.clone();
+    iced::stream::channel(1, async move |mut out: futures::channel::mpsc::Sender<()>| {
+        use futures::SinkExt;
+        let mut last = None;
+        loop {
+            let now = look(&c, super::time::now_ms());
+            if last != Some(now) {
+                last = Some(now);
+                if out.send(()).await.is_err() {
+                    return;
+                }
+            }
+            let wait = if c.playing { 80 } else { 1000 };
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        }
+    })
 }
 
 #[cfg(test)]

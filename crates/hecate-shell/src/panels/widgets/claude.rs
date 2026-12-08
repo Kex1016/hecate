@@ -327,6 +327,28 @@ pub struct Clip {
 }
 
 /// `cliphist list`'s first line, decoded when it is text.
+/// The clipboard's newest entry now and then, sent only when it changed: every message
+/// redraws the desk, so a poll that finds the same entry stays quiet.
+pub fn clip_watch(_: &()) -> impl futures::Stream<Item = Option<Clip>> + use<> {
+    iced::stream::channel(
+        1,
+        async move |mut out: futures::channel::mpsc::Sender<Option<Clip>>| {
+            use futures::SinkExt;
+            let mut last: Option<Option<Clip>> = None;
+            loop {
+                let now = clip_latest().await;
+                if last.as_ref() != Some(&now) {
+                    last = Some(now.clone());
+                    if out.send(now).await.is_err() {
+                        return;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        },
+    )
+}
+
 pub async fn clip_latest() -> Option<Clip> {
     crate::services::hub::runtime()
         .spawn(async {

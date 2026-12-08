@@ -22,6 +22,7 @@ mod claude_views;
 pub mod desk;
 pub mod files;
 pub mod narration;
+pub mod sampler;
 pub mod sky;
 pub mod sources;
 pub mod state;
@@ -82,8 +83,7 @@ pub enum Message {
     Tick,
     // data
     Machine(Machine),
-    Poll,
-    Sample(Box<sources::Sample>),
+    Sample(Box<sampler::Reading>),
     FetchWeather,
     Weather(Option<Weather>),
     FetchRepos,
@@ -151,16 +151,12 @@ pub struct Data {
     pub cpu: f32,
     pub mem: f32,
     pub gpu: Option<f32>,
-    pub counters: (u64, u64),
     pub iface: String,
     pub rx: f64,
     pub tx: f64,
     pub rx_hist: Vec<f64>,
     pub tx_hist: Vec<f64>,
-    net_last: Option<(String, u64, u64, Ms)>,
     pub disks: Option<Vec<Disk>>,
-    polls: u64,
-    gpu_file: Option<Option<PathBuf>>,
     pub weather: Option<Weather>,
     pub repos: Option<Vec<Repo>>,
     pub repos_loading: bool,
@@ -326,11 +322,6 @@ impl Widgets {
         }
         if self.shown("claudeClipboard") {
             t.push(Task::done(Message::ClipPoll));
-        }
-        if (self.any(&["meters", "network", "disks"]) && self.data.polls == 0)
-            || (self.shown("disks") && self.data.disks.is_none())
-        {
-            t.push(Task::done(Message::Poll));
         }
         if self.any(&["weather", "sky", "narrator", "clock"])
             && self.data.weather.is_none()
@@ -721,17 +712,14 @@ impl Panel for Widgets {
                 self.data.machine = m;
                 Task::none()
             }
-            Message::Poll => {
-                let gpu = self.data.gpu_file.get_or_insert_with(sources::gpu_file).clone();
-                let disks =
-                    self.shown("disks") && (self.data.polls.is_multiple_of(10) || self.data.disks.is_none());
-                self.data.polls += 1;
-                Task::perform(sources::sample(self.data.counters, disks, gpu), |s| {
-                    Message::Sample(Box::new(s))
-                })
-            }
-            Message::Sample(s) => {
-                self.take_sample(*s, ctx);
+            Message::Sample(r) => {
+                let d = &mut self.data;
+                let r = *r;
+                (d.cpu, d.mem, d.gpu, d.iface, d.rx, d.tx) = (r.cpu, r.mem, r.gpu, r.iface, r.rx, r.tx);
+                (d.rx_hist, d.tx_hist) = (r.rx_hist, r.tx_hist);
+                if r.disks.is_some() {
+                    d.disks = r.disks;
+                }
                 Task::none()
             }
             Message::FetchWeather => {
@@ -1001,8 +989,14 @@ impl Panel for Widgets {
         let every = if seconds { 1 } else { 60 };
         subs.push(Subscription::run_with(every, |s| ticks(*s)).map(|_| Message::Tick));
         if self.any(&["meters", "network", "disks"]) {
-            let ms = ctx.config.resources.update_interval.max(500) as u64;
-            subs.push(iced::time::every(Duration::from_millis(ms)).map(|_| Message::Poll));
+            // a reading only when what they draw changes: every message redraws the desk
+            let probe = sampler::Probe {
+                ms: ctx.config.resources.update_interval.max(500) as u64,
+                meters: self.shown("meters"),
+                network: self.shown("network"),
+                disks: self.shown("disks"),
+            };
+            subs.push(Subscription::run_with(probe, sampler::run).map(|r| Message::Sample(Box::new(r))));
         }
         if self.any(&["weather", "sky", "narrator", "clock"]) && weather_on(ctx) {
             let min = ctx.config.bar.weather.fetch_interval.max(1) as u64;
@@ -1051,7 +1045,10 @@ impl Panel for Widgets {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClaudeTick));
         }
         if self.shown("claudeClipboard") {
-            subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::ClipPoll));
+            subs.push(
+                Subscription::run_with((), claude::clip_watch)
+                    .map(|e| Message::Claude(claude::Msg::ClipEntry(e))),
+            );
         }
         if self.shown("airpods") {
             subs.push(
@@ -1078,25 +1075,17 @@ impl Panel for Widgets {
             );
         }
         if self.shown("lyrics") {
-            let playing = self
-                .apple
-                .cider
-                .as_ref()
-                .is_some_and(|c| c.playing && matches!(c.lyrics_status.as_str(), "ok" | "unsynced"));
-            if playing {
-                subs.push(iced::time::every(Duration::from_millis(100)).map(|_| Message::AppleTick));
-            } else {
-                subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::AppleTick));
-            }
-            if self
-                .apple
-                .cider
-                .as_ref()
-                .is_some_and(|c| c.lyrics_status == "ok" && c.lines.len() > 1)
+            // a tick only when the picture moves (a line, a character of it, a second)
+            if let Some(c) = &self.apple.cider
+                && c.open
             {
                 subs.push(
-                    iced::time::every(Duration::from_secs(1)).map(|_| Message::Apple(apple::Msg::Step)),
+                    Subscription::run_with(apple::Timing(c.clone()), apple::timing_ticks)
+                        .map(|_| Message::AppleTick),
                 );
+            }
+            if self.apple.lyrics_missing() && !self.apple.gone {
+                subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::AppleTick));
             }
         }
         Subscription::batch(subs)
@@ -1222,49 +1211,6 @@ impl Widgets {
             services::hub::Handle::<mpris::Mpris>::get().send(mpris::Command::RefreshPositions);
         }
         Task::batch(tasks)
-    }
-
-    fn take_sample(&mut self, s: sources::Sample, ctx: &Ctx) {
-        let d = &mut self.data;
-        d.counters = s.usage.counters;
-        d.cpu = s.usage.cpu as f32;
-        d.mem = if s.usage.mem_total > 0 {
-            s.usage.mem_used as f32 / s.usage.mem_total as f32
-        } else {
-            0.
-        };
-        d.gpu = s.gpu;
-        if let Some(disks) = s.disks {
-            d.disks = Some(disks);
-        }
-        let len = (120_000 / ctx.config.resources.update_interval.max(1)).max(10) as usize;
-        match (&s.net, &d.net_last) {
-            (Some((iface, rx, tx)), Some((last_iface, lrx, ltx, lt))) if iface == last_iface => {
-                let dt = (s.at - lt).max(1) as f64 / 1000.;
-                d.rx = rx.saturating_sub(*lrx) as f64 / dt;
-                d.tx = tx.saturating_sub(*ltx) as f64 / dt;
-            }
-            _ => {
-                d.rx = 0.;
-                d.tx = 0.;
-            }
-        }
-        let iface = s.net.as_ref().map(|n| n.0.clone()).unwrap_or_default();
-        if iface != d.iface {
-            d.iface = iface;
-            d.rx_hist.clear();
-            d.tx_hist.clear();
-        }
-        d.net_last = s.net.map(|(i, r, t)| (i, r, t, s.at));
-        d.rx_hist.push(d.rx);
-        d.tx_hist.push(d.tx);
-        let cut = |v: &mut Vec<f64>| {
-            if v.len() > len {
-                v.drain(..v.len() - len);
-            }
-        };
-        cut(&mut d.rx_hist);
-        cut(&mut d.tx_hist);
     }
 
     fn save_note(&mut self) {

@@ -70,6 +70,8 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub art_url: String,
+    /// `xesam:url`: the page a browser is playing (the equalizer's Auto checks it).
+    pub url: String,
     /// µs, 0 when unknown.
     pub length: i64,
 }
@@ -443,6 +445,7 @@ fn merge(p: &mut Player, props: &Props, now: i64) {
             artist: m.strs("xesam:artist").join(", "),
             album: m.str("xesam:album").unwrap_or_default(),
             art_url: m.str("mpris:artUrl").unwrap_or_default(),
+            url: m.str("xesam:url").unwrap_or_default(),
             length: m.i64("mpris:length").unwrap_or(0).max(0),
         };
         if track.id != p.track.id || track.title != p.track.title {

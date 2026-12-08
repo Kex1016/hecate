@@ -28,9 +28,9 @@ fn each_follows_the_outputs() {
     let two = expand(&wanted, &outputs(&["DP-1", "HDMI-A-1"]), None, &none);
     assert_eq!(keys(&two), ["bar/main@DP-1", "bar/main@HDMI-A-1"]);
     assert_eq!(two.values().next().unwrap().namespace, "hecate-shell:bar");
-    // Nothing known about outputs: one, where the compositor puts it.
+    // No output known yet: nothing, or a stray one would open where the compositor puts it.
     let unknown = expand(&wanted, &outputs(&[]), None, &none);
-    assert_eq!(keys(&unknown), ["bar/main"]);
+    assert!(unknown.is_empty());
     // Unplugging one closes just its surface.
     let one = expand(&wanted, &outputs(&["DP-1"]), None, &none);
     let to_open: BTreeMap<_, _> = two.clone();

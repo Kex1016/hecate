@@ -372,8 +372,18 @@ impl Run {
         let changed = io.state.get().track.as_ref().map(|t| t.id.as_str()) != Some(track.id.as_str());
         io.state.modify(|s| {
             s.track = Some(track.clone());
-            s.position = position;
-            s.position_at = now_ms();
+            // the reading is kept while the clock we run from still agrees with it, so a
+            // steady song leaves the state alone (every change redraws the desk)
+            let at = now_ms();
+            let drift = if s.playing && player_playing {
+                (s.current_position(at) - position).abs()
+            } else {
+                (s.position - position).abs()
+            };
+            if s.playing != player_playing || drift > 0.8 || s.position_at == 0 {
+                s.position = position;
+                s.position_at = at;
+            }
             s.playing = player_playing;
             if let Some(sh) = shuffle {
                 s.shuffle = sh;
