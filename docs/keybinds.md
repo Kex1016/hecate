@@ -81,9 +81,9 @@ nearest stacking equivalent or dropped.
 ## shell (end-4 illogical-impulse)
 
 end-4 uses Hyprland `global` shortcuts (`quickshell:<name>`). On hecate
-each becomes a spawn of `hecate-shell-ipc shortcut trigger|press|release <name>`
+each becomes a spawn of `hecate-shell msg shortcut trigger|press|release <name>`
 through the generic `shortcut` IPC target we add to the shell
-([shell.md](shell.md)); `hecate-shell-ipc shortcut list` prints every name.
+([shell.md](shell.md)); `hecate-shell msg shortcut list` prints every name.
 Written below as `shell:<name>`. The profile lives in `nix/shell-binds.nix`
 and lands in the config as `shell_binds` (between the base binds and yours),
 so `hecate msg binds` shows each bind's layer.
@@ -104,7 +104,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
 | `Mod+Ctrl+T` / `Mod+Ctrl+Alt+T` | `shell:wallpaperSelectorToggle` / `wallpaperSelectorRandom` |
 | `Mod+Escape`                 | `shell:settingsToggle` (end4-pC README) |
-| `Mod+L`                      | lock (`hecate-shell-ipc lock activate`; works while locked) |
+| `Mod+L`                      | lock (`hecate-shell msg lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |
 | `Mod+Shift+A`                | `shell:regionSearch` (Google Lens)      |
