@@ -527,6 +527,11 @@ pub struct Gaming {
     pub allow_tearing: Tearing,
     pub direct_scanout: bool,
     pub fullscreen_inhibits_idle: bool,
+    /// Keys that release an active pointer lock or confinement (a game's mouse-look) until you
+    /// click in that window again. Taken only while a lock is active, so the same keys keep
+    /// their bind the rest of the time. Empty turns it off; the `release_pointer_lock` action
+    /// does the same from any bind or `hecate msg action`.
+    pub release_pointer_lock: String,
 }
 
 impl Default for Gaming {
@@ -535,6 +540,27 @@ impl Default for Gaming {
             allow_tearing: Tearing::Fullscreen,
             direct_scanout: true,
             fullscreen_inhibits_idle: true,
+            release_pointer_lock: "Mod+Escape".into(),
+        }
+    }
+}
+
+/// Whether a window may lock or confine the pointer (`zwp_pointer_constraints_v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerLock {
+    /// Locks and confinements activate when the window has the pointer (the protocol's default).
+    #[default]
+    Allow,
+    /// Never activated: the pointer stays free and the window only gets relative motion.
+    Deny,
+}
+
+impl PointerLock {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PointerLock::Allow => "allow",
+            PointerLock::Deny => "deny",
         }
     }
 }
@@ -1219,6 +1245,8 @@ pub struct WindowRule {
     pub fixed_position: Option<bool>,
     pub no_animations: Option<bool>,
     pub opacity: Option<f32>,
+    /// `"allow"` (default) or `"deny"`: may this window lock or confine the pointer.
+    pub pointer_lock: Option<PointerLock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]

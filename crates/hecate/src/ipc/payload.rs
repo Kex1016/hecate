@@ -266,6 +266,11 @@ impl State {
             smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ClientSide => "client",
             _ => "server",
         };
+        let (tearing, pointer_lock) = {
+            let d = w.data();
+            (d.rules.tearing, d.rules.pointer_lock)
+        };
+        let pointer_lock_released = self.constraint_status(w).released;
         ipc::WindowDetails {
             window,
             sandbox_engine: ctx.as_ref().and_then(|c| c.sandbox_engine.clone()),
@@ -273,7 +278,9 @@ impl State {
             decoration: decoration.into(),
             inhibits_idle: self.hecate.idle_inhibitors.contains(&surface),
             inhibits_shortcuts: self.hecate.shortcut_inhibitors.contains(&surface),
-            tearing_requested: w.data().rules.tearing,
+            tearing_requested: tearing,
+            pointer_lock: pointer_lock.as_str().into(),
+            pointer_lock_released,
             matched_rules: matched,
             suggested_rule_toml: toml,
             suggested_rule_nix: nix,

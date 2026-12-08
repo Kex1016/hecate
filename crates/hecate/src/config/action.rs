@@ -75,6 +75,9 @@ pub enum Action {
     FocusOutput(OutputRef),
     MoveToOutput(OutputRef),
     MoveCursor(Point),
+    /// Release the pointer lock or confinement of the window under the pointer until the next
+    /// click in it (also `gaming.release_pointer_lock`).
+    ReleasePointerLock,
 
     // Input
     SwitchKeyboardLayout(LayoutRef),

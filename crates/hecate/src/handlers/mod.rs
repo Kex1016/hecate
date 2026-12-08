@@ -358,7 +358,9 @@ impl KeyboardShortcutsInhibitHandler for State {
 
 impl PointerConstraintsHandler for State {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if pointer.current_focus().as_ref() == Some(surface) {
+        // A `pointer_lock = "deny"` rule or a release waiting for a click keeps it inactive;
+        // the pointer then only reports relative motion to the window.
+        if pointer.current_focus().as_ref() == Some(surface) && self.constraint_allowed(surface) {
             with_pointer_constraint(surface, pointer, |constraint| {
                 if let Some(c) = constraint {
                     c.activate();

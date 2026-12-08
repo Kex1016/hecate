@@ -85,6 +85,10 @@ position = [0, 0]
 allow_tearing = "fullscreen"   # "never" | "fullscreen" | "always"
 direct_scanout = true          # fullscreen windows go straight to the display (primary plane) and the cursor uses the cursor plane; overlay planes are never used
 fullscreen_inhibits_idle = true
+release_pointer_lock = "Mod+Escape"   # frees the pointer from a game's mouse-look (an active
+                               # pointer lock or confinement) until you click in that window again;
+                               # taken only while a lock is active, so the same keys keep their bind
+                               # (the shell's settings) the rest of the time; "" turns it off
 
 [splash]
 enable = false                 # login splash: the desktop as it was, until the shell runs `splash_done`
@@ -215,6 +219,12 @@ omnipresent = true
 match = { app_id = "steam_app_*" }
 border = { width = 0, radius = 0 }
 tearing = true
+
+[[window_rules]]
+match = { app_id = "gamescope" }
+pointer_lock = "allow"         # "allow" (default) | "deny": may the window lock or confine the
+                               # pointer; with "deny" it only gets relative motion and the pointer
+                               # stays free. `hecate msg rules` and `msg gaming` show it
 
 [[window_rules]]
 match = { app_id = "kitty" }

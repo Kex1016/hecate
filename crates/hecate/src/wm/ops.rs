@@ -74,10 +74,17 @@ impl State {
             if rule.opacity.is_some() {
                 resolved.opacity = rule.opacity;
             }
+            if let Some(v) = rule.pointer_lock {
+                resolved.pointer_lock = v;
+            }
             initial_props.push(rule.clone());
         }
         let changed_deco = window.data().rules.decorations != resolved.decorations;
+        let deny_pointer_lock = resolved.pointer_lock == crate::config::PointerLock::Deny;
         window.data().rules = resolved;
+        if deny_pointer_lock {
+            self.drop_pointer_constraint(window);
+        }
 
         if initial {
             let mut d = window.data();

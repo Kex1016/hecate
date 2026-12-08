@@ -103,7 +103,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+J`                      | `shell:barToggle`                       |
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
 | `Mod+Ctrl+T` / `Mod+Ctrl+Alt+T` | `shell:wallpaperSelectorToggle` / `wallpaperSelectorRandom` |
-| `Mod+Escape`                 | `shell:settingsToggle` (end4-pC README) |
+| `Mod+Escape`                 | `shell:settingsToggle` (end4-pC README); while a game locks the pointer, hecate takes it first to release the lock (`gaming.release_pointer_lock`) |
 | `Mod+L`                      | lock (`hecate-shell-ipc lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |

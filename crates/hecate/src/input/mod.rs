@@ -2,6 +2,7 @@
 
 pub mod gestures;
 pub mod grabs;
+pub mod pointer_lock;
 pub mod tablet;
 pub mod touch;
 
@@ -123,6 +124,14 @@ impl State {
         let binds = self.hecate.binds.clone();
         let was_suppressed = self.hecate.suppressed_keys.contains(&raw_code);
         let pending_tap = self.hecate.pending_mod_tap.take();
+        // The pointer-lock release: ahead of every bind, but only while a lock is active, so
+        // its keys (Mod+Escape) keep their bind the rest of the time. Works while a game
+        // inhibits shortcuts, since that is when it's needed.
+        let release_combo = if locked || !self.pointer_constraint_active() {
+            None
+        } else {
+            self.release_pointer_lock_combo()
+        };
 
         let picking = self.has_pending_pick();
         // Not while a layer surface has the keyboard to itself: what is typed into a polkit
@@ -204,6 +213,19 @@ impl State {
             {
                 let vt = (modified - smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                 return FilterResult::Intercept(KeyResult::Vt(vt));
+            }
+
+            if let Some(c) = &release_combo
+                && c.trigger == Trigger::Keysym(sym)
+                && c.modifiers.resolve(mod_key) == modifiers
+            {
+                return FilterResult::Intercept(KeyResult::Bind(
+                    BindValue {
+                        action: Some(Action::ReleasePointerLock),
+                        ..Default::default()
+                    },
+                    true,
+                ));
             }
 
             for b in &binds {
@@ -469,6 +491,16 @@ impl State {
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+        self.pointer_motion(event.delta(), event.delta_unaccel(), Event::time(&event));
+    }
+
+    /// Relative pointer motion, from any input backend.
+    pub fn pointer_motion(
+        &mut self,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        time: smithay::backend::input::InputTime,
+    ) {
         if self.hecate.wm.outputs().next().is_none() {
             return;
         }
@@ -478,7 +510,7 @@ impl State {
 
         // The overview takes the pointer: no constraints, no client focus.
         if self.hecate.overview.open {
-            let new_pos = self.clamp_to_outputs(pos, pos + event.delta());
+            let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
             return;
         }
@@ -512,9 +544,9 @@ impl State {
             });
         }
         let rel = RelativeMotionEvent {
-            delta: event.delta(),
-            delta_unaccel: event.delta_unaccel(),
-            time: event.time(),
+            delta,
+            delta_unaccel,
+            time,
         };
         if locked {
             pointer.relative_motion(self, focus.clone(), &rel);
@@ -522,7 +554,7 @@ impl State {
             return;
         }
 
-        let new_pos = self.clamp_to_outputs(pos, pos + event.delta());
+        let new_pos = self.clamp_to_outputs(pos, pos + delta);
         let under = self.contents_under(new_pos);
 
         if let Some((surface, origin, region)) = confined {
@@ -543,7 +575,7 @@ impl State {
             &MotionEvent {
                 location: new_pos,
                 serial,
-                time: event.time(),
+                time,
             },
         );
         pointer.relative_motion(self, under.surface, &rel);
@@ -595,6 +627,9 @@ impl State {
         let Some(focus) = pointer.current_focus() else {
             return;
         };
+        if !self.constraint_allowed(&focus) {
+            return;
+        }
         let pos = pointer.current_location();
         let origin = self.contents_under(pos).surface.map(|(_, o)| o);
         with_pointer_constraint(&focus, &pointer, |c| {
@@ -651,9 +686,17 @@ impl State {
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+        self.pointer_button(event.button_code(), event.state(), Event::time(&event));
+    }
+
+    /// A pointer button, from any input backend.
+    pub fn pointer_button(
+        &mut self,
+        button: u32,
+        state: ButtonState,
+        time: smithay::backend::input::InputTime,
+    ) {
         let serial = SERIAL_COUNTER.next_serial();
-        let button = event.button_code();
-        let state = event.state();
         let pointer = self.hecate.seat.get_pointer().unwrap();
 
         if state == ButtonState::Pressed && self.has_pending_pick() {
@@ -664,6 +707,12 @@ impl State {
 
         if self.overview_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
+        }
+
+        // A click in a window whose lock was released hands the lock back.
+        if state == ButtonState::Pressed && self.hecate.pointer_lock_released.is_some() {
+            let under = self.contents_under(pointer.current_location());
+            self.rearm_pointer_lock(under.surface.as_ref().map(|(s, _)| s));
         }
 
         if state == ButtonState::Pressed && self.hecate.focus_grab_state.is_active() {
@@ -733,7 +782,7 @@ impl State {
                     button,
                     state,
                     serial,
-                    time: event.time(),
+                    time,
                 },
             );
             pointer.frame(self);
@@ -746,7 +795,7 @@ impl State {
                 button,
                 state,
                 serial,
-                time: event.time(),
+                time,
             },
         );
         pointer.frame(self);

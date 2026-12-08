@@ -22,6 +22,7 @@ mod lock;
 mod output_management;
 mod output_power;
 mod overview;
+mod pointer_lock;
 mod render;
 mod screencopy;
 mod splash;

@@ -23,6 +23,9 @@ impl State {
                 let argv = crate::utils::terminal_command(self.hecate.config.general.terminal.as_ref());
                 self.hecate.spawn(&argv);
             }
+            Action::ReleasePointerLock => {
+                self.release_pointer_lock();
+            }
             Action::ToggleKeybinds => {
                 self.hecate.keybinds_enabled = !self.hecate.keybinds_enabled;
                 tracing::info!(
