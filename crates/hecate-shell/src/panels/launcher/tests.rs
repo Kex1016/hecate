@@ -109,3 +109,29 @@ fn ipc() {
     let _ = l.ipc(&call, &ctx());
     assert!(!l.open);
 }
+
+#[test]
+fn keys_that_slip_past_the_field_are_typed() {
+    // the field is not focused yet (its window still pixelates in): the panel takes the keys
+    let mut l = launcher();
+    let _ = l.toggle();
+    let _ = l.update(
+        Message::Key(Key::Character("k".into()), Modifiers::empty(), false),
+        &ctx(),
+    );
+    let _ = l.update(
+        Message::Key(Key::Named(Named::Space), Modifiers::empty(), false),
+        &ctx(),
+    );
+    let _ = l.update(
+        Message::Key(Key::Character("v".into()), Modifiers::empty(), false),
+        &ctx(),
+    );
+    assert_eq!(l.query, "k v");
+    // a shortcut is not text
+    let _ = l.update(
+        Message::Key(Key::Character("p".into()), Modifiers::CTRL, false),
+        &ctx(),
+    );
+    assert_eq!(l.query, "k v");
+}

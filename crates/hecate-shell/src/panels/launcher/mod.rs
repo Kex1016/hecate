@@ -325,6 +325,16 @@ impl Launcher {
                 _ => Task::none(),
             },
             _ if captured => Task::none(),
+            // The field missed its focus (its surface came up after the last try): it takes
+            // the key that slipped past it, and the focus.
+            Key::Character(c) if !mods.control() && !mods.alt() && !mods.logo() => {
+                let text = format!("{}{c}", self.text());
+                Task::batch([self.input(text), common::focus(FIELD)])
+            }
+            Key::Named(Named::Space) => {
+                let text = format!("{} ", self.text());
+                Task::batch([self.input(text), common::focus(FIELD)])
+            }
             Key::Named(Named::Escape) => self.close(),
             Key::Named(Named::ArrowDown) => self.step(if grid { GRID_COLUMNS as i64 } else { 1 }),
             Key::Named(Named::ArrowUp) => self.step(if grid { -(GRID_COLUMNS as i64) } else { -1 }),

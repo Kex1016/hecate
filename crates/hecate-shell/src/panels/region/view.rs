@@ -14,6 +14,9 @@ use super::{Action, Kind, MODES, Message, Region, Shot, Target, Toast, descripti
 use crate::core::panel::Ctx;
 use crate::panels::common;
 
+/// The mode bar's width (the QML bar's implicit width at the haiiro fonts).
+const BAR_WIDTH: f32 = 860.;
+
 fn alpha(ink: Ink, a: f32) -> Color {
     let c: Color = ink.into();
     Color { a, ..c }
@@ -41,19 +44,8 @@ impl canvas::Program<Message> for Overlay<'_> {
         let cfg = &self.ctx.config.region_selector;
         let mut f = canvas::Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        // the veil of the Region board: base at 72%
-        let veil = alpha(Ink::Base, 0.72);
         let free = r.target == Target::Free && r.action != Action::Pick;
         let sel = r.selection(out).filter(|s| s.w >= 1. && s.h >= 1.);
-        match (free, sel) {
-            (false, Some(s)) => {
-                f.fill_rectangle(Point::ORIGIN, Size::new(w, s.y), veil);
-                f.fill_rectangle(Point::new(0., s.y + s.h), Size::new(w, h - s.y - s.h), veil);
-                f.fill_rectangle(Point::new(0., s.y), Size::new(s.x, s.h), veil);
-                f.fill_rectangle(Point::new(s.x + s.w, s.y), Size::new(w - s.x - s.w, s.h), veil);
-            }
-            _ => f.fill_rectangle(Point::ORIGIN, Size::new(w, h), veil),
-        }
         // the targets, hidden once a drag moved away
         let screen = r.target == Target::Screen;
         let show_targets = !r.dragged_away() && r.action != Action::Pick && !screen;
@@ -206,6 +198,7 @@ fn mode_bar<'a>(r: &'a Region, ctx: &'a Ctx) -> Element<'a, Message> {
     }
     let mut f = Frame::new()
         .label("hecate: ~/region")
+        .width(BAR_WIDTH)
         .push(buttons)
         .foot(text(Role::Caption, description(r.action, r.target)).ink(Ink::InkMuted))
         .foot(hint("tab", "mode"))
@@ -236,6 +229,38 @@ pub fn board<'a>(r: &'a Region, output: &str, ctx: &'a Ctx) -> Element<'a, Messa
     let pointer = r.pointer.as_ref().filter(|(o, _)| *o == out).map(|(_, p)| *p);
     let screen = r.target == Target::Screen;
     let free = r.target == Target::Free;
+    // the veil of the Region board, base at 72%, everywhere but the selection
+    let sel = r
+        .selection(&out)
+        .filter(|s| s.w >= 1. && s.h >= 1. && !(free && r.action != Action::Pick));
+    let (w, h) = (shot.width, shot.height);
+    let veil_rects = match sel {
+        Some(s) => vec![
+            (0., 0., w, s.y),
+            (0., s.y + s.h, w, h - s.y - s.h),
+            (0., s.y, s.x, s.h),
+            (s.x + s.w, s.y, w - s.x - s.w, s.h),
+        ],
+        None => vec![(0., 0., w, h)],
+    };
+    for (x, y, vw, vh) in veil_rects {
+        if vw <= 0. || vh <= 0. {
+            continue;
+        }
+        layers.insert(
+            1,
+            pin(container(Space::new())
+                .width(vw)
+                .height(vh)
+                .style(|_| container::Style {
+                    background: Some(alpha(Ink::Base, 0.72).into()),
+                    ..container::Style::default()
+                }))
+            .x(x)
+            .y(y)
+            .into(),
+        );
+    }
     // the labels of the targets: all when showLabel, else the one under the pointer
     if !r.dragged_away() && r.action != Action::Pick && !screen {
         let targeted = pointer.and_then(|p| r.targeted(&out, p)).map(|o| o.rect);

@@ -154,7 +154,10 @@ fn prompt<'a>(l: &'a Launcher) -> Element<'a, Message> {
     }
     row![
         haiiro_iced::rich(segs),
-        TextInput::new(l.text()).id(FIELD).on_input(Message::Input),
+        TextInput::new(l.text())
+            .id(FIELD)
+            .show_focus(false)
+            .on_input(Message::Input),
     ]
     .align_y(Alignment::Center)
     .into()

@@ -39,8 +39,9 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
 }
 
 /// Focus the field `id` now and a few times while its surface comes up: a new layer surface
-/// has no widget tree until its first configure, so one focus right away can miss it. Focusing
-/// a focused field again changes nothing.
+/// has no widget tree until its first configure, and haiiro's `Pixelate` passes operations to
+/// its content only once it is sharp (500 ms after it starts coming in, later on a slow
+/// renderer), so one focus right away misses. Focusing a focused field again changes nothing.
 pub fn focus<M: Send + 'static>(id: &'static str) -> Task<M> {
     let later = |ms: u64| {
         Task::perform(sleep(Duration::from_millis(ms)), |_| ()).then(move |_| {
@@ -52,9 +53,11 @@ pub fn focus<M: Send + 'static>(id: &'static str) -> Task<M> {
     };
     Task::batch([
         iced::widget::operation::focus(Id::new(id)),
-        later(30),
         later(120),
-        later(300),
+        later(520),
+        later(700),
+        later(1000),
+        later(1500),
     ])
 }
 
