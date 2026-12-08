@@ -11,6 +11,7 @@ pub mod bluetooth;
 pub mod brightness;
 pub mod dbus;
 pub mod hub;
+pub mod idle;
 pub mod login;
 pub mod mpris;
 pub mod network;

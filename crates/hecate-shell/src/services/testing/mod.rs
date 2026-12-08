@@ -9,6 +9,9 @@
 //! With `HECATE_TEST_PIPEWIRE` set to directories holding `pipewire`, `wireplumber`,
 //! `pipewire-pulse` and `pactl` (colon-separated), the bus also starts a PipeWire with its
 //! PulseAudio server for the audio test, and points `$PULSE_SERVER` and `$PATH` at them.
+//!
+//! With `HECATE_TEST_COMPOSITOR` set to a `hecate` binary, it also starts that hecate headless
+//! for the idle test and points `$WAYLAND_DISPLAY` at it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,7 +21,10 @@ pub struct Bus {
     pub address: String,
     /// Whether a PipeWire runs for the audio test.
     pub pipewire: bool,
+    /// Whether a headless hecate runs for the idle test.
+    pub compositor: bool,
     _daemon: Child,
+    _compositor: Option<Child>,
     _audio: Vec<Child>,
     _dir: tempfile::TempDir,
 }
@@ -77,6 +83,10 @@ fn start() -> Option<Bus> {
     }
     let (audio, pulse, path) = pipewire(&home.join("run"), &address).unwrap_or_default();
     let (backlight, ddcutil) = fake_brightness(&home).ok()?;
+    let (compositor, wayland) = match hecate(&home) {
+        Some((c, w)) => (Some(c), Some(w)),
+        None => (None, None),
+    };
     // SAFETY: set once, before any service or bus connection exists (the first call of
     // `bus()` in the test binary, under the OnceLock); nothing else in the tests sets them.
     unsafe {
@@ -92,10 +102,16 @@ fn start() -> Option<Bus> {
             std::env::set_var("PULSE_SERVER", pulse);
             std::env::set_var("PATH", path);
         }
+        match &wayland {
+            Some(socket) => std::env::set_var("WAYLAND_DISPLAY", socket),
+            None => std::env::remove_var("WAYLAND_DISPLAY"),
+        }
     }
     Some(Bus {
         address,
         pipewire: pulse.is_some(),
+        compositor: wayland.is_some(),
+        _compositor: compositor,
         _audio: audio,
         _daemon: child,
         _dir: dir,
@@ -170,6 +186,36 @@ fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String
     }
     let pulse = format!("unix:{}", socket.display());
     Some((children, Some(pulse), path))
+}
+
+/// A headless hecate, from `HECATE_TEST_COMPOSITOR`, and the path of its socket.
+fn hecate(home: &Path) -> Option<(Child, PathBuf)> {
+    let program = std::env::var_os("HECATE_TEST_COMPOSITOR")?;
+    let run = home.join("run-hecate");
+    std::fs::create_dir_all(&run).ok()?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let child = Command::new(program)
+        .args(["--backend", "headless"])
+        .env("XDG_RUNTIME_DIR", &run)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    for _ in 0..100 {
+        let socket = std::fs::read_dir(&run).ok()?.flatten().map(|e| e.path()).find(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("wayland-") && !name.ends_with(".lock")
+        });
+        if let Some(socket) = socket {
+            return Some((child, socket));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
 }
 
 /// A backlight in a fake sysfs (`intel_backlight`, on `card1-eDP-1`) and a fake `ddcutil` with
