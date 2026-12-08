@@ -20,6 +20,10 @@ Singleton {
     property bool overviewOpen: false
     property bool regionSelectorOpen: false
     property bool screenLocked: false
+    // The session is locked: by this shell's lock screen, or by any other locker hecate knows of
+    // (the native lock screen, a greeter that took over). What must not show through a lock
+    // screen hides on this, not on screenLocked, which only drives this shell's own lock.
+    readonly property bool sessionLocked: screenLocked || WM.sessionLocked
     property bool screenLockContainsCharacters: false
     property bool screenUnlockFailed: false
     // Replaces "Locked" under the lock screen clock (hecate-greetd sets its own).

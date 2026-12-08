@@ -372,7 +372,7 @@ impl Shell {
         };
         let reconcile = self.reconcile();
         let lock = self.reconcile_lock();
-        let locking = self.lock != LockPhase::Idle;
+        let locking = locking_now(self.lock, &self.ctx.compositor);
         if locking != self.ctx.locking {
             self.ctx.locking = locking;
             self.touched = Touched::All;
@@ -884,6 +884,12 @@ fn key_subscriptions(
 /// them. Its own surfaces take keys through their widgets anyway; this keeps an open Claude
 /// ask from running its command on Ctrl+Enter, the polkit dialog from denying on Esc and the
 /// launcher from deleting a clipboard entry on Delete (R4 #3, #5).
+/// [`Ctx::locking`]: from this shell's lock request until its unlock, and while hecate says the
+/// session is locked by anyone, another locker or a lock whose owner died (R4 #16).
+fn locking_now(lock: LockPhase, compositor: &compositor::State) -> bool {
+    lock != LockPhase::Idle || compositor.session_locked
+}
+
 fn hears_keys(lock: LockPhase, owner: Option<usize>, i: usize) -> bool {
     lock == LockPhase::Idle || owner == Some(i)
 }

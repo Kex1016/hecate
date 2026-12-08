@@ -1,4 +1,5 @@
-//! The core's keyboard rule: while the session is locked, only the lock hears the keyboard.
+//! The core's lock rules: while the session is locked, only the lock hears the keyboard, and the
+//! desktop hides what must not show through it.
 
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::window;
 
 use super::panel::{Ctx, Erased, Event, Panel};
-use super::{LockPhase, Message, hears_keys, key_subscriptions};
+use super::{LockPhase, Message, hears_keys, key_subscriptions, locking_now};
 use crate::config::Config;
 use crate::panels::{claude, launcher, lock, polkit, updater};
 use crate::services::polkit::{Prompt, Request, State, User};
@@ -166,4 +167,23 @@ fn only_the_lock_owner_hears_keys_until_the_unlock() {
         assert!(!hears_keys(phase, Some(3), 0));
         assert!(!hears_keys(phase, None, 0));
     }
+}
+
+/// R4 #16: the desktop hides what must not show through the lock under any locker, not only
+/// while this shell holds the lock.
+#[test]
+fn the_desktop_hides_while_anyone_holds_the_session_lock() {
+    use crate::ipc::compositor;
+    let mut hecate = compositor::State::default();
+    assert!(!locking_now(LockPhase::Idle, &hecate));
+    for phase in [LockPhase::Requested, LockPhase::Locked, LockPhase::Refused] {
+        assert!(locking_now(phase, &hecate), "{phase:?}");
+    }
+    // Another locker took the session, or this shell's lock was refused after a crash.
+    let event = hecate_ipc::Event::LockChanged { locked: true };
+    hecate.apply(&compositor::Update::Event(Box::new(event)));
+    assert!(locking_now(LockPhase::Idle, &hecate), "locked by someone else");
+    let event = hecate_ipc::Event::LockChanged { locked: false };
+    hecate.apply(&compositor::Update::Event(Box::new(event)));
+    assert!(!locking_now(LockPhase::Idle, &hecate), "unlocked");
 }

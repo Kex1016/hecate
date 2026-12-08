@@ -35,6 +35,8 @@ Scope {
     property var activeWorkspace: null
     property var monitors: []
     property var focusedMonitor: null
+    // The session is locked, whoever locked it (hecate's `LockChanged`).
+    property bool sessionLocked: false
 
     function run(args) {
         Quickshell.execDetached(["hecate", "msg"].concat(args));
@@ -192,6 +194,10 @@ Scope {
                 if (line.trim().length === 0) return;
                 if (line.startsWith('{"Signal"')) {
                     try { root.compositorSignal(JSON.parse(line).Signal.name); } catch (e) {}
+                    return;
+                }
+                if (line.startsWith('{"LockChanged"')) {
+                    try { root.sessionLocked = JSON.parse(line).LockChanged.locked === true; } catch (e) {}
                     return;
                 }
                 refreshDebounce.restart();

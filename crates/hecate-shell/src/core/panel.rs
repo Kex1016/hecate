@@ -29,8 +29,9 @@ pub struct Ctx {
     /// surface covers every output (see [`Panel::session_lock`]).
     pub locked: bool,
     /// The session lock is asked for or held: from the shell's lock request until the unlock,
-    /// so a step ahead of [`Ctx::locked`]. What must not show through the lock screen hides on
-    /// this, before the compositor draws the first locked frame.
+    /// so a step ahead of [`Ctx::locked`], and while hecate says the session is locked by any
+    /// locker (`compositor.session_locked`: another locker, or a lock whose owner died). What
+    /// must not show through the lock screen hides on this.
     pub locking: bool,
 }
 

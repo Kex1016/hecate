@@ -42,11 +42,18 @@ Item {
         root.formMenuKey = "";
     }
 
+    Connections {
+        target: GlobalStates
+        function onSessionLockedChanged() {
+            if (GlobalStates.sessionLocked) root.closeMenu();
+        }
+    }
+
     // right-click on empty desktop opens the menu; left clicks fall through
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.RightButton
-        enabled: !GlobalStates.screenLocked
+        enabled: !GlobalStates.sessionLocked
         onPressed: mouse => {
             root.menuAt = Qt.point(mouse.x, mouse.y);
             root.menuOpen = true;
@@ -71,7 +78,7 @@ Item {
 
             readonly property bool wanted: DesktopWidgets.loaded
                 && DesktopWidgets.isEnabled(modelData.key)
-                && (!GlobalStates.screenLocked || modelData.key === "clock")
+                && (!GlobalStates.sessionLocked || modelData.key === "clock")
             // the form it is in, and whether the free file is what loaded
             readonly property bool wantsFree: DesktopWidgets.formOf(modelData.key) === "free"
             property bool freeFailed: false
@@ -148,7 +155,7 @@ Item {
                 y: area.y
                 width: area.width
                 height: area.height
-                enabled: slot.wanted && !GlobalStates.screenLocked
+                enabled: slot.wanted && !GlobalStates.sessionLocked
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                 // a right-press opens the menu, it never drags
