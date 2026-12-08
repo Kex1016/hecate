@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import qs
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets.haiiro as H
@@ -52,7 +53,8 @@ H.FreeWidget {
         labels: false
     }
     Row {
-        visible: root.narrate
+        // the narration can name the next event: not under a lock screen
+        visible: root.narrate && !GlobalStates.sessionLocked
         spacing: 8
         H.FreeText {
             anchors.verticalCenter: parent.verticalCenter
