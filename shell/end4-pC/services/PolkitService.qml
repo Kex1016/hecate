@@ -10,7 +10,7 @@ Singleton {
     id: root
     // polkitd takes one agent per session: while hecate-shell draws the dialog (`polkit` in
     // `nativeShell.panels`) its own agent registers, and this one stays unloaded.
-    readonly property bool native: (Config.options?.nativeShell?.panels ?? []).indexOf("polkit") !== -1
+    readonly property bool nativeAgent: (Config.options?.nativeShell?.panels ?? []).indexOf("polkit") !== -1
     readonly property var agent: agentLoader.item
     readonly property bool active: root.agent?.isActive ?? false
     readonly property var flow: root.agent?.flow ?? null
@@ -46,7 +46,7 @@ Singleton {
 
     LazyLoader {
         id: agentLoader
-        active: !root.native
+        active: !root.nativeAgent
         PolkitAgent {
             onAuthenticationRequestStarted: {
                 root.interactionAvailable = true;
