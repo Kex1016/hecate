@@ -1,0 +1,656 @@
+//! The desktop's widget layer (`WidgetsLoader.qml`): widgets at free positions, drawn in z
+//! order, dragged by a handle and dropped on the 8px grid; right-clicks for the menus; the
+//! clearings of every free widget drawn first, on one shared layer, so one widget's clearing
+//! never covers a neighbour.
+//!
+//! The children keep their catalog order whatever their z, so a widget's tree state (a text
+//! field's cursor, a transition) stays with it when another one is raised.
+
+use haiiro_iced::draw::Renderer;
+use haiiro_iced::iced;
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, overlay};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse};
+
+use super::state::{GRID, Place, resolve, snap};
+
+/// Where a widget is picked up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Grab {
+    /// Not at all (a widget that isn't there).
+    No,
+    /// By a strip this tall along its top: a window's label edge, a free widget's prompt line.
+    Top(f32),
+    /// By all of it: a widget with no label (the display clock).
+    All,
+}
+
+/// One widget on the desk.
+pub struct Item<'a, M> {
+    pub content: Element<'a, M>,
+    pub place: Place,
+    pub z: i64,
+    pub grab: Grab,
+    /// Its clearing goes on the shared layer (a free widget that is sharp; while it pixelates
+    /// the widget draws its own, so the clearing pixelates with it).
+    pub clearing: bool,
+}
+
+/// The menus: a right-click on the desk (`None`) or on a widget's handle (`Some(index)`).
+pub type OnMenu<'a, M> = Box<dyn Fn(Option<usize>, Point) -> M + 'a>;
+
+pub struct Desk<'a, M> {
+    items: Vec<Item<'a, M>>,
+    menu: Option<(Point, Element<'a, M>)>,
+    on_drop: Box<dyn Fn(usize, f32, f32) -> M + 'a>,
+    on_raise: Box<dyn Fn(usize) -> M + 'a>,
+    on_menu: Option<OnMenu<'a, M>>,
+    on_dismiss: Option<M>,
+}
+
+impl<'a, M: Clone + 'a> Desk<'a, M> {
+    pub fn new(
+        items: Vec<Item<'a, M>>,
+        on_drop: impl Fn(usize, f32, f32) -> M + 'a,
+        on_raise: impl Fn(usize) -> M + 'a,
+    ) -> Self {
+        Desk {
+            items,
+            menu: None,
+            on_drop: Box::new(on_drop),
+            on_raise: Box::new(on_raise),
+            on_menu: None,
+            on_dismiss: None,
+        }
+    }
+
+    /// Right-clicks open menus (off while locked).
+    pub fn on_menu(mut self, f: impl Fn(Option<usize>, Point) -> M + 'a) -> Self {
+        self.on_menu = Some(Box::new(f));
+        self
+    }
+
+    /// An open menu at `at`. While it is open a press anywhere else sends `dismiss` and goes no
+    /// further.
+    pub fn menu(mut self, at: Point, menu: impl Into<Element<'a, M>>, dismiss: M) -> Self {
+        self.menu = Some((at, menu.into()));
+        self.on_dismiss = Some(dismiss);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct State {
+    drag: Option<Drag>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    index: usize,
+    /// From the widget's top left to the pointer.
+    grab: Vector,
+    /// The widget's top left now.
+    at: Point,
+}
+
+/// The order presses go in: the top widget first (higher z, then later in the catalog).
+fn top_first(zs: &[(i64, bool)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..zs.len()).filter(|i| zs[*i].1).collect();
+    order.sort_by(|a, b| zs[*b].0.cmp(&zs[*a].0).then(b.cmp(a)));
+    order
+}
+
+/// Where a widget being dragged can go: anywhere on the desk, whole pixels.
+pub fn drag_to(pointer: Point, grab: Vector, size: Size, desk: Size) -> Point {
+    let x = (pointer.x - grab.x)
+        .round()
+        .min((desk.width - size.width).max(0.))
+        .max(0.);
+    let y = (pointer.y - grab.y)
+        .round()
+        .min((desk.height - size.height).max(0.))
+        .max(0.);
+    Point::new(x, y)
+}
+
+/// The grab strip of a widget at `bounds`.
+fn handle(grab: Grab, bounds: Rectangle) -> Option<Rectangle> {
+    match grab {
+        Grab::No => None,
+        Grab::All => Some(bounds),
+        Grab::Top(h) => Some(Rectangle {
+            height: h.min(bounds.height),
+            ..bounds
+        }),
+    }
+}
+
+impl<'a, M: Clone + 'a> Desk<'a, M> {
+    fn children_iter(&self) -> impl Iterator<Item = &Element<'a, M>> {
+        self.items
+            .iter()
+            .map(|i| &i.content)
+            .chain(self.menu.as_ref().map(|(_, m)| m))
+    }
+
+    fn order(&self) -> Vec<usize> {
+        let zs: Vec<(i64, bool)> = self.items.iter().map(|i| (i.z, i.grab != Grab::No)).collect();
+        top_first(&zs)
+    }
+
+    fn hit(&self, layout: Layout<'_>, p: Point) -> Option<usize> {
+        let bounds: Vec<Rectangle> = layout.children().map(|c| c.bounds()).collect();
+        self.order().into_iter().find(|i| bounds[*i].contains(p))
+    }
+}
+
+impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.children_iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let children: Vec<&Element<'a, M>> = self.children_iter().collect();
+        tree.diff_children(&children);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let desk = limits.max();
+        let drag = tree.state.downcast_ref::<State>().drag;
+        let loose = layout::Limits::new(Size::ZERO, desk);
+        let mut nodes = Vec::with_capacity(tree.children.len());
+        for (i, item) in self.items.iter_mut().enumerate() {
+            let node = item
+                .content
+                .as_widget_mut()
+                .layout(&mut tree.children[i], renderer, &loose);
+            let size = node.size();
+            let at = match drag {
+                Some(d) if d.index == i => d.at,
+                _ => {
+                    let (x, y) = resolve(item.place, desk.width, desk.height, size.width, size.height);
+                    Point::new(x, y)
+                }
+            };
+            nodes.push(node.move_to(at));
+        }
+        if let Some((at, menu)) = &mut self.menu {
+            let i = self.items.len();
+            let node = menu
+                .as_widget_mut()
+                .layout(&mut tree.children[i], renderer, &loose);
+            let size = node.size();
+            let x = at.x.min(desk.width - size.width).max(0.);
+            let y = at.y.min(desk.height - size.height).max(0.);
+            nodes.push(node.move_to(Point::new(x, y)));
+        }
+        layout::Node::with_children(desk, nodes)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            let menu = self.menu.as_mut().map(|(_, m)| m);
+            for ((child, state), l) in self
+                .items
+                .iter_mut()
+                .map(|i| &mut i.content)
+                .chain(menu)
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                child.as_widget_mut().operate(state, l, renderer, operation);
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let desk = layout.bounds();
+        let bounds: Vec<Rectangle> = layout.children().map(|c| c.bounds()).collect();
+
+        // A drag in progress takes the pointer.
+        let drag = tree.state.downcast_ref::<State>().drag;
+        if let Some(d) = drag {
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    let size = bounds[d.index].size();
+                    let at = drag_to(*position, d.grab, size, desk.size());
+                    if at != d.at {
+                        tree.state.downcast_mut::<State>().drag = Some(Drag { at, ..d });
+                        shell.invalidate_layout();
+                        shell.request_redraw();
+                    }
+                    shell.capture_event();
+                    return;
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                | Event::Mouse(mouse::Event::CursorLeft) => {
+                    tree.state.downcast_mut::<State>().drag = None;
+                    shell.publish((self.on_drop)(d.index, snap(d.at.x), snap(d.at.y)));
+                    shell.invalidate_layout();
+                    shell.capture_event();
+                    return;
+                }
+                Event::Mouse(_) => {
+                    shell.capture_event();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let pressed = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(b)) => Some(*b),
+            _ => None,
+        };
+        let pointer = cursor.position();
+
+        // An open menu: presses outside it close it and go nowhere else.
+        if let (Some(_), Some(p)) = (pressed, pointer)
+            && self.menu.is_some()
+            && !bounds.get(self.items.len()).is_some_and(|b| b.contains(p))
+        {
+            if let Some(m) = self.on_dismiss.clone() {
+                shell.publish(m);
+            }
+            shell.capture_event();
+            return;
+        }
+
+        // Presses on a handle pick the widget up (left) or open its menu (right).
+        if let (Some(button), Some(p)) = (pressed, pointer)
+            && self.menu.is_none()
+            && let Some(i) = self.hit(layout, p)
+            && handle(self.items[i].grab, bounds[i]).is_some_and(|h| h.contains(p))
+        {
+            match button {
+                mouse::Button::Left => {
+                    let origin = bounds[i].position();
+                    tree.state.downcast_mut::<State>().drag = Some(Drag {
+                        index: i,
+                        grab: p - origin,
+                        at: origin,
+                    });
+                    shell.publish((self.on_raise)(i));
+                    shell.capture_event();
+                    return;
+                }
+                mouse::Button::Right => {
+                    if let Some(f) = &self.on_menu {
+                        shell.publish(f(Some(i), p));
+                        shell.capture_event();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Everything else: the menu, then the widgets from the top down. Only the top widget
+        // under the pointer sees where the pointer is.
+        let top = pointer.and_then(|p| {
+            if bounds.get(self.items.len()).is_some_and(|b| b.contains(p)) {
+                Some(self.items.len())
+            } else {
+                self.hit(layout, p)
+            }
+        });
+        let mut order: Vec<usize> = Vec::new();
+        if self.menu.is_some() {
+            order.push(self.items.len());
+        }
+        order.extend(self.order());
+        let children: Vec<Layout<'_>> = layout.children().collect();
+        for i in order {
+            let child_cursor = if Some(i) == top {
+                cursor
+            } else {
+                mouse::Cursor::Unavailable
+            };
+            let content = if i == self.items.len() {
+                match &mut self.menu {
+                    Some((_, m)) => m,
+                    None => continue,
+                }
+            } else {
+                &mut self.items[i].content
+            };
+            content.as_widget_mut().update(
+                &mut tree.children[i],
+                event,
+                children[i],
+                child_cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            if shell.is_event_captured() {
+                return;
+            }
+        }
+
+        // A press on the bare desk.
+        if let (Some(mouse::Button::Right), Some(p), None) = (pressed, pointer, top)
+            && let Some(f) = &self.on_menu
+        {
+            shell.publish(f(None, p));
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if tree.state.downcast_ref::<State>().drag.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
+        let Some(p) = cursor.position() else {
+            return mouse::Interaction::None;
+        };
+        let children: Vec<Layout<'_>> = layout.children().collect();
+        if let Some((_, menu)) = &self.menu {
+            let i = self.items.len();
+            if children[i].bounds().contains(p) {
+                return menu.as_widget().mouse_interaction(
+                    &tree.children[i],
+                    children[i],
+                    cursor,
+                    viewport,
+                    renderer,
+                );
+            }
+        }
+        let Some(i) = self.hit(layout, p) else {
+            return mouse::Interaction::None;
+        };
+        if self.menu.is_none()
+            && handle(self.items[i].grab, children[i].bounds()).is_some_and(|h| h.contains(p))
+        {
+            return mouse::Interaction::Grab;
+        }
+        self.items[i].content.as_widget().mouse_interaction(
+            &tree.children[i],
+            children[i],
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let children: Vec<Layout<'_>> = layout.children().collect();
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.sort_by_key(|i| (self.items[*i].z, *i));
+        // the shared clearings, under every widget
+        for i in &order {
+            if self.items[*i].clearing {
+                haiiro_iced::free::paint_clearing(renderer, children[*i].bounds());
+            }
+        }
+        for i in order {
+            let item = &self.items[i];
+            if item.grab == Grab::No && !item.clearing && children[i].bounds().size() == Size::ZERO {
+                continue;
+            }
+            // each widget on a layer of its own, so its images draw over the widget below it
+            renderer.with_layer(*viewport, |r| {
+                item.content.as_widget().draw(
+                    &tree.children[i],
+                    r,
+                    theme,
+                    style,
+                    children[i],
+                    cursor,
+                    viewport,
+                )
+            });
+        }
+        if let Some((_, menu)) = &self.menu {
+            let i = self.items.len();
+            renderer.with_layer(*viewport, |r| {
+                menu.as_widget()
+                    .draw(&tree.children[i], r, theme, style, children[i], cursor, viewport)
+            });
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, Renderer>> {
+        let menu = self.menu.as_mut().map(|(_, m)| m);
+        let children = self
+            .items
+            .iter_mut()
+            .map(|i| &mut i.content)
+            .chain(menu)
+            .zip(&mut tree.children)
+            .zip(layout.children())
+            .filter_map(|((child, state), l)| {
+                child
+                    .as_widget_mut()
+                    .overlay(state, l, renderer, viewport, translation)
+            })
+            .collect::<Vec<_>>();
+        (!children.is_empty()).then(|| overlay::Group::with_children(children).overlay())
+    }
+}
+
+impl<'a, M: Clone + 'a> From<Desk<'a, M>> for Element<'a, M> {
+    fn from(d: Desk<'a, M>) -> Self {
+        Element::new(d)
+    }
+}
+
+/// Sends `message` when the left button goes down over `content`, before `content` sees the
+/// press (a text field takes the press for itself, so a mouse area around it never hears it).
+/// The press still goes on to `content`.
+pub struct Tap<'a, M> {
+    content: Element<'a, M>,
+    message: M,
+}
+
+pub fn tap<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, message: M) -> Tap<'a, M> {
+    Tap {
+        content: content.into(),
+        message,
+    }
+}
+
+impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Tap<'a, M> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
+            && cursor.is_over(layout.bounds())
+        {
+            shell.publish(self.message.clone());
+        }
+        self.content
+            .as_widget_mut()
+            .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
+impl<'a, M: Clone + 'a> From<Tap<'a, M>> for Element<'a, M> {
+    fn from(t: Tap<'a, M>) -> Self {
+        Element::new(t)
+    }
+}
+
+/// Whole grid steps, for tests and the drop.
+pub fn on_grid(v: f32) -> bool {
+    (v / GRID).fract() == 0.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presses_go_to_the_top_widget_first() {
+        // (z, there)
+        let zs = [(0, true), (3, true), (0, true), (5, false), (3, true)];
+        assert_eq!(top_first(&zs), vec![4, 1, 2, 0]);
+    }
+
+    #[test]
+    fn drags_stay_on_the_desk() {
+        let desk = Size::new(1000., 800.);
+        let size = Size::new(200., 100.);
+        let grab = Vector::new(10., 5.);
+        assert_eq!(drag_to(Point::new(5., 2.), grab, size, desk), Point::new(0., 0.));
+        assert_eq!(
+            drag_to(Point::new(999., 799.), grab, size, desk),
+            Point::new(800., 700.)
+        );
+        assert_eq!(
+            drag_to(Point::new(310.4, 205.), grab, size, desk),
+            Point::new(300., 200.)
+        );
+        assert!(on_grid(snap(301.)) && on_grid(snap(-3.)));
+    }
+
+    #[test]
+    fn handles() {
+        let b = Rectangle::new(Point::new(10., 10.), Size::new(100., 50.));
+        assert_eq!(handle(Grab::No, b), None);
+        assert_eq!(handle(Grab::All, b), Some(b));
+        assert_eq!(handle(Grab::Top(22.), b).unwrap().height, 22.);
+        assert_eq!(handle(Grab::Top(80.), b).unwrap().height, 50.);
+    }
+}
