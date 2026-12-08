@@ -147,46 +147,57 @@ Singleton {
     signal discardAll();
     signal timeout(id: var);
 
-	NotificationServer {
-        id: notifServer
-        // actionIconsSupported: true
-        actionsSupported: true
-        bodyHyperlinksSupported: true
-        bodyImagesSupported: true
-        bodyMarkupSupported: true
-        bodySupported: true
-        imageSupported: true
-        keepOnReload: false
-        persistenceSupported: true
+    // While `notify` is in `nativeShell.panels`, hecate-shell is the notification server: this
+    // one lets go of org.freedesktop.Notifications (the native one is queued for it) and the list
+    // below follows the native server's file instead.
+    readonly property bool drawnNatively: Config.ready && Config.options.nativeShell.panels.indexOf("notify") !== -1
+    readonly property var tracked: notifServerLoader.item?.trackedNotifications.values ?? []
 
-        onNotification: (notification) => {
-            notification.tracked = true
-            const newNotifObject = notifComponent.createObject(root, {
-                "notificationId": notification.id + root.idOffset,
-                "notification": notification,
-                "time": Date.now(),
-            });
-			root.list = [...root.list, newNotifObject];
+    LazyLoader {
+        id: notifServerLoader
+        active: Config.ready && !root.drawnNatively
 
-            // Popup. Claude permission requests already have their own toast (the only
-            // toast that breaks through do-not-disturb), so they only go to the history.
-            // Every other notification respects do-not-disturb, whatever it claims to be;
-            // critical ones and other requests stay until they are dismissed.
-            const claudeRequest = notification.hints?.["x-hecate-claude-request"] !== undefined;
-            const urgent = root.isUrgent(notification);
-            if (!claudeRequest && !root.popupInhibited) {
-                newNotifObject.popup = true;
-                if (!urgent && notification.expireTimeout != 0) {
-                    newNotifObject.timer = notifTimerComponent.createObject(root, {
-                        "notificationId": newNotifObject.notificationId,
-                        "interval": notification.expireTimeout < 0 ? (Config?.options.notifications.timeout ?? 7000) : notification.expireTimeout,
-                    });
+        NotificationServer {
+            id: notifServer
+            // actionIconsSupported: true
+            actionsSupported: true
+            bodyHyperlinksSupported: true
+            bodyImagesSupported: true
+            bodyMarkupSupported: true
+            bodySupported: true
+            imageSupported: true
+            keepOnReload: false
+            persistenceSupported: true
+
+            onNotification: (notification) => {
+                notification.tracked = true
+                const newNotifObject = notifComponent.createObject(root, {
+                    "notificationId": notification.id + root.idOffset,
+                    "notification": notification,
+                    "time": Date.now(),
+                });
+    			root.list = [...root.list, newNotifObject];
+
+                // Popup. Claude permission requests already have their own toast (the only
+                // toast that breaks through do-not-disturb), so they only go to the history.
+                // Every other notification respects do-not-disturb, whatever it claims to be;
+                // critical ones and other requests stay until they are dismissed.
+                const claudeRequest = notification.hints?.["x-hecate-claude-request"] !== undefined;
+                const urgent = root.isUrgent(notification);
+                if (!claudeRequest && !root.popupInhibited) {
+                    newNotifObject.popup = true;
+                    if (!urgent && notification.expireTimeout != 0) {
+                        newNotifObject.timer = notifTimerComponent.createObject(root, {
+                            "notificationId": newNotifObject.notificationId,
+                            "interval": notification.expireTimeout < 0 ? (Config?.options.notifications.timeout ?? 7000) : notification.expireTimeout,
+                        });
+                    }
+                    root.unread++;
                 }
-                root.unread++;
+                root.notify(newNotifObject);
+                // console.log(notifToString(newNotifObject));
+                notifFileView.setText(stringifyList(root.list));
             }
-            root.notify(newNotifObject);
-            // console.log(notifToString(newNotifObject));
-            notifFileView.setText(stringifyList(root.list));
         }
     }
 
@@ -220,7 +231,7 @@ Singleton {
             root.list = remaining;
             notifFileView.setText(stringifyList(root.list));
         }
-        notifServer.trackedNotifications.values
+        root.tracked
             .filter((notif) => idSet.has(notif.id + root.idOffset))
             .forEach((notif) => notif.dismiss());
         ids.forEach((id) => root.discard(id)); // Emit signal
@@ -230,7 +241,7 @@ Singleton {
         root.list = []
         triggerListChange()
         notifFileView.setText(stringifyList(root.list));
-        notifServer.trackedNotifications.values.forEach((notif) => {
+        root.tracked.forEach((notif) => {
             notif.dismiss()
         })
         root.discardAll();
@@ -260,10 +271,10 @@ Singleton {
 
     function attemptInvokeAction(id, notifIdentifier) {
         console.log("[Notifications] Attempting to invoke action with identifier: " + notifIdentifier + " for notification ID: " + id);
-        const notifServerIndex = notifServer.trackedNotifications.values.findIndex((notif) => notif.id + root.idOffset === id);
+        const notifServerIndex = root.tracked.findIndex((notif) => notif.id + root.idOffset === id);
         console.log("Notification server index: " + notifServerIndex);
         if (notifServerIndex !== -1) {
-            const notifServerNotif = notifServer.trackedNotifications.values[notifServerIndex];
+            const notifServerNotif = root.tracked[notifServerIndex];
             const action = notifServerNotif.actions.find((action) => action.identifier === notifIdentifier);
             // console.log("Action found: " + JSON.stringify(action));
             if (action) {
@@ -293,6 +304,9 @@ Singleton {
     FileView {
         id: notifFileView
         path: Qt.resolvedUrl(filePath)
+        // the native server writes it
+        watchChanges: root.drawnNatively
+        onFileChanged: if (root.drawnNatively) notifFileView.reload()
         onLoaded: {
             try {
                 const fileContents = notifFileView.text()
