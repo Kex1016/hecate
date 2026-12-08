@@ -3,7 +3,6 @@
 //! key beside the row; Esc or a click outside cancels. Log out, reboot, shut down and firmware
 //! settings ask first while a package manager or a download runs.
 
-
 use haiiro_iced::iced;
 use haiiro_iced::text::seg;
 use haiiro_iced::tokens::{BAR_HEIGHT, LINE};
@@ -44,7 +43,14 @@ pub struct Item {
     pub rule: bool,
 }
 
-const fn item(choice: Choice, text: &'static str, key: &'static str, ink: Ink, warn: bool, rule: bool) -> Item {
+const fn item(
+    choice: Choice,
+    text: &'static str,
+    key: &'static str,
+    ink: Ink,
+    warn: bool,
+    rule: bool,
+) -> Item {
     Item {
         choice,
         text,
@@ -63,7 +69,14 @@ pub const ITEMS: &[Item] = &[
     item(Choice::Reboot, "reboot", "r", Ink::Gold, true, true),
     item(Choice::Shutdown, "shut down", "p", Ink::Love, true, false),
     item(Choice::Windows, "boot windows", "w", Ink::Iris, false, false),
-    item(Choice::Firmware, "firmware settings", "f", Ink::Muted, true, false),
+    item(
+        Choice::Firmware,
+        "firmware settings",
+        "f",
+        Ink::Muted,
+        true,
+        false,
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -233,7 +246,12 @@ async fn warnings() -> (bool, bool) {
 pub fn run(choice: Choice, ctx: &Ctx) {
     let windows: Vec<u64> = ctx.compositor.windows.iter().map(|w| w.id).collect();
     match choice {
-        Choice::Lock => apps::spawn(&["hecate-shell".into(), "msg".into(), "lock".into(), "activate".into()]),
+        Choice::Lock => apps::spawn(&[
+            "hecate-shell".into(),
+            "msg".into(),
+            "lock".into(),
+            "activate".into(),
+        ]),
         Choice::Sleep => apps::sh("systemctl suspend || loginctl suspend"),
         Choice::Hibernate => apps::sh("systemctl hibernate || loginctl hibernate"),
         Choice::Logout => close_all_then(windows, None),
@@ -416,8 +434,10 @@ impl Panel for Session {
                     // rebooting
                     Ok(()) => Task::none(),
                     Err(e) => {
-                        self.boot.error = e
-                            .replace(&expand_home(&ctx.config.apps.boot_windows), &ctx.config.apps.boot_windows);
+                        self.boot.error = e.replace(
+                            &expand_home(&ctx.config.apps.boot_windows),
+                            &ctx.config.apps.boot_windows,
+                        );
                         common::focus(PASSWORD)
                     }
                 }
@@ -503,7 +523,9 @@ fn menu<'a>(s: &'a Session) -> Element<'a, Message> {
         .label("hecate: ~/session")
         .width(560.)
         .gap(10.)
-        .push(haiiro_iced::rich(PromptLine::shell("~", "./session.sh").segments()))
+        .push(haiiro_iced::rich(
+            PromptLine::shell("~", "./session.sh").segments(),
+        ))
         .push(Space::new().height(LINE))
         .push(
             haiiro_iced::body("The computer hums. It seems to be giving you a choice.")
@@ -587,7 +609,12 @@ fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         );
     if !b.error.is_empty() {
-        f = f.push(haiiro_iced::body(b.error.clone()).ink(Ink::Love).wrap().width(Length::Fill));
+        f = f.push(
+            haiiro_iced::body(b.error.clone())
+                .ink(Ink::Love)
+                .wrap()
+                .width(Length::Fill),
+        );
     }
     f.push(
         row![
@@ -602,7 +629,10 @@ fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
         ]
         .spacing(8.),
     )
-    .foot(hint("enter", if b.busy { "working" } else { "reboot into windows" }))
+    .foot(hint(
+        "enter",
+        if b.busy { "working" } else { "reboot into windows" },
+    ))
     .foot(hint("esc", "cancel"))
     .into()
 }
@@ -658,11 +688,20 @@ mod tests {
         let mut s = Session::default();
         let _ = s.set_open(true);
         assert!(s.open && s.mapped);
-        let _ = s.update(Message::Key(Key::Named(Named::ArrowUp), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Named(Named::ArrowUp), Default::default(), false),
+            &ctx(),
+        );
         assert_eq!(s.current, ITEMS.len() - 1);
-        let _ = s.update(Message::Key(Key::Character("j".into()), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Character("j".into()), Default::default(), false),
+            &ctx(),
+        );
         assert_eq!(s.current, 0);
-        let _ = s.update(Message::Key(Key::Named(Named::Escape), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Named(Named::Escape), Default::default(), false),
+            &ctx(),
+        );
         assert!(!s.open && s.mapped);
         let _ = s.update(Message::Closed, &ctx());
         assert!(s.surfaces(&ctx()).is_empty());
@@ -674,10 +713,16 @@ mod tests {
         let _ = s.set_open(true);
         let _ = s.update(Message::Warnings(true, false), &ctx());
         // `r` reboots: asked first
-        let _ = s.update(Message::Key(Key::Character("r".into()), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Character("r".into()), Default::default(), false),
+            &ctx(),
+        );
         assert_eq!(s.pending, Some(Choice::Reboot));
         assert!(s.open);
-        let _ = s.update(Message::Key(Key::Character("n".into()), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Character("n".into()), Default::default(), false),
+            &ctx(),
+        );
         assert_eq!(s.pending, None);
         assert!(s.open);
     }
@@ -686,18 +731,30 @@ mod tests {
     fn boot_windows_opens_its_dialog() {
         let mut s = Session::default();
         let _ = s.set_open(true);
-        let _ = s.update(Message::Key(Key::Character("w".into()), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Character("w".into()), Default::default(), false),
+            &ctx(),
+        );
         assert!(s.boot.open);
         // keys go to the field, Esc cancels the dialog only
-        let _ = s.update(Message::Key(Key::Named(Named::Escape), Default::default(), false), &ctx());
+        let _ = s.update(
+            Message::Key(Key::Named(Named::Escape), Default::default(), false),
+            &ctx(),
+        );
         assert!(!s.boot.open && s.open);
     }
 
     #[test]
     fn boot_errors() {
         assert_eq!(boot_error("Sorry, try again.\n", "x", Some(1)), "Wrong password.");
-        assert_eq!(boot_error("env: x: No such file or directory", "~/x", Some(127)), "~/x doesn't exist.");
-        assert_eq!(boot_error("one\nefibootmgr: oops\n\n", "x", Some(1)), "efibootmgr: oops");
+        assert_eq!(
+            boot_error("env: x: No such file or directory", "~/x", Some(127)),
+            "~/x doesn't exist."
+        );
+        assert_eq!(
+            boot_error("one\nefibootmgr: oops\n\n", "x", Some(1)),
+            "efibootmgr: oops"
+        );
         assert_eq!(boot_error("", "x", Some(3)), "Failed (exit code 3).");
     }
 

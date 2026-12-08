@@ -61,7 +61,9 @@ pub fn focus<M: Send + 'static>(id: &'static str) -> Task<M> {
 /// Waits on the services' runtime, so it works whatever executor polls it (and only starts
 /// when polled).
 pub async fn sleep(delay: Duration) {
-    let _ = crate::services::hub::runtime().spawn(tokio::time::sleep(delay)).await;
+    let _ = crate::services::hub::runtime()
+        .spawn(tokio::time::sleep(delay))
+        .await;
 }
 
 /// Set a dotted config key in the shell's file, as Config.qml's `setNestedValue` (both shells

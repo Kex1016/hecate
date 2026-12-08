@@ -6,6 +6,7 @@ use crate::core::panel::Erased;
 pub mod common;
 pub mod launcher;
 pub mod polkit;
+pub mod region;
 pub mod session;
 pub mod share;
 
@@ -20,5 +21,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(session::Session::default()),
         Box::new(polkit::Polkit::default()),
         Box::new(share::Share::default()),
+        Box::new(region::Region::default()),
     ]
 }

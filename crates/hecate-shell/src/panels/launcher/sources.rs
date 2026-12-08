@@ -202,7 +202,9 @@ pub fn clip_id(entry: &str) -> &str {
 }
 
 pub fn clip_text(entry: &str) -> &str {
-    entry.split_once(char::is_whitespace).map_or("", |(_, t)| t.trim_start())
+    entry
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, t)| t.trim_start())
 }
 
 /// `[[ binary data 12 KiB png 1920x1080 ]]` -> `1920×1080 png`.
@@ -217,7 +219,11 @@ pub fn clip_image(entry: &str) -> Option<String> {
             .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())
     })?;
     let kind = if size > 0 { words[size - 1] } else { "" };
-    Some(format!("{} {kind}", words[size].replace('x', "×")).trim().to_owned())
+    Some(
+        format!("{} {kind}", words[size].replace('x', "×"))
+            .trim()
+            .to_owned(),
+    )
 }
 
 pub fn is_pinned(pins: &[(String, String)], entry: &str) -> bool {
@@ -241,7 +247,13 @@ fn clean_clip(entry: &str) -> String {
 pub fn groups(query: &str, inputs: &Inputs) -> Vec<Group> {
     let parsed = matching::parse(query);
     let t = parsed.text.trim();
-    let one = |name: &str, rows: Vec<Row>| vec![Group { name: name.into(), grid: false, rows }];
+    let one = |name: &str, rows: Vec<Row>| {
+        vec![Group {
+            name: name.into(),
+            grid: false,
+            rows,
+        }]
+    };
     match parsed.mode {
         Mode::Run => {
             if t.is_empty() {
@@ -269,7 +281,11 @@ pub fn groups(query: &str, inputs: &Inputs) -> Vec<Group> {
             let act = result.map_or(Act::Nothing, |(_, r)| Act::Copy(r.clone()));
             one(
                 "calculate",
-                vec![Row::new(format!("calculate:{t}"), text, act).meta("qalc").hint("copy")],
+                vec![
+                    Row::new(format!("calculate:{t}"), text, act)
+                        .meta("qalc")
+                        .hint("copy"),
+                ],
             )
         }
         Mode::Clipboard => {
@@ -296,7 +312,11 @@ pub fn groups(query: &str, inputs: &Inputs) -> Vec<Group> {
                     let pin = is_pinned(&inputs.pins, e);
                     let mut r = Row::new(
                         format!("clip:{e}"),
-                        if image.is_some() { String::new() } else { clean_clip(e) },
+                        if image.is_some() {
+                            String::new()
+                        } else {
+                            clean_clip(e)
+                        },
                         Act::Clip(e.clone()),
                     )
                     .matched(t)
@@ -314,12 +334,19 @@ pub fn groups(query: &str, inputs: &Inputs) -> Vec<Group> {
             if t.is_empty() {
                 return vec![];
             }
-            let ready = inputs.translation.as_ref().filter(|(s, r)| s == t && !r.is_empty());
+            let ready = inputs
+                .translation
+                .as_ref()
+                .filter(|(s, r)| s == t && !r.is_empty());
             let row = match ready {
                 Some((_, r)) => Row::new("translate", r.clone(), Act::Copy(r.clone())),
                 None => Row::new(
                     "translate",
-                    if inputs.translating { "translating…".to_owned() } else { t.to_owned() },
+                    if inputs.translating {
+                        "translating…".to_owned()
+                    } else {
+                        t.to_owned()
+                    },
                     Act::Nothing,
                 )
                 .ink(Ink::InkMuted),
@@ -331,8 +358,16 @@ pub fn groups(query: &str, inputs: &Inputs) -> Vec<Group> {
             let ready = inputs.claude_ready;
             let mut r = Row::new(
                 "claude:ask",
-                if t.is_empty() { "ask claude".to_owned() } else { format!("ask claude: {t}") },
-                if ready { Act::Claude(t.into()) } else { Act::Nothing },
+                if t.is_empty() {
+                    "ask claude".to_owned()
+                } else {
+                    format!("ask claude: {t}")
+                },
+                if ready {
+                    Act::Claude(t.into())
+                } else {
+                    Act::Nothing
+                },
             )
             .ink(if ready { Ink::Text } else { Ink::InkMuted })
             .meta(if ready { "Mod+/" } else { "not set up yet" })
@@ -379,7 +414,11 @@ fn emoji_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
         out.push(Group {
             name: if t.is_empty() { "all" } else { "emoji" }.into(),
             grid: true,
-            rows: found.into_iter().take(80).map(|(g, n)| emoji_row(g, n, "emoji")).collect(),
+            rows: found
+                .into_iter()
+                .take(80)
+                .map(|(g, n)| emoji_row(g, n, "emoji"))
+                .collect(),
         });
     }
     let lower = t.to_lowercase();
@@ -412,10 +451,14 @@ fn file_group(t: &str, limit: usize, inputs: &Inputs) -> Vec<Group> {
             .iter()
             .take(limit)
             .map(|h| {
-                Row::new(format!("file:{}", h.path), format!("~/{}", h.path), Act::File(h.path.clone()))
-                    .matched(t)
-                    .ink(Ink::Iris)
-                    .meta(h.age.clone())
+                Row::new(
+                    format!("file:{}", h.path),
+                    format!("~/{}", h.path),
+                    Act::File(h.path.clone()),
+                )
+                .matched(t)
+                .ink(Ink::Iris)
+                .meta(h.age.clone())
             })
             .collect(),
     }]
@@ -484,7 +527,11 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
                 matching::label(&app.name, &r.alias),
                 Act::App(r.index),
             )
-            .matched(if r.alias.is_empty() { t.to_owned() } else { format!("· {}", r.alias) })
+            .matched(if r.alias.is_empty() {
+                t.to_owned()
+            } else {
+                format!("· {}", r.alias)
+            })
             .meta(app.meta())
         });
     let rows: Vec<Row> = commands.chain(apps).collect();
@@ -602,7 +649,10 @@ mod tests {
     fn emoji_and_symbols() {
         let g = groups(":star", &inputs());
         assert!(g.iter().all(|g| g.grid));
-        assert!(g.iter().any(|g| g.name == "symbols" && g.rows.iter().any(|r| r.text == "★")));
+        assert!(
+            g.iter()
+                .any(|g| g.name == "symbols" && g.rows.iter().any(|r| r.text == "★"))
+        );
         assert!(EMOJI.len() > 1000);
     }
 

@@ -370,7 +370,9 @@ pub fn looks_like_math(q: &str) -> bool {
     // ^\s*[-+]?[\d.,]+\s*[a-z°$€£]+\s+(to|in)\s+\S  (case-insensitive)
     let s = q.trim_start();
     let s = s.strip_prefix(['-', '+']).unwrap_or(s);
-    let num = s.find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == ',')).unwrap_or(s.len());
+    let num = s
+        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == ','))
+        .unwrap_or(s.len());
     if num == 0 {
         return false;
     }
@@ -415,10 +417,20 @@ mod tests {
     fn apps() -> Vec<Searchable> {
         vec![
             app("firefox.desktop", "Firefox", "Web Browser", &["internet", "www"]),
-            app("firewall-config.desktop", "Firewall", "Firewall configuration", &[]),
+            app(
+                "firewall-config.desktop",
+                "Firewall",
+                "Firewall configuration",
+                &[],
+            ),
             app("soundfire.desktop", "Soundfire", "Audio", &[]),
             app("yazi.desktop", "yazi", "File Manager", &["files", "fm"]),
-            app("org.kde.dolphin.desktop", "Dolphin", "File Manager", &["files", "explorer"]),
+            app(
+                "org.kde.dolphin.desktop",
+                "Dolphin",
+                "File Manager",
+                &["files", "explorer"],
+            ),
             app("zathura.desktop", "Zathura", "Document Viewer", &["pdf"]),
             app("files.desktop", "Files Backup", "Backup", &[]),
         ]
@@ -468,7 +480,11 @@ mod tests {
     #[test]
     fn exact_alias_beats_exact_name() {
         let apps = apps();
-        let r = rank(&apps, "firefox", &normalize_aliases(&json!({ "firefox": "zathura" })));
+        let r = rank(
+            &apps,
+            "firefox",
+            &normalize_aliases(&json!({ "firefox": "zathura" })),
+        );
         assert_eq!(names(&apps, &r)[..2], ["Zathura", "Firefox"]);
     }
 

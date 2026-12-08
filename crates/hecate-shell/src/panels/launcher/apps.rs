@@ -95,12 +95,16 @@ pub fn load(dirs: &[PathBuf]) -> Vec<App> {
         walk(&root, &mut files, 0);
         files.sort();
         for file in files {
-            let Ok(rel) = file.strip_prefix(&root) else { continue };
+            let Ok(rel) = file.strip_prefix(&root) else {
+                continue;
+            };
             let id = rel.to_string_lossy().replace('/', "-");
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
             if let Some(app) = parse(&id, &text, &lang, &file) {
                 out.push(app);
             }
@@ -114,7 +118,9 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     if depth > 4 {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -150,7 +156,8 @@ pub fn parse(id: &str, text: &str, lang: &(String, String), path: &Path) -> Opti
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
-            keys.entry(k.trim().to_owned()).or_insert_with(|| unescape(v.trim()));
+            keys.entry(k.trim().to_owned())
+                .or_insert_with(|| unescape(v.trim()));
         }
     }
     let get = |k: &str| -> String {
@@ -300,7 +307,9 @@ pub fn exec_argv(exec: &str, name: &str, icon: &str, path: &Path) -> Vec<String>
 /// Runs `argv` detached from the shell: its own process group, no stdin/stdout, reaped by a
 /// thread so it never lingers as a zombie.
 pub fn spawn(argv: &[String]) {
-    let Some((program, args)) = argv.split_first() else { return };
+    let Some((program, args)) = argv.split_first() else {
+        return;
+    };
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -371,7 +380,15 @@ mod tests {
     #[test]
     fn hidden_entries_and_other_types_drop_out() {
         let p = Path::new("/x");
-        assert!(parse("a", "[Desktop Entry]\nType=Application\nName=A\nExec=a\nNoDisplay=true", &lang(), p).is_none());
+        assert!(
+            parse(
+                "a",
+                "[Desktop Entry]\nType=Application\nName=A\nExec=a\nNoDisplay=true",
+                &lang(),
+                p
+            )
+            .is_none()
+        );
         assert!(parse("a", "[Desktop Entry]\nType=Link\nName=A\nURL=x", &lang(), p).is_none());
         assert!(parse("a", "[Desktop Entry]\nType=Application\nName=A", &lang(), p).is_none());
     }
@@ -380,11 +397,22 @@ mod tests {
     fn exec_quoting_and_field_codes() {
         let p = Path::new("/apps/x.desktop");
         assert_eq!(
-            exec_argv(r#""/opt/My App/run" --name "%c" %i %F 100%%"#, "My App", "myapp", p),
+            exec_argv(
+                r#""/opt/My App/run" --name "%c" %i %F 100%%"#,
+                "My App",
+                "myapp",
+                p
+            ),
             ["/opt/My App/run", "--name", "My App", "--icon", "myapp", "100%"]
         );
-        assert_eq!(exec_argv(r#"sh -c "echo \"hi\"""#, "", "", p), ["sh", "-c", "echo \"hi\""]);
-        assert_eq!(exec_argv("kitty -e %k", "", "", p), ["kitty", "-e", "/apps/x.desktop"]);
+        assert_eq!(
+            exec_argv(r#"sh -c "echo \"hi\"""#, "", "", p),
+            ["sh", "-c", "echo \"hi\""]
+        );
+        assert_eq!(
+            exec_argv("kitty -e %k", "", "", p),
+            ["kitty", "-e", "/apps/x.desktop"]
+        );
     }
 
     #[test]
@@ -394,9 +422,21 @@ mod tests {
         let b = tmp.path().join("b/applications");
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("x.desktop"), "[Desktop Entry]\nType=Application\nName=First\nExec=x").unwrap();
-        std::fs::write(b.join("sub-x.desktop"), "[Desktop Entry]\nType=Application\nName=Second\nExec=x").unwrap();
-        std::fs::write(b.join("y.desktop"), "[Desktop Entry]\nType=Application\nName=Y\nExec=y").unwrap();
+        std::fs::write(
+            a.join("x.desktop"),
+            "[Desktop Entry]\nType=Application\nName=First\nExec=x",
+        )
+        .unwrap();
+        std::fs::write(
+            b.join("sub-x.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Second\nExec=x",
+        )
+        .unwrap();
+        std::fs::write(
+            b.join("y.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Y\nExec=y",
+        )
+        .unwrap();
         let apps = load(&[tmp.path().join("a"), tmp.path().join("b")]);
         let names: Vec<_> = apps.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
         assert_eq!(names, [("sub-x.desktop", "First"), ("y.desktop", "Y")]);

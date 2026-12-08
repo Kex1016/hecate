@@ -118,7 +118,8 @@ pub fn view<'a>(l: &'a Launcher, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<
         .and_then(|o| o.logical.as_ref())
         .map_or(1080., |g| g.height as f32);
     let help_shown = l.open && mode == Mode::Search;
-    let list_max = (height - TOP - 80. - if help_shown { HELP_HEIGHT + STACK_GAP } else { 0. } - 200.).max(160.);
+    let list_max =
+        (height - TOP - 80. - if help_shown { HELP_HEIGHT + STACK_GAP } else { 0. } - 200.).max(160.);
 
     let launcher = Pixelate::new(window(l, list_max), l.open)
         .reduced_motion(reduced)
@@ -326,7 +327,12 @@ fn one_line<'a>(segs: Vec<Seg>) -> Element<'a, Message> {
 /// One row: the kit's ListRow, with the match in foam, the clipboard number or pin star, the
 /// image placeholder of a copied picture, the gold verb of an action and the Enter keycap on
 /// the selected row.
-fn launcher_row<'a>(r: &sources::Row, index: usize, selected: bool, number: Option<usize>) -> Element<'a, Message> {
+fn launcher_row<'a>(
+    r: &sources::Row,
+    index: usize,
+    selected: bool,
+    number: Option<usize>,
+) -> Element<'a, Message> {
     let mut items: Vec<Element<'a, Message>> = vec![
         haiiro_iced::body(if selected { "»" } else { "" })
             .ink(Ink::Rose)
@@ -344,7 +350,12 @@ fn launcher_row<'a>(r: &sources::Row, index: usize, selected: bool, number: Opti
         items.push(haiiro_iced::body(glyph).ink(ink).width(CH).into());
     }
     if let Some(info) = &r.image {
-        items.push(haiiro_iced::dith(haiiro_iced::Dith::Muted).size(160., 90.).big().into());
+        items.push(
+            haiiro_iced::dith(haiiro_iced::Dith::Muted)
+                .size(160., 90.)
+                .big()
+                .into(),
+        );
         items.push(haiiro_iced::body("image").ink(Ink::Iris).into());
         if !info.is_empty() {
             items.push(haiiro_iced::body(info.clone()).ink(Ink::Muted).into());

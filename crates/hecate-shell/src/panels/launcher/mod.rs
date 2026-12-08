@@ -88,7 +88,8 @@ impl Launcher {
 
     fn sync_inputs(&mut self, ctx: &Ctx) {
         let c = &ctx.config;
-        self.inputs.aliases = matching::normalize_aliases(&serde_json::Value::Object(c.launcher.aliases.clone()));
+        self.inputs.aliases =
+            matching::normalize_aliases(&serde_json::Value::Object(c.launcher.aliases.clone()));
         self.inputs.engine_base_url = c.search.engine_base_url.clone();
         self.inputs.excluded_sites = c.search.excluded_sites.clone();
         self.inputs.claude_ready = c.claude.enable;
@@ -112,7 +113,11 @@ impl Launcher {
     }
 
     fn toggle(&mut self) -> Task<Message> {
-        if self.open { self.close() } else { self.show(String::new()) }
+        if self.open {
+            self.close()
+        } else {
+            self.show(String::new())
+        }
     }
 
     fn show(&mut self, query: String) -> Task<Message> {
@@ -366,7 +371,11 @@ impl Launcher {
         if self.mode() == Mode::Clipboard
             && self.text().is_empty()
             && text.len() == 1
-            && let Some(want) = text.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d > 0)
+            && let Some(want) = text
+                .chars()
+                .next()
+                .and_then(|c| c.to_digit(10))
+                .filter(|d| *d > 0)
         {
             let groups = self.groups();
             let flat = sources::flatten(&groups);
@@ -497,7 +506,7 @@ async fn find_files(needle: String, limit: usize) -> (String, Vec<FileHit>) {
     (needle, hits)
 }
 
-fn translate_argv(ctx: &Ctx, source: &str) -> Vec<String> {
+pub(crate) fn translate_argv(ctx: &Ctx, source: &str) -> Vec<String> {
     let tr = &ctx.config.language.translator;
     let extra = |k: &str| tr.extra.get(k).and_then(|v| v.as_str()).filter(|v| *v != "auto");
     vec![
@@ -542,7 +551,11 @@ impl Panel for Launcher {
         } else {
             KeyboardInteractivity::None
         };
-        vec![Surface::layer("main", On::Focused, common::fullscreen(Layer::Top, keyboard, 0))]
+        vec![Surface::layer(
+            "main",
+            On::Focused,
+            common::fullscreen(Layer::Top, keyboard, 0),
+        )]
     }
 
     fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
@@ -579,7 +592,9 @@ impl Panel for Launcher {
                 let source = self.text().trim().to_owned();
                 self.inputs.translating = true;
                 let argv = translate_argv(ctx, &source);
-                Task::perform(output(argv), move |out| Message::Translated(source.clone(), out.trim().to_owned()))
+                Task::perform(output(argv), move |out| {
+                    Message::Translated(source.clone(), out.trim().to_owned())
+                })
             }
             Message::Files(g) if g == self.generation => {
                 let needle = self.text().trim().to_owned();

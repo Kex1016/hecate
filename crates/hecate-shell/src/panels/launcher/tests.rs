@@ -38,10 +38,16 @@ fn typing_keeps_the_prefix_and_backspace_leaves_the_mode() {
     assert_eq!(l.query, "v abc");
     // the field just removed a character: not the mode
     let _ = l.update(Message::Input(String::new()), &ctx());
-    let _ = l.update(Message::Key(Key::Named(Named::Backspace), Modifiers::empty(), true), &ctx());
+    let _ = l.update(
+        Message::Key(Key::Named(Named::Backspace), Modifiers::empty(), true),
+        &ctx(),
+    );
     assert_eq!(l.query, "v ");
     // backspace on the empty field leaves it
-    let _ = l.update(Message::Key(Key::Named(Named::Backspace), Modifiers::empty(), true), &ctx());
+    let _ = l.update(
+        Message::Key(Key::Named(Named::Backspace), Modifiers::empty(), true),
+        &ctx(),
+    );
     assert_eq!(l.query, "");
 }
 
@@ -58,13 +64,25 @@ fn a_digit_picks_a_clipboard_entry_without_typing_it() {
 fn arrows_move_and_clamp() {
     let mut l = launcher();
     let _ = l.show(":".into());
-    let _ = l.update(Message::Key(Key::Named(Named::ArrowDown), Modifiers::empty(), false), &ctx());
+    let _ = l.update(
+        Message::Key(Key::Named(Named::ArrowDown), Modifiers::empty(), false),
+        &ctx(),
+    );
     assert_eq!(l.selected, GRID_COLUMNS);
-    let _ = l.update(Message::Key(Key::Named(Named::ArrowLeft), Modifiers::empty(), true), &ctx());
+    let _ = l.update(
+        Message::Key(Key::Named(Named::ArrowLeft), Modifiers::empty(), true),
+        &ctx(),
+    );
     assert_eq!(l.selected, GRID_COLUMNS - 1);
-    let _ = l.update(Message::Key(Key::Named(Named::PageUp), Modifiers::empty(), false), &ctx());
+    let _ = l.update(
+        Message::Key(Key::Named(Named::PageUp), Modifiers::empty(), false),
+        &ctx(),
+    );
     assert_eq!(l.selected, 1);
-    let _ = l.update(Message::Key(Key::Named(Named::Escape), Modifiers::empty(), false), &ctx());
+    let _ = l.update(
+        Message::Key(Key::Named(Named::Escape), Modifiers::empty(), false),
+        &ctx(),
+    );
     assert!(!l.open);
 }
 
@@ -82,7 +100,9 @@ fn row_boxes_follow_the_layout() {
 #[test]
 fn ipc() {
     let mut l = launcher();
-    let call = crate::ipc::Call::new("search", "query", &["tr hello"]).check().unwrap();
+    let call = crate::ipc::Call::new("search", "query", &["tr hello"])
+        .check()
+        .unwrap();
     assert!(matches!(l.ipc(&call, &ctx()), Answer::Done(Ok(None), _)));
     assert_eq!(l.mode(), Mode::Translate);
     let call = crate::ipc::Call::new("search", "close", &[]).check().unwrap();

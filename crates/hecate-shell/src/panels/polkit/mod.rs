@@ -261,7 +261,12 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     }
     body = body.push(field);
     if let Some(info) = &req.info {
-        body = body.push(haiiro_iced::body(info.as_str()).ink(Ink::Muted).wrap().width(Length::Fill));
+        body = body.push(
+            haiiro_iced::body(info.as_str())
+                .ink(Ink::Muted)
+                .wrap()
+                .width(Length::Fill),
+        );
     }
     if p.refused {
         body = body.push(haiiro_iced::body("Wrong password. Try again.").ink(Ink::Love));
@@ -303,9 +308,15 @@ mod tests {
             message: "Authentication is required to restart 'sshd.service'.".into(),
             icon_name: String::new(),
             details: Default::default(),
-            users: vec![User { uid: 1000, name: "kex".into() }],
+            users: vec![User {
+                uid: 1000,
+                name: "kex".into(),
+            }],
             user: 0,
-            prompt: prompt.then(|| Prompt { text: "Password: ".into(), echo: false }),
+            prompt: prompt.then(|| Prompt {
+                text: "Password: ".into(),
+                echo: false,
+            }),
             info: None,
             error: None,
             failures,
@@ -313,7 +324,10 @@ mod tests {
     }
 
     fn state(r: Option<Request>) -> Message {
-        Message::State(Arc::new(State { request: r, ..State::default() }))
+        Message::State(Arc::new(State {
+            request: r,
+            ..State::default()
+        }))
     }
 
     #[test]
@@ -348,9 +362,15 @@ mod tests {
     fn prompt_labels() {
         let mut r = request(1, true, 0);
         assert_eq!(prompt_label(&r), "password");
-        r.prompt = Some(Prompt { text: "PIN: ".into(), echo: false });
+        r.prompt = Some(Prompt {
+            text: "PIN: ".into(),
+            echo: false,
+        });
         assert_eq!(prompt_label(&r), "pin");
-        r.prompt = Some(Prompt { text: "".into(), echo: true });
+        r.prompt = Some(Prompt {
+            text: "".into(),
+            echo: true,
+        });
         assert_eq!(prompt_label(&r), "input");
         r.prompt = None;
         assert_eq!(prompt_label(&r), "password");

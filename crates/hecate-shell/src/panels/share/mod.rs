@@ -85,7 +85,11 @@ pub fn screen_choices(ctx: &Ctx) -> Vec<Choice> {
         .values()
         .filter_map(|o| {
             let l = o.logical.as_ref()?;
-            let main = if focused == Some(o.name.as_str()) { " · main" } else { "" };
+            let main = if focused == Some(o.name.as_str()) {
+                " · main"
+            } else {
+                ""
+            };
             Some(Choice {
                 answer: format!("Monitor: {}", o.name),
                 short: o.name.clone(),
@@ -112,11 +116,20 @@ pub fn window_choices(ctx: &Ctx) -> Vec<Choice> {
             let app = w.app_id.clone().unwrap_or_default();
             let title = w.title.clone().unwrap_or_default();
             let g = &w.geometry;
-            let visible = (shown(w.workspace_id) || w.omnipresent) && !w.is_minimized && g.width > 0 && g.height > 0;
+            let visible =
+                (shown(w.workspace_id) || w.omnipresent) && !w.is_minimized && g.width > 0 && g.height > 0;
             Choice {
                 answer: format!("Window: {}", window_identifier(w.id)),
-                short: if title.is_empty() { app.clone() } else { title.clone() },
-                label: if title.is_empty() { app } else { format!("{app}: {title}") },
+                short: if title.is_empty() {
+                    app.clone()
+                } else {
+                    title.clone()
+                },
+                label: if title.is_empty() {
+                    app
+                } else {
+                    format!("{app}: {title}")
+                },
                 screen: false,
                 geometry: visible.then(|| format!("{},{} {}x{}", g.x, g.y, g.width, g.height)),
                 output: None,
@@ -138,7 +151,10 @@ impl Share {
     }
 
     fn chosen(&self) -> Option<&Choice> {
-        self.screens.iter().chain(&self.windows).find(|c| c.answer == self.selected)
+        self.screens
+            .iter()
+            .chain(&self.windows)
+            .find(|c| c.answer == self.selected)
     }
 
     /// Answer the request (`""` declines) and close.
@@ -193,7 +209,11 @@ impl Share {
             return;
         }
         self.category = category;
-        self.selected = self.current().first().map(|c| c.answer.clone()).unwrap_or_default();
+        self.selected = self
+            .current()
+            .first()
+            .map(|c| c.answer.clone())
+            .unwrap_or_default();
     }
 
     fn step(&mut self, step: isize) {
@@ -309,15 +329,17 @@ pub fn ppm(data: &[u8]) -> Option<image::Handle> {
     let (w, h): (u32, u32) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
     let pixels = data.get(i + 1..i + 1 + (w * h * 3) as usize)?;
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for p in pixels.chunks_exact(3) {
-        rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+    for [r, g, b] in pixels.as_chunks::<3>().0 {
+        rgba.extend_from_slice(&[*r, *g, *b, 255]);
     }
     Some(image::Handle::from_rgba(w, h, rgba))
 }
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) if status == event::Status::Ignored => {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. })
+            if status == event::Status::Ignored =>
+        {
             Some(Message::Key(key))
         }
         _ => None,
@@ -465,12 +487,16 @@ fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32, quiet: bool) -> 
     let pine: Color = Ink::Pine.into();
     let framed: Element<'a, Message> = if on {
         // the 5px double pine frame
-        container(container(container(picture).padding(1.)).style(border(2., pine)).padding(2.))
-            .style(border(2., pine))
-            .padding(1.)
-            .width(Length::Fill)
-            .height(preview_height)
-            .into()
+        container(
+            container(container(picture).padding(1.))
+                .style(border(2., pine))
+                .padding(2.),
+        )
+        .style(border(2., pine))
+        .padding(1.)
+        .width(Length::Fill)
+        .height(preview_height)
+        .into()
     } else {
         container(picture)
             .style(border(2., Ink::HighlightHigh.into()))
@@ -497,7 +523,13 @@ fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32, quiet: bool) -> 
         .into()
 }
 
-fn grid<'a>(s: &'a Share, list: &'a [Choice], columns: usize, preview_height: f32, quiet: bool) -> Element<'a, Message> {
+fn grid<'a>(
+    s: &'a Share,
+    list: &'a [Choice],
+    columns: usize,
+    preview_height: f32,
+    quiet: bool,
+) -> Element<'a, Message> {
     let mut rows = Column::new().spacing(12.).width(Length::Fill);
     for chunk in list.chunks(columns) {
         let mut r = Row::new().spacing(12.).width(Length::Fill);
@@ -513,8 +545,15 @@ fn grid<'a>(s: &'a Share, list: &'a [Choice], columns: usize, preview_height: f3
 }
 
 fn tab<'a>(s: &Share, text: &'static str, c: Category) -> Element<'a, Message> {
-    let b = InkButton::new(text).pine().on(s.category == c).on_press(Message::Tab(c));
-    if s.category == c { b.into() } else { b.flat().into() }
+    let b = InkButton::new(text)
+        .pine()
+        .on(s.category == c)
+        .on_press(Message::Tab(c));
+    if s.category == c {
+        b.into()
+    } else {
+        b.flat().into()
+    }
 }
 
 fn window(s: &Share) -> Element<'_, Message> {
@@ -531,7 +570,9 @@ fn window(s: &Share) -> Element<'_, Message> {
     } else {
         sections = sections.push(grid(s, &s.windows, 3, 80., false));
     }
-    let share_text = s.chosen().map_or("share".to_owned(), |c| format!("share {}", c.short));
+    let share_text = s
+        .chosen()
+        .map_or("share".to_owned(), |c| format!("share {}", c.short));
     let buttons = row![
         Space::new().width(Length::Fill),
         InkButton::new("cancel").muted().on_press(Message::Cancel),
@@ -545,7 +586,10 @@ fn window(s: &Share) -> Element<'_, Message> {
         .label(label)
         .width(680.)
         .gap(12.)
-        .push(row![tab(s, "screens", Category::Screens), tab(s, "windows", Category::Windows)])
+        .push(row![
+            tab(s, "screens", Category::Screens),
+            tab(s, "windows", Category::Windows)
+        ])
         .push(scrollable(sections).height(Length::Shrink).width(Length::Fill))
         .push(buttons)
         .foot(hint("←↑↓→", "move"))
