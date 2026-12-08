@@ -275,7 +275,9 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
         };
         let pointer = cursor.position();
 
-        // An open menu: presses outside it close it and go nowhere else.
+        // An open menu: presses outside it close it. One on a widget's handle goes on to it (a
+        // drag, or that widget's menu, as in the QML desk); any other goes nowhere else.
+        let mut dismissed = false;
         if let (Some(_), Some(p)) = (pressed, pointer)
             && self.menu.is_some()
             && !bounds.get(self.items.len()).is_some_and(|b| b.contains(p))
@@ -283,13 +285,19 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
             if let Some(m) = self.on_dismiss.clone() {
                 shell.publish(m);
             }
-            shell.capture_event();
-            return;
+            let on_handle = self
+                .hit(layout, p)
+                .is_some_and(|i| handle(self.items[i].grab, bounds[i]).is_some_and(|h| h.contains(p)));
+            if !on_handle {
+                shell.capture_event();
+                return;
+            }
+            dismissed = true;
         }
 
         // Presses on a handle pick the widget up (left) or open its menu (right).
         if let (Some(button), Some(p)) = (pressed, pointer)
-            && self.menu.is_none()
+            && (self.menu.is_none() || dismissed)
             && let Some(i) = self.hit(layout, p)
             && handle(self.items[i].grab, bounds[i]).is_some_and(|h| h.contains(p))
         {
@@ -329,7 +337,10 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
         if self.menu.is_some() {
             order.push(self.items.len());
         }
-        order.extend(self.order());
+        // every widget hears the event, the ones on their way out too (their transition runs
+        // on redraw events); only widgets that can be picked up are hit by the pointer
+        let zs: Vec<(i64, bool)> = self.items.iter().map(|i| (i.z, true)).collect();
+        order.extend(top_first(&zs));
         let children: Vec<Layout<'_>> = layout.children().collect();
         for i in order {
             let child_cursor = if Some(i) == top {

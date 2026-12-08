@@ -1197,14 +1197,16 @@ fn repos_free<'a>(v: &V<'a>, clearing: bool) -> El<'a> {
         .max()
         .unwrap_or(4)
         .max(4) as f32
-        * cw;
+        * cw
+        + 2.;
     let branch_w = shown
         .iter()
         .map(|r| r.branch.chars().count())
         .max()
         .unwrap_or(4)
         .max(4) as f32
-        * cw;
+        * cw
+        + 2.;
     let mut lines = column![free(Role::Code, path.clone())];
     for (i, r) in shown.iter().enumerate() {
         let (words, ink, _) = repo_status(r);
@@ -1461,7 +1463,7 @@ pub fn menu<'a>(v: &V<'a>, m: &Menu) -> El<'a> {
             } else {
                 ("show free", Form::Free)
             };
-            let mut f = frame(e.name.to_lowercase()).widget();
+            let mut f = frame(e.name.to_lowercase()).widget().width(320);
             if to_window || e.free {
                 f = f.push(
                     InkButton::new(words)
