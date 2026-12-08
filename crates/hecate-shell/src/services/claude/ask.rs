@@ -339,6 +339,10 @@ impl Service for Ask {
                         Command::Find => find(&io).await,
                         Command::Ask(q) => {
                             // a question while one is running is ignored (the panel's send does too)
+                            // (an answer that is already Done may still be reaping its process)
+                            if running.is_some() && !io.state.get().phase.busy() {
+                                running = None;
+                            }
                             if running.is_none() {
                                 match begin(&io, q).await {
                                     Ok(a) => running = Some(a),
