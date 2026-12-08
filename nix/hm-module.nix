@@ -103,7 +103,7 @@ let
     // lib.optionalAttrs (layerRules != [ ]) { layer_rules = layerRules; }
     // lib.optionalAttrs (includes != [ ]) { include = includes; }
   );
-  dots = "${self}/shell/dots-hyprland/dots/.config";
+  dots = ./dotfiles;
   validated = pkgs.runCommand "hecate-config-validated.toml" { } ''
     ${lib.getExe cfg.package} validate ${configFile}
     cp ${configFile} $out
@@ -114,6 +114,11 @@ in
     (lib.mkRemovedOptionModule [ "wayland" "windowManager" "hecate" "shell" "theming" "borders" ] ''
       The shell no longer colours borders from the wallpaper (matugen is gone): haiiro's frame
       colours are fixed, and `settings.border.color` overrides them.
+    '')
+    (lib.mkRemovedOptionModule [ "wayland" "windowManager" "hecate" "shell" "native" "enable" ] ''
+      The native shell is the only shell now (the QML shell, Quickshell and `nativeShell.panels`
+      are gone), so there is nothing to switch. Remove the option; to run no shell, turn
+      `shell.enable` off.
     '')
   ];
 
@@ -173,24 +178,13 @@ in
     };
 
     shell = {
-      enable = lib.mkEnableOption "the bundled desktop shell (end-4's illogical-impulse, end4-pC)";
+      enable = lib.mkEnableOption "the bundled desktop shell (hecate-shell: bar, launcher, panels, lock screen, desktop widgets)";
 
       package = lib.mkOption {
         type = lib.types.package;
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
         defaultText = lib.literalExpression "inputs.hecate.packages.\${system}.hecate-shell";
         description = "The shell package.";
-      };
-
-      native.enable = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Run the native shell (`hecate-shell`) beside the QML one. It draws the panels named
-          in `nativeShell.panels` in the shell's config (`hecate-shell panels` lists them), answers
-          their IPC targets and passes every other call on to the QML shell. Binds go through
-          `hecate-shell msg` either way, so turning this off leaves the QML shell as it was.
-        '';
       };
 
       extraPackages = lib.mkOption {
@@ -295,7 +289,7 @@ in
         );
         default = [ "fuzzel" ];
         description = ''
-          illogical-impulse dotfiles to install into `~/.config`: fuzzel (in haiiro colours, the
+          dotfiles (nix/dotfiles) to install into `~/.config`: fuzzel (in haiiro colours, the
           screen-share picker when the shell is not running) and fish. kitty, foot, GTK and Qt
           get the haiiro templates instead (`theming.apps`, `theming.qt`).
         '';
@@ -356,11 +350,7 @@ in
         ];
         fonts.fontconfig.enable = true;
 
-        # `qs -c end4-pC` (used by the shell itself) finds the config here.
-        xdg.configFile = {
-          "quickshell/end4-pC".source = "${shellCfg.finalPackage}/${shellCfg.finalPackage.config}";
-        }
-        // lib.genAttrs' shellCfg.dotfiles (
+        xdg.configFile = lib.genAttrs' shellCfg.dotfiles (
           name:
           lib.nameValuePair name {
             source = "${dots}/${name}";
@@ -368,27 +358,11 @@ in
           }
         );
 
-        # The QML shell. It keeps drawing everything `nativeShell.panels` does not name.
-        systemd.user.services.hecate-shell-qml = {
+        # The shell: one process draws every panel and answers `hecate-shell msg`. It reads
+        # ~/.config/illogical-impulse/config.json.
+        systemd.user.services.hecate-shell = {
           Unit = {
-            Description = "hecate desktop shell (end4-pC, QML)";
-            PartOf = [ "graphical-session.target" ];
-            After = [ "graphical-session.target" ];
-            ConditionEnvironment = "WAYLAND_DISPLAY";
-          };
-          Service = {
-            ExecStart = "${shellCfg.finalPackage}/bin/hecate-shell-qml";
-            Restart = "on-failure";
-            RestartSec = 1;
-          };
-          Install.WantedBy = [ "hecate-session.target" ];
-        };
-
-        # The native shell: its own process, so a panic in one shell leaves the other's panels
-        # up. Both read ~/.config/illogical-impulse/config.json.
-        systemd.user.services.hecate-shell = lib.mkIf shellCfg.native.enable {
-          Unit = {
-            Description = "hecate desktop shell (native)";
+            Description = "hecate desktop shell";
             PartOf = [ "graphical-session.target" ];
             After = [ "graphical-session.target" ];
             ConditionEnvironment = "WAYLAND_DISPLAY";

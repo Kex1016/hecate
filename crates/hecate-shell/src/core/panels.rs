@@ -1,67 +1,66 @@
-//! The names of the per-panel switch (`nativeShell.panels` in the config).
-//!
-//! Each name is one `PanelLoader` in the QML shell's `IllogicalImpulseFamily.qml`, which skips
-//! it while the name is listed, and one native panel, which draws it while the name is listed.
-//! A name with no native panel yet does nothing on the native side, so listing it too early
-//! only hides that part of the QML shell.
+//! The names of the shell's panels: what `hecate-shell panels` lists and what
+//! `$HECATE_SHELL_PANELS` (demo runs and tests) takes. Every panel but `probe` and `greeter` is
+//! on in a normal run.
 
-/// One switchable part of the shell.
+/// One panel (or surface-less service target).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelName {
     pub name: &'static str,
-    /// The QML component(s) its `PanelLoader` loads.
-    pub qml: &'static str,
-    /// The task in the native-shell plan that ports it.
-    pub task: &'static str,
+    /// What it is, for `hecate-shell panels`.
+    pub what: &'static str,
 }
 
-const fn p(name: &'static str, qml: &'static str, task: &'static str) -> PanelName {
-    PanelName { name, qml, task }
+const fn p(name: &'static str, what: &'static str) -> PanelName {
+    PanelName { name, what }
 }
 
-/// Every name, in the QML family's load order.
+/// Every panel a normal run draws or answers for.
 pub const PANELS: &[PanelName] = &[
-    p("background", "Background (desktop clock and widgets)", "N10"),
-    p("bar", "Bar", "N6"),
-    p("lock", "Lock", "N13"),
-    p("notify", "NotificationPopup", "N6"),
-    p("osd", "OnScreenDisplay", "N6"),
-    p("idle", "HecateIdle", "N13"),
-    p("polkit", "Polkit", "N7"),
-    p("session", "SessionScreen", "N7"),
-    p("altTab", "AltTab (moves into hecate)", "N8"),
-    p("share", "SharePicker", "N7"),
-    p("quick", "SidebarRight", "N9"),
-    p("launcher", "Overview", "N7"),
-    p("claudeSessions", "Sessions", "N11"),
-    p("claudeAsk", "AskPanel", "N11"),
-    p("appleCards", "AppleCardsPanel", "N11"),
-    p("claudeFailToast", "FailToast", "N11"),
-    p("media", "MediaControls", "N9"),
-    p("eq", "EqualizerPopup", "N9"),
-    p("region", "RegionSelector", "N7"),
-    p("screenTranslator", "ScreenTranslator", "N7"),
-    p("wallpaperSelector", "WallpaperSelector", "N10"),
-    p("settings", "Settings", "N12"),
-    p("updater", "CakeosUpdater", "N9"),
+    p("background", "desktop clock and widgets, wallpaper"),
+    p("bar", "the bar"),
+    p("lock", "the lock screen"),
+    p("notify", "notification popups and the notification server"),
+    p("osd", "volume and brightness on-screen display"),
+    p("idle", "idle lock and sleep"),
+    p("polkit", "the polkit agent's dialog"),
+    p("session", "the session menu"),
+    p("altTab", "the Alt+Tab switcher"),
+    p("share", "the screen-share picker"),
+    p("quick", "the quick panel (sidebar)"),
+    p("launcher", "the launcher"),
+    p("claudeSessions", "Claude sessions and the permission bridge"),
+    p("claudeAsk", "the Claude ask panel"),
+    p("claudeFailToast", "the failed-command toast"),
+    p("media", "media controls"),
+    p("eq", "the equalizer"),
+    p("region", "the region tools (screenshot, record, OCR, ...)"),
+    p("settings", "the settings app"),
+    p("updater", "the CakeOS updater"),
 ];
 
-/// Native-only parts with no QML twin.
-pub const NATIVE_ONLY: &[PanelName] = &[
-    p("probe", "(none: a label per output, to check the core)", "N3"),
-    p("mpris", "(MprisController's `mpris` target, a service)", "N4"),
+/// Parts with no place in a normal run, or no surface.
+pub const OTHER: &[PanelName] = &[
+    p(
+        "probe",
+        "a label per output, to check the core (HECATE_SHELL_PANELS=probe)",
+    ),
+    p("mpris", "the `mpris` IPC target, a service"),
     p(
         "brightness",
-        "(Brightness' target and shortcuts, a service)",
-        "N4",
+        "the `brightness` IPC target and shortcuts, a service",
     ),
     p(
         "greeter",
-        "(hecate-greetd's login screen; `hecate-shell greeter` runs it alone)",
-        "N14",
+        "hecate-greetd's login screen (`hecate-shell greeter` runs it alone)",
     ),
 ];
 
+/// Panels a normal run leaves off: the greeter has a command of its own, and the probe is a
+/// debugging aid.
+pub fn off_by_default(name: &str) -> bool {
+    matches!(name, "probe" | "greeter")
+}
+
 pub fn known(name: &str) -> bool {
-    PANELS.iter().chain(NATIVE_ONLY).any(|p| p.name == name)
+    PANELS.iter().chain(OTHER).any(|p| p.name == name)
 }

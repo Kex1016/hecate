@@ -1,5 +1,5 @@
-//! The native panels. Each task that ports a panel adds it to [`all`]; the core switches it
-//! on while its name is in `nativeShell.panels`.
+//! The panels. Each is added to [`all`]; the core switches every one on (but the probe and the
+//! greeter) when it starts.
 
 pub mod bar;
 pub mod claude;

@@ -2,9 +2,8 @@
 //! terminals (`claudeSessions`, the QML `Sessions`), and the ask panel (`claudeAsk`, the QML
 //! `AskPanel`). What they run on is in `services/claude`; the Python hook bridge stays.
 //!
-//! Not ported here: `appleCards` (the launcher's calendar and music cards) needs the calendar
-//! and Cider services, which no native task owns yet. It stays QML while its name is not in
-//! `nativeShell.panels`. `claudeFailToast` is `fail_toast`.
+//! Not ported: `appleCards` (the launcher's calendar and music cards). `claudeFailToast` is
+//! `fail_toast`.
 
 pub mod ask;
 pub mod fail_toast;

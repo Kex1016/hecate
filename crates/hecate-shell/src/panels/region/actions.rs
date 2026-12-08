@@ -13,34 +13,9 @@ pub fn crop(path: &str, px: &Rect) -> String {
     format!("magick {} -crop {} +repage", q(&format!("png:{path}")), px.crop())
 }
 
-/// The record script the QML shell ships (`Directories.recordScriptPath`): `$HECATE_SHELL_SCRIPTS`,
-/// the linked config, next to the QML IPC wrapper of the package, else the checkout.
+/// The record script (`scripts/videos/record.sh`).
 pub fn record_script() -> String {
-    let rel = "videos/record.sh";
-    let mut candidates = Vec::new();
-    if let Ok(dir) = std::env::var("HECATE_SHELL_SCRIPTS") {
-        candidates.push(format!("{dir}/{rel}"));
-    }
-    let config = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
-    candidates.push(format!("{config}/quickshell/end4-pC/scripts/{rel}"));
-    if let Ok(ipc) = std::env::var(crate::ipc::client::QML_IPC_ENV)
-        && let Some(bin) = std::path::Path::new(&ipc).parent()
-    {
-        candidates.push(format!(
-            "{}/share/hecate-shell/end4-pC/scripts/{rel}",
-            bin.parent().unwrap_or(bin).display()
-        ));
-    }
-    candidates.push(format!(
-        "{}/../../shell/end4-pC/scripts/{rel}",
-        env!("CARGO_MANIFEST_DIR")
-    ));
-    candidates
-        .iter()
-        .find(|c| std::path::Path::new(c).exists())
-        .cloned()
-        .unwrap_or_else(|| candidates[0].clone())
+    crate::scripts::path("videos/record.sh").display().to_string()
 }
 
 fn notify_failed(what: &str) -> String {

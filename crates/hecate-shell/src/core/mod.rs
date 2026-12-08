@@ -34,7 +34,7 @@ use crate::ipc::{Request, Response, compositor};
 use panel::{Answer, AnyMessage, Ctx, Erased, Event, LockEvent};
 use surfaces::{Kind, Placed, Step, SurfaceKey};
 
-/// Overrides `nativeShell.panels` (comma-separated), for demo runs and tests.
+/// The panels to run, comma-separated, instead of all of them: demo runs and tests.
 pub const PANELS_ENV: &str = "HECATE_SHELL_PANELS";
 
 #[to_exwlshell_message]
@@ -56,8 +56,8 @@ pub enum Message {
 pub struct Options {
     pub config: PathBuf,
     pub socket: PathBuf,
-    /// The panels switched on, over `$HECATE_SHELL_PANELS` and the config (`hecate-shell
-    /// greeter` runs the greeter alone).
+    /// The panels switched on, over `$HECATE_SHELL_PANELS` (`hecate-shell greeter` runs the
+    /// greeter alone). `None`: every panel but the probe and the greeter.
     pub panels: Option<Vec<String>>,
 }
 
@@ -267,28 +267,28 @@ impl Shell {
         (shell, task)
     }
 
-    /// The names switched on: `$HECATE_SHELL_PANELS`, else the config's `nativeShell.panels`.
-    fn wanted_names(&self) -> Vec<String> {
-        self.panels_override
-            .clone()
-            .unwrap_or_else(|| self.ctx.config.native_shell.panels.clone())
-    }
-
-    /// Switch panels on and off to match the config. Unknown names are logged once per load.
+    /// Switch panels on and off to match the run: all of them unless a list was given. Unknown
+    /// names in a list are logged.
     fn apply_enabled(&mut self) -> Task<Message> {
-        let names = self.wanted_names();
-        for n in &names {
-            if !panels::known(n) {
-                tracing::warn!("nativeShell.panels: unknown panel {n:?}");
+        if let Some(names) = &self.panels_override {
+            for n in names {
+                if !panels::known(n) {
+                    tracing::warn!("unknown panel {n:?}");
+                }
             }
         }
         let mut tasks = Vec::new();
         for i in 0..self.panels.len() {
-            // The panel that holds the lock stays on until it unlocks: switching it off must not
-            // be a way to unlock without it.
-            let on = names.iter().any(|n| n == self.panels[i].name()) || self.lock_owner == Some(i);
+            let name = self.panels[i].name();
+            let listed = match &self.panels_override {
+                Some(names) => names.iter().any(|n| n == name),
+                None => !panels::off_by_default(name),
+            };
+            // The panel that holds the lock stays on until it unlocks: nothing may be a way to
+            // unlock without it.
+            let on = listed || self.lock_owner == Some(i);
             if on != self.enabled[i] {
-                tracing::info!("{}: {}", self.panels[i].name(), if on { "native" } else { "off" });
+                tracing::info!("{name}: {}", if on { "on" } else { "off" });
                 self.enabled[i] = on;
                 self.touched.panel(i);
                 let task = self.panels[i].event(&Event::Enabled(on), &self.ctx);

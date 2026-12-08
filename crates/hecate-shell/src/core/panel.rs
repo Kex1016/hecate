@@ -52,7 +52,7 @@ impl Ctx {
 pub enum Event {
     /// The config changed on disk (`Ctx::config` is already the new one).
     Config,
-    /// The panel was switched on (listed in `nativeShell.panels`) or off. Off is the last thing a
+    /// The panel was switched on or off (see [`super::panels`]). Off is the last thing a
     /// panel hears until it is switched on again; its surfaces close after.
     Enabled(bool),
     /// A compositor event (`Ctx::compositor` already has it folded in).
@@ -94,7 +94,7 @@ impl<M> Answer<M> {
 pub trait Panel: 'static {
     type Message: Clone + Debug + Send + 'static;
 
-    /// The name in `nativeShell.panels` (see [`super::panels::PANELS`]).
+    /// The panel's name (see [`super::panels::PANELS`]).
     fn name(&self) -> &'static str;
 
     /// Which surfaces it wants now. Called after every update.

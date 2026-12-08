@@ -1,7 +1,5 @@
 //! The old IPC targets the services answer, as panels with no surfaces: `mpris` and
-//! `brightness` (with its `brightnessIncrease`/`brightnessDecrease` shortcuts). Listing the name
-//! in `native.panels` makes the native shell answer them (`hecate-shell msg` asks it first);
-//! the QML singletons keep answering while it is not listed.
+//! `brightness` (with its `brightnessIncrease`/`brightnessDecrease` shortcuts).
 //!
 //! Each holds a handle to its service while switched on, so the service already knows the
 //! players and monitors when a call comes.

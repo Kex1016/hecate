@@ -697,11 +697,7 @@ impl Panel for Lock {
             if ctx.config.lock.show_media {
                 subs.push(crate::services::watch::<mpris::Mpris>(ctx).map(Message::MediaState));
             }
-            // Only when the native shell is the notification server already: watching would
-            // start the server and take the bus name from the QML shell.
-            if ctx.config.lock.notifications != "none"
-                && ctx.config.native_shell.panels.iter().any(|p| p == "notify")
-            {
+            if ctx.config.lock.notifications != "none" {
                 subs.push(crate::services::watch::<notifications::Notifications>(ctx).map(Message::Notes));
             }
         }

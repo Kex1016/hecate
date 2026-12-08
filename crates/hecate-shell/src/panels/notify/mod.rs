@@ -6,9 +6,8 @@
 //! Do-not-disturb and a fullscreen window on the output (`notifications.silentInFullscreen`)
 //! hold every toast back; held-back notifications wait in the quick panel.
 //!
-//! Switching `notify` on starts the native notification server ([`notifications`]): it takes
-//! `org.freedesktop.Notifications` once the QML shell lets go of it, which the QML
-//! `Notifications` service does while `notify` is listed in `nativeShell.panels`.
+//! Switching `notify` on starts the notification server ([`notifications`]), which takes
+//! `org.freedesktop.Notifications`.
 
 use std::collections::HashMap;
 use std::sync::Arc;

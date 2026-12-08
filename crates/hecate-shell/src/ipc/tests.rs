@@ -1,13 +1,12 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use super::*;
 
 #[test]
-fn twenty_seven_targets() {
-    assert_eq!(TARGETS.len(), 27);
+fn nineteen_targets() {
+    assert_eq!(TARGETS.len(), 19);
     let names: BTreeSet<&str> = TARGETS.iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 27, "a target is listed twice");
+    assert_eq!(names.len(), 19, "a target is listed twice");
     let mut sorted: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
     sorted.sort_unstable();
     assert_eq!(sorted, TARGETS.iter().map(|t| t.name).collect::<Vec<_>>());
@@ -22,116 +21,18 @@ fn every_panel_name_is_a_switch_name() {
     }
 }
 
-/// Every `IpcHandler` in the QML shell, with its functions and argument types.
-fn qml_handlers() -> Option<BTreeSet<String>> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shell/end4-pC");
-    if !root.exists() {
-        return None;
-    }
-    let mut out = BTreeSet::new();
-    let mut stack = vec![root];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "qml") {
-                let src = std::fs::read_to_string(&path).ok()?;
-                out.extend(handlers_in(&src));
-            }
-        }
-    }
-    Some(out)
-}
-
-/// `target.function(type,type):ret` for each function of each IpcHandler in `src`.
-fn handlers_in(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(i) = rest.find("IpcHandler {") {
-        let body_start = i + "IpcHandler {".len();
-        let mut depth = 1;
-        let mut end = body_start;
-        for (j, c) in rest[body_start..].char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                end = body_start + j;
-                break;
-            }
-        }
-        let body = &rest[body_start..end];
-        let target = body
-            .split("target:")
-            .nth(1)
-            .and_then(|s| s.split('"').nth(1))
-            .unwrap_or("?");
-        for f in body.split("function ").skip(1) {
-            let name = f.split('(').next().unwrap().trim();
-            let args = f.split('(').nth(1).unwrap().split(')').next().unwrap();
-            let types: Vec<&str> = args
-                .split(',')
-                .filter(|a| !a.trim().is_empty())
-                .map(|a| a.split(':').nth(1).unwrap_or("?").trim())
-                .collect();
-            let after = f.split(')').nth(1).unwrap_or("");
-            let ret = after
-                .trim_start()
-                .strip_prefix(':')
-                .map(|r| r.split('{').next().unwrap().trim())
-                .filter(|r| *r != "void")
-                .unwrap_or("void");
-            out.push(format!("{target}.{name}({}):{ret}", types.join(",")));
-        }
-        rest = &rest[end..];
-    }
-    out
-}
-
-#[test]
-fn targets_match_the_qml_shell() {
-    let Some(qml) = qml_handlers() else {
-        eprintln!("the QML shell is not in the build sources; skipped");
-        return;
-    };
-    let ours: BTreeSet<String> = TARGETS
-        .iter()
-        .flat_map(|t| {
-            t.functions.iter().map(move |f| {
-                let types: Vec<&str> = f.args.iter().map(|(_, ty)| ty.name()).collect();
-                format!(
-                    "{}.{}({}):{}",
-                    t.name,
-                    f.name,
-                    types.join(","),
-                    f.returns.map_or("void", Ty::name)
-                )
-            })
-        })
-        .collect();
-    let missing: Vec<_> = qml.difference(&ours).collect();
-    let extra: Vec<_> = ours.difference(&qml).collect();
-    assert!(
-        missing.is_empty() && extra.is_empty(),
-        "missing {missing:#?}\nextra {extra:#?}"
-    );
-}
-
 #[test]
 fn check_types_arguments() {
-    let c = Call::new("wallpapers", "moveWallpaper", &["2", " 5"])
+    let c = Call::new("claudeAsk", "region", &["/tmp/a.png", "2", " 5"])
         .check()
         .unwrap();
-    assert_eq!(c.args, [Arg::Int(2), Arg::Int(5)]);
+    assert_eq!(c.args, [Arg::Str("/tmp/a.png".into()), Arg::Int(2), Arg::Int(5)]);
     let c = Call::new("search", "query", &["v 12"]).check().unwrap();
     assert_eq!(c.str_arg(0), "v 12");
-    let e = Call::new("wallpapers", "moveWallpaper", &["two", "5"])
+    let e = Call::new("claudeAsk", "region", &["/tmp/a.png", "two", "5"])
         .check()
         .unwrap_err();
-    assert!(e.contains("fromIndex") && e.contains("int"), "{e}");
+    assert!(e.contains("width") && e.contains("int"), "{e}");
     let e = Call::new("bar", "toggle", &["x"]).check().unwrap_err();
     assert!(e.contains("takes 0"), "{e}");
     assert!(
@@ -241,4 +142,23 @@ fn server_and_client_talk() {
     );
     unsafe { std::env::remove_var(SOCKET_ENV) };
     rt.shutdown_background();
+}
+
+/// The table and the panels agree: every target (but `shortcut`, which the core answers) is
+/// answered by some panel, and no panel answers a name the table lacks.
+#[test]
+fn every_target_has_a_panel_that_answers_it() {
+    let panels = crate::panels::all();
+    let answered: BTreeSet<&str> = panels.iter().flat_map(|p| p.targets().iter().copied()).collect();
+    for t in TARGETS {
+        if t.name != "shortcut" {
+            assert!(answered.contains(t.name), "no panel answers {}", t.name);
+        }
+    }
+    for name in &answered {
+        assert!(
+            targets::target(name).is_some(),
+            "a panel answers {name}, which the table lacks"
+        );
+    }
 }

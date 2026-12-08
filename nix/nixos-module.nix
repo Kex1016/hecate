@@ -80,9 +80,7 @@ in
       })
 
       (lib.mkIf cfg.shell.enable {
-        # QuickShell's lock screen authenticates through PAM.
-        security.pam.services.quickshell = { };
-        # The native lock screen (hecate-shell's `lock` panel): passwords here, fingerprints in
+        # The lock screen (hecate-shell's `lock` panel): passwords here, fingerprints in
         # a conversation of their own below, so no fingerprint step blocks the password prompt.
         security.pam.services.hecate-shell.fprintAuth = false;
         security.pam.services.hecate-shell-fingerprint = lib.mkIf config.services.fprintd.enable {

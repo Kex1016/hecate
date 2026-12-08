@@ -1028,7 +1028,7 @@ impl Panel for Widgets {
         if self.shown("nowPlaying") {
             subs.push(services::watch::<mpris::Mpris>(ctx).map(Message::Mpris));
         }
-        if self.any(&["claudeSessions", "claudeUsage"]) && native_bridge(ctx) {
+        if self.any(&["claudeSessions", "claudeUsage"]) {
             subs.push(
                 services::watch::<crate::services::claude::Bridge>(ctx)
                     .map(|s| Message::Claude(claude::Msg::Bridge(s))),
@@ -1108,15 +1108,6 @@ impl Panel for Widgets {
             Subscription::none()
         }
     }
-}
-
-/// The sessions panel is native: the native bridge is the one that runs (the QML one is off).
-fn native_bridge(ctx: &Ctx) -> bool {
-    ctx.config
-        .native_shell
-        .panels
-        .iter()
-        .any(|p| p == "claudeSessions")
 }
 
 fn escape(event: iced::Event, _: iced::event::Status, _: iced::window::Id) -> Option<Message> {

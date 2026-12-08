@@ -3,8 +3,7 @@
 //! [`hub::watch`] and send commands through a [`hub::Handle`].
 //!
 //! A service that answers an old IPC target (`mpris`, `brightness`) does it as a
-//! [`crate::core::panel::Panel`] with no surfaces ([`panels`]), switched on by its name in
-//! `native.panels` like any panel.
+//! [`crate::core::panel::Panel`] with no surfaces ([`targets`]), switched on like any panel.
 
 pub mod apple;
 pub mod audio;

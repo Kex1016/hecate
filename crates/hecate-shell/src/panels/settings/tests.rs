@@ -1,8 +1,7 @@
-//! Tests of the settings panel: that the pages are the QML's (names and keys), that every key
+//! Tests of the settings panel: that the pages are the old QML app's (names and keys, frozen), that every key
 //! exists, and that what the panel writes lands in the same files as before.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::keyboard::{self, Key, key::Named};
@@ -16,42 +15,18 @@ fn ctx() -> Ctx {
     Ctx::new(Arc::new(Config::default()))
 }
 
-fn qml_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shell/end4-pC/modules/ii/settings/pages")
-}
-
-/// `(name, key)` of every `Set*` block with a `key:` or `hecateKey:` in a QML page.
-fn qml_rows(file: &str) -> BTreeSet<(String, String)> {
-    let text = std::fs::read_to_string(qml_dir().join(file)).expect("qml page");
-    let mut out = BTreeSet::new();
-    let (mut name, mut key) = (None::<String>, None::<String>);
-    let flush = |name: &mut Option<String>, key: &mut Option<String>, out: &mut BTreeSet<_>| {
-        if let (Some(n), Some(k)) = (name.take(), key.take()) {
-            out.insert((n, k));
-        }
-        *name = None;
-        *key = None;
-    };
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("Set") && t.ends_with('{') {
-            flush(&mut name, &mut key, &mut out);
-        }
-        let quoted = |prefix: &str| {
-            t.strip_prefix(prefix)
-                .and_then(|r| r.trim().strip_prefix('"'))
-                .and_then(|r| r.strip_suffix('"'))
-                .map(str::to_owned)
-        };
-        if let Some(n) = quoted("name:") {
-            name = Some(n);
-        }
-        if let Some(k) = quoted("key:").or_else(|| quoted("hecateKey:")) {
-            key = Some(k);
-        }
-    }
-    flush(&mut name, &mut key, &mut out);
-    out
+/// The rows (`name`, `key`) of one page of the QML settings app, frozen when that app was
+/// deleted (`fixtures/qml-rows.tsv`: page file stem, name, key).
+fn qml_rows(stem: &str) -> BTreeSet<(String, String)> {
+    include_str!("fixtures/qml-rows.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut c = l.split('\t');
+            let (s, n, k) = (c.next()?, c.next()?, c.next()?);
+            (s == stem).then(|| (n.to_owned(), k.to_owned()))
+        })
+        .collect()
 }
 
 fn file_of(id: &str) -> String {
@@ -61,7 +36,7 @@ fn file_of(id: &str) -> String {
             .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
             .unwrap_or_default()
     });
-    format!("{}Page.qml", words.by_ref().collect::<String>())
+    words.by_ref().collect::<String>()
 }
 
 fn src_key(r: &model::Row) -> Option<&'static str> {

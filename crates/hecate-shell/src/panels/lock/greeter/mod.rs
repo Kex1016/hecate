@@ -39,7 +39,7 @@ use crate::panels::common;
 use crate::services::upower;
 use link::{Choices, Down, Link, Up};
 
-/// The panel's name in `nativeShell.panels` (only `hecate-shell greeter` lists it).
+/// The panel's name (only `hecate-shell greeter` runs it).
 pub const NAME: &str = "greeter";
 
 /// Set by `hecate-greetd preview`: the greeter runs in a session, so it doesn't lock.

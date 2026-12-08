@@ -1,4 +1,4 @@
-//! IPC: the shell's own socket ([`server`], [`client`]), the old QML targets ([`targets`]) and
+//! IPC: the shell's own socket ([`server`], [`client`]), the targets the binds call ([`targets`]) and
 //! the compositor's ([`compositor`]).
 //!
 //! The shell's socket speaks newline-delimited JSON, one [`Request`] line in, one
@@ -11,9 +11,8 @@
 //! "targets"                                                   -> {"targets":[...]}
 //! ```
 //!
-//! `not_mine` means the native shell doesn't draw that part (its panel isn't in
-//! `nativeShell.panels`, or isn't ported yet): `hecate-shell msg` then hands the call to the QML
-//! shell, so callers never need to know which shell answers.
+//! `not_mine` means no panel of the shell answers that target (it is switched off, or there is
+//! none): `hecate-shell msg` prints an error and exits 1.
 
 pub mod client;
 pub mod compositor;

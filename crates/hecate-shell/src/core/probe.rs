@@ -2,7 +2,7 @@
 //! checks the core end to end (surfaces per output, hotplug, config reload, IPC, compositor
 //! events) before any real panel exists, and stays as a debugging aid.
 //!
-//! Listed in `nativeShell.panels` (or `HECATE_SHELL_PANELS=probe`), it answers the `shortcut` name
+//! Run with `HECATE_SHELL_PANELS=probe`, it answers the `shortcut` name
 //! `probeToggle` and hides or shows its labels.
 
 use iced::widget::{column, container, text};
@@ -65,7 +65,7 @@ impl Panel for Probe {
         } else {
             "hecate: not connected".to_owned()
         };
-        let native = format!("native: {}", ctx.config.native_shell.panels.join(" "));
+        let native = format!("panels: {}", std::env::var(super::PANELS_ENV).unwrap_or_default());
         let signal = format!(
             "events {} · last signal {}",
             self.events,

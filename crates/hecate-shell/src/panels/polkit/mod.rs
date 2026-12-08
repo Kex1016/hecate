@@ -3,9 +3,8 @@
 //! request: the password line, allow and deny. Enter allows, Esc denies, a click on the veil
 //! does nothing (it does not answer for you).
 //!
-//! The panel holds the service while it is switched on, so the native agent is the session's
-//! agent exactly when `polkit` is in `nativeShell.panels`; `services/PolkitService.qml` unloads
-//! its own agent then (polkitd takes one per session).
+//! The panel holds the service while it is switched on, so this is the session's polkit agent
+//! (polkitd takes one per session).
 
 use std::sync::Arc;
 

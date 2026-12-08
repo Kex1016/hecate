@@ -1,0 +1,98 @@
+# Frozen from the QML settings pages (modules/ii/settings/pages/*Page.qml) before they were deleted:
+# page file stem, row name, config key. The port's pages must list exactly these rows.
+Bar	cpu	bar.resources.cpuWarningThreshold
+Bar	hide passive items	tray.filterPassive
+Bar	hide when not in use	bar.autoHide.enable
+Bar	memory	bar.resources.memoryWarningThreshold
+Bar	monochrome icons	tray.monochromeIcons
+Bar	names after holding super	bar.workspaces.showNumberDelay
+Bar	show while holding super	bar.autoHide.showWhenPressingSuper.enable
+Bar	shown	bar.workspaces.shown
+Bar	swap	bar.resources.swapWarningThreshold
+Calendars	every	calendars.syncInterval
+Desktop	background	background.mode
+Desktop	clock	time.format
+Desktop	corner	background.clock.corner
+Desktop	dither to haiiro	background.dither
+Desktop	fetch repos	repos.fetch
+Desktop	lock on startup	lock.launchOnStartup
+Desktop	media controls	lock.showMedia
+Desktop	narration line	background.clock.narration
+Desktop	per-monitor images	background.perMonitor
+Desktop	repos folder	repos.path
+Desktop	seconds in the bar	time.secondPrecision
+Desktop	show notifications	lock.notifications
+Desktop	show on	background.widgets.screens
+Desktop	silent in fullscreen	notifications.silentInFullscreen
+Desktop	sounds	notifications.sounds
+Desktop	style	background.clock.style
+Desktop	toast timeout	notifications.timeout
+Desktop	widget style	background.widgets.form
+Effects	direct scanout	gaming.direct_scanout
+Effects	fullscreen keeps the screen awake	gaming.fullscreen_inhibits_idle
+Effects	reduced motion	motion.reduced
+Effects	tearing	gaming.allow_tearing
+Focus	apps may take focus	focus.steal
+Focus	focus follows the mouse	focus.follow_mouse
+Focus	raise windows when focused	focus.raise_on_focus
+General	automatic	light.night.automatic
+General	battery sounds	sounds.battery
+General	critical	battery.critical
+General	from	light.night.from
+General	loudest	audio.protection.maxAllowed
+General	low	battery.low
+General	name	profile.displayName
+General	suspend when critical	battery.automaticSuspend
+General	to	light.night.to
+General	volume protection	audio.protection.enable
+General	warmth	light.night.colorTemperature
+Idle	lock the screen after	hyprland.idle.lock
+Idle	password to power off	lock.security.requirePasswordToPower
+Idle	sleep after	hyprland.idle.suspend
+Idle	turn the screens off after	hyprland.idle.screenOff
+Idle	unlock the keyring	lock.security.unlockKeyring
+LoginScreen	keyboard and mouse	greeter.input
+LoginScreen	monitor layout	greeter.displays
+LoginScreen	share with the login screen	greeter.share
+LoginScreen	status line	greeter.showStatusText
+LoginScreen	status text	greeter.statusText
+Mouse	acceleration	input.type:pointer.accel_profile
+Mouse	natural scrolling	input.type:pointer.natural_scroll
+Mouse	speed	input.type:pointer.pointer_speed
+Panels	annotate with satty	regionSelector.annotation.useSatty
+Panels	microphone	screenRecord.microphone
+Panels	osd timeout	osd.timeout
+Panels	save recordings to	screenRecord.savePath
+Panels	save shots to	screenSnip.savePath
+Panels	sloppy matching	search.sloppy
+Panels	snap to windows	regionSelector.targetRegions.windows
+Panels	system audio	screenRecord.systemAudio
+Panels	translate to	language.translator.targetLanguage
+Panels	web search	search.engineBaseUrl
+Services	airpods	apple.airpods.enable
+Services	apple id	apple.appleId
+Services	check every	updates.checkInterval
+Services	check for updates	updates.enableCheck
+Services	cider	apple.cider.enable
+Services	cider token	apple.cider.token
+Services	city	bar.weather.city
+Services	claude	claude.enable
+Services	fetch the album every	apple.photos.syncHours
+Services	icloud drive	apple.drive.enable
+Services	mount at	apple.drive.path
+Services	next album photo every	apple.photos.rotate
+Services	pause when one comes out	apple.airpods.pauseOnRemove
+Services	refresh every	bar.weather.fetchInterval
+Services	requests in notifications	claude.bridge.notifications
+Services	sessions	claude.bridge.enable
+Services	stop other notification daemons	conflictKiller.autoKillNotificationDaemons
+Services	stop other trays	conflictKiller.autoKillTrays
+Services	units	bar.weather.useUSCS
+Services	use my location	bar.weather.enableGPS
+Services	weather	bar.weather.enable
+Windows	drag to the top to maximise	snapping.top_maximize
+Windows	gaps	general.gaps
+Windows	new windows open	placement.policy
+Windows	screen edge resistance	resistance.screen_edge
+Windows	snap distance	snapping.range.inner
+Windows	title bars	general.decorations

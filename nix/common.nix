@@ -31,11 +31,6 @@ let
     # The shell's alt_tab test reads the binds it must keep working.
     ../nix/shell-binds.nix
   ];
-  # The QML shell, which the native shell's tests read: `defaults_match_config_qml` compares
-  # its defaults with Config.qml, and the IPC test lists every IpcHandler in the tree. Without
-  # it both skip themselves, so the tests that guard the switch from QML would silently pass.
-  # Only `test` takes this source: a QML edit must not rebuild the compositor or the shell.
-  qmlTree = lib.fileset.difference ../shell/end4-pC ../shell/end4-pC/screenshots;
   # Files only the test targets read (`include_str!`), so clippy's `--all-targets` needs them
   # too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.
   testFiles = [
@@ -44,6 +39,14 @@ let
   ];
 in
 rec {
+  # The scripts the shell runs (crates/hecate-shell/scripts): the Claude hook and bridge, the
+  # keyring unlock, the equalizer backend, the recorder. A store path of their own, baked into
+  # the shell binary (HECATE_SHELL_SCRIPTS) and installed by the shell package.
+  scripts = lib.fileset.toSource {
+    root = ../crates/hecate-shell/scripts;
+    fileset = ../crates/hecate-shell/scripts;
+  };
+
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions workspaceFiles;
@@ -52,11 +55,6 @@ rec {
   lintSrc = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions (workspaceFiles ++ testFiles);
-  };
-
-  testSrc = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions (workspaceFiles ++ testFiles ++ [ qmlTree ]);
   };
 
   commonArgs = {

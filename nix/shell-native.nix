@@ -1,5 +1,5 @@
-# The native shell binary (crates/hecate-shell). packages.hecate-shell wraps it next to the
-# QML tree until the QML shell is gone; see shell-package.nix.
+# The shell binary on its own (crates/hecate-shell), as hecate-greetd runs it for the login
+# screen. packages.hecate-shell wraps it with the tools it runs; see shell-package.nix.
 {
   lib,
   craneLib,
@@ -29,7 +29,9 @@ craneLib.buildPackage (
     # Where the faces are, for the kit to find at run time when the wrapper's variable is gone.
     # Set here and not in the dependency build, so a font change rebuilds no dependency.
     HAIIRO_FONTS_DIR = "${haiiro-fonts}";
-    # Tests run in the separate `checks.test` derivation, which also has the QML tree.
+    # Where the scripts it runs are, for it to find when the wrapper's variable is gone.
+    HECATE_SHELL_SCRIPTS = "${common.scripts}";
+    # Tests run in the separate `checks.test` derivation.
     doCheck = false;
     # The fixup phase shrinks RPATHs to what's linked; the dlopen libraries must stay.
     dontPatchELF = true;
