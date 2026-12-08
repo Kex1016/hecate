@@ -1,0 +1,490 @@
+//! `media`: the media panel (`modules/ii/mediaControls/`), Mod+M. The window `hecate: ~/media`
+//! under the bar, 80 px from the left edge: the dithered art, the track, the seek bar, the
+//! transport strip with shuffle and repeat, and one chip per open player. It shows the player
+//! the MPRIS service ranks first (Spotify or Cider, then a browser or mpv), and a chip picks
+//! another by hand. `e` opens the equalizer beside it.
+
+pub mod art;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use haiiro_iced::iced;
+use haiiro_iced::tokens::{BAR_HEIGHT, PANEL_WIDTH, Role};
+use haiiro_iced::{Frame, Ink, Pixelate, Slider, Toggle, body, caption, hint, hr, label, text, transport};
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{Column, Row, Space, image, row};
+use iced::{Alignment, Element, Length, Subscription, Task, event};
+
+use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::surfaces::{
+    Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
+};
+use crate::ipc::Checked;
+use crate::panels::quick::support;
+use crate::services::mpris::{self, Command, Loop, Mpris, Player};
+use crate::services::{self, Handle};
+
+/// Room around the window for the notch label and the pixelate cells.
+const PAD: f32 = 12.;
+/// Where the window sits on the Media board: 80 px from the left, a bar and 40 px down.
+const LEFT: i32 = 80;
+const TOP: i32 = BAR_HEIGHT as i32 + 40;
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Nop,
+    State(Arc<mpris::State>),
+    Art(String, Option<image::Handle>),
+    Tick,
+    Key(Key, keyboard::Modifiers, bool),
+    Focus(bool),
+    Close,
+    Closed,
+    PlayPause,
+    Previous,
+    Next,
+    Shuffle(bool),
+    Loop(Loop),
+    Pick(String),
+    /// The seek slider moves (seconds).
+    Seek(f32),
+    SeekEnd,
+}
+
+#[derive(Default)]
+pub struct Media {
+    open: bool,
+    mapped: bool,
+    focused: bool,
+    state: Arc<mpris::State>,
+    now_ms: i64,
+    /// The art url on show and its picture; the last one stays until the new one is ready.
+    art: Option<(String, image::Handle)>,
+    art_wanted: String,
+    seeking: Option<f32>,
+}
+
+impl Media {
+    fn set_open(&mut self, open: bool) -> Task<Message> {
+        if open == self.open {
+            return Task::none();
+        }
+        self.open = open;
+        self.seeking = None;
+        if open {
+            self.mapped = true;
+            self.focused = false;
+            self.now_ms = support::now_ms();
+            // Notifications.timeoutAll(): the toasts get out of the way
+            if Handle::<services::notifications::Notifications>::is_running() {
+                Handle::<services::notifications::Notifications>::get()
+                    .send(services::notifications::Command::TimeoutAll);
+            }
+            return Task::batch([self.want_art(), self.send(Command::RefreshPositions)]);
+        }
+        Task::none()
+    }
+
+    fn send(&self, c: Command) -> Task<Message> {
+        Handle::<Mpris>::get().send(c);
+        Task::none()
+    }
+
+    /// Start loading the art of the shown player when it changed.
+    fn want_art(&mut self) -> Task<Message> {
+        let url = self
+            .state
+            .active()
+            .map(|p| p.track.art_url.clone())
+            .unwrap_or_default();
+        if url == self.art_wanted {
+            return Task::none();
+        }
+        self.art_wanted = url.clone();
+        if url.is_empty() {
+            self.art = None;
+            return Task::none();
+        }
+        Task::perform(art::load(url.clone()), move |h| Message::Art(url.clone(), h))
+    }
+
+    fn active(&self) -> Option<&Player> {
+        self.state.active()
+    }
+
+    fn seek_by(&self, seconds: i64) -> Task<Message> {
+        match self.active() {
+            Some(p) if p.can_seek && p.track.length > 0 => {
+                let to = (p.position_at(self.now_ms) + seconds * 1_000_000).clamp(0, p.track.length);
+                self.send(Command::SetPosition(None, to))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn next_player(&self) -> Task<Message> {
+        let players = &self.state.players;
+        if players.len() < 2 {
+            return Task::none();
+        }
+        let current = self.active().map(|p| p.bus_name.clone());
+        let i = players
+            .iter()
+            .position(|p| Some(&p.bus_name) == current.as_ref())
+            .unwrap_or(0);
+        self.send(Command::Pick(Some(
+            players[(i + 1) % players.len()].bus_name.clone(),
+        )))
+    }
+
+    fn key(&mut self, key: Key, modifiers: keyboard::Modifiers, captured: bool) -> Task<Message> {
+        if !self.open || modifiers.control() || modifiers.alt() || modifiers.logo() {
+            return Task::none();
+        }
+        let has = self.active().is_some();
+        match key.as_ref() {
+            Key::Named(Named::Escape) => return self.set_open(false),
+            Key::Named(Named::Tab) if has => return self.next_player(),
+            Key::Named(Named::ArrowLeft) if has && !captured => return self.seek_by(-5),
+            Key::Named(Named::ArrowRight) if has && !captured => return self.seek_by(5),
+            Key::Named(Named::Space) | Key::Character(" ") if has && !captured => {
+                return self.send(Command::PlayPause(None));
+            }
+            Key::Character("e") if has && !captured => {
+                return Task::perform(support::shell_msg("equalizer", "toggle"), |_| Message::Nop);
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+/// `1:05`, `1:02:03`.
+pub fn clock(seconds: i64) -> String {
+    let s = seconds.max(0);
+    let (h, m, r) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{r:02}")
+    } else {
+        format!("{m}:{r:02}")
+    }
+}
+
+/// How tall the window is, so the layer is just big enough.
+pub fn height(has_player: bool) -> f32 {
+    if has_player { 385. } else { 150. }
+}
+
+fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(iced::window::Event::Focused) => Some(Message::Focus(true)),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Focus(false)),
+        other => support::keys(other, status, id).map(|(k, m, c)| Message::Key(k, m, c)),
+    }
+}
+
+impl Panel for Media {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "media"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        if !self.mapped {
+            return vec![];
+        }
+        vec![
+            Surface::layer(
+                "main",
+                On::Focused,
+                LayerSpec {
+                    layer: Layer::Top,
+                    anchor: Anchor::Top | Anchor::Left,
+                    size: LayerSize::px(
+                        (PANEL_WIDTH + 2. * PAD) as u32,
+                        (height(self.active().is_some()) + 2. * PAD) as u32,
+                    ),
+                    // the bar's zone doesn't push it down: the margin counts from the screen's edge
+                    exclusive_zone: Some(-1),
+                    margin: Some(Margin {
+                        top: TOP - PAD as i32,
+                        left: LEFT - PAD as i32,
+                        right: 0,
+                        bottom: 0,
+                    }),
+                    // the keys on the footer (space, arrows, tab, e) need the keyboard
+                    keyboard: KeyboardInteractivity::OnDemand,
+                    events_transparent: false,
+                },
+            )
+            .namespace("mediaControls"),
+        ]
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        let window = Pixelate::new(self.window(), self.open)
+            .reduced_motion(ctx.config.motion.reduced)
+            .on_closed(Message::Closed);
+        iced::widget::container(window)
+            .padding(PAD)
+            .align_y(Alignment::Start)
+            .into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {
+            Message::Nop => {}
+            Message::State(s) => {
+                self.state = s;
+                self.now_ms = support::now_ms();
+                return self.want_art();
+            }
+            Message::Art(url, handle) => {
+                if url == self.art_wanted {
+                    self.art = handle.map(|h| (url, h));
+                }
+            }
+            Message::Tick => {
+                self.now_ms = support::now_ms();
+                // MPRIS doesn't push the position: ask for it now and then
+                if self.now_ms / 1000 % 5 == 0 {
+                    return self.send(Command::RefreshPositions);
+                }
+            }
+            Message::Key(k, m, c) => return self.key(k, m, c),
+            Message::Focus(f) => {
+                if !f && self.focused && self.open {
+                    // a click elsewhere takes the focus away: the window goes with it
+                    return self.set_open(false);
+                }
+                self.focused = f || self.focused;
+            }
+            Message::Close => return self.set_open(false),
+            Message::Closed => {
+                if !self.open {
+                    self.mapped = false;
+                }
+            }
+            Message::PlayPause => return self.send(Command::PlayPause(None)),
+            Message::Previous => return self.send(Command::Previous(None)),
+            Message::Next => return self.send(Command::Next(None)),
+            Message::Shuffle(on) => return self.send(Command::SetShuffle(None, on)),
+            Message::Loop(l) => return self.send(Command::SetLoop(None, l)),
+            Message::Pick(bus) => return self.send(Command::Pick(Some(bus))),
+            Message::Seek(s) => self.seeking = Some(s),
+            Message::SeekEnd => {
+                if let Some(s) = self.seeking.take() {
+                    return self.send(Command::SetPosition(None, (s as f64 * 1e6) as i64));
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(false) = event {
+            self.open = false;
+            self.mapped = false;
+        }
+        Task::none()
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        if !self.mapped {
+            return Subscription::none();
+        }
+        let mut subs = vec![services::watch::<Mpris>(ctx).map(Message::State)];
+        if self.open {
+            subs.push(event::listen_with(keys));
+            if self.active().is_some_and(Player::is_playing) {
+                subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+            }
+        }
+        Subscription::batch(subs)
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["mediaControls"]
+    }
+
+    fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        let open = match call.function() {
+            "toggle" => !self.open,
+            "open" => true,
+            "close" => false,
+            _ => return Answer::Pass,
+        };
+        Answer::ok(self.set_open(open))
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["mediaControlsToggle", "mediaControlsOpen", "mediaControlsClose"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, _: &Ctx) -> Task<Message> {
+        if !pressed {
+            return Task::none();
+        }
+        match name {
+            "mediaControlsToggle" => self.set_open(!self.open),
+            "mediaControlsOpen" => self.set_open(true),
+            "mediaControlsClose" => self.set_open(false),
+            _ => Task::none(),
+        }
+    }
+}
+
+impl Media {
+    fn window<'a>(&'a self) -> Element<'a, Message> {
+        let mut f = Frame::new().label("hecate: ~/media").width(PANEL_WIDTH).gap(10.);
+        let Some(p) = self.active() else {
+            return f
+                .push(text(Role::Nav, "Nothing is playing."))
+                .push(
+                    body("Open spotify or cider and it shows up here; a browser or mpv does too, when neither of those is open.")
+                        .ink(Ink::Muted)
+                        .wrap()
+                        .width(Length::Fill),
+                )
+                .foot(hint("esc", "close"))
+                .into();
+        };
+        let length_s = p.track.length / 1_000_000;
+        let position_s = p.position_at(self.now_ms) / 1_000_000;
+        let can_seek = p.can_seek && length_s > 0;
+        let shown = self.seeking.unwrap_or(position_s as f32);
+        let title = if p.track.title.is_empty() {
+            "unknown title"
+        } else {
+            &p.track.title
+        };
+        let artist = if p.track.artist.is_empty() {
+            "unknown artist"
+        } else {
+            &p.track.artist
+        };
+
+        let art: Element<'a, Message> = match &self.art {
+            Some((_, h)) => image(h.clone())
+                .width(192)
+                .height(192)
+                .filter_method(image::FilterMethod::Nearest)
+                .into(),
+            None => haiiro_iced::dith(haiiro_iced::dither::Dith::Muted)
+                .size(192., 192.)
+                .into(),
+        };
+        let mut info = Column::new().spacing(6).width(Length::Fill).height(192);
+        info = info
+            .push(label(p.short_name.clone()))
+            .push(text(Role::Nav, title.to_owned()).truncate().width(Length::Fill))
+            .push(
+                body(artist.to_owned())
+                    .ink(Ink::Foam)
+                    .truncate()
+                    .width(Length::Fill),
+            );
+        if !p.track.album.is_empty() {
+            info = info.push(
+                body(p.track.album.clone())
+                    .ink(Ink::Muted)
+                    .truncate()
+                    .width(Length::Fill),
+            );
+        }
+        info = info
+            .push(Space::new().height(Length::Fill))
+            .push(row![
+                caption(if length_s > 0 {
+                    clock(shown as i64)
+                } else {
+                    "-:--".into()
+                })
+                .ink(Ink::InkMuted),
+                Space::new().width(Length::Fill),
+                caption(if length_s > 0 {
+                    clock(length_s)
+                } else {
+                    "-:--".into()
+                })
+                .ink(Ink::InkMuted),
+            ])
+            .push(
+                Slider::new(0.0..=(length_s.max(1) as f32), shown, Message::Seek)
+                    .step(1.)
+                    .disabled(!can_seek)
+                    .on_release(Message::SeekEnd),
+            );
+        f = f.push(row![art, info].spacing(16));
+
+        let shuffle = p.shuffle.unwrap_or(false);
+        let loop_state = p.loop_status.unwrap_or(Loop::None);
+        let next_loop = match loop_state {
+            Loop::None => Loop::Playlist,
+            Loop::Playlist => Loop::Track,
+            Loop::Track => Loop::None,
+        };
+        f = f.push(
+            row![
+                Toggle::new(shuffle)
+                    .words("shuffle", "shuffle")
+                    .disabled(p.shuffle.is_none() || !p.can_control)
+                    .on_toggle(Message::Shuffle),
+                Space::new().width(Length::Fill),
+                transport(
+                    p.is_playing(),
+                    p.can_go_previous.then_some(Message::Previous),
+                    p.can_toggle().then_some(Message::PlayPause),
+                    p.can_go_next.then_some(Message::Next),
+                    false,
+                ),
+                Space::new().width(Length::Fill),
+                Toggle::new(loop_state != Loop::None)
+                    .words(
+                        if loop_state == Loop::Track {
+                            "repeat one"
+                        } else {
+                            "repeat"
+                        },
+                        if loop_state == Loop::Track {
+                            "repeat one"
+                        } else {
+                            "repeat"
+                        },
+                    )
+                    .disabled(p.loop_status.is_none() || !p.can_control)
+                    .on_toggle(move |_| Message::Loop(next_loop)),
+            ]
+            .align_y(Alignment::Center),
+        );
+        f = f.push(hr());
+        let mut players = Row::new().spacing(8).align_y(Alignment::Center);
+        players = players.push(label("players"));
+        let current = &p.bus_name;
+        for other in &self.state.players {
+            let bus = other.bus_name.clone();
+            players = players.push(
+                Toggle::new(&other.bus_name == current)
+                    .words(other.short_name.clone(), other.short_name.clone())
+                    .on_toggle(move |_| Message::Pick(bus.clone())),
+            );
+        }
+        f = f.push(players.wrap());
+        f = f.push(
+            caption("Order: spotify and cider first, whichever played last; a browser or mpv only when neither is open.")
+                .ink(Ink::Muted)
+                .wrap()
+                .width(Length::Fill),
+        );
+        f.foot(hint("space", "play/pause"))
+            .foot(hint("←→", "seek"))
+            .foot(hint("tab", "player"))
+            .foot(hint("e", "equalizer"))
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests;
