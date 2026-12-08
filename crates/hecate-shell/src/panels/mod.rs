@@ -16,6 +16,7 @@ pub mod media;
 pub mod polkit;
 pub mod region;
 pub mod session;
+pub mod settings;
 pub mod share;
 pub mod updater;
 
@@ -34,6 +35,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(polkit::Polkit::default()),
         Box::new(share::Share::default()),
         Box::new(region::Region::default()),
+        Box::new(settings::Settings::default()),
         Box::new(alt_tab::AltTab::default()),
         Box::new(quick::Quick::default()),
         Box::new(media::Media::default()),
