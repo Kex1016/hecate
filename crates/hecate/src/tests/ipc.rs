@@ -374,6 +374,40 @@ fn key_stream_reports_nothing_while_locked() {
     assert_eq!(keys.next(&mut f), None, "no key report while locked");
 }
 
+/// R4 #18: a key held across the unlock (the password's last key, Enter) is not reported
+/// when it is released after it; a key pressed after the unlock is.
+#[test]
+fn key_stream_does_not_report_the_release_of_a_key_pressed_while_locked() {
+    use smithay::backend::input::{InputTime, KeyState};
+    let (mut f, _) = setup();
+    let mut keys = KeyStream::open(&mut f, "held");
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+
+    // Enter goes down on the lock and the lock lets go before it comes up.
+    let enter: u32 = 28 + 8;
+    f.hecate()
+        .handle_key(enter.into(), KeyState::Pressed, InputTime::now());
+    let lock = f.client(locker).state.session_lock.take().unwrap();
+    lock.unlock_and_destroy();
+    f.double_roundtrip(locker);
+    assert!(!f.hecate().hecate.wm.is_locked());
+    f.hecate()
+        .handle_key(enter.into(), KeyState::Released, InputTime::now());
+    assert_eq!(keys.next(&mut f), None, "no report of Enter's release");
+
+    type_a(&mut f);
+    assert_eq!(
+        keys.next(&mut f).unwrap()["keysym"],
+        "a",
+        "unlocked keys are reported"
+    );
+    assert_eq!(keys.next(&mut f).unwrap()["pressed"], false);
+}
+
 /// R4 #2: nor the admin password typed into the polkit dialog.
 #[test]
 fn key_stream_reports_nothing_while_an_exclusive_layer_has_the_keyboard() {
