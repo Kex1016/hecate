@@ -11,7 +11,7 @@ pub mod panels;
 pub mod probe;
 pub mod surfaces;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -40,6 +40,7 @@ pub enum Message {
     Wayland(ShellEvent),
     Ipc(ServerEvent),
     Panel(usize, AnyMessage),
+    Opened(Id),
     Closed(Id),
 }
 
@@ -127,18 +128,50 @@ fn wayland_reachable() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("no Wayland compositor at {}: {e}", path.display()))
 }
 
-/// What a message can change on screen.
-fn redraw_scope(message: &Message) -> iced_exwlshell::redraw::Scope {
-    use iced_exwlshell::redraw::Scope;
-    match message {
-        Message::Ipc(ServerEvent::Listening(_) | ServerEvent::Failed(_)) | Message::Closed(_) => Scope::None,
-        _ => Scope::All,
-    }
+/// No message redraws anything by itself: after each update the core asks for a redraw of
+/// just the surfaces whose panel handled it, and only when their [`panel::Panel::stamp`]
+/// changed (see [`Shell::redraw`]). Input on a surface still redraws it through iced.
+fn redraw_scope(_: &Message) -> iced_exwlshell::redraw::Scope {
+    iced_exwlshell::redraw::Scope::None
 }
 
 struct Open {
     id: Id,
     placed: Placed,
+    /// iced has the surface (its `Opened` came). Before that, a redraw or close would be
+    /// dropped as "unknown window".
+    shown: bool,
+    /// The panel's stamp at the last redraw.
+    stamp: Option<u64>,
+}
+
+/// Which panels a message reached, so which surfaces may need a redraw.
+#[derive(Debug, Default)]
+enum Touched {
+    #[default]
+    None,
+    Panels(BTreeSet<usize>),
+    All,
+}
+
+impl Touched {
+    fn panel(&mut self, i: usize) {
+        match self {
+            Touched::All => {}
+            Touched::Panels(set) => {
+                set.insert(i);
+            }
+            Touched::None => *self = Touched::Panels(BTreeSet::from([i])),
+        }
+    }
+
+    fn has(&self, i: usize) -> bool {
+        match self {
+            Touched::None => false,
+            Touched::Panels(set) => set.contains(&i),
+            Touched::All => true,
+        }
+    }
 }
 
 pub struct Shell {
@@ -150,6 +183,10 @@ pub struct Shell {
     /// What is on screen.
     open: BTreeMap<SurfaceKey, Open>,
     by_id: HashMap<Id, SurfaceKey>,
+    /// Closed by the core before iced had them: closed for real when their `Opened` comes.
+    closing: HashSet<Id>,
+    /// Panels the current update reached.
+    touched: Touched,
     /// Wayland outputs: registry name -> output name.
     outputs: BTreeMap<u32, String>,
     shell_events: ShellReceiver,
@@ -178,6 +215,8 @@ impl Shell {
             enabled,
             open: BTreeMap::new(),
             by_id: HashMap::new(),
+            closing: HashSet::new(),
+            touched: Touched::None,
             outputs: BTreeMap::new(),
             shell_events,
             panels_override,
@@ -207,6 +246,7 @@ impl Shell {
             if on != self.enabled[i] {
                 tracing::info!("{}: {}", self.panels[i].name(), if on { "native" } else { "off" });
                 self.enabled[i] = on;
+                self.touched.panel(i);
                 let task = self.panels[i].event(&Event::Enabled(on), &self.ctx);
                 tasks.push(task.map(move |m| Message::Panel(i, m)));
             }
@@ -216,6 +256,7 @@ impl Shell {
 
     /// Tell every enabled panel.
     fn broadcast(&mut self, event: Event) -> Task<Message> {
+        self.touched = Touched::All;
         let mut tasks = Vec::new();
         for (i, p) in self.panels.iter_mut().enumerate() {
             if self.enabled[i] {
@@ -247,7 +288,11 @@ impl Shell {
                 self.ctx.compositor.apply(&update);
                 match update {
                     compositor::Update::Event(e) => self.broadcast(Event::Compositor(Arc::new(*e))),
-                    _ => Task::none(),
+                    _ => {
+                        // Panels read `ctx.compositor` in their views.
+                        self.touched = Touched::All;
+                        Task::none()
+                    }
                 }
             }
             Message::Wayland(event) => self.wayland(event),
@@ -261,10 +306,15 @@ impl Shell {
             }
             Message::Ipc(ServerEvent::Request(incoming)) => self.ipc(incoming),
             Message::Panel(i, m) => match self.panels.get_mut(i) {
-                Some(p) if self.enabled[i] => p.update(m, &self.ctx).map(move |m| Message::Panel(i, m)),
+                Some(p) if self.enabled[i] => {
+                    self.touched.panel(i);
+                    p.update(m, &self.ctx).map(move |m| Message::Panel(i, m))
+                }
                 _ => Task::none(),
             },
+            Message::Opened(id) => self.opened(id),
             Message::Closed(id) => {
+                self.closing.remove(&id);
                 if let Some(key) = self.by_id.remove(&id) {
                     tracing::debug!("surface closed: {key}");
                     self.open.remove(&key);
@@ -274,7 +324,56 @@ impl Shell {
             // The layer-shell actions never come back here.
             _ => Task::none(),
         };
-        Task::batch([task, self.reconcile()])
+        let reconcile = self.reconcile();
+        let redraw = self.redraw();
+        Task::batch([task, reconcile, redraw])
+    }
+
+    /// iced has the surface now: close it if the core already gave it up, else note its stamp
+    /// (its first frame draws the panel as it is now).
+    fn opened(&mut self, id: Id) -> Task<Message> {
+        if self.closing.remove(&id) {
+            tracing::debug!("close {id:?}, which opened after it was given up");
+            return iced::window::close(id);
+        }
+        let Some(key) = self.by_id.get(&id) else {
+            return Task::none();
+        };
+        let stamp = self
+            .panels
+            .iter()
+            .find(|p| p.name() == key.panel)
+            .and_then(|p| p.stamp(key, &self.ctx));
+        if let Some(open) = self.open.get_mut(key) {
+            open.shown = true;
+            open.stamp = stamp;
+        }
+        Task::none()
+    }
+
+    /// Redraw the shown surfaces of the panels this update reached whose stamp changed (or that
+    /// have none).
+    fn redraw(&mut self) -> Task<Message> {
+        let touched = std::mem::take(&mut self.touched);
+        if matches!(touched, Touched::None) {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for (key, open) in self.open.iter_mut().filter(|(_, o)| o.shown) {
+            let Some(i) = self.panels.iter().position(|p| p.name() == key.panel) else {
+                continue;
+            };
+            if !touched.has(i) {
+                continue;
+            }
+            let stamp = self.panels[i].stamp(key, &self.ctx);
+            if stamp.is_some() && stamp == open.stamp {
+                continue;
+            }
+            open.stamp = stamp;
+            tasks.push(Task::done(Message::RedrawWindow(open.id)));
+        }
+        Task::batch(tasks)
     }
 
     fn wayland(&mut self, event: ShellEvent) -> Task<Message> {
@@ -338,6 +437,7 @@ impl Shell {
                 return Task::none();
             }
         };
+        self.touched.panel(i);
         match self.panels[i].ipc(&checked, &self.ctx) {
             Answer::Pass => {
                 responder.send(Response::NotMine);
@@ -383,6 +483,7 @@ impl Shell {
             "release" => &[false],
             _ => &[true, false],
         };
+        self.touched.panel(i);
         let mut tasks = Vec::new();
         for &pressed in presses {
             let task = self.panels[i].shortcut(&name, pressed, &self.ctx);
@@ -438,6 +539,12 @@ impl Shell {
                 let open = self.open.remove(&key)?;
                 self.by_id.remove(&open.id);
                 tracing::debug!("close {key}");
+                if !open.shown {
+                    // iced would drop the close of a surface it doesn't have yet, and the surface
+                    // would stay for good (R3 #1): close it when it opens.
+                    self.closing.insert(open.id);
+                    return None;
+                }
                 Some(iced::window::close(open.id))
             }
             Step::Change(key, from, to) => {
@@ -515,7 +622,15 @@ impl Shell {
                 };
                 tracing::debug!("open {key} as {}", placed.namespace);
                 self.by_id.insert(id, key.clone());
-                self.open.insert(key, Open { id, placed });
+                self.open.insert(
+                    key,
+                    Open {
+                        id,
+                        placed,
+                        shown: false,
+                        stamp: None,
+                    },
+                );
                 Some(task)
             }
         }
@@ -541,6 +656,7 @@ impl Shell {
             Subscription::run_with(self.options.socket.clone(), |p| server::serve(p.clone()))
                 .map(Message::Ipc),
             self.shell_events.listen().map(Message::Wayland),
+            iced::window::open_events().map(Message::Opened),
             iced::window::close_events().map(Message::Closed),
         ];
         for (i, p) in self.panels.iter().enumerate() {
