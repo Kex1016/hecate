@@ -9,6 +9,7 @@
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
+pub mod claude;
 pub mod dbus;
 pub mod hub;
 pub mod idle;
