@@ -47,7 +47,11 @@ pub const PANELS: &[PanelName] = &[
 ];
 
 /// Native-only parts with no QML twin.
-pub const NATIVE_ONLY: &[PanelName] = &[p("probe", "(none: a label per output, to check the core)", "N3")];
+pub const NATIVE_ONLY: &[PanelName] = &[
+    p("probe", "(none: a label per output, to check the core)", "N3"),
+    p("mpris", "(MprisController's `mpris` target, a service)", "N4"),
+    p("brightness", "(Brightness' target and shortcuts, a service)", "N4"),
+];
 
 pub fn known(name: &str) -> bool {
     PANELS.iter().chain(NATIVE_ONLY).any(|p| p.name == name)

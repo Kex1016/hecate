@@ -94,4 +94,16 @@ async fn backlight_and_ddc() {
     assert_eq!(std::fs::read_to_string(&ddc_value).unwrap().trim(), "60");
     let log = std::fs::read_to_string(ddc_value.with_extension("log")).unwrap();
     assert_eq!(log.lines().count(), 1, "one write: {log}");
+
+    // The `brightnessDecrease` shortcut, through the service panel, steps the focused output.
+    use crate::core::panel::{Ctx, Panel};
+    let mut ctx = Ctx::new(Default::default());
+    ctx.compositor.focused_output = Some("DP-2".into());
+    let mut panel = crate::services::targets::BrightnessTarget::default();
+    let _ = panel.shortcut("brightnessDecrease", true, &ctx);
+    let _ = panel.shortcut("brightnessDecrease", false, &ctx);
+    assert!(
+        h.wait_for(t, |s| s.monitor("DP-2").is_some_and(|m| m.brightness == 0.55)).await.is_some(),
+        "one step down on press only"
+    );
 }
