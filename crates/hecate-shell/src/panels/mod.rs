@@ -7,6 +7,7 @@ pub mod common;
 pub mod launcher;
 pub mod polkit;
 pub mod session;
+pub mod share;
 
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
@@ -18,5 +19,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(launcher::Launcher::default()),
         Box::new(session::Session::default()),
         Box::new(polkit::Polkit::default()),
+        Box::new(share::Share::default()),
     ]
 }
