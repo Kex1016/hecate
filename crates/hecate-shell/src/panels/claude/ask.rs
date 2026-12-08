@@ -873,15 +873,22 @@ impl Panel for ClaudeAsk {
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
         let mut subs = vec![services::watch::<Ask>(ctx).map(Message::Ask)];
-        if self.open {
-            subs.push(event::listen_with(keys));
-            subs.push(haiiro_iced::focus::listen().map(Message::Focus));
-        }
         // a dot every 250ms while waiting, stepped like everything else
         if self.state.phase == Phase::Asking && self.open {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Dots));
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            Subscription::batch([
+                event::listen_with(keys),
+                haiiro_iced::focus::listen().map(Message::Focus),
+            ])
+        } else {
+            Subscription::none()
+        }
     }
 
     fn targets(&self) -> &'static [&'static str] {
@@ -930,6 +937,18 @@ impl Panel for ClaudeAsk {
             return self.toggle(ctx);
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+impl ClaudeAsk {
+    /// Open, as after Mod+/, without the services behind it.
+    pub(crate) fn opened() -> ClaudeAsk {
+        ClaudeAsk {
+            open: true,
+            mapped: true,
+            ..Default::default()
+        }
     }
 }
 

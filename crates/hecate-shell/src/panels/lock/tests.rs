@@ -1,0 +1,484 @@
+use std::sync::{Arc, Mutex};
+
+use futures::StreamExt;
+use haiiro_iced::iced;
+use iced::keyboard::{Key, Modifiers, key::Named};
+
+use super::auth::{self, Auth, Backend, Conversation, Effect, Event, Outcome, Phase, Target};
+use super::idle::{Actions, actions};
+use super::secret::Secret;
+use super::view::KeyPress;
+use super::*;
+use crate::config::Config;
+use crate::services::idle::Idled;
+
+fn ctx() -> Ctx {
+    Ctx::new(Arc::new(Config::default()))
+}
+
+fn typed(a: &mut Auth, s: &str) {
+    for c in s.chars() {
+        a.type_text(&c.to_string());
+    }
+}
+
+fn answer_of(e: Effect) -> String {
+    match e {
+        Effect::Answer(s) => s.as_str().to_owned(),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+}
+
+fn secret_prompt() -> Event {
+    Event::Prompt {
+        text: "Password: ".into(),
+        secret: true,
+    }
+}
+
+#[test]
+fn enter_answers_the_first_secret_prompt_with_what_was_typed() {
+    let mut a = Auth::default();
+    typed(&mut a, "hunter2");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    assert!(a.busy() && a.typed.is_empty(), "the field empties while checking");
+    assert_eq!(answer_of(a.event(serial, secret_prompt())), "hunter2");
+    match a.event(serial, Event::Done(Outcome::Success)) {
+        Effect::Unlocked {
+            target: Target::Unlock,
+            keep_awake: false,
+            password: None,
+        } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.phase, Phase::Idle);
+}
+
+#[test]
+fn a_failure_clears_and_says_so_until_the_next_key() {
+    let mut a = Auth::default();
+    typed(&mut a, "wrong");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    let _ = a.event(serial, secret_prompt());
+    assert!(matches!(
+        a.event(
+            serial,
+            Event::Done(Outcome::Failure("Authentication failure".into()))
+        ),
+        Effect::None
+    ));
+    assert!(a.failed && a.typed.is_empty() && !a.busy());
+    assert_eq!(a.failures, 1);
+    typed(&mut a, "x");
+    assert!(!a.failed, "typing clears the failure");
+}
+
+#[test]
+fn only_the_conversation_in_flight_can_unlock() {
+    let mut a = Auth::default();
+    // Nothing in flight: a success unlocks nothing.
+    assert!(matches!(a.event(0, Event::Done(Outcome::Success)), Effect::None));
+    assert!(matches!(a.event(1, Event::Done(Outcome::Success)), Effect::None));
+    typed(&mut a, "pw");
+    let Effect::Start(first) = a.submit(false) else {
+        panic!()
+    };
+    let _ = a.event(first, Event::Done(Outcome::Failure(String::new())));
+    typed(&mut a, "pw");
+    let Effect::Start(second) = a.submit(false) else {
+        panic!()
+    };
+    assert_ne!(first, second);
+    // A late success of the first conversation does nothing.
+    assert!(matches!(
+        a.event(first, Event::Done(Outcome::Success)),
+        Effect::None
+    ));
+    assert!(a.busy());
+    // Cancelled: its own success no longer counts either.
+    assert!(matches!(a.cancel(), Effect::Cancel));
+    assert!(matches!(
+        a.event(second, Event::Done(Outcome::Success)),
+        Effect::None
+    ));
+}
+
+#[test]
+fn keys_while_checking_go_nowhere() {
+    let mut a = Auth::default();
+    typed(&mut a, "pw");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    for _ in 0..50 {
+        typed(&mut a, "spam");
+        a.backspace();
+        a.clear();
+        assert!(matches!(a.submit(false), Effect::None), "no second conversation");
+    }
+    assert!(a.typed.is_empty());
+    assert_eq!(
+        answer_of(a.event(serial, secret_prompt())),
+        "pw",
+        "the answer is what Enter sent"
+    );
+}
+
+#[test]
+fn a_second_prompt_waits_for_its_own_answer() {
+    let mut a = Auth::default();
+    typed(&mut a, "pw");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    assert_eq!(answer_of(a.event(serial, secret_prompt())), "pw");
+    let otp = Event::Prompt {
+        text: "Verification code: ".into(),
+        secret: false,
+    };
+    assert!(matches!(a.event(serial, otp), Effect::None));
+    assert_eq!(a.prompt(), ("verification code".into(), false));
+    assert!(!a.busy());
+    typed(&mut a, "123456");
+    assert_eq!(answer_of(a.submit(false)), "123456");
+    assert!(a.busy());
+}
+
+#[test]
+fn the_password_is_kept_for_the_keyring_only_when_asked() {
+    let mut a = Auth::default();
+    a.keep_password = true;
+    typed(&mut a, "pw");
+    let Effect::Start(serial) = a.submit(true) else {
+        panic!()
+    };
+    let _ = a.event(serial, secret_prompt());
+    match a.event(serial, Event::Done(Outcome::Success)) {
+        Effect::Unlocked {
+            keep_awake: true,
+            password: Some(p),
+            ..
+        } => assert_eq!(p.as_str(), "pw"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn arming_and_the_clear_timer() {
+    let mut a = Auth::default();
+    a.arm(Target::Reboot);
+    assert_eq!(a.target, Target::Reboot);
+    a.arm(Target::Reboot);
+    assert_eq!(a.target, Target::Unlock, "arming twice disarms");
+    a.arm(Target::Poweroff);
+    typed(&mut a, "pw");
+    a.expire();
+    assert!(a.typed.is_empty());
+    assert_eq!(a.target, Target::Unlock);
+    // Control characters (a stray tab or newline from a key's text) are not typed.
+    a.type_text("\t");
+    a.type_text("\r");
+    assert!(a.typed.is_empty());
+}
+
+/// A backend that checks against a fixed password, as PAM with pam_unix would.
+struct Fake {
+    password: &'static str,
+    started: Mutex<u32>,
+}
+
+impl Backend for Fake {
+    fn start(&self, _user: &str) -> Conversation {
+        *self.started.lock().unwrap() += 1;
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (atx, mut arx) = futures::channel::mpsc::unbounded::<Option<Secret>>();
+        let password = self.password;
+        tx.unbounded_send(Event::Prompt {
+            text: "Password: ".into(),
+            secret: true,
+        })
+        .unwrap();
+        std::thread::spawn(move || {
+            let answer = futures::executor::block_on(arx.next()).flatten();
+            let ok = answer.is_some_and(|a| a.as_bytes() == password.as_bytes());
+            let _ = tx.unbounded_send(Event::Done(if ok {
+                Outcome::Success
+            } else {
+                Outcome::Failure("Authentication failure".into())
+            }));
+        });
+        Conversation {
+            events: Box::pin(rx),
+            answers: atx,
+        }
+    }
+}
+
+fn press(key: Key, text: Option<&str>) -> Message {
+    Message::Key(KeyPress {
+        key,
+        text: text.map(Into::into),
+        modifiers: Modifiers::empty(),
+    })
+}
+
+/// Drives the panel the way the core would, feeding the backend's events back by hand.
+fn type_and_enter(lock: &mut Lock, backend: &Fake, ctx: &Ctx, word: &str) -> Vec<auth::Event> {
+    for c in word.chars() {
+        let s = c.to_string();
+        let _ = lock.update(press(Key::Character(s.as_str().into()), Some(&s)), ctx);
+    }
+    let before = *backend.started.lock().unwrap();
+    let _ = lock.update(press(Key::Named(Named::Enter), None), ctx);
+    assert_eq!(
+        *backend.started.lock().unwrap(),
+        before + 1,
+        "Enter starts one conversation"
+    );
+    Vec::new()
+}
+
+fn lock_with(password: &'static str) -> (Lock, Arc<Fake>) {
+    let fake = Arc::new(Fake {
+        password,
+        started: Mutex::new(0),
+    });
+    let mut lock = Lock::new(fake.clone(), None);
+    lock.flag = std::env::temp_dir().join(format!("hecate-lock-test-{}-{password}", std::process::id()));
+    (lock, fake)
+}
+
+/// The fake's conversation, run to the end as the core's `Task::run` would.
+fn converse(lock: &mut Lock, backend: &Fake, ctx: &Ctx, serial: u64) {
+    // Start a conversation like the panel did and play it through the panel's own messages.
+    let conv = backend.start(&lock.user);
+    lock.answers = Some(conv.answers);
+    let mut events = conv.events;
+    while let Some(e) = futures::executor::block_on(events.next()) {
+        let done = matches!(e, auth::Event::Done(_));
+        let _ = lock.update(Message::Auth(serial, e), ctx);
+        if done {
+            break;
+        }
+    }
+}
+
+#[test]
+fn the_panel_unlocks_on_the_right_password_only() {
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("right");
+    let _ = lock.activate(&ctx);
+    assert!(lock.session_lock(), "activate asks for the session lock");
+    let _ = lock.lock_event(LockEvent::Locked, &ctx);
+
+    type_and_enter(&mut lock, &fake, &ctx, "wrong");
+    let serial = lock.auth.serial();
+    converse(&mut lock, &fake, &ctx, serial);
+    assert!(lock.session_lock(), "still locked after a wrong password");
+    assert!(lock.auth.failed);
+    let shown = lock.shown(&ctx);
+    assert!(shown.failed && shown.typed.is_empty());
+
+    type_and_enter(&mut lock, &fake, &ctx, "right");
+    assert_eq!(lock.shown(&ctx).hint, "checking…");
+    let serial = lock.auth.serial();
+    converse(&mut lock, &fake, &ctx, serial);
+    assert!(!lock.session_lock(), "unlocked");
+    assert!(!lock.flag.exists(), "the crash flag goes with the lock");
+}
+
+#[test]
+fn nothing_but_authentication_unlocks() {
+    let ctx = ctx();
+    let (mut lock, _) = lock_with("x");
+    let _ = lock.activate(&ctx);
+    let _ = lock.lock_event(LockEvent::Locked, &ctx);
+    assert!(lock.flag.exists(), "locked: the crash flag is there");
+    // IPC and shortcuts only lock or re-focus.
+    let _ = lock.shortcut("lock", true, &ctx);
+    let _ = lock.shortcut("lockFocus", true, &ctx);
+    let _ = lock.shortcut("lock", false, &ctx);
+    // Esc, a key storm, the clear timer, the config changing, switching the panel off.
+    let _ = lock.update(press(Key::Named(Named::Escape), None), &ctx);
+    for _ in 0..100 {
+        let _ = lock.update(press(Key::Named(Named::Escape), None), &ctx);
+        let _ = lock.update(press(Key::Character("a".into()), Some("a")), &ctx);
+    }
+    let _ = lock.update(Message::Expire(lock.clear_generation), &ctx);
+    let _ = lock.event(&crate::core::panel::Event::Config, &ctx);
+    let _ = lock.event(&crate::core::panel::Event::Enabled(false), &ctx);
+    // Success of a conversation that isn't in flight.
+    let _ = lock.update(Message::Auth(0, auth::Event::Done(Outcome::Success)), &ctx);
+    let _ = lock.update(Message::Auth(999, auth::Event::Done(Outcome::Success)), &ctx);
+    let _ = lock.update(Message::Finger(999, auth::Event::Done(Outcome::Success)), &ctx);
+    // Sleep and logind's lock signal lock again, never unlock.
+    let _ = lock.update(Message::Logind(sleep::Sleep::Woke), &ctx);
+    let _ = lock.update(Message::Logind(sleep::Sleep::LockRequested), &ctx);
+    assert!(lock.session_lock());
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn power_buttons_follow_require_password_to_power() {
+    let mut config = Config::default();
+    config.lock.security.require_password_to_power = true;
+    let ctx = Ctx::new(Arc::new(config));
+    let (mut lock, _) = lock_with("p");
+    let _ = lock.activate(&ctx);
+    let _ = lock.update(Message::Arm(Target::Reboot), &ctx);
+    assert_eq!(lock.auth.target, Target::Reboot, "armed, waits for the password");
+    assert_eq!(lock.shown(&ctx).hint, "enter to reboot");
+    let _ = lock.update(Message::Arm(Target::Reboot), &ctx);
+    assert_eq!(lock.auth.target, Target::Unlock);
+    assert!(lock.session_lock());
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn a_denied_lock_lets_go() {
+    let ctx = ctx();
+    let (mut lock, _) = lock_with("p");
+    let _ = lock.activate(&ctx);
+    let _ = lock.lock_event(LockEvent::Denied, &ctx);
+    assert!(!lock.session_lock());
+    assert!(!lock.flag.exists());
+}
+
+#[test]
+fn key_presses_never_print_what_was_typed() {
+    let k = KeyPress {
+        key: Key::Character("s".into()),
+        text: Some("s".into()),
+        modifiers: Modifiers::empty(),
+    };
+    let shown = format!("{:?}", Message::Key(k));
+    assert!(!shown.contains('s') || !shown.contains("\"s\""), "{shown}");
+    assert!(shown.contains('…'), "{shown}");
+    assert_eq!(format!("{:?}", Secret::new()), "Secret(..)");
+}
+
+#[test]
+fn idle_acts_on_rising_edges() {
+    let off = Idled::default();
+    let lock = Idled { lock: true, ..off };
+    assert_eq!(
+        actions(off, lock, 300),
+        Actions {
+            lock: true,
+            ..Actions::default()
+        }
+    );
+    assert_eq!(
+        actions(lock, lock, 300),
+        Actions::default(),
+        "still idle: nothing new"
+    );
+    let all = Idled {
+        lock: true,
+        screen_off: true,
+        suspend: true,
+    };
+    assert_eq!(
+        actions(lock, all, 300),
+        Actions {
+            lock: true,
+            screen_off: true,
+            suspend: true
+        },
+        "suspending locks first"
+    );
+    let suspend_only = Idled { suspend: true, ..off };
+    assert_eq!(
+        actions(off, suspend_only, 0),
+        Actions {
+            suspend: true,
+            ..Actions::default()
+        },
+        "no lock when locking is off"
+    );
+}
+
+#[test]
+fn the_view_draws_with_and_without_everything() {
+    let ctx = ctx();
+    let (mut lock, _) = lock_with("p");
+    let _ = lock.activate(&ctx);
+    let mut s = lock.shown(&ctx);
+    assert_eq!(s.prompt, "password");
+    assert_eq!(s.locked, "locked just now");
+    let _ = view::view(s.clone());
+    s.failed = true;
+    s.media = Some(view::Media {
+        words: "♪ song — someone".into(),
+        playing: true,
+        can_previous: true,
+        can_toggle: true,
+        can_next: false,
+    });
+    s.battery = Some(view::Battery {
+        charging: false,
+        percent: 12,
+        low: true,
+    });
+    s.unread = 3;
+    s.recent = vec!["app: hello".into()];
+    let _ = view::view(s);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+/// Opt-in, against a real PAM service and the real helper:
+/// `HECATE_TEST_PAM='<hecate-shell binary>;<service>;<user>;<right password>;<wrong password>'`.
+/// The N13 run used a throwaway user with pam_unix.
+#[test]
+fn pam_helper_against_a_real_service() {
+    let Ok(spec) = std::env::var("HECATE_TEST_PAM") else {
+        eprintln!("skipped: HECATE_TEST_PAM is not set");
+        return;
+    };
+    let parts: Vec<&str> = spec.split(';').collect();
+    let [helper, service, user, right, wrong] = parts[..] else {
+        panic!("HECATE_TEST_PAM: helper;service;user;right;wrong");
+    };
+    let backend = pam::Pam {
+        service: service.into(),
+        confdir: None,
+        helper: helper.into(),
+    };
+    let run = |answer: &str| {
+        let conv = backend.start(user);
+        let mut events = conv.events;
+        let mut seen = Vec::new();
+        while let Some(e) = futures::executor::block_on(events.next()) {
+            if let Event::Prompt { .. } = e {
+                let mut s = Secret::new();
+                s.push_str(answer);
+                conv.answers.unbounded_send(Some(s)).unwrap();
+            }
+            let done = matches!(e, Event::Done(_));
+            seen.push(e);
+            if done {
+                break;
+            }
+        }
+        seen
+    };
+    let bad = run(wrong);
+    assert!(
+        matches!(bad.last(), Some(Event::Done(Outcome::Failure(_)))),
+        "{bad:?}"
+    );
+    let good = run(right);
+    assert_eq!(good.last(), Some(&Event::Done(Outcome::Success)), "{good:?}");
+    // Dropping a conversation mid-prompt ends the helper without an outcome.
+    let conv = backend.start(user);
+    let mut events = conv.events;
+    let first = futures::executor::block_on(events.next());
+    assert!(matches!(first, Some(Event::Prompt { .. })), "{first:?}");
+    drop(conv.answers);
+    let rest: Vec<Event> = futures::executor::block_on(events.collect());
+    assert!(!rest.contains(&Event::Done(Outcome::Success)), "{rest:?}");
+}

@@ -426,7 +426,7 @@ impl Panel for Share {
         Task::none()
     }
 
-    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.open() {
             event::listen_with(keys)
         } else {

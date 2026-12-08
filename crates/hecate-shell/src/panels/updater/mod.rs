@@ -460,7 +460,7 @@ impl Panel for Updater {
         Task::none()
     }
 
-    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.open {
             Subscription::batch([
                 event::listen_with(keys),
@@ -688,6 +688,18 @@ impl Updater {
                 .on_press(Message::Close),
         );
         f.push(buttons)
+    }
+}
+
+#[cfg(test)]
+impl Updater {
+    /// Open, without probing for `update-cakeos`.
+    pub(crate) fn opened() -> Updater {
+        Updater {
+            open: true,
+            mapped: true,
+            ..Default::default()
+        }
     }
 }
 

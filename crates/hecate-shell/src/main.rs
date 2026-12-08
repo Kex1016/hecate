@@ -63,6 +63,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["config", rest @ ..] => config_cmd(rest),
+        // The lock's PAM conversation, in a process of its own (panels/lock/pam.rs).
+        [hecate_shell::panels::lock::pam::HELPER_ARG, rest @ ..] => {
+            hecate_shell::panels::lock::pam::helper_main(rest)
+        }
         ["--help" | "-h" | "help"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS

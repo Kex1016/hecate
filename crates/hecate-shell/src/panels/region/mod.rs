@@ -990,11 +990,14 @@ impl Panel for Region {
     }
 
     fn subscription(&self, _: &Ctx) -> Subscription<Message> {
-        let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
+        iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.open {
-            Subscription::batch([tick, event::listen_with(keys)])
+            event::listen_with(keys)
         } else {
-            tick
+            Subscription::none()
         }
     }
 

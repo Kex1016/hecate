@@ -207,11 +207,14 @@ impl Panel for Polkit {
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
-        let agent = crate::services::watch::<Agent>(ctx).map(Message::State);
+        crate::services::watch::<Agent>(ctx).map(Message::State)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.active() {
-            Subscription::batch([agent, event::listen_with(keys)])
+            event::listen_with(keys)
         } else {
-            agent
+            Subscription::none()
         }
     }
 

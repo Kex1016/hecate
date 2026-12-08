@@ -181,7 +181,8 @@ fn clock_free<'a>(v: &V<'a>, clearing: bool) -> El<'a> {
         pixel::day_ruler(n.hour as usize, false),
     ]
     .spacing(10);
-    if v.ctx.config.background.clock.narration {
+    // The narration can name the next event: not under the lock screen (R4 #4).
+    if v.ctx.config.background.clock.narration && !v.ctx.locking {
         col = col.push(
             row![free(Role::Code, v.narration()).ink(Ink::Rose), cursor(Ink::Rose)]
                 .spacing(8)

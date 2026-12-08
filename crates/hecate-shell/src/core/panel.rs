@@ -25,6 +25,14 @@ pub struct Ctx {
     pub compositor: compositor::State,
     /// Every output's name, from Wayland (works on any compositor).
     pub outputs: BTreeSet<String>,
+    /// The session is locked: the compositor confirmed the shell's ext-session-lock, and a lock
+    /// surface covers every output (see [`Panel::session_lock`]).
+    pub locked: bool,
+    /// The session lock is asked for or held: from the shell's lock request until the unlock,
+    /// so a step ahead of [`Ctx::locked`], and while hecate says the session is locked by any
+    /// locker (`compositor.session_locked`: another locker, or a lock whose owner died). What
+    /// must not show through the lock screen hides on this.
+    pub locking: bool,
 }
 
 impl Ctx {
@@ -33,6 +41,8 @@ impl Ctx {
             config,
             compositor: compositor::State::default(),
             outputs: BTreeSet::new(),
+            locked: false,
+            locking: false,
         }
     }
 }
@@ -49,6 +59,18 @@ pub enum Event {
     Compositor(Arc<hecate_ipc::Event>),
     /// Outputs came or went (`Ctx::outputs`).
     Outputs,
+}
+
+/// What happened to the session lock a panel asked for ([`Panel::session_lock`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockEvent {
+    /// The compositor confirmed it: every output shows a lock surface now.
+    Locked,
+    /// The compositor refused it (another client holds the lock, or there is no
+    /// ext-session-lock). Ask again by wanting it again after not wanting it.
+    Denied,
+    /// The compositor ended the lock on its own.
+    Finished,
 }
 
 /// What a panel does with an IPC call.
@@ -97,7 +119,32 @@ pub trait Panel: 'static {
         Task::none()
     }
 
+    /// Whether it wants the session locked (ext-session-lock). While one does, the core locks
+    /// the session and gives this panel a lock surface on every output, outputs plugged in
+    /// later included, drawn by [`Panel::view`] with the key `lock`. The session unlocks only
+    /// when the panel stops wanting it; switching the panel off doesn't unlock (the core keeps
+    /// it on until it lets go).
+    fn session_lock(&self) -> bool {
+        false
+    }
+
+    /// The compositor's answer to [`Panel::session_lock`].
+    fn lock_event(&mut self, _event: LockEvent, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    /// Everything it listens to but the keyboard. Keyboard listeners go in [`Panel::keys`].
     fn subscription(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
+        Subscription::none()
+    }
+
+    /// Its keyboard listeners: `iced::event::listen_with` and `haiiro_iced::focus::listen`.
+    /// They are kept apart from [`Panel::subscription`] because iced hands every window's keys
+    /// to every listener, the lock surfaces' too: the core subscribes to them only while the
+    /// panel may hear the keyboard. While the session is locked (from the request until the
+    /// unlock), that is the lock's owner alone, so nothing typed on the lock screen reaches
+    /// another panel (R4 #3, #5). Never listen to the keyboard in `subscription`.
+    fn keys(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
         Subscription::none()
     }
 
@@ -175,7 +222,10 @@ pub trait Erased {
     fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage>;
     fn stamp(&self, surface: &SurfaceKey, ctx: &Ctx) -> Option<u64>;
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage>;
+    fn session_lock(&self) -> bool;
+    fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage>;
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
+    fn keys(&self, ctx: &Ctx) -> Subscription<AnyMessage>;
     fn targets(&self) -> &'static [&'static str];
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage>;
     fn shortcuts(&self) -> &'static [&'static str];
@@ -213,8 +263,20 @@ impl<P: Panel> Erased for P {
         Panel::event(self, event, ctx).map(AnyMessage::new)
     }
 
+    fn session_lock(&self) -> bool {
+        Panel::session_lock(self)
+    }
+
+    fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage> {
+        Panel::lock_event(self, event, ctx).map(AnyMessage::new)
+    }
+
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
         Panel::subscription(self, ctx).map(AnyMessage::new)
+    }
+
+    fn keys(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
+        Panel::keys(self, ctx).map(AnyMessage::new)
     }
 
     fn targets(&self) -> &'static [&'static str] {

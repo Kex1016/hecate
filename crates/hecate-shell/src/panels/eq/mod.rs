@@ -367,10 +367,15 @@ pub fn height(prompt: bool, warning: bool) -> f32 {
 }
 
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
+    support::keys(event, status, id).map(|(k, m, _)| Message::Key(k, m, false))
+}
+
+/// The window's focus, apart from [`keys`]: it closes when something else takes it.
+fn focus(event: iced::Event, _: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::Focus(true)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Focus(false)),
-        other => support::keys(other, status, id).map(|(k, m, _)| Message::Key(k, m, false)),
+        _ => None,
     }
 }
 
@@ -567,10 +572,20 @@ impl Panel for Eq {
             subs.push(services::watch::<Mpris>(ctx).map(Message::Mpris));
         }
         if self.mapped {
-            subs.push(event::listen_with(keys));
-            subs.push(haiiro_iced::focus::listen().map(Message::Walk));
+            subs.push(event::listen_with(focus));
         }
         Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.mapped {
+            Subscription::batch([
+                event::listen_with(keys),
+                haiiro_iced::focus::listen().map(Message::Walk),
+            ])
+        } else {
+            Subscription::none()
+        }
     }
 
     fn targets(&self) -> &'static [&'static str] {

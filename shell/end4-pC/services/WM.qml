@@ -55,6 +55,8 @@ Singleton {
     readonly property var activeWorkspace: backend?.activeWorkspace ?? null
     readonly property var monitors: backend?.monitors ?? []
     readonly property var focusedMonitor: backend?.focusedMonitor ?? null
+    // hecate only: the session is locked by any locker (the native lock screen included).
+    readonly property bool sessionLocked: backend?.sessionLocked ?? false
 
     function focusWindow(id) { backend?.focusWindow(id) }
     // hecate only: Quickshell toplevel for a window (previews).
