@@ -426,6 +426,8 @@ impl Hecate {
         };
 
         if !desktop_only {
+            // The Alt+Tab switcher, over the shell's overlays.
+            self.push_alt_tab(renderer, &mut out, output, now);
             push_layer(&mut out, &mut markers, renderer, Layer::Overlay);
         }
 

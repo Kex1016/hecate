@@ -29,6 +29,15 @@ pub enum Action {
     Close,
     /// Open or close the window overview.
     ToggleOverview,
+    /// The Alt+Tab switcher: open it on the window used before the focused one, or move
+    /// the selection on. Releasing the modifiers held when it opened switches.
+    AltTabNext,
+    /// Open it on the least recently used window, or move the selection back.
+    AltTabPrev,
+    /// Switch to the selected window.
+    AltTabCommit,
+    /// Close it and leave focus where it is.
+    AltTabCancel,
     Kill,
     Focus,
     Raise,

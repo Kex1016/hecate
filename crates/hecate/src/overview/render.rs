@@ -39,6 +39,13 @@ pub struct Again {
     id: Id,
 }
 
+impl Again {
+    /// `inner` under `id` (the Alt+Tab switcher draws windows the desktop draws too).
+    pub(crate) fn new(inner: WaylandSurfaceRenderElement<GlesRenderer>, id: Id) -> Again {
+        Again { inner, id }
+    }
+}
+
 impl Element for Again {
     fn id(&self) -> &Id {
         &self.id

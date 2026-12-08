@@ -41,6 +41,8 @@ enum KeyResult {
     CancelPick,
     /// A press while the overview is open: its key, modifiers and typed character.
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
+    /// A press that drives the open Alt+Tab switcher.
+    AltTab(crate::alttab::Key),
 }
 
 impl State {
@@ -87,7 +89,7 @@ impl State {
         }
     }
 
-    fn modifiers_now(&self) -> Modifiers {
+    pub(crate) fn modifiers_now(&self) -> Modifiers {
         let kb = self.hecate.seat.get_keyboard().unwrap();
         Modifiers::from_xkb(&kb.modifier_state())
     }
@@ -128,6 +130,7 @@ impl State {
         // Not while a layer surface has the keyboard to itself: what is typed into a polkit
         // prompt is that prompt's alone, even before the overview has closed for it.
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
+        let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
         let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |_, mods, handle| {
@@ -204,6 +207,10 @@ impl State {
             {
                 let vt = (modified - smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                 return FilterResult::Intercept(KeyResult::Vt(vt));
+            }
+
+            if alt_tab && let Some(k) = crate::alttab::key_for(handle.modified_sym(), modifiers) {
+                return FilterResult::Intercept(KeyResult::AltTab(k));
             }
 
             for b in &binds {
@@ -329,6 +336,11 @@ impl State {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.overview_key(sym, mods, text);
             }
+            Some(KeyResult::AltTab(k)) => {
+                // Its release is swallowed too.
+                self.hecate.suppressed_keys.push(raw_code);
+                self.alt_tab_key(k);
+            }
             Some(KeyResult::CancelPick) => {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.finish_picks(true);
@@ -352,6 +364,11 @@ impl State {
         {
             let (_, action) = self.hecate.transparent_holds.remove(pos);
             self.do_action(action, None);
+        }
+
+        // The modifiers that opened the Alt+Tab switcher are up: switch.
+        if !pressed {
+            self.alt_tab_check_hold();
         }
     }
 
@@ -663,6 +680,9 @@ impl State {
         }
 
         if self.overview_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
+        if self.alt_tab_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
         }
 

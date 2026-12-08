@@ -294,6 +294,32 @@ appear in `forms`; choosing the style the desktop already uses removes the
 entry. The shell writes this file; changes to `background.widgets.form` apply
 live, and saved positions apply in either style.
 
+## Alt+Tab switcher
+
+`alt_tab_next` and `alt_tab_prev` (`Alt+Tab` and `Alt+Shift+Tab` in the base
+binds) open a switcher drawn by the compositor on the focused output: a
+`hecate: ~/windows` window with one card per window, every workspace and
+output, minimized ones too, most recently used first, each with a live
+preview. The first `alt_tab_next` selects the window used before the
+focused one, `alt_tab_prev` the least recently used one; pressing either
+again moves on, and so do `Tab`, `Shift+Tab` and the arrow keys.
+
+- Releasing the modifiers held when it opened switches to the selected
+  window (it is shown, unminimized and raised, its workspace too); so do
+  `Return`, `alt_tab_commit` and a click on a card. `Esc` and
+  `alt_tab_cancel` close it and leave focus alone.
+- A quick tap switches without showing it: it appears only after 120 ms.
+- Opened from IPC or a bind without modifiers, it stays until `Return`,
+  `Esc` or a click.
+- The keyboard stays with the focused window; only the keys above are kept
+  from it while the switcher is open. Nothing opens while the session is
+  locked, over the overview, or while a layer surface has the keyboard to
+  itself, and each of those closes it.
+- It opens and closes with `animations.layer_open` and `layer_close`, like
+  the shell's panels: `pixelate` and `fade` are drawn, any other style is a
+  cut. Its colours are the frame's: `border.color.active` for its lines,
+  `border.background` for its surface, `border.label.color` for text.
+
 ## Window overview
 
 `toggle_overview` (`Mod+W` in the base binds) lays every window of each

@@ -42,7 +42,7 @@ nearest stacking equivalent or dropped.
 | `Mod+P`                      | `toggle_omnipresent`           | end-4 "pin" (Hyprland pin = visible on all workspaces) |
 | `Mod+Alt+Space`              | `toggle_always_on_top`         | end-4's float toggle slot; no floating/tiling split here |
 | `Mod+Shift+Alt+Q`            | `kill`                         | end-4 |
-| `Alt+Tab` / `Alt+Shift+Tab`  | `focus_next` / `focus_prev` (no OSD) | labwc |
+| `Alt+Tab` / `Alt+Shift+Tab`  | `alt_tab_next` / `alt_tab_prev` (the switcher, see config.md) | labwc, GNOME |
 | `Mod+Shift+Escape`           | `toggle_keybinds` (works while a game inhibits shortcuts) | labwc `ToggleKeybinds` |
 
 ### Workspaces

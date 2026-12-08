@@ -87,6 +87,7 @@ impl CompositorHandler for State {
                 if let Some(o) = self.hecate.wm.output_for_window(&window).cloned() {
                     self.hecate.queue_redraw(&o);
                 }
+                self.alt_tab_window_commit(&window);
                 return;
             }
         }

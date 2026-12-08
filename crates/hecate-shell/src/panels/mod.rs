@@ -7,6 +7,7 @@ pub mod osd;
 
 use crate::core::panel::Erased;
 
+pub mod alt_tab;
 pub mod common;
 pub mod launcher;
 pub mod polkit;
@@ -29,5 +30,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(polkit::Polkit::default()),
         Box::new(share::Share::default()),
         Box::new(region::Region::default()),
+        Box::new(alt_tab::AltTab::default()),
     ]
 }
