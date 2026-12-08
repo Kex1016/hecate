@@ -6,9 +6,13 @@
 //! [`crate::core::panel::Panel`] with no surfaces ([`panels`]), switched on by its name in
 //! `native.panels` like any panel.
 
+pub mod dbus;
 pub mod hub;
+pub mod login;
 pub mod mpris;
 pub mod notifications;
+pub mod notify;
+pub mod upower;
 pub mod value;
 
 #[cfg(test)]
