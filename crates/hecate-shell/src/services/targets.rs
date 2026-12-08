@@ -1,0 +1,125 @@
+//! The old IPC targets the services answer, as panels with no surfaces: `mpris` and
+//! `brightness` (with its `brightnessIncrease`/`brightnessDecrease` shortcuts). Listing the name
+//! in `native.panels` makes the native shell answer them (`hecate-shell msg` asks it first);
+//! the QML singletons keep answering while it is not listed.
+//!
+//! Each holds a handle to its service while switched on, so the service already knows the
+//! players and monitors when a call comes.
+
+use iced::{Element, Task};
+
+use super::brightness::{self, Brightness};
+use super::hub::Handle;
+use super::mpris::{self, Mpris};
+use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::surfaces::SurfaceKey;
+use crate::ipc::Checked;
+
+#[derive(Debug, Clone)]
+pub enum Message {}
+
+/// `MprisController.qml`'s `mpris` target.
+#[derive(Default)]
+pub struct MprisTarget(Option<Handle<Mpris>>);
+
+impl Panel for MprisTarget {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "mpris"
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, _: &'a Ctx) -> Element<'a, Message> {
+        iced::widget::text("").into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {}
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(on) = event {
+            self.0 = on.then(Handle::get);
+        }
+        Task::none()
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["mpris"]
+    }
+
+    fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        let command = match call.function() {
+            "pauseAll" => mpris::Command::PauseAll,
+            "playPause" => mpris::Command::PlayPause(None),
+            "previous" => mpris::Command::Previous(None),
+            "next" => mpris::Command::Next(None),
+            _ => return Answer::Pass,
+        };
+        self.0.get_or_insert_with(Handle::get).send(command);
+        Answer::ok(Task::none())
+    }
+}
+
+/// `Brightness.qml`'s `brightness` target and shortcuts: 5 % steps on the focused output.
+///
+/// Not ported: the QML version steps Hyprsunset's gamma below 0 % and back; gamma belongs to
+/// the night-light service (N5).
+#[derive(Default)]
+pub struct BrightnessTarget(Option<Handle<Brightness>>);
+
+impl BrightnessTarget {
+    fn step(&mut self, up: bool, ctx: &Ctx) {
+        let output = ctx.compositor.focused_output.clone();
+        self.0
+            .get_or_insert_with(Handle::get)
+            .send(brightness::Command::Step { output, up });
+    }
+}
+
+impl Panel for BrightnessTarget {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "brightness"
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, _: &'a Ctx) -> Element<'a, Message> {
+        iced::widget::text("").into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {}
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(on) = event {
+            self.0 = on.then(Handle::get);
+        }
+        Task::none()
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["brightness"]
+    }
+
+    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
+        match call.function() {
+            "increment" => self.step(true, ctx),
+            "decrement" => self.step(false, ctx),
+            _ => return Answer::Pass,
+        }
+        Answer::ok(Task::none())
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["brightnessIncrease", "brightnessDecrease"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        if pressed {
+            self.step(name == "brightnessIncrease", ctx);
+        }
+        Task::none()
+    }
+}

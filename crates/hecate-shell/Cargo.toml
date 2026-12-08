@@ -21,11 +21,17 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "crisp", "tokio", "advanced"] }
 iced_exwlshell = "0.21"
-tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "macros", "fs"] }
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros", "fs", "process"] }
 futures = "0.3"
 schemars = "1"
 serde_path_to_error = "0.1"
 notify = { version = "8", default-features = false }
+# services (N4): D-Bus, the idle protocols, notification images
+zbus = "5"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+png = "0.17"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
