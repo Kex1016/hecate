@@ -31,6 +31,7 @@ struct Snapshot {
     focused_window: Option<u64>,
     focused_output: Option<String>,
     layouts: String,
+    locked: bool,
 }
 
 struct IpcClient {
@@ -53,6 +54,19 @@ impl IpcServer {
             std::env::var("XDG_RUNTIME_DIR").map_err(|_| anyhow::anyhow!("XDG_RUNTIME_DIR is not set"))?;
         let display = state.hecate.socket_name.clone().unwrap_or_else(|| "none".into());
         let path = PathBuf::from(ipc::socket_path(&runtime, &display, std::process::id()));
+        Self::listen(state, path.clone())?;
+        let path_str = path.to_string_lossy().into_owned();
+        crate::utils::set_child_env(ipc::SOCKET_ENV, Some(&path_str));
+        // SAFETY: set during startup before other threads read the environment.
+        unsafe {
+            std::env::set_var(ipc::SOCKET_ENV, &path_str);
+        }
+        tracing::info!("IPC socket at {path_str}");
+        Ok(())
+    }
+
+    /// Bind the socket at `path` and serve it, without exporting it.
+    pub(crate) fn listen(state: &mut State, path: PathBuf) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
@@ -79,14 +93,6 @@ impl IpcServer {
                 },
             )
             .map_err(|e| anyhow::anyhow!("inserting IPC listener: {e}"))?;
-
-        let path_str = path.to_string_lossy().into_owned();
-        crate::utils::set_child_env(ipc::SOCKET_ENV, Some(&path_str));
-        // SAFETY: set during startup before other threads read the environment.
-        unsafe {
-            std::env::set_var(ipc::SOCKET_ENV, &path_str);
-        }
-        tracing::info!("IPC socket at {path_str}");
         state.hecate.ipc = Some(IpcServer {
             path,
             next_id: 1,
@@ -427,6 +433,9 @@ impl State {
             Event::KeyboardLayoutsChanged {
                 keyboard_layouts: self.ipc_keyboard_layouts(),
             },
+            Event::LockChanged {
+                locked: self.hecate.wm.is_locked(),
+            },
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -454,6 +463,7 @@ impl State {
             focused_window: self.focused_window().map(|w| crate::wm::WindowExt::wid(&w)),
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
+            locked: self.hecate.wm.is_locked(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();
         if now == server.last {
@@ -483,6 +493,9 @@ impl State {
             events.push(Event::KeyboardLayoutSwitched {
                 idx: layouts.current_idx,
             });
+        }
+        if now.locked != server.last.locked {
+            events.push(Event::LockChanged { locked: now.locked });
         }
         server.last = now;
         let ids: Vec<u64> = server

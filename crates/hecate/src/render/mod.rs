@@ -264,6 +264,13 @@ impl Hecate {
         }
 
         if self.wm.is_locked() && !desktop_only {
+            // The layers that stay visible wait for the lock screen to draw on this output: until
+            // then they may still show what they hide once they hear of the lock (R4 #17), and a
+            // lock whose client died leaves no lock screen at all (R4 #16).
+            let lock_drawn = self
+                .wm
+                .lock_surface(output)
+                .is_some_and(|l| crate::utils::is_mapped(l.wl_surface()));
             if let Some(lock) = self.wm.lock_surface(output) {
                 out.extend(
                     render_elements_from_surface_tree(
@@ -283,7 +290,7 @@ impl Hecate {
             for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
                 for surface in map.layers_on(layer).rev() {
                     let rules = layer_rules_for(&self.config, surface.namespace());
-                    if rules.show_when_locked != Some(true) {
+                    if !lock_drawn || rules.show_when_locked != Some(true) {
                         continue;
                     }
                     let Some(geo) = map.layer_geometry(surface) else {

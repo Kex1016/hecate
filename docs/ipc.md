@@ -61,7 +61,7 @@ debugging.
 | `{"debug": {"overlay": "damage", "enable": true}}` | visual debug overlays |
 | `{"log_level": "debug"}`  | runtime log verbosity |
 | `{"output": {"name": ..., "mode" \| "scale" \| "transform" \| "position" \| "power": ...}}` | runtime output change, not persisted |
-| `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`) |
+| `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`); none while the session is locked or an exclusive-keyboard layer surface has the keyboard, nor for the release of a key pressed then |
 | `"event_stream"`          | switches the connection to an event stream (below) |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
@@ -113,6 +113,12 @@ After `"event_stream"`, the server first sends full state
 `OverviewChanged` says the window overview (`toggle_overview`) opened or
 closed: `{"OverviewChanged": {"open": true}}`. It has no initial state; the
 overview is closed when a stream starts unless one of these says otherwise.
+
+`LockChanged` says the session lock (ext-session-lock) came on or went,
+whoever holds it: `{"LockChanged": {"locked": true}}`. It is part of the full
+state a stream starts with. A lock whose client died keeps the session
+locked, and so `locked` stays true until a new locker unlocks it. Shells hide
+what must not show through the lock screen on it.
 
 ## CLI
 

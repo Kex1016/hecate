@@ -44,6 +44,8 @@ use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -165,6 +167,7 @@ pub struct State {
     pub gamma_controls: Vec<(ZwlrGammaControlV1, Option<u32>, bool)>,
 
     pub windows: Vec<Window>,
+    pub popups: Vec<Popup>,
     pub layers: Vec<LayerSurface>,
 
     pub toplevel_export_manager: Option<HyprlandToplevelExportManagerV1>,
@@ -192,6 +195,16 @@ pub struct Window {
     pub last_acked: Option<u32>,
 
     pub configures_looked_at: usize,
+}
+
+/// An xdg_popup on a window.
+pub struct Popup {
+    pub surface: WlSurface,
+    pub xdg_surface: XdgSurface,
+    pub xdg_popup: XdgPopup,
+    pub configures_received: Vec<u32>,
+    /// `popup_done` arrived: the compositor dismissed it.
+    pub done: bool,
 }
 
 pub struct LayerSurface {
@@ -544,6 +557,22 @@ impl Client {
         self.connection.flush().unwrap();
     }
 
+    /// Give every lock surface a buffer of `w`×`h` (a viewported single pixel), so it maps.
+    pub fn draw_lock_surfaces(&mut self, w: i32, h: i32, rgba: [u8; 4]) {
+        let state = &mut self.state;
+        let spbm = state.spbm.clone().unwrap();
+        let viewporter = state.viewporter.clone().unwrap();
+        for (_, surface, _) in &state.lock_surfaces {
+            let viewport = viewporter.get_viewport(surface, &state.qh, ());
+            viewport.set_destination(w, h);
+            let [r, g, b, a] = spb_channels(rgba);
+            let buffer = spbm.create_u32_rgba_buffer(r, g, b, a, &state.qh, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+        }
+        self.connection.flush().unwrap();
+    }
+
     pub fn new(stream: UnixStream) -> Self {
         let id = ClientId::next();
 
@@ -609,6 +638,7 @@ impl Client {
             output_confs: HashMap::new(),
             gamma_controls: Vec::new(),
             windows: Vec::new(),
+            popups: Vec::new(),
             layers: Vec::new(),
             toplevel_export_manager: None,
             export_frames: Vec::new(),
@@ -722,6 +752,37 @@ impl State {
 
     pub fn window(&mut self, surface: &WlSurface) -> &mut Window {
         self.windows.iter_mut().find(|w| w.surface == *surface).unwrap()
+    }
+
+    /// A 100x100 xdg_popup on the window `parent`, asking for a grab with `serial` when
+    /// `grab` is set, and committed once (no buffer) so the compositor configures it.
+    pub fn create_popup(&mut self, parent: &WlSurface, grab: Option<u32>) -> WlSurface {
+        let parent = self.window(parent).xdg_surface.clone();
+        let surface = self.create_surface();
+        let xdg_wm_base = self.xdg_wm_base.as_ref().unwrap();
+        let positioner = xdg_wm_base.create_positioner(&self.qh, ());
+        positioner.set_size(100, 100);
+        positioner.set_anchor_rect(0, 0, 10, 10);
+        let xdg_surface = xdg_wm_base.get_xdg_surface(&surface, &self.qh, ());
+        let xdg_popup = xdg_surface.get_popup(Some(&parent), &positioner, &self.qh, ());
+        positioner.destroy();
+        if let Some(serial) = grab {
+            let seat = self.seats.keys().next().unwrap();
+            xdg_popup.grab(seat, serial);
+        }
+        surface.commit();
+        self.popups.push(Popup {
+            surface: surface.clone(),
+            xdg_surface,
+            xdg_popup,
+            configures_received: Vec::new(),
+            done: false,
+        });
+        surface
+    }
+
+    pub fn popup(&mut self, surface: &WlSurface) -> &mut Popup {
+        self.popups.iter_mut().find(|p| p.surface == *surface).unwrap()
     }
 
     pub fn create_layer(
@@ -1339,6 +1400,10 @@ impl Dispatch<XdgSurface, ()> for State {
     ) {
         match event {
             xdg_surface::Event::Configure { serial } => {
+                if let Some(popup) = state.popups.iter_mut().find(|p| p.xdg_surface == *xdg_surface) {
+                    popup.configures_received.push(serial);
+                    return;
+                }
                 let window = state
                     .windows
                     .iter_mut()
@@ -1346,6 +1411,41 @@ impl Dispatch<XdgSurface, ()> for State {
                     .unwrap();
                 let configure = window.pending_configure.clone();
                 window.configures_received.push((serial, configure));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Popup {
+    /// Ack the last configure and map it with a solid colour.
+    pub fn map(&self, spbm: &WpSinglePixelBufferManagerV1, qh: &QueueHandle<State>) {
+        self.xdg_surface
+            .ack_configure(*self.configures_received.last().unwrap());
+        let [r, g, b, a] = spb_channels([0, 0, 255, 255]);
+        let buffer = spbm.create_u32_rgba_buffer(r, g, b, a, qh, ());
+        self.surface.attach(Some(&buffer), 0, 0);
+        self.surface.commit();
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore XdgPositioner);
+
+impl Dispatch<XdgPopup, ()> for State {
+    fn event(
+        state: &mut Self,
+        xdg_popup: &XdgPopup,
+        event: <XdgPopup as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_popup::Event::Configure { .. } | xdg_popup::Event::Repositioned { .. } => (),
+            xdg_popup::Event::PopupDone => {
+                if let Some(p) = state.popups.iter_mut().find(|p| p.xdg_popup == *xdg_popup) {
+                    p.done = true;
+                }
             }
             _ => unreachable!(),
         }

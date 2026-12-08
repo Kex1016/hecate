@@ -547,6 +547,12 @@ pub enum Event {
     OverviewChanged {
         open: bool,
     },
+    /// The session lock (ext-session-lock) came on or went, whoever holds it. Part of the full
+    /// state a stream starts with. It stays on while a lock whose client died leaves the
+    /// session locked.
+    LockChanged {
+        locked: bool,
+    },
 }
 
 /// One line on a `key_stream` connection.

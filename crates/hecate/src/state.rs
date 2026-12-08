@@ -114,6 +114,10 @@ pub struct Hecate {
     pub kde_decoration_state: KdeDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub session_lock_state: SessionLockManagerState,
+    /// The lock that holds the session, while its client is alive. A second lock request is
+    /// refused while it is; once its client is gone the session stays locked and a new
+    /// locker may take over.
+    pub session_lock_owner: Option<smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub dmabuf_state: DmabufState,
@@ -198,6 +202,11 @@ pub struct Hecate {
     pub mods_changed_pending: bool,
     /// Buttons whose press triggered a mouse bind.
     pub suppressed_buttons: Vec<u32>,
+    /// Keys pressed while the session was locked or an exclusive layer had the keyboard: their
+    /// releases stay out of the key stream too.
+    pub private_keys: Vec<u32>,
+    /// Touch points down at a client, where they are now: the lock cancels them.
+    pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
     pub gestures: crate::input::gestures::GestureState,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -319,6 +328,7 @@ impl State {
             self.focus_topmost();
         }
         self.keep_lock_focus();
+        self.keep_lock_pointer();
     }
 }
 
@@ -531,6 +541,7 @@ impl Hecate {
             kde_decoration_state,
             layer_shell_state,
             session_lock_state,
+            session_lock_owner: None,
             shm_state,
             output_manager_state,
             dmabuf_state,
@@ -597,6 +608,8 @@ impl Hecate {
             transparent_holds: Vec::new(),
             mods_changed_pending: false,
             suppressed_buttons: Vec::new(),
+            private_keys: Vec::new(),
+            touch_points: Vec::new(),
             gestures: Default::default(),
             pending_mod_tap: None,
             reload_pending: false,

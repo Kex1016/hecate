@@ -451,20 +451,44 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        // Only one locker at a time: while the lock that holds the session is alive, a second
+        // request is refused (dropping the locker sends `finished`), or it could unlock the
+        // session from under the lock screen. A lock whose client died leaves the session
+        // locked, and then a new locker (the restarted shell) may take over.
+        if self.hecate.wm.is_locked()
+            && self
+                .hecate
+                .session_lock_owner
+                .as_ref()
+                .is_some_and(|l| l.is_alive())
+        {
+            tracing::warn!("refusing a second session lock while the session is locked");
+            return;
+        }
+        self.hecate.session_lock_owner = Some(confirmation.ext_session_lock().clone());
         // The desktop as it is now becomes the next login's splash.
         self.backend.with_renderer(|r| self.hecate.save_snapshots(r));
         self.hecate.wm.lock = crate::wm::LockState::Locked;
         self.overview_locked();
         // We render nothing but lock surfaces (or black) from now on, so confirm right away.
         confirmation.lock();
+        // A menu open when the lock comes on (an idle lock, Mod+L) holds a popup grab, which
+        // ignores `set_focus`: end it and dismiss its popups, or it keeps the keyboard.
+        self.end_grabs(None);
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         keyboard.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+        // The pointer, a pen and fingers already down still point at the hidden desktop.
+        self.lock_pointing_devices();
         self.hecate.queue_redraw_all();
     }
 
     fn unlock(&mut self) {
+        self.hecate.session_lock_owner = None;
         self.hecate.wm.unlock();
         self.focus_topmost();
+        // What is under the pointer gets it back, without waiting for it to move.
+        let pos = self.hecate.seat.get_pointer().unwrap().current_location();
+        self.warp_pointer(pos);
         self.hecate.queue_redraw_all();
     }
 
@@ -479,6 +503,7 @@ impl SessionLockHandler for State {
         surface.send_configure();
         let wl = surface.wl_surface().clone();
         self.hecate.wm.set_lock_surface(&output, surface);
+        self.keep_lock_pointer();
         if self.hecate.wm.focused_output.as_ref() == Some(&output) || self.hecate.wm.outputs().count() == 1 {
             let keyboard = self.hecate.seat.get_keyboard().unwrap();
             keyboard.set_focus(self, Some(wl), smithay::utils::SERIAL_COUNTER.next_serial());

@@ -120,6 +120,17 @@ impl State {
         let raw_code = keycode.raw();
         let inhibited = self.shortcuts_inhibited();
         let locked = self.hecate.wm.is_locked();
+        // What is typed on the lock screen or into an exclusive-keyboard layer surface (the
+        // polkit dialog) is a password: `hecate msg keys` gets nothing for it.
+        // A key pressed then stays private until its release, which can come after the unlock
+        // or after the dialog closed (R4 #18: the password's last key and Enter).
+        let held_private = !pressed && self.hecate.private_keys.contains(&raw_code);
+        let private = locked || self.keyboard_on_exclusive_layer() || held_private;
+        if pressed && private {
+            self.hecate.private_keys.push(raw_code);
+        } else if !pressed {
+            self.hecate.private_keys.retain(|k| *k != raw_code);
+        }
         let keybinds_enabled = self.hecate.keybinds_enabled;
         let mod_key = self.hecate.mod_key;
         let binds = self.hecate.binds.clone();
@@ -274,7 +285,7 @@ impl State {
             }
         };
 
-        if let Some(mut report) = key_report {
+        if let Some(mut report) = key_report.filter(|_| !private) {
             if let Some(KeyResult::Bind(value, _)) = &result {
                 report.fired = value
                     .action
