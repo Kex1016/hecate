@@ -294,3 +294,125 @@ fn border_tint_reads_back_by_name_or_hex() {
     tint(&mut f, json!("none"));
     assert_eq!(windows(&mut f)[0]["border_tint"], Value::Null);
 }
+
+/// A `key_stream` connection on its own socket, with the fixture's dispatch in between reads.
+struct KeyStream {
+    sock: UnixStream,
+    buf: Vec<u8>,
+    dir: std::path::PathBuf,
+}
+
+impl KeyStream {
+    fn open(f: &mut Fixture, name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("hecate-keys-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ipc.sock");
+        crate::ipc::IpcServer::listen(f.hecate(), path.clone()).unwrap();
+        let mut sock = UnixStream::connect(&path).unwrap();
+        sock.set_nonblocking(true).unwrap();
+        sock.write_all(b"\"key_stream\"\n").unwrap();
+        let mut stream = KeyStream {
+            sock,
+            buf: Vec::new(),
+            dir,
+        };
+        assert_eq!(stream.next(f), Some(json!({"ok": {}})));
+        stream
+    }
+
+    /// The next line, or None once `f` has dispatched a while with nothing arriving.
+    fn next(&mut self, f: &mut Fixture) -> Option<Value> {
+        for _ in 0..200 {
+            f.dispatch();
+            let mut chunk = [0u8; 65536];
+            if let Ok(n) = self.sock.read(&mut chunk) {
+                self.buf.extend_from_slice(&chunk[..n]);
+            }
+            if let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.buf.drain(..=pos).collect();
+                return Some(serde_json::from_slice(&line).unwrap());
+            }
+        }
+        None
+    }
+}
+
+impl Drop for KeyStream {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn type_a(f: &mut Fixture) {
+    use smithay::backend::input::{InputTime, KeyState};
+    // xkb keycode: evdev 30 + 8.
+    let a: u32 = 30 + 8;
+    f.hecate()
+        .handle_key(a.into(), KeyState::Pressed, InputTime::now());
+    f.hecate()
+        .handle_key(a.into(), KeyState::Released, InputTime::now());
+}
+
+/// R4 #2: `hecate msg keys` must not log the unlock password.
+#[test]
+fn key_stream_reports_nothing_while_locked() {
+    let (mut f, _) = setup();
+    let mut keys = KeyStream::open(&mut f, "locked");
+    type_a(&mut f);
+    let press = keys.next(&mut f).expect("a key report while unlocked");
+    assert_eq!(press["keysym"], "a");
+    assert_eq!(keys.next(&mut f).unwrap()["pressed"], false);
+
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    for _ in 0..3 {
+        type_a(&mut f);
+    }
+    assert_eq!(keys.next(&mut f), None, "no key report while locked");
+}
+
+/// R4 #2: nor the admin password typed into the polkit dialog.
+#[test]
+fn key_stream_reports_nothing_while_an_exclusive_layer_has_the_keyboard() {
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
+
+    let (mut f, id) = setup();
+    let mut keys = KeyStream::open(&mut f, "polkit");
+    let layer = f
+        .client(id)
+        .create_layer(None, Layer::Overlay, "hecate-shell:polkit");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(super::client::LayerConfigureProps {
+        size: Some((600, 400)),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color([0, 0, 255, 255]);
+    layer.set_size(600, 400);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert!(f.hecate().keyboard_on_exclusive_layer());
+
+    type_a(&mut f);
+    assert_eq!(
+        keys.next(&mut f),
+        None,
+        "no key report while the dialog has the keyboard"
+    );
+
+    // The dialog closes: keys are reported again.
+    let layer = f.client(id).layer(&surface);
+    layer.attach_null();
+    layer.commit();
+    f.double_roundtrip(id);
+    assert!(!f.hecate().keyboard_on_exclusive_layer());
+    type_a(&mut f);
+    assert_eq!(keys.next(&mut f).expect("reported again")["keysym"], "a");
+}

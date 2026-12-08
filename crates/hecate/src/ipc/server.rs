@@ -53,6 +53,19 @@ impl IpcServer {
             std::env::var("XDG_RUNTIME_DIR").map_err(|_| anyhow::anyhow!("XDG_RUNTIME_DIR is not set"))?;
         let display = state.hecate.socket_name.clone().unwrap_or_else(|| "none".into());
         let path = PathBuf::from(ipc::socket_path(&runtime, &display, std::process::id()));
+        Self::listen(state, path.clone())?;
+        let path_str = path.to_string_lossy().into_owned();
+        crate::utils::set_child_env(ipc::SOCKET_ENV, Some(&path_str));
+        // SAFETY: set during startup before other threads read the environment.
+        unsafe {
+            std::env::set_var(ipc::SOCKET_ENV, &path_str);
+        }
+        tracing::info!("IPC socket at {path_str}");
+        Ok(())
+    }
+
+    /// Bind the socket at `path` and serve it, without exporting it.
+    pub(crate) fn listen(state: &mut State, path: PathBuf) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
@@ -79,14 +92,6 @@ impl IpcServer {
                 },
             )
             .map_err(|e| anyhow::anyhow!("inserting IPC listener: {e}"))?;
-
-        let path_str = path.to_string_lossy().into_owned();
-        crate::utils::set_child_env(ipc::SOCKET_ENV, Some(&path_str));
-        // SAFETY: set during startup before other threads read the environment.
-        unsafe {
-            std::env::set_var(ipc::SOCKET_ENV, &path_str);
-        }
-        tracing::info!("IPC socket at {path_str}");
         state.hecate.ipc = Some(IpcServer {
             path,
             next_id: 1,

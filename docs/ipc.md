@@ -61,7 +61,7 @@ debugging.
 | `{"debug": {"overlay": "damage", "enable": true}}` | visual debug overlays |
 | `{"log_level": "debug"}`  | runtime log verbosity |
 | `{"output": {"name": ..., "mode" \| "scale" \| "transform" \| "position" \| "power": ...}}` | runtime output change, not persisted |
-| `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`) |
+| `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`); none while the session is locked or an exclusive-keyboard layer surface has the keyboard |
 | `"event_stream"`          | switches the connection to an event stream (below) |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
