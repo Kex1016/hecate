@@ -587,7 +587,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             "systemd-run --collect --unit e2e-pkcheck sh -c "
             + shlex.quote(
-                f"pkcheck --action-id org.freedesktop.policykit.exec --process {pid} "
+                f"${pkgs.polkit.bin}/bin/pkcheck --action-id org.freedesktop.policykit.exec --process {pid} "
                 "--allow-user-interaction; echo $? > /tmp/e2e-pkcheck.rc"
             )
         )
