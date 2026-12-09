@@ -36,7 +36,9 @@ class BridgeProcess:
         env.pop("HECATE_CLAUDE_SOCKET", None)
         env = dict(env, **(env_extra or {}))
         args = [sys.executable, BRIDGE, "--notify-send", FAKE_NOTIFY] + ([] if notify else ["--no-notify"]) + list(extra)
-        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        # Its own process group, so stop() also ends the notify-send stand-ins it started: one left
+        # behind by a killed bridge would still write into the notes while the runtime is removed.
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
         self.lines = queue.Queue()
         self.seen = []
         self.state = None
@@ -118,6 +120,10 @@ class BridgeProcess:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         self.proc.stdout.close()
 
 
