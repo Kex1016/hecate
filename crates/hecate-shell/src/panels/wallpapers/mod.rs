@@ -600,6 +600,14 @@ impl Panel for Wallpapers {
                 Task::none()
             }
             ("wallpapers", "setSortMode") => {
+                if !wp::SORT_MODES.contains(&call.str_arg(0)) {
+                    let why = format!(
+                        "unknown sort mode '{}' (one of {})",
+                        call.str_arg(0),
+                        wp::SORT_MODES.join(", ")
+                    );
+                    return Answer::Done(Err(why), Task::none());
+                }
                 common::set_config("wallpaperSelector.sortMode", call.str_arg(0).into());
                 if self.open {
                     let mode = call.str_arg(0).to_owned();

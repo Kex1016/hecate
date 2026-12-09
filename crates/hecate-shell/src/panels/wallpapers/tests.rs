@@ -88,3 +88,16 @@ fn the_binds_call_these_shortcuts() {
     assert!(binds.contains(r#""Mod+Ctrl+T" = trigger "wallpaperSelectorToggle";"#));
     assert!(binds.contains(r#""Mod+Ctrl+Alt+T" = trigger "wallpaperSelectorRandom";"#));
 }
+
+/// R5 #11: an unknown sort mode is refused before it is written to the config.
+#[test]
+fn set_sort_mode_takes_only_the_known_modes() {
+    let mut w = Wallpapers::default();
+    let call = crate::ipc::Call::new("wallpapers", "setSortMode", &["sideways"])
+        .check()
+        .unwrap();
+    match Panel::ipc(&mut w, &call, &ctx("wallpaper")) {
+        Answer::Done(Err(e), _) => assert!(e.contains("sideways") && e.contains("time_rev"), "{e}"),
+        _ => panic!("an unknown sort mode was taken"),
+    }
+}

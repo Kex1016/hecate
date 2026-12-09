@@ -271,8 +271,12 @@ pub fn seed() -> u64 {
     h.finish()
 }
 
-/// Set `path` as the main wallpaper (`Wallpapers.apply`).
+/// Set `path` as the main wallpaper (`Wallpapers.apply`). An empty path does nothing, as in
+/// the QML: it would clear the wallpaper (R5 #11).
 pub fn apply(path: &str) {
+    if path.is_empty() {
+        return;
+    }
     crate::panels::common::set_config("background.wallpaperPath", Value::String(path.to_owned()));
 }
 
