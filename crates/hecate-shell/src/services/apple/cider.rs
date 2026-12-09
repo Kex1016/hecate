@@ -25,12 +25,17 @@ use crate::services::mpris;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Track {
     pub id: String,
+    /// `playParams.kind`: `song` unless Cider says otherwise.
+    pub kind: String,
     pub name: String,
     pub artist: String,
     pub album: String,
     pub duration_ms: i64,
     pub in_library: bool,
+    pub in_favorites: bool,
     pub has_lyrics: bool,
+    /// Apple Music has time-synced lyrics for it.
+    pub synced: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -330,19 +335,26 @@ pub fn parse_now_playing(v: &Value) -> Option<(Track, f64, Option<bool>)> {
     if info.is_null() {
         return None;
     }
-    let id = info["playParams"]["id"]
-        .as_str()
-        .or_else(|| info["playParams"]["catalogId"].as_str())
-        .unwrap_or("")
-        .to_owned();
+    // `String(playParams.id ?? playParams.catalogId)`: either may be a number
+    let id = [&info["playParams"]["id"], &info["playParams"]["catalogId"]]
+        .into_iter()
+        .find_map(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default();
     let track = Track {
         id,
+        kind: info["playParams"]["kind"].as_str().unwrap_or("song").into(),
         name: info["name"].as_str().unwrap_or("").into(),
         artist: info["artistName"].as_str().unwrap_or("").into(),
         album: info["albumName"].as_str().unwrap_or("").into(),
         duration_ms: info["durationInMillis"].as_i64().unwrap_or(0),
         in_library: info["inLibrary"].as_bool().unwrap_or(false),
+        in_favorites: info["inFavorites"].as_bool().unwrap_or(false),
         has_lyrics: info["hasLyrics"].as_bool() != Some(false),
+        synced: info["hasTimeSyncedLyrics"].as_bool().unwrap_or(false),
     };
     let shuffle = info["shuffleMode"].as_i64().map(|m| m == 1);
     Some((track, info["currentPlaybackTime"].as_f64().unwrap_or(0.), shuffle))

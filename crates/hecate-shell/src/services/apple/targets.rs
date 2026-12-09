@@ -84,12 +84,15 @@ pub fn cider_status(s: &cider::State, now_ms: i64) -> Value {
         "status": s.status,
         "track": s.track.as_ref().map(|t| json!({
             "id": t.id,
+            "kind": t.kind,
             "name": t.name,
             "artist": t.artist,
             "album": t.album,
             "durationMs": t.duration_ms,
             "inLibrary": t.in_library,
+            "inFavorites": t.in_favorites,
             "hasLyrics": t.has_lyrics,
+            "synced": t.synced,
         })),
         "lyrics": s.lyrics_status,
         "line": line,
@@ -227,6 +230,22 @@ mod tests {
         assert_eq!(keys(&v), ["line", "lyrics", "open", "status", "track", "upNext"]);
         assert_eq!(v["line"], "la");
         assert_eq!(v["track"]["name"], "Song");
+        // the QML track's keys (R5 #12)
+        assert_eq!(
+            keys(&v["track"]),
+            [
+                "album",
+                "artist",
+                "durationMs",
+                "hasLyrics",
+                "id",
+                "inFavorites",
+                "inLibrary",
+                "kind",
+                "name",
+                "synced"
+            ]
+        );
         assert_eq!(cider_status(&cider::State::default(), 0)["track"], Value::Null);
     }
 }

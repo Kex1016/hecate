@@ -112,6 +112,18 @@ fn now_playing_gives_the_track_and_where_it_is() {
     let v = json!({"info": {"name": "x", "hasLyrics": false, "playParams": {"catalogId": "9"}}});
     let (t, _, shuffle) = parse_now_playing(&v).unwrap();
     assert_eq!((t.id.as_str(), t.has_lyrics, shuffle), ("9", false, None));
+    assert_eq!(
+        (t.kind.as_str(), t.in_favorites, t.synced),
+        ("song", false, false)
+    );
+    // the fields the QML track carried besides (R5 #12), and a numeric id
+    let v = json!({"info": {"name": "x", "inFavorites": true, "hasTimeSyncedLyrics": true,
+        "playParams": {"id": 1440, "kind": "musicVideo"}}});
+    let (t, _, _) = parse_now_playing(&v).unwrap();
+    assert_eq!(
+        (t.id.as_str(), t.kind.as_str(), t.in_favorites, t.synced),
+        ("1440", "musicVideo", true, true)
+    );
 }
 
 #[test]
