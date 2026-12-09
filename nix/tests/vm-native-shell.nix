@@ -658,7 +658,9 @@ pkgs.testers.runNixOSTest {
         for i, c in enumerate(["#26233a-#31748f", "#191724-#eb6f92", "#1f1d2e-#f6c177"]):
             sh(f"magick -size 640x360 gradient:'{c}' ~/Pictures/Wallpapers/wall-{i + 1}.png; touch -d '-{i + 1} hours' ~/Pictures/Wallpapers/wall-{i + 1}.png")
         # The selector opens only in wallpaper mode (`wallpaperSelector toggle`'s QML gate).
+        # (the widgets step left it on; run alone, it needs the picture that step makes)
         if sh(f"jq -r .background.mode {config_file}").strip() != "wallpaper":
+            sh("[ -f ~/wall.png ] || magick -size 1920x1080 gradient:'#26233a-#31748f' ~/wall.png")
             use("${shellConfig "free" "wallpaper"}", config_file)
             wallpaper_shown()
         base = frame()
