@@ -104,6 +104,13 @@ async fn read(path: String, source: String) -> Result<Vec<Paragraph>, String> {
     .map_err(|e| e.to_string())
 }
 
+/// [`read`], then the capture is removed: the panel keeps the picture it shows in memory.
+async fn read_once(path: String, source: String) -> Result<Vec<Paragraph>, String> {
+    let r = read(path.clone(), source).await;
+    let _ = tokio::fs::remove_file(&path).await;
+    r
+}
+
 /// Every paragraph through `trans`, four at a time; `None` where it failed.
 async fn translate_all(argvs: Vec<Vec<String>>) -> Vec<Option<String>> {
     use futures::StreamExt;
@@ -368,6 +375,10 @@ impl Panel for Translator {
         match message {
             Message::Captured(c, scale) => {
                 if self.phase != Phase::Capturing {
+                    // closed meanwhile: nothing reads it
+                    if let Some(c) = c {
+                        let _ = std::fs::remove_file(&c.path);
+                    }
                     return Task::none();
                 }
                 let Some(c) = c else {
@@ -390,7 +401,7 @@ impl Panel for Translator {
                     .and_then(|v| v.as_str())
                     .unwrap_or("auto")
                     .to_owned();
-                Task::perform(read(path, source), move |r| Message::Read(run, r))
+                Task::perform(read_once(path, source), move |r| Message::Read(run, r))
             }
             Message::Read(run, r) => {
                 if self.phase != Phase::Reading || run != self.run {
