@@ -241,11 +241,11 @@ pkgs.testers.runNixOSTest {
     t0 = time.monotonic()
 
     machine.wait_for_unit("multi-user.target")
-    machine.wait_for_unit("user@1000.service")
-    machine.succeed("loginctl enable-linger alice")
-
-    # alice's tty1 login: its logind session is the one the polkit agent registers for.
+    # alice's tty1 login: its logind session is the one the polkit agent registers for. Her user
+    # manager comes with it; `wait_for_unit` on it fails if it looks before the login starts it.
     machine.wait_until_succeeds("loginctl list-sessions --no-legend | grep -w alice | grep -q tty1", timeout=300)
+    machine.succeed("loginctl enable-linger alice")
+    machine.wait_until_succeeds("systemctl is-active user@1000.service", timeout=300)
     rows = [l.split() for l in machine.succeed("loginctl list-sessions --no-legend").splitlines()]
     session = next(r[0] for r in rows if "alice" in r and "tty1" in r)
     print(f"alice's tty1 session: {session}")
