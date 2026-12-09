@@ -164,8 +164,9 @@
               "overrideDerivation"
             ]
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          # The shell end to end: every panel driven and screenshotted (TCG: slow).
+          vm-native-shell = import ./nix/tests/vm-native-shell.nix { inherit self pkgs; };
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
-          vm-shell = import ./nix/tests/vm-shell.nix { inherit self pkgs home-manager; };
         }
       );
 
