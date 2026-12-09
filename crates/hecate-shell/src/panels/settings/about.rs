@@ -134,33 +134,9 @@ pub fn cakeos_status() -> Option<Value> {
         .or_else(|| Some(serde_json::json!({ "error": "Couldn't read the update check" })))
 }
 
-/// A script the QML shell ships: `$HECATE_SHELL_SCRIPTS`, the linked config, next to the QML
-/// IPC wrapper of the package, else the checkout.
+/// `scripts/<rel>` (see [`crate::scripts`]).
 pub fn script(rel: &str) -> String {
-    let mut candidates = Vec::new();
-    if let Ok(dir) = std::env::var("HECATE_SHELL_SCRIPTS") {
-        candidates.push(format!("{dir}/{rel}"));
-    }
-    let config = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
-    candidates.push(format!("{config}/quickshell/end4-pC/scripts/{rel}"));
-    if let Ok(ipc) = std::env::var(crate::ipc::client::QML_IPC_ENV)
-        && let Some(bin) = std::path::Path::new(&ipc).parent()
-    {
-        candidates.push(format!(
-            "{}/share/hecate-shell/end4-pC/scripts/{rel}",
-            bin.parent().unwrap_or(bin).display()
-        ));
-    }
-    candidates.push(format!(
-        "{}/../../shell/end4-pC/scripts/{rel}",
-        env!("CARGO_MANIFEST_DIR")
-    ));
-    candidates
-        .iter()
-        .find(|c| std::path::Path::new(c).exists())
-        .cloned()
-        .unwrap_or_else(|| candidates[0].clone())
+    crate::scripts::path(rel).display().to_string()
 }
 
 /// `Photos.openTerminal`: xdg-terminal-exec when there is one, else `apps.terminal` with the

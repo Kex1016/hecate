@@ -80,10 +80,10 @@ nearest stacking equivalent or dropped.
 
 ## shell (end-4 illogical-impulse)
 
-end-4 uses Hyprland `global` shortcuts (`quickshell:<name>`). On hecate
-each becomes a spawn of `hecate-shell msg shortcut trigger|press|release <name>`
-through the generic `shortcut` IPC target we add to the shell
-([shell.md](shell.md)); `hecate-shell msg shortcut list` prints every name.
+The profile comes from end-4's binds, which were Hyprland `global` shortcuts
+(`quickshell:<name>`). On hecate each is a spawn of
+`hecate-shell msg shortcut trigger|press|release <name>` through the shell's `shortcut`
+IPC target ([shell.md](shell.md)); `hecate-shell msg shortcut list` prints every name.
 Written below as `shell:<name>`. The profile lives in `nix/shell-binds.nix`
 and lands in the config as `shell_binds` (between the base binds and yours),
 so `hecate msg binds` shows each bind's layer.
@@ -103,7 +103,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+J`                      | `shell:barToggle`                       |
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
 | `Mod+Ctrl+T` / `Mod+Ctrl+Alt+T` | `shell:wallpaperSelectorToggle` / `wallpaperSelectorRandom` |
-| `Mod+Escape`                 | `shell:settingsToggle` (end4-pC README) |
+| `Mod+Escape`                 | `shell:settingsToggle` (the settings dashboard) |
 | `Mod+L`                      | lock (`hecate-shell msg lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |
@@ -114,16 +114,16 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Shift+Q`                | `shell:regionAsk` (ask Claude about a region) |
 | `Mod+Shift+R`, `Mod+Alt+R`   | `shell:regionRecord`                    |
 | `Mod+Shift+C`                | `shell:regionPick` (colour picker)      |
-| `Mod+Ctrl+R`                 | restart both shells (`systemctl --user restart hecate-shell hecate-shell-qml`) |
+| `Mod+Ctrl+R`                 | restart the shell (`systemctl --user restart hecate-shell`) |
 | `Mod+Shift+N` / `B` / `P` / `M` | media next / previous / play-pause / mute |
 | `Mod+Alt+M`                  | mic mute                                |
 
 end-4's app launchers (`Mod+T`, `Mod+E`, `Mod+X`, `Mod+I`, ...)
 are left out of the shell profile; apps are personal.
 
-Not bound because end4-pC has no such shortcut: `Mod+Tab` (the workspace
-overview is off on hecate for now), `Mod+Slash` (end4-pC dropped ii's cheat
-sheet; the keybind list in its settings reads `hecate msg -j binds`),
+Not bound, because the shell has no such shortcut: `Mod+Tab` (the workspace
+overview is off on hecate for now), ii's cheat sheet (the keybind list in the
+settings reads `hecate msg -j binds`; `Mod+Slash` is the Claude ask),
 `Mod+Ctrl+Shift+D` and `Mod+Ctrl+P`.
 
 ## overview

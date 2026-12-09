@@ -732,6 +732,34 @@ pub fn parse_repos(out: &str, dir: &str) -> Vec<Repo> {
     repos
 }
 
+/// The repos every minute (fetching every 30 minutes when `fetch` is on), sending a list only
+/// when it differs from the last one sent: the desk redraws on every message.
+pub fn repos_watch(dir: String, fetch: bool) -> impl futures::Stream<Item = Vec<Repo>> + use<> {
+    iced::stream::channel(
+        1,
+        async move |mut out: futures::channel::mpsc::Sender<Vec<Repo>>| {
+            use futures::SinkExt;
+            let mut last: Option<Vec<Repo>> = None;
+            let mut fetched = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let due = fetch && fetched.elapsed() >= std::time::Duration::from_secs(30 * 60);
+                if due {
+                    fetched = std::time::Instant::now();
+                }
+                let now = repos(dir.clone(), due).await;
+                if last.as_ref() == Some(&now) {
+                    continue;
+                }
+                last = Some(now.clone());
+                if out.send(now).await.is_err() {
+                    return;
+                }
+            }
+        },
+    )
+}
+
 /// The checkouts' status; `fetch` first fetches their remotes (never prompting).
 pub async fn repos(dir: String, fetch: bool) -> Vec<Repo> {
     if fetch {

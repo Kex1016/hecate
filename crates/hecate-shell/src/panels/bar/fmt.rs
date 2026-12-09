@@ -145,6 +145,17 @@ pub fn clock_format(format: &str, seconds: bool) -> String {
     }
 }
 
+/// `s` kept to its last `max` characters, `…` in front when cut (QML's `Text.ElideLeft`: the
+/// end of a path says the most).
+pub fn elide_left(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max || max == 0 {
+        return s.to_owned();
+    }
+    let tail: String = s.chars().skip(n - (max - 1)).collect();
+    format!("…{tail}")
+}
+
 /// Control characters and runs of white space become single spaces (`BarState.oneLine`).
 pub fn one_line(s: &str) -> String {
     s.split(|c: char| c.is_whitespace() || c.is_control())

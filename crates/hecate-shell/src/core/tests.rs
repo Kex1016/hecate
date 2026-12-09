@@ -14,15 +14,29 @@ use crate::config::Config;
 use crate::panels::{claude, launcher, lock, polkit, updater};
 use crate::services::polkit::{Prompt, Request, State, User};
 
-/// What every listener in `subscription` makes of `event`, as iced would hand it to them: on a
-/// lock surface, captured by the lock's key trap.
-fn deliver(subscription: iced::Subscription<Message>, event: &iced::Event) -> Vec<Message> {
+/// What every listener in `subscription` makes of `event` typed into `window`, as iced would
+/// hand it to them: on a lock surface, captured by the lock's key trap.
+fn deliver(
+    subscription: iced::Subscription<Message>,
+    window: window::Id,
+    event: &iced::Event,
+) -> Vec<Message> {
+    deliver_as(subscription, window, event, iced::event::Status::Captured)
+}
+
+/// [`deliver`] with the event's status: `Ignored` is a key no widget took (no field focused).
+fn deliver_as(
+    subscription: iced::Subscription<Message>,
+    window: window::Id,
+    event: &iced::Event,
+    status: iced::event::Status,
+) -> Vec<Message> {
     let mut out = Vec::new();
     for recipe in sub::into_recipes(subscription) {
         let input = futures::stream::iter([SubEvent::Interaction {
-            window: window::Id::unique(),
+            window,
             event: event.clone(),
-            status: iced::event::Status::Captured,
+            status,
         }])
         .boxed();
         out.extend(futures::executor::block_on(
@@ -109,11 +123,11 @@ fn keys() -> Vec<(&'static str, iced::Event)> {
     ]
 }
 
-/// Which panels (by index) get a message for `event`.
-fn reached(subs: Vec<iced::Subscription<Message>>, event: &iced::Event) -> Vec<usize> {
+/// Which panels (by index) get a message for `event` typed into `window`.
+fn reached(subs: Vec<iced::Subscription<Message>>, window: window::Id, event: &iced::Event) -> Vec<usize> {
     let mut reached: Vec<usize> = subs
         .into_iter()
-        .flat_map(|s| deliver(s, event))
+        .flat_map(|s| deliver(s, window, event))
         .filter_map(|m| match m {
             Message::Panel(i, _) => Some(i),
             _ => None,
@@ -124,37 +138,120 @@ fn reached(subs: Vec<iced::Subscription<Message>>, event: &iced::Event) -> Vec<u
     reached
 }
 
+/// One window per panel, as the core would have opened them.
+fn windows_for(panels: &[Box<dyn Erased>]) -> Vec<Vec<window::Id>> {
+    panels.iter().map(|_| vec![window::Id::unique()]).collect()
+}
+
 #[test]
 fn unlocked_the_open_panels_hear_their_keys() {
     let ctx = Ctx::new(Arc::new(Config::default()));
     let panels = open_panels(&ctx);
     let enabled = vec![true; panels.len()];
-    let subs = || key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None);
-    let reached_by = |name: &str| {
+    let windows = windows_for(&panels);
+    let subs = || key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows);
+    let reached_by = |name: &str, panel: usize| {
         let (_, event) = keys().into_iter().find(|(n, _)| *n == name).unwrap();
-        reached(subs(), &event)
+        reached(subs(), windows[panel][0], &event)
     };
-    assert!(reached_by("Ctrl+Enter").contains(&0), "the ask hears Ctrl+Enter");
-    assert!(reached_by("Delete").contains(&1), "the launcher hears Delete");
-    assert!(reached_by("Escape").contains(&2), "polkit hears Esc");
-    assert!(reached_by("Escape").contains(&3), "the updater hears Esc");
+    assert_eq!(reached_by("Ctrl+Enter", 0), [0], "the ask hears Ctrl+Enter");
+    assert_eq!(reached_by("Delete", 1), [1], "the launcher hears Delete");
+    assert_eq!(reached_by("Escape", 2), [2], "polkit hears Esc");
+    assert_eq!(reached_by("Escape", 3), [3], "the updater hears Esc");
 }
 
-/// R4 #3 and #5: keys typed on the lock screen reach no other panel.
+/// R5 #1: a key typed into one panel's window reaches no other panel.
+#[test]
+fn a_key_reaches_only_the_panel_whose_window_it_was_typed_into() {
+    let ctx = Ctx::new(Arc::new(Config::default()));
+    let panels = open_panels(&ctx);
+    let enabled = vec![true; panels.len()];
+    let windows = windows_for(&panels);
+    for (window, owned) in windows.iter().enumerate() {
+        for (name, event) in keys() {
+            let subs = key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows);
+            let reached = reached(subs, owned[0], &event);
+            assert!(
+                reached.iter().all(|&i| i == window),
+                "{name} in panel {window}'s window reached panels {reached:?}"
+            );
+        }
+    }
+    // A window nobody owns (closed meanwhile) gives its keys to nobody.
+    for (name, event) in keys() {
+        let subs = key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows);
+        let reached = reached(subs, window::Id::unique(), &event);
+        assert!(
+            reached.is_empty(),
+            "{name} in no panel's window reached {reached:?}"
+        );
+    }
+}
+
+/// R5 #1: a polkit password typed before its field has focus (no widget takes the keys) lands
+/// in neither the Claude ask's question nor the launcher's search, and its Enter presses
+/// nothing there. The same keys typed into the ask do reach it, so the test can fail.
+#[test]
+fn a_polkit_password_typed_before_its_field_has_focus_stays_in_polkit() {
+    let ctx = Ctx::new(Arc::new(Config::default()));
+    let panels = open_panels(&ctx);
+    let enabled = vec![true; panels.len()];
+    let windows = windows_for(&panels);
+    let mut typed: Vec<iced::Event> = "hunter2"
+        .chars()
+        .map(|c| press(Key::Character(c.to_string().into()), Modifiers::empty()))
+        .collect();
+    typed.push(press(Key::Named(key::Named::Enter), Modifiers::empty()));
+    let reached_in = |panel: usize, event: &iced::Event| {
+        let mut reached: Vec<usize> =
+            key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows)
+                .into_iter()
+                .flat_map(|s| deliver_as(s, windows[panel][0], event, iced::event::Status::Ignored))
+                .filter_map(|m| match m {
+                    Message::Panel(i, _) => Some(i),
+                    _ => None,
+                })
+                .collect();
+        reached.sort_unstable();
+        reached.dedup();
+        reached
+    };
+    for event in &typed {
+        let reached = reached_in(2, event);
+        assert!(
+            reached.iter().all(|&i| i == 2),
+            "{event:?} in polkit reached {reached:?}"
+        );
+    }
+    assert!(
+        reached_in(0, &typed[0]).contains(&0),
+        "the ask hears its own stray keys"
+    );
+    assert!(
+        reached_in(1, &typed[0]).contains(&1),
+        "the launcher hears its own stray keys"
+    );
+}
+
+/// R4 #3 and #5: keys typed on the lock screen, or into any other window while locked, reach
+/// no other panel.
 #[test]
 fn while_locked_no_panel_but_the_lock_hears_the_keyboard() {
     let ctx = Ctx::new(Arc::new(Config::default()));
     let panels = open_panels(&ctx);
     let enabled = vec![true; panels.len()];
+    let windows = windows_for(&panels);
     let owner = Some(panels.len() - 1);
     for phase in [LockPhase::Requested, LockPhase::Locked, LockPhase::Refused] {
-        for (name, event) in keys() {
-            let subs = key_subscriptions(&panels, &enabled, &ctx, phase, owner);
-            let reached = reached(subs, &event);
-            assert!(
-                reached.iter().all(|&i| Some(i) == owner),
-                "{name} while {phase:?} reached panels {reached:?}"
-            );
+        for owned in &windows {
+            for (name, event) in keys() {
+                let subs = key_subscriptions(&panels, &enabled, &ctx, phase, owner, &windows);
+                let reached = reached(subs, owned[0], &event);
+                assert!(
+                    reached.iter().all(|&i| Some(i) == owner),
+                    "{name} while {phase:?} reached panels {reached:?}"
+                );
+            }
         }
     }
 }

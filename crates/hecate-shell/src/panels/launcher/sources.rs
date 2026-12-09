@@ -8,6 +8,7 @@ use haiiro_iced::Ink;
 
 use super::apps::App;
 use super::matching::{self, Aliases, Mode, Searchable};
+use crate::services::apple::contacts::{self, Contact};
 
 /// What a row does on Enter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +132,8 @@ pub struct Inputs {
     pub excluded_sites: Vec<String>,
     /// Whether Claude's ask panel takes questions (`claude.enable`).
     pub claude_ready: bool,
+    /// The calendar accounts' contacts (`contacts.json`), read when the launcher opens.
+    pub contacts: Arc<Vec<Contact>>,
 }
 
 /// The symbols under the emoji grid.
@@ -543,6 +546,7 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
         });
     }
     out.extend(file_group(t, 3, inputs));
+    out.extend(contact_group(t, inputs));
 
     let mut actions = vec![];
     if matching::looks_like_math(t)
@@ -571,6 +575,46 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
         rows: actions,
     });
     out
+}
+
+/// Up to three contacts; Enter copies the number, or the e-mail when there is no number.
+fn contact_group(t: &str, inputs: &Inputs) -> Option<Group> {
+    let rows: Vec<Row> = contacts::search(&inputs.contacts, t, 3)
+        .into_iter()
+        .map(|c| {
+            let phone = c.phones.first().map_or("", |p| p.value.as_str());
+            let email = c.emails.first().map_or("", |e| e.value.as_str());
+            let copy = if phone.is_empty() { email } else { phone };
+            let key = if c.uid.is_empty() { &c.name } else { &c.uid };
+            Row::new(
+                format!("contact:{key}"),
+                c.name.clone(),
+                if copy.is_empty() {
+                    Act::Nothing
+                } else {
+                    Act::Copy(copy.to_owned())
+                },
+            )
+            .matched(t)
+            .meta(if c.account.is_empty() {
+                "contacts".to_owned()
+            } else {
+                format!("{} contacts", c.account.to_lowercase())
+            })
+            .hint(if !phone.is_empty() {
+                "copy number"
+            } else if !email.is_empty() {
+                "copy email"
+            } else {
+                ""
+            })
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Group {
+        name: "contacts".into(),
+        grid: false,
+        rows,
+    })
 }
 
 /// The groups' rows in display order, each with its group's index.
@@ -626,6 +670,25 @@ mod tests {
             Act::Url("https://duckduckgo.com/?q=fire%20-site%3Aquora.com".into())
         );
         assert!(groups("", &inputs()).is_empty());
+    }
+
+    #[test]
+    fn contacts_come_after_apps_and_copy_the_number() {
+        let mut i = inputs();
+        i.contacts = Arc::new(contacts::read(
+            r#"[{"uid": "1", "name": "Kovács Anna", "first": "Anna", "account": "iCloud",
+                 "phones": [{"type": "cell", "value": "+36 30 123 4567"}]},
+                {"uid": "2", "name": "Anna Kuro", "emails": [{"type": "home", "value": "a@k.org"}]}]"#,
+        ));
+        let g = groups("anna", &i);
+        let c = g.iter().find(|g| g.name == "contacts").unwrap();
+        assert_eq!(c.rows.len(), 2);
+        assert_eq!(c.rows[0].meta, "icloud contacts");
+        assert_eq!(c.rows[0].hint, "copy number");
+        assert_eq!(c.rows[0].act, Act::Copy("+36 30 123 4567".into()));
+        assert_eq!(c.rows[1].meta, "contacts");
+        assert_eq!(c.rows[1].hint, "copy email");
+        assert_eq!(g.last().unwrap().name, "actions");
     }
 
     #[test]

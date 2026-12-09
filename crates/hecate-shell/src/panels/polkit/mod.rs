@@ -3,15 +3,14 @@
 //! request: the password line, allow and deny. Enter allows, Esc denies, a click on the veil
 //! does nothing (it does not answer for you).
 //!
-//! The panel holds the service while it is switched on, so the native agent is the session's
-//! agent exactly when `polkit` is in `nativeShell.panels`; `services/PolkitService.qml` unloads
-//! its own agent then (polkitd takes one per session).
+//! The panel holds the service while it is switched on, so this is the session's polkit agent
+//! (polkitd takes one per session).
 
 use std::sync::Arc;
 
 use haiiro_iced::iced;
 use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput, hint};
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{column, container, row, stack};
 use iced::{Element, Length, Subscription, Task, event};
 
@@ -31,7 +30,7 @@ pub enum Message {
     Input(String),
     Allow,
     Deny,
-    Key(Key, bool),
+    Key(Key, Modifiers, bool),
     Closed,
 }
 
@@ -123,8 +122,8 @@ pub fn prompt_label(request: &Request) -> String {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
-            Some(Message::Key(key, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Some(Message::Key(key, modifiers, status == event::Status::Captured))
         }
         _ => None,
     }
@@ -181,9 +180,19 @@ impl Panel for Polkit {
             }
             Message::Allow => self.allow(),
             Message::Deny => self.deny(),
-            Message::Key(key, _) => match key {
+            Message::Key(key, mods, captured) => match key {
                 // the field leaves Esc alone
                 Key::Named(Named::Escape) => self.deny(),
+                // The field missed its focus (its surface came up late): it takes the key that
+                // slipped past it, and the focus (N16 bug 2).
+                _ if !captured && self.ready() => match common::stray_text(&key, mods) {
+                    Some(text) => {
+                        self.typed.push_str(&text);
+                        self.refused = false;
+                        common::focus(FIELD)
+                    }
+                    None => Task::none(),
+                },
                 _ => Task::none(),
             },
             Message::Closed => {

@@ -179,17 +179,17 @@ QT_QPA_PLATFORM = "wayland"
 "Mod+Shift+1" = { move_to_workspace = 1 }
 "XF86AudioRaiseVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "2%+", "-l", "1.5"], allow_when_locked = true }
 "Mod+Shift+Escape" = { action = "toggle_keybinds", allow_when_inhibited = true }
-# press/release pair and a modifier-only tap (end-4 style)
-"Super_L" = { on_press = { spawn = ["qs", "-c", "end4-pC", "ipc", "call", "shortcut", "press", "workspaceNumber"] }, on_release = { spawn = ["qs", "-c", "end4-pC", "ipc", "call", "shortcut", "release", "workspaceNumber"] }, transparent = true }
-"Super" = { tap = { spawn = ["qs", "-c", "end4-pC", "ipc", "call", "shortcut", "press", "searchToggleRelease"] } }
+# press/release pair (hold Super for workspace numbers) and a modifier-only tap
+"Super_L" = { on_press = { spawn = ["hecate-shell", "msg", "shortcut", "press", "workspaceNumber"] }, on_release = { spawn = ["hecate-shell", "msg", "shortcut", "release", "workspaceNumber"] }, transparent = true }
+"Super" = { tap = { spawn = ["hecate-shell", "msg", "shortcut", "trigger", "searchToggle"] } }
 
 [mouse_binds]
 "Mod+BTN_LEFT" = { action = "move", context = "window" }
 "Mod+BTN_RIGHT" = { action = "resize", context = "window" }
 
-# layer rules (the shell profile adds end-4's set; these are a sample)
+# layer rules (the shell profile adds its own, nix/shell-layer-rules.nix; these are a sample)
 [[layer_rules]]
-match = { namespace = "quickshell:.*" }
+match = { namespace = "^hecate-shell:.*" }
 blur = true                    # blur what's behind the surface (dual Kawase, see [blur])
 blur_popups = true
 ignore_alpha = 0.79            # only behind pixels more opaque than this (else the whole rect)
@@ -197,7 +197,7 @@ xray = true                    # blur only the wallpaper (background/bottom laye
                                # cheaper, and cached until the wallpaper changes
 
 [[layer_rules]]
-match = { namespace = "quickshell:background" }
+match = { namespace = "^hecate-shell:background$" }
 blur = false
 show_when_locked = true        # keep drawing it under the lock screen (no input reaches it);
                                # the shell's lock is its wallpaper layer seen through the lock.
@@ -205,7 +205,7 @@ show_when_locked = true        # keep drawing it under the lock screen (no input
                                # with no lock screen, the lock shows the blobs or black
 
 [[layer_rules]]
-match = { namespace = "quickshell:bar" }
+match = { namespace = "^hecate-shell:bar$" }
 animation = "slide"
 
 [[window_rules]]
@@ -367,7 +367,7 @@ Opening and closing are announced on the event stream as `OverviewChanged`
 
 ```nix
 wayland.windowManager.hecate = {
-  shell.enable = true;   # bundled end4-pC, adds the shell keybind profile
+  shell.enable = true;   # the bundled shell, and its keybind profile
   settings = {
     border = {
       width = 0;

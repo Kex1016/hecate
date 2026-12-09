@@ -1,12 +1,44 @@
-//! Freezing the screens: one `grim` capture per output (`TempScreenshotProcess`), at the paths
-//! the QML shell uses, then the content regions N6a's `find_regions` sees in it.
+//! Freezing the screens: one `grim` capture per output (`TempScreenshotProcess`), then the
+//! content regions N6a's `find_regions` sees in it.
+//!
+//! The captures go to a directory only the user can open, `$XDG_RUNTIME_DIR/hecate-shell/capture`
+//! (0700), not the QML shell's `/tmp/quickshell/media/screenshot`: another local user could
+//! create that first, then read every capture or point one at the user's files for `grim` to
+//! overwrite (R5 #7). Whoever takes a capture removes it when done.
+
+use std::path::{Path, PathBuf};
 
 use haiiro_iced::iced::widget::image;
 
 use super::geometry::Rect;
 use crate::services::images::regions::{Params, find_regions};
 
-pub const DIR: &str = "/tmp/quickshell/media/screenshot";
+/// Where the captures go: `$XDG_RUNTIME_DIR/hecate-shell/capture`, else under the cache.
+pub fn dir() -> PathBuf {
+    dir_in(
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn dir_in(runtime: Option<PathBuf>, cache: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    let base = runtime
+        .filter(|p| p.is_absolute())
+        .or_else(|| cache.filter(|p| p.is_absolute()))
+        .unwrap_or_else(|| home.unwrap_or_else(|| "/".into()).join(".cache"));
+    base.join("hecate-shell").join("capture")
+}
+
+/// Make `dir` (0700, whatever made it before).
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
 
 /// What to capture.
 #[derive(Debug, Clone)]
@@ -32,7 +64,7 @@ pub struct Capture {
 }
 
 pub fn path(output: &str) -> String {
-    format!("{DIR}/image-{output}.png")
+    dir().join(format!("image-{output}.png")).display().to_string()
 }
 
 /// Capture every output at once; a failed one is left out (and said so, as the QML shell).
@@ -50,7 +82,10 @@ pub async fn all(wants: Vec<Want>) -> Vec<Capture> {
 
 async fn one(want: Want) -> Option<Capture> {
     let path = path(&want.output);
-    let _ = tokio::fs::create_dir_all(DIR).await;
+    if let Err(e) = private_dir(&dir()) {
+        tracing::warn!("capture: {}: {e}", dir().display());
+        return None;
+    }
     // -l 0: no compression, so writing and reading it back is quick.
     let out = tokio::process::Command::new("grim")
         .args(["-l", "0", "-o", &want.output, &path])
@@ -102,4 +137,41 @@ fn decode(want: Want, path: String) -> Option<Capture> {
         px_height: ph,
         content,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_go_to_the_runtime_dir_else_the_cache() {
+        let p = |r: Option<&str>, c: Option<&str>| {
+            dir_in(r.map(Into::into), c.map(Into::into), Some("/home/kex".into()))
+        };
+        assert_eq!(
+            p(Some("/run/user/1000"), None),
+            PathBuf::from("/run/user/1000/hecate-shell/capture")
+        );
+        assert_eq!(
+            p(None, Some("/home/kex/.c")),
+            PathBuf::from("/home/kex/.c/hecate-shell/capture")
+        );
+        assert_eq!(
+            p(Some("relative"), None),
+            PathBuf::from("/home/kex/.cache/hecate-shell/capture")
+        );
+    }
+
+    #[test]
+    fn the_capture_dir_is_private_even_when_it_was_there_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("r5-capture-{}", std::process::id()));
+        let d = root.join("hecate-shell/capture");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&d).unwrap();
+        let mode = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(mode, 0o700);
+    }
 }

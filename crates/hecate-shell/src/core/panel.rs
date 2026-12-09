@@ -52,7 +52,7 @@ impl Ctx {
 pub enum Event {
     /// The config changed on disk (`Ctx::config` is already the new one).
     Config,
-    /// The panel was switched on (listed in `nativeShell.panels`) or off. Off is the last thing a
+    /// The panel was switched on or off (see [`super::panels`]). Off is the last thing a
     /// panel hears until it is switched on again; its surfaces close after.
     Enabled(bool),
     /// A compositor event (`Ctx::compositor` already has it folded in).
@@ -94,7 +94,7 @@ impl<M> Answer<M> {
 pub trait Panel: 'static {
     type Message: Clone + Debug + Send + 'static;
 
-    /// The name in `nativeShell.panels` (see [`super::panels::PANELS`]).
+    /// The panel's name (see [`super::panels::PANELS`]).
     fn name(&self) -> &'static str;
 
     /// Which surfaces it wants now. Called after every update.
@@ -140,10 +140,12 @@ pub trait Panel: 'static {
 
     /// Its keyboard listeners: `iced::event::listen_with` and `haiiro_iced::focus::listen`.
     /// They are kept apart from [`Panel::subscription`] because iced hands every window's keys
-    /// to every listener, the lock surfaces' too: the core subscribes to them only while the
-    /// panel may hear the keyboard. While the session is locked (from the request until the
-    /// unlock), that is the lock's owner alone, so nothing typed on the lock screen reaches
-    /// another panel (R4 #3, #5). Never listen to the keyboard in `subscription`.
+    /// to every listener, the lock surfaces' too. The core feeds them only the events of the
+    /// panel's own windows (its surfaces, its popups, and the lock surfaces while it holds the
+    /// lock), so a key typed into another panel never reaches it (R5 #1), and subscribes to them
+    /// only while the panel may hear the keyboard. While the session is locked (from the request
+    /// until the unlock), that is the lock's owner alone, so nothing typed on the lock screen
+    /// reaches another panel (R4 #3, #5). Never listen to the keyboard in `subscription`.
     fn keys(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
         Subscription::none()
     }
@@ -247,7 +249,8 @@ impl<P: Panel> Erased for P {
 
     fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage> {
         match message.downcast::<P::Message>() {
-            Some(m) => Panel::update(self, m, ctx).map(AnyMessage::new),
+            Some(m) => crate::panels::common::as_panel(Panel::name(self), || Panel::update(self, m, ctx))
+                .map(AnyMessage::new),
             None => {
                 tracing::error!("{}: a message of another panel's type", Panel::name(self));
                 Task::none()
@@ -260,7 +263,8 @@ impl<P: Panel> Erased for P {
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage> {
-        Panel::event(self, event, ctx).map(AnyMessage::new)
+        crate::panels::common::as_panel(Panel::name(self), || Panel::event(self, event, ctx))
+            .map(AnyMessage::new)
     }
 
     fn session_lock(&self) -> bool {
@@ -268,7 +272,8 @@ impl<P: Panel> Erased for P {
     }
 
     fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage> {
-        Panel::lock_event(self, event, ctx).map(AnyMessage::new)
+        crate::panels::common::as_panel(Panel::name(self), || Panel::lock_event(self, event, ctx))
+            .map(AnyMessage::new)
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
@@ -284,7 +289,7 @@ impl<P: Panel> Erased for P {
     }
 
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage> {
-        match Panel::ipc(self, call, ctx) {
+        match crate::panels::common::as_panel(Panel::name(self), || Panel::ipc(self, call, ctx)) {
             Answer::Pass => Answer::Pass,
             Answer::Done(r, task) => Answer::Done(r, task.map(AnyMessage::new)),
         }
@@ -295,6 +300,7 @@ impl<P: Panel> Erased for P {
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<AnyMessage> {
-        Panel::shortcut(self, name, pressed, ctx).map(AnyMessage::new)
+        crate::panels::common::as_panel(Panel::name(self), || Panel::shortcut(self, name, pressed, ctx))
+            .map(AnyMessage::new)
     }
 }

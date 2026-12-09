@@ -3,6 +3,10 @@
 Status: **draft, planning only**. No code yet. This document is the source of
 truth and gets edited in place as we iterate on the PR.
 
+Since then the bundled shell has become a native Rust shell (`crates/hecate-shell`), and the
+QML shell (end4-pC on QuickShell) this plan describes was removed. The shell parts below are
+the original plan; [shell.md](shell.md) describes the shell as it is.
+
 This repo is a **monorepo**: the hecate compositor plus a bundled desktop
 shell (illogical-impulse + end4-pC, patched for hecate) and the Nix flake
 that installs both.

@@ -98,6 +98,7 @@ pub const CATALOG: &[Entry] = &[
     e("icloudDrive", "iCloud Drive"),
     e("lyrics", "Lyrics"),
     e("queue", "Up next"),
+    e("applePhotos", "iCloud Photos"),
     c("claudeUsage", "Claude usage"),
     c("claudeSessions", "Claude sessions"),
     c("claudeBrief", "Brief"),

@@ -1,16 +1,19 @@
 //! `bar`: the 40px bar at the top of every output (`modules/ii/bar/`), on the haiiro kit.
 //!
 //! Left: the ☼ mark, the workspaces, the focused window. Centre: the clock and the date.
-//! Right: now playing, the tray, the keyboard layout, volume, network, battery, unread
-//! notifications. Resting the pointer on a segment opens its window under it after 250 ms
+//! Right: now playing, the tray, the updates count, the keyboard layout, Claude, volume,
+//! AirPods, network, battery, unread notifications. Resting the pointer on a segment opens its window under it after 250 ms
 //! (an xdg_popup on the bar); once one is open, moving along the bar swaps it at once; it closes
 //! 200 ms after the pointer leaves both. A click closes it and does the segment's action.
 //!
 //! IPC: the `bar` target (`toggle`, `open`, `close`) and the `barToggle`, `barOpen`, `barClose`
 //! and `workspaceNumber` (held Super spells out each workspace) shortcuts.
 //!
-//! Not ported yet (no native service): the updates count (N9's updater), the Claude segment
-//! (N11), the AirPods segment, the weather window and the power-profile chips.
+//! The updates count (`UpdatesCount.qml`) shows while updates wait; the Claude segment
+//! (`ClaudeSegment.qml`) while `claude.enable` and `claude.bridge.enable` are on; the AirPods
+//! segment (`AirPodsSegment.qml`) while AirPods are connected through librepods.
+//!
+//! Not ported: the weather window and the power-profile chips.
 
 pub mod fmt;
 pub mod resources;
@@ -32,6 +35,9 @@ use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{Anchor, LayerSize, LayerSpec, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::ipc::compositor;
+use crate::services::apple::{AirPods, airpods};
+use crate::services::claude::{Bridge, bridge};
+use crate::services::updates::{self, Updates};
 use crate::services::{self, Handle, audio, mpris, network, notifications, tray as tray_svc, upower};
 
 /// The bar's height and the 3px seam's.
@@ -50,7 +56,13 @@ pub enum Seg {
     /// A tray item's menu (right click).
     Menu(String),
     Kbd,
+    /// Updates waiting (`UpdatesCount.qml`).
+    Updates,
+    /// Claude's sessions (`ClaudeSegment.qml`).
+    Claude,
     Volume,
+    /// AirPods (`AirPodsSegment.qml`).
+    Pods,
     Network,
     Battery,
     Notify,
@@ -73,6 +85,11 @@ pub enum Message {
     Notes(Arc<notifications::State>),
     Mpris(Arc<mpris::State>),
     Tray(Arc<tray_svc::State>),
+    Updates(Arc<updates::State>),
+    Bridge(Arc<bridge::State>),
+    Pods(Arc<airpods::State>),
+    /// An AirPods noise mode chip.
+    Noise(String),
     Usage(Usage),
     /// The pointer moved on the bar of this output.
     Pointer(Option<String>, f32),
@@ -107,6 +124,9 @@ pub struct Bar {
     notes: Arc<notifications::State>,
     mpris: Arc<mpris::State>,
     tray: Arc<tray_svc::State>,
+    updates: Arc<updates::State>,
+    bridge: Arc<bridge::State>,
+    pods: Arc<airpods::State>,
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
@@ -141,6 +161,9 @@ impl Default for Bar {
             notes: Default::default(),
             mpris: Default::default(),
             tray: Default::default(),
+            updates: Default::default(),
+            bridge: Default::default(),
+            pods: Default::default(),
             icons: Default::default(),
             layouts: None,
             usage: None,
@@ -408,10 +431,27 @@ impl Bar {
                 .collect();
             right.push(kit::tray(slots));
         }
+        if self.updates.count > 0 {
+            right.push(self.segment(
+                output,
+                Seg::Updates,
+                text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
+            ));
+        }
         if let Some(l) = &self.layouts
             && let Some(name) = l.names.get(l.current_idx as usize)
         {
             right.push(self.segment(output, Seg::Kbd, text(Role::Body, layout_code(name))));
+        }
+        if bridge::wanted(cfg) {
+            let waiting = claude_waiting(&self.bridge);
+            let mut r = Row::new()
+                .spacing(8)
+                .push(text(Role::Body, "claude").ink(if waiting > 0 { Ink::Text } else { Ink::Muted }));
+            if waiting > 0 {
+                r = r.push(text(Role::Body, waiting.to_string()).ink(Ink::Gold));
+            }
+            right.push(self.segment(output, Seg::Claude, r));
         }
         if let Some(sink) = self.audio.sink() {
             let v = if sink.mute {
@@ -425,6 +465,24 @@ impl Bar {
                 kit::bar_value("vol", format!("{:.0}", sink.volume * 100.))
             };
             right.push(self.segment(output, Seg::Volume, v));
+        }
+        if self.pods.connected {
+            let level = self.pods.lower_bud();
+            right.push(
+                self.segment(
+                    output,
+                    Seg::Pods,
+                    row![
+                        text(Role::Body, "pods"),
+                        text(Role::Body, percent_or_dash(level, false)).ink(if (0..=20).contains(&level) {
+                            Ink::Love
+                        } else {
+                            Ink::Foam
+                        })
+                    ]
+                    .spacing(8),
+                ),
+            );
         }
         let (kind, value, up) = net_words(&self.network);
         right.push(
@@ -497,7 +555,13 @@ impl Bar {
                 let n = self.layouts.as_ref().map(|l| l.names.len()).unwrap_or(1).max(1);
                 (280., n as f32 * 26.)
             }
+            Seg::Updates => {
+                let n = self.updates.status.as_ref().map_or(0, |s| s.commits.len().min(6));
+                (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
+            }
+            Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
+            Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
             Seg::Battery => (300., 30. + 46.),
             Seg::Notify => {
@@ -723,6 +787,109 @@ impl Bar {
                 }
                 ("vol".into(), Ink::Pine, c.into())
             }
+            Seg::Updates => {
+                let u = &self.updates;
+                let mut c = Column::new();
+                let commits = u.status.as_ref().map(|s| &s.commits[..]).unwrap_or(&[]);
+                for commit in commits.iter().take(6) {
+                    c = c.push(
+                        row![
+                            text(Role::Body, commit.sha.chars().take(7).collect::<String>()).ink(Ink::Gold),
+                            text(Role::Body, commit.subject.clone())
+                                .truncate()
+                                .width(Length::Fill),
+                        ]
+                        .spacing(8),
+                    );
+                }
+                if !commits.is_empty() {
+                    c = c.push(Space::new().height(8));
+                }
+                c = c.push(
+                    text(Role::Caption, updates_words(u.count, u.cakeos))
+                        .ink(Ink::InkMuted)
+                        .width(Length::Fill),
+                );
+                let label = if u.cakeos { "git log" } else { "updates" };
+                (label.into(), Ink::Gold, c.into())
+            }
+            Seg::Claude => {
+                let live: Vec<&bridge::Session> = claude_live(&self.bridge).collect();
+                let mut c = Column::new().spacing(8);
+                if live.is_empty() {
+                    c = c.push(text(Role::Body, "no sessions running").ink(Ink::Muted));
+                }
+                for s in live.into_iter().take(5) {
+                    let name = [&s.dir, &s.name]
+                        .into_iter()
+                        .find(|n| !n.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| "claude".into());
+                    let ink = match s.state.as_str() {
+                        "waiting" => Ink::Gold,
+                        "working" => Ink::Iris,
+                        _ => Ink::Muted,
+                    };
+                    c = c.push(
+                        row![
+                            text(Role::Body, fmt::elide_left(&name, 28))
+                                .ink(Ink::Foam)
+                                .width(Length::Fill),
+                            text(Role::Body, s.state.clone()).ink(ink),
+                        ]
+                        .spacing(8),
+                    );
+                }
+                let tone = if claude_waiting(&self.bridge) > 0 {
+                    Ink::Gold
+                } else {
+                    Ink::Pine
+                };
+                ("claude: ~/sessions".into(), tone, c.into())
+            }
+            Seg::Pods => {
+                let p = &self.pods;
+                let mut c = Column::new().spacing(10);
+                if p.is_headset() {
+                    c = c.push(
+                        row![
+                            text(Role::Body, "battery"),
+                            text(Role::Body, percent_or_dash(p.headset, true)).ink(Ink::Foam),
+                        ]
+                        .spacing(8),
+                    );
+                } else {
+                    let side = |name: &'static str, v: i32, state: &str| {
+                        row![
+                            text(Role::Body, name).ink(if state == "out" { Ink::Muted } else { Ink::Text }),
+                            text(Role::Body, percent_or_dash(v, true)).ink(Ink::Foam),
+                        ]
+                        .spacing(8)
+                    };
+                    c = c.push(row![
+                        side("left", p.left, &p.left_state),
+                        Space::new().width(Length::Fill),
+                        side("right", p.right, &p.right_state),
+                        Space::new().width(Length::Fill),
+                        text(Role::Body, "case"),
+                        Space::new().width(8),
+                        text(Role::Body, percent_or_dash(p.case_level, true)).ink(Ink::Gold),
+                    ]);
+                }
+                let chips = airpods::MODES.iter().map(|(id, label, _)| {
+                    mouse_area(haiiro_iced::chip(*label, p.noise_mode == *id))
+                        .on_press(Message::Noise((*id).to_owned()))
+                        .interaction(mouse::Interaction::Pointer)
+                        .into()
+                });
+                c = c.push(Row::with_children(chips).spacing(8).wrap());
+                let label = if p.name.is_empty() {
+                    "airpods".to_owned()
+                } else {
+                    format!("airpods: {}", p.name.to_lowercase())
+                };
+                (label, Ink::Pine, c.into())
+            }
             Seg::Network => {
                 let n = &self.network;
                 let (kind, _, _) = net_words(n);
@@ -883,6 +1050,48 @@ pub fn layout_code(name: &str) -> String {
     lower.chars().take(2).collect()
 }
 
+/// `81`, or `81%` in a hover window; `—` for unknown (-1).
+pub fn percent_or_dash(v: i32, sign: bool) -> String {
+    match (v >= 0, sign) {
+        (true, true) => format!("{v}%"),
+        (true, false) => v.to_string(),
+        (false, _) => "—".into(),
+    }
+}
+
+/// The sessions the Claude segment counts (`Sessions.qml`): an ended one stays while it has a
+/// result to show.
+fn claude_listed(b: &bridge::State) -> impl Iterator<Item = &bridge::Session> {
+    b.sessions.iter().filter(|s| !s.ended || s.state == "done")
+}
+
+/// Sessions waiting for an answer: the segment's gold count.
+pub fn claude_waiting(b: &bridge::State) -> usize {
+    claude_listed(b).filter(|s| s.state == "waiting").count()
+}
+
+/// The sessions the hover window lists: those still running.
+fn claude_live(b: &bridge::State) -> impl Iterator<Item = &bridge::Session> {
+    b.sessions.iter().filter(|s| !s.ended)
+}
+
+/// The mode a click on the AirPods segment moves to: the next chip, `off` from an unknown one.
+pub fn next_noise_mode(current: &str) -> &'static str {
+    let i = airpods::MODES.iter().position(|(id, ..)| *id == current);
+    airpods::MODES[i.map_or(0, |i| (i + 1) % airpods::MODES.len())].0
+}
+
+/// The updates window's last line: `3 commits to install`.
+pub fn updates_words(count: i64, cakeos: bool) -> String {
+    let unit = match (cakeos, count == 1) {
+        (true, true) => "commit",
+        (true, false) => "commits",
+        (false, true) => "package",
+        (false, false) => "packages",
+    };
+    format!("{count} {unit} to install")
+}
+
 fn slider_line<'a>(name: &str, v: f32, muted: bool, target: audio::Target) -> Element<'a, Message> {
     let number = if muted {
         "mute".to_owned()
@@ -967,6 +1176,28 @@ impl Panel for Bar {
             }
             Message::Mpris(s) => self.mpris = s,
             Message::Tray(s) => self.tray = s,
+            Message::Updates(s) => {
+                if s.count == 0
+                    && matches!(
+                        self.popup,
+                        Some(Open {
+                            seg: Seg::Updates,
+                            ..
+                        })
+                    )
+                {
+                    self.close_popup();
+                }
+                self.updates = s
+            }
+            Message::Bridge(s) => self.bridge = s,
+            Message::Pods(s) => {
+                if !s.connected && matches!(self.popup, Some(Open { seg: Seg::Pods, .. })) {
+                    self.close_popup();
+                }
+                self.pods = s
+            }
+            Message::Noise(id) => Handle::<AirPods>::get().send(airpods::Command::SetNoise(id)),
             Message::Usage(u) => {
                 self.usage = Some(u);
                 if matches!(self.popup, Some(Open { seg: Seg::Logo, .. })) {
@@ -1148,7 +1379,7 @@ impl Panel for Bar {
             let left = 60 - self.now.second.min(59) as u64;
             Duration::from_secs(left.max(1))
         };
-        Subscription::batch([
+        let mut subs = vec![
             iced::time::every(tick).map(|_| Message::Tick),
             services::watch::<audio::Audio>(ctx).map(Message::Audio),
             services::watch::<network::Network>(ctx).map(Message::Network),
@@ -1156,7 +1387,17 @@ impl Panel for Bar {
             services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
             services::watch::<mpris::Mpris>(ctx).map(Message::Mpris),
             services::watch::<tray_svc::Tray>(ctx).map(Message::Tray),
-        ])
+        ];
+        if ctx.config.updates.enable_check {
+            subs.push(services::watch::<Updates>(ctx).map(Message::Updates));
+        }
+        if bridge::wanted(&ctx.config) {
+            subs.push(services::watch::<Bridge>(ctx).map(Message::Bridge));
+        }
+        if ctx.config.apple.airpods.enable {
+            subs.push(services::watch::<AirPods>(ctx).map(Message::Pods));
+        }
+        Subscription::batch(subs)
     }
 
     fn targets(&self) -> &'static [&'static str] {
@@ -1220,6 +1461,13 @@ impl Bar {
                 Task::none()
             }
             (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle"),
+            (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => call_shell("cakeosUpdater", "open"),
+            (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle"),
+            (Seg::Pods, mouse::Button::Left) => {
+                let next = next_noise_mode(&self.pods.noise_mode);
+                Handle::<AirPods>::get().send(airpods::Command::SetNoise(next.to_owned()));
+                Task::none()
+            }
             (Seg::Kbd, mouse::Button::Left) => {
                 hecate_action(serde_json::json!({ "switch_keyboard_layout": "next" }))
             }

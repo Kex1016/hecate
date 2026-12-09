@@ -149,3 +149,92 @@ fn no_unread_no_window() {
     let _ = bar.update(Message::Enter(None, Seg::Notify), &ctx);
     assert!(bar.hovered.is_none());
 }
+
+fn session(id: &str, state: &str, ended: bool) -> bridge::Session {
+    bridge::Session {
+        id: id.into(),
+        dir: format!("~/{id}"),
+        state: state.into(),
+        ended,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn claude_counts_the_sessions_that_wait() {
+    let b = bridge::State {
+        sessions: vec![
+            session("a", "waiting", false),
+            session("b", "working", false),
+            session("c", "waiting", false),
+            session("d", "waiting", true),
+            session("e", "done", true),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(claude_waiting(&b), 2, "an ended session doesn't wait");
+    let live: Vec<&str> = claude_live(&b).map(|s| s.id.as_str()).collect();
+    assert_eq!(live, ["a", "b", "c"]);
+}
+
+#[test]
+fn a_click_on_the_pods_moves_to_the_next_noise_mode() {
+    assert_eq!(next_noise_mode("off"), "anc");
+    assert_eq!(next_noise_mode("anc"), "transparency");
+    assert_eq!(next_noise_mode("adaptive"), "off");
+    assert_eq!(next_noise_mode(""), "off", "unknown starts at the first");
+    assert_eq!(percent_or_dash(81, false), "81");
+    assert_eq!(percent_or_dash(81, true), "81%");
+    assert_eq!(percent_or_dash(-1, true), "—");
+}
+
+#[test]
+fn updates_words_and_elided_dirs() {
+    assert_eq!(updates_words(1, true), "1 commit to install");
+    assert_eq!(updates_words(3, true), "3 commits to install");
+    assert_eq!(updates_words(1, false), "1 package to install");
+    assert_eq!(fmt::elide_left("~/src/hecate", 20), "~/src/hecate");
+    assert_eq!(fmt::elide_left("~/src/hecate", 6), "…ecate");
+}
+
+/// The segments show by the QML's rules: updates while some wait, Claude while it is on,
+/// AirPods while connected; each hover window has a size.
+#[test]
+fn the_three_segments_show_by_their_rules() {
+    let mut cfg = crate::config::Config::default();
+    let ctx = Ctx::new(Arc::new(cfg.clone()));
+    let mut bar = Bar::default();
+    assert!(!bar.pods.connected && bar.updates.count == 0);
+    assert!(!bridge::wanted(&ctx.config), "Claude is off by default");
+    cfg.claude.enable = true;
+    assert!(bridge::wanted(&cfg));
+    bar.updates = Arc::new(updates::State {
+        available: true,
+        cakeos: true,
+        count: 2,
+        status: None,
+    });
+    let _ = Panel::update(
+        &mut bar,
+        Message::Pods(Arc::new(airpods::State {
+            connected: true,
+            left: 80,
+            right: 18,
+            ..Default::default()
+        })),
+        &ctx,
+    );
+    assert_eq!(bar.pods.lower_bud(), 18);
+    for seg in [Seg::Updates, Seg::Claude, Seg::Pods] {
+        let (w, h) = bar.popup_size(&seg);
+        assert!(w > 0. && h > 40., "{seg:?}");
+    }
+    // AirPods gone: their window closes
+    bar.popup = Some(Open {
+        output: None,
+        seg: Seg::Pods,
+        x: 0.,
+    });
+    let _ = Panel::update(&mut bar, Message::Pods(Arc::new(airpods::State::default())), &ctx);
+    assert!(bar.popup.is_none());
+}

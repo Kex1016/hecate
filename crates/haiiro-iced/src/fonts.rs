@@ -8,7 +8,7 @@
 //! 2. `HAIIRO_FONTS_DIR` as it was when the crate was built (a Nix build sets it to the
 //!    `haiiro-fonts` store path, so the binary finds its fonts by itself),
 //! 3. `fonts/` under each of `$XDG_DATA_DIRS` (a system with `haiiro-fonts` installed),
-//! 4. the copies in this repository (`shell/end4-pC/assets/fonts/haiiro`), for `cargo run`.
+//! 4. the copies in this repository (`resources/fonts/haiiro`), for `cargo run`.
 //!
 //! Hand them to iced before the first frame: [`crate::app`] does, or add them yourself with
 //! `.font(..)` for each of [`files`]. A glyph the VGA face lacks comes from Unifont, which is
@@ -86,7 +86,7 @@ pub fn dirs() -> Vec<PathBuf> {
             .filter(|d| !d.is_empty())
             .map(|d| Path::new(d).join("fonts")),
     );
-    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell/end4-pC/assets/fonts/haiiro"));
+    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/fonts/haiiro"));
     out
 }
 

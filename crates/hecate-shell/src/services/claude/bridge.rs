@@ -132,37 +132,9 @@ pub fn wanted(config: &Config) -> bool {
     config.claude.enable && config.claude.bridge.enable
 }
 
-/// Where the shell's scripts are: `$HECATE_SHELL_SCRIPTS`, the linked config, next to the QML
-/// IPC wrapper of the package, else the checkout.
+/// `scripts/<rel>` (see [`crate::scripts`]).
 pub fn script(rel: &str) -> PathBuf {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::var("HECATE_SHELL_SCRIPTS") {
-        candidates.push(PathBuf::from(dir).join(rel));
-    }
-    let config = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
-    candidates.push(PathBuf::from(format!(
-        "{config}/quickshell/end4-pC/scripts/{rel}"
-    )));
-    if let Ok(ipc) = std::env::var(crate::ipc::client::QML_IPC_ENV)
-        && let Some(bin) = std::path::Path::new(&ipc).parent()
-    {
-        candidates.push(
-            bin.parent()
-                .unwrap_or(bin)
-                .join("share/hecate-shell/end4-pC/scripts")
-                .join(rel),
-        );
-    }
-    candidates.push(PathBuf::from(format!(
-        "{}/../../shell/end4-pC/scripts/{rel}",
-        env!("CARGO_MANIFEST_DIR")
-    )));
-    candidates
-        .iter()
-        .find(|c| c.exists())
-        .cloned()
-        .unwrap_or_else(|| candidates.swap_remove(0))
+    crate::scripts::path(rel)
 }
 
 /// One line from the bridge folded into the state. Returns the line's type for the caller's

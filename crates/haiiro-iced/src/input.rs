@@ -706,6 +706,9 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
             probe.right = self.right;
             probe.value = value.clone();
             probe.follow(state, text);
+            // The next event of this batch builds on it: a busy app gets several keys before
+            // its next `view`, and each one starting from the old value kept only the last.
+            self.value.clone_from(&value);
             if let Some(f) = &self.on_input {
                 shell.publish(f(value));
             }
@@ -1005,4 +1008,81 @@ pub fn area_with_meta<'a, M: Clone + 'a>(
     ]
     .width(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::keyboard::key::{NativeCode, Physical};
+    use iced::keyboard::{Location, Modifiers};
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Input(String),
+        Submit,
+    }
+
+    fn press(key: Key, text: Option<&str>) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    /// Events the runtime hands over in one batch, to the same widget (no `view` in between).
+    fn batch(field: &mut TextInput<'_, Msg>, events: &[Event]) -> Vec<Msg> {
+        let renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            iced::Font::default(),
+            iced::Pixels(16.),
+        ));
+        let mut tree = Tree::new(&*field as &dyn Widget<Msg, iced::Theme, Renderer>);
+        tree.state.downcast_mut::<State>().focused = true;
+        let node = field.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(400., 100.)),
+        );
+        let mut messages = vec![];
+        let mut shell = Shell::new(&mut messages);
+        let mut clipboard = iced::advanced::clipboard::Null;
+        for event in events {
+            field.update(
+                &mut tree,
+                event,
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &renderer,
+                &mut clipboard,
+                &mut shell,
+                &Rectangle::with_size(Size::new(400., 100.)),
+            );
+        }
+        messages
+    }
+
+    /// A busy app gets several keys at once: each builds on the one before, as iced's own
+    /// field does, rather than on the value of the last `view` (which kept only the last key,
+    /// and the polkit dialog sent "g" for "wrong" under TCG).
+    #[test]
+    fn keys_in_one_batch_all_type() {
+        let mut field = TextInput::new("")
+            .on_input(Msg::Input)
+            .on_submit(Msg::Submit)
+            .secret();
+        let mut events: Vec<Event> = "wrong"
+            .chars()
+            .map(|c| press(Key::Character(c.to_string().into()), Some(&c.to_string())))
+            .collect();
+        events.push(press(Key::Named(Named::Backspace), None));
+        events.push(press(Key::Named(Named::Enter), None));
+        let messages = batch(&mut field, &events);
+        let typed: Vec<&Msg> = messages.iter().filter(|m| matches!(m, Msg::Input(_))).collect();
+        assert_eq!(typed.last(), Some(&&Msg::Input("wron".into())), "{messages:?}");
+        assert_eq!(messages.last(), Some(&Msg::Submit));
+    }
 }

@@ -1,12 +1,11 @@
 //! Claude: the sessions panel with its permission toasts and the gold border on waiting
 //! terminals (`claudeSessions`, the QML `Sessions`), and the ask panel (`claudeAsk`, the QML
 //! `AskPanel`). What they run on is in `services/claude`; the Python hook bridge stays.
-//!
-//! Not ported here: `appleCards` (the launcher's calendar and music cards) needs the calendar
-//! and Cider services, which no native task owns yet. It stays QML while its name is not in
-//! `nativeShell.panels`. `claudeFailToast` is `fail_toast`.
+//! `claudeFailToast` is `fail_toast`, `appleCards` (the launcher's calendar and music cards,
+//! and the note before an event) is `cards`.
 
 pub mod ask;
+pub mod cards;
 pub mod fail_toast;
 pub mod format;
 pub mod sessions;
@@ -16,6 +15,7 @@ pub mod toasts;
 use std::process::{Command, Stdio};
 
 pub use ask::ClaudeAsk;
+pub use cards::AppleCards;
 pub use fail_toast::ClaudeFailToast;
 pub use sessions::ClaudeSessions;
 

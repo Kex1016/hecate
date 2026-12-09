@@ -3,10 +3,10 @@
 //! ```text
 //! hecate-shell                         run the shell
 //! hecate-shell msg <target> <fn> [args...]
-//!                                      call the shell (native first, then the QML shell)
-//! hecate-shell msg --targets           list the old IPC targets and their functions
+//!                                      call the running shell
+//! hecate-shell msg --targets           list the IPC targets and their functions
 //! hecate-shell msg --native            list the targets the running native shell answers
-//! hecate-shell panels                  list the names `nativeShell.panels` takes
+//! hecate-shell panels                  list the panels (and what HECATE_SHELL_PANELS takes)
 //! hecate-shell greeter                 hecate-greetd's login screen (hecate-greetd starts it)
 //! hecate-shell config path|check [file]|schema|get <key>|set <key> <value>
 //! ```
@@ -65,8 +65,8 @@ fn main() -> ExitCode {
         }
         ["msg", ..] => fail(USAGE),
         ["panels"] => {
-            for p in panels::PANELS.iter().chain(panels::NATIVE_ONLY) {
-                println!("{:<18} {:<8} {}", p.name, p.task, p.qml);
+            for p in panels::PANELS.iter().chain(panels::OTHER) {
+                println!("{:<18} {}", p.name, p.what);
             }
             ExitCode::SUCCESS
         }

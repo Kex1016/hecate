@@ -79,6 +79,8 @@ section! {
         lock: Lock = Lock::default(),
         notifications: Notifications = Notifications::default(),
         osd: Osd = Osd::default(),
+        /// The wallpaper picker (wallpaper mode).
+        wallpaper_selector: WallpaperSelector = WallpaperSelector::default(),
         // ── panels ──
         launcher: Launcher = Launcher::default(),
         search: Search = Search::default(),
@@ -97,19 +99,6 @@ section! {
         repos: Repos = Repos::default(),
         // ── login screen ──
         greeter: Greeter = Greeter::default(),
-        // ── the move to the native shell ──
-        /// Which panels the native shell draws; the QML shell skips them. (`native` is a
-        /// reserved word in QML, so the key is `nativeShell`.)
-        native_shell: NativeShell = NativeShell::default(),
-    }
-}
-
-section! {
-    /// The per-panel switch between the QML shell and the native one.
-    pub struct NativeShell {
-        /// Panel names (`hecate-shell msg --panels` lists them). A listed panel is drawn by
-        /// the native shell and skipped by the QML shell; the rest stay in QML.
-        panels: Vec<String> = Vec::new(),
     }
 }
 
@@ -345,6 +334,16 @@ section! {
         album: String = String::new(),
         clock: DesktopClock = DesktopClock::default(),
         widgets: DesktopWidgets = DesktopWidgets::default(),
+    }
+}
+
+section! {
+    pub struct WallpaperSelector {
+        /// Close the picker once a picture is set.
+        close_after_selection: bool = true,
+        /// "custom" (dragged into an order, `wallpaper_order.json`), "name", "name_rev",
+        /// "time", "time_rev", "size" or "size_rev".
+        sort_mode: String = s("time"),
     }
 }
 

@@ -135,3 +135,13 @@ fn keys_that_slip_past_the_field_are_typed() {
     );
     assert_eq!(l.query, "k v");
 }
+
+/// R5 #4: text that reads like an option (`-i=<file>` reads a local file) is only ever text.
+#[test]
+fn translated_text_comes_after_the_end_of_options() {
+    let argv = translate_argv(&ctx(), "-i=/home/kex/.ssh/id_ed25519");
+    let n = argv.len();
+    assert_eq!(argv[n - 2], "--");
+    assert_eq!(argv[n - 1], "-i=/home/kex/.ssh/id_ed25519");
+    assert_eq!(argv.iter().filter(|a| *a == "--").count(), 1);
+}

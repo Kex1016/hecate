@@ -11,8 +11,8 @@
 //! Keys, as in the QML: ↑ ↓ move, → or Enter goes into a page, ← or Esc comes back to the
 //! rail, Tab swaps home and settings, typing anywhere searches.
 
-mod about;
-mod calendars;
+pub(crate) mod about;
+pub(crate) mod calendars;
 mod hecate;
 mod home;
 mod items;

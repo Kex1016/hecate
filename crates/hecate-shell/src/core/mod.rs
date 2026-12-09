@@ -34,7 +34,7 @@ use crate::ipc::{Request, Response, compositor};
 use panel::{Answer, AnyMessage, Ctx, Erased, Event, LockEvent};
 use surfaces::{Kind, Placed, Step, SurfaceKey};
 
-/// Overrides `nativeShell.panels` (comma-separated), for demo runs and tests.
+/// The panels to run, comma-separated, instead of all of them: demo runs and tests.
 pub const PANELS_ENV: &str = "HECATE_SHELL_PANELS";
 
 #[to_exwlshell_message]
@@ -56,8 +56,8 @@ pub enum Message {
 pub struct Options {
     pub config: PathBuf,
     pub socket: PathBuf,
-    /// The panels switched on, over `$HECATE_SHELL_PANELS` and the config (`hecate-shell
-    /// greeter` runs the greeter alone).
+    /// The panels switched on, over `$HECATE_SHELL_PANELS` (`hecate-shell greeter` runs the
+    /// greeter alone). `None`: every panel but the probe and the greeter.
     pub panels: Option<Vec<String>>,
 }
 
@@ -267,28 +267,28 @@ impl Shell {
         (shell, task)
     }
 
-    /// The names switched on: `$HECATE_SHELL_PANELS`, else the config's `nativeShell.panels`.
-    fn wanted_names(&self) -> Vec<String> {
-        self.panels_override
-            .clone()
-            .unwrap_or_else(|| self.ctx.config.native_shell.panels.clone())
-    }
-
-    /// Switch panels on and off to match the config. Unknown names are logged once per load.
+    /// Switch panels on and off to match the run: all of them unless a list was given. Unknown
+    /// names in a list are logged.
     fn apply_enabled(&mut self) -> Task<Message> {
-        let names = self.wanted_names();
-        for n in &names {
-            if !panels::known(n) {
-                tracing::warn!("nativeShell.panels: unknown panel {n:?}");
+        if let Some(names) = &self.panels_override {
+            for n in names {
+                if !panels::known(n) {
+                    tracing::warn!("unknown panel {n:?}");
+                }
             }
         }
         let mut tasks = Vec::new();
         for i in 0..self.panels.len() {
-            // The panel that holds the lock stays on until it unlocks: switching it off must not
-            // be a way to unlock without it.
-            let on = names.iter().any(|n| n == self.panels[i].name()) || self.lock_owner == Some(i);
+            let name = self.panels[i].name();
+            let listed = match &self.panels_override {
+                Some(names) => names.iter().any(|n| n == name),
+                None => !panels::off_by_default(name),
+            };
+            // The panel that holds the lock stays on until it unlocks: nothing may be a way to
+            // unlock without it.
+            let on = listed || self.lock_owner == Some(i);
             if on != self.enabled[i] {
-                tracing::info!("{}: {}", self.panels[i].name(), if on { "native" } else { "off" });
+                tracing::info!("{name}: {}", if on { "on" } else { "off" });
                 self.enabled[i] = on;
                 self.touched.panel(i);
                 let task = self.panels[i].event(&Event::Enabled(on), &self.ctx);
@@ -691,6 +691,8 @@ impl Shell {
             .iter()
             .map(|(k, o)| (k.clone(), o.placed.clone()))
             .collect();
+        // a field focus asked by a panel that closed stops trying (R5 #6)
+        crate::panels::common::focus_settle(|name| !wanted.iter().any(|(n, s)| *n == name && !s.is_empty()));
         let steps = surfaces::plan(&current, &placed);
         let tasks: Vec<Task<Message>> = steps.into_iter().filter_map(|s| self.step(s)).collect();
         Task::batch(tasks)
@@ -859,23 +861,109 @@ impl Shell {
     }
 
     fn key_subscriptions(&self) -> Vec<Subscription<Message>> {
-        key_subscriptions(&self.panels, &self.enabled, &self.ctx, self.lock, self.lock_owner)
+        let windows: Vec<Vec<Id>> = (0..self.panels.len()).map(|i| self.windows_of(i)).collect();
+        key_subscriptions(
+            &self.panels,
+            &self.enabled,
+            &self.ctx,
+            self.lock,
+            self.lock_owner,
+            &windows,
+        )
+    }
+
+    /// The windows panel `i` owns, sorted: its layer surfaces and popups, and the lock
+    /// surfaces while it holds the lock.
+    fn windows_of(&self, i: usize) -> Vec<Id> {
+        let name = self.panels[i].name();
+        let mut ids: Vec<Id> = self
+            .by_id
+            .iter()
+            .filter(|(_, key)| key.panel == name)
+            .map(|(id, _)| *id)
+            .collect();
+        if self.lock_owner == Some(i) {
+            ids.extend(self.lock_windows.keys().copied());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 }
 
 /// The keyboard listeners ([`panel::Panel::keys`]) of the enabled panels that may hear the
-/// keyboard now ([`hears_keys`]).
+/// keyboard now ([`hears_keys`]), each fed only the events of the windows that panel owns
+/// (`windows[i]`, [`OwnWindows`]).
 fn key_subscriptions(
     panels: &[Box<dyn Erased>],
     enabled: &[bool],
     ctx: &Ctx,
     lock: LockPhase,
     owner: Option<usize>,
+    windows: &[Vec<Id>],
 ) -> Vec<Subscription<Message>> {
     (0..panels.len())
         .filter(|&i| enabled[i] && hears_keys(lock, owner, i))
-        .map(|i| panels[i].keys(ctx).with(i).map(|(i, m)| Message::Panel(i, m)))
+        .map(|i| {
+            own_windows(panels[i].keys(ctx), &windows[i])
+                .with(i)
+                .map(|(i, m)| Message::Panel(i, m))
+        })
         .collect()
+}
+
+/// `subscription` fed only the events of `windows`. iced hands every window's keys to every
+/// keyboard listener, with the id of the window they arrived on; a panel must act only on
+/// keys typed into its own surfaces, or a polkit password typed before its field has focus
+/// lands in the Claude ask or the launcher, and an Enter in settings presses a card (R5 #1).
+fn own_windows<T: 'static>(subscription: Subscription<T>, windows: &[Id]) -> Subscription<T> {
+    let windows: Arc<[Id]> = windows.into();
+    Subscription::batch(
+        iced::advanced::subscription::into_recipes(subscription)
+            .into_iter()
+            .map(|recipe| {
+                iced::advanced::subscription::from_recipe(OwnWindows {
+                    recipe,
+                    windows: windows.clone(),
+                })
+            }),
+    )
+}
+
+/// A recipe whose interaction events are only those of `windows` (sorted). Events that are
+/// not tied to a window pass.
+struct OwnWindows<T> {
+    recipe: Box<dyn iced::advanced::subscription::Recipe<Output = T>>,
+    windows: Arc<[Id]>,
+}
+
+impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
+    type Output = T;
+
+    fn hash(&self, state: &mut iced::advanced::subscription::Hasher) {
+        use std::hash::Hash;
+        std::any::TypeId::of::<OwnWindows<()>>().hash(state);
+        self.recipe.hash(state);
+        self.windows.hash(state);
+    }
+
+    fn stream(
+        self: Box<Self>,
+        input: iced::advanced::subscription::EventStream,
+    ) -> futures::stream::BoxStream<'static, T> {
+        use futures::StreamExt;
+        use iced::advanced::subscription::Event;
+        let windows = self.windows;
+        let input = input
+            .filter(move |event| {
+                std::future::ready(match event {
+                    Event::Interaction { window, .. } => windows.binary_search(window).is_ok(),
+                    _ => true,
+                })
+            })
+            .boxed();
+        self.recipe.stream(input)
+    }
 }
 
 /// Whether panel `i` may hear the keyboard. iced gives every window's keys to every keyboard

@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in `claude -p --output-format stream-json` for the ask panel: one streamed answer.
+cat >/dev/null
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"s","model":"fake"}'
+sleep 1
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"To list the files here, run:\n\n```sh\nls -la\n```\n\nIt shows hidden ones too."}}}'
+printf '%s\n' '{"type":"result","subtype":"success","result":"x"}'

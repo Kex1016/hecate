@@ -59,8 +59,28 @@ pub fn view<'a>(v: &V<'a>, key: &str, free: bool, clearing: bool) -> Option<El<'
         "icloudDrive" => drive_view(v, free, clearing),
         "lyrics" => lyrics_view(v, free, clearing),
         "queue" => queue_view(v, free, clearing),
+        "applePhotos" => photos_view(v, free, clearing),
         _ => return None,
     })
+}
+
+// ── icloud photos ───────────────────────────────────────────────────────────────────────────
+
+fn photos_view<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
+    let kids =
+        v.w.photos
+            .rows(v.ctx, free)
+            .into_iter()
+            .map(|e| e.map(Message::Photos))
+            .collect();
+    shell(
+        free,
+        clearing,
+        ("wallpapers.toml".into(), "cat wallpapers.toml".into()),
+        360.,
+        None,
+        kids,
+    )
 }
 
 // ── airpods ─────────────────────────────────────────────────────────────────────────────────
