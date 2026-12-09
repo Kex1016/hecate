@@ -249,7 +249,8 @@ impl<P: Panel> Erased for P {
 
     fn update(&mut self, message: AnyMessage, ctx: &Ctx) -> Task<AnyMessage> {
         match message.downcast::<P::Message>() {
-            Some(m) => Panel::update(self, m, ctx).map(AnyMessage::new),
+            Some(m) => crate::panels::common::as_panel(Panel::name(self), || Panel::update(self, m, ctx))
+                .map(AnyMessage::new),
             None => {
                 tracing::error!("{}: a message of another panel's type", Panel::name(self));
                 Task::none()
@@ -262,7 +263,8 @@ impl<P: Panel> Erased for P {
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<AnyMessage> {
-        Panel::event(self, event, ctx).map(AnyMessage::new)
+        crate::panels::common::as_panel(Panel::name(self), || Panel::event(self, event, ctx))
+            .map(AnyMessage::new)
     }
 
     fn session_lock(&self) -> bool {
@@ -270,7 +272,8 @@ impl<P: Panel> Erased for P {
     }
 
     fn lock_event(&mut self, event: LockEvent, ctx: &Ctx) -> Task<AnyMessage> {
-        Panel::lock_event(self, event, ctx).map(AnyMessage::new)
+        crate::panels::common::as_panel(Panel::name(self), || Panel::lock_event(self, event, ctx))
+            .map(AnyMessage::new)
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<AnyMessage> {
@@ -286,7 +289,7 @@ impl<P: Panel> Erased for P {
     }
 
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage> {
-        match Panel::ipc(self, call, ctx) {
+        match crate::panels::common::as_panel(Panel::name(self), || Panel::ipc(self, call, ctx)) {
             Answer::Pass => Answer::Pass,
             Answer::Done(r, task) => Answer::Done(r, task.map(AnyMessage::new)),
         }
@@ -297,6 +300,7 @@ impl<P: Panel> Erased for P {
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<AnyMessage> {
-        Panel::shortcut(self, name, pressed, ctx).map(AnyMessage::new)
+        crate::panels::common::as_panel(Panel::name(self), || Panel::shortcut(self, name, pressed, ctx))
+            .map(AnyMessage::new)
     }
 }

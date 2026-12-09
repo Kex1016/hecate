@@ -2,6 +2,8 @@
 //! full-screen layer they sit on, the veil under them, focusing a field once its surface is up,
 //! writing a config key, and the clipboard.
 
+use std::cell::Cell;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use haiiro_iced::iced;
@@ -44,10 +46,13 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
 /// machine), so one focus right away misses, and so did a fixed set of tries (N16 bug 2: under
 /// TCG the Claude ask and polkit fields never got focus). It asks iced whether the field is
 /// focused after each try and stops at the first yes, so a field the user leaves afterwards is
-/// not taken back; it gives up after [`FOCUS_FOR`] (a panel closed before then has no field to
-/// find, which only costs the tries).
+/// not taken back. It also stops when another `focus` starts (any panel's), when the panel that
+/// asked has no surface left ([`focus_settle`]), and after [`FOCUS_FOR`]. Each try unfocuses
+/// every other field in every shell window, so tries for a closed panel would keep taking the
+/// focus from the panel opened next (R5 #6).
 pub fn focus<M: Send + 'static>(id: &'static str) -> Task<M> {
-    focus_try(id, Duration::ZERO).discard()
+    let generation = focus_state().begin(PANEL.with(Cell::get));
+    focus_try(id, generation, Duration::ZERO).discard()
 }
 
 /// How long [`focus`] keeps trying.
@@ -63,7 +68,67 @@ pub fn focus_step(elapsed: Duration) -> Duration {
     }
 }
 
-fn focus_try(id: &'static str, elapsed: Duration) -> Task<()> {
+/// The [`focus`] that may still try: the latest one, and the panel it was asked from.
+#[derive(Debug, Default)]
+pub struct Focusing {
+    generation: u64,
+    panel: Option<&'static str>,
+}
+
+impl Focusing {
+    /// A new [`focus`] from `panel`: every earlier one stops.
+    pub fn begin(&mut self, panel: Option<&'static str>) -> u64 {
+        self.generation += 1;
+        self.panel = panel;
+        self.generation
+    }
+
+    /// Whether the [`focus`] numbered `generation` may still try.
+    pub fn live(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+
+    /// Stop the current [`focus`] if `closed` says its panel has no surface left.
+    pub fn settle(&mut self, closed: impl Fn(&str) -> bool) {
+        if self.panel.is_some_and(closed) {
+            self.generation += 1;
+            self.panel = None;
+        }
+    }
+}
+
+fn focus_state() -> std::sync::MutexGuard<'static, Focusing> {
+    static STATE: Mutex<Focusing> = Mutex::new(Focusing {
+        generation: 0,
+        panel: None,
+    });
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+thread_local! {
+    /// The panel the core is calling now ([`as_panel`]).
+    static PANEL: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Run `f` as panel `name`: a [`focus`] it asks for belongs to that panel. The core calls every
+/// panel through this.
+pub fn as_panel<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    let before = PANEL.with(|p| p.replace(Some(name)));
+    let r = f();
+    PANEL.with(|p| p.set(before));
+    r
+}
+
+/// After the core has asked every panel for its surfaces: a [`focus`] whose panel has none
+/// left stops (`closed(name)`).
+pub fn focus_settle(closed: impl Fn(&str) -> bool) {
+    focus_state().settle(closed);
+}
+
+fn focus_try(id: &'static str, generation: u64, elapsed: Duration) -> Task<()> {
+    if !focus_state().live(generation) {
+        return Task::none();
+    }
     let attempt: Task<bool> = Task::batch([
         iced::widget::operation::focus(Id::new(id)),
         iced::widget::operation::move_cursor_to_end(Id::new(id)),
@@ -78,7 +143,7 @@ fn focus_try(id: &'static str, elapsed: Duration) -> Task<()> {
             return Task::none();
         }
         let step = focus_step(elapsed);
-        Task::perform(sleep(step), |_| ()).then(move |_| focus_try(id, elapsed + step))
+        Task::perform(sleep(step), |_| ()).then(move |_| focus_try(id, generation, elapsed + step))
     })
 }
 
@@ -136,4 +201,43 @@ pub fn user() -> String {
 /// Whether to cut instead of pixelating.
 pub fn reduced_motion(ctx: &crate::core::panel::Ctx) -> bool {
     ctx.config.motion.reduced
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R5 #6: a focus stops when another starts, or when its panel has no surface left.
+    #[test]
+    fn a_focus_stops_when_superseded_or_its_panel_closes() {
+        let mut f = Focusing::default();
+        let ask = f.begin(Some("claudeAsk"));
+        assert!(f.live(ask));
+        // still open: it keeps trying
+        f.settle(|name| name == "launcher");
+        assert!(f.live(ask));
+        // the ask closed (Esc within the first second)
+        f.settle(|name| name == "claudeAsk");
+        assert!(!f.live(ask));
+
+        let settings = f.begin(Some("settings"));
+        let cards = f.begin(Some("appleCards"));
+        assert!(!f.live(settings), "the cards took the focus");
+        assert!(f.live(cards));
+        // a focus asked outside any panel stops only when another starts
+        let loose = f.begin(None);
+        f.settle(|_| true);
+        assert!(f.live(loose));
+    }
+
+    #[test]
+    fn as_panel_names_the_caller_and_restores_it() {
+        assert_eq!(PANEL.with(Cell::get), None);
+        let inner = as_panel("launcher", || {
+            as_panel("polkit", || PANEL.with(Cell::get)) == Some("polkit")
+                && PANEL.with(Cell::get) == Some("launcher")
+        });
+        assert!(inner);
+        assert_eq!(PANEL.with(Cell::get), None);
+    }
 }

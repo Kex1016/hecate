@@ -691,6 +691,8 @@ impl Shell {
             .iter()
             .map(|(k, o)| (k.clone(), o.placed.clone()))
             .collect();
+        // a field focus asked by a panel that closed stops trying (R5 #6)
+        crate::panels::common::focus_settle(|name| !wanted.iter().any(|(n, s)| *n == name && !s.is_empty()));
         let steps = surfaces::plan(&current, &placed);
         let tasks: Vec<Task<Message>> = steps.into_iter().filter_map(|s| self.step(s)).collect();
         Task::batch(tasks)
