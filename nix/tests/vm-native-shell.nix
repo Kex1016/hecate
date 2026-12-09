@@ -10,7 +10,7 @@
 # native-shell/, and the media player is a fake MPRIS service.
 #
 # With KVM: `nix build .#checks.x86_64-linux.vm-native-shell` (screenshots in result/shots).
-# Without KVM (TCG) it takes about an hour on 2 cores: build `.#checks.x86_64-linux.vm-native-shell.driver`
+# Without KVM (TCG) it takes about two hours on 2 cores: build `.#checks.x86_64-linux.vm-native-shell.driver`
 # and run `result/bin/nixos-test-driver --output_directory <dir>` (shots in <dir>/shots).
 {
   self,
@@ -357,10 +357,6 @@ pkgs.testers.runNixOSTest {
         assert spread > 0.005, f"{name}: screenshot looks blank (spread {spread})"
         return path
 
-    def differs(a, b):
-        """Pixels that differ between two screenshots in /tmp/shots (5% fuzz)."""
-        return changed(f"/tmp/shots/{a}.png", f"/tmp/shots/{b}.png")
-
     notes = []
 
     def close_with_escape(ns, tries=3):
@@ -618,15 +614,18 @@ pkgs.testers.runNixOSTest {
             sh("hecate msg close || true")
             time.sleep(2)
 
+    # Each widget shot waits for the desk to change by 20000 pixels from the one before: under
+    # TCG the desk is redrawn minutes after the file or config changes, and a fixed sleep took
+    # the old desk for the new one.
     def widgets_on_blobs():
         clear_windows()
         use("${noWidgets}", state_file)
-        shot("desktop-blobs-no-widgets", settle=8)
+        bare = shot("desktop-blobs-no-widgets", settle=8)
         use("${widgetState}", state_file)
-        time.sleep(30)
-        shot("widgets-free-blobs", settle=8)
-        n = differs("desktop-blobs-no-widgets", "widgets-free-blobs")
-        assert n > 20000, f"the widgets don't show on the blob desktop ({n:.0f} pixels changed when all of them were turned on)"
+        try:
+            shot("widgets-free-blobs", before=bare, settle=8, min_px=20000, timeout=600)
+        except AssertionError as e:
+            raise AssertionError(f"the widgets don't show on the blob desktop (all of them turned on): {e}")
 
     step("widgets-blobs", widgets_on_blobs)
 
@@ -635,15 +634,11 @@ pkgs.testers.runNixOSTest {
         sh("magick -size 1920x1080 gradient:'#26233a-#31748f' ~/wall.png")
         base = frame()
         use("${shellConfig "free" "wallpaper"}", config_file)
-        shot("widgets-free", before=base, settle=8)
+        free = shot("widgets-free", before=base, settle=8, min_px=20000, timeout=600)
         use("${shellConfig "window" "wallpaper"}", config_file)
-        time.sleep(20)
-        shot("widgets-window", settle=8)
-        n = differs("widgets-free", "widgets-window")
-        assert n > 20000, f"switching the widgets to windows changed only {n:.0f} pixels"
+        window = shot("widgets-window", before=free, settle=8, min_px=20000, timeout=600)
         use("${shellConfig "free" "wallpaper"}", config_file)
-        time.sleep(20)
-        shot("widgets-free-again", settle=8)
+        shot("widgets-free-again", before=window, settle=8, min_px=20000, timeout=600)
         use("${shellConfig "free" "blobs"}", config_file)
 
     step("widgets-wallpaper", widgets_on_wallpaper)
