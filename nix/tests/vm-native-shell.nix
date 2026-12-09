@@ -308,7 +308,7 @@ pkgs.testers.runNixOSTest {
         """What the output shows now, kept as a file for `shot` to compare with."""
         nframes[0] += 1
         path = f"/tmp/e2e-base-{nframes[0]}.png"
-        sh(f"grim -o {output} {path}")
+        sh(f"grim -l 1 -o {output} {path}")
         return path
 
     def area(ns, output):
@@ -326,28 +326,30 @@ pkgs.testers.runNixOSTest {
         out = sh(f"magick compare -metric AE -fuzz 5% '{a}{c}' '{b}{c}' null: 2>&1 || true")
         return float(out.strip().split()[0])
 
-    def shot(name, output="headless-1", before=None, ns=None, settle=3, timeout=420, min_px=3000):
-        """Screenshot once the output has held still for `settle` seconds and, with `before`,
-        differs from it by at least `min_px` pixels inside the layer `ns` (the whole output
-        without one). Under TCG a panel is mapped long before it is drawn, and a toast or the
-        clock changing elsewhere is not the panel."""
+    def shot(name, output="headless-1", before=None, ns=None, settle=3, timeout=420, min_px=3000, tries=4):
+        """Screenshot once the output has held still for `settle` seconds (or, for something
+        that never holds still, like a playing track's position, after `tries` frames) and,
+        with `before`, differs from it by at least `min_px` pixels inside the layer `ns` (the
+        whole output without one). Under TCG a panel is mapped long before it is drawn, and a
+        toast or the clock changing elsewhere is not the panel."""
         path = f"/tmp/shots/{name}.png"
         deadline = time.monotonic() + timeout
         prev = None
-        n = None
+        n = 0.0
+        frames = 0
         while True:
-            h = sh(f"grim -o {output} {path} && md5sum < {path}").split()[0]
-            if h == prev:
-                if before is None:
-                    break
-                n = changed(before, path, area(ns, output) if ns else None)
-                if n >= min_px:
+            h = sh(f"grim -l 1 -o {output} {path} && md5sum < {path}").split()[0]
+            frames += 1
+            still = h == prev
+            if still or frames >= tries:
+                if before is not None:
+                    n = changed(before, path, area(ns, output) if ns else None)
+                if before is None or n >= min_px:
+                    if not still:
+                        notes.append(f"{name}: {output} still changing after {frames} frames")
                     break
             if time.monotonic() > deadline:
-                if before is not None and (n is None or n < min_px):
-                    raise AssertionError(f"{name}: {ns or output} not drawn after {timeout}s ({n} pixels changed)")
-                notes.append(f"{name}: {output} never held still for {settle}s")
-                break
+                raise AssertionError(f"{name}: {ns or output} not drawn after {timeout}s ({n} pixels changed)")
             prev = h
             time.sleep(settle)
         # Not blank: a single flat colour has no spread.
@@ -386,7 +388,19 @@ pkgs.testers.runNixOSTest {
                 shot(f"failed-{name}", settle=1, timeout=10)
             except Exception:
                 pass
+            recover(name)
         timings[name] = round(time.monotonic() - start)
+
+    # What is always up; anything else left mapped after a failed step is in the next one's way.
+    RESIDENT = {"hecate-shell:background", "hecate-shell:bar", "hecate-shell:claudeToasts", "hecate-shell:notificationPopup"}
+
+    def recover(name):
+        left = sorted({l.get("namespace") for l in layers()} - RESIDENT)
+        if not left:
+            return
+        notes.append(f"{name}: left {left} mapped; restarting the shell for the next steps")
+        sh("systemctl --user restart hecate-shell-e2e")
+        wait_layer("hecate-shell:bar", "headless-1", timeout=600)
 
     # --- hecate and the shell --------------------------------------------------------------
     sh("systemctl --user start hecate-e2e")
