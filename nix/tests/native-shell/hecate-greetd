@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stand-in for hecate-greetd: the shell's greeter sync runs `hecate-greetd sync --json`. Logs
+# each run's arguments and answers as the real one does when sharing is on.
+echo "$*" >> /tmp/e2e-greetd.log
+echo '{"shared":true,"user":"alice","synced_at":0}'

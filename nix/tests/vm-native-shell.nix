@@ -6,7 +6,7 @@
 # layers`), the screenshot is not blank, and at the end the shell's journal has no panic and
 # no ERROR line. Screenshots land in $out/shots (one PNG per panel and output).
 #
-# Reads nothing under shell/: the Claude bridge, `claude` and `update-cakeos` are stand-ins in
+# The Claude bridge, `claude`, `update-cakeos` and `hecate-greetd` are stand-ins in
 # native-shell/, and the media player is a fake MPRIS service.
 #
 # With KVM: `nix build .#checks.x86_64-linux.vm-native-shell` (screenshots in result/shots).
@@ -21,32 +21,10 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   packages = self.packages.${system};
   hecate = import ./e2e-hecate.nix { inherit (packages) hecate; };
-  # The native shell binary. After the QML shell is gone `hecate-shell` is that package.
-  shell = packages.hecate-shell-native or packages.hecate-shell;
+  # The shell as the Home Manager module installs it: the native binary wrapped with the
+  # commands it runs on its PATH (grim, tesseract, trans, icloudpd and the rest).
+  shell = packages.hecate-shell;
 
-  # Every native panel name (`hecate-shell panels`), so nothing is left to a QML shell.
-  panels = [
-    "background"
-    "bar"
-    "lock"
-    "notify"
-    "osd"
-    "idle"
-    "polkit"
-    "session"
-    "altTab"
-    "share"
-    "quick"
-    "launcher"
-    "claudeSessions"
-    "claudeAsk"
-    "claudeFailToast"
-    "media"
-    "eq"
-    "region"
-    "settings"
-    "updater"
-  ];
   # The desktop widgets the native `background` panel draws (panels/widgets `PORTED`).
   widgets = [
     "clock"
@@ -77,6 +55,7 @@ let
     "icloudDrive"
     "lyrics"
     "queue"
+    "applePhotos"
   ];
   # `mode`: "blobs" (the default desktop: hecate's blobs, nothing drawn by the shell under the
   # widgets) or "wallpaper" (a picture the test makes).
@@ -84,7 +63,6 @@ let
     form: mode:
     pkgs.writeText "config-${form}-${mode}.json" (
       builtins.toJSON {
-        nativeShell.panels = panels;
         # No idle lock, screen-off or suspend in the middle of a slow run.
         hyprland.idle = {
           lock = 0;
@@ -139,6 +117,7 @@ let
     mkdir -p $out/bin
     cp ${./native-shell/update-cakeos} $out/bin/update-cakeos
     cp ${./native-shell/claude} $out/bin/claude
+    cp ${./native-shell/hecate-greetd} $out/bin/hecate-greetd
     chmod +x $out/bin/*
     patchShebangs $out/bin
   '';
@@ -669,9 +648,49 @@ pkgs.testers.runNixOSTest {
         window = shot("widgets-window", before=free, settle=8, min_px=20000, timeout=600)
         use("${shellConfig "free" "wallpaper"}", config_file)
         shot("widgets-free-again", before=window, settle=8, min_px=20000, timeout=600)
-        use("${shellConfig "free" "blobs"}", config_file)
+        # the wallpaper selector's step goes on in wallpaper mode, then puts the blobs back
 
     step("widgets-wallpaper", widgets_on_wallpaper)
+
+    # --- wallpaper selector: ~/Pictures/Wallpapers, Right and Enter apply the second picture ---
+    def wallpaper_selector():
+        sh("mkdir -p ~/Pictures/Wallpapers")
+        for i, c in enumerate(["#26233a-#31748f", "#191724-#eb6f92", "#1f1d2e-#f6c177"]):
+            sh(f"magick -size 640x360 gradient:'{c}' ~/Pictures/Wallpapers/wall-{i + 1}.png; touch -d '-{i + 1} hours' ~/Pictures/Wallpapers/wall-{i + 1}.png")
+        # The selector opens only in wallpaper mode (`wallpaperSelector toggle`'s QML gate).
+        if sh(f"jq -r .background.mode {config_file}").strip() != "wallpaper":
+            use("${shellConfig "free" "wallpaper"}", config_file)
+            wallpaper_shown()
+        base = frame()
+        msg("wallpaperSelector", "toggle")
+        wait_layer("hecate-shell:wallpaperSelector", timeout=120)
+        shot("wallpaper-selector", before=base, ns="hecate-shell:wallpaperSelector", settle=5)
+        # newest first (sortMode `time`): wall-1, then wall-2
+        keys("key", "right")
+        keys("key", "enter")
+        deadline = time.monotonic() + 120
+        while not sh(f"jq -r .background.wallpaperPath {config_file}").strip().endswith("/wall-2.png"):
+            assert time.monotonic() < deadline, "Enter in the selector did not apply the second picture"
+            time.sleep(2)
+        # closeAfterSelection
+        wait_layer("hecate-shell:wallpaperSelector", timeout=120, gone=True)
+        use("${shellConfig "free" "blobs"}", config_file)
+
+    step("wallpaper-selector", wallpaper_selector)
+
+    # --- iCloud Photos and the greeter sync: no UI, their IPC and the command they run ---------
+    def photos_and_greeter():
+        # No album configured: inactive, with QML's keys.
+        status = json.loads(msg("icloudPhotos", "status"))
+        assert sorted(status) == ["active", "album", "appleId", "count", "message", "status"], status
+        assert status["active"] is False, status
+        # The shell shared the login screen's look at start (the stand-in logs each run), and
+        # nothing but `sync --json` with no user data in the arguments.
+        machine.wait_until_succeeds("test -s /tmp/e2e-greetd.log", timeout=120)
+        runs = machine.succeed("cat /tmp/e2e-greetd.log").splitlines()
+        assert runs and all(r == "sync --json" for r in runs), runs
+
+    step("photos-greeter", photos_and_greeter)
 
     # --- lock screen: lock, a wrong password, the right one --------------------------------
     def lock():
