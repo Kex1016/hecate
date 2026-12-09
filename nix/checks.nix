@@ -56,6 +56,8 @@
         cd scripts
         patchShebangs --build claude
         python3 -m unittest discover -v -s claude/tests -p 'test_*.py'
+        # the calendar sync's iCalendar parser (scripts/apple/ical.py)
+        python3 -m unittest discover -v -s apple -p 'test_*.py'
         touch $out
       '';
 }

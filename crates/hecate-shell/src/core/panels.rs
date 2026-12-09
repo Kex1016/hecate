@@ -31,6 +31,7 @@ pub const PANELS: &[PanelName] = &[
     p("claudeSessions", "Claude sessions and the permission bridge"),
     p("claudeAsk", "the Claude ask panel"),
     p("claudeFailToast", "the failed-command toast"),
+    p("appleCards", "the Claude cards for the calendar and music"),
     p("media", "media controls"),
     p("eq", "the equalizer"),
     p("region", "the region tools (screenshot, record, OCR, ...)"),

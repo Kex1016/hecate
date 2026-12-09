@@ -54,6 +54,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(claude::ClaudeSessions::default()),
         Box::new(claude::ClaudeAsk::default()),
         Box::new(claude::ClaudeFailToast::default()),
+        Box::new(claude::AppleCards::default()),
         Box::new(lock::Lock::default()),
         Box::new(lock::idle::IdlePanel::default()),
         Box::new(lock::greeter::Greeter::default()),

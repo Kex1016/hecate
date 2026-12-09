@@ -70,6 +70,70 @@ pub struct State {
     /// `""`, `loading`, `ok`, `unsynced` or `none`.
     pub lyrics_status: String,
     pub up_next: Vec<Item>,
+    /// Your library's songs, newest additions first, at most [`LIBRARY_MAX`]: what the Claude
+    /// queue card may choose from. Read on [`Command::LoadLibrary`].
+    pub library: Vec<LibTrack>,
+    pub library_loading: bool,
+    /// ms since the epoch of the last read.
+    pub library_at: i64,
+}
+
+/// One song of the library. Songs that are also in the catalogue carry the catalogue id, which
+/// Cider plays like any other; the rest play by their library id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibTrack {
+    pub id: String,
+    /// `songs` or `library-songs`.
+    pub kind: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub seconds: i64,
+}
+
+pub const LIBRARY_MAX: usize = 300;
+/// Once every ten minutes is plenty for a list the queue card reads.
+pub const LIBRARY_FRESH_MS: i64 = 10 * 60 * 1000;
+
+/// One page of `/v1/me/library/songs` (amapi's `data` already taken out by [`amapi`]'s
+/// caller): its songs, and whether there is a next page.
+pub fn parse_library(page: &Value) -> (Vec<LibTrack>, bool) {
+    let data = page
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| page.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let songs = data
+        .iter()
+        .map(|s| {
+            let a = &s["attributes"];
+            let catalog = a["playParams"]["catalogId"].as_str().unwrap_or("");
+            let own = match &s["id"] {
+                Value::String(x) => x.clone(),
+                Value::Null => String::new(),
+                v => v.to_string(),
+            };
+            LibTrack {
+                id: if catalog.is_empty() {
+                    own
+                } else {
+                    catalog.to_owned()
+                },
+                kind: if catalog.is_empty() {
+                    s["type"].as_str().unwrap_or("library-songs").to_owned()
+                } else {
+                    "songs".into()
+                },
+                title: a["name"].as_str().unwrap_or("").to_owned(),
+                artist: a["artistName"].as_str().unwrap_or("").to_owned(),
+                album: a["albumName"].as_str().unwrap_or("").to_owned(),
+                seconds: (a["durationInMillis"].as_f64().unwrap_or(0.) / 1000.).round() as i64,
+            }
+        })
+        .collect::<Vec<_>>();
+    let more = data.len() == 100 && page.get("next").is_some_and(|n| !n.is_null());
+    (songs, more)
 }
 
 impl State {
@@ -110,6 +174,8 @@ pub enum Command {
     /// Play the first, queue the rest.
     PlayItems(Vec<(String, String)>),
     RefreshQueue,
+    /// Read the library (again when `true`, else only when older than ten minutes).
+    LoadLibrary(bool),
 }
 
 /// The last line that started at or before `pos`.
@@ -461,6 +527,42 @@ impl Run {
         io.state.modify(|s| s.up_next = items);
     }
 
+    async fn library(&self, io: &Io<Cider>, force: bool) {
+        let s = io.state.get();
+        if s.library_loading
+            || (!force && !s.library.is_empty() && now_ms() - s.library_at < LIBRARY_FRESH_MS)
+        {
+            return;
+        }
+        io.state.modify(|s| s.library_loading = true);
+        let mut got = Vec::new();
+        let mut offset = 0;
+        loop {
+            let (_, json) = request(
+                &self.client,
+                "POST",
+                "/api/v1/amapi/run-v3",
+                Some(&json!({ "path": format!("/v1/me/library/songs?limit=100&offset={offset}") })),
+            )
+            .await;
+            let page = json
+                .map(|j| j.get("data").cloned().unwrap_or(j))
+                .unwrap_or(Value::Null);
+            let (songs, more) = parse_library(&page);
+            got.extend(songs);
+            if !more || got.len() >= LIBRARY_MAX {
+                break;
+            }
+            offset += 100;
+        }
+        got.truncate(LIBRARY_MAX);
+        io.state.modify(|s| {
+            s.library = got;
+            s.library_at = now_ms();
+            s.library_loading = false;
+        });
+    }
+
     async fn post(&self, path: &str, body: Option<Value>) -> u16 {
         request(&self.client, "POST", path, body.as_ref()).await.0
     }
@@ -531,6 +633,7 @@ impl Run {
                 self.queue(io).await;
             }
             Command::RefreshQueue => self.queue(io).await,
+            Command::LoadLibrary(force) => self.library(io, force).await,
         }
     }
 }

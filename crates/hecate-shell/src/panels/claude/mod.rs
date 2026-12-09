@@ -1,11 +1,11 @@
 //! Claude: the sessions panel with its permission toasts and the gold border on waiting
 //! terminals (`claudeSessions`, the QML `Sessions`), and the ask panel (`claudeAsk`, the QML
 //! `AskPanel`). What they run on is in `services/claude`; the Python hook bridge stays.
-//!
-//! Not ported: `appleCards` (the launcher's calendar and music cards). `claudeFailToast` is
-//! `fail_toast`.
+//! `claudeFailToast` is `fail_toast`, `appleCards` (the launcher's calendar and music cards,
+//! and the note before an event) is `cards`.
 
 pub mod ask;
+pub mod cards;
 pub mod fail_toast;
 pub mod format;
 pub mod sessions;
@@ -15,6 +15,7 @@ pub mod toasts;
 use std::process::{Command, Stdio};
 
 pub use ask::ClaudeAsk;
+pub use cards::AppleCards;
 pub use fail_toast::ClaudeFailToast;
 pub use sessions::ClaudeSessions;
 

@@ -921,6 +921,10 @@ impl Panel for ClaudeAsk {
                     return Answer::ok(Task::none());
                 }
                 let text = call.str_arg(0).to_owned();
+                // words about the calendar or music go to a card first
+                if super::cards::route(&text) {
+                    return Answer::ok(Task::none());
+                }
                 Task::perform(
                     common::sleep(Duration::from_millis(LAUNCHER_DELAY_MS)),
                     move |_| Message::Launcher(text.clone()),

@@ -3,7 +3,8 @@
 //! `cider addToLibrary|status`. `status` answers the QML functions' JSON, key for key.
 //!
 //! It holds each service while that service is switched on in the config, so `status` reads
-//! what the service knows now; with it off, `status` is the service's resting state.
+//! what the service knows now; with it off, `status` is the service's resting state. It also
+//! keeps the calendar service (`calendars.rs`) running, as the QML shell always did.
 
 use iced::{Element, Task};
 use serde_json::{Value, json};
@@ -23,6 +24,9 @@ pub struct AppleTargets {
     airpods: Option<Handle<AirPods>>,
     drive: Option<Handle<Drive>>,
     cider: Option<Handle<Cider>>,
+    /// Always on, as the QML shell started it: the countdown widget, the settings page, the
+    /// launcher's contacts and the Claude cards read what it writes.
+    calendars: Option<Handle<super::Calendars>>,
 }
 
 fn hold<S: crate::services::Service>(slot: &mut Option<Handle<S>>, want: bool)
@@ -42,6 +46,7 @@ impl AppleTargets {
         hold(&mut self.airpods, self.on && a.airpods.enable);
         hold(&mut self.drive, self.on && a.drive.enable);
         hold(&mut self.cider, self.on && a.cider.enable);
+        hold(&mut self.calendars, self.on);
     }
 }
 

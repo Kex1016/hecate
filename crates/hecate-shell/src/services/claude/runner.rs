@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use super::ask::{ENV, ask_dir, find_claude};
 
-/// The arguments after the binary.
+/// The arguments after the binary. An empty `system` leaves Claude Code's own.
 pub fn args(system: &str) -> Vec<String> {
     [
         "-p",
@@ -26,6 +26,8 @@ pub fn args(system: &str) -> Vec<String> {
         system,
     ]
     .into_iter()
+    // no system prompt of its own: the prompt says everything (the Apple cards)
+    .take(if system.is_empty() { 10 } else { 12 })
     .map(str::to_owned)
     .collect()
 }
