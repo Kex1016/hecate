@@ -1,0 +1,18 @@
+[package]
+name = "hecate-ocr"
+description = "Reads the text on a screenshot with PaddleOCR's models, for the shell's translator and region tool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hecate-ocr"
+path = "src/main.rs"
+
+[dependencies]
+# PP-OCR on ONNX Runtime. No default features: the runtime comes from nixpkgs
+# (ORT_LIB_LOCATION), not a download at build time, and the models from Nix (HECATE_OCR_MODELS).
+oar-ocr = { version = "=0.11.2", default-features = false, features = ["simd"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,0 +1,132 @@
+use super::*;
+
+fn line(x: f32, y: f32, w: f32, h: f32, text: &str) -> Line {
+    Line {
+        at: Rect { x, y, w, h },
+        text: text.into(),
+        confidence: 0.9,
+    }
+}
+
+#[test]
+fn wrapped_lines_are_one_paragraph() {
+    let lines = [
+        line(400., 100., 900., 22., "The new update improves battery"),
+        line(400., 124., 600., 22., "life on laptops."),
+        line(400., 200., 700., 22., "Another paragraph."),
+    ];
+    let p = paragraphs(&lines);
+    assert_eq!(p.len(), 2);
+    assert_eq!(p[0].text(), "The new update improves battery life on laptops.");
+    assert_eq!(
+        p[0].at,
+        Rect {
+            x: 400.,
+            y: 100.,
+            w: 900.,
+            h: 46.
+        }
+    );
+    assert_eq!(p[1].text(), "Another paragraph.");
+}
+
+/// Paragraphs on a web page: half a box apart or more (`<p>` margins).
+#[test]
+fn spaced_paragraphs_stay_apart() {
+    let lines = [
+        line(402., 103., 780., 28., "The new update improves battery life."),
+        line(402., 147., 640., 28., "本日のアップデートでは、改善されました。"),
+    ];
+    assert_eq!(paragraphs(&lines).len(), 2);
+}
+
+#[test]
+fn cjk_lines_join_without_a_space() {
+    let lines = [
+        line(0., 0., 400., 24., "よく来てくれた。北の森に"),
+        line(0., 28., 300., 24., "古い神殿がある。"),
+    ];
+    assert_eq!(
+        paragraphs(&lines)[0].text(),
+        "よく来てくれた。北の森に古い神殿がある。"
+    );
+}
+
+#[test]
+fn side_by_side_and_different_sizes_stay_apart() {
+    let lines = [
+        // two buttons on one row
+        line(408., 400., 100., 20., "Install now"),
+        line(580., 400., 100., 20., "後で通知する"),
+        // a heading over body text
+        line(408., 40., 480., 40., "Release notes"),
+        line(408., 90., 700., 18., "The new update"),
+    ];
+    let p = paragraphs(&lines);
+    assert_eq!(p.len(), 4, "{p:?}");
+}
+
+#[test]
+fn centred_lines_are_one_paragraph() {
+    let lines = [
+        line(800., 100., 320., 24., "Press any key"),
+        line(840., 128., 240., 24., "to continue"),
+    ];
+    assert_eq!(paragraphs(&lines).len(), 1);
+}
+
+#[test]
+fn paragraphs_come_in_reading_order() {
+    let lines = [
+        line(0., 0., 100., 20., "a"),
+        line(0., 22., 100., 20., "b"),
+        line(500., 10., 100., 20., "c"),
+    ];
+    let p = paragraphs(&lines);
+    assert_eq!(p.iter().map(|p| p.text()).collect::<Vec<_>>(), ["a b", "c"]);
+}
+
+#[test]
+fn unreadable_lines_are_weak() {
+    // what the general model makes of Hangul and Cyrillic
+    assert!(weak(&line(60., 40., 420., 30., "")));
+    assert!(weak(&line(60., 100., 340., 30., "    .")));
+    // fine readings
+    assert!(!weak(&line(
+        60.,
+        40.,
+        420.,
+        30.,
+        "오늘 서울의 날씨는 맑고 따뜻합니다."
+    )));
+    assert!(!weak(&line(0., 0., 60., 30., "OK")));
+    assert!(!weak(&line(0., 0., 30., 30., "設")));
+    // a low score
+    let mut l = line(0., 0., 100., 20., "Hello");
+    l.confidence = 0.2;
+    assert!(weak(&l));
+}
+
+#[test]
+fn languages_pick_their_script() {
+    assert_eq!(Script::of_language("auto"), Script::General);
+    assert_eq!(Script::of_language("ja"), Script::General);
+    assert_eq!(Script::of_language("zh-TW"), Script::General);
+    assert_eq!(Script::of_language("ko"), Script::Korean);
+    assert_eq!(Script::of_language("ru"), Script::Cyrillic);
+    assert_eq!(Script::of_language("uk"), Script::Cyrillic);
+    assert_eq!(Script::of_language("ar"), Script::Arabic);
+    assert_eq!(Script::of_language("th"), Script::Thai);
+    assert_eq!(Script::of_language("hi"), Script::Devanagari);
+}
+
+#[test]
+fn output_formats() {
+    let p = paragraphs(&[
+        line(1., 2., 30., 10., "a\tb"),
+        line(1., 13., 20., 10., "c"),
+        line(1., 60., 20., 10., "d"),
+    ]);
+    assert_eq!(tsv(&p), "1\t2\t30\t21\t0.900\ta b c\n1\t60\t20\t10\t0.900\td\n");
+    assert_eq!(plain(&p), "a\tb\nc\n\nd");
+}

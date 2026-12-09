@@ -18,6 +18,8 @@
   vulkan-loader,
   # The lock screen's PAM conversation (crates/hecate-shell/src/panels/lock/pam.rs links it).
   linux-pam,
+  # hecate-ocr's runtime (crates/hecate-ocr, through the `ort` crate).
+  onnxruntime,
 }:
 let
   workspaceFiles = [
@@ -109,12 +111,37 @@ rec {
   };
   shellArtifacts = craneLib.buildDepsOnly shellArgs;
 
+  # `ort` links nixpkgs' ONNX Runtime rather than downloading one at build time.
+  ortEnv = {
+    ORT_LIB_LOCATION = "${lib.getLib onnxruntime}/lib";
+    ORT_PREFER_DYNAMIC_LINK = "1";
+  };
+
+  # hecate-ocr: its own dependency build, so the shell and the compositor never wait for
+  # ONNX Runtime's bindings and the image stack it pulls in.
+  ocrArgs =
+    withoutRev commonArgs
+    // ortEnv
+    // {
+      pname = "hecate-ocr";
+      nativeBuildInputs = [ pkg-config ];
+      buildInputs = [ onnxruntime ];
+      cargoExtraArgs = "--locked -p hecate-ocr";
+    };
+  ocrArtifacts = craneLib.buildDepsOnly ocrArgs;
+
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
-  workspaceArgs = commonArgs // {
-    buildInputs = commonArgs.buildInputs ++ [ linux-pam ];
-    cargoExtraArgs = "--locked --workspace";
-  };
+  workspaceArgs =
+    commonArgs
+    // ortEnv
+    // {
+      buildInputs = commonArgs.buildInputs ++ [
+        linux-pam
+        onnxruntime
+      ];
+      cargoExtraArgs = "--locked --workspace";
+    };
   workspaceArtifacts = craneLib.buildDepsOnly (withoutRev workspaceArgs);
 }
