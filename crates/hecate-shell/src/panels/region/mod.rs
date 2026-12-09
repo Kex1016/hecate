@@ -531,7 +531,7 @@ impl Region {
                 let script = if action == Action::Pick {
                     actions::pick(&path, &px)
                 } else {
-                    actions::ocr(&path, &px)
+                    actions::ocr(&path, &px, &source_language(ctx))
                 };
                 Task::perform(actions::run(script), move |(ok, out)| {
                     Message::Done(action, ok, out, String::new())
@@ -651,7 +651,7 @@ impl Region {
                 Ink::Gold,
                 vec![
                     ("No text in the region.".into(), Ink::Text, false),
-                    ("Is tesseract installed?".into(), Ink::Muted, true),
+                    ("Is hecate-ocr installed?".into(), Ink::Muted, true),
                 ],
                 None,
             ),
@@ -665,6 +665,18 @@ impl Region {
             }
         }
     }
+}
+
+/// The translator's source language (`auto` when unset), for the OCR's first recognizer.
+fn source_language(ctx: &Ctx) -> String {
+    ctx.config
+        .language
+        .translator
+        .extra
+        .get("sourceLanguage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_owned()
 }
 
 /// hecate's top layers, for the layer targets.

@@ -95,11 +95,13 @@ pub fn record(script: &str, global: &Rect, sound: bool, mic: bool) -> Vec<String
     argv
 }
 
-/// ocr (and translate): every installed tesseract language at once.
-pub fn ocr(path: &str, px: &Rect) -> String {
+/// ocr (and translate): `hecate-ocr` (PaddleOCR) on the region, as text to copy. `lang` is the
+/// translator's source language, which picks the recognizer it tries first.
+pub fn ocr(path: &str, px: &Rect, lang: &str) -> String {
     format!(
-        "set -o pipefail; {} png:- | tesseract stdin stdout -l \"$(tesseract --list-langs | awk 'NR>1 && $1 != \"osd\" {{print $1}}' | tr '\\n' '+' | sed 's/+$//')\" 2>/dev/null; rm -f {}",
+        "set -o pipefail; {} png:- | hecate-ocr --text --lang {} - 2>/dev/null; status=$?; rm -f {}; exit $status",
         crop(path, px),
+        q(lang),
         q(path)
     )
 }
