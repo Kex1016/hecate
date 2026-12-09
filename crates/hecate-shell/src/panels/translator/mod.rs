@@ -70,9 +70,22 @@ pub struct Translator {
     run: u64,
 }
 
-async fn read(path: String) -> Result<Vec<Paragraph>, String> {
+async fn read(path: String, source: String) -> Result<Vec<Paragraph>, String> {
+    let listed = tokio::process::Command::new("sh")
+        .args(["-c", ocr::LIST])
+        .output()
+        .await
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let installed: Vec<String> = listed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let langs = ocr::languages(&installed, &source, &std::env::var("LANG").unwrap_or_default());
     let out = tokio::process::Command::new("sh")
-        .args(["-c", ocr::SCRIPT, "ocr", &path])
+        .args(["-c", ocr::SCRIPT, "ocr", &path, &langs])
         .output()
         .await
         .map_err(|e| format!("tesseract: {e}"))?;
@@ -269,6 +282,7 @@ impl Translator {
         Frame::new()
             .label("hecate: ~/translate")
             .tone(Ink::Pine)
+            .width(560)
             .push(caption(words).ink(Ink::Muted))
             .foot(hint("scroll", "zoom"))
             .foot(hint("drag", "move"))
@@ -367,7 +381,16 @@ impl Panel for Translator {
                 self.mapped = true;
                 self.phase = Phase::Reading;
                 let run = self.run;
-                Task::perform(read(path), move |r| Message::Read(run, r))
+                let source = ctx
+                    .config
+                    .language
+                    .translator
+                    .extra
+                    .get("sourceLanguage")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("auto")
+                    .to_owned();
+                Task::perform(read(path, source), move |r| Message::Read(run, r))
             }
             Message::Read(run, r) => {
                 if self.phase != Phase::Reading || run != self.run {

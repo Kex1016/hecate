@@ -110,11 +110,92 @@ pub fn fit(text: &str, w: f32, h: f32) -> f32 {
 }
 
 /// The shell script: $1 the capture. All installed languages at once, as the region OCR.
-pub const SCRIPT: &str = r#"tesseract "$1" stdout -l "$(tesseract --list-langs 2>/dev/null | awk 'NR>1 && $1 != "osd" {print $1}' | tr '\n' '+' | sed 's/+$//')" tsv 2>/dev/null"#;
+/// tesseract on the capture (`$1`) in the languages `$2`, as TSV.
+pub const SCRIPT: &str = r#"tesseract "$1" stdout -l "$2" tsv 2>/dev/null"#;
+
+/// The languages tesseract has (`tesseract --list-langs`), `osd` left out.
+pub const LIST: &str = r#"tesseract --list-langs 2>/dev/null | awk 'NR>1 && $1 != "osd" {print $1}'"#;
+
+/// With at most this many languages installed, all of them are used (as the region tool's OCR
+/// does). A full screen in every language a big install has (nixpkgs' tesseract has ~120)
+/// takes minutes, so past that only English, the translator's source language and the
+/// session's language are read.
+pub const ALL_UP_TO: usize = 8;
+
+/// ISO 639-1 (what `trans` and `$LANG` use) to tesseract's names.
+fn tesseract_code(iso: &str) -> Option<&'static str> {
+    Some(match iso {
+        "en" => "eng",
+        "de" => "deu",
+        "fr" => "fra",
+        "es" => "spa",
+        "it" => "ita",
+        "pt" => "por",
+        "nl" => "nld",
+        "hu" => "hun",
+        "pl" => "pol",
+        "cs" => "ces",
+        "sk" => "slk",
+        "ro" => "ron",
+        "sv" => "swe",
+        "da" => "dan",
+        "no" | "nb" => "nor",
+        "fi" => "fin",
+        "tr" => "tur",
+        "ru" => "rus",
+        "uk" => "ukr",
+        "el" => "ell",
+        "ja" => "jpn",
+        "ko" => "kor",
+        "zh" | "zh-CN" => "chi_sim",
+        "zh-TW" => "chi_tra",
+        "ar" => "ara",
+        "he" => "heb",
+        "hi" => "hin",
+        "th" => "tha",
+        "vi" => "vie",
+        _ => return None,
+    })
+}
+
+/// The `-l` argument: every installed language when there are few, else English, the
+/// translator's source language and the session's (`$LANG`), those that are installed.
+pub fn languages(installed: &[String], source: &str, lang_env: &str) -> String {
+    if installed.len() <= ALL_UP_TO {
+        return installed.join("+");
+    }
+    let session = lang_env.split(['_', '.', '@']).next().unwrap_or("");
+    let mut out: Vec<&str> = vec![];
+    for want in [
+        "eng",
+        tesseract_code(source).unwrap_or(""),
+        tesseract_code(session).unwrap_or(""),
+    ] {
+        if !want.is_empty() && installed.iter().any(|l| l == want) && !out.contains(&want) {
+            out.push(want);
+        }
+    }
+    if out.is_empty() {
+        return installed.first().cloned().unwrap_or_else(|| "eng".into());
+    }
+    out.join("+")
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_install_reads_a_few_languages() {
+        let few: Vec<String> = ["eng", "deu"].map(String::from).to_vec();
+        assert_eq!(languages(&few, "auto", "C"), "eng+deu");
+        let many: Vec<String> = ["afr", "deu", "eng", "fra", "hun", "jpn", "kor", "rus", "spa"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(languages(&many, "de", "hu_HU.UTF-8"), "eng+deu+hun");
+        assert_eq!(languages(&many, "auto", "en_US.UTF-8"), "eng");
+        assert_eq!(languages(&many, "xx", ""), "eng");
+    }
 
     const TSV: &str =
         "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
