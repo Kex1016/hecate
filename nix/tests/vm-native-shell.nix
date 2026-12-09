@@ -263,13 +263,20 @@ pkgs.testers.runNixOSTest {
         return any(l.get("namespace") == ns and (output is None or l.get("output") == output) for l in layers())
 
     def wait_layer(ns, output=None, timeout=300, gone=False):
+        """Checks until `timeout`, one last time after it, and reports the list that last check
+        saw: under TCG one `layers` call can take 15 s, and a fresh list in the message said
+        the layer was gone when the check before it had seen it mapped."""
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if has_layer(ns, output) != gone:
+        while True:
+            ls = layers()
+            mapped = any(l.get("namespace") == ns and (output is None or l.get("output") == output) for l in ls)
+            if mapped != gone:
                 return
+            if time.monotonic() >= deadline:
+                break
             time.sleep(1)
         state = "still mapped" if gone else "never mapped"
-        raise AssertionError(f"layer {ns} on {output or 'any output'} {state} after {timeout}s: {[l.get('namespace') for l in layers()]}")
+        raise AssertionError(f"layer {ns} on {output or 'any output'} {state} after {timeout}s: {[l.get('namespace') for l in ls]}")
 
     def wait_windows(n, timeout=300):
         deadline = time.monotonic() + timeout
@@ -649,7 +656,12 @@ pkgs.testers.runNixOSTest {
         use("${shellConfig "window" "wallpaper"}", config_file)
         window = shot("widgets-window", before=free, settle=8, min_px=20000, timeout=600)
         use("${shellConfig "free" "wallpaper"}", config_file)
-        shot("widgets-free-again", before=window, settle=8, min_px=20000, timeout=600)
+        again = shot("widgets-free-again", before=window, settle=8, min_px=20000, timeout=600)
+        # The widgets off again, as before these steps: their redraws keep the shell busy
+        # enough under TCG that the wallpaper selector took over 120 s to pixelate out (45 s
+        # without them), and the lock screen waits on them too.
+        use("${noWidgets}", state_file)
+        shot("widgets-off", before=again, settle=8, min_px=20000, timeout=600)
         # the wallpaper selector's step goes on in wallpaper mode, then puts the blobs back
 
     step("widgets-wallpaper", widgets_on_wallpaper)
