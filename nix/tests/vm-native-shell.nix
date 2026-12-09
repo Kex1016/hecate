@@ -299,8 +299,15 @@ pkgs.testers.runNixOSTest {
             time.sleep(2)
 
     def locked():
-        out = sh("timeout 5 hecate msg event-stream || true")
-        return '"locked":true' in out.replace(" ", "")
+        """hecate's lock state: the event stream starts with it. Under TCG `su` alone can eat
+        most of a short timeout, so a stream that hasn't said it yet is asked again for longer."""
+        for t in (10, 30, 60):
+            out = sh(f"timeout {t} hecate msg event-stream || true").replace(" ", "")
+            if '"locked":true' in out:
+                return True
+            if '"locked":false' in out:
+                return False
+        raise AssertionError("hecate's event stream never said whether the session is locked")
 
     nframes = [0]
     OUTPUT_X = {"headless-1": 0, "headless-2": 1920}
