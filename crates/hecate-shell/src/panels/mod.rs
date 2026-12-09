@@ -20,6 +20,7 @@ pub mod region;
 pub mod session;
 pub mod settings;
 pub mod share;
+pub mod translator;
 pub mod updater;
 pub mod wallpapers;
 pub mod widgets;
@@ -49,6 +50,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(updater::Updater::default()),
         Box::new(widgets::Widgets::default()),
         Box::new(wallpapers::Wallpapers::default()),
+        Box::new(translator::Translator::default()),
         Box::new(claude::ClaudeSessions::default()),
         Box::new(claude::ClaudeAsk::default()),
         Box::new(claude::ClaudeFailToast::default()),

@@ -36,6 +36,7 @@ pub const PANELS: &[PanelName] = &[
     p("region", "the region tools (screenshot, record, OCR, ...)"),
     p("settings", "the settings app"),
     p("updater", "the CakeOS updater"),
+    p("screenTranslator", "the screen translator"),
     p(
         "wallpapers",
         "the wallpaper picker, and the iCloud Photos album as wallpaper",

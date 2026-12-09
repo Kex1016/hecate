@@ -168,6 +168,11 @@ pub const TARGETS: &[Target] = &[
         ],
     },
     Target {
+        name: "screenTranslator",
+        panel: Some("screenTranslator"),
+        functions: &[f("translate")],
+    },
+    Target {
         name: "search",
         panel: Some("launcher"),
         functions: &[
