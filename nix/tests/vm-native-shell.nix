@@ -490,8 +490,9 @@ pkgs.testers.runNixOSTest {
 
     step("launcher", launcher)
 
-    # A second window, for Alt+Tab.
-    sh("systemd-run --user --collect --unit e2e-foot-2 foot --title second")
+    # Two windows for Alt+Tab, whether or not the launcher step opened one.
+    for i in range(2 - len(json.loads(sh("hecate msg --json windows")))):
+        sh(f"systemd-run --user --collect --unit e2e-foot-{i + 2} foot --title second-{i}")
     wait_windows(2)
 
     # --- Alt+Tab (compositor-side, through the shell's binds) ----------------------------------
