@@ -591,6 +591,8 @@ pkgs.testers.runNixOSTest {
         shot("polkit-wrong", before=h, ns="hecate-shell:polkit", settle=5, min_px=200)
         machine.fail("test -e /tmp/e2e-pkcheck.rc")
         keys("type", PASSWORD)
+        # the field's dots before Enter: as many as the password has letters
+        shot("polkit-typed", settle=5)
         keys("key", "enter")
         machine.wait_until_succeeds("test -e /tmp/e2e-pkcheck.rc", timeout=180)
         rc = machine.succeed("cat /tmp/e2e-pkcheck.rc").strip()
