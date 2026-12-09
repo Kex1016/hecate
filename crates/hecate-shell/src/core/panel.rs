@@ -140,10 +140,12 @@ pub trait Panel: 'static {
 
     /// Its keyboard listeners: `iced::event::listen_with` and `haiiro_iced::focus::listen`.
     /// They are kept apart from [`Panel::subscription`] because iced hands every window's keys
-    /// to every listener, the lock surfaces' too: the core subscribes to them only while the
-    /// panel may hear the keyboard. While the session is locked (from the request until the
-    /// unlock), that is the lock's owner alone, so nothing typed on the lock screen reaches
-    /// another panel (R4 #3, #5). Never listen to the keyboard in `subscription`.
+    /// to every listener, the lock surfaces' too. The core feeds them only the events of the
+    /// panel's own windows (its surfaces, its popups, and the lock surfaces while it holds the
+    /// lock), so a key typed into another panel never reaches it (R5 #1), and subscribes to them
+    /// only while the panel may hear the keyboard. While the session is locked (from the request
+    /// until the unlock), that is the lock's owner alone, so nothing typed on the lock screen
+    /// reaches another panel (R4 #3, #5). Never listen to the keyboard in `subscription`.
     fn keys(&self, _ctx: &Ctx) -> Subscription<Self::Message> {
         Subscription::none()
     }

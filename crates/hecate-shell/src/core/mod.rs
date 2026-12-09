@@ -859,23 +859,109 @@ impl Shell {
     }
 
     fn key_subscriptions(&self) -> Vec<Subscription<Message>> {
-        key_subscriptions(&self.panels, &self.enabled, &self.ctx, self.lock, self.lock_owner)
+        let windows: Vec<Vec<Id>> = (0..self.panels.len()).map(|i| self.windows_of(i)).collect();
+        key_subscriptions(
+            &self.panels,
+            &self.enabled,
+            &self.ctx,
+            self.lock,
+            self.lock_owner,
+            &windows,
+        )
+    }
+
+    /// The windows panel `i` owns, sorted: its layer surfaces and popups, and the lock
+    /// surfaces while it holds the lock.
+    fn windows_of(&self, i: usize) -> Vec<Id> {
+        let name = self.panels[i].name();
+        let mut ids: Vec<Id> = self
+            .by_id
+            .iter()
+            .filter(|(_, key)| key.panel == name)
+            .map(|(id, _)| *id)
+            .collect();
+        if self.lock_owner == Some(i) {
+            ids.extend(self.lock_windows.keys().copied());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 }
 
 /// The keyboard listeners ([`panel::Panel::keys`]) of the enabled panels that may hear the
-/// keyboard now ([`hears_keys`]).
+/// keyboard now ([`hears_keys`]), each fed only the events of the windows that panel owns
+/// (`windows[i]`, [`OwnWindows`]).
 fn key_subscriptions(
     panels: &[Box<dyn Erased>],
     enabled: &[bool],
     ctx: &Ctx,
     lock: LockPhase,
     owner: Option<usize>,
+    windows: &[Vec<Id>],
 ) -> Vec<Subscription<Message>> {
     (0..panels.len())
         .filter(|&i| enabled[i] && hears_keys(lock, owner, i))
-        .map(|i| panels[i].keys(ctx).with(i).map(|(i, m)| Message::Panel(i, m)))
+        .map(|i| {
+            own_windows(panels[i].keys(ctx), &windows[i])
+                .with(i)
+                .map(|(i, m)| Message::Panel(i, m))
+        })
         .collect()
+}
+
+/// `subscription` fed only the events of `windows`. iced hands every window's keys to every
+/// keyboard listener, with the id of the window they arrived on; a panel must act only on
+/// keys typed into its own surfaces, or a polkit password typed before its field has focus
+/// lands in the Claude ask or the launcher, and an Enter in settings presses a card (R5 #1).
+fn own_windows<T: 'static>(subscription: Subscription<T>, windows: &[Id]) -> Subscription<T> {
+    let windows: Arc<[Id]> = windows.into();
+    Subscription::batch(
+        iced::advanced::subscription::into_recipes(subscription)
+            .into_iter()
+            .map(|recipe| {
+                iced::advanced::subscription::from_recipe(OwnWindows {
+                    recipe,
+                    windows: windows.clone(),
+                })
+            }),
+    )
+}
+
+/// A recipe whose interaction events are only those of `windows` (sorted). Events that are
+/// not tied to a window pass.
+struct OwnWindows<T> {
+    recipe: Box<dyn iced::advanced::subscription::Recipe<Output = T>>,
+    windows: Arc<[Id]>,
+}
+
+impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
+    type Output = T;
+
+    fn hash(&self, state: &mut iced::advanced::subscription::Hasher) {
+        use std::hash::Hash;
+        std::any::TypeId::of::<OwnWindows<()>>().hash(state);
+        self.recipe.hash(state);
+        self.windows.hash(state);
+    }
+
+    fn stream(
+        self: Box<Self>,
+        input: iced::advanced::subscription::EventStream,
+    ) -> futures::stream::BoxStream<'static, T> {
+        use futures::StreamExt;
+        use iced::advanced::subscription::Event;
+        let windows = self.windows;
+        let input = input
+            .filter(move |event| {
+                std::future::ready(match event {
+                    Event::Interaction { window, .. } => windows.binary_search(window).is_ok(),
+                    _ => true,
+                })
+            })
+            .boxed();
+        self.recipe.stream(input)
+    }
 }
 
 /// Whether panel `i` may hear the keyboard. iced gives every window's keys to every keyboard
