@@ -10,6 +10,7 @@
 pub mod airpods;
 pub mod cider;
 pub mod drive;
+pub mod targets;
 
 pub use airpods::AirPods;
 pub use cider::Cider;

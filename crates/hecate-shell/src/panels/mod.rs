@@ -25,11 +25,13 @@ pub mod widgets;
 
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
-    use crate::services::targets::{BrightnessTarget, MprisTarget};
+    use crate::services::targets::{BrightnessTarget, GreeterSyncTarget, MprisTarget};
     vec![
         Box::new(crate::core::probe::Probe::default()),
         Box::new(MprisTarget::default()),
         Box::new(BrightnessTarget::default()),
+        Box::new(GreeterSyncTarget::default()),
+        Box::new(crate::services::apple::targets::AppleTargets::default()),
         Box::new(bar::Bar::default()),
         Box::new(osd::OsdPanel::default()),
         Box::new(notify::Notify::default()),

@@ -653,10 +653,18 @@ impl Panel for Launcher {
     }
 
     fn targets(&self) -> &'static [&'static str] {
-        &["search"]
+        &["search", "cliphistService"]
     }
 
     fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        if call.target() == "cliphistService" {
+            // `Cliphist.qml`'s `update`: read the history again (the clipboard mode reads it
+            // each time it opens; this is for a list already showing)
+            return match call.function() {
+                "update" => Answer::ok(load_clips()),
+                _ => Answer::Pass,
+            };
+        }
         let task = match call.function() {
             "toggle" => self.toggle(),
             "close" => self.close(),

@@ -50,6 +50,14 @@ pub const OTHER: &[PanelName] = &[
         "the `brightness` IPC target and shortcuts, a service",
     ),
     p(
+        "apple",
+        "the `airpods`, `icloudDrive` and `cider` IPC targets, a service",
+    ),
+    p(
+        "greeterSync",
+        "runs `hecate-greetd sync` at start and when what it reads changes, a service",
+    ),
+    p(
         "greeter",
         "hecate-greetd's login screen (`hecate-shell greeter` runs it alone)",
     ),

@@ -1,8 +1,8 @@
 //! The shell's IPC targets, with every function's arguments and return type. The names and
 //! signatures are the ones `qs ipc show` listed on the QML shell (the binds, `hecate-share-picker`
-//! and hecate-greetd call them), minus the eight targets that shell answered and nothing has
-//! replaced (`airpods`, `cider`, `cliphistService`, `icloudDrive`, `icloudPhotos`,
-//! `screenTranslator`, `wallpaperSelector`, `wallpapers`).
+//! and hecate-greetd call them), every one of them: the eight N15 dropped (`airpods`, `cider`,
+//! `cliphistService`, `icloudDrive`, `icloudPhotos`, `screenTranslator`, `wallpaperSelector`,
+//! `wallpapers`) came back with their ports (N22).
 //!
 //! `panel` is the name (see [`crate::core::panels`]) of the panel that answers the target;
 //! `None` marks a service target, answered by whichever service registers it.
@@ -63,6 +63,11 @@ const OPEN_CLOSE: &[Function] = &[f("toggle"), f("open"), f("close")];
 /// Every target, sorted by name.
 pub const TARGETS: &[Target] = &[
     Target {
+        name: "airpods",
+        panel: Some("apple"),
+        functions: &[fr("status", Str), fa("noise", &[("mode", Str)])],
+    },
+    Target {
         name: "bar",
         panel: Some("bar"),
         functions: OPEN_CLOSE,
@@ -76,6 +81,11 @@ pub const TARGETS: &[Target] = &[
         name: "cakeosUpdater",
         panel: Some("updater"),
         functions: &[f("open")],
+    },
+    Target {
+        name: "cider",
+        panel: Some("apple"),
+        functions: &[f("addToLibrary"), fr("status", Str)],
     },
     Target {
         name: "claudeAsk",
@@ -94,6 +104,11 @@ pub const TARGETS: &[Target] = &[
         functions: OPEN_CLOSE,
     },
     Target {
+        name: "cliphistService",
+        panel: Some("launcher"),
+        functions: &[f("update")],
+    },
+    Target {
         name: "equalizer",
         panel: Some("eq"),
         functions: OPEN_CLOSE,
@@ -102,6 +117,11 @@ pub const TARGETS: &[Target] = &[
         name: "gameMode",
         panel: Some("quick"),
         functions: &[f("toggle"), f("enable"), f("disable"), fr("isOn", Bool)],
+    },
+    Target {
+        name: "icloudDrive",
+        panel: Some("apple"),
+        functions: &[f("mount"), f("unmount"), fr("status", Str)],
     },
     Target {
         name: "lock",

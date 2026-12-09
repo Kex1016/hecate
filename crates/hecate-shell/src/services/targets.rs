@@ -121,3 +121,31 @@ impl Panel for BrightnessTarget {
         Task::none()
     }
 }
+
+/// `GreeterSync.qml`: no target, only the service that runs `hecate-greetd sync` (see
+/// [`super::greeter_sync`]), held while the panel is on.
+#[derive(Default)]
+pub struct GreeterSyncTarget(Option<Handle<super::greeter_sync::GreeterSync>>);
+
+impl Panel for GreeterSyncTarget {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "greeterSync"
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, _: &'a Ctx) -> Element<'a, Message> {
+        iced::widget::text("").into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {}
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(on) = event {
+            self.0 = on.then(Handle::get);
+        }
+        Task::none()
+    }
+}
