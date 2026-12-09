@@ -577,7 +577,9 @@ impl Panel for Widgets {
                 .content_fit(iced::ContentFit::Cover)
                 .filter_method(iced::widget::image::FilterMethod::Nearest)
                 .into(),
-            _ => Space::new().into(),
+            // Fill: `stack!` takes its size from its first child, and a bare `Space` shrinks
+            // to nothing, which laid the desk out 0x0 over the blobs (N16 bug 1).
+            _ => Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
         if !self.widgets_on(output.as_deref(), ctx) {
             return wall;
@@ -1013,7 +1015,12 @@ impl Panel for Widgets {
             subs.push(iced::time::every(Duration::from_secs(min * 60)).map(|_| Message::FetchWeather));
         }
         if self.shown("repos") {
-            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::FetchRepos));
+            // every minute, but a message (and so a redraw) only when a repo changed
+            let key = (sources::repos_dir(&ctx.config), ctx.config.repos.fetch);
+            subs.push(
+                Subscription::run_with(key, |(dir, fetch)| sources::repos_watch(dir.clone(), *fetch))
+                    .map(Message::Repos),
+            );
         }
         if self.shown("updates") && ctx.config.updates.enable_check {
             let min = ctx.config.updates.check_interval.max(1) as u64;

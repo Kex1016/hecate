@@ -435,8 +435,17 @@ impl ClaudeAsk {
         self.prompt = new;
     }
 
-    fn key(&mut self, key: Key, mods: Modifiers, ctx: &Ctx) -> Task<Message> {
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
         let ctrl = mods.control();
+        // The field missed its focus (its surface came up late): it takes the key that
+        // slipped past it, and the focus (N16 bug 2).
+        if !captured
+            && !self.busy()
+            && let Some(text) = common::stray_text(&key, mods)
+        {
+            self.input(format!("{}{text}", self.prompt));
+            return common::focus(FIELD);
+        }
         match key {
             Key::Named(Named::Escape) => return self.close(),
             Key::Named(Named::Enter) if ctrl => return self.run_command(ctx),
@@ -831,7 +840,7 @@ impl Panel for ClaudeAsk {
                 }
             }
             Message::Choose(i) => self.command_index = i,
-            Message::Key(key, mods, _) => return self.key(key, mods, ctx),
+            Message::Key(key, mods, captured) => return self.key(key, mods, captured, ctx),
             Message::Focus(step) => return haiiro_iced::focus::apply(step),
             Message::Launcher(text) => return self.open_with(Kind::Bare, text, ctx),
             Message::Close => return self.close(),
