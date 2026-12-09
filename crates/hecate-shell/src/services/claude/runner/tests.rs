@@ -49,3 +49,10 @@ fn a_run_feeds_stdin_and_reads_stdout_and_errors() {
     assert_eq!(go(&silent, "x"), Err("claude exited with 4".into()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_empty_system_prompt_is_left_out() {
+    let a = args("");
+    assert!(!a.iter().any(|x| x == "--system-prompt"));
+    assert_eq!(a.last().map(String::as_str), Some("text"));
+}

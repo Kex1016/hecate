@@ -1,5 +1,5 @@
-//! The native panels. Each task that ports a panel adds it to [`all`]; the core switches it
-//! on while its name is in `nativeShell.panels`.
+//! The panels. Each is added to [`all`]; the core switches every one on (but the probe and the
+//! greeter) when it starts.
 
 pub mod bar;
 pub mod claude;
@@ -20,16 +20,20 @@ pub mod region;
 pub mod session;
 pub mod settings;
 pub mod share;
+pub mod translator;
 pub mod updater;
+pub mod wallpapers;
 pub mod widgets;
 
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
-    use crate::services::targets::{BrightnessTarget, MprisTarget};
+    use crate::services::targets::{BrightnessTarget, GreeterSyncTarget, MprisTarget};
     vec![
         Box::new(crate::core::probe::Probe::default()),
         Box::new(MprisTarget::default()),
         Box::new(BrightnessTarget::default()),
+        Box::new(GreeterSyncTarget::default()),
+        Box::new(crate::services::apple::targets::AppleTargets::default()),
         Box::new(bar::Bar::default()),
         Box::new(osd::OsdPanel::default()),
         Box::new(notify::Notify::default()),
@@ -45,9 +49,12 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(eq::Eq::default()),
         Box::new(updater::Updater::default()),
         Box::new(widgets::Widgets::default()),
+        Box::new(wallpapers::Wallpapers::default()),
+        Box::new(translator::Translator::default()),
         Box::new(claude::ClaudeSessions::default()),
         Box::new(claude::ClaudeAsk::default()),
         Box::new(claude::ClaudeFailToast::default()),
+        Box::new(claude::AppleCards::default()),
         Box::new(lock::Lock::default()),
         Box::new(lock::idle::IdlePanel::default()),
         Box::new(lock::greeter::Greeter::default()),

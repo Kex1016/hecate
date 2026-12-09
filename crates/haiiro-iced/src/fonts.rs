@@ -86,7 +86,7 @@ pub fn dirs() -> Vec<PathBuf> {
             .filter(|d| !d.is_empty())
             .map(|d| Path::new(d).join("fonts")),
     );
-    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell/end4-pC/assets/fonts/haiiro"));
+    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/fonts/haiiro"));
     out
 }
 

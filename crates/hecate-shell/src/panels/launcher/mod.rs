@@ -47,6 +47,7 @@ pub enum Message {
     Closed,
     Apps(Arc<Vec<App>>),
     Clips(Vec<String>),
+    Contacts(Arc<Vec<crate::services::apple::contacts::Contact>>),
     /// The pause after typing is over.
     Typed(u64),
     Translate(u64),
@@ -128,6 +129,7 @@ impl Launcher {
         if opening {
             tasks.push(load_apps());
             tasks.push(load_clips());
+            tasks.push(load_contacts());
         }
         Task::batch(tasks)
     }
@@ -452,6 +454,13 @@ fn load_clips() -> Task<Message> {
     })
 }
 
+fn load_contacts() -> Task<Message> {
+    Task::perform(
+        async { crate::services::apple::contacts::load(&crate::services::apple::calendars::contacts_path()) },
+        |list| Message::Contacts(Arc::new(list)),
+    )
+}
+
 fn delete_clip(entry: String) -> Task<Message> {
     Task::perform(
         output(vec![
@@ -593,6 +602,10 @@ impl Panel for Launcher {
                 self.inputs.apps = apps;
                 Task::none()
             }
+            Message::Contacts(list) => {
+                self.inputs.contacts = list;
+                Task::none()
+            }
             Message::Clips(clips) => {
                 self.inputs.clips = clips;
                 Task::none()
@@ -653,10 +666,18 @@ impl Panel for Launcher {
     }
 
     fn targets(&self) -> &'static [&'static str] {
-        &["search"]
+        &["search", "cliphistService"]
     }
 
     fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        if call.target() == "cliphistService" {
+            // `Cliphist.qml`'s `update`: read the history again (the clipboard mode reads it
+            // each time it opens; this is for a list already showing)
+            return match call.function() {
+                "update" => Answer::ok(load_clips()),
+                _ => Answer::Pass,
+            };
+        }
         let task = match call.function() {
             "toggle" => self.toggle(),
             "close" => self.close(),

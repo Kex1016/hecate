@@ -2,7 +2,6 @@
 # global shortcuts become calls into the shell's `shortcut` IPC target.
 { shell }:
 let
-  # Native shell first, then the QML shell for what is not ported yet.
   ipc = "${shell}/bin/hecate-shell";
   trigger = name: {
     spawn = [
@@ -37,7 +36,7 @@ in
   "Super_L" = hold "workspaceNumber";
   "Super_R" = hold "workspaceNumber";
 
-  # The Alt+Tab switcher (modules/ii/altTab): signals on hecate's event stream rather than a
+  # The Alt+Tab switcher (panels/alt_tab.rs): signals on hecate's event stream rather than a
   # process per key press. Releasing Alt switches; the release still reaches the window.
   "Alt+Tab".signal = "alt-tab-next";
   "Alt+Shift+Tab".signal = "alt-tab-prev";
@@ -85,7 +84,7 @@ in
     ];
     allow_when_locked = true;
   };
-  "Mod+Ctrl+R" = sh "systemctl --user restart hecate-shell hecate-shell-qml";
+  "Mod+Ctrl+R" = sh "systemctl --user restart hecate-shell";
 
   # Window keys that the shell profile reassigns (docs/keybinds.md, conflicts).
   "Mod+F" = "toggle_fullscreen";

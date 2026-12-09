@@ -1,7 +1,7 @@
 # The haiiro fonts, for the whole system: IBM VGA 8x16 (regular, and the double-width 2x face
 # as its bold), Jacquard 24, and GNU Unifont + Unifont Upper as the glyph fallback. The shell
 # loads its own copies; this package is what lets every other program use the same faces, and
-# what puts the fallback order into fontconfig. See shell/end4-pC/assets/fonts/haiiro/README.md.
+# what puts the fallback order into fontconfig. See resources/fonts/haiiro/README.md.
 #
 #   fonts.packages = [ haiiro-fonts ];
 #   fonts.fontconfig.confPackages = [ haiiro-fonts ];
@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation {
   pname = "haiiro-fonts";
   version = "1";
 
-  src = ../shell/end4-pC/assets/fonts/haiiro;
+  src = ../resources/fonts/haiiro;
 
   dontConfigure = true;
   dontBuild = true;

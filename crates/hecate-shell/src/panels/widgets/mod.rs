@@ -27,6 +27,7 @@ mod claude_views;
 pub mod desk;
 pub mod files;
 pub mod narration;
+pub mod photos;
 pub mod sampler;
 pub mod sky;
 pub mod sources;
@@ -103,6 +104,7 @@ pub enum Message {
     Transport(mpris::Command),
     Claude(claude::Msg),
     Apple(apple::Msg),
+    Photos(photos::Msg),
     AppleTick,
     ClaudeTick,
     Notifs(Arc<crate::services::notifications::State>),
@@ -199,6 +201,7 @@ pub struct Widgets {
     told: Option<(bool, bool)>,
     claude: claude::State,
     apple: apple::State,
+    pub(crate) photos: photos::State,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,6 +243,7 @@ pub const PORTED: &[&str] = &[
     "icloudDrive",
     "lyrics",
     "queue",
+    "applePhotos",
 ];
 
 fn ported(key: &str) -> bool {
@@ -577,7 +581,9 @@ impl Panel for Widgets {
                 .content_fit(iced::ContentFit::Cover)
                 .filter_method(iced::widget::image::FilterMethod::Nearest)
                 .into(),
-            _ => Space::new().into(),
+            // Fill: `stack!` takes its size from its first child, and a bare `Space` shrinks
+            // to nothing, which laid the desk out 0x0 over the blobs (N16 bug 1).
+            _ => Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
         if !self.widgets_on(output.as_deref(), ctx) {
             return wall;
@@ -805,6 +811,7 @@ impl Panel for Widgets {
                 self.claude.update(m, on, time::now_ms()).map(Message::Claude)
             }
             Message::Apple(m) => self.apple.update(m, time::now_ms()).map(Message::Apple),
+            Message::Photos(m) => self.photos.update(m, ctx).map(Message::Photos),
             Message::AppleTick => self
                 .apple
                 .update(apple::Msg::Tick, time::now_ms())
@@ -1013,7 +1020,12 @@ impl Panel for Widgets {
             subs.push(iced::time::every(Duration::from_secs(min * 60)).map(|_| Message::FetchWeather));
         }
         if self.shown("repos") {
-            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::FetchRepos));
+            // every minute, but a message (and so a redraw) only when a repo changed
+            let key = (sources::repos_dir(&ctx.config), ctx.config.repos.fetch);
+            subs.push(
+                Subscription::run_with(key, |(dir, fetch)| sources::repos_watch(dir.clone(), *fetch))
+                    .map(Message::Repos),
+            );
         }
         if self.shown("updates") && ctx.config.updates.enable_check {
             let min = ctx.config.updates.check_interval.max(1) as u64;
@@ -1028,7 +1040,7 @@ impl Panel for Widgets {
         if self.shown("nowPlaying") {
             subs.push(services::watch::<mpris::Mpris>(ctx).map(Message::Mpris));
         }
-        if self.any(&["claudeSessions", "claudeUsage"]) && native_bridge(ctx) {
+        if self.any(&["claudeSessions", "claudeUsage"]) {
             subs.push(
                 services::watch::<crate::services::claude::Bridge>(ctx)
                     .map(|s| Message::Claude(claude::Msg::Bridge(s))),
@@ -1059,6 +1071,9 @@ impl Panel for Widgets {
                 Subscription::run_with((), claude::clip_watch)
                     .map(|e| Message::Claude(claude::Msg::ClipEntry(e))),
             );
+        }
+        if self.shown("applePhotos") {
+            subs.push(self.photos.subscription(ctx).map(Message::Photos));
         }
         if self.shown("airpods") {
             subs.push(
@@ -1108,15 +1123,6 @@ impl Panel for Widgets {
             Subscription::none()
         }
     }
-}
-
-/// The sessions panel is native: the native bridge is the one that runs (the QML one is off).
-fn native_bridge(ctx: &Ctx) -> bool {
-    ctx.config
-        .native_shell
-        .panels
-        .iter()
-        .any(|p| p == "claudeSessions")
 }
 
 fn escape(event: iced::Event, _: iced::event::Status, _: iced::window::Id) -> Option<Message> {

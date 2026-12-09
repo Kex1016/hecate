@@ -1,10 +1,11 @@
-//! The QML shell's 27 IPC targets (`IpcHandler` blocks), with every function's arguments and
-//! return type, as `qs ipc show` lists them. `hecate-shell msg` takes the same names, so the
-//! binds, `hecate-share-picker` and hecate-greetd change only the command they run.
+//! The shell's IPC targets, with every function's arguments and return type. The names and
+//! signatures are the ones `qs ipc show` listed on the QML shell (the binds, `hecate-share-picker`
+//! and hecate-greetd call them), every one of them: the eight N15 dropped (`airpods`, `cider`,
+//! `cliphistService`, `icloudDrive`, `icloudPhotos`, `screenTranslator`, `wallpaperSelector`,
+//! `wallpapers`) came back with their ports (N22).
 //!
-//! `panel` is the native-switch name (see [`crate::core::panels`]) whose panel answers the
-//! target once it is native; `None` marks a service target, answered by whichever native
-//! service registers it (N4 and later).
+//! `panel` is the name (see [`crate::core::panels`]) of the panel that answers the target;
+//! `None` marks a service target, answered by whichever service registers it.
 
 /// An argument's type, as Quickshell's IPC types it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +64,7 @@ const OPEN_CLOSE: &[Function] = &[f("toggle"), f("open"), f("close")];
 pub const TARGETS: &[Target] = &[
     Target {
         name: "airpods",
-        panel: None,
+        panel: Some("apple"),
         functions: &[fr("status", Str), fa("noise", &[("mode", Str)])],
     },
     Target {
@@ -83,7 +84,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "cider",
-        panel: None,
+        panel: Some("apple"),
         functions: &[f("addToLibrary"), fr("status", Str)],
     },
     Target {
@@ -104,7 +105,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "cliphistService",
-        panel: None,
+        panel: Some("launcher"),
         functions: &[f("update")],
     },
     Target {
@@ -119,12 +120,12 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "icloudDrive",
-        panel: None,
+        panel: Some("apple"),
         functions: &[f("mount"), f("unmount"), fr("status", Str)],
     },
     Target {
         name: "icloudPhotos",
-        panel: None,
+        panel: Some("wallpapers"),
         functions: &[f("next"), f("sync"), fr("status", Str)],
     },
     Target {
@@ -218,12 +219,12 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "wallpaperSelector",
-        panel: Some("wallpaperSelector"),
+        panel: Some("wallpapers"),
         functions: &[f("toggle"), f("random")],
     },
     Target {
         name: "wallpapers",
-        panel: None,
+        panel: Some("wallpapers"),
         functions: &[
             fa("apply", &[("path", Str)]),
             fa("setSortMode", &[("mode", Str)]),

@@ -17,7 +17,7 @@ fn main() -> iced::Result {
 
 `app()` loads the fonts and sets IBM VGA 16px as the default face. Fonts are found in
 `$HAIIRO_FONTS_DIR`, the same variable at build time, `$XDG_DATA_DIRS/fonts`, and last the
-repository's `shell/end4-pC/assets/fonts/haiiro` (for development; Nix should set
+repository's `resources/fonts/haiiro` (for development; Nix should set
 `HAIIRO_FONTS_DIR` from `haiiro-fonts`).
 
 ## Parts

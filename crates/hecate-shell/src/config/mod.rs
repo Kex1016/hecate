@@ -29,7 +29,7 @@ pub fn path() -> PathBuf {
     config_home().join("illogical-impulse").join("config.json")
 }
 
-fn config_home() -> PathBuf {
+pub fn config_home() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)

@@ -46,20 +46,22 @@
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
         };
-        # The dependency builds, one per set of packages (nix/common.nix): compositor, native
-        # shell, whole workspace (clippy and tests). Outputs so CI can time and cache them.
+        # The dependency builds, one per set of packages (nix/common.nix): compositor, shell,
+        # whole workspace (clippy and tests). Outputs so CI can time and cache them.
         hecate-deps = (common pkgs).cargoArtifacts;
         hecate-shell-deps = (common pkgs).shellArtifacts;
         hecate-workspace-deps = (common pkgs).workspaceArtifacts;
-        # The native shell binary on its own (crates/hecate-shell).
+        # The shell binary on its own (crates/hecate-shell), which hecate-greetd runs for the
+        # login screen.
         hecate-shell-native = pkgs.callPackage ./nix/shell-native.nix {
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
           inherit haiiro-fonts;
         };
-        # The shell: the native binary and the QML shell it replaces one panel at a time.
+        # The shell: that binary with the commands it runs on its PATH.
         hecate-shell = pkgs.callPackage ./nix/shell-package.nix {
           inherit hecate-shell-native haiiro-fonts;
+          inherit (common pkgs) scripts;
         };
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
@@ -165,7 +167,6 @@
             ]
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
-          vm-shell = import ./nix/tests/vm-shell.nix { inherit self pkgs home-manager; };
         }
       );
 

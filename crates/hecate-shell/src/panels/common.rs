@@ -38,27 +38,63 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
     }
 }
 
-/// Focus the field `id` now and a few times while its surface comes up: a new layer surface
-/// has no widget tree until its first configure, and haiiro's `Pixelate` passes operations to
-/// its content only once it is sharp (500 ms after it starts coming in, later on a slow
-/// renderer), so one focus right away misses. Focusing a focused field again changes nothing.
+/// Focus the field `id` now, and again until it is focused: a new layer surface has no widget
+/// tree until its first configure, and haiiro's `Pixelate` passes operations to its content only
+/// once it is sharp (500 ms after it starts coming in, later on a slow renderer or a loaded
+/// machine), so one focus right away misses, and so did a fixed set of tries (N16 bug 2: under
+/// TCG the Claude ask and polkit fields never got focus). It asks iced whether the field is
+/// focused after each try and stops at the first yes, so a field the user leaves afterwards is
+/// not taken back; it gives up after [`FOCUS_FOR`] (a panel closed before then has no field to
+/// find, which only costs the tries).
 pub fn focus<M: Send + 'static>(id: &'static str) -> Task<M> {
-    let later = |ms: u64| {
-        Task::perform(sleep(Duration::from_millis(ms)), |_| ()).then(move |_| {
-            Task::batch([
-                iced::widget::operation::focus(Id::new(id)),
-                iced::widget::operation::move_cursor_to_end(Id::new(id)),
-            ])
-        })
-    };
-    Task::batch([
+    focus_try(id, Duration::ZERO).discard()
+}
+
+/// How long [`focus`] keeps trying.
+pub const FOCUS_FOR: Duration = Duration::from_secs(15);
+
+/// The wait before the try after one at `elapsed`: quick while a surface usually comes up,
+/// slower after.
+pub fn focus_step(elapsed: Duration) -> Duration {
+    if elapsed < Duration::from_secs(2) {
+        Duration::from_millis(60)
+    } else {
+        Duration::from_millis(250)
+    }
+}
+
+fn focus_try(id: &'static str, elapsed: Duration) -> Task<()> {
+    let attempt: Task<bool> = Task::batch([
         iced::widget::operation::focus(Id::new(id)),
-        later(120),
-        later(520),
-        later(700),
-        later(1000),
-        later(1500),
+        iced::widget::operation::move_cursor_to_end(Id::new(id)),
     ])
+    .chain(
+        iced::widget::operation::is_focused(Id::new(id))
+            .collect()
+            .map(|found: Vec<bool>| found.contains(&true)),
+    );
+    attempt.then(move |focused| {
+        if focused || elapsed >= FOCUS_FOR {
+            return Task::none();
+        }
+        let step = focus_step(elapsed);
+        Task::perform(sleep(step), |_| ()).then(move |_| focus_try(id, elapsed + step))
+    })
+}
+
+/// A key that reached the panel past its text field (the field was not focused yet, or another
+/// control of the panel was): the text it types, for the field to take with the focus, as the
+/// launcher does. `None` for a key that types nothing, or one with Ctrl, Alt or the logo key.
+pub fn stray_text(key: &iced::keyboard::Key, mods: iced::keyboard::Modifiers) -> Option<String> {
+    use iced::keyboard::{Key, key::Named};
+    if mods.control() || mods.alt() || mods.logo() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Character(c) => Some(c.to_owned()),
+        Key::Named(Named::Space) => Some(" ".into()),
+        _ => None,
+    }
 }
 
 /// Waits on the services' runtime, so it works whatever executor polls it (and only starts

@@ -99,15 +99,14 @@ pub fn password_service() -> String {
 }
 
 /// The fingerprint service and its directory: the system's `hecate-shell-fingerprint`, else
-/// the QML shell's `pam/fprintd.conf` when it sits somewhere only root can change (the Nix
+/// the shell's own `scripts/pam/fprintd.conf` when it sits somewhere only root can change (the Nix
 /// store). `None`: no fingerprint unlock.
 pub fn finger_service() -> Option<(String, Option<PathBuf>)> {
     if Path::new("/etc/pam.d").join(FINGER_SERVICE).exists() {
         return Some((FINGER_SERVICE.into(), None));
     }
-    let scripts = crate::services::claude::bridge::script("keyring");
-    let dir = scripts.parent()?.parent()?.join("modules/common/panels/lock/pam");
-    let file = dir.join("fprintd.conf");
+    let file = crate::scripts::path("pam/fprintd.conf");
+    let dir = file.parent()?.to_path_buf();
     trusted(&dir).then_some(())?;
     trusted(&file).then_some(())?;
     Some(("fprintd.conf".into(), Some(dir)))

@@ -1,7 +1,5 @@
 //! The old IPC targets the services answer, as panels with no surfaces: `mpris` and
-//! `brightness` (with its `brightnessIncrease`/`brightnessDecrease` shortcuts). Listing the name
-//! in `native.panels` makes the native shell answer them (`hecate-shell msg` asks it first);
-//! the QML singletons keep answering while it is not listed.
+//! `brightness` (with its `brightnessIncrease`/`brightnessDecrease` shortcuts).
 //!
 //! Each holds a handle to its service while switched on, so the service already knows the
 //! players and monitors when a call comes.
@@ -119,6 +117,34 @@ impl Panel for BrightnessTarget {
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
         if pressed {
             self.step(name == "brightnessIncrease", ctx);
+        }
+        Task::none()
+    }
+}
+
+/// `GreeterSync.qml`: no target, only the service that runs `hecate-greetd sync` (see
+/// [`super::greeter_sync`]), held while the panel is on.
+#[derive(Default)]
+pub struct GreeterSyncTarget(Option<Handle<super::greeter_sync::GreeterSync>>);
+
+impl Panel for GreeterSyncTarget {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "greeterSync"
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, _: &'a Ctx) -> Element<'a, Message> {
+        iced::widget::text("").into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {}
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(on) = event {
+            self.0 = on.then(Handle::get);
         }
         Task::none()
     }
