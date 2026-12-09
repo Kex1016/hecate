@@ -525,6 +525,7 @@ async fn find_files(needle: String, limit: usize) -> (String, Vec<FileHit>) {
     (needle, hits)
 }
 
+/// `trans` for `source`, with the configured engine and languages; the text comes after `--`.
 pub(crate) fn translate_argv(ctx: &Ctx, source: &str) -> Vec<String> {
     let tr = &ctx.config.language.translator;
     let extra = |k: &str| tr.extra.get(k).and_then(|v| v.as_str()).filter(|v| *v != "auto");
@@ -541,6 +542,9 @@ pub(crate) fn translate_argv(ctx: &Ctx, source: &str) -> Vec<String> {
             .filter(|v| *v != "auto")
             .unwrap_or("en")
             .into(),
+        // the text may be anyone's (read off the screen): `trans` takes options anywhere
+        // before a `--`, and `-i=<file>` would send a local file to the engine (R5 #4)
+        "--".into(),
         source.into(),
     ]
 }
