@@ -1,0 +1,118 @@
+diff --git a/crates/hecate/src/cli.rs b/crates/hecate/src/cli.rs
+index ab3cde0..cdaa8c1 100644
+--- a/crates/hecate/src/cli.rs
++++ b/crates/hecate/src/cli.rs
+@@ -185,7 +185,79 @@ fn run_compositor(
+         hecate,
+     } = &mut state
+     {
+-        h.add_output(hecate, "headless-1", (1920, 1080));
++        // N16 VM TEST PATCH (nix/tests only, never in the hecate package): a software
++        // renderer, N outputs of a chosen size, and keys/pointer from a FIFO through the seat.
++        if std::env::var_os("HECATE_E2E_RENDER").is_some() {
++            h.add_renderer()?;
++        }
++        let size = std::env::var("HECATE_E2E_SIZE")
++            .ok()
++            .and_then(|s| {
++                let (w, h) = s.split_once('x')?;
++                Some((w.parse().ok()?, h.parse().ok()?))
++            })
++            .unwrap_or((1920, 1080));
++        let n: usize = std::env::var("HECATE_E2E_OUTPUTS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
++        for i in 1..=n {
++            h.add_output(hecate, &format!("headless-{i}"), size);
++        }
++    }
++
++    // Lines: "<xkb keycode> <1|0>" a key, "B <button> <1|0>" a pointer button,
++    // "M <x> <y>" move the pointer (global logical coordinates).
++    if let Ok(path) = std::env::var("HECATE_E2E_KEYS") {
++        use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
++        use std::io::Read as _;
++        use std::os::unix::fs::OpenOptionsExt as _;
++        let file = std::fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .custom_flags(libc::O_NONBLOCK)
++            .open(&path)?;
++        let mut pending = String::new();
++        event_loop
++            .handle()
++            .insert_source(Generic::new(file, Interest::READ, Mode::Level), move |_, file, state| {
++                let mut chunk = [0u8; 4096];
++                // SAFETY: the file is only read, never closed or replaced.
++                while let Ok(n) = unsafe { file.get_mut() }.read(&mut chunk) {
++                    if n == 0 {
++                        break;
++                    }
++                    pending.push_str(&String::from_utf8_lossy(&chunk[..n]));
++                }
++                while let Some(i) = pending.find('\n') {
++                    let line: String = pending.drain(..=i).collect();
++                    let mut it = line.split_whitespace();
++                    match it.next() {
++                        Some("B") => {
++                            if let (Some(Ok(b)), Some(st)) = (it.next().map(str::parse::<u32>), it.next()) {
++                                state.e2e_button(b, st == "1");
++                            }
++                        }
++                        Some("M") => {
++                            if let (Some(Ok(x)), Some(Ok(y))) =
++                                (it.next().map(str::parse::<f64>), it.next().map(str::parse::<f64>))
++                            {
++                                state.warp_pointer((x, y).into());
++                            }
++                        }
++                        Some(code) => {
++                            if let (Ok(code), Some(st)) = (code.parse::<u32>(), it.next()) {
++                                let st = if st == "1" {
++                                    smithay::backend::input::KeyState::Pressed
++                                } else {
++                                    smithay::backend::input::KeyState::Released
++                                };
++                                state.handle_key(code.into(), st, smithay::backend::input::InputTime::now());
++                            }
++                        }
++                        None => {}
++                    }
++                }
++                Ok(PostAction::Continue)
++            })
++            .map_err(|e| anyhow::anyhow!("e2e keys: {e}"))?;
+     }
+ 
+     if let Err(err) = crate::ipc::IpcServer::start(&mut state) {
+diff --git a/crates/hecate/src/input/mod.rs b/crates/hecate/src/input/mod.rs
+index fed055b..76fedcd 100644
+--- a/crates/hecate/src/input/mod.rs
++++ b/crates/hecate/src/input/mod.rs
+@@ -783,6 +783,28 @@ impl State {
+         pointer.frame(self);
+     }
+ 
++    /// N16 VM TEST PATCH: a pointer button from the e2e FIFO, through the same path as a real one
++    /// minus the binds.
++    pub fn e2e_button(&mut self, button: u32, pressed: bool) {
++        let serial = SERIAL_COUNTER.next_serial();
++        let pointer = self.hecate.seat.get_pointer().unwrap();
++        let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
++        if pressed {
++            if self.hecate.wm.is_locked() {
++                self.focus_lock_surface_at(pointer.current_location());
++            }
++            let under = self.contents_under(pointer.current_location());
++            if let Some(w) = &under.window {
++                self.focus_window(w);
++            } else if let Some((surface, _)) = &under.surface {
++                self.focus_layer_if_wanted(surface);
++            }
++        }
++        let time = smithay::backend::input::InputTime::now();
++        pointer.button(self, &ButtonEvent { button, state, serial, time });
++        pointer.frame(self);
++    }
++
+     pub(crate) fn focus_layer_if_wanted(&mut self, surface: &WlSurface) {
+         let root = crate::utils::root_surface(surface);
+         let target = self.hecate.wm.outputs().find_map(|o| {
