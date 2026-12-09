@@ -230,6 +230,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    import os
     import re
     import shlex
     import time
@@ -337,6 +338,7 @@ pkgs.testers.runNixOSTest {
         prev = None
         n = 0.0
         frames = 0
+        spread = None
         while True:
             h = sh(f"grim -l 1 -o {output} {path} && md5sum < {path}").split()[0]
             frames += 1
@@ -345,16 +347,18 @@ pkgs.testers.runNixOSTest {
                 if before is not None:
                     n = changed(before, path, area(ns, output) if ns else None)
                 if before is None or n >= min_px:
-                    if not still:
-                        notes.append(f"{name}: {output} still changing after {frames} frames")
-                    break
+                    # Not blank: a single flat colour has no spread. A surface's first frame
+                    # can be one (the lock covers the outputs before it draws), so wait on.
+                    spread = float(sh(f"magick {path} -format '%[fx:standard_deviation]' info:").strip())
+                    if spread > 0.005:
+                        if not still:
+                            notes.append(f"{name}: {output} still changing after {frames} frames")
+                        break
             if time.monotonic() > deadline:
-                raise AssertionError(f"{name}: {ns or output} not drawn after {timeout}s ({n} pixels changed)")
+                blank = f", blank (spread {spread})" if spread is not None and spread <= 0.005 else ""
+                raise AssertionError(f"{name}: {ns or output} not drawn after {timeout}s ({n} pixels changed{blank})")
             prev = h
             time.sleep(settle)
-        # Not blank: a single flat colour has no spread.
-        spread = float(sh(f"magick {path} -format '%[fx:standard_deviation]' info:").strip())
-        assert spread > 0.005, f"{name}: screenshot looks blank (spread {spread})"
         return path
 
     notes = []
@@ -372,7 +376,13 @@ pkgs.testers.runNixOSTest {
                 continue
         raise AssertionError(f"{ns} still mapped after {tries} presses of Escape")
 
+    # HECATE_E2E_STEPS=bar,lock,... (in the driver's environment) runs only those steps.
+    only = {s for s in os.environ.get("HECATE_E2E_STEPS", "").split(",") if s}
+
     def step(name, fn):
+        if only and name not in only:
+            print(f"SKIP {name}")
+            return
         start = time.monotonic()
         try:
             fn()
@@ -629,11 +639,23 @@ pkgs.testers.runNixOSTest {
 
     step("widgets-blobs", widgets_on_blobs)
 
+    def wallpaper_shown(timeout=600):
+        """Until the picture's teal bottom-left corner shows: the blobs go well before it does."""
+        deadline = time.monotonic() + timeout
+        while True:
+            path = frame()
+            px = sh(f"magick {path} -format '%[fx:int(255*p{{4,1075}}.g)] %[fx:int(255*p{{4,1075}}.b)]' info:").split()
+            if int(px[0]) > 90 and int(px[1]) > 110:
+                return
+            assert time.monotonic() < deadline, f"the wallpaper isn't shown after {timeout}s (corner g,b = {px})"
+            time.sleep(8)
+
     def widgets_on_wallpaper():
         clear_windows()
         sh("magick -size 1920x1080 gradient:'#26233a-#31748f' ~/wall.png")
         base = frame()
         use("${shellConfig "free" "wallpaper"}", config_file)
+        wallpaper_shown()
         free = shot("widgets-free", before=base, settle=8, min_px=20000, timeout=600)
         use("${shellConfig "window" "wallpaper"}", config_file)
         window = shot("widgets-window", before=free, settle=8, min_px=20000, timeout=600)
