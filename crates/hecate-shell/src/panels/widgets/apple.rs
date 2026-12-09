@@ -1,7 +1,6 @@
 //! The Apple desktop widgets: AirPods, iCloud Drive, lyrics and up next
 //! (`widgets/free/Apple*Free.qml`, `widgets/Apple*Widget.qml`). What they run on is
-//! `services/apple`. Not ported: the Claude-proposed queue the launcher's cards fill in
-//! (`appleCards` is QML) and `ApplePhotosWidget` (photos are QML).
+//! `services/apple`. `ApplePhotosWidget` (the wallpaper source) is `photos.rs`.
 
 use std::sync::Arc;
 

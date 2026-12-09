@@ -10,8 +10,10 @@
 pub mod airpods;
 pub mod cider;
 pub mod drive;
+pub mod photos;
 pub mod targets;
 
 pub use airpods::AirPods;
 pub use cider::Cider;
 pub use drive::Drive;
+pub use photos::Photos;

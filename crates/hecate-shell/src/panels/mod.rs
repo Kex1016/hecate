@@ -21,6 +21,7 @@ pub mod session;
 pub mod settings;
 pub mod share;
 pub mod updater;
+pub mod wallpapers;
 pub mod widgets;
 
 /// Every native panel, switched on or off by the core.
@@ -47,6 +48,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(eq::Eq::default()),
         Box::new(updater::Updater::default()),
         Box::new(widgets::Widgets::default()),
+        Box::new(wallpapers::Wallpapers::default()),
         Box::new(claude::ClaudeSessions::default()),
         Box::new(claude::ClaudeAsk::default()),
         Box::new(claude::ClaudeFailToast::default()),

@@ -36,6 +36,10 @@ pub const PANELS: &[PanelName] = &[
     p("region", "the region tools (screenshot, record, OCR, ...)"),
     p("settings", "the settings app"),
     p("updater", "the CakeOS updater"),
+    p(
+        "wallpapers",
+        "the wallpaper picker, and the iCloud Photos album as wallpaper",
+    ),
 ];
 
 /// Parts with no place in a normal run, or no surface.

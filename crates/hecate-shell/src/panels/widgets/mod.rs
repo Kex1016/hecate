@@ -27,6 +27,7 @@ mod claude_views;
 pub mod desk;
 pub mod files;
 pub mod narration;
+pub mod photos;
 pub mod sampler;
 pub mod sky;
 pub mod sources;
@@ -103,6 +104,7 @@ pub enum Message {
     Transport(mpris::Command),
     Claude(claude::Msg),
     Apple(apple::Msg),
+    Photos(photos::Msg),
     AppleTick,
     ClaudeTick,
     Notifs(Arc<crate::services::notifications::State>),
@@ -199,6 +201,7 @@ pub struct Widgets {
     told: Option<(bool, bool)>,
     claude: claude::State,
     apple: apple::State,
+    pub(crate) photos: photos::State,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,6 +243,7 @@ pub const PORTED: &[&str] = &[
     "icloudDrive",
     "lyrics",
     "queue",
+    "applePhotos",
 ];
 
 fn ported(key: &str) -> bool {
@@ -807,6 +811,7 @@ impl Panel for Widgets {
                 self.claude.update(m, on, time::now_ms()).map(Message::Claude)
             }
             Message::Apple(m) => self.apple.update(m, time::now_ms()).map(Message::Apple),
+            Message::Photos(m) => self.photos.update(m, ctx).map(Message::Photos),
             Message::AppleTick => self
                 .apple
                 .update(apple::Msg::Tick, time::now_ms())
@@ -1066,6 +1071,9 @@ impl Panel for Widgets {
                 Subscription::run_with((), claude::clip_watch)
                     .map(|e| Message::Claude(claude::Msg::ClipEntry(e))),
             );
+        }
+        if self.shown("applePhotos") {
+            subs.push(self.photos.subscription(ctx).map(Message::Photos));
         }
         if self.shown("airpods") {
             subs.push(

@@ -128,6 +128,11 @@ impl Checked {
     pub fn str_arg(&self, i: usize) -> &str {
         self.args.get(i).and_then(Arg::as_str).unwrap_or("")
     }
+
+    /// An int argument, 0 when it isn't one.
+    pub fn int_arg(&self, i: usize) -> i64 {
+        self.args.get(i).and_then(Arg::as_int).unwrap_or(0)
+    }
 }
 
 impl Call {

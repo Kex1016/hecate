@@ -79,6 +79,8 @@ section! {
         lock: Lock = Lock::default(),
         notifications: Notifications = Notifications::default(),
         osd: Osd = Osd::default(),
+        /// The wallpaper picker (wallpaper mode).
+        wallpaper_selector: WallpaperSelector = WallpaperSelector::default(),
         // ── panels ──
         launcher: Launcher = Launcher::default(),
         search: Search = Search::default(),
@@ -332,6 +334,16 @@ section! {
         album: String = String::new(),
         clock: DesktopClock = DesktopClock::default(),
         widgets: DesktopWidgets = DesktopWidgets::default(),
+    }
+}
+
+section! {
+    pub struct WallpaperSelector {
+        /// Close the picker once a picture is set.
+        close_after_selection: bool = true,
+        /// "custom" (dragged into an order, `wallpaper_order.json`), "name", "name_rev",
+        /// "time", "time_rev", "size" or "size_rev".
+        sort_mode: String = s("time"),
     }
 }
 

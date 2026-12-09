@@ -124,6 +124,11 @@ pub const TARGETS: &[Target] = &[
         functions: &[f("mount"), f("unmount"), fr("status", Str)],
     },
     Target {
+        name: "icloudPhotos",
+        panel: Some("wallpapers"),
+        functions: &[f("next"), f("sync"), fr("status", Str)],
+    },
+    Target {
         name: "lock",
         panel: Some("lock"),
         functions: &[f("activate"), f("focus")],
@@ -206,6 +211,20 @@ pub const TARGETS: &[Target] = &[
         name: "sidebarRight",
         panel: Some("quick"),
         functions: OPEN_CLOSE,
+    },
+    Target {
+        name: "wallpaperSelector",
+        panel: Some("wallpapers"),
+        functions: &[f("toggle"), f("random")],
+    },
+    Target {
+        name: "wallpapers",
+        panel: Some("wallpapers"),
+        functions: &[
+            fa("apply", &[("path", Str)]),
+            fa("setSortMode", &[("mode", Str)]),
+            fa("moveWallpaper", &[("fromIndex", Int), ("toIndex", Int)]),
+        ],
     },
 ];
 

@@ -25,6 +25,7 @@ pub mod targets;
 pub mod tray;
 pub mod upower;
 pub mod value;
+pub mod wallpapers;
 
 #[cfg(test)]
 pub(crate) mod testing;
