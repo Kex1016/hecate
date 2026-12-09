@@ -59,7 +59,7 @@ hecate-shell                           run the shell
 hecate-shell msg <target> <fn> [args]  call the shell
 hecate-shell msg --targets             the target names and their functions
 hecate-shell msg --native              the targets the running shell answers
-hecate-shell panels                    the names `nativeShell.panels` takes
+hecate-shell panels                    the panel names `$HECATE_SHELL_PANELS` takes
 hecate-shell greeter                   hecate-greetd's login screen (see below)
 hecate-shell config path|check|schema|get <key>|set <key> <value>
 ```
@@ -76,8 +76,8 @@ newline-delimited JSON, one request line and one response line:
 "targets"                                                  ->  {"targets":[...]}
 ```
 
-- `not_mine` means no running panel or service answers that target (its panel is not switched
-  on, or it has no native panel yet).
+- `not_mine` means no running panel or service answers that target (its panel is switched off
+  with `$HECATE_SHELL_PANELS`). `hecate-shell msg` then says "nothing answers" and exits 1.
 - The targets are the old QML shell's names (`ipc/targets.rs`, with each function's arguments
   and return type). The binds (`nix/shell-binds.nix`), `hecate-share-picker` and hecate-greetd
   call `hecate-shell msg` with those names, so renaming nothing was needed.
@@ -94,9 +94,10 @@ hecate's own socket and event stream are described in [ipc.md](ipc.md).
   its default with a warning. `watch` reloads the file when it changes on disk.
 - **Writing**: `Store::set` takes dotted keys and writes the file in place, following the old
   `setNestedValue` (`"true"` and numbers in strings become JSON values).
-- **Which panels run**: `$HECATE_SHELL_PANELS` (comma-separated), else the config's
-  `nativeShell.panels` list. `hecate-shell panels` prints the names. A name with no native panel
-  does nothing. Panels that are not in the list are off, and their surfaces are closed.
+- **Which panels run**: every panel but `probe` and `greeter`. `$HECATE_SHELL_PANELS`
+  (comma-separated) runs only the panels it names, for demo runs and tests. `hecate-shell panels`
+  prints the names. Panels that are not in the list are off, and their surfaces are closed. The
+  config has no panel list: the old `nativeShell.panels` key is ignored.
 - **Settings page**: the shell's own settings writes the same keys. Rows that belong to hecate
   go to `~/.config/hecate/shell.json` and `shell.toml` instead.
 
@@ -106,8 +107,10 @@ Switch name in brackets where it differs from the panel's module.
 
 - **probe**: a label per output, to check the core.
 - **bar** (`bar`): the 40px bar on every output. Workspaces, the focused window, clock and date,
-  now playing, tray, keyboard layout, volume, network, battery, unread. Resting on a segment
-  opens its window as an xdg_popup.
+  now playing, tray, the updates count, keyboard layout, Claude, volume, AirPods, network,
+  battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
+  shows while updates wait (`updates.enableCheck`), Claude while `claude.enable` and
+  `claude.bridge.enable` are on, AirPods while they are connected through librepods.
 - **osd** (`osdVolume`): volume, mic, brightness and layout changes, bottom centre of the
   focused output.
 - **notify** (`notify`): notification popups top right. Critical and permission requests stay
@@ -119,7 +122,9 @@ Switch name in brackets where it differs from the panel's module.
   session's agent.
 - **share** (`sharePicker`): the screen sharing picker for xdg-desktop-portal-wlr
   (`hecate-share-picker`).
-- **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate, pick.
+- **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate,
+  pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
+  removed once used.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages.
 - **quick** (`quickPanel`, `sidebarRight`): the quick panel (Mod+N): toggles, sliders,
   notifications, calendar, to-do and timer.
@@ -128,7 +133,16 @@ Switch name in brackets where it differs from the panel's module.
   Auto mode keeps running while its window is closed.
 - **updater** (`cakeosUpdater`): what is new upstream, then apply through `update-cakeos`.
 - **widgets** (`background`): the desktop layer: the wallpaper, and the desktop widgets (free
-  or in windows).
+  or in windows), the iCloud Photos widget among them.
+- **wallpapers** (`wallpapers`): the wallpaper selector (`wallpaperSelector`, one folder,
+  `<pictures>/Wallpapers`), the `wallpapers` target, and the iCloud Photos album as a
+  wallpaper (`icloudPhotos`).
+- **screenTranslator** (`screenTranslator`): the screen translator. It reads the screen with
+  tesseract and translates each paragraph with `trans` (translate-shell), drawn over the text.
+  With the source language left at `auto` it reads English, the session's language, Japanese,
+  Chinese, Korean and Russian (about 2 s a screen); a set source language reads faster.
+- **appleCards**: the Claude cards for the calendar and music (an event to add, the notes of the
+  next event, a queue to play in Cider). Every action waits for a press.
 - **claude sessions** (`claudeSessions`), **ask** (`claudeAsk`), **fail toast**
   (`claudeFailToast`): Claude's session list with permission toasts, the ask panel, and the
   failure toast. Services in `services/claude/`.
@@ -138,9 +152,13 @@ Switch name in brackets where it differs from the panel's module.
 - **altTab** (`altTab`): no surfaces. Alt+Tab is hecate's own switcher, next to the overview.
   The name only keeps the old binds quiet.
 - **mpris**, **brightness**: services that answer their old targets with no surfaces.
-
-Still without a native panel at this commit: `screenTranslator`, `wallpaperSelector` and
-`appleCards` (the panel names exist, the panels don't).
+- **apple**: the `airpods`, `icloudDrive` and `cider` targets, with no surfaces.
+- **greeterSync**: runs `hecate-greetd sync --json` at start and 2 s after a change to what it
+  reads (`illogical-impulse/config.json`, `~/.face`, hecate's `config.toml` and `shell.toml`),
+  so the login screen shows this user's monitor layout, keyboard, input, cursor and avatar.
+  The shell writes nothing itself: `hecate-greetd` reads the shell's `greeter.share`,
+  `greeter.displays` and `greeter.input` and decides what to copy. Without `hecate-greetd` on
+  PATH it does nothing (`$HECATE_GREETD_BIN` overrides the command).
 
 ## Services
 
@@ -148,10 +166,24 @@ Under `services/`: `audio` (PipeWire through `pactl`), `bluetooth` (BlueZ), `net
 (NetworkManager over D-Bus), `upower`, `login` (logind), `brightness`, `idle`
 (ext-idle-notify and inhibitors), `mpris`, `notifications` (the freedesktop server), `notify`
 (sending), `polkit` (the agent), `tray` (StatusNotifier), `apple` (AirPods, iCloud Drive,
-Cider), `claude` (the hook bridge, the ask runner, the usage meter; the bridge's Python stays
-Python), `images` (thumbnails, region detection, text colour, in Rust with the `image` crate).
+Cider and its library, iCloud Photos, the calendars and their contacts through
+`scripts/apple/dav.py`), `claude` (the hook bridge, the ask runner, the usage meter; the
+bridge's Python stays Python), `images` (thumbnails, region detection, text colour, in Rust with
+the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custom order),
+`greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
+check` on CakeOS, `checkupdates` on Arch).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
+
+## Scripts
+
+The shell runs a few scripts from `crates/hecate-shell/scripts/`: the Claude hook and bridge
+(`claude/`), the calendars (`apple/dav.py`) and the iCloud Drive sign-in, the keyring unlock,
+the equalizer backend and the recorder. They are looked up in `$HECATE_SHELL_SCRIPTS`, then the
+directory the Nix build baked in (the package links the same one as
+`share/hecate-shell/scripts`), then the checkout the binary was built from. The package's
+`passthru.scripts` is that directory, for other modules that need a script (cakeos's Claude hook
+takes `hook.py` from it).
 
 ## Lock screen
 
@@ -237,9 +269,13 @@ nix flake check --no-build                                # clippy, fmt and the 
 - The render tests use software EGL (set in the test derivation).
 - `crates/haiiro-iced/harness/` runs the gallery headless: `shot.sh` starts cage on pixman with
   lavapipe, grabs each page with grim and counts the frames drawn while idle, which must be 0.
-- `nix/tests/vm-shell.nix` boots a headless hecate with the shell in a VM. It still drives the
-  QML widgets, so it does not yet cover the native shell's panels. Until a native VM test
-  exists, check a change on a headless hecate by hand.
+- `nix/tests/vm-native-shell.nix` (the check `vm-native-shell`) boots a headless hecate with
+  the packaged shell in a VM, as alice, and drives every panel: each is opened, typed into
+  where it takes text, checked to be mapped and drawn, and screenshotted. It ends by checking
+  the shell's journal for panics and errors. Under TCG it takes about two hours: build
+  `.#checks.x86_64-linux.vm-native-shell.driver` and run
+  `result/bin/nixos-test-driver --output_directory <dir>`. `HECATE_E2E_STEPS=bar,lock,...`
+  runs only some steps.
 
 Session-lock, fprintd and logind paths need a real session to test. Unit tests use fakes.
 
@@ -250,8 +286,8 @@ Under `wayland.windowManager.hecate.shell` (`nix/hm-module.nix`):
 - `enable`: the shell. Installs the package, the fonts, and the theming below.
 - `package`, `finalPackage`: the shell package, and the one installed with `extraPackages` on
   its PATH.
-- `native.enable` (default on): runs `hecate-shell` as the user service `hecate-shell` on
-  `hecate-session.target`.
+- The shell runs as the user service `hecate-shell` on `hecate-session.target`. The old
+  `native.enable` option is removed.
 - `keybinds`: adds the shell's keybind profile (`nix/shell-binds.nix`) to hecate's config, as
   `shell_binds`. Every bind goes through `hecate-shell msg`.
 - `layerRules`: the shell's layer rules (blur behind panels, per-panel slides). See
@@ -265,4 +301,3 @@ Under `wayland.windowManager.hecate.shell` (`nix/hm-module.nix`):
 ## Not done yet
 
 - Gamepad mode is planned, not built. It is a separate part of the plan.
-- The screen translator, the wallpaper selector and the Apple cards have no native panel yet.

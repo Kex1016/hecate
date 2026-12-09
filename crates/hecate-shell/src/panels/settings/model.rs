@@ -1,8 +1,9 @@
-//! The settings pages as data: what `shell/end4-pC/modules/ii/settings/pages/*.qml` wrote as
-//! `SetToggle`, `SetChoice`, `SetNumber` and the rest. Every row names the config key it
-//! writes (`key:`) or the compositor key (`hecateKey:`), spelled as in the QML so the same
-//! file and the same keys change. The tests check that every config key exists in the schema's
-//! defaults and that the names and keys match the QML pages.
+//! The settings pages as data: what the removed QML settings app
+//! (`modules/ii/settings/pages/*.qml`) wrote as `SetToggle`, `SetChoice`, `SetNumber` and the
+//! rest. Every row names the config key it writes (`key:`) or the compositor key
+//! (`hecateKey:`), spelled as in the QML so the same file and the same keys change. The tests
+//! check that every config key exists in the schema's defaults and that the names and keys
+//! match the QML pages, frozen in `fixtures/qml-rows.tsv` when that app was deleted.
 
 use haiiro_iced::Ink;
 use serde_json::{Value, json};

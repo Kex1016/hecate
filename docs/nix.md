@@ -8,7 +8,7 @@ Nix attrsets.
 
 ```
 packages.<system>.default        hecate (compositor + `msg` CLI)
-packages.<system>.hecate-shell   the native shell (`hecate-shell`) and the end4-pC QML shell it replaces one panel at a time (`hecate-shell-qml`), wrapped with QuickShell, Qt modules, tools, Python env
+packages.<system>.hecate-shell   the shell (`hecate-shell`), wrapped with the tools it runs and its fonts
 packages.<system>.hecate-shell-native   the native shell binary on its own
 packages.<system>.hecate-deps, hecate-shell-deps, hecate-workspace-deps
                                  crane's dependency builds: compositor, native shell, whole workspace
@@ -16,8 +16,9 @@ overlays.default                 pkgs.hecate, pkgs.hecate-shell
 nixosModules.default             programs.hecate
 homeManagerModules.default       wayland.windowManager.hecate
 devShells.<system>.default       rust toolchain, rust-analyzer, deps, wayland-info, foot, xwayland-satellite
-checks.<system>.*                hecate, hecate-shell, hecate-shell-native, clippy, fmt, test, hm (Home Manager build
-                                 with the shell, config validated), keybind-docs, vm, vm-shell
+checks.<system>.*                hecate, hecate-shell, hecate-shell-native, clippy, fmt, test, shell-claude-bridge,
+                                 hm (Home Manager build with the shell, config validated), keybind-docs, vm,
+                                 vm-native-shell
 formatter.<system>               nixfmt
 ```
 
@@ -224,27 +225,18 @@ the system (see below).
 
 What `hecate-shell` is (`nix/shell-package.nix`):
 
-- `share/hecate-shell/end4-pC/`: the patched QML tree from `shell/end4-pC`,
-  read-only in the store. The Nix build disables the self-updater.
 - `bin/hecate-shell`: the native shell (`crates/hecate-shell`, built by
   `nix/shell-native.nix` from its own crane dependency build, so the compositor never waits
-  for iced and wgpu). `hecate-shell msg <target> <function>` calls it first and the QML shell
-  second; `HECATE_SHELL_QML_IPC` is set to `bin/hecate-shell-ipc`, the real `qs ipc call`
-  (pointing it at `hecate-shell msg` would loop, and the client refuses to).
-- `bin/hecate-shell-qml`: runs `qs -c end4-pC` (the HM module links the config into
-  `~/.config/quickshell`) or `qs -p <store path>`; `bin/hecate-shell-ipc` calls into
-  the running QML shell. Both go through a wrapper built from
-  dots-hyprland's `sdata/dist-nix/home-manager/quickshell.nix`:
-  `wrapQtAppsHook` with qt5compat, qtdeclarative, qtimageformats,
-  qtmultimedia, qtpositioning, qtquicktimeline, qtsensors, qtsvg,
-  qtvirtualkeyboard, qtwayland, kirigami, syntax-highlighting.
-- Runtime `PATH` from `sdata/deps-info.md` (see `nix/shell-package.nix` for the list as it is): cliphist, wl-clipboard,
-  grim, slurp, wf-recorder, tesseract, translate-shell, jq, curl, wget, bc,
-  brightnessctl, ddcutil, playerctl, cava, pavucontrol-qt, wlsunset,
-  hyprpicker, fuzzel, ydotool, libnotify, xdg-user-dirs, geoclue2 demo
-  agent, plus `hecate` itself for `hecate msg`.
-- Python env from `sdata/uv/requirements.in`, all from nixpkgs, behind a small
-  `bin/activate` so the shell's `$ILLOGICAL_IMPULSE_VIRTUAL_ENV` scripts work unchanged.
+  for iced and wgpu), wrapped with the commands it runs on its `PATH` and
+  `HAIIRO_FONTS_DIR`. `hecate-shell msg <target> <function>` calls it.
+- `bin/hecate-share-picker`: xdg-desktop-portal-wlr's chooser, which asks the shell's picker.
+- `share/hecate-shell/scripts`: the scripts it runs (`crates/hecate-shell/scripts`), also
+  `passthru.scripts`.
+- Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
+  text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
+  pavucontrol, ddcutil, grim, slurp, swappy, wf-recorder, tesseract, wl-clipboard, cliphist,
+  fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset,
+  icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into
   `home.packages` (and system-wide with the NixOS module's `fonts.enable`) for every other
   program.
@@ -253,11 +245,9 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 
 What the HM module does with it:
 
-- `systemd.user.services.hecate-shell-qml` (`ExecStart=hecate-shell-qml`) and
-  `hecate-shell` (the native shell; `shell.native.enable`, on by default), both
-  `WantedBy=hecate-session.target`, `PartOf=graphical-session.target` (so they stop when
-  hecate exits), restart on failure. Separate processes: a crash in one leaves the other's
-  panels up.
+- `systemd.user.services.hecate-shell` (`ExecStart=hecate-shell`),
+  `WantedBy=hecate-session.target`, `PartOf=graphical-session.target` (so it stops when hecate
+  exits), restarted on failure. One process draws every panel.
 - Adds the shell keybind profile to the generated hecate config (your own
   `settings.binds` still win).
 - Adds `include = [ "shell.toml" ]` so the shell's settings UI can write
@@ -267,9 +257,11 @@ What the HM module does with it:
   (see Fixed haiiro templates).
 - Leaves mutable shell state alone: `~/.config/illogical-impulse/`
   (`config.json`, written by the settings UI), `~/.local/state/quickshell`,
-  `~/.cache/quickshell`.
-- Needs from the NixOS side: PAM entry for the QuickShell lock screen
-  (`security.pam.services.quickshell`), `services.geoclue2`, `hardware.i2c` for
+  `~/.cache/quickshell`. The directory names are the old shell's, kept so settings and state
+  carry over.
+- Needs from the NixOS side: PAM entries for the lock screen
+  (`security.pam.services.hecate-shell`, and `hecate-shell-fingerprint` with fprintd),
+  `services.geoclue2`, `hardware.i2c` for
   ddcutil, `services.upower`, `networking.networkmanager`, `hardware.bluetooth`,
   ydotool and gnome-keyring. The NixOS module's `programs.hecate.shell.enable` turns
   these on (as defaults you can override).
@@ -297,3 +289,7 @@ socket, run `wayland-info` and assert the expected globals are present,
 `hecate msg outputs`, start an X11 client to exercise satellite, start
 `hecate-shell`, check its bar's layer surface exists (`hecate msg -j
 layers`), take a screenshot with `grim`.
+
+`vm-native-shell` (`nix/tests/vm-native-shell.nix`) is the shell's own end-to-end test: the
+packaged shell on a headless hecate in a VM, every panel opened, driven and screenshotted. See
+[shell.md](shell.md#running-and-testing).

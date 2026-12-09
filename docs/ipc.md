@@ -3,8 +3,8 @@
 Wayland protocols stay the primary interface; anything a protocol covers
 (toplevel list, workspaces, outputs config, idle, lock) is done through
 the protocol. The socket covers the rest: scripting, shell integration
-(the bundled end4-pC shell's `HecateBackend`, see [shell.md](shell.md)) and
-debugging.
+(the bundled shell talks to it through the typed `hecate-ipc` crate, see
+[shell.md](shell.md)) and debugging.
 
 ## Transport
 
@@ -17,9 +17,9 @@ debugging.
   event stream: same field names (`id`, `app_id`, `title`, `workspace_id`,
   `is_focused`, `is_active`, `output`, `idx`, `name`, `logical {x, y,
   width, height, scale, transform}`, `current_mode`, `modes`,
-  `layout.window_size`) wherever the concept exists in hecate. end4-pC's
-  `NiriBackend.qml` parses exactly these, so its hecate backend is a near
-  copy. hecate-only fields are added alongside (`geometry`, `stacking`,
+  `layout.window_size`) wherever the concept exists in hecate, so a shell
+  that already reads niri's payloads needs little to read hecate's.
+  hecate-only fields are added alongside (`geometry`, `stacking`,
   `always_on_top`, `omnipresent`, `is_x11`). This is shape compatibility,
   not niri IPC emulation: different socket, different binary, no niri
   actions.
@@ -129,4 +129,4 @@ identification tools and selectors in [cli.md](cli.md).
 
 - Running arbitrary code in the compositor, plugins, or a scripting API.
 - Emulating Hyprland, Sway/i3 or niri IPC. Shells get a native hecate
-  backend instead (bundled end4-pC first, Noctalia maybe later).
+  backend instead (the bundled shell's is `hecate-ipc`; Noctalia maybe later).

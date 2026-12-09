@@ -732,7 +732,6 @@ pub fn parse_repos(out: &str, dir: &str) -> Vec<Repo> {
     repos
 }
 
-/// The checkouts' status; `fetch` first fetches their remotes (never prompting).
 /// The repos every minute (fetching every 30 minutes when `fetch` is on), sending a list only
 /// when it differs from the last one sent: the desk redraws on every message.
 pub fn repos_watch(dir: String, fetch: bool) -> impl futures::Stream<Item = Vec<Repo>> + use<> {
@@ -761,6 +760,7 @@ pub fn repos_watch(dir: String, fetch: bool) -> impl futures::Stream<Item = Vec<
     )
 }
 
+/// The checkouts' status; `fetch` first fetches their remotes (never prompting).
 pub async fn repos(dir: String, fetch: bool) -> Vec<Repo> {
     if fetch {
         let _ = Command::new("sh")
