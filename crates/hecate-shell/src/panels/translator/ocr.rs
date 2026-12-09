@@ -119,8 +119,15 @@ pub const LIST: &str = r#"tesseract --list-langs 2>/dev/null | awk 'NR>1 && $1 !
 /// With at most this many languages installed, all of them are used (as the region tool's OCR
 /// does). A full screen in every language a big install has (nixpkgs' tesseract has ~120)
 /// takes minutes, so past that only English, the translator's source language and the
-/// session's language are read.
+/// session's language are read, plus [`AUTO`] while the source is `auto`.
 pub const ALL_UP_TO: usize = 8;
+
+/// What a screen translator with no source language set reads besides English and `$LANG`:
+/// the scripts a Latin model reads only as noise, which are what a screen translator is
+/// mostly for (R5 #5). The QML used Google Cloud Vision, which reads any script. On a
+/// 1920x1080 screen this takes about 2 s where English alone takes 0.6 s; setting a source
+/// language brings it back down.
+pub const AUTO: [&str; 4] = ["jpn", "chi_sim", "kor", "rus"];
 
 /// ISO 639-1 (what `trans` and `$LANG` use) to tesseract's names.
 fn tesseract_code(iso: &str) -> Option<&'static str> {
@@ -159,18 +166,20 @@ fn tesseract_code(iso: &str) -> Option<&'static str> {
 }
 
 /// The `-l` argument: every installed language when there are few, else English, the
-/// translator's source language and the session's (`$LANG`), those that are installed.
+/// translator's source language and the session's (`$LANG`), and with no source language
+/// (`auto`, or one tesseract doesn't know) [`AUTO`]; those that are installed.
 pub fn languages(installed: &[String], source: &str, lang_env: &str) -> String {
     if installed.len() <= ALL_UP_TO {
         return installed.join("+");
     }
     let session = lang_env.split(['_', '.', '@']).next().unwrap_or("");
+    let source = tesseract_code(source);
+    let mut wants = vec!["eng", source.unwrap_or(""), tesseract_code(session).unwrap_or("")];
+    if source.is_none() {
+        wants.extend(AUTO);
+    }
     let mut out: Vec<&str> = vec![];
-    for want in [
-        "eng",
-        tesseract_code(source).unwrap_or(""),
-        tesseract_code(session).unwrap_or(""),
-    ] {
+    for want in wants {
         if !want.is_empty() && installed.iter().any(|l| l == want) && !out.contains(&want) {
             out.push(want);
         }
@@ -193,8 +202,18 @@ mod tests {
             .map(String::from)
             .to_vec();
         assert_eq!(languages(&many, "de", "hu_HU.UTF-8"), "eng+deu+hun");
-        assert_eq!(languages(&many, "auto", "en_US.UTF-8"), "eng");
-        assert_eq!(languages(&many, "xx", ""), "eng");
+        // no source language: English, the session's, and CJK and Cyrillic (R5 #5)
+        assert_eq!(languages(&many, "auto", "en_US.UTF-8"), "eng+jpn+kor+rus");
+        assert_eq!(languages(&many, "auto", "hu_HU.UTF-8"), "eng+hun+jpn+kor+rus");
+        assert_eq!(languages(&many, "xx", ""), "eng+jpn+kor+rus");
+        let mut all = many.clone();
+        all.push("chi_sim".into());
+        assert_eq!(languages(&all, "auto", "C"), "eng+jpn+chi_sim+kor+rus");
+        assert_eq!(
+            languages(&all, "ja", "C"),
+            "eng+jpn",
+            "a source language reads just that"
+        );
     }
 
     const TSV: &str =
