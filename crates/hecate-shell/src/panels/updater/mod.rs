@@ -20,12 +20,14 @@ use iced::widget::{Column, Row, Space, stack};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use self::logic::{Log, Status};
+use self::logic::Log;
+pub(crate) use self::logic::Status;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::quick::support;
+use crate::services::updates::{self, Updates};
 
 const PASSWORD_FIELD: &str = "updater-password";
 const WIDTH: f32 = 620.;
@@ -116,7 +118,7 @@ fn tool_path() -> String {
     format!("{path}:/run/current-system/sw/bin:/etc/profiles/per-user/{user}/bin:{home}/.nix-profile/bin")
 }
 
-async fn probe() -> Option<String> {
+pub(crate) async fn probe() -> Option<String> {
     let script = format!(
         r#"PATH={}
 u=$(command -v update-cakeos || echo "$HOME/.local/bin/update-cakeos")
@@ -129,7 +131,7 @@ if [ -f /etc/cakeos/flake.nix ] && [ -x "$u" ]; then echo "$u"; fi"#,
         .filter(|s| !s.is_empty())
 }
 
-async fn check(tool: String) -> Option<String> {
+pub(crate) async fn check(tool: String) -> Option<String> {
     support::out(format!(
         "env PATH={} {} check --json",
         support::q(&tool_path()),
@@ -403,7 +405,12 @@ impl Panel for Updater {
             }
             Message::Checked(text) => {
                 self.checking = false;
-                self.status = Some(Status::parse(text.as_deref()));
+                let status = Status::parse(text.as_deref());
+                // the bar's count follows (it runs while the bar shows it)
+                if crate::services::Handle::<Updates>::is_running() {
+                    crate::services::Handle::<Updates>::get().send(updates::Command::Report(status.clone()));
+                }
+                self.status = Some(status);
             }
             Message::CheckAgain => return self.refresh(),
             Message::Choose(mode) => {

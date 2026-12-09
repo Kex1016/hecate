@@ -23,6 +23,7 @@ pub mod notify;
 pub mod polkit;
 pub mod targets;
 pub mod tray;
+pub mod updates;
 pub mod upower;
 pub mod value;
 pub mod wallpapers;
