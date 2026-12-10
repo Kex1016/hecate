@@ -42,6 +42,8 @@ pub const PANELS: &[PanelName] = &[
         "wallpapers",
         "the wallpaper picker, and the iCloud Photos album as wallpaper",
     ),
+    p("padHome", "gamepad mode's controller home and games page"),
+    p("padSquare", "gamepad mode's square menu (hold View + Menu)"),
 ];
 
 /// Parts with no place in a normal run, or no surface.
