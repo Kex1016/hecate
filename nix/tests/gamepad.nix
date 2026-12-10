@@ -491,21 +491,39 @@ pkgs.testers.runNixOSTest {
 
         def shell_menu():
             open_menu()
-            shot("pad-shell-menu")
-            quiet_while_open("open")
-            pad("tap 360 b")
-            wait_layer("hecate-shell:pad-menu", gone=True)
-            reads_again("after B")
+            try:
+                shot("pad-shell-menu")
+                quiet_while_open("open")
+                pad("tap 360 b")
+                wait_layer("hecate-shell:pad-menu", gone=True)
+                reads_again("after B")
+            finally:
+                msg("shortcut", "trigger", "padMenuClose")
 
         step("shell-menu", shell_menu)
 
         def shell_menu_killed():
             open_menu()
-            quiet_while_open("before the kill")
-            sh("systemctl --user kill -s KILL hecate-shell-gamepad")
-            reads_again("after kill -9")
-            sh("systemctl --user reset-failed hecate-shell-gamepad; systemctl --user restart hecate-shell-gamepad")
-            wait_layer("hecate-shell:bar", timeout=900)
+            try:
+                quiet_while_open("before the kill")
+                game = machine.succeed("pgrep -x fake-game | head -1").strip()
+                pid = sh("systemctl --user show -p MainPID --value hecate-shell-gamepad").strip()
+                # The shell crashing: SIGKILL to its process alone (systemd then stops the unit,
+                # which takes whatever else runs in its cgroup).
+                machine.succeed(f"kill -9 {pid}")
+                machine.wait_until_fails(f"kill -0 {pid}", timeout=60)
+                time.sleep(5)
+                assert machine.execute(f"kill -0 {game}")[0] == 0, (
+                    "the game died with the shell: games started from the home run in the shell's cgroup"
+                )
+                reads_again("after kill -9")
+            finally:
+                sh("systemctl --user reset-failed hecate-shell-gamepad; systemctl --user restart hecate-shell-gamepad")
+                wait_layer("hecate-shell:bar", timeout=900)
+                if machine.execute("pgrep -x fake-game")[0] != 0:
+                    notes.append("shell-menu-killed: relaunched the game the shell took with it")
+                    sh("steam steam://rungameid/400100")
+                    wait_focused("steam_app_400100")
 
         step("shell-menu-killed", shell_menu_killed)
 
@@ -518,10 +536,13 @@ pkgs.testers.runNixOSTest {
             machine.wait_until_succeeds(f"test $(grep -c 'open /dev/input/event' {GAME}) -ge 3", timeout=120)
             # The replugged pad is grabbed again while the menu is open (rescan every 2 s).
             time.sleep(5)
-            quiet_while_open("after a replug")
-            pad("tap 360 b")
-            wait_layer("hecate-shell:pad-menu", gone=True)
-            reads_again("after a replug and B")
+            try:
+                quiet_while_open("after a replug")
+                pad("tap 360 b")
+                wait_layer("hecate-shell:pad-menu", gone=True)
+                reads_again("after a replug and B")
+            finally:
+                msg("shortcut", "trigger", "padMenuClose")
 
         step("shell-menu-unplug", shell_menu_unplug)
 
