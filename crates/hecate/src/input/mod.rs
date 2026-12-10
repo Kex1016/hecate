@@ -57,6 +57,22 @@ impl State {
             self.hecate.wake_outputs_on_input = false;
             self.backend.set_outputs_powered(&mut self.hecate, true);
         }
+        let mut seen = crate::ipc::activity::Seen::of(&event);
+        // Like `key_stream`: a key typed on the lock screen or into an exclusive-keyboard
+        // layer surface (the polkit dialog) may be a password, and even a content-free
+        // activity event would give away its timing. Decided before the key is handled, so
+        // the Enter that unlocks or closes the dialog stays quiet too.
+        if seen.is_some_and(|s| self.activity_is_private(s)) {
+            seen = None;
+        }
+        let before = self.hecate.pointer_location;
+        self.dispatch_input_event(event);
+        if let Some(seen) = seen {
+            self.note_input_activity(seen, before);
+        }
+    }
+
+    fn dispatch_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
             InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),

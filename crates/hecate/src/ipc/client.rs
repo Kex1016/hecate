@@ -126,6 +126,11 @@ pub enum MsgCommand {
     EventStream,
     /// Print key presses as hecate sees them, with the bind string to use
     Keys,
+    /// Print which kind of device is being used (keyboard, pointer, touch), as the shell's
+    /// gamepad mode sees it: no keys, at most one line per kind per 100 ms
+    Activity,
+    /// Hide the pointer until it next moves, clicks or scrolls
+    HidePointer,
     /// Reload the config file
     Reload,
     /// Validate a config file using the running compositor's parser
@@ -404,6 +409,7 @@ fn stream(req: Request, pretty: bool) -> anyhow::Result<()> {
                     body["workspaces"].as_array().map_or(0, |a| a.len())
                 ),
                 "OutputsChanged" => format!("{} outputs", body["outputs"].as_object().map_or(0, |a| a.len())),
+                "InputActivity" => s(body, "source"),
                 _ => body.to_string(),
             };
             println!("{name}: {summary}");
@@ -648,6 +654,10 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
         MsgCommand::Keys => {
             eprintln!("press keys (Ctrl+C to stop)…");
             stream(Request::KeyStream, !json)?
+        }
+        MsgCommand::Activity => stream(Request::InputActivityStream, !json)?,
+        MsgCommand::HidePointer => {
+            request(Request::HidePointer)?;
         }
         MsgCommand::Reload => {
             request(Request::Reload)?;

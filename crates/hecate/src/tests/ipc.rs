@@ -248,6 +248,67 @@ fn real_socket_roundtrip_and_event_stream() {
         }
     }
     assert_eq!(seen, vec![true, false], "OverviewChanged events");
+
+    // Input activity goes only to connections that asked, and says only what kind of device.
+    let mut act = UnixStream::connect(&path).unwrap();
+    act.set_nonblocking(true).unwrap();
+    act.write_all(b"\"input_activity_stream\"\n").unwrap();
+    let mut abuf = Vec::new();
+    let mut read_act = |f: &mut Fixture, sock: &mut UnixStream| -> Option<Value> {
+        for _ in 0..500 {
+            f.dispatch();
+            let mut chunk = [0u8; 4096];
+            if let Ok(n) = sock.read(&mut chunk) {
+                abuf.extend_from_slice(&chunk[..n]);
+            }
+            if let Some(pos) = abuf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = abuf.drain(..=pos).collect();
+                return Some(serde_json::from_slice(&line).unwrap());
+            }
+        }
+        None
+    };
+    assert_eq!(read_act(&mut f, &mut act), Some(json!({"ok": {}})));
+    use crate::ipc::activity::Seen;
+    let here = f.hecate().hecate.pointer_location;
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(
+        read_act(&mut f, &mut act),
+        Some(json!({"InputActivity": {"source": "keyboard"}}))
+    );
+    // Throttled: a second press right away sends nothing.
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(read_act(&mut f, &mut act), None);
+    // hide_pointer hides it until the pointer is used, and restarts the throttle.
+    act.write_all(b"\"hide_pointer\"\n").unwrap();
+    assert_eq!(read_act(&mut f, &mut act), Some(json!({"ok": {}})));
+    let hidden = |f: &mut Fixture| f.hecate().hecate.ipc.as_ref().unwrap().activity.pointer_hidden();
+    assert!(hidden(&mut f));
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(
+        read_act(&mut f, &mut act),
+        Some(json!({"InputActivity": {"source": "keyboard"}}))
+    );
+    assert!(hidden(&mut f), "keys leave the pointer hidden");
+    f.hecate().note_input_activity(Seen::Motion(3.0), here);
+    assert!(hidden(&mut f), "a 3 px bump leaves it hidden");
+    f.hecate().note_input_activity(Seen::Motion(6.0), here);
+    assert!(!hidden(&mut f));
+    assert_eq!(
+        read_act(&mut f, &mut act),
+        Some(json!({"InputActivity": {"source": "pointer"}}))
+    );
+    // The plain event stream never saw any of it.
+    for _ in 0..50 {
+        f.dispatch();
+        let mut chunk = [0u8; 65536];
+        if let Ok(n) = sock.read(&mut chunk) {
+            assert!(
+                !String::from_utf8_lossy(&chunk[..n]).contains("InputActivity"),
+                "activity leaked to event_stream"
+            );
+        }
+    }
     let _ = Payload::Unit(hecate_ipc::Ack {});
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -503,4 +564,75 @@ fn key_stream_reports_nothing_while_an_exclusive_layer_has_the_keyboard() {
     assert!(!f.hecate().keyboard_on_exclusive_layer());
     type_a(&mut f);
     assert_eq!(keys.next(&mut f).expect("reported again")["keysym"], "a");
+}
+
+/// RG1 #2: the input activity stream says nothing of keys typed on the lock screen or into an
+/// exclusive-keyboard layer surface (the polkit dialog), like `key_stream`; pointer use still
+/// counts there, and keys count again once both are gone.
+#[test]
+fn input_activity_skips_keys_while_locked_or_an_exclusive_layer_has_the_keyboard() {
+    use crate::ipc::activity::{Seen, THROTTLE};
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
+
+    let (mut f, id) = setup();
+    let mut act = KeyStream::open_request(&mut f, "activity-private", "input_activity_stream");
+    let here = f.hecate().hecate.pointer_location;
+    let wait = || std::thread::sleep(THROTTLE + std::time::Duration::from_millis(20));
+
+    // Locked: no keyboard, but the pointer still counts.
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(act.next(&mut f), None, "no keyboard activity while locked");
+    f.hecate().note_input_activity(Seen::PointerAction, here);
+    assert_eq!(
+        act.next(&mut f),
+        Some(json!({"InputActivity": {"source": "pointer"}}))
+    );
+    let lock = f.client(locker).state.session_lock.take().unwrap();
+    lock.unlock_and_destroy();
+    f.double_roundtrip(locker);
+    assert!(!f.hecate().hecate.wm.is_locked());
+
+    // An exclusive-keyboard layer surface has the keyboard.
+    let layer = f
+        .client(id)
+        .create_layer(None, Layer::Overlay, "hecate-shell:polkit");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(super::client::LayerConfigureProps {
+        size: Some((600, 400)),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color([0, 0, 255, 255]);
+    layer.set_size(600, 400);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert!(f.hecate().keyboard_on_exclusive_layer());
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(
+        act.next(&mut f),
+        None,
+        "no keyboard activity while the dialog has the keyboard"
+    );
+
+    // Both gone: keys count again.
+    let layer = f.client(id).layer(&surface);
+    layer.attach_null();
+    layer.commit();
+    f.double_roundtrip(id);
+    assert!(!f.hecate().keyboard_on_exclusive_layer());
+    wait();
+    f.hecate().note_input_activity(Seen::KeyPress, here);
+    assert_eq!(
+        act.next(&mut f),
+        Some(json!({"InputActivity": {"source": "keyboard"}}))
+    );
 }
