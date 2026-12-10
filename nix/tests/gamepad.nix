@@ -201,7 +201,10 @@ pkgs.testers.runNixOSTest {
             w = focused()
             if w and w.get("app_id") == app_id:
                 return w
-            assert time.monotonic() < deadline, f"{app_id} never focused (focused: {w and w.get('app_id')})"
+            if time.monotonic() >= deadline:
+                windows = [(x.get("app_id"), x.get("is_focused")) for x in json.loads(sh("hecate msg --json windows"))]
+                ls = [l.get("namespace") for l in json.loads(sh("hecate msg --json layers"))]
+                raise AssertionError(f"{app_id} never focused (focused: {w and w.get('app_id')}; windows {windows}; layers {ls})")
             time.sleep(2)
 
     def shot(name, settle=3, tries=6):
@@ -283,7 +286,7 @@ pkgs.testers.runNixOSTest {
         return sh(f"cat /tmp/gamepad/game-{appid}.log 2>/dev/null || true")
 
     def wait_log(path, text, timeout=120):
-        machine.wait_until_succeeds(f"grep -q {shlex.quote(text)} {path}", timeout=timeout)
+        machine.wait_until_succeeds(f"grep -qF -e {shlex.quote(text)} {path}", timeout=timeout)
 
     # --- hecate ---------------------------------------------------------------------------
     sh("systemctl --user start hecate-gamepad")
