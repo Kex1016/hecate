@@ -838,7 +838,7 @@ impl Panel for ShellMenu {
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
-        &["padMenu", "padMenuOpen", "padMenuClose"]
+        &["padMenu", "padMenuOpen", "padMenuClose", "padCapture"]
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
@@ -849,6 +849,16 @@ impl Panel for ShellMenu {
             "padMenu" => self.set_open(!self.open, ctx),
             "padMenuOpen" => self.set_open(true, ctx),
             "padMenuClose" => self.set_open(false, ctx),
+            // A pad's Capture button that its dongle sends as Super+Print (GameSir's, in
+            // XInput mode): a whole-output screenshot, like Capture on a Switch.
+            "padCapture" => {
+                actions::run(
+                    &Action::Screenshot,
+                    &ctx.config,
+                    ctx.compositor.focused_output.as_deref(),
+                );
+                Task::none()
+            }
             _ => Task::none(),
         }
     }

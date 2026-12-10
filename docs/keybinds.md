@@ -107,6 +107,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+L`                      | lock (`hecate-shell msg lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |
+| `Mod+Print`                  | `shell:padCapture` (whole screen: a GameSir pad's Capture arrives as Super+Print) |
 | `Mod+Shift+A`                | `shell:regionSearch` (Google Lens)      |
 | `Mod+Shift+X`                | `shell:regionOcr`                       |
 | `Mod+Shift+T`                | `shell:regionTranslate`                 |
