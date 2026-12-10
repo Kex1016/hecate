@@ -10,8 +10,8 @@ owns the pad ("game") or not ("free"), and the scan time in ms (min / median / m
 - a pad node is an event or js node whose input device has BTN_GAMEPAD (0x130) in `key` and
   ABS_X/ABS_Y in `abs`; under /devices/virtual/ only Steam's (vendor 28de), unless
   HECATE_TEST_PADS=1 (G1's switch for uinput test pads, honoured the same way here);
-- a holder is any of the user's processes with such a node open, except this one, the Steam
-  client (comm `steam`) and anything in the ignore list (browsers by default);
+- a holder is any of the user's processes with such a node open, except this one, the shell,
+  the Steam client (comm `steam`) and anything in the ignore list (browsers by default);
 - the focused window owns the pad when a holder descends from its pid (walking ppid) or carries
   the same SteamAppId as a process of the window.
 """
@@ -109,7 +109,8 @@ def scan(focused, test_pads):
         if not held:
             continue
         comm = proc(pid, "comm").decode().strip()
-        if comm == "steam" or comm in IGNORE:
+        # The Steam client never counts, nor the shell itself (its shell menu reads the pads).
+        if comm in ("steam", "hecate-shell") or comm in IGNORE:
             continue
         holders.append({"pid": pid, "comm": comm, "nodes": sorted(set(held)), "appid": appid(pid)})
 

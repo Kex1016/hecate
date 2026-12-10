@@ -262,18 +262,24 @@ pkgs.testers.runNixOSTest {
             assert time.monotonic() < deadline, f"mode never {mode}: {st}"
             time.sleep(1)
 
-    def agree(focused_pid):
-        """The shell's owner check and the oracle's agree (G1 on)."""
+    def agree(focused_pid, timeout=30):
+        """The shell's owner check and the oracle's agree (G1 on). `recheck` is asynchronous,
+        so the shell gets `timeout` seconds to come round."""
         if not SHELL:
             return
-        o = owner(focused=focused_pid)
-        st = state()
-        kind = st["owner"]["kind"]
-        if o["owner"] == "free":
-            assert kind == "free", f"shell says {st['owner']}, oracle free: {o}"
-        else:
-            assert kind == "game", f"shell says {st['owner']}, oracle game {o['game']}: {o}"
-            assert st["owner"]["pid"] == o["game"], f"shell's holder {st['owner']} vs oracle {o['game']}"
+        deadline = time.monotonic() + timeout
+        while True:
+            o = owner(focused=focused_pid)
+            st = state()
+            kind = st["owner"]["kind"]
+            if o["owner"] == "free":
+                ok = kind == "free"
+            else:
+                ok = kind == "game" and st["owner"]["pid"] == o["game"]
+            if ok:
+                break
+            assert time.monotonic() < deadline, f"shell says {st['owner']}, oracle {o['owner']} {o['game']}: {o}"
+            time.sleep(3)
         budgets.setdefault("shell owner check under TCG (us)", []).append(st["last_check_us"])
 
     def keys(*args):
