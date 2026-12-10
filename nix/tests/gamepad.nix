@@ -316,7 +316,8 @@ pkgs.testers.runNixOSTest {
         for ids in names:
             kinds = sorted(n.rsplit("/", 1)[1].rstrip("0123456789") for n, i in o["pads"].items() if i == ids)
             assert kinds == ["event", "js"], f"{ids}: nodes {kinds}"
-        props = machine.succeed("udevadm info /dev/input/js0")
+        js = next(n for n, i in o["pads"].items() if i == "045e:028e" and "/js" in n)
+        props = machine.succeed(f"udevadm info {js}")
         assert "ID_INPUT_JOYSTICK=1" in props, props
         # Without the test's allowance the uinput 360 pad is a virtual non-Steam device: ignored.
         o = owner(test_pads=False)
