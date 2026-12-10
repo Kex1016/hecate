@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
-fn twenty_seven_targets() {
-    assert_eq!(TARGETS.len(), 27);
+fn twenty_eight_targets() {
+    assert_eq!(TARGETS.len(), 28);
     let names: BTreeSet<&str> = TARGETS.iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 27, "a target is listed twice");
+    assert_eq!(names.len(), 28, "a target is listed twice");
     let mut sorted: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
     sorted.sort_unstable();
     assert_eq!(sorted, TARGETS.iter().map(|t| t.name).collect::<Vec<_>>());

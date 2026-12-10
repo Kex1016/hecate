@@ -16,6 +16,7 @@ pub mod nodes;
 pub mod owner;
 pub mod pads;
 pub mod procs;
+pub mod target;
 pub mod testpad;
 
 #[cfg(test)]
@@ -23,7 +24,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -61,7 +62,8 @@ pub struct State {
     pub owner: Owner,
     /// Connected pads, by player number.
     pub pads: Vec<Pad>,
-    /// Who holds a pad node now (the Steam client included), from the last check.
+    /// Who holds a pad node now (the Steam client included): kept current only while
+    /// someone asked with [`Command::Holders`] (Settings › gamepad's tester).
     pub holders: Vec<Holder>,
     /// A shell text field has the keyboard.
     pub text_field: bool,
@@ -75,6 +77,8 @@ pub enum Command {
     Rumble { pad: Option<PadId>, ms: u32 },
     /// Run the owner check now.
     Recheck,
+    /// Keep [`State::holders`] current (true) or stop (false). Counted: each true needs a false.
+    Holders(bool),
 }
 
 impl Service for Gamepad {
@@ -123,6 +127,10 @@ pub fn mode() -> Mode {
     }
 }
 
+/// How long the last owner check took, in microseconds (part 12's budget is 5 ms). Not in
+/// [`State`], so a check that changes nothing wakes no panel.
+pub static LAST_CHECK_US: AtomicU64 = AtomicU64::new(0);
+
 fn bus() -> &'static broadcast::Sender<PadEvent> {
     static TX: OnceLock<broadcast::Sender<PadEvent>> = OnceLock::new();
     TX.get_or_init(|| broadcast::channel(256).0)
@@ -147,28 +155,36 @@ impl Default for Paths {
     }
 }
 
-/// One owner check: sysfs for the pad nodes, /proc for their holders, then the rules.
-pub fn check(paths: &Paths, focus: Option<&Focus>, rules: &Rules) -> (Owner, Vec<Holder>) {
-    let pad_nodes = nodes::scan(&paths.roots);
-    let set: HashSet<PathBuf> = pad_nodes
+/// The pad nodes and the user's processes, as one check sees them.
+pub fn snapshot(paths: &Paths) -> procs::Table {
+    let set: HashSet<PathBuf> = nodes::scan(&paths.roots)
         .iter()
-        .flat_map(|n| n.all().map(|p| p.to_owned()))
+        .flat_map(|n| n.all().map(|p| p.to_owned()).collect::<Vec<_>>())
         .collect();
-    let table = procs::Table::scan(&paths.proc, paths.uid, &set);
-    let owner = owner::decide(focus, &table, rules);
-    let holders = table
-        .procs
-        .values()
-        .flat_map(|p| {
-            p.holds.iter().map(|node| Holder {
-                pid: p.pid,
-                name: table.exe_name(p.pid),
-                node: node.clone(),
-                app_id: table.steam_app_id(p.pid),
-            })
-        })
-        .collect();
-    (owner, holders)
+    procs::Table::scan(&paths.proc, paths.uid, &set)
+}
+
+/// One owner check: sysfs for the pad nodes, /proc for their holders, then the rules.
+pub fn check(paths: &Paths, focus: Option<&Focus>, rules: &Rules) -> Owner {
+    owner::decide(focus, &snapshot(paths), rules)
+}
+
+/// Every process holding a pad node (reads every process's descriptors: for the tester, not
+/// for the periodic check).
+pub fn holders(paths: &Paths) -> Vec<Holder> {
+    let table = snapshot(paths);
+    let mut out = Vec::new();
+    for &pid in table.procs.keys() {
+        for node in table.holds(pid) {
+            out.push(Holder {
+                pid,
+                name: table.exe_name(pid),
+                node,
+                app_id: table.steam_app_id(pid),
+            });
+        }
+    }
+    out
 }
 
 fn rules(config: &Config) -> Rules {
@@ -213,6 +229,7 @@ struct Run {
     comp: compositor::State,
     raw: Vec<pads::RawPad>,
     pads: Vec<Pad>,
+    holders_wanted: u32,
 }
 
 impl Run {
@@ -222,19 +239,21 @@ impl Run {
 
     /// Run the owner check (only with a pad connected) and fold it into the mode.
     fn recheck(&mut self) -> Owner {
-        let (owner, holders) = if self.pads.is_empty() {
-            (Owner::Free, Vec::new())
+        let owner = if self.pads.is_empty() {
+            Owner::Free
         } else {
             let started = Instant::now();
             let r = check(&self.paths, self.focus().as_ref(), &self.rules);
             let took = started.elapsed();
+            LAST_CHECK_US.store(took.as_micros() as u64, Ordering::Relaxed);
             if took > Duration::from_millis(5) {
                 tracing::debug!("gamepad: owner check took {took:?}");
             }
             r
         };
+        let holders = (self.holders_wanted > 0).then(|| holders(&self.paths));
         let changed = self.switch.owner(&owner);
-        self.publish(Some(owner.clone()), Some(holders), changed);
+        self.publish(Some(owner.clone()), holders, changed);
         owner
     }
 
@@ -327,6 +346,18 @@ impl Run {
             Command::Recheck => {
                 self.recheck();
             }
+            Command::Holders(on) => {
+                if on {
+                    self.holders_wanted += 1;
+                } else {
+                    self.holders_wanted = self.holders_wanted.saturating_sub(1);
+                }
+                if self.holders_wanted == 0 {
+                    self.io.state.modify(|s| s.holders.clear());
+                } else {
+                    self.recheck();
+                }
+            }
         }
     }
 
@@ -369,6 +400,7 @@ async fn run(mut io: Io<Gamepad>) {
         comp: compositor::State::default(),
         raw: Vec::new(),
         pads: Vec::new(),
+        holders_wanted: 0,
     };
     r.publish(None, None, None);
     let mut pads_alive = true;

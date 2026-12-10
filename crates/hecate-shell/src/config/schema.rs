@@ -631,9 +631,9 @@ section! {
         menu: Vec<String> = strings(&[
             "screenshot", "record", "volume", "mic-mute", "gamemode", "notifications", "quit-game", "session",
         ]),
-        /// The square menu's eight cells.
+        /// The square menu's eight cells, clockwise from up (up, up-right, right, ...).
         square: Vec<String> = strings(&[
-            "home", "launcher", "quick", "notifications", "media", "windows", "screenshot", "session",
+            "launcher", "quick", "notifications", "session", "home", "screenshot", "windows", "media",
         ]),
         /// Programs (or window app ids) that are always a game while focused.
         games: Vec<String> = Vec::new(),
