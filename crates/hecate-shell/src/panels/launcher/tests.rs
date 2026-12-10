@@ -145,3 +145,21 @@ fn translated_text_comes_after_the_end_of_options() {
     assert_eq!(argv[n - 1], "-i=/home/kex/.ssh/id_ed25519");
     assert_eq!(argv.iter().filter(|a| *a == "--").count(), 1);
 }
+
+/// R5 #16: after `--`, translate-shell still opens a text that starts with `file://` as a
+/// file (and `http(s)://` in a browser); a leading space keeps it text.
+#[test]
+fn translated_text_that_starts_with_a_uri_is_only_text() {
+    for uri in [
+        "file:///home/kex/.ssh/id_ed25519",
+        "https://example.org/x",
+        "http://example.org/x",
+        "svn+ssh://host/repo",
+    ] {
+        let argv = translate_argv(&ctx(), uri);
+        assert_eq!(argv.last().unwrap(), &format!(" {uri}"));
+    }
+    for text in ["plain text", "see https://example.org", "://x", "1http://x", ""] {
+        assert_eq!(translate_argv(&ctx(), text).last().unwrap(), text);
+    }
+}

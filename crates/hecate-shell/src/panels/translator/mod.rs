@@ -5,10 +5,11 @@
 //!
 //! The QML one read the screen with Google Cloud Vision and translated it with Google Cloud
 //! Translation, signed in with a service-account key pasted into its bar. This one takes the
-//! region translate's path (`regionTranslate`): tesseract reads the screen (every installed
-//! language, its TSV gives the paragraphs and their boxes) and `trans` translates each
-//! paragraph with `language.translator`'s engine and languages. Nothing leaves the machine but
-//! what `trans` sends, and there is no key to set.
+//! region translate's path (`regionTranslate`): `hecate-ocr` reads the screen with PaddleOCR's
+//! models (one model for Chinese, Japanese, Latin and Greek, others for Korean, Cyrillic,
+//! Arabic, Thai and Devanagari; it gives the paragraphs and their boxes) and `trans` translates
+//! each paragraph with `language.translator`'s engine and languages. Nothing leaves the
+//! machine but what `trans` sends, and there is no key to set.
 
 pub mod ocr;
 
@@ -71,28 +72,20 @@ pub struct Translator {
 }
 
 async fn read(path: String, source: String) -> Result<Vec<Paragraph>, String> {
-    let listed = tokio::process::Command::new("sh")
-        .args(["-c", ocr::LIST])
+    let out = tokio::process::Command::new("hecate-ocr")
+        .args(["--lang", &source, &path])
         .output()
         .await
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    let installed: Vec<String> = listed
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let langs = ocr::languages(&installed, &source, &std::env::var("LANG").unwrap_or_default());
-    let out = tokio::process::Command::new("sh")
-        .args(["-c", ocr::SCRIPT, "ocr", &path, &langs])
-        .output()
-        .await
-        .map_err(|e| format!("tesseract: {e}"))?;
-    let tsv = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() || tsv.is_empty() {
-        return Err("Could not read the screen. Is tesseract installed?".into());
+        .map_err(|e| format!("hecate-ocr: {e}"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(if why.is_empty() {
+            "Could not read the screen. Is hecate-ocr installed?".into()
+        } else {
+            why
+        });
     }
+    let tsv = String::from_utf8_lossy(&out.stdout).into_owned();
     tokio::task::spawn_blocking(move || {
         let mut p = ocr::paragraphs(&tsv);
         if let Ok(img) = ::image::open(&path) {
@@ -284,7 +277,7 @@ impl Translator {
         let words = if self.phase == Phase::Done && self.paragraphs.is_empty() {
             "no text on this screen".to_owned()
         } else {
-            format!("tesseract + trans · {engine} → {target} · {found} paragraphs")
+            format!("paddleocr + trans · {engine} → {target} · {found} paragraphs")
         };
         Frame::new()
             .label("hecate: ~/translate")

@@ -545,8 +545,24 @@ pub(crate) fn translate_argv(ctx: &Ctx, source: &str) -> Vec<String> {
         // the text may be anyone's (read off the screen): `trans` takes options anywhere
         // before a `--`, and `-i=<file>` would send a local file to the engine (R5 #4)
         "--".into(),
-        source.into(),
+        // after `--` too, translate-shell reads a text that starts with `file://` as a local
+        // file and opens `http(s)://` in a browser (R5 #16): a leading space keeps it text
+        if starts_with_scheme(source) {
+            format!(" {source}")
+        } else {
+            source.into()
+        },
     ]
+}
+
+/// `source` starts with `<scheme>://` (RFC 3986 scheme characters).
+fn starts_with_scheme(source: &str) -> bool {
+    source.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {

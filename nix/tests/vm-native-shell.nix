@@ -22,7 +22,7 @@ let
   packages = self.packages.${system};
   hecate = import ./e2e-hecate.nix { inherit (packages) hecate; };
   # The shell as the Home Manager module installs it: the native binary wrapped with the
-  # commands it runs on its PATH (grim, tesseract, trans, icloudpd and the rest).
+  # commands it runs on its PATH (grim, hecate-ocr, trans, icloudpd and the rest).
   shell = packages.hecate-shell;
 
   # The desktop widgets the native `background` panel draws (panels/widgets `PORTED`).

@@ -73,9 +73,9 @@ fn a_failed_capture_or_read_says_so() {
     assert_eq!(t.phase, Phase::Idle);
     let _ = t.shortcut("screenTranslate", true, &c);
     let _ = t.update(Message::Captured(Some(shot()), 1.), &c);
-    let _ = t.update(Message::Read(t.run, Err("no tesseract".into())), &c);
+    let _ = t.update(Message::Read(t.run, Err("no hecate-ocr".into())), &c);
     assert_eq!(t.phase, Phase::Failed);
-    assert_eq!(t.status().2, "no tesseract");
+    assert_eq!(t.status().2, "no hecate-ocr");
     // an answer from an old run is ignored
     let _ = t.update(Message::Key(Key::Named(Named::Escape)), &c);
     let _ = t.shortcut("screenTranslate", true, &c);

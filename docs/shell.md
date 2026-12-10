@@ -138,9 +138,12 @@ Switch name in brackets where it differs from the panel's module.
   `<pictures>/Wallpapers`), the `wallpapers` target, and the iCloud Photos album as a
   wallpaper (`icloudPhotos`).
 - **screenTranslator** (`screenTranslator`): the screen translator. It reads the screen with
-  tesseract and translates each paragraph with `trans` (translate-shell), drawn over the text.
-  With the source language left at `auto` it reads English, the session's language, Japanese,
-  Chinese, Korean and Russian (about 2 s a screen); a set source language reads faster.
+  `hecate-ocr` (PaddleOCR's PP-OCRv6 models on ONNX Runtime, about half a second a 1080p
+  screen) and translates each paragraph with `trans` (translate-shell), drawn over the text.
+  One model reads Chinese, Japanese, Latin scripts and Greek; lines it can't read are read
+  again with the Korean, Cyrillic, Arabic, Thai and Devanagari models. A source language set
+  to one of those scripts tries its model first. The region tool's OCR and Translate use the
+  same tool.
 - **appleCards**: the Claude cards for the calendar and music (an event to add, the notes of the
   next event, a queue to play in Cider). Every action waits for a press.
 - **claude sessions** (`claudeSessions`), **ask** (`claudeAsk`), **fail toast**

@@ -10,13 +10,15 @@ Nix attrsets.
 packages.<system>.default        hecate (compositor + `msg` CLI)
 packages.<system>.hecate-shell   the shell (`hecate-shell`), wrapped with the tools it runs and its fonts
 packages.<system>.hecate-shell-native   the native shell binary on its own
-packages.<system>.hecate-deps, hecate-shell-deps, hecate-workspace-deps
-                                 crane's dependency builds: compositor, native shell, whole workspace
+packages.<system>.hecate-ocr     the screen translator's OCR (`hecate-ocr`, PaddleOCR on ONNX Runtime)
+packages.<system>.hecate-ocr-models   the PaddleOCR models it reads with (fixed-output fetches)
+packages.<system>.hecate-deps, hecate-shell-deps, hecate-ocr-deps, hecate-workspace-deps
+                                 crane's dependency builds: compositor, native shell, OCR, whole workspace
 overlays.default                 pkgs.hecate, pkgs.hecate-shell
 nixosModules.default             programs.hecate
 homeManagerModules.default       wayland.windowManager.hecate
 devShells.<system>.default       rust toolchain, rust-analyzer, deps, wayland-info, foot, xwayland-satellite
-checks.<system>.*                hecate, hecate-shell, hecate-shell-native, clippy, fmt, test, shell-claude-bridge,
+checks.<system>.*                hecate, hecate-shell, hecate-shell-native, hecate-ocr, clippy, fmt, test, shell-claude-bridge,
                                  hm (Home Manager build with the shell, config validated), keybind-docs, vm,
                                  vm-native-shell
 formatter.<system>               nixfmt
@@ -121,6 +123,12 @@ so `nixos-option` and editor completion work in Nix too.
   Manager module adds them to the shell's font fallbacks.
 - `packages.<system>.hecate-mcp`: the MCP server alone, with `grim` and
   `notify-send` on its `PATH`. See [hecate-mcp.md](hecate-mcp.md).
+- `packages.<system>.hecate-ocr` (from `nix/ocr.nix`): `hecate-ocr [--lang <iso>] [--text]
+  <image|->`, the screen translator's and region tool's OCR. It links nixpkgs' `onnxruntime`
+  (the `ort` crate with `ORT_LIB_LOCATION`, nothing downloaded at build time) and has the
+  models' directory (`hecate-ocr-models`, `nix/ocr-models.nix`: PP-OCRv6 small, and the
+  PP-OCRv5 Korean, Cyrillic, Arabic, Thai and Devanagari recognizers, about 74 MB) baked in;
+  `HECATE_OCR_MODELS` overrides it at run time.
 - `wayland.windowManager.hecate.shell.blobs.resume` (default
   `/run/hecate-greetd/blobs.json`): where the blob background carries on
   from at startup. `null` leaves it out.
@@ -234,7 +242,7 @@ What `hecate-shell` is (`nix/shell-package.nix`):
   `passthru.scripts`.
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
   text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
-  pavucontrol, ddcutil, grim, slurp, swappy, wf-recorder, tesseract, wl-clipboard, cliphist,
+  pavucontrol, ddcutil, grim, slurp, swappy, wf-recorder, hecate-ocr, wl-clipboard, cliphist,
   fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset,
   icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into

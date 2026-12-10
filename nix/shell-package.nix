@@ -15,6 +15,8 @@
   haiiro-fonts,
   # The scripts it runs (crates/hecate-shell/scripts; nix/common.nix).
   scripts,
+  # The screen translator's and region tool's OCR (crates/hecate-ocr; nix/ocr.nix).
+  hecate-ocr,
   # More commands for the shell's PATH (the Home Manager module adds hecate itself).
   extraPackages ? [ ],
 }:
@@ -60,7 +62,6 @@ let
       slurp
       swappy
       wf-recorder
-      tesseract
       wl-clipboard
       cliphist
       # the launcher's / (files under ~)
@@ -77,6 +78,7 @@ let
       icloudpd
       rclone
     ]
+    ++ [ hecate-ocr ]
     ++ extraPackages;
 in
 stdenv.mkDerivation {

@@ -60,9 +60,18 @@
         };
         # The shell: that binary with the commands it runs on its PATH.
         hecate-shell = pkgs.callPackage ./nix/shell-package.nix {
-          inherit hecate-shell-native haiiro-fonts;
+          inherit hecate-shell-native haiiro-fonts hecate-ocr;
           inherit (common pkgs) scripts;
         };
+        # The screen translator's and region tool's OCR (crates/hecate-ocr), with the PaddleOCR
+        # models it reads with.
+        hecate-ocr = pkgs.callPackage ./nix/ocr.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit hecate-ocr-models;
+        };
+        hecate-ocr-models = pkgs.callPackage ./nix/ocr-models.nix { };
+        hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
         haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
@@ -120,6 +129,7 @@
           hecate = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate;
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
           hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
+          hecate-ocr = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-ocr;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
