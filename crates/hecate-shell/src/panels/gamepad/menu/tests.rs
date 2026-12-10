@@ -507,9 +507,14 @@ fn the_menu_grabs_and_always_gives_back() {
     feed(&mut m, Button::Menu, true, &ctx);
     feed(&mut m, Button::Menu, false, &ctx);
     assert!(m.open, "tap over a game opens the menu");
-    assert!(evdev::grab_until().is_some());
+    assert_eq!(
+        evdev::grab_until(),
+        None,
+        "no grab while View is still down: the game must see its release"
+    );
     assert_eq!(m.game.as_ref().map(|g| g.title.as_str()), Some("Hollow Knight"));
     feed(&mut m, Button::View, false, &ctx);
+    assert!(evdev::grab_until().is_some(), "the grab follows the last release");
 
     // moving and B
     feed(&mut m, Button::Down, true, &ctx);
@@ -519,9 +524,14 @@ fn the_menu_grabs_and_always_gives_back() {
     assert!(!m.open);
     assert_eq!(evdev::grab_until(), None, "B gives the pads back");
 
-    // the shell button again closes it
+    // opened while B is still down: the grab waits for B's release
     let _ = m.shortcut("padMenuOpen", true, &ctx);
+    assert!(m.open);
+    assert_eq!(evdev::grab_until(), None, "no grab while B is down");
+    feed(&mut m, Button::B, false, &ctx);
     assert!(evdev::grab_until().is_some());
+
+    // the shell button again closes it
     feed(&mut m, Button::View, true, &ctx);
     feed(&mut m, Button::Menu, true, &ctx);
     feed(&mut m, Button::View, false, &ctx);

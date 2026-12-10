@@ -290,6 +290,13 @@ impl ShellButton {
         self.pads.values().any(|p| p.shell.is_some())
     }
 
+    /// Whether any button is down on any pad. The menu takes its grab only once this is false:
+    /// the kernel doesn't resync other readers when a grab ends, so a button held across the
+    /// grab would stay down for the game (the shell button's second release above all).
+    pub fn any_down(&self) -> bool {
+        self.pads.values().any(|p| !p.down.is_empty())
+    }
+
     /// Forget a pad (unplugged): nothing it started fires later.
     pub fn forget(&mut self, pad: u32) {
         self.pads.remove(&pad);

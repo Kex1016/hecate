@@ -164,6 +164,9 @@ pub struct ShellMenu {
     last_input: Option<Instant>,
     /// When the grab's deadline was last pushed on.
     grab_renewed: Option<Instant>,
+    /// Open, but a pad button is still down: the grab waits until every one is up, so the game
+    /// sees each release of a press it saw (the shell button's second release above all).
+    grab_wait: bool,
     after_close: Option<Action>,
     pub toast: Option<Toast>,
     pub audio: Arc<audio::State>,
@@ -250,14 +253,25 @@ impl ShellMenu {
             self.game = self.game_now(ctx);
             let now = Instant::now();
             self.last_input = Some(now);
-            self.grab_renewed = Some(now);
-            evdev::grab(Some(now + GRAB_FOR));
+            self.grab_wait = true;
+            self.try_grab(now);
         } else {
             evdev::grab(None);
             self.last_input = None;
             self.grab_renewed = None;
+            self.grab_wait = false;
         }
         Task::none()
+    }
+
+    /// Take the grab the open menu waits for, once no pad button is down.
+    fn try_grab(&mut self, now: Instant) {
+        if !self.open || !self.grab_wait || self.button.any_down() {
+            return;
+        }
+        self.grab_wait = false;
+        self.grab_renewed = Some(now);
+        evdev::grab(Some(now + GRAB_FOR));
     }
 
     /// Close, then run `action` once the menu has left the screen.
@@ -549,16 +563,19 @@ impl ShellMenu {
                 let now = Instant::now();
                 if self.open {
                     self.last_input = Some(now);
-                    if self
-                        .grab_renewed
-                        .is_none_or(|t| now >= t + Duration::from_secs(1))
+                    if !self.grab_wait
+                        && self
+                            .grab_renewed
+                            .is_none_or(|t| now >= t + Duration::from_secs(1))
                     {
                         self.grab_renewed = Some(now);
                         evdev::grab(Some(now + GRAB_FOR));
                     }
                 }
                 let outs = self.button.feed(ev, now);
-                Task::batch(outs.into_iter().map(|o| self.out(o, ctx)).collect::<Vec<_>>())
+                let task = Task::batch(outs.into_iter().map(|o| self.out(o, ctx)).collect::<Vec<_>>());
+                self.try_grab(now);
+                task
             }
         }
     }
@@ -773,6 +790,7 @@ impl Panel for ShellMenu {
                     self.mapped = false;
                     self.toast = None;
                     self.hold = None;
+                    self.grab_wait = false;
                     self.button.reset();
                     evdev::grab(None);
                 }
