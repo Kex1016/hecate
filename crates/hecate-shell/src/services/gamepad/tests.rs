@@ -226,7 +226,7 @@ fn steam(m: &Machine, pad: &Path, args: &[&str]) -> i32 {
 }
 
 fn decide(m: &Machine, f: Option<&Focus>) -> Owner {
-    check(&m.paths(), f, &rules()).0
+    check(&m.paths(), f, &rules())
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn browser_holding_the_pad_is_ignored_unless_listed() {
     let mut r = rules();
     r.games = vec!["zen".into()];
     assert!(matches!(
-        check(&m.paths(), Some(&f), &r).0,
+        check(&m.paths(), Some(&f), &r),
         Owner::Game { pid: 600, .. }
     ));
 }
@@ -640,13 +640,13 @@ fn games_and_ignore_lists() {
     let mut r = rules();
     r.games = vec!["RetroArch".into()];
     assert!(matches!(
-        check(&m.paths(), Some(&f), &r).0,
+        check(&m.paths(), Some(&f), &r),
         Owner::Game { pid: 850, .. }
     ));
     // By window app id.
     r.games = vec!["org.libretro.RetroArch".into()];
     assert!(matches!(
-        check(&m.paths(), Some(&f), &r).0,
+        check(&m.paths(), Some(&f), &r),
         Owner::Game { pid: 850, .. }
     ));
     // A remapper holding every pad never counts.
@@ -680,7 +680,7 @@ fn holders_are_listed_for_the_tester() {
     let m = Machine::new();
     let pad = m.real_pad();
     steam(&m, &pad, &[]);
-    let (_, holders) = check(&m.paths(), None, &rules());
+    let holders = super::holders(&m.paths());
     assert_eq!(holders.len(), 1);
     assert_eq!(holders[0].name, "steam");
     assert_eq!(holders[0].node, pad);
@@ -717,7 +717,7 @@ fn owner_scan_budget() {
     let started = std::time::Instant::now();
     let runs = 10;
     for _ in 0..runs {
-        assert!(matches!(check(&paths, Some(&f), &rules()).0, Owner::Game { .. }));
+        assert!(matches!(check(&paths, Some(&f), &rules()), Owner::Game { .. }));
     }
     let each = started.elapsed() / runs;
     eprintln!("owner check, 400 processes x 40 fds: {each:?}");
@@ -930,7 +930,7 @@ fn uinput_pad_and_stand_in_game() {
         self_pid: std::process::id() as i32,
         ..rules()
     };
-    let o = check(&paths, Some(&f), &r).0;
+    let o = check(&paths, Some(&f), &r);
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(
@@ -941,4 +941,24 @@ fn uinput_pad_and_stand_in_game() {
             window: Some(1)
         }
     );
+}
+
+/// The service starts with no pads and no hecate (gilrs finds nothing in a container), takes
+/// commands, and stays out of gamepad mode.
+#[test]
+fn service_runs_without_pads() {
+    use super::{Command, Gamepad, State};
+    use crate::services::Handle;
+    let h = Handle::<Gamepad>::get();
+    let rt = crate::services::hub::runtime();
+    let ready = rt.block_on(h.wait_for(std::time::Duration::from_secs(5), |s: &State| {
+        s.status != crate::services::Status::Starting
+    }));
+    assert!(ready.is_some(), "{:?}", h.state());
+    h.send(Command::TextField(true));
+    let s = rt.block_on(h.wait_for(std::time::Duration::from_secs(2), |s: &State| s.text_field));
+    assert!(s.is_some());
+    assert_eq!(super::mode(), Mode::Desktop);
+    assert_eq!(h.state().owner, Owner::Free);
+    assert!(h.state().enabled);
 }

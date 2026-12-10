@@ -1,10 +1,13 @@
 //! The user's processes, as the owner check needs them: who holds which pad node, the parent of
 //! each, and (read only when asked) the command line and the Steam app id from the environment.
 //!
-//! Reads `/proc/<pid>/fd` of the user's own processes only (`/proc/<pid>` owned by our uid);
-//! the rest can't be read anyway. A few hundred symlinks: about a millisecond.
+//! Lists the user's own processes (`/proc/<pid>` owned by our uid; the rest can't be read
+//! anyway) with one `stat` read each, and reads `/proc/<pid>/fd` only for the processes the
+//! owner check asks about (the focused window's tree and processes sharing its app id), so a
+//! check stays near a millisecond even with browsers holding thousands of descriptors.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -17,8 +20,6 @@ pub struct Proc {
     pub ppid: i32,
     /// `comm` (the kernel's 15-character name).
     pub comm: String,
-    /// The pad nodes it holds open.
-    pub holds: BTreeSet<PathBuf>,
 }
 
 /// A snapshot of the user's processes.
@@ -26,10 +27,14 @@ pub struct Proc {
 pub struct Table {
     pub root: PathBuf,
     pub procs: BTreeMap<i32, Proc>,
+    /// The pad nodes to look for.
+    pub nodes: HashSet<PathBuf>,
+    holds: RefCell<HashMap<i32, BTreeSet<PathBuf>>>,
 }
 
 impl Table {
-    /// Scan `root` (`/proc`) for processes owned by `uid`, noting which of `nodes` each holds.
+    /// List `root` (`/proc`) for processes owned by `uid`; `nodes` are the pad nodes that
+    /// [`Table::holds`] looks for.
     pub fn scan(root: &Path, uid: u32, nodes: &HashSet<PathBuf>) -> Table {
         let mut procs = BTreeMap::new();
         if let Ok(entries) = fs::read_dir(root) {
@@ -45,33 +50,36 @@ impl Table {
                 let Some((comm, ppid)) = stat(&dir) else {
                     continue;
                 };
-                let mut holds = BTreeSet::new();
-                if !nodes.is_empty()
-                    && let Ok(fds) = fs::read_dir(dir.join("fd"))
-                {
-                    for fd in fds.flatten() {
-                        if let Ok(target) = fs::read_link(fd.path())
-                            && nodes.contains(&target)
-                        {
-                            holds.insert(target);
-                        }
-                    }
-                }
-                procs.insert(
-                    pid,
-                    Proc {
-                        pid,
-                        ppid,
-                        comm,
-                        holds,
-                    },
-                );
+                procs.insert(pid, Proc { pid, ppid, comm });
             }
         }
         Table {
             root: root.to_owned(),
             procs,
+            nodes: nodes.clone(),
+            holds: RefCell::default(),
         }
+    }
+
+    /// The pad nodes `pid` holds open (read once, then cached).
+    pub fn holds(&self, pid: i32) -> BTreeSet<PathBuf> {
+        if let Some(h) = self.holds.borrow().get(&pid) {
+            return h.clone();
+        }
+        let mut holds = BTreeSet::new();
+        if !self.nodes.is_empty()
+            && let Ok(fds) = fs::read_dir(self.root.join(pid.to_string()).join("fd"))
+        {
+            for fd in fds.flatten() {
+                if let Ok(target) = fs::read_link(fd.path())
+                    && self.nodes.contains(&target)
+                {
+                    holds.insert(target);
+                }
+            }
+        }
+        self.holds.borrow_mut().insert(pid, holds.clone());
+        holds
     }
 
     pub fn get(&self, pid: i32) -> Option<&Proc> {

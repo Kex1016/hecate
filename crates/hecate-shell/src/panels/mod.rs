@@ -61,5 +61,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(lock::greeter::Greeter::default()),
         Box::new(gamepad::home::PadHome::default()),
         Box::new(gamepad::square::PadSquare::default()),
+        Box::new(gamepad::menu::ShellMenu::default()),
     ]
 }
