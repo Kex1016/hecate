@@ -488,9 +488,23 @@ pkgs.testers.runNixOSTest {
             pad("dpad 360 down")
             machine.wait_until_succeeds(f"test $(wc -l < {GAME}) -gt {before}", timeout=60)
 
+        def logged(text):
+            """How often the shell's journal has said `text` (G7's debug lines)."""
+            out = sh(f"journalctl --user -u hecate-shell-gamepad -o cat | grep -cF -e {shlex.quote(text)} || true")
+            return int(out.strip() or 0)
+
+        def wait_logged(text, more_than, timeout=120):
+            deadline = time.monotonic() + timeout
+            while logged(text) <= more_than:
+                assert time.monotonic() < deadline, f"the shell never logged {text!r} within {timeout}s"
+                time.sleep(1)
+
         def open_menu():
-            """The chord; the grab comes on its release. The game sees the chord itself."""
+            """The chord; the menu grabs the pads on its release (the game sees the chord itself).
+            Under TCG that takes seconds, so this waits for the shell to say it grabbed."""
+            grabs = logged("pads grabbed")
             pad("chord 360 view+menu 150")
+            wait_logged("pads grabbed", grabs)
 
         def shell_menu():
             open_menu()
@@ -509,11 +523,15 @@ pkgs.testers.runNixOSTest {
 
         def shell_menu_idle():
             """No pad input for 30 s: the menu lets the pad go and closes (never strands it)."""
+            idles = logged("no pad input")
             open_menu()
-            quiet_while_open("open")
-            time.sleep(40)
-            wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
-            reads_again("after the idle close")
+            try:
+                quiet_while_open("open")
+                wait_logged("no pad input", idles, timeout=180)
+                wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
+                reads_again("after the idle close")
+            finally:
+                msg("shortcut", "trigger", "padMenuClose")
 
         step("shell-menu-idle", shell_menu_idle)
 
