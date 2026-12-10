@@ -72,6 +72,8 @@
           mkdir -p $out/bin
           ln -s ${hecate}/bin/hecate-mcp $out/bin/hecate-mcp
         '';
+        # Decky Loader (Jovian-NixOS's package, pinned), for programs.hecate.gaming.decky.
+        decky-loader = pkgs.callPackage ./nix/decky/package.nix { };
         default = hecate;
       });
 
@@ -169,6 +171,8 @@
           # The shell end to end: every panel driven and screenshotted (TCG: slow).
           vm-native-shell = import ./nix/tests/vm-native-shell.nix { inherit self pkgs; };
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
+          # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
+          vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
         }
       );
 

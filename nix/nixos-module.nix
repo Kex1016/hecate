@@ -10,6 +10,9 @@ let
   cfg = config.programs.hecate;
 in
 {
+  # programs.hecate.gaming.decky: Decky Loader for Steam's gamepad UI.
+  imports = [ ./decky/module.nix ];
+
   options.programs.hecate = {
     enable = lib.mkEnableOption "the hecate Wayland compositor";
 
