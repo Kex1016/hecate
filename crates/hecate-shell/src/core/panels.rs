@@ -39,6 +39,10 @@ pub const PANELS: &[PanelName] = &[
     p("updater", "the CakeOS updater"),
     p("screenTranslator", "the screen translator"),
     p(
+        "padMenu",
+        "the shell button, its chords and the shell menu over a game",
+    ),
+    p(
         "wallpapers",
         "the wallpaper picker, and the iCloud Photos album as wallpaper",
     ),

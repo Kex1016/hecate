@@ -12,6 +12,7 @@ use crate::core::panel::Erased;
 pub mod alt_tab;
 pub mod common;
 pub mod eq;
+pub mod gamepad;
 pub mod launcher;
 pub mod lock;
 pub mod media;
@@ -58,5 +59,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(lock::Lock::default()),
         Box::new(lock::idle::IdlePanel::default()),
         Box::new(lock::greeter::Greeter::default()),
+        Box::new(gamepad::menu::ShellMenu::default()),
     ]
 }

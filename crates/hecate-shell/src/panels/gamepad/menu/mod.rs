@@ -1,0 +1,1115 @@
+//! `padMenu`: the shell button, its chords, and the shell menu over a game (plan parts 7, 8
+//! and 10's `gamepad.button`).
+//!
+//! The panel reads every pad ([`evdev`]) and runs [`button::ShellButton`] on what they send:
+//! - a tap of the shell button opens the controller home, or over a game the action bound to
+//!   the shell button alone (`gamepad.binds["View+Menu"]`, `menu` by default): this menu;
+//! - a hold opens the square menu (not over a game: its pointing would reach the game);
+//! - a chord runs its action anywhere and shows a small toast top right.
+//!
+//! While the menu is open the shell holds every pad with `EVIOCGRAB`, so the game sees no
+//! presses, and reads them itself; closing gives them back (see [`evdev`] for every path that
+//! releases a grab). Up and down move, A does it (held 1 s for quit game and the session
+//! choices that end things), left and right change the volume, X dismisses a notification,
+//! B goes back, and the shell button closes it again.
+//!
+//! "Over a game" is G1's answer ([`crate::services::gamepad`]: the owner isn't `Free`, or the
+//! mode is `Game`), or a focused fullscreen window: a mouse-only game holds no pad, but View +
+//! Menu still opens this menu over it (David, 2026-12-07). The pads are read here and not from
+//! G1's gilrs stream because, while the menu holds them, gilrs sees nothing: the menu reads the
+//! grabbed nodes itself, and reading them all the time keeps one source for the recognizer.
+
+pub mod actions;
+pub mod button;
+pub mod evdev;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use futures::SinkExt;
+use haiiro_iced::iced;
+use haiiro_iced::tokens::Ink;
+use haiiro_iced::{Frame, ListRow, Pixelate, hint, hr};
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
+use iced::{Alignment, Element, Length, Subscription, Task, event, stream};
+
+use self::actions::Action;
+use self::button::{Binds, Button, Out, PadEvent, ShellButton, Which};
+use self::evdev::{GRAB_FOR, Input, Node};
+use crate::core::panel::{Ctx, Event, Panel};
+use crate::core::surfaces::{
+    Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
+};
+use crate::panels::common;
+use crate::panels::session;
+use crate::services::{self, audio, gamepad, hub::Handle, notifications};
+
+/// Held this long, A does what can't be undone.
+pub const HOLD_A: Duration = Duration::from_secs(1);
+/// How long a chord's toast stays.
+pub const TOAST_FOR: Duration = Duration::from_millis(1500);
+/// After the menu closed, wait this long before a screenshot, so it isn't in it.
+const AFTER_CLOSE: Duration = Duration::from_millis(120);
+
+/// Set while Settings › gamepad listens for a bind: pad input then does nothing here.
+pub static REMAPPING: AtomicBool = AtomicBool::new(false);
+
+/// The focused window the menu is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Game {
+    pub window: u64,
+    pub pid: Option<i32>,
+    pub title: String,
+    pub app_id: String,
+}
+
+fn listed(list: &[String], w: &hecate_ipc::Window) -> bool {
+    let app = w.app_id.as_deref().unwrap_or("");
+    let comm = w
+        .pid
+        .and_then(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok())
+        .unwrap_or_default();
+    list.iter().any(|name| {
+        let n = name.trim();
+        !n.is_empty() && (n.eq_ignore_ascii_case(app) || n == comm.trim())
+    })
+}
+
+/// The focused window, if it counts as a game: in `gamepad.games`, or fullscreen and not in
+/// `gamepad.ignore` (the plan's fallback, until G1's owner check answers).
+pub fn focused_game(ctx: &Ctx) -> Option<Game> {
+    let c = &ctx.compositor;
+    let w = c.windows.iter().find(|w| Some(w.id) == c.focused_window)?;
+    let g = &ctx.config.gamepad;
+    let game = listed(&g.games, w) || (w.is_fullscreen && !listed(&g.ignore, w));
+    game.then(|| Game {
+        window: w.id,
+        pid: w.pid,
+        title: w.title.clone().unwrap_or_default(),
+        app_id: w.app_id.clone().unwrap_or_default(),
+    })
+}
+
+/// A page of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Main,
+    Session,
+    Notifications,
+}
+
+/// The session page's choices (boot windows and firmware need a keyboard, so not here).
+pub const SESSION: &[session::Choice] = &[
+    session::Choice::Lock,
+    session::Choice::Sleep,
+    session::Choice::Logout,
+    session::Choice::Reboot,
+    session::Choice::Shutdown,
+];
+
+/// Choices that end the session take a held A.
+pub fn needs_hold(choice: session::Choice) -> bool {
+    matches!(
+        choice,
+        session::Choice::Logout | session::Choice::Reboot | session::Choice::Shutdown
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Pad(Input),
+    Tick,
+    Key(Key),
+    Hover(usize),
+    Choose(usize),
+    Close,
+    Closed,
+    /// Run this once the menu is off the screen.
+    After(Action),
+    Audio(Arc<audio::State>),
+    Notes(Arc<notifications::State>),
+    /// G1's pad service: owner, mode, pads, holders.
+    Gamepad(Arc<gamepad::State>),
+}
+
+/// The chord toast.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toast {
+    pub title: String,
+    pub chord: String,
+    pub until: Instant,
+}
+
+#[derive(Default)]
+pub struct ShellMenu {
+    pub button: ShellButton,
+    /// `gamepad.button` and `gamepad.binds` as `button` was built from.
+    built_from: Option<(String, BTreeMap<String, String>)>,
+    pub pads: Vec<Node>,
+    pub grabbed: bool,
+    pub open: bool,
+    mapped: bool,
+    pub page: Page,
+    pub current: usize,
+    /// The row whose A is held, and since when.
+    pub hold: Option<(usize, Instant)>,
+    pub game: Option<Game>,
+    /// The last pad input while open (the grab's deadline follows it).
+    last_input: Option<Instant>,
+    /// When the grab's deadline was last pushed on.
+    grab_renewed: Option<Instant>,
+    after_close: Option<Action>,
+    pub toast: Option<Toast>,
+    pub audio: Arc<audio::State>,
+    pub notes: Arc<notifications::State>,
+    pub service: Arc<gamepad::State>,
+    /// What the last action said, shown under the rows ("nothing to quit", ...).
+    pub note: Option<String>,
+}
+
+impl ShellMenu {
+    /// The menu's rows, from `gamepad.menu` (names nobody knows are left out).
+    pub fn items(ctx: &Ctx) -> Vec<Action> {
+        ctx.config
+            .gamepad
+            .menu
+            .iter()
+            .filter_map(|s| actions::parse(s))
+            .collect()
+    }
+
+    /// The game the shell button is pressed over, if any: G1's owner, its mode, or the
+    /// fullscreen fallback.
+    pub fn game_now(&self, ctx: &Ctx) -> Option<Game> {
+        let window = |id: u64| {
+            ctx.compositor.windows.iter().find(|w| w.id == id).map(|w| Game {
+                window: w.id,
+                pid: w.pid,
+                title: w.title.clone().unwrap_or_default(),
+                app_id: w.app_id.clone().unwrap_or_default(),
+            })
+        };
+        let focused = || ctx.compositor.focused_window.and_then(window);
+        match &self.service.owner {
+            gamepad::Owner::Game { window: Some(id), .. } | gamepad::Owner::Fullscreen { window: id } => {
+                return window(*id).or_else(focused);
+            }
+            gamepad::Owner::Game { .. } => return focused(),
+            gamepad::Owner::Free => {}
+        }
+        if self.service.mode == gamepad::Mode::Game {
+            return focused();
+        }
+        focused_game(ctx)
+    }
+
+    fn rows(&self, ctx: &Ctx) -> usize {
+        match self.page {
+            Page::Main => Self::items(ctx).len(),
+            Page::Session => SESSION.len(),
+            Page::Notifications => self.notes.list.len().min(6),
+        }
+    }
+
+    /// Rebuild the recognizer when `gamepad.button` or `gamepad.binds` changed.
+    fn configure(&mut self, ctx: &Ctx) {
+        let g = &ctx.config.gamepad;
+        evdev::set_deadzone(g.deadzone);
+        let now = (g.button.clone(), g.binds.clone());
+        if self.built_from.as_ref() == Some(&now) {
+            return;
+        }
+        let binds = Binds::parse(&g.binds);
+        for bad in &binds.bad {
+            tracing::warn!("gamepad.binds: \"{bad}\" doesn't name the shell button and known buttons");
+        }
+        self.button = ShellButton::new(Which::parse(&g.button), binds);
+        self.built_from = Some(now);
+    }
+
+    fn set_open(&mut self, open: bool, ctx: &Ctx) -> Task<Message> {
+        if open == self.open {
+            return Task::none();
+        }
+        self.open = open;
+        self.hold = None;
+        if open {
+            self.mapped = true;
+            self.page = Page::Main;
+            self.current = 0;
+            self.note = None;
+            self.game = self.game_now(ctx);
+            let now = Instant::now();
+            self.last_input = Some(now);
+            self.grab_renewed = Some(now);
+            evdev::grab(Some(now + GRAB_FOR));
+        } else {
+            evdev::grab(None);
+            self.last_input = None;
+            self.grab_renewed = None;
+        }
+        Task::none()
+    }
+
+    /// Close, then run `action` once the menu has left the screen.
+    fn close_then(&mut self, action: Action, ctx: &Ctx) -> Task<Message> {
+        self.after_close = Some(action);
+        self.set_open(false, ctx)
+    }
+
+    fn toast(&mut self, action: &Action, ctx: &Ctx) {
+        let name = actions::NAMES
+            .iter()
+            .find(|n| actions::parse(n).as_ref() == Some(action))
+            .copied();
+        let chord = ctx
+            .config
+            .gamepad
+            .binds
+            .iter()
+            .find(|(_, a)| Some(a.trim()) == name || actions::parse(a).as_ref() == Some(action))
+            .map(|(k, _)| k.clone())
+            .unwrap_or_default();
+        self.toast = Some(Toast {
+            title: actions::label(action),
+            chord,
+            until: Instant::now() + TOAST_FOR,
+        });
+    }
+
+    /// An action from a chord, a tap or a row.
+    fn act(&mut self, action: Action, ctx: &Ctx) -> Task<Message> {
+        match action {
+            Action::Menu => {
+                if self.open {
+                    self.set_open(false, ctx)
+                } else {
+                    self.set_open(true, ctx)
+                }
+            }
+            Action::QuitGame => {
+                self.note = quit_game(self.game.clone().or_else(|| self.game_now(ctx)), ctx).err();
+                if self.note.is_none() {
+                    return self.set_open(false, ctx);
+                }
+                Task::none()
+            }
+            Action::Session if self.open => {
+                self.page = Page::Session;
+                self.current = 0;
+                Task::none()
+            }
+            Action::Notifications if self.open => {
+                self.page = Page::Notifications;
+                self.current = 0;
+                Task::none()
+            }
+            // Stay open: the row shows the new value.
+            Action::MicMute if self.open => {
+                Handle::<audio::Audio>::get()
+                    .send(audio::Command::SetMute(audio::Target::DefaultSource, None));
+                Task::none()
+            }
+            Action::GameMode | Action::Volume | Action::VolumeBy(_) if self.open => {
+                actions::run(&action, &ctx.config, ctx.compositor.focused_output.as_deref());
+                Task::none()
+            }
+            a if self.open => self.close_then(a, ctx),
+            a => {
+                actions::run(&a, &ctx.config, ctx.compositor.focused_output.as_deref());
+                Task::none()
+            }
+        }
+    }
+
+    /// What the recognizer said.
+    fn out(&mut self, out: Out, ctx: &Ctx) -> Task<Message> {
+        let over_game = self.open || self.game_now(ctx).is_some();
+        match out {
+            Out::Pass(ev) => {
+                if self.open {
+                    return self.nav(ev, ctx);
+                }
+                // Not the shell's: gamepad mode's kit takes it (G1/G3).
+                Task::none()
+            }
+            Out::Tap { .. } => {
+                if self.open {
+                    return self.set_open(false, ctx);
+                }
+                if over_game {
+                    match self.button.binds.tap().and_then(actions::parse) {
+                        Some(a) => self.act(a, ctx),
+                        None => Task::none(),
+                    }
+                } else {
+                    actions::run(&Action::Home, &ctx.config, None);
+                    Task::none()
+                }
+            }
+            // The square menu (G5) is the desktop's only: over a game its pointing would reach
+            // the game, which holds the pad.
+            Out::HoldStart { .. } if !over_game => {
+                actions::shell_call(crate::ipc::Call::new("shortcut", "trigger", &["padSquareOpen"]));
+                Task::none()
+            }
+            Out::HoldEnd { .. } if !over_game => {
+                actions::shell_call(crate::ipc::Call::new(
+                    "shortcut",
+                    "trigger",
+                    &["padSquareRelease"],
+                ));
+                Task::none()
+            }
+            // G5's square takes the direction in-process (`square::post(Point(dir))`); wired at
+            // the pad wave's merge.
+            Out::HoldStart { .. } | Out::HoldEnd { .. } | Out::HoldMove { .. } => Task::none(),
+            Out::Chord { action, .. } => match actions::parse(&action) {
+                Some(a) => {
+                    if !matches!(a, Action::Menu) {
+                        self.toast(&a, ctx);
+                    }
+                    self.act(a, ctx)
+                }
+                None => {
+                    tracing::warn!("gamepad.binds: unknown action \"{action}\"");
+                    Task::none()
+                }
+            },
+        }
+    }
+
+    /// A button inside the open menu.
+    fn nav(&mut self, ev: PadEvent, ctx: &Ctx) -> Task<Message> {
+        let n = self.rows(ctx);
+        if !ev.pressed {
+            if ev.button == Button::A && self.hold.take().is_some() {
+                // let go too early: nothing happens
+            }
+            return Task::none();
+        }
+        match ev.button {
+            Button::Up => {
+                if n > 0 {
+                    self.current = (self.current + n - 1) % n;
+                }
+                self.hold = None;
+                Task::none()
+            }
+            Button::Down => {
+                if n > 0 {
+                    self.current = (self.current + 1) % n;
+                }
+                self.hold = None;
+                Task::none()
+            }
+            Button::Left | Button::Right if self.page == Page::Main => {
+                let items = Self::items(ctx);
+                if items.get(self.current) == Some(&Action::Volume) {
+                    let by = if ev.button == Button::Left { -0.05 } else { 0.05 };
+                    let v = (self.audio.value() + by).clamp(0.0, 1.0);
+                    Handle::<audio::Audio>::get()
+                        .send(audio::Command::SetVolume(audio::Target::DefaultSink, v));
+                }
+                Task::none()
+            }
+            Button::A => self.press(self.current, ctx, true),
+            Button::B => {
+                if self.page == Page::Main {
+                    self.set_open(false, ctx)
+                } else {
+                    self.page = Page::Main;
+                    self.current = 0;
+                    Task::none()
+                }
+            }
+            Button::X if self.page == Page::Notifications => {
+                if let Some(id) = self.note_at(self.current) {
+                    Handle::<notifications::Notifications>::get()
+                        .send(notifications::Command::Discard(vec![id]));
+                }
+                Task::none()
+            }
+            Button::Y if self.page == Page::Notifications => {
+                Handle::<notifications::Notifications>::get().send(notifications::Command::DiscardAll);
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// The notifications page's rows, newest first.
+    fn note_at(&self, i: usize) -> Option<u32> {
+        self.notes.list.iter().rev().nth(i).map(|n| n.id)
+    }
+
+    /// Whether row `i` of this page takes a held A.
+    pub fn row_needs_hold(&self, i: usize, ctx: &Ctx) -> bool {
+        match self.page {
+            Page::Main => Self::items(ctx).get(i) == Some(&Action::QuitGame),
+            Page::Session => SESSION.get(i).is_some_and(|c| needs_hold(*c)),
+            Page::Notifications => false,
+        }
+    }
+
+    /// A on row `i` (`pad`: from a pad, which can hold; a click or Enter can't, so it acts at
+    /// once).
+    fn press(&mut self, i: usize, ctx: &Ctx, pad: bool) -> Task<Message> {
+        self.current = i;
+        if pad && self.row_needs_hold(i, ctx) {
+            self.hold = Some((i, Instant::now()));
+            return Task::none();
+        }
+        self.activate(i, ctx)
+    }
+
+    fn activate(&mut self, i: usize, ctx: &Ctx) -> Task<Message> {
+        self.hold = None;
+        match self.page {
+            Page::Main => match Self::items(ctx).get(i).cloned() {
+                Some(a) => self.act(a, ctx),
+                None => Task::none(),
+            },
+            Page::Session => {
+                if let Some(choice) = SESSION.get(i).copied() {
+                    session::run(choice, ctx);
+                    return self.set_open(false, ctx);
+                }
+                Task::none()
+            }
+            Page::Notifications => Task::none(),
+        }
+    }
+
+    fn tick(&mut self, ctx: &Ctx) -> Task<Message> {
+        let now = Instant::now();
+        let mut task = Task::none();
+        for out in self.button.tick(now) {
+            task = Task::batch([task, self.out(out, ctx)]);
+        }
+        if let Some((i, since)) = self.hold
+            && now >= since + HOLD_A
+        {
+            if ctx.config.gamepad.rumble && Handle::<gamepad::Gamepad>::is_running() {
+                Handle::<gamepad::Gamepad>::get().send(gamepad::Command::Rumble { pad: None, ms: 120 });
+            }
+            task = Task::batch([task, self.activate(i, ctx)]);
+        }
+        if self.toast.as_ref().is_some_and(|t| now >= t.until) {
+            self.toast = None;
+        }
+        // The UI-side watchdog: nobody touched the pad for the grab's whole span.
+        if self.open && self.last_input.is_some_and(|t| now >= t + GRAB_FOR) {
+            task = Task::batch([task, self.set_open(false, ctx)]);
+        }
+        task
+    }
+
+    fn pad(&mut self, input: Input, ctx: &Ctx) -> Task<Message> {
+        match input {
+            Input::Pads(pads) => {
+                let gone: Vec<u32> = self
+                    .pads
+                    .iter()
+                    .filter(|p| !pads.iter().any(|n| n.id == p.id))
+                    .map(|p| p.id)
+                    .collect();
+                for id in gone {
+                    self.button.forget(id);
+                }
+                self.pads = pads;
+                if self.open && self.pads.is_empty() {
+                    return self.set_open(false, ctx);
+                }
+                Task::none()
+            }
+            Input::Grabbed(g) => {
+                self.grabbed = g;
+                // The reader let go on its own (the deadline): the menu goes too.
+                if !g && self.open {
+                    return self.set_open(false, ctx);
+                }
+                Task::none()
+            }
+            Input::Event(ev) => {
+                if REMAPPING.load(Ordering::Relaxed) || ctx.locking || !ctx.config.gamepad.enable {
+                    self.button.reset();
+                    return Task::none();
+                }
+                let now = Instant::now();
+                if self.open {
+                    self.last_input = Some(now);
+                    if self
+                        .grab_renewed
+                        .is_none_or(|t| now >= t + Duration::from_secs(1))
+                    {
+                        self.grab_renewed = Some(now);
+                        evdev::grab(Some(now + GRAB_FOR));
+                    }
+                }
+                let outs = self.button.feed(ev, now);
+                Task::batch(outs.into_iter().map(|o| self.out(o, ctx)).collect::<Vec<_>>())
+            }
+        }
+    }
+}
+
+/// Close the game the menu is over: a gamescope window's game is the process in it that holds
+/// a pad (never Steam itself, which would end the session); any other window is asked to close.
+pub fn quit_game(game: Option<Game>, ctx: &Ctx) -> Result<(), String> {
+    let Some(game) = game else {
+        return Err("no game is focused".into());
+    };
+    if game.app_id == "gamescope" {
+        let pids = game.pid.map(|p| game_in_gamescope(p as u32)).unwrap_or_default();
+        if pids.is_empty() {
+            return Err("quit it from Steam's own menu".into());
+        }
+        for pid in pids {
+            // SAFETY: a plain kill(2).
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        }
+        return Ok(());
+    }
+    let _ = ctx;
+    let id = game.window;
+    crate::services::hub::runtime().spawn(async move {
+        let _ = crate::ipc::compositor::request(hecate_ipc::Request::Action {
+            action: serde_json::json!("close"),
+            target: Some(hecate_ipc::Selector::Id(id)),
+        })
+        .await;
+    });
+    Ok(())
+}
+
+/// The parent of every process, from `/proc/<pid>/stat`.
+fn parents(proc_: &Path) -> BTreeMap<u32, u32> {
+    let mut out = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(proc_) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+            continue;
+        };
+        // "pid (comm) state ppid ...": comm may hold spaces and parentheses.
+        if let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r)
+            && let Some(ppid) = rest.split_whitespace().nth(1).and_then(|p| p.parse().ok())
+        {
+            out.insert(pid, ppid);
+        }
+    }
+    out
+}
+
+/// Every descendant of `root`.
+pub fn descendants(parents: &BTreeMap<u32, u32>, root: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(p) = frontier.pop() {
+        for (&child, &parent) in parents {
+            if parent == p && !out.contains(&child) {
+                out.push(child);
+                frontier.push(child);
+            }
+        }
+    }
+    out
+}
+
+/// The processes under a gamescope that hold a pad node, Steam's client left out.
+fn game_in_gamescope(gamescope: u32) -> Vec<u32> {
+    let under = descendants(&parents(Path::new("/proc")), gamescope);
+    let mut out = Vec::new();
+    for node in evdev::pad_nodes() {
+        for (pid, comm) in evdev::holders(&node.path) {
+            if under.contains(&pid) && comm != "steam" && comm != "steamwebhelper" && !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+    }
+    out
+}
+
+/// The pads, as a stream for the subscription. The reader runs while it is subscribed.
+fn pads() -> impl futures::Stream<Item = Input> {
+    stream::channel(64, async move |mut out| {
+        let mut rx = evdev::subscribe();
+        loop {
+            match rx.recv().await {
+                Ok(i) => {
+                    if out.send(i).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. })
+            if status != event::Status::Captured =>
+        {
+            Some(Message::Key(key))
+        }
+        _ => None,
+    }
+}
+
+impl Panel for ShellMenu {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "padMenu"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        let mut out = Vec::new();
+        if self.mapped {
+            let keyboard = if self.open {
+                KeyboardInteractivity::Exclusive
+            } else {
+                KeyboardInteractivity::None
+            };
+            out.push(
+                Surface::layer(
+                    "main",
+                    On::Focused,
+                    common::fullscreen(Layer::Overlay, keyboard, 0),
+                )
+                .namespace("hecate-shell:pad-menu"),
+            );
+        }
+        if self.toast.is_some() {
+            out.push(
+                Surface::layer(
+                    "toast",
+                    On::Focused,
+                    LayerSpec {
+                        layer: Layer::Overlay,
+                        anchor: Anchor::Top | Anchor::Right,
+                        size: LayerSize::px(460, 96),
+                        exclusive_zone: Some(-1),
+                        margin: Some(Margin {
+                            top: 64,
+                            right: 64,
+                            ..Margin::default()
+                        }),
+                        keyboard: KeyboardInteractivity::None,
+                        events_transparent: true,
+                    },
+                )
+                .namespace("hecate-shell:pad-toast"),
+            );
+        }
+        out
+    }
+
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if surface.key == "toast" {
+            return view_toast(self, ctx);
+        }
+        view(self, ctx)
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Pad(input) => self.pad(input, ctx),
+            Message::Tick => self.tick(ctx),
+            Message::Key(key) => {
+                if !self.open {
+                    return Task::none();
+                }
+                let n = self.rows(ctx);
+                match key.as_ref() {
+                    Key::Named(Named::Escape) => {
+                        if self.page == Page::Main {
+                            self.set_open(false, ctx)
+                        } else {
+                            self.page = Page::Main;
+                            self.current = 0;
+                            Task::none()
+                        }
+                    }
+                    Key::Named(Named::ArrowDown) if n > 0 => {
+                        self.current = (self.current + 1) % n;
+                        Task::none()
+                    }
+                    Key::Named(Named::ArrowUp) if n > 0 => {
+                        self.current = (self.current + n - 1) % n;
+                        Task::none()
+                    }
+                    Key::Named(Named::Enter) => self.activate(self.current, ctx),
+                    _ => Task::none(),
+                }
+            }
+            Message::Hover(i) => {
+                if self.hold.is_none() {
+                    self.current = i;
+                }
+                Task::none()
+            }
+            Message::Choose(i) => self.press(i, ctx, false),
+            Message::Close => self.set_open(false, ctx),
+            Message::Closed => {
+                if self.open {
+                    return Task::none();
+                }
+                self.mapped = false;
+                match self.after_close.take() {
+                    Some(a) => {
+                        Task::perform(common::sleep(AFTER_CLOSE), move |_| a.clone()).map(Message::After)
+                    }
+                    None => Task::none(),
+                }
+            }
+            Message::After(a) => {
+                actions::run(&a, &ctx.config, ctx.compositor.focused_output.as_deref());
+                Task::none()
+            }
+            Message::Audio(a) => {
+                self.audio = a;
+                Task::none()
+            }
+            Message::Gamepad(g) => {
+                self.service = g;
+                Task::none()
+            }
+            Message::Notes(n) => {
+                self.notes = n;
+                let rows = self.rows(ctx);
+                if self.page == Page::Notifications && self.current >= rows {
+                    self.current = rows.saturating_sub(1);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(on) => {
+                self.configure(ctx);
+                if !on {
+                    self.open = false;
+                    self.mapped = false;
+                    self.toast = None;
+                    self.hold = None;
+                    self.button.reset();
+                    evdev::grab(None);
+                }
+                Task::none()
+            }
+            Event::Config => {
+                self.configure(ctx);
+                if !ctx.config.gamepad.enable && self.open {
+                    return self.set_open(false, ctx);
+                }
+                Task::none()
+            }
+            Event::Compositor(_) => {
+                // The game went away or lost focus: give the pad back.
+                if self.open
+                    && let Some(g) = &self.game
+                    && ctx.compositor.focused_window != Some(g.window)
+                {
+                    return self.set_open(false, ctx);
+                }
+                if self.open && ctx.locking {
+                    return self.set_open(false, ctx);
+                }
+                Task::none()
+            }
+            Event::Outputs => Task::none(),
+        }
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        if !ctx.config.gamepad.enable {
+            return Subscription::none();
+        }
+        let mut subs = vec![
+            Subscription::run(pads).map(Message::Pad),
+            services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
+        ];
+        if self.button.deadline().is_some() || self.hold.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(20)).map(|_| Message::Tick));
+        } else if self.open || self.toast.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick));
+        }
+        if self.open {
+            subs.push(services::watch::<audio::Audio>(ctx).map(Message::Audio));
+            if self.page == Page::Notifications {
+                subs.push(services::watch::<notifications::Notifications>(ctx).map(Message::Notes));
+            }
+        }
+        Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["padMenu", "padMenuOpen", "padMenuClose"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        if !pressed {
+            return Task::none();
+        }
+        match name {
+            "padMenu" => self.set_open(!self.open, ctx),
+            "padMenuOpen" => self.set_open(true, ctx),
+            "padMenuClose" => self.set_open(false, ctx),
+            _ => Task::none(),
+        }
+    }
+}
+
+// ── drawing ──
+
+/// The chord of an action as `gamepad.binds` writes it, for the row's right side.
+fn chord_for(action: &Action, ctx: &Ctx) -> Option<String> {
+    let binds = &ctx.config.gamepad.binds;
+    let find = |want: &Action| {
+        binds
+            .iter()
+            .find(|(_, a)| actions::parse(a).as_ref() == Some(want))
+            .map(|(k, _)| k.clone())
+    };
+    match action {
+        Action::Volume => {
+            let up = binds
+                .iter()
+                .find(|(_, a)| matches!(actions::parse(a), Some(Action::VolumeBy(n)) if n > 0));
+            let down = binds
+                .iter()
+                .find(|(_, a)| matches!(actions::parse(a), Some(Action::VolumeBy(n)) if n < 0));
+            match (up, down) {
+                (Some((u, _)), Some((d, _))) => {
+                    let last = |k: &str| k.rsplit('+').next().unwrap_or("").to_owned();
+                    let prefix = u.rsplit_once('+').map(|(p, _)| p).unwrap_or("");
+                    Some(format!("{prefix}+{}/{}", last(u), last(d)))
+                }
+                (Some((k, _)), None) | (None, Some((k, _))) => Some(k.clone()),
+                _ => None,
+            }
+        }
+        a => find(a),
+    }
+}
+
+/// The chord as shown: the shell button as the pad in use names it.
+pub fn chord_text(key: &str, which: Which, is_360: bool) -> String {
+    let shell = match (which, is_360) {
+        (Which::Guide, _) => "Guide",
+        (_, true) => "Back+Start",
+        _ => "View+Menu",
+    };
+    let rest: Vec<&str> = key
+        .split('+')
+        .filter(|p| {
+            !matches!(
+                Button::parse(p),
+                Some(Button::View | Button::Menu | Button::Guide)
+            )
+        })
+        .collect();
+    if rest.is_empty() {
+        shell.to_owned()
+    } else {
+        format!("{shell}+{}", rest.join("+"))
+    }
+}
+
+/// Whether the pad in use is a 360 (Back and Start rather than View and Menu): G1's kind of
+/// the first pad, else the ids of the first node read here.
+fn is_360(s: &ShellMenu) -> bool {
+    match s.service.pads.iter().find(|p| !p.steam_virtual) {
+        Some(p) => p.kind == gamepad::Kind::X360,
+        None => s.pads.first().is_some_and(Node::is_360),
+    }
+}
+
+/// A row's value: volume, mic, game mode, unread notifications.
+fn value(s: &ShellMenu, action: &Action) -> Option<String> {
+    match action {
+        Action::Volume => Some(format!("{}", (s.audio.value() * 100.0).round() as i64)),
+        Action::MicMute => s
+            .audio
+            .source()
+            .map(|n| if n.mute { "muted".into() } else { "on".into() }),
+        Action::Notifications => (s.notes.unread > 0).then(|| s.notes.unread.to_string()),
+        _ => None,
+    }
+}
+
+/// The hold ring stand-in: eight cells that fill over [`HOLD_A`] (G3's `pad::hold_ring` takes
+/// over at the merge).
+fn ring(progress: f32) -> String {
+    let filled = (progress.clamp(0.0, 1.0) * 8.0).round() as usize;
+    format!("[{}{}]", "#".repeat(filled), ".".repeat(8 - filled))
+}
+
+fn hold_progress(s: &ShellMenu, i: usize) -> f32 {
+    match s.hold {
+        Some((row, since)) if row == i => since.elapsed().as_secs_f32() / HOLD_A.as_secs_f32(),
+        _ => 0.0,
+    }
+}
+
+fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
+    let which = Which::parse(&ctx.config.gamepad.button);
+    let is_360 = is_360(s);
+    let mut rows = Column::new().width(Length::Fill).spacing(4.);
+    let label;
+    match s.page {
+        Page::Main => {
+            label = "shell menu";
+            for (i, a) in ShellMenu::items(ctx).into_iter().enumerate() {
+                let mut text = actions::label(&a);
+                if let Some(v) = value(s, &a) {
+                    text = format!("{text}  {v}");
+                }
+                let ink = match a {
+                    Action::QuitGame => Ink::Love,
+                    Action::Record | Action::GameMode | Action::Notifications => Ink::Gold,
+                    _ => Ink::Text,
+                };
+                let mut r = ListRow::new(text)
+                    .label_ink(ink)
+                    .selected(s.current == i)
+                    .tab_stop(false)
+                    .on_press(Message::Choose(i));
+                if a == Action::QuitGame {
+                    r = r
+                        .meta("hold")
+                        .push(haiiro_iced::body(ring(hold_progress(s, i))).ink(Ink::Love));
+                } else if let Some(c) = chord_for(&a, ctx) {
+                    r = r.push(haiiro_iced::body(chord_text(&c, which, is_360)).ink(Ink::Muted));
+                }
+                rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
+            }
+        }
+        Page::Session => {
+            label = "shell menu: session";
+            for (i, c) in SESSION.iter().enumerate() {
+                let it = session::ITEMS.iter().find(|it| it.choice == *c);
+                let text = it.map_or("", |it| it.text);
+                let ink = it.map_or(Ink::Text, |it| it.ink);
+                let mut r = ListRow::new(text)
+                    .label_ink(ink)
+                    .selected(s.current == i)
+                    .tab_stop(false)
+                    .on_press(Message::Choose(i));
+                if needs_hold(*c) {
+                    r = r
+                        .meta("hold")
+                        .push(haiiro_iced::body(ring(hold_progress(s, i))).ink(ink));
+                }
+                rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
+            }
+        }
+        Page::Notifications => {
+            label = "shell menu: notifications";
+            if s.notes.list.is_empty() {
+                rows = rows.push(haiiro_iced::body("nothing new").ink(Ink::Muted));
+            }
+            for (i, n) in s.notes.list.iter().rev().take(6).enumerate() {
+                let r = ListRow::new(format!("{}: {}", n.app_name, n.summary))
+                    .selected(s.current == i)
+                    .tab_stop(false);
+                rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
+            }
+        }
+    }
+    let sub = match &s.game {
+        Some(g) if !g.title.is_empty() => format!("{} · pad held by the shell", g.title),
+        Some(g) => format!("{} · pad held by the shell", g.app_id),
+        None => "pad held by the shell".to_owned(),
+    };
+    let mut f = Frame::new()
+        .label(label)
+        .width(560.)
+        .gap(4.)
+        .push(haiiro_iced::body(sub).ink(Ink::Muted))
+        .push(Space::new().height(8.))
+        .push(rows);
+    if let Some(note) = &s.note {
+        f = f.push(haiiro_iced::body(note.clone()).ink(Ink::Gold));
+    }
+    let (a, b) = match s.page {
+        Page::Main => ("do it", "back to game"),
+        _ => ("do it", "back"),
+    };
+    f = f
+        .push(hr())
+        .push(haiiro_iced::body("your picks, in your order · Settings › gamepad").ink(Ink::Muted))
+        .foot(hint("A", a))
+        .foot(hint("B", b));
+    if s.page == Page::Main {
+        f = f.foot(hint("←→", "volume"));
+    }
+    if s.page == Page::Notifications {
+        f = f.foot(hint("X", "dismiss")).foot(hint("Y", "clear all"));
+    }
+    f.into()
+}
+
+fn view<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
+    let reduced = common::reduced_motion(ctx);
+    let body = Pixelate::new(menu(s, ctx), s.open)
+        .reduced_motion(reduced)
+        .on_closed(Message::Closed);
+    let clickable =
+        mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill)).on_press(Message::Close);
+    stack([
+        clickable.into(),
+        container(column![body].align_x(Alignment::Start))
+            .padding(64.)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+    ])
+    .into()
+}
+
+fn view_toast<'a>(s: &'a ShellMenu, ctx: &Ctx) -> Element<'a, Message> {
+    let Some(t) = &s.toast else {
+        return Space::new().into();
+    };
+    let which = Which::parse(&ctx.config.gamepad.button);
+    let chord = if t.chord.is_empty() {
+        String::new()
+    } else {
+        chord_text(&t.chord, which, is_360(s))
+    };
+    Frame::new()
+        .label("done")
+        .foam()
+        .width(Length::Fill)
+        .gap(4.)
+        .push(row![haiiro_iced::body(t.title.clone())].align_y(Alignment::Center))
+        .push(haiiro_iced::body(chord).ink(Ink::Muted))
+        .into()
+}
