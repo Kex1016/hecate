@@ -386,7 +386,9 @@ fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(home) = std::env::var_os("HOME") {
+    // Only a HOME that exists: a missing one (the Nix build sandbox's /homeless-shelter)
+    // would fail the spawn itself with NotFound.
+    if let Some(home) = std::env::var_os("HOME").filter(|h| std::path::Path::new(h).is_dir()) {
         cmd.current_dir(home);
     }
     // A session of its own (and so its own process group): no SIGHUP or group signal from
