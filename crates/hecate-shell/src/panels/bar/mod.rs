@@ -13,7 +13,10 @@
 //! (`ClaudeSegment.qml`) while `claude.enable` and `claude.bridge.enable` are on; the AirPods
 //! segment (`AirPodsSegment.qml`) while AirPods are connected through librepods.
 //!
-//! Not ported: the weather window and the power-profile chips.
+//! The battery window ends with power-profiles-daemon's chips (saver, balanced, and perf where
+//! it is offered); a click sets the profile. Without the daemon the row is left out.
+//!
+//! Not ported (dropped, see `decisions.md`): the weather window and the gamma OSD.
 
 pub mod fmt;
 pub mod resources;
@@ -35,6 +38,7 @@ use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{Anchor, LayerSize, LayerSpec, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::ipc::compositor;
+use crate::panels::widgets::sources::{self as widget_sources, Profiles};
 use crate::services::apple::{AirPods, airpods};
 use crate::services::claude::{Bridge, bridge};
 use crate::services::updates::{self, Updates};
@@ -90,6 +94,10 @@ pub enum Message {
     Pods(Arc<airpods::State>),
     /// An AirPods noise mode chip.
     Noise(String),
+    /// power-profiles-daemon's state, read when the battery window opens and after a set.
+    Profiles(Option<Profiles>),
+    /// A power-profile chip (`power-saver`, `balanced`, `performance`).
+    SetProfile(String),
     Usage(Usage),
     /// The pointer moved on the bar of this output.
     Pointer(Option<String>, f32),
@@ -130,6 +138,8 @@ pub struct Bar {
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
+    /// None until read, or without power-profiles-daemon.
+    profiles: Option<Profiles>,
     pointer: BTreeMap<Option<String>, f32>,
     hovered: Option<(Option<String>, Seg)>,
     popup_hovered: bool,
@@ -167,6 +177,7 @@ impl Default for Bar {
             icons: Default::default(),
             layouts: None,
             usage: None,
+            profiles: None,
             pointer: BTreeMap::new(),
             hovered: None,
             popup_hovered: false,
@@ -563,7 +574,10 @@ impl Bar {
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
-            Seg::Battery => (300., 30. + 46.),
+            Seg::Battery => (
+                300.,
+                30. + 46. + if self.profiles.is_some() { 8. + 26. } else { 0. },
+            ),
             Seg::Notify => {
                 let n = self.notes.list.len().min(3);
                 (360., n as f32 * 44. + line)
@@ -946,6 +960,15 @@ impl Bar {
                         text(Role::Body, fmt::duration(secs)).size(18.),
                     ));
                 }
+                if let Some(p) = &self.profiles {
+                    let chips = profile_chips(p).into_iter().map(|(id, label, on)| {
+                        mouse_area(haiiro_iced::chip(label, on))
+                            .on_press(Message::SetProfile(id.to_owned()))
+                            .interaction(mouse::Interaction::Pointer)
+                            .into()
+                    });
+                    c = c.push(Row::with_children(chips).spacing(8));
+                }
                 ("bat".into(), if low { Ink::Love } else { Ink::Pine }, c.into())
             }
             Seg::Notify => {
@@ -1026,7 +1049,18 @@ impl Bar {
             self.handles().tray.send(tray_svc::Command::CloseMenu(key));
         }
         let first_logo = seg == Seg::Logo && !matches!(self.popup, Some(Open { seg: Seg::Logo, .. }));
+        let first_battery = seg == Seg::Battery
+            && !matches!(
+                self.popup,
+                Some(Open {
+                    seg: Seg::Battery,
+                    ..
+                })
+            );
         self.popup = Some(Open { output, seg, x });
+        if first_battery {
+            return Task::perform(widget_sources::profiles(), Message::Profiles);
+        }
         if first_logo {
             let last = self.usage.map(|u| u.counters).unwrap_or_default();
             return Task::perform(resources::sample(last), Message::Usage);
@@ -1037,6 +1071,20 @@ impl Bar {
     fn spell_delay(&self, ctx: &Ctx) -> u64 {
         ctx.config.bar.workspaces.show_number_delay.max(0) as u64
     }
+}
+
+/// The power-profile chips in the battery window: (profile, label, on). `perf` only where the
+/// daemon offers it, as in `BatteryIndicator.qml`.
+pub fn profile_chips(p: &Profiles) -> Vec<(&'static str, &'static str, bool)> {
+    [
+        ("power-saver", "saver"),
+        ("balanced", "balanced"),
+        ("performance", "perf"),
+    ]
+    .into_iter()
+    .filter(|(id, _)| *id != "performance" || p.performance)
+    .map(|(id, label)| (id, label, p.active == id))
+    .collect()
 }
 
 /// The layout's short code (`English (US)` -> `us`).
@@ -1198,6 +1246,17 @@ impl Panel for Bar {
                 self.pods = s
             }
             Message::Noise(id) => Handle::<AirPods>::get().send(airpods::Command::SetNoise(id)),
+            Message::Profiles(p) => self.profiles = p,
+            Message::SetProfile(id) => {
+                if self.profiles.as_ref().is_some_and(|p| p.active == id) {
+                    return Task::none();
+                }
+                // show the choice at once; the daemon's answer corrects it
+                if let Some(p) = &mut self.profiles {
+                    p.active = id.clone();
+                }
+                return Task::perform(widget_sources::set_profile(id), Message::Profiles);
+            }
             Message::Usage(u) => {
                 self.usage = Some(u);
                 if matches!(self.popup, Some(Open { seg: Seg::Logo, .. })) {
