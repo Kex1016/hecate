@@ -472,7 +472,10 @@ pkgs.testers.runNixOSTest {
         GAME = "/tmp/gamepad/game-400100.log"
 
         def quiet_while_open(what):
-            """While the menu is open the game reads nothing (EVIOCGRAB)."""
+            """While the menu is open the game reads nothing (EVIOCGRAB). The menu lets go after
+            30 s without pad input (G7's never-strand deadline), so this runs right after the
+            chord, before anything slow under TCG."""
+            time.sleep(1)
             before = lines(GAME)
             pad("dpad 360 down")
             pad("dpad 360 up")
@@ -486,14 +489,16 @@ pkgs.testers.runNixOSTest {
             machine.wait_until_succeeds(f"test $(wc -l < {GAME}) -gt {before}", timeout=60)
 
         def open_menu():
+            """The chord; the grab comes on its release. The game sees the chord itself."""
             pad("chord 360 view+menu 150")
-            wait_layer("hecate-shell:pad-menu", timeout=120)
 
         def shell_menu():
             open_menu()
             try:
-                shot("pad-shell-menu")
                 quiet_while_open("open")
+                wait_layer("hecate-shell:pad-menu", timeout=120)
+                pad("dpad 360 down")  # pad input keeps the menu open past its 30 s deadline
+                shot("pad-shell-menu", tries=3)
                 pad("tap 360 b")
                 wait_layer("hecate-shell:pad-menu", gone=True)
                 reads_again("after B")
@@ -501,6 +506,16 @@ pkgs.testers.runNixOSTest {
                 msg("shortcut", "trigger", "padMenuClose")
 
         step("shell-menu", shell_menu)
+
+        def shell_menu_idle():
+            """No pad input for 30 s: the menu lets the pad go and closes (never strands it)."""
+            open_menu()
+            quiet_while_open("open")
+            time.sleep(40)
+            wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
+            reads_again("after the idle close")
+
+        step("shell-menu-idle", shell_menu_idle)
 
         def shell_menu_killed():
             open_menu()
@@ -528,19 +543,18 @@ pkgs.testers.runNixOSTest {
         step("shell-menu-killed", shell_menu_killed)
 
         def shell_menu_unplug():
+            """Every pad gone while the menu holds them: it closes, and the replugged pad is
+            the game's again."""
             open_menu()
-            machine.systemctl("stop gamepad-test-pads")
-            machine.succeed("rm -f /run/gamepad-pads")
-            machine.systemctl("start gamepad-test-pads")
-            machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
-            machine.wait_until_succeeds(f"test $(grep -c 'open /dev/input/event' {GAME}) -ge 3", timeout=120)
-            # The replugged pad is grabbed again while the menu is open (rescan every 2 s).
-            time.sleep(5)
             try:
-                quiet_while_open("after a replug")
-                pad("tap 360 b")
-                wait_layer("hecate-shell:pad-menu", gone=True)
-                reads_again("after a replug and B")
+                quiet_while_open("open")
+                machine.systemctl("stop gamepad-test-pads")
+                machine.succeed("rm -f /run/gamepad-pads")
+                machine.systemctl("start gamepad-test-pads")
+                machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+                machine.wait_until_succeeds(f"test $(grep -c 'open /dev/input/event' {GAME}) -ge 3", timeout=120)
+                wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
+                reads_again("after a replug")
             finally:
                 msg("shortcut", "trigger", "padMenuClose")
 
