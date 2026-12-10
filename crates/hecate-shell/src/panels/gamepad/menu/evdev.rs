@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 use super::button::{Button, PadEvent};
+use super::mapping::{self, Map};
+use crate::config::schema::GamepadController;
 
 /// How long a grab lasts after the last pad input the menu saw.
 pub const GRAB_FOR: Duration = Duration::from_secs(30);
@@ -78,6 +80,13 @@ pub enum Input {
     /// The pads now (after a hotplug, and once at start).
     Pads(Vec<Node>),
     Event(PadEvent),
+    /// A key code as the pad sent it, before any map (Settings › gamepad learns buttons from
+    /// these). No autorepeats.
+    Key {
+        pad: u32,
+        code: u16,
+        pressed: bool,
+    },
     /// Whether the shell holds the pads now.
     Grabbed(bool),
 }
@@ -201,6 +210,8 @@ impl Range {
 pub struct Decoder {
     pub ranges: BTreeMap<u16, Range>,
     pub deadzone: f32,
+    /// The pad's own map (`gamepad.controllers` and the built-ins).
+    pub map: Map,
     dpad: BTreeSet<Button>,
     stick: BTreeSet<Button>,
     /// The directions as last sent (D-pad and stick together).
@@ -264,7 +275,7 @@ impl Decoder {
         let ev = |button, pressed| PadEvent { pad, button, pressed };
         match kind {
             EV_KEY => {
-                let Some(b) = key_button(code) else {
+                let Some(b) = self.map.key(code, key_button) else {
                     return vec![];
                 };
                 if value == 2 {
@@ -398,6 +409,9 @@ struct Control {
     /// Grab until then; `None`: no grab.
     grab_until: Option<Instant>,
     deadzone: f32,
+    /// `gamepad.controllers`, and how often it changed (the reader re-maps its pads then).
+    controllers: BTreeMap<String, GamepadController>,
+    generation: u64,
 }
 
 fn control() -> &'static Mutex<Control> {
@@ -406,6 +420,8 @@ fn control() -> &'static Mutex<Control> {
         Mutex::new(Control {
             grab_until: None,
             deadzone: 0.35,
+            controllers: BTreeMap::new(),
+            generation: 0,
         })
     })
 }
@@ -444,6 +460,30 @@ pub fn set_deadzone(dz: f64) {
     if let Ok(mut c) = control().lock() {
         c.deadzone = dz as f32;
     }
+}
+
+/// The per-controller maps the reader uses (`gamepad.controllers`).
+pub fn set_controllers(controllers: &BTreeMap<String, GamepadController>) {
+    if let Ok(mut c) = control().lock()
+        && &c.controllers != controllers
+    {
+        c.controllers = controllers.clone();
+        c.generation += 1;
+    }
+}
+
+/// A node's map under the current `gamepad.controllers`, warning about entries that can't be
+/// read.
+pub fn map_of(node: &Node) -> Map {
+    let controllers = control()
+        .lock()
+        .map(|c| c.controllers.clone())
+        .unwrap_or_default();
+    let (map, bad) = mapping::resolve(node, &controllers);
+    for b in bad {
+        tracing::warn!("gamepad.controllers: {b}");
+    }
+    map
 }
 
 /// Until when the pads are to be held (`None`: not held).
@@ -517,10 +557,12 @@ fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
             );
         }
     }
+    let mut decoder = Decoder::new(ranges, deadzone);
+    decoder.map = map_of(node);
     Some(Open {
         node: node.clone(),
         fd,
-        decoder: Decoder::new(ranges, deadzone),
+        decoder,
         grabbed: false,
     })
 }
@@ -538,6 +580,7 @@ fn reader(tx: broadcast::Sender<Input>) {
     let mut last_scan: Option<Instant> = None;
     let mut grabbed = false;
     let mut first = true;
+    let mut generation = control().lock().map(|c| c.generation).unwrap_or(0);
     let mut buf = [0u8; EVENT_SIZE * 64];
     loop {
         if tx.receiver_count() == 0 {
@@ -565,6 +608,13 @@ fn reader(tx: broadcast::Sender<Input>) {
         }
         for o in &mut open {
             o.decoder.deadzone = deadzone;
+        }
+        let now_gen = control().lock().map(|c| c.generation).unwrap_or(0);
+        if now_gen != generation {
+            generation = now_gen;
+            for o in &mut open {
+                o.decoder.map = map_of(&o.node);
+            }
         }
 
         // Grab or release to match what the menu wants.
@@ -662,6 +712,13 @@ fn reader(tx: broadcast::Sender<Input>) {
                     let kind = u16::from_ne_bytes([ev[16], ev[17]]);
                     let code = u16::from_ne_bytes([ev[18], ev[19]]);
                     let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                    if kind == EV_KEY && value != 2 {
+                        let _ = tx.send(Input::Key {
+                            pad: o.node.id,
+                            code,
+                            pressed: value != 0,
+                        });
+                    }
                     for e in o.decoder.decode(o.node.id, kind, code, value) {
                         let _ = tx.send(Input::Event(e));
                     }

@@ -7,6 +7,11 @@
 //! [`menu::REMAPPING`] meanwhile, so the chord being pressed doesn't also run. The chord is
 //! taken when every button is up again: the buttons that were down together, which must
 //! include the shell button. Esc cancels.
+//!
+//! "buttons" is the pad's own map (`gamepad.controllers`, keyed by the pad's ids), like a
+//! game's key binds page: each shell button with the key codes that are it now, and "set",
+//! which takes the next key code any pad sends for it. Defaults stay as they are until a
+//! button is set; "reset" drops the pad's entry.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,7 +25,7 @@ use super::items::{Column, Control, Entry, Op, Setting, btn};
 use super::model::Num;
 use super::{Message, Settings};
 use crate::core::panel::Ctx;
-use crate::panels::gamepad::menu::{self, actions, button::Button, evdev};
+use crate::panels::gamepad::menu::{self, actions, button::Button, button::Which, evdev, mapping};
 use crate::services::{gamepad, hub::Handle};
 
 /// What the action spins offer: "(none)" removes the bind or the pick.
@@ -51,6 +56,57 @@ pub struct Pads {
     pub error: Option<String>,
     /// The page asked G1's service to keep `holders` current.
     pub holders_on: bool,
+    /// "buttons": the button waiting for its key code.
+    pub learn: Option<Button>,
+    /// The key just learned, until it is up again.
+    pub learned: Option<(u32, u16)>,
+}
+
+/// The buttons the "buttons" list offers, in its order.
+pub const LEARN: [Button; 22] = [
+    Button::Menu,
+    Button::View,
+    Button::Guide,
+    Button::Capture,
+    Button::L4,
+    Button::L5,
+    Button::R4,
+    Button::R5,
+    Button::A,
+    Button::B,
+    Button::X,
+    Button::Y,
+    Button::LB,
+    Button::RB,
+    Button::LT,
+    Button::RT,
+    Button::LS,
+    Button::RS,
+    Button::Up,
+    Button::Down,
+    Button::Left,
+    Button::Right,
+];
+
+/// `gamepad.controllers` with `code` learned as `button` for the pad `key`: any other code of
+/// that entry that was `button` goes, so a set button moves rather than doubles.
+pub fn learn(controllers: &Value, key: &str, code: u16, button: Button) -> Value {
+    let mut all = controllers.as_object().cloned().unwrap_or_default();
+    let mut entry = all
+        .get(key)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut buttons = entry
+        .get("buttons")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    buttons.retain(|_, v| v.as_str().and_then(Button::parse) != Some(button));
+    buttons.insert(mapping::code_name(code), json!(button.name()));
+    entry.insert("buttons".into(), Value::Object(buttons));
+    all.insert(key.to_owned(), Value::Object(entry));
+    Value::Object(all)
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -102,18 +158,10 @@ fn binds_of(v: &Value) -> BTreeMap<String, String> {
 }
 
 /// A chord written the way `gamepad.binds` keys are: the shell button first.
-pub fn chord_key(buttons: &BTreeSet<Button>) -> Option<String> {
-    let pair = buttons.contains(&Button::View) && buttons.contains(&Button::Menu);
-    let guide = buttons.contains(&Button::Guide);
-    if !(pair || guide) {
-        return None;
-    }
-    let extra: BTreeSet<Button> = buttons
-        .iter()
-        .copied()
-        .filter(|b| !matches!(b, Button::View | Button::Menu | Button::Guide))
-        .collect();
-    Some(menu::button::Binds::key_of(&extra))
+pub fn chord_key(buttons: &BTreeSet<Button>, which: Which) -> Option<String> {
+    let key = buttons.iter().map(|b| b.name()).collect::<Vec<_>>().join("+");
+    let extra = menu::button::chord_of(&key, which)?;
+    Some(menu::button::Binds::key_of(&extra, which))
 }
 
 impl Settings {
@@ -142,18 +190,29 @@ impl Settings {
             "A pad press switches the shell into its pad layouts while no game uses the pad.",
         ));
         let button = self.get("gamepad.button");
-        let guide = button.as_str() == Some("guide");
+        let mut labels: Vec<String> = vec!["view + menu".into(), "guide".into(), "capture".into()];
+        let mut values = vec![json!("view+menu"), json!("guide"), json!("capture")];
+        let selected = match Which::parse(button.as_str().unwrap_or("")) {
+            Which::ViewMenu => 0,
+            Which::One(Button::Guide) => 1,
+            Which::One(Button::Capture) => 2,
+            Which::One(b) => {
+                // hand-written (a grip): shown as it is
+                labels.push(b.name().to_ascii_lowercase());
+                values.push(json!(b.name()));
+                3
+            }
+        };
         let mut b = Setting::new(
             "pad:button".into(),
             "shell button",
-            Control::Segments {
-                labels: vec!["view + menu".into(), "guide".into()],
-                selected: usize::from(guide),
-            },
+            Control::Segments { labels, selected },
             Op::Cfg("gamepad.button".into()),
         );
-        b.values = vec![json!("view+menu"), json!("guide")];
-        b.desc = "Guide stays Steam's unless you take it here (for machines without Steam).".into();
+        b.values = values;
+        b.desc = "View + Menu is - and + on a Nintendo pad. Guide stays Steam's unless you take it here \
+                  (for machines without Steam). A grip (L4, R4, L5, R5) can be written in the config."
+            .into();
         left.push(Entry::Setting(Box::new(b)));
         let dz = self.get("gamepad.deadzone").as_f64().unwrap_or(0.35);
         let mut d = Setting::new(
@@ -183,10 +242,10 @@ impl Settings {
         // binds
         left.push(Entry::Section("binds".into()));
         let binds = binds_of(&self.get("gamepad.binds"));
-        let which = menu::button::Which::parse(button.as_str().unwrap_or(""));
+        let which = Which::parse(button.as_str().unwrap_or(""));
         let opts = bind_choices();
         for (key, action) in &binds {
-            let shown = menu::chord_text(key, which, false);
+            let shown = menu::chord_text(key, which, menu::Glyphs::default());
             let mut s = spin(
                 format!("pad:bind:{key}"),
                 &shown,
@@ -194,7 +253,7 @@ impl Settings {
                 &opts,
                 Op::PadBind(key.clone()),
             );
-            if menu::button::chord_of(key).is_none() {
+            if menu::button::chord_of(key, which).is_none() {
                 s.desc = "doesn't start with the shell button: never fires".into();
                 s.desc_ink = Ink::Love;
             }
@@ -224,6 +283,7 @@ impl Settings {
             remap.desc_ink = Ink::Love;
         }
         left.push(Entry::Setting(Box::new(remap)));
+        left.extend(self.buttons_section());
 
         // the lists
         let mut right: Column = vec![Entry::Section("shell menu".into())];
@@ -368,6 +428,78 @@ impl Settings {
         vec![left, right]
     }
 
+    /// "buttons": the pad in use and what each shell button is on it.
+    fn buttons_section(&self) -> Column {
+        let g = &self.pads;
+        let mut out: Column = vec![Entry::Section("buttons".into())];
+        let Some(node) = g.nodes.iter().find(|n| !n.virtual_) else {
+            out.push(Entry::Note {
+                text: "Connect a pad to set its buttons.".into(),
+                ink: Ink::Muted,
+                code: false,
+            });
+            return out;
+        };
+        let map = evdev::map_of(node);
+        let key = mapping::key_of(node);
+        let own = self.get("gamepad.controllers").get(&key).is_some();
+        let mut head = Setting::new(
+            "pad:map".into(),
+            &format!("{} ({key})", node.name),
+            Control::Buttons {
+                lead: None,
+                buttons: if own {
+                    vec![btn("reset", Ink::Love)]
+                } else {
+                    vec![]
+                },
+            },
+            Op::PadMapReset,
+        );
+        head.desc = if own {
+            "Your own map. Reset goes back to the defaults.".into()
+        } else {
+            "Defaults. If a button is wrong or missing, set it: press set, then the button.".into()
+        };
+        out.push(Entry::Setting(Box::new(head)));
+        for b in LEARN {
+            let codes: Vec<String> = mapping::codes_of(&map, b)
+                .into_iter()
+                .map(mapping::code_name)
+                .collect();
+            let label = map.glyphs.label(b);
+            let name = if label == b.name() {
+                label.to_owned()
+            } else {
+                format!("{label} ({})", b.name())
+            };
+            let mut s = Setting::new(
+                format!("pad:learn:{}", b.name()),
+                &name,
+                Control::Buttons {
+                    lead: None,
+                    buttons: vec![btn("set", Ink::C3)],
+                },
+                Op::PadLearn(b.name().to_owned()),
+            );
+            if g.learn == Some(b) {
+                s.desc = "Press it on the pad now. Esc cancels.".into();
+                s.desc_ink = Ink::Gold;
+            } else if codes.is_empty() {
+                s.desc = if b.is_direction() || matches!(b, Button::LT | Button::RT) {
+                    "from the pad's axes".into()
+                } else {
+                    "not on this pad yet".into()
+                };
+                s.desc_ink = Ink::Muted;
+            } else {
+                s.desc = codes.join(", ");
+            }
+            out.push(Entry::Setting(Box::new(s)));
+        }
+        out
+    }
+
     /// ← → on a bind's or a pick's action.
     pub(super) fn pad_step(&mut self, s: &Setting, dir: i32) -> bool {
         let at = s.fallback.as_u64().unwrap_or(0) as i64;
@@ -400,6 +532,24 @@ impl Settings {
         match op {
             Op::PadRemap => {
                 self.pad_listen(None);
+                true
+            }
+            Op::PadLearn(name) => {
+                self.pad_cancel();
+                self.pads.learn = Button::parse(name);
+                menu::REMAPPING.store(self.pads.learn.is_some(), Ordering::Relaxed);
+                true
+            }
+            Op::PadMapReset => {
+                if let Some(node) = self.pads.nodes.iter().find(|n| !n.virtual_) {
+                    let mut all = self
+                        .get("gamepad.controllers")
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    all.remove(&mapping::key_of(node));
+                    self.write_cfg("gamepad.controllers", Value::Object(all));
+                }
                 true
             }
             Op::PadMenuAdd => {
@@ -441,9 +591,11 @@ impl Settings {
         menu::REMAPPING.store(true, Ordering::Relaxed);
     }
 
-    /// Stop listening for a chord.
+    /// Stop listening for a chord or a button.
     pub(super) fn pad_cancel(&mut self) {
         self.pads.listen = None;
+        self.pads.learn = None;
+        self.pads.learned = None;
         menu::REMAPPING.store(false, Ordering::Relaxed);
     }
 
@@ -459,7 +611,7 @@ impl Settings {
             Handle::<gamepad::Gamepad>::get().send(gamepad::Command::Holders(want));
             self.pads.holders_on = want;
         }
-        if !want && self.pads.listen.is_some() {
+        if !want && (self.pads.listen.is_some() || self.pads.learn.is_some() || self.pads.learned.is_some()) {
             self.pad_cancel();
         }
     }
@@ -472,6 +624,21 @@ impl Settings {
                 self.pads.nodes = nodes;
             }
             evdev::Input::Grabbed(_) => {}
+            evdev::Input::Key { pad, code, pressed } => {
+                if pressed && let Some(b) = self.pads.learn {
+                    self.pads.learn = None;
+                    if let Some(node) = self.pads.nodes.iter().find(|n| n.id == pad).cloned() {
+                        let all = learn(&self.get("gamepad.controllers"), &mapping::key_of(&node), code, b);
+                        self.write_cfg("gamepad.controllers", all);
+                    }
+                    // Nothing runs on this press: the shell menu keeps ignoring pads until
+                    // the key is up again.
+                    self.pads.learned = Some((pad, code));
+                } else if !pressed && self.pads.learned == Some((pad, code)) {
+                    self.pads.learned = None;
+                    menu::REMAPPING.store(self.pads.listen.is_some(), Ordering::Relaxed);
+                }
+            }
             evdev::Input::Event(ev) => {
                 let down = self.pads.down.entry(ev.pad).or_default();
                 if ev.pressed {
@@ -495,7 +662,8 @@ impl Settings {
     }
 
     fn finish_remap(&mut self, l: Listen) {
-        match remap(binds_of(&self.get("gamepad.binds")), &l) {
+        let which = Which::parse(self.get("gamepad.button").as_str().unwrap_or(""));
+        match remap(binds_of(&self.get("gamepad.binds")), &l, which) {
             Ok(binds) => self.write_cfg("gamepad.binds", json!(binds)),
             Err(e) => self.pads.error = Some(e),
         }
@@ -520,9 +688,15 @@ pub fn set_pick(mut list: Vec<String>, key: &str, i: usize, action: &str) -> Vec
 
 /// The binds after a remap: the chord pressed takes the old bind's action (a new bind gets
 /// "screenshot", or keeps what that chord already did).
-pub fn remap(mut binds: BTreeMap<String, String>, l: &Listen) -> Result<BTreeMap<String, String>, String> {
-    let Some(new) = chord_key(&l.peak) else {
-        return Err("A bind starts with the shell button (View + Menu, or Guide). Try again.".into());
+pub fn remap(
+    mut binds: BTreeMap<String, String>,
+    l: &Listen,
+    which: Which,
+) -> Result<BTreeMap<String, String>, String> {
+    let Some(new) = chord_key(&l.peak, which) else {
+        return Err(
+            "A bind starts with the shell button (View + Menu, or the one you picked). Try again.".into(),
+        );
     };
     let action = match &l.key {
         Some(old) => binds.remove(old).unwrap_or_else(|| "screenshot".into()),
@@ -562,14 +736,41 @@ mod tests {
     #[test]
     fn chords_need_the_shell_button() {
         assert_eq!(
-            chord_key(&set(&[Button::View, Button::Menu, Button::RB])).as_deref(),
+            chord_key(&set(&[Button::View, Button::Menu, Button::RB]), Which::ViewMenu).as_deref(),
             Some("View+Menu+RB")
         );
         assert_eq!(
-            chord_key(&set(&[Button::Guide, Button::LB])).as_deref(),
+            chord_key(&set(&[Button::Guide, Button::LB]), Which::ViewMenu).as_deref(),
             Some("View+Menu+LB")
         );
-        assert_eq!(chord_key(&set(&[Button::View, Button::RB])), None);
+        assert_eq!(
+            chord_key(&set(&[Button::View, Button::RB]), Which::ViewMenu),
+            None
+        );
+    }
+
+    #[test]
+    fn learning_a_button_moves_it() {
+        let cfg = json!({
+            "2dc8:6012": { "layout": "plusminus", "buttons": { "BTN_TRIGGER_HAPPY1": "L4", "BTN_C": "Capture" } },
+            "057e:2009": { "labels": true }
+        });
+        let out = learn(&cfg, "2dc8:6012", 0x2c5, Button::L4);
+        assert_eq!(
+            out["2dc8:6012"],
+            json!({ "layout": "plusminus", "buttons": { "BTN_TRIGGER_HAPPY6": "L4", "BTN_C": "Capture" } })
+        );
+        assert_eq!(out["057e:2009"], cfg["057e:2009"]);
+        // a pad with no entry yet, in a config with none
+        let out = learn(&Value::Null, "045e:0b12", 0x13b, Button::Menu);
+        assert_eq!(
+            out,
+            json!({ "045e:0b12": { "buttons": { "BTN_START": "Menu" } } })
+        );
+        // and the shell reads what it wrote
+        let c: BTreeMap<String, crate::config::schema::GamepadController> =
+            serde_json::from_value(out).unwrap();
+        assert_eq!(c["045e:0b12"].buttons["BTN_START"], "Menu");
     }
 
     #[test]
@@ -579,7 +780,7 @@ mod tests {
             key: Some("View+Menu+RB".into()),
             peak: set(&[Button::View, Button::Menu, Button::X]),
         };
-        let out = remap(binds.clone(), &l).unwrap();
+        let out = remap(binds.clone(), &l, Which::ViewMenu).unwrap();
         assert_eq!(out.get("View+Menu+X").map(String::as_str), Some("screenshot"));
         assert!(!out.contains_key("View+Menu+RB"));
         // a new bind on a chord already bound keeps its action
@@ -587,12 +788,12 @@ mod tests {
             key: None,
             peak: set(&[Button::View, Button::Menu, Button::Y]),
         };
-        assert_eq!(remap(binds.clone(), &l).unwrap(), binds);
+        assert_eq!(remap(binds.clone(), &l, Which::ViewMenu).unwrap(), binds);
         let l = Listen {
             key: None,
             peak: set(&[Button::A]),
         };
-        assert!(remap(binds, &l).is_err());
+        assert!(remap(binds, &l, Which::ViewMenu).is_err());
     }
 
     #[test]

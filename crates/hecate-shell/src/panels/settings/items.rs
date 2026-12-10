@@ -44,6 +44,10 @@ pub enum Op {
     PadMenuAdd,
     /// `gamepad.games` or `gamepad.ignore`, comma-separated.
     PadCsv(&'static str),
+    /// Settings › gamepad › buttons: learn this button (its name) from the next press.
+    PadLearn(String),
+    /// Forget the pad's own button map.
+    PadMapReset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

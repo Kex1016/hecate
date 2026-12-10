@@ -613,7 +613,9 @@ section! {
     /// Gamepad mode and the shell's pad actions (plan part 11). All optional.
     pub struct Gamepad {
         enable: bool = true,
-        /// `view+menu`, or `guide` for machines without Steam.
+        /// `view+menu` (`minus+plus` on a Nintendo pad: the same two buttons), or one button by
+        /// name: `guide` (`home`) for machines without Steam, `capture`, a grip (`L4`, `R4`, `L5`,
+        /// `R5`).
         button: String = s("view+menu"),
         /// Shell button and chords to actions, over games too.
         binds: BTreeMap<String, String> = [
@@ -644,6 +646,27 @@ section! {
         /// Stick dead zone, 0..1.
         deadzone: f64 = 0.35,
         rumble: bool = true,
+        /// Per-controller button maps, keyed by `vendor:product` in hex (`057e:2009`) or by a
+        /// part of the pad's name. Laid over the built-in maps (Nintendo pads: Capture on
+        /// `BTN_Z`, Nintendo glyphs). `pad-map.py` (cakeos plan, G12) writes one.
+        controllers: BTreeMap<String, GamepadController> = BTreeMap::new(),
+    }
+}
+
+section! {
+    /// One controller's map (`gamepad.controllers`).
+    pub struct GamepadController {
+        /// Glyphs and labels: `nintendo` (B at the bottom), `plusminus` (- and + with A at the
+        /// bottom), `xbox` (One/Series), `360`; empty: from the ids.
+        layout: String = String::new(),
+        /// Face buttons by their label rather than their place: on a Nintendo pad, A (right)
+        /// confirms and B (bottom) goes back, like the Switch's own menus. Games are not
+        /// affected; they read the pad themselves.
+        labels: bool = false,
+        /// evdev key code (`BTN_START`, `BTN_TRIGGER_HAPPY1`, `0x2c0`) to the shell's button name
+        /// (`Menu`, `View`, `Guide`, `Capture`, `L4`, `R4`, `L5`, `R5`, `A`, ...), or `none` to
+        /// ignore the code.
+        buttons: BTreeMap<String, String> = BTreeMap::new(),
     }
 }
 

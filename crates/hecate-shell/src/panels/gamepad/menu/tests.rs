@@ -20,7 +20,10 @@ fn ms(t0: Instant, n: u64) -> Instant {
 }
 
 fn sb() -> ShellButton {
-    ShellButton::new(Which::ViewMenu, Binds::parse(&Config::default().gamepad.binds))
+    ShellButton::new(
+        Which::ViewMenu,
+        Binds::parse(&Config::default().gamepad.binds, Which::ViewMenu),
+    )
 }
 
 // ── the shell button ──
@@ -195,7 +198,8 @@ fn guide_mode() {
     let mut binds = BTreeMap::new();
     binds.insert("Guide".to_owned(), "menu".to_owned());
     binds.insert("Guide+RB".to_owned(), "screenshot".to_owned());
-    let mut s = ShellButton::new(Which::Guide, Binds::parse(&binds));
+    let guide = Which::One(Button::Guide);
+    let mut s = ShellButton::new(guide, Binds::parse(&binds, guide));
     let t = Instant::now();
     // View and Menu pass at once in guide mode
     assert_eq!(
@@ -217,7 +221,7 @@ fn guide_mode() {
         }]
     );
     // "View+Menu+RB" means the same chord in guide mode
-    let s = ShellButton::new(Which::Guide, Binds::parse(&Config::default().gamepad.binds));
+    let s = ShellButton::new(guide, Binds::parse(&Config::default().gamepad.binds, guide));
     assert_eq!(s.binds.tap(), Some("menu"));
 }
 
@@ -246,13 +250,228 @@ fn binds_parse() {
     m.insert("back+start+lb".into(), "record".into());
     m.insert("LB+RB".into(), "nope".into());
     m.insert("View+Menu+Bogus".into(), "nope".into());
-    let b = Binds::parse(&m);
+    let b = Binds::parse(&m, Which::ViewMenu);
     assert_eq!(b.chords.len(), 2);
     assert_eq!(b.chords[&BTreeSet::from([Button::LB])], "record");
     assert_eq!(b.bad.len(), 2);
-    assert_eq!(Binds::key_of(&BTreeSet::from([Button::RB])), "View+Menu+RB");
-    assert_eq!(chord_of("Guide"), Some(BTreeSet::new()));
-    assert_eq!(chord_of("View"), None);
+    assert_eq!(
+        Binds::key_of(&BTreeSet::from([Button::RB]), Which::ViewMenu),
+        "View+Menu+RB"
+    );
+    assert_eq!(chord_of("Guide", Which::ViewMenu), Some(BTreeSet::new()));
+    assert_eq!(chord_of("View", Which::ViewMenu), None);
+    // a Nintendo pad's names, and a grip as the shell button
+    assert_eq!(
+        chord_of("Minus+Plus+R4", Which::ViewMenu),
+        Some(BTreeSet::from([Button::R4]))
+    );
+    let l4 = Which::One(Button::L4);
+    assert_eq!(chord_of("L4+RB", l4), Some(BTreeSet::from([Button::RB])));
+    assert_eq!(chord_of("L4+RB", Which::ViewMenu), None);
+    assert_eq!(chord_of("View+Menu+RB", l4), Some(BTreeSet::from([Button::RB])));
+    assert_eq!(Binds::key_of(&BTreeSet::from([Button::RB]), l4), "L4+RB");
+}
+
+#[test]
+fn shell_button_names() {
+    assert_eq!(Which::parse("view+menu"), Which::ViewMenu);
+    assert_eq!(Which::parse("minus+plus"), Which::ViewMenu);
+    assert_eq!(Which::parse("Plus+Minus"), Which::ViewMenu);
+    assert_eq!(Which::parse("guide"), Which::One(Button::Guide));
+    assert_eq!(Which::parse("home"), Which::One(Button::Guide));
+    assert_eq!(Which::parse("capture"), Which::One(Button::Capture));
+    assert_eq!(Which::parse("paddle2"), Which::One(Button::L4));
+    // a direction, half the pair or nonsense: the default
+    assert_eq!(Which::parse("up"), Which::ViewMenu);
+    assert_eq!(Which::parse("plus"), Which::ViewMenu);
+    assert_eq!(Which::parse("bogus"), Which::ViewMenu);
+    for b in Button::ALL {
+        assert_eq!(Button::parse(b.name()), Some(b));
+    }
+}
+
+#[test]
+fn a_grip_is_the_shell_button() {
+    let l4 = Which::One(Button::L4);
+    let mut binds = BTreeMap::new();
+    binds.insert("L4".to_owned(), "menu".to_owned());
+    binds.insert("View+Menu+RB".to_owned(), "screenshot".to_owned());
+    let mut s = ShellButton::new(l4, Binds::parse(&binds, l4));
+    let t = Instant::now();
+    assert!(s.feed(ev(Button::L4, true), t).is_empty());
+    assert_eq!(
+        s.feed(ev(Button::RB, true), ms(t, 20)),
+        vec![Out::Chord {
+            pad: 1,
+            action: "screenshot".into()
+        }]
+    );
+    s.feed(ev(Button::RB, false), ms(t, 40));
+    s.feed(ev(Button::L4, false), ms(t, 60));
+    assert!(s.feed(ev(Button::L4, true), ms(t, 1000)).is_empty());
+    assert_eq!(
+        s.feed(ev(Button::L4, false), ms(t, 1100)),
+        vec![Out::Tap { pad: 1 }]
+    );
+    // - and + pass straight through to the game
+    assert_eq!(
+        s.feed(ev(Button::Menu, true), ms(t, 2000)),
+        vec![Out::Pass(ev(Button::Menu, true))]
+    );
+}
+
+// ── per-controller maps ──
+
+fn node(vendor: u16, product: u16, name: &str) -> Node {
+    Node {
+        id: 9,
+        path: "/dev/input/event9".into(),
+        name: name.into(),
+        vendor,
+        product,
+        virtual_: false,
+    }
+}
+
+fn controller(
+    layout: &str,
+    labels: bool,
+    buttons: &[(&str, &str)],
+) -> crate::config::schema::GamepadController {
+    crate::config::schema::GamepadController {
+        layout: layout.into(),
+        labels,
+        buttons: buttons
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn key_codes_parse() {
+    use mapping::parse_code;
+    assert_eq!(parse_code("BTN_START"), Some(0x13b));
+    assert_eq!(parse_code("btn_z"), Some(0x135));
+    assert_eq!(parse_code("BTN_TRIGGER_HAPPY1"), Some(0x2c0));
+    assert_eq!(parse_code("BTN_TRIGGER_HAPPY40"), Some(0x2e7));
+    assert_eq!(parse_code("BTN_TRIGGER_HAPPY41"), None);
+    assert_eq!(parse_code("0x2c4"), Some(0x2c4));
+    assert_eq!(parse_code("315"), Some(0x13b));
+    assert_eq!(parse_code("KEY_NOPE"), None);
+}
+
+#[test]
+fn nintendo_pads_by_default() {
+    let pro = node(0x057e, 0x2009, "Nintendo Switch Pro Controller");
+    let (m, bad) = mapping::resolve(&pro, &BTreeMap::new());
+    assert!(bad.is_empty());
+    assert_eq!(m.glyphs.layout, mapping::Layout::Nintendo);
+    // hid-nintendo: + is BTN_START, - BTN_SELECT, Capture BTN_Z, faces by place
+    let mut d = Decoder::new(BTreeMap::new(), 0.35);
+    d.map = m;
+    let press = |d: &mut Decoder, code| d.decode(1, 1, code, 1);
+    assert_eq!(press(&mut d, 0x13b)[0].button, Button::Menu);
+    assert_eq!(press(&mut d, 0x13a)[0].button, Button::View);
+    assert_eq!(press(&mut d, 0x135)[0].button, Button::Capture);
+    assert_eq!(press(&mut d, 0x130)[0].button, Button::A);
+    assert_eq!(press(&mut d, 0x131)[0].button, Button::B);
+    // top is Y and left is X by place (hid-nintendo sends BTN_NORTH and BTN_WEST)
+    assert_eq!(press(&mut d, 0x133)[0].button, Button::Y);
+    assert_eq!(press(&mut d, 0x134)[0].button, Button::X);
+    // an Xbox pad keeps BTN_Z unmapped
+    let (m, _) = mapping::resolve(
+        &node(0x045e, 0x0b12, "Xbox Wireless Controller"),
+        &BTreeMap::new(),
+    );
+    assert_eq!(m.glyphs.layout, mapping::Layout::Xbox);
+    assert_eq!(m.key(0x135, evdev::key_button), None);
+    // 8BitDo pads in Switch mode say they are a Pro Controller
+    assert!(mapping::is_nintendo(&node(0x2dc8, 0x3106, "Pro Controller")));
+}
+
+#[test]
+fn controller_maps_from_the_config() {
+    let pad = node(0x2dc8, 0x6012, "8BitDo Ultimate 2 Wireless");
+    let mut cfg = BTreeMap::new();
+    cfg.insert(
+        "2dc8:6012".to_owned(),
+        controller(
+            "nintendo",
+            false,
+            &[
+                ("BTN_TRIGGER_HAPPY1", "L4"),
+                ("BTN_TRIGGER_HAPPY2", "R4"),
+                ("BTN_TRIGGER_HAPPY3", "paddle4"),
+                ("BTN_TRIGGER_HAPPY4", "R5"),
+                ("BTN_C", "Capture"),
+                ("BTN_MODE", "none"),
+                ("BTN_NOPE", "A"),
+                ("BTN_SOUTH", "Bogus"),
+            ],
+        ),
+    );
+    // a name entry matches too, but the id entry is laid over it
+    cfg.insert(
+        "ultimate".to_owned(),
+        controller("xbox", false, &[("BTN_TRIGGER_HAPPY1", "R5")]),
+    );
+    // another pad's entry doesn't apply
+    cfg.insert(
+        "057e:2009".to_owned(),
+        controller("", true, &[("BTN_SOUTH", "Capture")]),
+    );
+    let (m, bad) = mapping::resolve(&pad, &cfg);
+    assert_eq!(bad.len(), 2, "{bad:?}");
+    assert_eq!(m.glyphs.layout, mapping::Layout::Nintendo);
+    let mut d = Decoder::new(BTreeMap::new(), 0.35);
+    d.map = m;
+    // TRIGGER_HAPPY1..4 are grips here, not xpad's D-pad
+    let mut got = Vec::new();
+    for code in 0x2c0..=0x2c3 {
+        got.extend(d.decode(1, 1, code, 1).into_iter().map(|e| e.button));
+    }
+    assert_eq!(got, vec![Button::L4, Button::R4, Button::L5, Button::R5]);
+    assert_eq!(d.decode(1, 1, 0x132, 1)[0].button, Button::Capture);
+    assert!(d.decode(1, 1, 0x13c, 1).is_empty(), "Home ignored");
+    assert_eq!(
+        d.decode(1, 1, 0x130, 1)[0].button,
+        Button::A,
+        "a bad entry is skipped"
+    );
+    // without a map they still are directions (xpad's wireless 360)
+    let mut plain = Decoder::new(BTreeMap::new(), 0.35);
+    assert_eq!(plain.decode(1, 1, 0x2c2, 1)[0].button, Button::Up);
+}
+
+#[test]
+fn labels_swap_the_faces_on_a_nintendo_pad() {
+    let pro = node(0x057e, 0x2009, "Pro Controller");
+    let mut cfg = BTreeMap::new();
+    cfg.insert("057e:2009".to_owned(), controller("", true, &[]));
+    let (m, _) = mapping::resolve(&pro, &cfg);
+    let mut d = Decoder::new(BTreeMap::new(), 0.35);
+    d.map = m;
+    // the right button (BTN_EAST, labelled A) is A now
+    assert_eq!(d.decode(1, 1, 0x131, 1)[0].button, Button::A);
+    assert_eq!(d.decode(1, 1, 0x130, 1)[0].button, Button::B);
+    assert_eq!(d.decode(1, 1, 0x133, 1)[0].button, Button::X);
+    assert_eq!(d.decode(1, 1, 0x134, 1)[0].button, Button::Y);
+    // a button set by hand is taken as written, not swapped
+    let mut cfg = BTreeMap::new();
+    cfg.insert(
+        "057e:2009".to_owned(),
+        controller("", true, &[("BTN_SOUTH", "A")]),
+    );
+    let (m, _) = mapping::resolve(&pro, &cfg);
+    assert_eq!(m.key(0x130, evdev::key_button), Some(Button::A));
+    assert_eq!(m.key(0x131, evdev::key_button), Some(Button::A));
+    // an Xbox pad ignores `labels`
+    let mut cfg = BTreeMap::new();
+    cfg.insert("xbox".to_owned(), controller("", true, &[]));
+    let (m, _) = mapping::resolve(&node(0x045e, 0x0b12, "Xbox Wireless Controller"), &cfg);
+    assert_eq!(m.key(0x130, evdev::key_button), Some(Button::A));
 }
 
 // ── the reader's decoding ──
@@ -429,10 +648,34 @@ fn actions_parse() {
 
 #[test]
 fn chords_as_shown() {
-    assert_eq!(chord_text("View+Menu+RB", Which::ViewMenu, false), "View+Menu+RB");
-    assert_eq!(chord_text("View+Menu+RB", Which::ViewMenu, true), "Back+Start+RB");
-    assert_eq!(chord_text("View+Menu+RB", Which::Guide, false), "Guide+RB");
-    assert_eq!(chord_text("View+Menu", Which::ViewMenu, false), "View+Menu");
+    use mapping::Layout;
+    let g = |layout, labels| Glyphs { layout, labels };
+    let xbox = g(Layout::Xbox, false);
+    assert_eq!(chord_text("View+Menu+RB", Which::ViewMenu, xbox), "View+Menu+RB");
+    assert_eq!(
+        chord_text("View+Menu+RB", Which::ViewMenu, g(Layout::X360, false)),
+        "Back+Start+RB"
+    );
+    assert_eq!(
+        chord_text("View+Menu+RB", Which::One(Button::Guide), xbox),
+        "Guide+RB"
+    );
+    assert_eq!(chord_text("View+Menu", Which::ViewMenu, xbox), "View+Menu");
+    let nin = g(Layout::Nintendo, false);
+    assert_eq!(chord_text("View+Menu+RB", Which::ViewMenu, nin), "Minus+Plus+R");
+    assert_eq!(chord_text("View+Menu+Y", Which::ViewMenu, nin), "Minus+Plus+X");
+    assert_eq!(
+        chord_text("View+Menu+Y", Which::ViewMenu, g(Layout::Nintendo, true)),
+        "Minus+Plus+Y"
+    );
+    assert_eq!(
+        chord_text("View+Menu+LB", Which::One(Button::Guide), nin),
+        "Home+L"
+    );
+    assert_eq!(chord_text("View+Menu+Up", Which::One(Button::L4), nin), "L4+Up");
+    let pm = g(Layout::PlusMinus, false);
+    assert_eq!(chord_text("View+Menu+Y", Which::ViewMenu, pm), "Minus+Plus+Y");
+    assert_eq!(mapping::Layout::parse("plusminus"), Some(Layout::PlusMinus));
 }
 
 // ── the panel ──
