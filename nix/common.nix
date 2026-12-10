@@ -55,5 +55,7 @@ rec {
     HECATE_GIT_REV = rev;
   };
 
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+  # The commit is left out of the dependencies, so they only rebuild when Cargo.lock or the
+  # toolchain moves, and a commit that touches only hecate's own crates is a cache hit.
+  cargoArtifacts = craneLib.buildDepsOnly (removeAttrs commonArgs [ "HECATE_GIT_REV" ]);
 }

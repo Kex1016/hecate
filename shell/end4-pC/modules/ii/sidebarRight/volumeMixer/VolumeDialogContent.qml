@@ -48,6 +48,21 @@ ColumnLayout {
         }
     }
 
+    // connected over bluetooth, but its audio profile is off (no sink yet)
+    Repeater {
+        model: ScriptModel {
+            values: root.isSink ? Audio.sleepingOutputs : []
+        }
+        H.ListRow {
+            required property var modelData
+            Layout.fillWidth: true
+            text: (modelData.name || modelData.address).toLowerCase()
+            ink: "c4"
+            meta: Audio.pendingDefault === modelData.address.toUpperCase() ? "turning on" : "off · click to use"
+            onClicked: Audio.wakeOutput(modelData)
+        }
+    }
+
     H.HRule {
         Layout.fillWidth: true
     }

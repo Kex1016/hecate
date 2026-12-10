@@ -1,9 +1,26 @@
 name: CI
 
+# check         the flake's checks against hecate's own lock.
+# cakeos-build  the packages again against the nixpkgs CakeOS has locked, which is what a CakeOS
+#               machine, the cakeos desktop CI and `./hecate-vm.sh` build from (cakeos's
+#               hecate input follows its nixpkgs).
+#
+# Both pull from CakeOS's Attic cache and push what they built to it (.github/cache/attic.sh),
+# crane's dependency builds included, so a commit that only touches hecate's own crates
+# compiles just those. Pushing needs the ATTIC_TOKEN secret (a push token for the `cakeos`
+# cache) and never happens for pull requests from forks; without it everything still builds.
+
 on:
   push:
-    branches: [master]
+    branches: [master, feat/native-shell]
   pull_request:
+
+env:
+  ATTIC_ENDPOINT: https://attic.haiiro.moe
+  ATTIC_CACHE: cakeos
+  # Kept in step with Kex1016/cakeos modules/cakeos/cakeos-cache.json and nixConfig in flake.nix.
+  ATTIC_SUBSTITUTER: https://attic.haiiro.moe/cakeos
+  ATTIC_PUBLIC_KEY: cakeos:YT2vPHhA+R6JUREc4X8PYPgkzswRbCra2g/risqzCMI=
 
 jobs:
   check:
@@ -28,8 +45,57 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             system-features = nixos-test benchmark big-parallel kvm
+            extra-substituters = ${{ env.ATTIC_SUBSTITUTER }}
+            extra-trusted-public-keys = ${{ env.ATTIC_PUBLIC_KEY }}
             # Collect garbage mid-build when the disk runs low.
             min-free = 2147483648
             max-free = 8589934592
+      - name: Record the store
+        run: .github/cache/attic.sh snapshot "$RUNNER_TEMP/store-before"
       - name: Build, clippy, fmt, tests and VM test
         run: nix flake check -L
+      - name: Push to the cache
+        # Also after a failed check: whatever did build is still worth keeping.
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: .github/cache/attic.sh push "$RUNNER_TEMP/store-before"
+
+  cakeos-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune --all --force || true
+          df -h /
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ github.token }}
+            extra-substituters = ${{ env.ATTIC_SUBSTITUTER }}
+            extra-trusted-public-keys = ${{ env.ATTIC_PUBLIC_KEY }}
+      # cakeos's root nixpkgs input, from main's flake.lock (the repository is public).
+      - name: Find CakeOS's nixpkgs
+        id: nixpkgs
+        run: |
+          lock=$(curl -fsSL https://raw.githubusercontent.com/Kex1016/cakeos/main/flake.lock)
+          ref=$(jq -r '.nodes[.nodes.root.inputs.nixpkgs].locked | "\(.type):\(.owner)/\(.repo)/\(.rev)"' <<< "$lock")
+          echo "CakeOS's nixpkgs: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Record the store
+        run: .github/cache/attic.sh snapshot "$RUNNER_TEMP/store-before"
+      - name: Build the packages with CakeOS's nixpkgs
+        run: |
+          nix build -L --no-link --no-write-lock-file \
+            --override-input nixpkgs '${{ steps.nixpkgs.outputs.ref }}' \
+            .#packages.x86_64-linux.hecate .#packages.x86_64-linux.hecate-shell \
+            .#packages.x86_64-linux.haiiro-fonts
+      - name: Push to the cache
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: .github/cache/attic.sh push "$RUNNER_TEMP/store-before"

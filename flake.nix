@@ -1,6 +1,14 @@
 {
   description = "hecate: a stacking Wayland compositor";
 
+  # CakeOS's Attic cache, which this repository's CI pushes to (.github/workflows/ci.yml).
+  # Only asked for when building this flake directly; a flake that has hecate as an input
+  # (cakeos) ignores it and brings its own.
+  nixConfig = {
+    extra-substituters = [ "https://attic.haiiro.moe/cakeos" ];
+    extra-trusted-public-keys = [ "cakeos:YT2vPHhA+R6JUREc4X8PYPgkzswRbCra2g/risqzCMI=" ];
+  };
+
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.xz";
     crane.url = "git+https://github.com/ipetkov/crane?shallow=1";
