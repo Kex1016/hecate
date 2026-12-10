@@ -1,0 +1,944 @@
+//! The owner check against G0's phases on David's PC, rebuilt as fake `/proc` and `/sys`
+//! trees; the mode table; the pad bookkeeping.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::mode::{Activity, Mode, Switch};
+use super::nodes::{self, Roots};
+use super::owner::{Focus, Owner, Rules, default_ignore};
+use super::pads::{self, Battery, Connection, Kind, PadId, RawPad};
+use super::{Paths, activity, check, testpad};
+
+/// A fake machine.
+struct Machine {
+    dir: tempfile::TempDir,
+}
+
+/// `BTN_GAMEPAD` set, as a pad's `KEY` capability (David's pad: `7cdb000000000000 0 0 0 0`).
+const PAD_KEY: &str = "7cdb000000000000 0 0 0 0";
+const PAD_ABS: &str = "3003f";
+/// The dongle's "System Control" node: keys but no BTN_GAMEPAD, some ABS (G0 "wrong" 3).
+const DONGLE_KEY: &str = "c000 10000000000000 0";
+const DONGLE_ABS: &str = "100000000";
+
+impl Machine {
+    fn new() -> Machine {
+        let m = Machine {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir_all(m.sys().join("class/input")).unwrap();
+        fs::create_dir_all(m.proc()).unwrap();
+        m
+    }
+
+    fn sys(&self) -> PathBuf {
+        self.dir.path().join("sys")
+    }
+    fn dev(&self) -> PathBuf {
+        self.dir.path().join("dev")
+    }
+    fn proc(&self) -> PathBuf {
+        self.dir.path().join("proc")
+    }
+
+    fn paths(&self) -> Paths {
+        Paths {
+            roots: Roots {
+                sys: self.sys(),
+                dev: self.dev(),
+                any_virtual: false,
+            },
+            proc: self.proc(),
+            uid: unsafe { libc::getuid() },
+        }
+    }
+
+    /// An input device with one event node (and js/hidraw when given). Returns `/dev/input/eventN`.
+    #[allow(clippy::too_many_arguments)]
+    fn input(
+        &self,
+        devpath: &str,
+        event: u32,
+        js: Option<u32>,
+        hidraw: Option<u32>,
+        name: &str,
+        ids: (u16, u16, u16),
+        key: &str,
+        abs: &str,
+    ) -> PathBuf {
+        let hid = self.sys().join(devpath);
+        let input = hid.join(format!("input/input{event}"));
+        fs::create_dir_all(input.join("capabilities")).unwrap();
+        fs::create_dir_all(input.join("id")).unwrap();
+        fs::write(input.join("capabilities/key"), key).unwrap();
+        fs::write(input.join("capabilities/abs"), abs).unwrap();
+        fs::write(input.join("id/bustype"), format!("{:04x}", ids.0)).unwrap();
+        fs::write(input.join("id/vendor"), format!("{:04x}", ids.1)).unwrap();
+        fs::write(input.join("id/product"), format!("{:04x}", ids.2)).unwrap();
+        fs::write(input.join("name"), format!("{name}\n")).unwrap();
+        let ev = input.join(format!("event{event}"));
+        fs::create_dir_all(&ev).unwrap();
+        symlink(&input, ev.join("device")).unwrap();
+        if let Some(j) = js {
+            fs::create_dir_all(input.join(format!("js{j}"))).unwrap();
+        }
+        if let Some(h) = hidraw {
+            fs::create_dir_all(hid.join(format!("hidraw/hidraw{h}"))).unwrap();
+        }
+        symlink(&ev, self.sys().join(format!("class/input/event{event}"))).unwrap();
+        self.dev().join(format!("input/event{event}"))
+    }
+
+    /// David's real pad (GameSir dongle on xpad, `event30`/`js0`, `hidraw9`).
+    fn real_pad(&self) -> PathBuf {
+        self.input(
+            "devices/pci0000:00/usb1/1-2/1-2:1.0",
+            30,
+            Some(0),
+            Some(9),
+            "Generic X-Box pad",
+            (0x03, 0x3537, 0x103e),
+            PAD_KEY,
+            PAD_ABS,
+        )
+    }
+
+    /// Steam's virtual pad (`event259`/`js2`).
+    fn steam_pad(&self) -> PathBuf {
+        self.input(
+            "devices/virtual/input",
+            259,
+            Some(2),
+            None,
+            "Microsoft X-Box 360 pad 0",
+            (0x06, 0x28de, 0x11ff),
+            PAD_KEY,
+            PAD_ABS,
+        )
+    }
+
+    /// The dongle's keyboard-style node udev tags as a joystick (`event25`).
+    fn dongle(&self) -> PathBuf {
+        self.input(
+            "devices/pci0000:00/usb1/1-3/1-3:1.1",
+            25,
+            None,
+            None,
+            "2.4G Wireless System Control",
+            (0x03, 0x1234, 0x5678),
+            DONGLE_KEY,
+            DONGLE_ABS,
+        )
+    }
+
+    /// OpenTabletDriver's virtual tablet with a js node (`js1`): virtual, not Steam's.
+    fn tablet(&self) -> PathBuf {
+        self.input(
+            "devices/virtual/input",
+            40,
+            Some(1),
+            None,
+            "OpenTabletDriver Virtual Tablet",
+            (0x06, 0x0000, 0x0000),
+            PAD_KEY,
+            PAD_ABS,
+        )
+    }
+
+    fn proc_(&self, p: P) -> i32 {
+        let dir = self.proc().join(p.pid.to_string());
+        fs::create_dir_all(dir.join("fd")).unwrap();
+        let comm: String = p.name.chars().take(15).collect();
+        fs::write(
+            dir.join("stat"),
+            format!("{} ({}) S {} 1 1 0 -1", p.pid, comm, p.ppid),
+        )
+        .unwrap();
+        let mut cmd: Vec<u8> = Vec::new();
+        cmd.extend(format!("/usr/bin/{}", p.name).bytes());
+        for a in p.args {
+            cmd.push(0);
+            cmd.extend(a.bytes());
+        }
+        cmd.push(0);
+        fs::write(dir.join("cmdline"), cmd).unwrap();
+        let env: Vec<u8> = p.env.iter().flat_map(|e| e.bytes().chain([0])).collect();
+        fs::write(dir.join("environ"), env).unwrap();
+        fs::write(dir.join("cgroup"), p.cgroup).unwrap();
+        symlink(format!("/usr/bin/{}", p.name), dir.join("exe")).unwrap();
+        for (i, n) in p.holds.iter().enumerate() {
+            symlink(n, dir.join("fd").join((10 + i).to_string())).unwrap();
+        }
+        // stdin, something irrelevant
+        symlink("/dev/null", dir.join("fd/0")).unwrap();
+        p.pid
+    }
+}
+
+#[derive(Default)]
+struct P<'a> {
+    pid: i32,
+    ppid: i32,
+    name: &'a str,
+    args: &'a [&'a str],
+    env: &'a [&'a str],
+    holds: Vec<PathBuf>,
+    cgroup: &'a str,
+}
+
+fn focus(id: u64, pid: Option<i32>, app_id: &str, fullscreen: bool) -> Focus {
+    Focus {
+        id,
+        pid,
+        app_id: Some(app_id.to_owned()),
+        title: None,
+        fullscreen,
+    }
+}
+
+fn rules() -> Rules {
+    Rules {
+        games: Vec::new(),
+        ignore: default_ignore(),
+        self_pid: 1,
+    }
+}
+
+/// Steam's client (holds the real pad and uinput, always) plus its webhelper.
+fn steam(m: &Machine, pad: &Path, args: &[&str]) -> i32 {
+    m.proc_(P {
+        pid: 1000,
+        ppid: 1,
+        name: "steam",
+        args,
+        holds: vec![pad.to_owned(), m.dev().join("uinput")],
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 1001,
+        ppid: 1000,
+        name: "steamwebhelper",
+        ..Default::default()
+    })
+}
+
+fn decide(m: &Machine, f: Option<&Focus>) -> Owner {
+    check(&m.paths(), f, &rules()).0
+}
+
+#[test]
+fn pad_nodes_are_chosen_by_capabilities() {
+    let m = Machine::new();
+    let real = m.real_pad();
+    let steam = m.steam_pad();
+    m.dongle();
+    m.tablet();
+    let found = nodes::scan(&m.paths().roots);
+    let events: Vec<&Path> = found.iter().map(|n| n.event.as_path()).collect();
+    assert_eq!(events, [real.as_path(), steam.as_path()]);
+    let all: Vec<PathBuf> = found[0].all().map(Path::to_owned).collect();
+    assert_eq!(
+        all,
+        [real.clone(), m.dev().join("input/js0"), m.dev().join("hidraw9")]
+    );
+    assert!(found[1].is_steam_virtual());
+    assert!(!found[0].virtual_);
+    // HECATE_TEST_PADS counts any uinput pad.
+    let mut roots = m.paths().roots;
+    roots.any_virtual = true;
+    assert_eq!(nodes::scan(&roots).len(), 3);
+}
+
+#[test]
+fn bits_parse_most_significant_word_first() {
+    let b = nodes::parse_bits(PAD_KEY);
+    assert!(b.contains(&nodes::BTN_GAMEPAD));
+    assert!(!nodes::parse_bits(DONGLE_KEY).contains(&nodes::BTN_GAMEPAD));
+    assert_eq!(nodes::parse_bits("3"), [0, 1].into());
+    assert_eq!(nodes::parse_bits("1 0"), [64].into());
+}
+
+// ── G0's phases ──
+
+#[test]
+fn idle_and_steam_idle_are_free() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let foot = m.proc_(P {
+        pid: 500,
+        ppid: 1,
+        name: "foot",
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(1, Some(foot), "foot", false))),
+        Owner::Free
+    );
+    let web = steam(&m, &pad, &[]);
+    assert_eq!(
+        decide(&m, Some(&focus(2, Some(web), "steam", false))),
+        Owner::Free
+    );
+    assert_eq!(decide(&m, None), Owner::Free);
+}
+
+#[test]
+fn native_steam_game_holding_the_real_pad() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    let celeste = m.proc_(P {
+        pid: 2000,
+        ppid: 1000,
+        name: "Celeste.bin.x86_64",
+        env: &["SteamAppId=504230"],
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(3, Some(celeste), "Celeste", true))),
+        Owner::Game {
+            pid: celeste,
+            app_id: Some("504230".into()),
+            window: Some(3)
+        }
+    );
+}
+
+#[test]
+fn proton_game_in_gamescope_through_winedevice() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let vpad = m.steam_pad();
+    steam(&m, &pad, &[]);
+    let gamescope = m.proc_(P {
+        pid: 3000,
+        ppid: 1000,
+        name: "gamescope",
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 3001,
+        ppid: gamescope,
+        name: "reaper",
+        env: &["SteamAppId=3357650"],
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 3002,
+        ppid: 3001,
+        name: "PRAGMATA.exe",
+        env: &["STEAM_COMPAT_APP_ID=3357650"],
+        ..Default::default()
+    });
+    let winedevice = m.proc_(P {
+        pid: 3003,
+        ppid: 3001,
+        name: "winedevice.exe",
+        env: &["STEAM_COMPAT_APP_ID=3357650"],
+        holds: vec![vpad, m.dongle()],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(4, Some(gamescope), "gamescope", true))),
+        Owner::Game {
+            pid: winedevice,
+            app_id: Some("3357650".into()),
+            window: Some(4)
+        }
+    );
+}
+
+#[test]
+fn holder_outside_the_tree_matches_by_app_id() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let vpad = m.steam_pad();
+    steam(&m, &pad, &[]);
+    let gamescope = m.proc_(P {
+        pid: 3000,
+        ppid: 1,
+        name: "gamescope",
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 3002,
+        ppid: gamescope,
+        name: "PRAGMATA.exe",
+        env: &["STEAM_COMPAT_APP_ID=3357650"],
+        ..Default::default()
+    });
+    // wineserver started winedevice: it is not below gamescope.
+    let winedevice = m.proc_(P {
+        pid: 4000,
+        ppid: 1,
+        name: "winedevice.exe",
+        env: &["STEAM_COMPAT_APP_ID=3357650"],
+        holds: vec![vpad],
+        ..Default::default()
+    });
+    let o = decide(&m, Some(&focus(4, Some(gamescope), "gamescope", true)));
+    assert_eq!(
+        o,
+        Owner::Game {
+            pid: winedevice,
+            app_id: Some("3357650".into()),
+            window: Some(4)
+        }
+    );
+}
+
+#[test]
+fn sdl_game_wins_over_the_browser_holding_too() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    m.proc_(P {
+        pid: 600,
+        ppid: 1,
+        name: "zen",
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    let stk = m.proc_(P {
+        pid: 700,
+        ppid: 1,
+        name: "supertuxkart",
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(5, Some(stk), "supertuxkart", true))),
+        Owner::Game {
+            pid: stk,
+            app_id: None,
+            window: Some(5)
+        }
+    );
+}
+
+#[test]
+fn browser_holding_the_pad_is_ignored_unless_listed() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    let zen = m.proc_(P {
+        pid: 600,
+        ppid: 1,
+        name: "zen",
+        holds: vec![pad.clone(), m.dongle()],
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 601,
+        ppid: zen,
+        name: "Isolated Web Co",
+        ..Default::default()
+    });
+    let f = focus(6, Some(zen), "zen", false);
+    assert_eq!(decide(&m, Some(&f)), Owner::Free);
+    let mut r = rules();
+    r.games = vec!["zen".into()];
+    assert!(matches!(
+        check(&m.paths(), Some(&f), &r).0,
+        Owner::Game { pid: 600, .. }
+    ));
+}
+
+#[test]
+fn background_game_does_not_count() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let web = steam(&m, &pad, &[]);
+    m.proc_(P {
+        pid: 2000,
+        ppid: 1000,
+        name: "Celeste.bin.x86_64",
+        env: &["SteamAppId=504230"],
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    let foot = m.proc_(P {
+        pid: 500,
+        ppid: 1,
+        name: "foot",
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(1, Some(foot), "foot", false))),
+        Owner::Free
+    );
+    // Steam's own window doesn't take in the games Steam started.
+    assert_eq!(
+        decide(&m, Some(&focus(2, Some(web), "steam", false))),
+        Owner::Free
+    );
+    assert_eq!(
+        decide(&m, Some(&focus(2, Some(1000), "steam", false))),
+        Owner::Free
+    );
+}
+
+#[test]
+fn big_picture_by_command_line() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let vpad = m.steam_pad();
+    let gamescope = m.proc_(P {
+        pid: 900,
+        ppid: 1,
+        name: "gamescope",
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 1000,
+        ppid: gamescope,
+        name: "steam",
+        args: &["-tenfoot", "-steamos3"],
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 600,
+        ppid: 1,
+        name: "zen",
+        holds: vec![pad.clone(), vpad.clone()],
+        ..Default::default()
+    });
+    assert!(matches!(
+        decide(&m, Some(&focus(7, Some(gamescope), "gamescope", true))),
+        Owner::Game {
+            pid: 1000,
+            app_id: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn mouse_only_game_is_still_a_game() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    let gamescope = m.proc_(P {
+        pid: 3000,
+        ppid: 1000,
+        name: "gamescope",
+        ..Default::default()
+    });
+    let game = m.proc_(P {
+        pid: 3002,
+        ppid: gamescope,
+        name: "SurrounDead.exe",
+        env: &["STEAM_COMPAT_APP_ID=1645820"],
+        ..Default::default()
+    });
+    // winedevice holds only the dongle's keyboard node, which is no pad.
+    m.proc_(P {
+        pid: 3003,
+        ppid: gamescope,
+        name: "winedevice.exe",
+        env: &["STEAM_COMPAT_APP_ID=1645820"],
+        holds: vec![m.dongle()],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(8, Some(gamescope), "gamescope", true))),
+        Owner::Game {
+            pid: game,
+            app_id: Some("1645820".into()),
+            window: Some(8)
+        }
+    );
+}
+
+#[test]
+fn steam_helpers_with_app_id_zero_are_not_games() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    let term = m.proc_(P {
+        pid: 500,
+        ppid: 1,
+        name: "kitty",
+        env: &["SteamAppId=0", "STEAM_COMPAT_APP_ID=0"],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(1, Some(term), "kitty", false))),
+        Owner::Free
+    );
+}
+
+#[test]
+fn fullscreen_fallback_only_where_we_cant_look() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    let mpv = m.proc_(P {
+        pid: 800,
+        ppid: 1,
+        name: "mpv",
+        ..Default::default()
+    });
+    // A fullscreen video we can look into is not a game.
+    assert_eq!(decide(&m, Some(&focus(9, Some(mpv), "mpv", true))), Owner::Free);
+    // No pid, or a pid we can't read: fullscreen counts.
+    assert_eq!(
+        decide(&m, Some(&focus(9, None, "x", true))),
+        Owner::Fullscreen { window: 9 }
+    );
+    assert_eq!(
+        decide(&m, Some(&focus(9, Some(4242), "x", true))),
+        Owner::Fullscreen { window: 9 }
+    );
+    assert_eq!(decide(&m, Some(&focus(9, None, "x", false))), Owner::Free);
+    // A Flatpak game.
+    let fp = m.proc_(P {
+        pid: 810,
+        ppid: 1,
+        name: "bwrap",
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.foo.Game-1.scope\n",
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(10, Some(fp), "org.foo.Game", true))),
+        Owner::Fullscreen { window: 10 }
+    );
+    // A gamescope window with nothing we recognise in it.
+    let gs = m.proc_(P {
+        pid: 820,
+        ppid: 1,
+        name: "gamescope",
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(11, Some(gs), "gamescope", true))),
+        Owner::Fullscreen { window: 11 }
+    );
+    assert_eq!(
+        decide(&m, Some(&focus(11, Some(gs), "gamescope", false))),
+        Owner::Free
+    );
+}
+
+#[test]
+fn games_and_ignore_lists() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let ra = m.proc_(P {
+        pid: 850,
+        ppid: 1,
+        name: "retroarch",
+        ..Default::default()
+    });
+    let f = focus(12, Some(ra), "org.libretro.RetroArch", false);
+    assert_eq!(decide(&m, Some(&f)), Owner::Free);
+    let mut r = rules();
+    r.games = vec!["RetroArch".into()];
+    assert!(matches!(
+        check(&m.paths(), Some(&f), &r).0,
+        Owner::Game { pid: 850, .. }
+    ));
+    // By window app id.
+    r.games = vec!["org.libretro.RetroArch".into()];
+    assert!(matches!(
+        check(&m.paths(), Some(&f), &r).0,
+        Owner::Game { pid: 850, .. }
+    ));
+    // A remapper holding every pad never counts.
+    let ami = m.proc_(P {
+        pid: 860,
+        ppid: 1,
+        name: "antimicrox",
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(13, Some(ami), "antimicrox", false))),
+        Owner::Free
+    );
+    // The shell itself never counts.
+    let me = m.proc_(P {
+        pid: 1,
+        ppid: 0,
+        name: "hecate-shell",
+        holds: vec![pad],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus(14, Some(me), "hecate-shell", false))),
+        Owner::Free
+    );
+}
+
+#[test]
+fn holders_are_listed_for_the_tester() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    steam(&m, &pad, &[]);
+    let (_, holders) = check(&m.paths(), None, &rules());
+    assert_eq!(holders.len(), 1);
+    assert_eq!(holders[0].name, "steam");
+    assert_eq!(holders[0].node, pad);
+}
+
+/// Part 12's budget: owner scan ≤ 5 ms. A machine with 400 processes, 40 fds each.
+#[test]
+fn owner_scan_budget() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    for i in 0..400 {
+        let pid = 10_000 + i;
+        m.proc_(P {
+            pid,
+            ppid: 1,
+            name: "proc",
+            ..Default::default()
+        });
+        let fd = m.proc().join(pid.to_string()).join("fd");
+        for n in 1..40 {
+            symlink(format!("/tmp/file{n}"), fd.join(n.to_string())).unwrap();
+        }
+    }
+    let game = m.proc_(P {
+        pid: 20_000,
+        ppid: 1,
+        name: "game",
+        holds: vec![pad],
+        ..Default::default()
+    });
+    let f = focus(1, Some(game), "game", true);
+    let paths = m.paths();
+    check(&paths, Some(&f), &rules());
+    let started = std::time::Instant::now();
+    let runs = 10;
+    for _ in 0..runs {
+        assert!(matches!(check(&paths, Some(&f), &rules()).0, Owner::Game { .. }));
+    }
+    let each = started.elapsed() / runs;
+    eprintln!("owner check, 400 processes x 40 fds: {each:?}");
+    // Debug builds on a shared CI runner are far slower than the release build the budget is for.
+    let limit = if cfg!(debug_assertions) { 100 } else { 5 };
+    assert!(each.as_millis() <= limit, "{each:?}");
+}
+
+// ── mode switch (part 3's table) ──
+
+fn game() -> Owner {
+    Owner::Game {
+        pid: 5,
+        app_id: None,
+        window: Some(1),
+    }
+}
+
+#[test]
+fn mode_table() {
+    let mut s = Switch::default();
+    assert_eq!(s.mode(), Mode::Desktop);
+    // desktop -> pad on a pad press with the owner Free
+    assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
+    assert_eq!(s.pad_input(&Owner::Free), None);
+    // pad -> desktop on pointer, touch
+    assert_eq!(s.activity(Activity::Pointer), Some(Mode::Desktop));
+    s.pad_input(&Owner::Free);
+    assert_eq!(s.activity(Activity::Touch), Some(Mode::Desktop));
+    // key press without a shell text field leaves
+    s.pad_input(&Owner::Free);
+    assert_eq!(s.activity(Activity::Keyboard), Some(Mode::Desktop));
+    // key press into a shell text field stays
+    s.pad_input(&Owner::Free);
+    s.set_text_field(true);
+    assert_eq!(s.activity(Activity::Keyboard), None);
+    assert_eq!(s.mode(), Mode::Pad);
+    // but the mouse still leaves
+    assert_eq!(s.activity(Activity::Pointer), Some(Mode::Desktop));
+    s.set_text_field(false);
+    // activity in the desktop changes nothing
+    assert_eq!(s.activity(Activity::Keyboard), None);
+    // pad or desktop -> game when the owner is a game or the fallback
+    assert_eq!(s.owner(&game()), Some(Mode::Game));
+    s.owner(&Owner::Free);
+    s.pad_input(&Owner::Free);
+    assert_eq!(s.owner(&Owner::Fullscreen { window: 1 }), Some(Mode::Game));
+    // game: pad presses do nothing while the game is focused
+    assert_eq!(s.pad_input(&game()), None);
+    assert_eq!(s.mode(), Mode::Game);
+    // game -> desktop when it is Free again, and the next press enters pad mode
+    assert_eq!(s.owner(&Owner::Free), Some(Mode::Desktop));
+    assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
+    // a press whose fresh check finds a game goes to Game, not Pad
+    let mut s = Switch::default();
+    assert_eq!(s.pad_input(&game()), Some(Mode::Game));
+    // leaving pad mode when the config turns it off or the last pad goes
+    let mut s = Switch::default();
+    s.pad_input(&Owner::Free);
+    assert_eq!(s.leave_pad(), Some(Mode::Desktop));
+    assert_eq!(s.leave_pad(), None);
+}
+
+#[test]
+fn input_activity_lines() {
+    assert_eq!(
+        activity::parse(r#"{"InputActivity":{"source":"keyboard"}}"#),
+        Some(Activity::Keyboard)
+    );
+    assert_eq!(
+        activity::parse(r#"{"InputActivity":{"source":"pointer"}}"#),
+        Some(Activity::Pointer)
+    );
+    assert_eq!(
+        activity::parse(r#"{"InputActivity":{"source":"touch"}}"#),
+        Some(Activity::Touch)
+    );
+    assert_eq!(activity::parse(r#"{"WindowFocusChanged":{"id":1}}"#), None);
+    assert_eq!(activity::parse("garbage"), None);
+}
+
+// ── pads ──
+
+fn raw(id: usize, name: &str, vendor: u16, product: u16) -> RawPad {
+    RawPad {
+        id: PadId(id),
+        name: name.into(),
+        os_name: name.into(),
+        vendor,
+        product,
+        battery: Battery::Unknown,
+        rumble: true,
+    }
+}
+
+#[test]
+fn pads_get_nodes_players_and_kinds() {
+    let m = Machine::new();
+    m.real_pad();
+    m.steam_pad();
+    let nodes = nodes::scan(&m.paths().roots);
+    let r = vec![
+        raw(0, "Generic X-Box pad", 0x3537, 0x103e),
+        raw(1, "Microsoft X-Box 360 pad 0", 0x28de, 0x11ff),
+    ];
+    let pads = pads::assemble(&r, &nodes, &[]);
+    assert_eq!(pads[0].player, 1);
+    assert_eq!(pads[1].player, 2);
+    assert_eq!(
+        pads[0].event_node(),
+        Some(m.dev().join("input/event30").as_path())
+    );
+    assert_eq!(pads[0].connection, Connection::Wired);
+    assert_eq!(pads[0].kind, Kind::X360);
+    assert!(!pads[0].steam_virtual);
+    assert!(pads[1].steam_virtual);
+    assert_eq!(pads[1].connection, Connection::Virtual);
+    // Player numbers stay; a newcomer takes the lowest free one.
+    let r2 = vec![r[1].clone(), raw(2, "Xbox Wireless Controller", 0x045e, 0x0b13)];
+    let pads2 = pads::assemble(&r2, &nodes, &pads);
+    let players: BTreeMap<usize, u8> = pads2.iter().map(|p| (p.id.0, p.player)).collect();
+    assert_eq!(players, BTreeMap::from([(1, 2), (2, 1)]));
+    assert_eq!(pads2[1].kind, Kind::One);
+    assert!(pads2[1].nodes.is_empty());
+}
+
+#[test]
+fn gilrs_mapping_flips_y() {
+    use super::pads::{Axis, Button};
+    assert_eq!(
+        pads::axis(gilrs::Axis::LeftStickY, 1.0),
+        Some((Axis::LeftY, -1.0))
+    );
+    assert_eq!(
+        pads::axis(gilrs::Axis::RightStickX, 0.5),
+        Some((Axis::RightX, 0.5))
+    );
+    assert_eq!(pads::button(gilrs::Button::Select), Some(Button::View));
+    assert_eq!(pads::button(gilrs::Button::Start), Some(Button::Menu));
+    assert_eq!(pads::button(gilrs::Button::South), Some(Button::A));
+    assert_eq!(pads::button(gilrs::Button::North), Some(Button::Y));
+}
+
+#[test]
+fn testpad_script_steps() {
+    use super::pads::{Axis, Button};
+    use testpad::Step;
+    assert_eq!(
+        testpad::parse_step("press A").unwrap(),
+        Some(Step::Press(Button::A))
+    );
+    assert_eq!(
+        testpad::parse_step("tap view 30").unwrap(),
+        Some(Step::Tap(Button::View, 30))
+    );
+    assert_eq!(
+        testpad::parse_step("axis lx -0.8").unwrap(),
+        Some(Step::Axis(Axis::LeftX, -0.8))
+    );
+    assert_eq!(testpad::parse_step("  # note").unwrap(), None);
+    assert!(testpad::parse_step("press z").is_err());
+}
+
+/// The real thing, where the machine allows it: a uinput pad, a stand-in game holding it.
+/// Needs a writable `/dev/uinput` (the VM test has one; a container usually doesn't).
+#[test]
+fn uinput_pad_and_stand_in_game() {
+    if fs::OpenOptions::new().write(true).open("/dev/uinput").is_err() {
+        eprintln!("skipped: no writable /dev/uinput");
+        return;
+    }
+    let pad = testpad::TestPad::new(testpad::Model::X360).unwrap();
+    let roots = Roots {
+        any_virtual: true,
+        ..Roots::default()
+    };
+    let found = nodes::scan(&roots);
+    assert!(found.iter().any(|n| n.event == pad.node()), "{found:?}");
+    // target/<profile>/deps/<test> -> target/<profile>/hecate-testpad
+    let exe = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("hecate-testpad");
+    if !exe.exists() {
+        eprintln!("skipped: build hecate-testpad first");
+        return;
+    }
+    let mut child = std::process::Command::new(exe)
+        .args([
+            "hold",
+            pad.node().to_str().unwrap(),
+            "--app-id",
+            "4242",
+            "--",
+            "sleep",
+            "30",
+        ])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let paths = Paths {
+        roots,
+        ..Paths::default()
+    };
+    let f = focus(1, Some(child.id() as i32), "game", true);
+    let r = Rules {
+        self_pid: std::process::id() as i32,
+        ..rules()
+    };
+    let o = check(&paths, Some(&f), &r).0;
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        o,
+        Owner::Game {
+            pid: child.id() as i32,
+            app_id: Some("4242".into()),
+            window: Some(1)
+        }
+    );
+}
