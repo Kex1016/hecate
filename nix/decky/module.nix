@@ -114,7 +114,9 @@ in
             "network.target"
           ]
           ++ lib.optional (cfg.allowedUsers != null) "decky-loader-access.service";
-          requires = lib.optional (cfg.allowedUsers != null) "decky-loader-access.service";
+          # Wants=, not Requires=/Requisite=: those pass a firewall restart (which restarts the
+          # restriction) on to Decky. Starting without the restriction is refused below instead.
+          wants = lib.optional (cfg.allowedUsers != null) "decky-loader-access.service";
           # Decky's own "restart" and "shut down" buttons call `systemctl ... plugin_loader`.
           aliases = [ "plugin_loader.service" ];
 
@@ -144,6 +146,10 @@ in
           '';
 
           serviceConfig = {
+            # Never runs without the port restriction in place.
+            ExecStartPre = lib.optional (
+              cfg.allowedUsers != null
+            ) "${pkgs.nftables}/bin/nft list table inet hecate-decky";
             ExecStart = lib.getExe package;
             WorkingDirectory = cfg.stateDir;
             Restart = "on-failure";
@@ -174,8 +180,11 @@ in
             description = "Who may reach Decky's and Steam's debugging ports";
             wantedBy = [ "multi-user.target" ];
             before = [ "decky-loader.service" ];
-            # nftables.service with flushRuleset would drop this table: load it again after.
+            # nftables.service with flushRuleset drops this table on start, restart and on the
+            # reload a rebuild does: load it again after each (partOf for restarts, the
+            # propagated reload for reloads).
             partOf = lib.optional config.networking.nftables.enable "nftables.service";
+            unitConfig.ReloadPropagatedFrom = lib.optional config.networking.nftables.enable "nftables.service";
             after = [
               "nftables.service"
               "firewall.service"
@@ -186,6 +195,10 @@ in
               ExecStartPre = "-${pkgs.nftables}/bin/nft delete table inet hecate-decky";
               ExecStart = "${pkgs.nftables}/bin/nft -f ${rules}";
               ExecStop = "${pkgs.nftables}/bin/nft delete table inet hecate-decky";
+              ExecReload = [
+                "-${pkgs.nftables}/bin/nft delete table inet hecate-decky"
+                "${pkgs.nftables}/bin/nft -f ${rules}"
+              ];
             };
           }
         );

@@ -62,6 +62,11 @@ pkgs.testers.runNixOSTest {
         uid = 1000;
       };
       users.users.bob.isNormalUser = true;
+      # The firewall on nftables, flushing the whole ruleset on every reload (RG2 #12).
+      networking.nftables = {
+        enable = true;
+        flushRuleset = true;
+      };
       environment.systemPackages = [ pkgs.curl ];
       systemd.services.cef-stand-in = {
         wantedBy = [ "multi-user.target" ];
@@ -91,6 +96,25 @@ pkgs.testers.runNixOSTest {
         machine.fail("su bob -c 'curl -sf --max-time 5 http://127.0.0.1:1337/auth/token'")
         machine.fail("su bob -c 'curl -sf --max-time 5 http://127.0.0.1:8080/json'")
         machine.fail("su -s /bin/sh decky -c 'curl -sf --max-time 5 http://127.0.0.1:1337/auth/token'")
+
+    with subtest("the restriction survives an nftables reload and restart"):
+        for action in ["reload", "restart"]:
+            pid = machine.succeed("systemctl show -P MainPID decky-loader").strip()
+            machine.succeed(f"systemctl {action} nftables")
+            machine.wait_until_succeeds("nft list table inet hecate-decky")
+            machine.fail("su bob -c 'curl -sf --max-time 5 http://127.0.0.1:1337/auth/token'")
+            machine.succeed("su alice -c 'curl -sf http://127.0.0.1:1337/auth/token'")
+            # Decky itself keeps running.
+            assert machine.succeed("systemctl show -P MainPID decky-loader").strip() == pid
+
+    with subtest("Decky doesn't start without the restriction"):
+        # Starting Decky pulls the restriction in; with its table gone behind systemd's back,
+        # Decky refuses to start.
+        machine.succeed("nft delete table inet hecate-decky")
+        machine.fail("systemctl restart decky-loader")
+        machine.succeed("systemctl restart decky-loader-access")
+        machine.succeed("systemctl start decky-loader")
+        machine.wait_for_open_port(1337)
 
     with subtest("runs as root, state dir owned by the decky user"):
         machine.succeed("test \"$(systemctl show -P MainPID decky-loader | xargs ps -o user= -p)\" = root")
