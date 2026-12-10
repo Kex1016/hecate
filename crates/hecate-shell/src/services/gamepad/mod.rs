@@ -79,6 +79,10 @@ pub enum Command {
     Recheck,
     /// Keep [`State::holders`] current (true) or stop (false). Counted: each true needs a false.
     Holders(bool),
+    /// Input that reached the shell's own surfaces. hecate's `input_activity_stream` leaves out
+    /// keys typed into an exclusive-keyboard layer surface (RG1 #2), and the controller home
+    /// is one, so the shell reports the keys its own surfaces get itself.
+    Activity(Activity),
 }
 
 impl Service for Gamepad {
@@ -346,6 +350,7 @@ impl Run {
             Command::Recheck => {
                 self.recheck();
             }
+            Command::Activity(a) => self.activity(a),
             Command::Holders(on) => {
                 if on {
                     self.holders_wanted += 1;
