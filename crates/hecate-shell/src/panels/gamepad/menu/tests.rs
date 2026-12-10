@@ -1,0 +1,734 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::button::*;
+use super::evdev::{self, Decoder, Input, Node, Range};
+use super::*;
+use crate::config::Config;
+
+fn ev(button: Button, pressed: bool) -> PadEvent {
+    PadEvent {
+        pad: 1,
+        button,
+        pressed,
+    }
+}
+
+fn ms(t0: Instant, n: u64) -> Instant {
+    t0 + Duration::from_millis(n)
+}
+
+fn sb() -> ShellButton {
+    ShellButton::new(Which::ViewMenu, Binds::parse(&Config::default().gamepad.binds))
+}
+
+// ── the shell button ──
+
+#[test]
+fn view_and_menu_together_tap() {
+    let mut s = sb();
+    let t = Instant::now();
+    assert!(s.feed(ev(Button::View, true), t).is_empty());
+    assert!(s.feed(ev(Button::Menu, true), ms(t, 40)).is_empty());
+    assert_eq!(
+        s.feed(ev(Button::Menu, false), ms(t, 120)),
+        vec![Out::Tap { pad: 1 }]
+    );
+    // the other release is swallowed
+    assert!(s.feed(ev(Button::View, false), ms(t, 130)).is_empty());
+    assert!(!s.active());
+    assert_eq!(s.deadline(), None);
+}
+
+#[test]
+fn a_lone_press_passes_after_the_wait() {
+    let mut s = sb();
+    let t = Instant::now();
+    assert!(s.feed(ev(Button::Menu, true), t).is_empty());
+    assert_eq!(s.deadline(), Some(ms(t, 100)));
+    assert!(s.tick(ms(t, 99)).is_empty());
+    assert_eq!(s.tick(ms(t, 100)), vec![Out::Pass(ev(Button::Menu, true))]);
+    assert_eq!(
+        s.feed(ev(Button::Menu, false), ms(t, 300)),
+        vec![Out::Pass(ev(Button::Menu, false))]
+    );
+    // the partner coming late is not the shell button
+    let t = ms(t, 1000);
+    s.feed(ev(Button::View, true), t);
+    s.tick(ms(t, 150));
+    assert_eq!(
+        s.feed(ev(Button::Menu, true), ms(t, 200)),
+        vec![Out::Pass(ev(Button::Menu, true))]
+    );
+}
+
+#[test]
+fn a_quick_lone_tap_is_not_eaten() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::Menu, true), t);
+    assert_eq!(
+        s.feed(ev(Button::Menu, false), ms(t, 30)),
+        vec![
+            Out::Pass(ev(Button::Menu, true)),
+            Out::Pass(ev(Button::Menu, false))
+        ]
+    );
+}
+
+#[test]
+fn another_button_flushes_the_waiting_press_first() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::View, true), t);
+    assert_eq!(
+        s.feed(ev(Button::A, true), ms(t, 20)),
+        vec![Out::Pass(ev(Button::View, true)), Out::Pass(ev(Button::A, true))]
+    );
+}
+
+#[test]
+fn other_buttons_pass_at_once() {
+    let mut s = sb();
+    let t = Instant::now();
+    assert_eq!(
+        s.feed(ev(Button::A, true), t),
+        vec![Out::Pass(ev(Button::A, true))]
+    );
+    assert_eq!(
+        s.feed(ev(Button::A, false), t),
+        vec![Out::Pass(ev(Button::A, false))]
+    );
+    // a repeat of a held button changes nothing
+    s.feed(ev(Button::B, true), t);
+    assert!(s.feed(ev(Button::B, true), t).is_empty());
+}
+
+#[test]
+fn hold_points_and_releases() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::View, true), t);
+    s.feed(ev(Button::Menu, true), ms(t, 10));
+    assert_eq!(s.deadline(), Some(ms(t, 260)));
+    assert_eq!(s.tick(ms(t, 260)), vec![Out::HoldStart { pad: 1 }]);
+    assert_eq!(
+        s.feed(ev(Button::Up, true), ms(t, 300)),
+        vec![Out::HoldMove { pad: 1, dir: Dir::Up }]
+    );
+    assert_eq!(
+        s.feed(ev(Button::Left, true), ms(t, 310)),
+        vec![Out::HoldMove {
+            pad: 1,
+            dir: Dir::UpLeft
+        }]
+    );
+    assert_eq!(
+        s.feed(ev(Button::Up, false), ms(t, 320)),
+        vec![Out::HoldMove {
+            pad: 1,
+            dir: Dir::Left
+        }]
+    );
+    assert_eq!(
+        s.feed(ev(Button::View, false), ms(t, 400)),
+        vec![Out::HoldEnd { pad: 1 }]
+    );
+    // everything still down is swallowed on release
+    assert!(s.feed(ev(Button::Left, false), ms(t, 410)).is_empty());
+    assert!(s.feed(ev(Button::Menu, false), ms(t, 420)).is_empty());
+}
+
+#[test]
+fn chords_fire_and_cancel_the_tap() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::Menu, true), t);
+    s.feed(ev(Button::View, true), ms(t, 50));
+    assert_eq!(
+        s.feed(ev(Button::RB, true), ms(t, 80)),
+        vec![Out::Chord {
+            pad: 1,
+            action: "screenshot".into()
+        }]
+    );
+    // the third button's release and the shell button's are swallowed, no tap, no hold
+    assert!(s.feed(ev(Button::RB, false), ms(t, 100)).is_empty());
+    assert!(s.tick(ms(t, 400)).is_empty());
+    assert!(s.feed(ev(Button::View, false), ms(t, 500)).is_empty());
+    assert!(s.feed(ev(Button::Menu, false), ms(t, 510)).is_empty());
+}
+
+#[test]
+fn a_chord_repeats_while_the_shell_button_is_held() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::View, true), t);
+    s.feed(ev(Button::Menu, true), t);
+    let up = Out::Chord {
+        pad: 1,
+        action: "volume +5".into(),
+    };
+    assert_eq!(s.feed(ev(Button::Up, true), ms(t, 30)), vec![up.clone()]);
+    s.feed(ev(Button::Up, false), ms(t, 60));
+    assert_eq!(s.feed(ev(Button::Up, true), ms(t, 90)), vec![up]);
+}
+
+#[test]
+fn an_unbound_third_button_is_swallowed() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::View, true), t);
+    s.feed(ev(Button::Menu, true), t);
+    assert!(s.feed(ev(Button::X, true), ms(t, 30)).is_empty());
+    assert!(s.feed(ev(Button::X, false), ms(t, 40)).is_empty());
+    // still a tap when released before the hold
+    assert_eq!(
+        s.feed(ev(Button::View, false), ms(t, 100)),
+        vec![Out::Tap { pad: 1 }]
+    );
+}
+
+#[test]
+fn guide_mode() {
+    let mut binds = BTreeMap::new();
+    binds.insert("Guide".to_owned(), "menu".to_owned());
+    binds.insert("Guide+RB".to_owned(), "screenshot".to_owned());
+    let mut s = ShellButton::new(Which::Guide, Binds::parse(&binds));
+    let t = Instant::now();
+    // View and Menu pass at once in guide mode
+    assert_eq!(
+        s.feed(ev(Button::Menu, true), t),
+        vec![Out::Pass(ev(Button::Menu, true))]
+    );
+    s.feed(ev(Button::Menu, false), t);
+    assert!(s.feed(ev(Button::Guide, true), t).is_empty());
+    assert_eq!(
+        s.feed(ev(Button::Guide, false), ms(t, 100)),
+        vec![Out::Tap { pad: 1 }]
+    );
+    s.feed(ev(Button::Guide, true), ms(t, 1000));
+    assert_eq!(
+        s.feed(ev(Button::RB, true), ms(t, 1010)),
+        vec![Out::Chord {
+            pad: 1,
+            action: "screenshot".into()
+        }]
+    );
+    // "View+Menu+RB" means the same chord in guide mode
+    let s = ShellButton::new(Which::Guide, Binds::parse(&Config::default().gamepad.binds));
+    assert_eq!(s.binds.tap(), Some("menu"));
+}
+
+#[test]
+fn two_pads_are_kept_apart() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::View, true), t);
+    let other = PadEvent {
+        pad: 2,
+        button: Button::Menu,
+        pressed: true,
+    };
+    // pad 1's View passes when pad 2 does something, and pad 2's Menu waits on its own
+    let out = s.feed(other, ms(t, 10));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(s.tick(ms(t, 100)), vec![Out::Pass(ev(Button::View, true))]);
+    s.forget(2);
+    assert_eq!(s.deadline(), None);
+}
+
+#[test]
+fn binds_parse() {
+    let mut m = BTreeMap::new();
+    m.insert("View+Menu+RB".into(), "screenshot".into());
+    m.insert("back+start+lb".into(), "record".into());
+    m.insert("LB+RB".into(), "nope".into());
+    m.insert("View+Menu+Bogus".into(), "nope".into());
+    let b = Binds::parse(&m);
+    assert_eq!(b.chords.len(), 2);
+    assert_eq!(b.chords[&BTreeSet::from([Button::LB])], "record");
+    assert_eq!(b.bad.len(), 2);
+    assert_eq!(Binds::key_of(&BTreeSet::from([Button::RB])), "View+Menu+RB");
+    assert_eq!(chord_of("Guide"), Some(BTreeSet::new()));
+    assert_eq!(chord_of("View"), None);
+}
+
+// ── the reader's decoding ──
+
+#[test]
+fn keys_hat_stick_and_triggers() {
+    let mut d = Decoder::new(BTreeMap::new(), 0.35);
+    let p = |b, pr| PadEvent {
+        pad: 7,
+        button: b,
+        pressed: pr,
+    };
+    assert_eq!(d.decode(7, 1, 0x130, 1), vec![p(Button::A, true)]);
+    assert!(d.decode(7, 1, 0x130, 2).is_empty(), "autorepeat");
+    assert_eq!(d.decode(7, 1, 0x13a, 1), vec![p(Button::View, true)]);
+    assert_eq!(d.decode(7, 1, 0x133, 1), vec![p(Button::X, true)]);
+    // hat
+    assert_eq!(d.decode(7, 3, 0x11, -1), vec![p(Button::Up, true)]);
+    assert_eq!(
+        d.decode(7, 3, 0x11, 1),
+        vec![p(Button::Up, false), p(Button::Down, true)]
+    );
+    assert_eq!(d.decode(7, 3, 0x11, 0), vec![p(Button::Down, false)]);
+    // the stick: past 0.35 presses, it lets go only under 0.28
+    assert!(d.decode(7, 3, 0x00, 10_000).is_empty());
+    assert_eq!(d.decode(7, 3, 0x00, 13_000), vec![p(Button::Right, true)]);
+    assert!(d.decode(7, 3, 0x00, 10_000).is_empty());
+    assert_eq!(d.decode(7, 3, 0x00, 8_000), vec![p(Button::Right, false)]);
+    // the stick and the D-pad pointing the same way are one press
+    d.decode(7, 3, 0x10, 1);
+    assert!(d.decode(7, 3, 0x00, 30_000).is_empty());
+    assert!(d.decode(7, 3, 0x10, 0).is_empty());
+    assert_eq!(d.decode(7, 3, 0x00, 0), vec![p(Button::Right, false)]);
+    // analog triggers
+    assert_eq!(d.decode(7, 3, 0x02, 200), vec![p(Button::LT, true)]);
+    assert!(d.decode(7, 3, 0x02, 110).is_empty());
+    assert_eq!(d.decode(7, 3, 0x02, 50), vec![p(Button::LT, false)]);
+    // xpad's dpad_to_buttons
+    assert_eq!(d.decode(7, 1, 0x2c0, 1), vec![p(Button::Left, true)]);
+}
+
+#[test]
+fn ranges_from_the_device() {
+    let mut ranges = BTreeMap::new();
+    ranges.insert(0x05, Range { min: 0, max: 1023 });
+    let mut d = Decoder::new(ranges, 0.35);
+    assert!(d.decode(1, 3, 0x05, 400).is_empty());
+    assert_eq!(d.decode(1, 3, 0x05, 600).len(), 1);
+    assert!(
+        (Range {
+            min: -32768,
+            max: 32767
+        }
+        .norm(0))
+        .abs()
+            < 0.001
+    );
+}
+
+#[test]
+fn capability_bitmaps() {
+    // BTN_GAMEPAD (0x130 = 304) is bit 48 of the fifth 64-bit word from the right.
+    let xpad = "7cdb000000000000 0 0 0 0";
+    assert!(evdev::has_bit(xpad, 0x130));
+    assert!(!evdev::has_bit("1 0 0 0 0", 0x130));
+    assert!(!evdev::has_bit("", 0x130));
+    // a keyboard: KEY_ESC and friends, no gamepad bit
+    assert!(!evdev::has_bit("fffffffffffffffe", 0x130));
+}
+
+fn fake_node(sys: &std::path::Path, n: u32, key: &str, abs: &str, vendor: &str, name: &str) {
+    let d = sys.join(format!("event{n}")).join("device");
+    std::fs::create_dir_all(d.join("capabilities")).unwrap();
+    std::fs::create_dir_all(d.join("id")).unwrap();
+    std::fs::write(d.join("capabilities/key"), key).unwrap();
+    std::fs::write(d.join("capabilities/abs"), abs).unwrap();
+    std::fs::write(d.join("id/vendor"), vendor).unwrap();
+    std::fs::write(d.join("id/product"), "028e").unwrap();
+    std::fs::write(d.join("name"), name).unwrap();
+}
+
+#[test]
+fn pad_nodes_from_sysfs() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = dir.path();
+    fake_node(
+        sys,
+        4,
+        "7cdb000000000000 0 0 0 0",
+        "3003f",
+        "045e",
+        "Microsoft X-Box 360 pad",
+    );
+    // a dongle's keyboard node: keys, no gamepad bit
+    fake_node(sys, 5, "fffffffffffffffe", "0", "045e", "keyboard");
+    // gamepad keys but no axes
+    fake_node(sys, 6, "7cdb000000000000 0 0 0 0", "0", "045e", "buttons only");
+    let nodes = evdev::pad_nodes_in(sys, std::path::Path::new("/dev/input"), false);
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].id, 4);
+    assert_eq!(nodes[0].path, std::path::Path::new("/dev/input/event4"));
+    assert!(nodes[0].is_360());
+    assert!(!nodes[0].virtual_);
+}
+
+#[test]
+fn uinput_pads_count_only_for_steam_or_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = dir.path().join("devices/virtual/input");
+    std::fs::create_dir_all(&sys).unwrap();
+    let key = "7cdb000000000000 0 0 0 0";
+    fake_node(&sys, 7, key, "3003f", "045e", "hecate test pad");
+    fake_node(&sys, 8, key, "3003f", "28de", "Steam virtual pad");
+    let dev = std::path::Path::new("/dev/input");
+    let ids = |any| {
+        evdev::pad_nodes_in(&sys, dev, any)
+            .iter()
+            .map(|n| (n.id, n.virtual_))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(false), vec![(8, true)]);
+    assert_eq!(ids(true), vec![(7, true), (8, true)]);
+}
+
+#[test]
+fn process_trees() {
+    let parents = BTreeMap::from([(10, 1), (11, 10), (12, 11), (13, 1), (14, 12)]);
+    let mut d = descendants(&parents, 10);
+    d.sort();
+    assert_eq!(d, vec![11, 12, 14]);
+    assert!(descendants(&parents, 14).is_empty());
+}
+
+// ── actions ──
+
+#[test]
+fn actions_parse() {
+    use actions::{Action, parse};
+    assert_eq!(parse("volume +5"), Some(Action::VolumeBy(5)));
+    assert_eq!(parse("volume -10%"), Some(Action::VolumeBy(-10)));
+    assert_eq!(parse("volume"), Some(Action::Volume));
+    assert_eq!(parse("volume 0"), None);
+    assert_eq!(parse("mic-mute"), Some(Action::MicMute));
+    assert_eq!(
+        parse("hecate:toggle_overview"),
+        Some(Action::Hecate("toggle_overview".into()))
+    );
+    assert_eq!(parse("sh:true"), Some(Action::Sh("true".into())));
+    assert_eq!(
+        parse("shell:search query foo"),
+        Some(Action::Shell(crate::ipc::Call::new("search", "query", &["foo"])))
+    );
+    assert_eq!(parse("shell:search"), None);
+    assert_eq!(parse("nope"), None);
+    for n in actions::NAMES {
+        assert!(parse(n).is_some(), "{n}");
+    }
+    // every default the config ships is known
+    let c = Config::default();
+    for a in c
+        .gamepad
+        .menu
+        .iter()
+        .chain(&c.gamepad.square)
+        .chain(c.gamepad.binds.values())
+    {
+        assert!(parse(a).is_some(), "{a}");
+    }
+    assert_eq!(
+        actions::volume_command(-5).last().map(String::as_str),
+        Some("5%-")
+    );
+}
+
+#[test]
+fn chords_as_shown() {
+    assert_eq!(chord_text("View+Menu+RB", Which::ViewMenu, false), "View+Menu+RB");
+    assert_eq!(chord_text("View+Menu+RB", Which::ViewMenu, true), "Back+Start+RB");
+    assert_eq!(chord_text("View+Menu+RB", Which::Guide, false), "Guide+RB");
+    assert_eq!(chord_text("View+Menu", Which::ViewMenu, false), "View+Menu");
+}
+
+// ── the panel ──
+
+fn ctx_with(fullscreen: bool) -> Ctx {
+    let mut ctx = Ctx::new(Arc::new(Config::default()));
+    let w = hecate_ipc::Window {
+        id: 42,
+        title: Some("Hollow Knight".into()),
+        app_id: Some("hollow_knight.x86_64".into()),
+        pid: None,
+        workspace_id: None,
+        is_focused: true,
+        is_floating: false,
+        is_urgent: false,
+        layout: hecate_ipc::WindowLayout {
+            window_size: (1920, 1080),
+            tile_size: (1920.0, 1080.0),
+            pos_in_scrolling_layout: None,
+            tile_pos_in_workspace_view: None,
+            window_offset_in_tile: (0.0, 0.0),
+        },
+        output: Some("DP-1".into()),
+        geometry: hecate_ipc::Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        stacking: 0,
+        is_maximized: false,
+        is_fullscreen: fullscreen,
+        is_minimized: false,
+        always_on_top: false,
+        always_on_bottom: false,
+        omnipresent: false,
+        is_x11: false,
+        focus_serial: 1,
+        border_tint: None,
+    };
+    ctx.compositor.windows = vec![w];
+    ctx.compositor.focused_window = Some(42);
+    ctx
+}
+
+fn feed(m: &mut ShellMenu, b: Button, pressed: bool, ctx: &Ctx) {
+    let _ = m.update(Message::Pad(Input::Event(ev(b, pressed))), ctx);
+}
+
+fn pad_node() -> Node {
+    Node {
+        id: 1,
+        path: "/dev/input/event1".into(),
+        name: "pad".into(),
+        vendor: 0x045e,
+        product: 0x02ea,
+        virtual_: false,
+    }
+}
+
+/// One test for everything that touches the grab, which is process-wide.
+#[test]
+fn the_menu_grabs_and_always_gives_back() {
+    let ctx = ctx_with(true);
+    assert_eq!(focused_game(&ctx).map(|g| g.window), Some(42));
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    let _ = m.update(Message::Pad(Input::Pads(vec![pad_node()])), &ctx);
+
+    // View+Menu over a fullscreen game opens the menu and takes the pads
+    feed(&mut m, Button::View, true, &ctx);
+    feed(&mut m, Button::Menu, true, &ctx);
+    feed(&mut m, Button::Menu, false, &ctx);
+    assert!(m.open, "tap over a game opens the menu");
+    assert_eq!(
+        evdev::grab_until(),
+        None,
+        "no grab while View is still down: the game must see its release"
+    );
+    assert_eq!(m.game.as_ref().map(|g| g.title.as_str()), Some("Hollow Knight"));
+    feed(&mut m, Button::View, false, &ctx);
+    assert!(evdev::grab_until().is_some(), "the grab follows the last release");
+
+    // moving and B
+    feed(&mut m, Button::Down, true, &ctx);
+    feed(&mut m, Button::Down, false, &ctx);
+    assert_eq!(m.current, 1);
+    feed(&mut m, Button::B, true, &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None, "B gives the pads back");
+
+    // opened while B is still down: the grab waits for B's release
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    assert!(m.open);
+    assert_eq!(evdev::grab_until(), None, "no grab while B is down");
+    feed(&mut m, Button::B, false, &ctx);
+    assert!(evdev::grab_until().is_some());
+
+    // the shell button again closes it
+    feed(&mut m, Button::View, true, &ctx);
+    feed(&mut m, Button::Menu, true, &ctx);
+    feed(&mut m, Button::View, false, &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None);
+    feed(&mut m, Button::Menu, false, &ctx);
+
+    // the game losing focus
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    // a layer taking the keyboard (no window focused) keeps it open
+    let mut other = ctx.clone();
+    other.compositor.focused_window = None;
+    let _ = m.event(
+        &Event::Compositor(Arc::new(hecate_ipc::Event::WindowFocusChanged { id: None })),
+        &other,
+    );
+    assert!(m.open);
+    // another window taking focus closes it
+    other.compositor.focused_window = Some(7);
+    let _ = m.event(
+        &Event::Compositor(Arc::new(hecate_ipc::Event::WindowFocusChanged { id: Some(7) })),
+        &other,
+    );
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None, "focus change gives the pads back");
+
+    // the game's window gone
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    let mut gone = ctx.clone();
+    gone.compositor.windows.clear();
+    gone.compositor.focused_window = None;
+    let _ = m.event(
+        &Event::Compositor(Arc::new(hecate_ipc::Event::WindowFocusChanged { id: None })),
+        &gone,
+    );
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None, "the game exiting gives the pads back");
+
+    // every pad unplugged
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    let _ = m.update(Message::Pad(Input::Pads(vec![])), &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None, "unplug gives the pads back");
+
+    // the reader letting go on its own (deadline) closes the menu
+    let _ = m.update(Message::Pad(Input::Pads(vec![pad_node()])), &ctx);
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    let _ = m.update(Message::Pad(Input::Grabbed(true)), &ctx);
+    let _ = m.update(Message::Pad(Input::Grabbed(false)), &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None);
+
+    // the panel switched off
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    let _ = m.event(&Event::Enabled(false), &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None, "switching off gives the pads back");
+
+    // a held A on quit game: early release does nothing
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    let quit = ShellMenu::items(&ctx)
+        .iter()
+        .position(|a| *a == actions::Action::QuitGame)
+        .unwrap();
+    m.current = quit;
+    feed(&mut m, Button::A, true, &ctx);
+    assert!(m.hold.is_some());
+    feed(&mut m, Button::A, false, &ctx);
+    assert!(m.hold.is_none());
+    assert!(m.open);
+
+    // the session page and back
+    let session_row = ShellMenu::items(&ctx)
+        .iter()
+        .position(|a| *a == actions::Action::Session)
+        .unwrap();
+    m.current = session_row;
+    feed(&mut m, Button::A, true, &ctx);
+    feed(&mut m, Button::A, false, &ctx);
+    assert_eq!(m.page, Page::Session);
+    assert!(m.row_needs_hold(SESSION.len() - 1, &ctx));
+    feed(&mut m, Button::B, true, &ctx);
+    feed(&mut m, Button::B, false, &ctx);
+    assert_eq!(m.page, Page::Main);
+    assert!(m.open);
+    let _ = m.update(Message::Close, &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None);
+}
+
+#[test]
+fn not_over_a_game_the_tap_is_the_home() {
+    let ctx = ctx_with(false);
+    assert!(focused_game(&ctx).is_none());
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Config, &ctx);
+    // nothing opens here (the home is G5's, reached through a shortcut)
+    let t = Instant::now();
+    assert!(m.button.feed(ev(Button::View, true), t).is_empty());
+    m.button.feed(ev(Button::Menu, true), t);
+    assert_eq!(
+        m.button.feed(ev(Button::Menu, false), t),
+        vec![Out::Tap { pad: 1 }]
+    );
+    assert!(!m.open);
+}
+
+#[test]
+fn games_and_ignore_lists() {
+    let mut ctx = ctx_with(false);
+    let mut c = Config::default();
+    c.gamepad.games = vec!["hollow_knight.x86_64".into()];
+    ctx.config = Arc::new(c);
+    assert!(focused_game(&ctx).is_some(), "listed in games");
+    let mut ctx = ctx_with(true);
+    let mut c = Config::default();
+    c.gamepad.ignore = vec!["hollow_knight.x86_64".into()];
+    ctx.config = Arc::new(c);
+    assert!(focused_game(&ctx).is_none(), "ignored even fullscreen");
+}
+
+#[test]
+fn quitting_with_nothing_focused_says_so() {
+    let ctx = Ctx::new(Arc::new(Config::default()));
+    assert!(quit_game(None, &ctx).is_err());
+    let g = Game {
+        window: 1,
+        pid: None,
+        title: "Steam".into(),
+        app_id: "gamescope".into(),
+    };
+    assert!(quit_game(Some(g), &ctx).is_err(), "gamescope with no game inside");
+}
+
+#[test]
+fn the_config_block_reads() {
+    let s = crate::config::Store::from_value(
+        "/nonexistent/config.json".into(),
+        serde_json::json!({ "gamepad": { "button": "guide", "binds": { "Guide+RB": "screenshot" }, "deadzone": 0.2 } }),
+    );
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    let g = &s.config().gamepad;
+    assert_eq!(g.button, "guide");
+    assert_eq!(g.binds.len(), 1);
+    assert_eq!(g.deadzone, 0.2);
+    assert!(g.art.dither);
+    assert_eq!(g.square.len(), 8);
+}
+
+/// RG1 #3: holding the shell button off a game opens the square menu, a direction points at
+/// its cell and letting go opens it, all posted in order to the square in-process.
+#[test]
+fn the_hold_points_the_square_menu() {
+    use crate::panels::gamepad::square;
+    let ctx = ctx_with(false);
+    let mut ctx = ctx;
+    ctx.compositor.windows.clear();
+    ctx.compositor.focused_window = None;
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    let mut rx = square::test_inbox();
+    let _ = m.out(Out::HoldStart { pad: 1 }, &ctx);
+    let _ = m.out(
+        Out::HoldMove {
+            pad: 1,
+            dir: Dir::UpRight,
+        },
+        &ctx,
+    );
+    let _ = m.out(Out::HoldEnd { pad: 1 }, &ctx);
+    let mut got = Vec::new();
+    while let Ok(i) = rx.try_recv() {
+        got.push(i);
+    }
+    // Other tests may post to the same static bus meanwhile: look for ours in order.
+    let want = [
+        square::Input::Open,
+        square::Input::Point(square::Dir::UpRight),
+        square::Input::Release,
+    ];
+    let mut it = got.iter();
+    for w in &want {
+        assert!(it.any(|g| g == w), "{w:?} missing or out of order in {got:?}");
+    }
+
+    // Over a game nothing reaches the square.
+    let game = ctx_with(true);
+    let mut rx = square::test_inbox();
+    let _ = m.out(
+        Out::HoldMove {
+            pad: 1,
+            dir: Dir::Left,
+        },
+        &game,
+    );
+    while let Ok(i) = rx.try_recv() {
+        assert_ne!(i, square::Input::Point(square::Dir::Left), "pointing over a game");
+    }
+}

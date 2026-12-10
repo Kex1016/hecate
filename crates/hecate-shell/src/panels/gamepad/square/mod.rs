@@ -131,6 +131,12 @@ pub fn post(input: Input) {
     BUS.post(input);
 }
 
+/// What is posted from now on, for tests elsewhere in the shell.
+#[cfg(test)]
+pub fn test_inbox() -> tokio::sync::broadcast::Receiver<Input> {
+    BUS.subscribe()
+}
+
 fn inbox() -> impl futures::Stream<Item = Input> {
     BUS.stream()
 }

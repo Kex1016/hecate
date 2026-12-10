@@ -22,6 +22,12 @@ impl<T: Clone + Send + 'static> Bus<T> {
         let _ = self.tx().send(value);
     }
 
+    /// Everything posted from now on, for tests.
+    #[cfg(test)]
+    pub fn subscribe(&self) -> broadcast::Receiver<T> {
+        self.tx().subscribe()
+    }
+
     /// Everything posted from now on. A listener that falls behind skips what it missed.
     pub fn stream(&'static self) -> impl Stream<Item = T> + use<T> {
         let mut rx = self.tx().subscribe();
