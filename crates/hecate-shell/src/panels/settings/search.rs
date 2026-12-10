@@ -58,7 +58,12 @@ pub fn entries_of(page: &Page) -> Vec<Entry> {
             e("gamepad", "stick dead zone", "", false),
             e("gamepad", "rumble", "", false),
             e("gamepad", "dither the art", "", false),
-            e("binds", "remap", "Press the new chord on a pad.", false),
+            e(
+                "binds",
+                "new bind",
+                "Enter on a bind takes a new chord from a pad.",
+                false,
+            ),
             e("shell menu", "add a row", "", false),
             e("square menu", "cells", "", false),
             e("what counts as a game", "always a game", "", false),

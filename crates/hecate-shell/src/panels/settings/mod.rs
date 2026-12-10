@@ -853,7 +853,7 @@ impl Settings {
                 tail
             }
             Op::PadRemap | Op::PadMenuAdd => {
-                self.pad_press(&s.op, button);
+                self.pad_press(&s.op);
                 tail
             }
             Op::CalEdit(account) => {
@@ -1166,6 +1166,13 @@ impl Settings {
                 } else {
                     Task::none()
                 }
+            }
+            // Settings › gamepad: Enter on a bind listens for its new chord
+            (Control::Spin { .. }, _) if space_or_enter && matches!(s.op, Op::PadBind(_)) => {
+                if let Op::PadBind(key) = &s.op {
+                    self.pad_listen(Some(key.clone()));
+                }
+                Task::none()
             }
             (Control::Spin { .. }, Key::Named(Named::ArrowLeft)) => self.step(&id, 0, -1, ctx),
             (Control::Spin { .. }, Key::Named(Named::ArrowRight)) => self.step(&id, 0, 1, ctx),
