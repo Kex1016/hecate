@@ -852,7 +852,7 @@ impl Settings {
                 self.write_cfg("launcher.aliases", Value::Object(map));
                 tail
             }
-            Op::PadRemap | Op::PadMenuAdd => {
+            Op::PadRemap | Op::PadMenuAdd | Op::PadLearn(_) | Op::PadMapReset => {
                 self.pad_press(&s.op);
                 tail
             }
@@ -1050,7 +1050,7 @@ impl Settings {
         if esc && !captured_esc_is_ours(self.zone, captured) {
             return Task::none();
         }
-        if esc && self.pads.listen.is_some() {
+        if esc && (self.pads.listen.is_some() || self.pads.learn.is_some()) {
             self.pad_cancel();
             return Task::none();
         }

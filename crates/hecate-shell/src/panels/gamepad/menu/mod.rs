@@ -23,6 +23,7 @@
 pub mod actions;
 pub mod button;
 pub mod evdev;
+pub mod mapping;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +43,7 @@ use iced::{Alignment, Element, Length, Subscription, Task, stream};
 use self::actions::Action;
 use self::button::{Binds, Button, Out, PadEvent, ShellButton, Which};
 use self::evdev::{GRAB_FOR, Input, Node};
+pub use self::mapping::Glyphs;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -151,6 +153,8 @@ pub struct ShellMenu {
     pub button: ShellButton,
     /// `gamepad.button` and `gamepad.binds` as `button` was built from.
     built_from: Option<(String, BTreeMap<String, String>)>,
+    /// The per-controller maps the reader was last given.
+    controllers: Option<BTreeMap<String, crate::config::schema::GamepadController>>,
     pub pads: Vec<Node>,
     pub grabbed: bool,
     pub open: bool,
@@ -221,15 +225,22 @@ impl ShellMenu {
     fn configure(&mut self, ctx: &Ctx) {
         let g = &ctx.config.gamepad;
         evdev::set_deadzone(g.deadzone);
+        if self.controllers.as_ref() != Some(&g.controllers) {
+            evdev::set_controllers(&g.controllers);
+            self.controllers = Some(g.controllers.clone());
+            // The same press may now be another button: nothing half-seen carries over.
+            self.button.reset();
+        }
         let now = (g.button.clone(), g.binds.clone());
         if self.built_from.as_ref() == Some(&now) {
             return;
         }
-        let binds = Binds::parse(&g.binds);
+        let which = Which::parse(&g.button);
+        let binds = Binds::parse(&g.binds, which);
         for bad in &binds.bad {
             tracing::warn!("gamepad.binds: \"{bad}\" doesn't name the shell button and known buttons");
         }
-        self.button = ShellButton::new(Which::parse(&g.button), binds);
+        self.button = ShellButton::new(which, binds);
         self.built_from = Some(now);
     }
 
@@ -533,6 +544,7 @@ impl ShellMenu {
                 }
                 Task::none()
             }
+            Input::Key { .. } => Task::none(),
             Input::Grabbed(g) => {
                 self.grabbed = g;
                 // The reader let go on its own (the deadline): the menu goes too.
@@ -875,35 +887,39 @@ fn chord_for(action: &Action, ctx: &Ctx) -> Option<String> {
     }
 }
 
-/// The chord as shown: the shell button as the pad in use names it.
-pub fn chord_text(key: &str, which: Which, is_360: bool) -> String {
-    let shell = match (which, is_360) {
-        (Which::Guide, _) => "Guide",
-        (_, true) => "Back+Start",
-        _ => "View+Menu",
+/// The chord as shown: the shell button and the rest as the pad in use names them
+/// ("Minus+Plus+R" on a Nintendo pad, "Back+Start+RB" on a 360).
+pub fn chord_text(key: &str, which: Which, glyphs: Glyphs) -> String {
+    let shell = match which {
+        Which::One(b) => glyphs.label(b).to_owned(),
+        Which::ViewMenu => format!("{}+{}", glyphs.label(Button::View), glyphs.label(Button::Menu)),
     };
-    let rest: Vec<&str> = key
-        .split('+')
-        .filter(|p| {
-            !matches!(
-                Button::parse(p),
-                Some(Button::View | Button::Menu | Button::Guide)
-            )
-        })
-        .collect();
-    if rest.is_empty() {
-        shell.to_owned()
-    } else {
-        format!("{shell}+{}", rest.join("+"))
+    let Some(rest) = button::chord_of(key, which) else {
+        return key.to_owned();
+    };
+    let mut out = shell;
+    for b in rest {
+        out.push('+');
+        out.push_str(glyphs.label(b));
     }
+    out
 }
 
-/// Whether the pad in use is a 360 (Back and Start rather than View and Menu): G1's kind of
-/// the first pad, else the ids of the first node read here.
-fn is_360(s: &ShellMenu) -> bool {
-    match s.service.pads.iter().find(|p| !p.steam_virtual) {
-        Some(p) => p.kind == gamepad::Kind::X360,
-        None => s.pads.first().is_some_and(Node::is_360),
+/// The glyphs of the pad in use: the map of the first real pad node read here, else G1's kind
+/// of its first pad.
+fn glyphs(s: &ShellMenu) -> Glyphs {
+    if let Some(n) = s.pads.iter().find(|n| !n.virtual_) {
+        return evdev::map_of(n).glyphs;
+    }
+    let layout = match s.service.pads.iter().find(|p| !p.steam_virtual) {
+        Some(p) if p.kind == gamepad::Kind::X360 => mapping::Layout::X360,
+        Some(_) => mapping::Layout::Xbox,
+        None if s.pads.first().is_some_and(Node::is_360) => mapping::Layout::X360,
+        None => mapping::Layout::Xbox,
+    };
+    Glyphs {
+        layout,
+        labels: false,
     }
 }
 
@@ -936,7 +952,7 @@ fn hold_progress(s: &ShellMenu, i: usize) -> f32 {
 
 fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
     let which = Which::parse(&ctx.config.gamepad.button);
-    let is_360 = is_360(s);
+    let glyphs = glyphs(s);
     let mut rows = Column::new().width(Length::Fill).spacing(4.);
     let label;
     match s.page {
@@ -962,7 +978,7 @@ fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
                         .meta("hold")
                         .push(haiiro_iced::body(ring(hold_progress(s, i))).ink(Ink::Love));
                 } else if let Some(c) = chord_for(&a, ctx) {
-                    r = r.push(haiiro_iced::body(chord_text(&c, which, is_360)).ink(Ink::Muted));
+                    r = r.push(haiiro_iced::body(chord_text(&c, which, glyphs)).ink(Ink::Muted));
                 }
                 rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
             }
@@ -1058,7 +1074,7 @@ fn view_toast<'a>(s: &'a ShellMenu, ctx: &Ctx) -> Element<'a, Message> {
     let chord = if t.chord.is_empty() {
         String::new()
     } else {
-        chord_text(&t.chord, which, is_360(s))
+        chord_text(&t.chord, which, glyphs(s))
     };
     Frame::new()
         .label("done")

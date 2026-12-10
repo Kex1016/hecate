@@ -1,5 +1,6 @@
-//! The shell button and its chords (plan parts 7 and 8): View and Menu pressed within 100 ms of
-//! each other are the shell button (Guide instead with `gamepad.button = "guide"`). Released
+//! The shell button and its chords (plan parts 7 and 8): View and Menu (- and + on a Nintendo
+//! pad) pressed within 100 ms of each other are the shell button; `gamepad.button` can make it
+//! one button instead (`guide`, `capture`, a grip like `L4`). Released
 //! within 250 ms it is a tap, held longer a hold (the square menu); a third button pressed while
 //! it is down fires the chord bound to it in `gamepad.binds`.
 //!
@@ -40,10 +41,18 @@ pub enum Button {
     Down,
     Left,
     Right,
+    /// Capture on a Nintendo pad, Share on others (SDL's misc1).
+    Capture,
+    /// The back grips or paddles: left upper and lower, right upper and lower (SDL's paddle2,
+    /// paddle4, paddle1, paddle3). Only a `gamepad.controllers` map says which code is which.
+    L4,
+    L5,
+    R4,
+    R5,
 }
 
 impl Button {
-    pub const ALL: [Button; 17] = [
+    pub const ALL: [Button; 22] = [
         Button::A,
         Button::B,
         Button::X,
@@ -61,6 +70,11 @@ impl Button {
         Button::Down,
         Button::Left,
         Button::Right,
+        Button::Capture,
+        Button::L4,
+        Button::L5,
+        Button::R4,
+        Button::R5,
     ];
 
     /// The name `gamepad.binds` uses.
@@ -83,16 +97,27 @@ impl Button {
             Button::Down => "Down",
             Button::Left => "Left",
             Button::Right => "Right",
+            Button::Capture => "Capture",
+            Button::L4 => "L4",
+            Button::L5 => "L5",
+            Button::R4 => "R4",
+            Button::R5 => "R5",
         }
     }
 
-    /// A name from `gamepad.binds`, any case; a 360's Back and Start are View and Menu.
+    /// A name from `gamepad.binds`, any case; a 360's Back and Start and a Nintendo pad's - and +
+    /// are View and Menu.
     pub fn parse(name: &str) -> Option<Button> {
         let n = name.trim().to_ascii_lowercase();
         match n.as_str() {
-            "back" | "select" => return Some(Button::View),
-            "start" => return Some(Button::Menu),
+            "back" | "select" | "minus" => return Some(Button::View),
+            "start" | "plus" => return Some(Button::Menu),
             "xbox" | "home" => return Some(Button::Guide),
+            "share" | "misc1" => return Some(Button::Capture),
+            "paddle1" => return Some(Button::R4),
+            "paddle2" => return Some(Button::L4),
+            "paddle3" => return Some(Button::R5),
+            "paddle4" => return Some(Button::L5),
             _ => {}
         }
         Button::ALL
@@ -168,24 +193,44 @@ pub enum Out {
 /// Which button is the shell button (`gamepad.button`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Which {
+    /// View and Menu together (Back and Start, - and +).
     #[default]
     ViewMenu,
-    Guide,
+    /// One button alone: Guide (Home), Capture, a grip.
+    One(Button),
 }
 
 impl Which {
+    /// `view+menu` (any spelling of the pair, `minus+plus` too) or one button's name. A
+    /// direction, or a name nobody knows, is the default pair.
     pub fn parse(s: &str) -> Which {
-        if s.trim().eq_ignore_ascii_case("guide") {
-            Which::Guide
-        } else {
-            Which::ViewMenu
+        let parts: Vec<Option<Button>> = s.split('+').map(Button::parse).collect();
+        match parts.as_slice() {
+            [Some(a), Some(b)]
+                if matches!(
+                    (a, b),
+                    (Button::View, Button::Menu) | (Button::Menu, Button::View)
+                ) =>
+            {
+                Which::ViewMenu
+            }
+            [Some(b)] if !b.is_direction() && !matches!(b, Button::View | Button::Menu) => Which::One(*b),
+            _ => Which::ViewMenu,
         }
     }
 
-    fn part(self, b: Button) -> bool {
+    pub fn part(self, b: Button) -> bool {
         match self {
             Which::ViewMenu => matches!(b, Button::View | Button::Menu),
-            Which::Guide => b == Button::Guide,
+            Which::One(one) => b == one,
+        }
+    }
+
+    /// How `gamepad.binds` keys write it.
+    pub fn key(self) -> String {
+        match self {
+            Which::ViewMenu => "View+Menu".to_owned(),
+            Which::One(b) => b.name().to_owned(),
         }
     }
 }
@@ -200,12 +245,13 @@ pub struct Binds {
 }
 
 impl Binds {
-    /// A key names the shell button ("View+Menu", or "Guide") and any other buttons. A key
-    /// without the shell button, or with a name nobody knows, goes to `bad`.
-    pub fn parse(binds: &BTreeMap<String, String>) -> Binds {
+    /// A key names the shell button ("View+Menu", "Guide", or the one `gamepad.button` names)
+    /// and any other buttons. A key without the shell button, or with a name nobody knows, goes
+    /// to `bad`.
+    pub fn parse(binds: &BTreeMap<String, String>, which: Which) -> Binds {
         let mut out = Binds::default();
         for (key, action) in binds {
-            match chord_of(key) {
+            match chord_of(key, which) {
                 Some(extra) => {
                     out.chords.insert(extra, action.trim().to_owned());
                 }
@@ -221,8 +267,8 @@ impl Binds {
     }
 
     /// The chord in which `b` is the shell button's partner, as written in `binds`.
-    pub fn key_of(extra: &BTreeSet<Button>) -> String {
-        let mut s = String::from("View+Menu");
+    pub fn key_of(extra: &BTreeSet<Button>, which: Which) -> String {
+        let mut s = which.key();
         for b in extra {
             s.push('+');
             s.push_str(b.name());
@@ -232,19 +278,27 @@ impl Binds {
 }
 
 /// The buttons pressed with the shell button, from a bind key. `None` when the key doesn't name
-/// the shell button (View and Menu, or Guide) or names an unknown button.
-pub fn chord_of(key: &str) -> Option<BTreeSet<Button>> {
+/// the shell button or names an unknown button. Any spelling of the shell button counts, so
+/// the default binds ("View+Menu+RB") keep working when `gamepad.button` is one button: View
+/// and Menu together, Guide, or `which`'s own button.
+pub fn chord_of(key: &str, which: Which) -> Option<BTreeSet<Button>> {
     let mut set = BTreeSet::new();
     for part in key.split('+') {
         set.insert(Button::parse(part)?);
     }
     let pair = set.contains(&Button::View) && set.contains(&Button::Menu);
     let guide = set.contains(&Button::Guide);
-    if !(pair || guide) {
+    let own = match which {
+        Which::One(b) => set.remove(&b),
+        Which::ViewMenu => false,
+    };
+    if !(pair || guide || own) {
         return None;
     }
-    set.remove(&Button::View);
-    set.remove(&Button::Menu);
+    if pair {
+        set.remove(&Button::View);
+        set.remove(&Button::Menu);
+    }
     set.remove(&Button::Guide);
     Some(set)
 }
@@ -436,7 +490,7 @@ impl ShellButton {
 
         if ev.pressed && which.part(ev.button) {
             match which {
-                Which::Guide => {
+                Which::One(_) => {
                     p.shell = Some(Shell {
                         since: Some(now),
                         ..Shell::default()
