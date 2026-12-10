@@ -17,14 +17,16 @@ from stdin, and `hold` for a stand-in game); this test keeps `pads.py` for its F
 the test script at any time, two pads in one process) and its marks file with both clocks, which
 the press-to-frame budget needs.
 
-## Steps today
+## Steps
+
+Harness steps (always on):
 
 1. **pads**: both pads appear with their ids and names, each with an event and a js node,
    udev tags them as joysticks, logind's uaccess gives alice (on tty1) read/write, and the
-   owner rules see both, or only Steam's without the test allowance.
+   owner rules see both, or only Steam's without the test switch.
 2. **steam-client**: the Steam stand-in holds all four nodes and the owner stays `free`.
-3. **native-game**: `steam steam://rungameid/400100` opens the game's window; the owner is
-   `game`, the holder `fake-game` with app id 400100; A and D-pad presses reach it.
+3. **native-game**: the game's window (`steam_app_400100`) opens; the owner is `game`, the
+   holder `fake-game` with app id 400100; A and D-pad presses reach it.
 4. **background-game**: another window focused, the game still holding the pad: `free`.
 5. **unplug**: the pads go away (game logs `lost`, no pads, `free`) and come back (the game
    opens them again, `game`).
@@ -32,26 +34,31 @@ the press-to-frame budget needs.
    with app id 400200, found by descending from the window's pid.
 7. **owner-scan-budget**: `owner.py` 50 times with the session's processes and with 300 more.
 
-Outputs: `shots/`, `budgets.json`, the marks file and the stand-ins' logs.
+Shell steps, each on when its source is in the tree (`gamepad.nix` checks the paths):
 
-## Steps G1 to G7 add
+| Step | Needs | What it checks |
+| --- | --- | --- |
+| owner agrees | G1 | In every owner step above, `hecate-shell msg gamepad state` gives the same owner and holder pid as `owner.py` (30 s to come round: `recheck` is asynchronous) |
+| shell-start | G1 | The shell sees both pads (`vendor:product`), mode `desktop` |
+| enter-pad-mode | G1 (G5) | A pad press with nothing focused: mode `pad`, and the home opens (`hecate-shell:padHome`) |
+| home-moves | G5 | D-pad moves, RB to the games page, B closes, `padHomeOpen` reopens; a screenshot per move |
+| square-menu | G5, G7 | Hold View+Menu: `hecate-shell:padSquare`; stick up, back to the centre, release: cancelled, still pad mode |
+| native-game | G5 | A on the home's first tile writes `hecate-steam --run 400100`; the game's window takes the focus, mode `game`, the home closes |
+| shell-menu | G7 | View+Menu over the game: the menu grabs the pads (the test waits for the shell's "pads grabbed" line) and the game reads nothing; B closes it and the game reads again |
+| shell-menu-idle | G7 | No pad input for 30 s: the menu lets go and closes, the game reads again |
+| shell-menu-killed | G7 | The shell's process SIGKILLed with the menu open: the game survives (launches run in their own scope) and reads the pad again; the shell is restarted |
+| shell-menu-unplug | G7 | Every pad unplugged with the menu open: the menu closes, the replugged pad is the game's |
+| games-exit | G1 | The games stopped: owner `free`; the next pad press enters pad mode |
+| leave-pad-mode | G1, G2 | A key press leaves pad mode (G2's input activity; off until G2 is in the tree) |
 
-Each one lands with the task that makes it possible. What the test needs from the shell is
-listed so those tasks can build to it (or say what they built instead):
+Not yet: G6's pad layouts of the panels (a screenshot step per panel once G6 merges), press to
+frame through a real evdev read (budgets below), Big Picture.
 
-| Step | Needs | What it checks | What the test needs |
-| --- | --- | --- | --- |
-| owner agrees | G1 | In every step above, the shell's owner and game pid equal `owner.py`'s | G1's `services::gamepad::State` (mode, owner) readable from outside: `hecate-shell msg gamepad state` printing it as JSON, with the game's pid and the pads (node, `vendor:product`) |
-| enter pad mode | G1, G2 | A pad press with no game focused: `mode` is `pad`, hecate hides the pointer | G2 merged; the shell sends `hide_pointer` on entering |
-| controller home | G3, G4, G5 | View+Menu tap opens the home; covers come from the fixture, only the focused one in colour; screenshot | The layer namespaces of home, games page and square menu, in G5's hand-back |
-| move and launch | G3, G5 | D-pad moves focus (screenshot per move), A on a game writes `rungameid/<id>` to `steam-launches.log`; the owner turns `game` and the home closes | The home launches through `steam` on PATH (the stand-in) |
-| square menu | G5 | Hold View+Menu: the 3x3 grid; stick to a cell, release opens it; centre cancels | Cell config in the shell config |
-| shell menu over a game | G7 | View+Menu over the game opens the shell menu; while open the game's log gets no events (EVIOCGRAB); B closes it and events reach the game again; the same with the shell killed (`kill -9`) and with the pad unplugged while the menu is open: the game reads the pad afterwards | The menu's namespace |
-| game exits | G1 | Stopping the game: the next pad press enters pad mode | – |
-| leave pad mode | G1, G6 | A key press leaves pad mode; typing in the launcher's search field keeps it | hecate's e2e key FIFO (`HECATE_E2E_KEYS`, as in `vm-native-shell.nix`) |
-| pad layouts | G6 | A screenshot of every panel's pad layout (bar, launcher, quick panel, notifications, media, session menu, settings pages) | Each panel's namespace, as in `vm-native-shell.nix` |
-| budgets | G1, G5 | Pad press to frame ≤ 50 ms (D-pad on the home); the shell's owner scan ≤ 5 ms; home opens ≤ 150 ms with art cached (second open) | Press to frame: the marks file joined with the shell's `WAYLAND_DEBUG` commits on the pad layer, N16's `parse.py` way. Owner scan: the shell logs each scan's duration at debug level (or `msg gamepad state` carries the last one) |
+Outputs: `shots/`, `budgets.json`, the shell's journal, the marks file and the stand-ins' logs.
+With a reused VM state directory the driver nests a stale copy: take the newest `budgets.json`.
 
-The shell joins the test the way `vm-native-shell.nix` runs it (a `hecate-shell` user service
-against the headless hecate, `HECATE_E2E_KEYS`); that test's helpers (`wait_layer`, `shot`)
-move over then.
+## Budgets
+
+`bench.sh` measures the home's budgets on a headless host the way N16 measured the launcher
+(see its header). Under TCG the VM's timings mean nothing; with KVM in CI, `budgets.json` carries
+the shell's own owner-check durations (`last_check_us`).
