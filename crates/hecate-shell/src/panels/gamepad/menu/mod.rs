@@ -678,7 +678,7 @@ impl Panel for ShellMenu {
                     On::Focused,
                     common::fullscreen(Layer::Overlay, KeyboardInteractivity::None, 0),
                 )
-                .namespace("hecate-shell:pad-menu"),
+                .namespace("pad-menu"),
             );
         }
         if self.toast.is_some() {
@@ -700,7 +700,7 @@ impl Panel for ShellMenu {
                         events_transparent: true,
                     },
                 )
-                .namespace("hecate-shell:pad-toast"),
+                .namespace("pad-toast"),
             );
         }
         out
