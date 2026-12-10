@@ -64,6 +64,10 @@ pub const OTHER: &[PanelName] = &[
         "runs `hecate-greetd sync` at start and when what it reads changes, a service",
     ),
     p(
+        "gamepad",
+        "the gamepad service (pads, who holds them, gamepad mode) and its `gamepad` IPC target",
+    ),
+    p(
         "greeter",
         "hecate-greetd's login screen (`hecate-shell greeter` runs it alone)",
     ),
