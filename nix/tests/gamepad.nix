@@ -530,6 +530,37 @@ pkgs.testers.runNixOSTest {
 
         step("shell-menu", shell_menu)
 
+        def shell_menu_releases():
+            """RG1 #1: the menu takes its grab only once the shell button's buttons are all up, so
+            the game sees the release of every press it saw. View comes up first and Menu a few
+            seconds later (long enough for the old code to have grabbed in between); then every
+            View/Menu the game saw pressed must have come up again."""
+            start = lines(GAME)
+            grabs = logged("pads grabbed")
+            pad("hold 360 view+menu")
+            time.sleep(0.15)
+            pad("release 360 view")
+            time.sleep(5)
+            pad("release 360 menu")
+            try:
+                wait_logged("pads grabbed", grabs)
+                wait_layer("hecate-shell:pad-menu", timeout=120)
+            finally:
+                msg("shortcut", "trigger", "padMenuClose")
+            wait_layer("hecate-shell:pad-menu", gone=True)
+            reads_again("after the menu")
+            down = {}
+            for line in game_log(400100).splitlines()[start:]:
+                w = line.split()
+                # "<ns> event <node> <type> <code> <value>"
+                if len(w) == 6 and w[1] == "event" and w[3] == "1" and w[4] in ("314", "315"):
+                    down[(w[2], w[4])] = w[5] != "0"
+            assert down, "the game saw neither View nor Menu"
+            stuck = [k for k, v in down.items() if v]
+            assert not stuck, f"the game was left with {stuck} held down after the shell menu"
+
+        step("shell-menu-releases", shell_menu_releases)
+
         def shell_menu_idle():
             """No pad input for 30 s: the menu lets the pad go and closes (never strands it)."""
             idles = logged("no pad input")

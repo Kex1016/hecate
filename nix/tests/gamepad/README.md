@@ -45,6 +45,7 @@ Shell steps, each on when its source is in the tree (`gamepad.nix` checks the pa
 | square-menu | G5, G7 | Hold View+Menu: `hecate-shell:padSquare`; stick up, back to the centre, release: cancelled, still pad mode |
 | native-game | G5 | A on the home's first tile writes `hecate-steam --run 400100`; the game's window takes the focus, mode `game`, the home closes |
 | shell-menu | G7 | View+Menu over the game: the menu grabs the pads (the test waits for the shell's "pads grabbed" line) and the game reads nothing; B closes it and the game reads again |
+| shell-menu-releases | G7, RG1 #1 | View up, then Menu 5 s later: the menu grabs only after Menu is up, and every View/Menu press the game saw has its release |
 | shell-menu-idle | G7 | No pad input for 30 s: the menu lets go and closes, the game reads again |
 | shell-menu-killed | G7 | The shell's process SIGKILLed with the menu open: the game survives (launches run in their own scope) and reads the pad again; the shell is restarted |
 | shell-menu-unplug | G7 | Every pad unplugged with the menu open: the menu closes, the replugged pad is the game's |
