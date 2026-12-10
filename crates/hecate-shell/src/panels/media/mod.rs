@@ -94,12 +94,9 @@ impl Media {
                     .send(services::notifications::Command::TimeoutAll);
             }
             self.pad.release_all();
-            self.pad.set_focus(None);
-            return Task::batch([
-                self.want_art(),
-                self.send(Command::RefreshPositions),
-                kit::focus_first(Message::PadEvent),
-            ]);
+            // the surface has no widget tree yet for a focus operation: start on play/pause
+            self.pad.set_focus(Some(pad::PLAY.into()));
+            return Task::batch([self.want_art(), self.send(Command::RefreshPositions)]);
         }
         Task::none()
     }

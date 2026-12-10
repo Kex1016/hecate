@@ -268,8 +268,10 @@ impl Notify {
         self.now_ms = now_ms();
         self.send(notifications::Command::MarkAllRead);
         self.pad.release_all();
-        self.pad.set_focus(None);
-        Task::batch([t, kit::focus_first(Message::PadEvent)])
+        // the surface has no widget tree yet for a focus operation: start on the top card
+        let first = pad::listed(self).first().map(|n| pad::card_id(n.id));
+        self.pad.set_focus(first);
+        t
     }
 
     /// The pad's commands: Y clears the list, B closes it.

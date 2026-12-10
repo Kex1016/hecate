@@ -376,8 +376,16 @@ impl Quick {
                 |(a, b)| Message::EasyIs(a, b),
             ),
             Task::perform(toggles::vpn_list(), Message::VpnList),
-            self.pad_reset(),
+            self.pad_open(),
         ])
+    }
+
+    /// The panel just opened: its surface has no widget tree yet for a focus operation to
+    /// walk, so the focus starts on the top row by name.
+    fn pad_open(&mut self) -> Task<Message> {
+        self.pad.release_all();
+        self.pad.set_focus(Some(pad::WIFI.into()));
+        Task::none()
     }
 
     /// Opening (or a list opening in place) starts the pad focus at the top.

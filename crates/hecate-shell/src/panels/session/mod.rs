@@ -148,11 +148,9 @@ impl Session {
         self.package_manager = false;
         self.download = false;
         self.pad.release_all();
-        self.pad.set_focus(None);
-        Task::batch([
-            Task::perform(warnings(), |(p, d)| Message::Warnings(p, d)),
-            kit::focus_first(Message::PadEvent),
-        ])
+        // the surface has no widget tree yet for a focus operation: start on the top row
+        self.pad.set_focus(Some(pad::id(pad::ROWS[0])));
+        Task::perform(warnings(), |(p, d)| Message::Warnings(p, d))
     }
 
     /// The pad's commands: B cancels (the warning first, then the menu; the boot dialog leaves
