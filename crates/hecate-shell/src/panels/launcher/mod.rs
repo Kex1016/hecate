@@ -262,7 +262,7 @@ impl Launcher {
                     if app.terminal {
                         apps::in_terminal(terminal, &argv.join(" "));
                     } else {
-                        apps::spawn(&argv);
+                        apps::spawn_named(&argv, &app.id);
                     }
                 }
             }

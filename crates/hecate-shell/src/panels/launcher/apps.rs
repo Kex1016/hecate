@@ -3,7 +3,7 @@
 //! id winning, hidden and `NoDisplay` entries left out.
 //!
 //! Also how the launcher starts things: [`spawn`] runs a program detached from the shell (its
-//! own process group, reaped by a thread), as `Quickshell.execDetached` did.
+//! own systemd scope and session, reaped by a thread), so it outlives the shell.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -304,11 +304,82 @@ pub fn exec_argv(exec: &str, name: &str, icon: &str, path: &Path) -> Vec<String>
     out
 }
 
-/// Runs `argv` detached from the shell: its own process group, no stdin/stdout, reaped by a
-/// thread so it never lingers as a zombie.
+/// Runs `argv` detached from the shell, so it outlives a crash or restart of the shell:
+/// in a transient scope of the user's systemd where there is one ([`scoped`]), in a session of
+/// its own (`setsid`), with no stdin/stdout, reaped by a thread so it never lingers as a zombie.
 pub fn spawn(argv: &[String]) {
+    let name = argv
+        .first()
+        .map(|p| {
+            Path::new(p)
+                .file_name()
+                .map_or(p.clone(), |n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    spawn_named(argv, &name);
+}
+
+/// [`spawn`], with `name` (a desktop id, say) in the scope's unit name.
+pub fn spawn_named(argv: &[String], name: &str) {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    if let Some(scoped) = scoped(argv, name, runtime.as_deref()) {
+        match spawn_detached(&scoped) {
+            Ok(_) => return,
+            // no systemd-run on PATH: start it as it is
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("launcher: systemd-run {}: {e}", argv[0]);
+                return;
+            }
+        }
+    }
+    if let Err(e) = spawn_detached(argv) {
+        tracing::warn!("launcher: {}: {e}", argv.first().map_or("", |s| s));
+    }
+}
+
+/// `argv` in a transient scope of the user's systemd (`systemd-run --user --scope`), so it lives
+/// in a cgroup of its own: started straight from the shell it would sit in the shell unit's
+/// cgroup, which systemd kills whole when the shell dies or restarts (`KillMode=control-group`),
+/// whatever its session or process group. `--scope` execs the command itself, so nothing waits
+/// in between. `None` when there is no user manager to ask (the headless harness, a shell run
+/// by hand outside systemd): it is then started as it is.
+pub fn scoped(argv: &[String], name: &str, runtime_dir: Option<&Path>) -> Option<Vec<String>> {
+    if argv.is_empty() || !runtime_dir?.join("systemd/private").exists() {
+        return None;
+    }
+    let name = name.strip_suffix(".desktop").unwrap_or(name);
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut scoped = vec![
+        "systemd-run".to_owned(),
+        "--user".into(),
+        "--scope".into(),
+        "--collect".into(),
+        "--quiet".into(),
+        format!("--unit=app-hecate_shell-{name}-{stamp:x}"),
+        "--".into(),
+    ];
+    scoped.extend(argv.iter().cloned());
+    Some(scoped)
+}
+
+/// Starts `argv` in a session of its own and returns its pid.
+fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
+    use std::os::unix::process::CommandExt;
     let Some((program, args)) = argv.split_first() else {
-        return;
+        return Err(std::io::ErrorKind::InvalidInput.into());
     };
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -318,15 +389,23 @@ pub fn spawn(argv: &[String]) {
     if let Some(home) = std::env::var_os("HOME") {
         cmd.current_dir(home);
     }
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    match cmd.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => tracing::warn!("launcher: {program}: {e}"),
+    // A session of its own (and so its own process group): no SIGHUP or group signal from
+    // whatever started the shell reaches it.
+    // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
 }
 
 /// `bash -c <command>`, detached.
@@ -445,5 +524,48 @@ mod tests {
     #[test]
     fn quoting_for_bash() {
         assert_eq!(quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn launches_get_their_own_scope() {
+        let dir = std::env::temp_dir().join(format!("launcher-scope-{}", std::process::id()));
+        let argv = vec!["dolphin".to_owned(), "/home/alice".into()];
+        // no user manager: started as it is
+        assert_eq!(scoped(&argv, "org.kde.dolphin.desktop", None), None);
+        assert_eq!(scoped(&argv, "org.kde.dolphin.desktop", Some(&dir)), None);
+        std::fs::create_dir_all(dir.join("systemd")).unwrap();
+        std::fs::write(dir.join("systemd/private"), "").unwrap();
+        let s = scoped(&argv, "org.kde.dolphin.desktop", Some(&dir)).unwrap();
+        let odd = scoped(&argv, "my app-2 ü", Some(&dir)).unwrap();
+        assert_eq!(scoped(&[], "x", Some(&dir)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            &s[..5],
+            ["systemd-run", "--user", "--scope", "--collect", "--quiet"]
+        );
+        assert!(
+            s[5].starts_with("--unit=app-hecate_shell-org.kde.dolphin-"),
+            "{}",
+            s[5]
+        );
+        assert!(
+            odd[5].starts_with("--unit=app-hecate_shell-my_app_2__-"),
+            "{}",
+            odd[5]
+        );
+        assert_eq!(s[6], "--");
+        assert_eq!(&s[7..], &argv[..]);
+    }
+
+    #[test]
+    fn spawned_apps_lead_a_session_of_their_own() {
+        let pid = spawn_detached(&["sleep".into(), "30".into()]).unwrap() as libc::pid_t;
+        // SAFETY: plain syscalls on a pid we started.
+        let (sid, pgid) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert_eq!(sid, pid, "not the leader of its own session");
+        assert_eq!(pgid, pid, "not the leader of its own process group");
+        // SAFETY: as above, for the test process itself.
+        assert_ne!(sid, unsafe { libc::getsid(0) });
     }
 }
