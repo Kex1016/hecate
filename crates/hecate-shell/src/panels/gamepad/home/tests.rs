@@ -291,18 +291,17 @@ fn steam_game_starts_when_it_holds_the_pad() {
     let parent = tree(&[]);
     let t0 = Instant::now();
     let mut l = Launches::default();
-    let before = vec![window(1, "kitty", 100, true)];
-    l.start(&g[1], &before, None, t0);
-    assert_eq!(l.state(&g[1], &before, &parent), TileState::Starting);
-    // gamescope opens: not the game's own window, still starting
-    let mut wins = before.clone();
-    wins.push(window(2, "gamescope", 200, true));
+    // Steam's gamescope window is already up from before: no new window comes
+    let kitty = window(1, "kitty", 100, false);
+    let wins = vec![kitty.clone(), window(2, "gamescope", 200, true)];
+    l.start(&g[1], &wins, None, t0);
+    assert_eq!(l.state(&g[1], &wins, &parent), TileState::Starting);
     let started = l.settle(
         &g,
         &wins,
         &Owner::Free,
         Some(2),
-        t0 + Duration::from_secs(5),
+        t0 + Duration::from_secs(2),
         &parent,
     );
     assert!(started.is_empty());
@@ -316,6 +315,7 @@ fn steam_game_starts_when_it_holds_the_pad() {
     assert_eq!(started, vec![g[1].id.clone()]);
     // it resumes into the gamescope window while that is open
     assert_eq!(l.state(&g[1], &wins, &parent), TileState::Running(2));
+    let before = vec![kitty];
     let _ = l.settle(
         &g,
         &before,
@@ -325,6 +325,46 @@ fn steam_game_starts_when_it_holds_the_pad() {
         &parent,
     );
     assert_eq!(l.state(&g[1], &before, &parent), TileState::Idle);
+}
+
+#[test]
+fn any_new_window_during_a_launch_counts() {
+    // hecate-steam -> systemd-run -> gamescope: not our process tree, not steam_app_<id>
+    let g = library();
+    let parent = tree(&[]);
+    let t0 = Instant::now();
+    let mut l = Launches::default();
+    let before = vec![window(1, "kitty", 100, true)];
+    l.start(&g[1], &before, None, t0);
+    let mut wins = before.clone();
+    wins.push(window(2, "gamescope", 200, false));
+    let started = l.settle(&g, &wins, &Owner::Free, Some(1), t0, &parent);
+    assert_eq!(started, vec![g[1].id.clone()]);
+    assert_eq!(l.state(&g[1], &wins, &parent), TileState::Running(2));
+    // Steam's client window steps the home aside too, but resume doesn't land there
+    l.start(&g[2], &wins, None, t0);
+    let mut more = wins.clone();
+    more.push(window(3, "steam", 300, false));
+    let started = l.settle(&g, &more, &Owner::Free, Some(1), t0, &parent);
+    assert_eq!(started, vec![g[2].id.clone()]);
+    assert_eq!(l.state(&g[2], &more, &parent), TileState::Idle);
+}
+
+#[test]
+fn a_new_window_closes_the_open_home() {
+    let mut ctx = ctx();
+    let mut h = home_with(library());
+    ctx.compositor.windows = vec![window(1, "kitty", 100, true)];
+    let ev = Event::Compositor(Arc::new(hecate_ipc::Event::WindowsChanged { windows: vec![] }));
+    let _ = h.event(&ev, &ctx);
+    assert!(h.open);
+    ctx.compositor.windows.push(window(2, "foot", 200, false));
+    let _ = h.event(&ev, &ctx);
+    assert!(!h.open);
+    let crate::core::surfaces::Kind::Layer(spec) = &h.surfaces(&ctx)[0].kind else {
+        panic!("not a layer");
+    };
+    assert_eq!(spec.keyboard, KeyboardInteractivity::None);
 }
 
 #[test]

@@ -117,6 +117,10 @@ pub struct PadHome {
     pub pad: pad::Pad,
     /// The pad service's mode, as last heard.
     pub mode: Mode,
+    /// The windows there were at the last compositor event (None before the first): a new one
+    /// while the home is open makes it step aside, or its exclusive keyboard would keep the
+    /// window from ever getting the focus.
+    known: Option<BTreeSet<u64>>,
 }
 
 /// Which piece of art at which size.
@@ -468,6 +472,20 @@ impl PadHome {
         }
     }
 
+    /// A window mapped while the home was open: it steps aside for it.
+    fn windows_changed(&mut self, ctx: &Ctx) -> Task<Message> {
+        let now: BTreeSet<u64> = ctx.compositor.windows.iter().map(|w| w.id).collect();
+        let appeared = self
+            .known
+            .as_ref()
+            .is_some_and(|known| now.iter().any(|id| !known.contains(id)));
+        self.known = Some(now);
+        if appeared && self.open {
+            return self.set_open(false);
+        }
+        Task::none()
+    }
+
     fn request(&mut self, r: Request, ctx: &Ctx) -> Task<Message> {
         match r {
             Request::Open => self.set_open(true),
@@ -630,7 +648,12 @@ impl Panel for PadHome {
                 self.mapped = false;
                 self.art.clear();
             }
-            Event::Compositor(_) if self.launches.any() => self.settle(ctx),
+            Event::Compositor(_) => {
+                if self.launches.any() {
+                    self.settle(ctx);
+                }
+                return self.windows_changed(ctx);
+            }
             _ => {}
         }
         Task::none()

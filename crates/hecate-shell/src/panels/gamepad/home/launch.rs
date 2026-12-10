@@ -1,6 +1,8 @@
 //! The launch flow (plan part 6, *Launch*): A on a tile starts the game and the tile says
 //! "starting…" until the game shows up, either holding the pad (the owner check, G1) or with a
-//! new window of its own; after 60 s it says "didn't start". A game that is already running
+//! new window: any window that maps during the launch counts, since `hecate-steam` starts
+//! gamescope through systemd-run (outside our process tree) and a game's own window can't
+//! always be told apart; after 60 s it says "didn't start". A game that is already running
 //! says "resume", and A focuses its window instead.
 //!
 //! Steam games and shortcuts always go through Steam in gamescope (`hecate-steam --run`, part
@@ -194,12 +196,16 @@ impl Launches {
                 let Some(game) = games.iter().find(|g| &g.id == id) else {
                     return now.duration_since(*since) < TIMEOUT;
                 };
-                let new_window = windows
-                    .iter()
-                    .filter(|w| !before.contains(&w.id))
-                    .find(|w| is_games_window(game, w, *pid, parent));
-                if let Some(w) = new_window {
-                    seen.push((id.clone(), w.id));
+                let mut new = windows.iter().filter(|w| !before.contains(&w.id));
+                // its own window first, else any new window (gamescope, a launcher, Steam's
+                // dialogs): the home has the keyboard exclusively, so it must step aside for
+                // whatever the launch put up
+                let own = new.clone().find(|w| is_games_window(game, w, *pid, parent));
+                if let Some(w) = own.or_else(|| new.next()) {
+                    // Steam's own window isn't the game's: resume must not land there
+                    if !is_steam_client(w) {
+                        seen.push((id.clone(), w.id));
+                    }
                     started.push(id.clone());
                     return false;
                 }
@@ -230,6 +236,14 @@ impl Launches {
         self.seen.retain(|_, w| windows.iter().any(|x| x.id == *w));
         started
     }
+}
+
+/// Steam's client window (`steam`), which a launch may bring up before the game.
+fn is_steam_client(window: &Window) -> bool {
+    window
+        .app_id
+        .as_deref()
+        .is_some_and(|a| a.eq_ignore_ascii_case("steam"))
 }
 
 fn owner_window(owner: &Owner) -> Option<u64> {
