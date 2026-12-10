@@ -962,3 +962,22 @@ fn service_runs_without_pads() {
     assert_eq!(h.state().owner, Owner::Free);
     assert!(h.state().enabled);
 }
+
+#[test]
+fn state_json_for_the_vm_test() {
+    let s = super::State {
+        mode: Mode::Game,
+        owner: Owner::Game {
+            pid: 42,
+            app_id: Some("504230".into()),
+            window: Some(7),
+        },
+        ..Default::default()
+    };
+    let v = super::target::to_json(&s);
+    assert_eq!(v["mode"], "game");
+    assert_eq!(v["owner"]["kind"], "game");
+    assert_eq!(v["owner"]["pid"], 42);
+    assert_eq!(v["owner"]["app_id"], "504230");
+    assert!(v["last_check_us"].is_u64());
+}

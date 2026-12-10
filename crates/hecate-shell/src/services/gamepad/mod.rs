@@ -16,6 +16,7 @@ pub mod nodes;
 pub mod owner;
 pub mod pads;
 pub mod procs;
+pub mod target;
 pub mod testpad;
 
 #[cfg(test)]
@@ -23,7 +24,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -125,6 +126,10 @@ pub fn mode() -> Mode {
         Mode::Desktop
     }
 }
+
+/// How long the last owner check took, in microseconds (part 12's budget is 5 ms). Not in
+/// [`State`], so a check that changes nothing wakes no panel.
+pub static LAST_CHECK_US: AtomicU64 = AtomicU64::new(0);
 
 fn bus() -> &'static broadcast::Sender<PadEvent> {
     static TX: OnceLock<broadcast::Sender<PadEvent>> = OnceLock::new();
@@ -240,6 +245,7 @@ impl Run {
             let started = Instant::now();
             let r = check(&self.paths, self.focus().as_ref(), &self.rules);
             let took = started.elapsed();
+            LAST_CHECK_US.store(took.as_micros() as u64, Ordering::Relaxed);
             if took > Duration::from_millis(5) {
                 tracing::debug!("gamepad: owner check took {took:?}");
             }

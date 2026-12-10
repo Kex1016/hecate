@@ -33,6 +33,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(MprisTarget::default()),
         Box::new(BrightnessTarget::default()),
         Box::new(GreeterSyncTarget::default()),
+        Box::new(crate::services::gamepad::target::GamepadTarget::default()),
         Box::new(crate::services::apple::targets::AppleTargets::default()),
         Box::new(bar::Bar::default()),
         Box::new(osd::OsdPanel::default()),
