@@ -114,12 +114,12 @@ pkgs.testers.runNixOSTest {
         assert not unit_active("hecate-steam.service")
 
     with subtest("a rotated output gets its logical size"):
-        machine.succeed(as_alice("hecate msg output headless-1 transform 90"))
+        machine.succeed(as_alice("mkdir -p ~/.config/hecate && printf '[outputs.headless-1]\\ntransform = \"90\"\\n' > ~/.config/hecate/config.toml && cat ~/.config/hecate/config.toml && hecate msg reload"))
         machine.wait_until_succeeds(as_alice("hecate msg --json focused-output | jq -e '.logical.transform == \"90\"'"), timeout=10)
         cmd = machine.succeed(as_alice("hecate-steam --dry-run"))
         print(cmd)
         assert f"-W {want[1]} -H {want[0]} -r {want[2]}" in cmd, (cmd, want)
-        machine.succeed(as_alice("hecate msg output headless-1 transform normal"))
+        machine.succeed(as_alice("printf '[outputs.headless-1]\\ntransform = \"normal\"\\n' > ~/.config/hecate/config.toml && hecate msg reload"))
         machine.wait_until_succeeds(as_alice("hecate msg --json focused-output | jq -e '.logical.transform == \"normal\"'"), timeout=10)
 
     with subtest("--run takes a number and nothing else"):
