@@ -407,7 +407,12 @@ pkgs.testers.runNixOSTest {
             msg("shortcut", "trigger", "padHomeOpen")
             wait_layer("hecate-shell:padHome")
             pad("tap 360 a")
-            wait_log("/tmp/gamepad/hecate-steam.log", "--run 400100", timeout=300)
+            try:
+                wait_log("/tmp/gamepad/hecate-steam.log", "--run 400100", timeout=300)
+            except Exception as err:
+                # Recorded, then launched by hand so the steps after this one still run.
+                failures.append(f"native-game: A on the home launched nothing ({err})")
+                sh("steam steam://rungameid/400100")
         else:
             sh("steam steam://rungameid/400100")
         w = wait_focused("fake-game-400100")
