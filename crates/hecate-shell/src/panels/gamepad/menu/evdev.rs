@@ -98,8 +98,10 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default().trim().to_owned()
 }
 
-/// The pad nodes under `sys` (`/sys/class/input`), with their `/dev/input` paths.
-pub fn pad_nodes_in(sys: &Path, dev: &Path) -> Vec<Node> {
+/// The pad nodes under `sys` (`/sys/class/input`), with their `/dev/input` paths. Virtual
+/// (uinput) pads count only when they are Steam's, or every one with `any_virtual` (the test
+/// pads, the same rule as the gamepad service).
+pub fn pad_nodes_in(sys: &Path, dev: &Path, any_virtual: bool) -> Vec<Node> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(sys) else {
         return out;
@@ -123,7 +125,7 @@ pub fn pad_nodes_in(sys: &Path, dev: &Path) -> Vec<Node> {
         let vendor = hex("vendor");
         let real = fs::canonicalize(e.path()).unwrap_or_else(|_| e.path());
         let virtual_ = real.to_string_lossy().contains("/devices/virtual/");
-        if virtual_ && vendor != 0x28de {
+        if virtual_ && vendor != 0x28de && !any_virtual {
             continue;
         }
         out.push(Node {
@@ -140,7 +142,11 @@ pub fn pad_nodes_in(sys: &Path, dev: &Path) -> Vec<Node> {
 }
 
 pub fn pad_nodes() -> Vec<Node> {
-    pad_nodes_in(Path::new("/sys/class/input"), Path::new("/dev/input"))
+    pad_nodes_in(
+        Path::new("/sys/class/input"),
+        Path::new("/dev/input"),
+        std::env::var_os("HECATE_TEST_PADS").is_some_and(|v| v == "1"),
+    )
 }
 
 /// The processes holding `path` open, as (pid, name): the tester's "held by".

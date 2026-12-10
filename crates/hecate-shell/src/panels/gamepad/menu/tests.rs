@@ -350,12 +350,31 @@ fn pad_nodes_from_sysfs() {
     fake_node(sys, 5, "fffffffffffffffe", "0", "045e", "keyboard");
     // gamepad keys but no axes
     fake_node(sys, 6, "7cdb000000000000 0 0 0 0", "0", "045e", "buttons only");
-    let nodes = evdev::pad_nodes_in(sys, std::path::Path::new("/dev/input"));
+    let nodes = evdev::pad_nodes_in(sys, std::path::Path::new("/dev/input"), false);
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].id, 4);
     assert_eq!(nodes[0].path, std::path::Path::new("/dev/input/event4"));
     assert!(nodes[0].is_360());
     assert!(!nodes[0].virtual_);
+}
+
+#[test]
+fn uinput_pads_count_only_for_steam_or_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = dir.path().join("devices/virtual/input");
+    std::fs::create_dir_all(&sys).unwrap();
+    let key = "7cdb000000000000 0 0 0 0";
+    fake_node(&sys, 7, key, "3003f", "045e", "hecate test pad");
+    fake_node(&sys, 8, key, "3003f", "28de", "Steam virtual pad");
+    let dev = std::path::Path::new("/dev/input");
+    let ids = |any| {
+        evdev::pad_nodes_in(&sys, dev, any)
+            .iter()
+            .map(|n| (n.id, n.virtual_))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(false), vec![(8, true)]);
+    assert_eq!(ids(true), vec![(7, true), (8, true)]);
 }
 
 #[test]
