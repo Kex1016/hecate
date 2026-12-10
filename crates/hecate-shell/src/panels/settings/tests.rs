@@ -231,3 +231,29 @@ fn ipc_and_shortcut_toggle_the_panel() {
     let _ = p.shortcut("settingsToggle", true, &ctx);
     assert!(!p.open);
 }
+
+#[test]
+fn the_cakeos_section_shows_only_on_cakeos() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let about = model::page_by_id("about").expect("an about page");
+    let sections = |p: &Settings| -> Vec<String> {
+        p.columns_of(about)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| match e {
+                items::Entry::Section(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    };
+    p.cakeos_installed = false;
+    let off = sections(&p);
+    assert!(!off.iter().any(|s| s == model::CAKEOS_SECTION), "{off:?}");
+    assert!(
+        off.iter().any(|s| s == "shell"),
+        "the shell section stays: {off:?}"
+    );
+    p.cakeos_installed = true;
+    assert!(sections(&p).iter().any(|s| s == model::CAKEOS_SECTION));
+}

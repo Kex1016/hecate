@@ -481,11 +481,7 @@ impl Greeter {
                 "The computer hums. Who is there?".into()
             },
             user: self.user.clone(),
-            host: if self.host.is_empty() {
-                "cakeos".into()
-            } else {
-                self.host.clone()
-            },
+            host: self.host.clone(),
             locked: display,
             prompt,
             typed,

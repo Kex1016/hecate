@@ -801,6 +801,9 @@ const LOGIN: [&[Item]; 2] = [
     ],
 ];
 
+/// Settings › about's CakeOS section (branch, revision, updates): hidden off CakeOS.
+pub const CAKEOS_SECTION: &str = "cakeos";
+
 const ABOUT: [&[Item]; 2] = [
     &[
         section("this machine"),
@@ -814,7 +817,7 @@ const ABOUT: [&[Item]; 2] = [
         info("installed", Info::Installed),
     ],
     &[
-        section("cakeos"),
+        section(CAKEOS_SECTION),
         info("branch", Info::Branch),
         info("installed", Info::Revision),
         buttons("updates", &[("check", Ink::C1)], Act::Updater).when(&[When::Cakeos]),

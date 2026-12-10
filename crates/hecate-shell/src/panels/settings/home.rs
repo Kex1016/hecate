@@ -603,7 +603,7 @@ fn updates<'a>(s: &'a Settings) -> Element<'a, Message> {
         .is_none_or(Vec::is_empty);
     if empty {
         let words = if !s.cakeos_installed {
-            "Everything is up to date."
+            "Updates come from your system's package manager."
         } else if status.and_then(|c| c.get("error")).is_some() {
             "The update check failed. Try again from the updater."
         } else {

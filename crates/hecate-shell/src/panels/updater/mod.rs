@@ -396,9 +396,7 @@ impl Panel for Updater {
                 self.probed = true;
                 self.tool = tool.unwrap_or_default();
                 if self.tool.is_empty() {
-                    self.status = Some(Status::failed(
-                        "This is not a CakeOS install (no /etc/cakeos or update-cakeos)",
-                    ));
+                    self.status = Some(Status::failed("No system updater here."));
                 } else {
                     return self.refresh();
                 }

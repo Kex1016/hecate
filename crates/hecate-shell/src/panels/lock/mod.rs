@@ -392,11 +392,7 @@ impl Lock {
             date: qt_format(&self.now, "dddd, d MMMM").to_lowercase(),
             status: "The screen is locked. It waits for you.".into(),
             user: self.user.clone(),
-            host: if self.host.is_empty() {
-                "cakeos".into()
-            } else {
-                self.host.clone()
-            },
+            host: self.host.clone(),
             locked: if minutes < 1 {
                 "locked just now".into()
             } else if minutes == 1 {
@@ -460,10 +456,70 @@ fn minutes_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64 / 60)
 }
 
+/// The machine's name: the kernel's hostname, else `/etc/hostname`, else the system's
+/// os-release `ID` (`nixos`, `arch`), else `localhost`. Never a distribution's name the shell
+/// assumes.
 fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_owned())
+    let read = |p: &str| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let os_release = || {
+        let text = std::fs::read_to_string("/etc/os-release")
+            .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+            .unwrap_or_default();
+        os_release_id(&text)
+    };
+    pick_host(
+        &read("/proc/sys/kernel/hostname"),
+        &read("/etc/hostname"),
+        os_release,
+    )
+}
+
+fn pick_host(kernel: &str, etc: &str, os_release: impl FnOnce() -> String) -> String {
+    [kernel, etc]
+        .into_iter()
+        .find(|h| !h.is_empty() && *h != "(none)")
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            Some(os_release())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "localhost".into())
+        })
+}
+
+/// `ID=` of an os-release file, quotes taken off.
+fn os_release_id(text: &str) -> String {
+    text.lines()
+        .find_map(|l| l.strip_prefix("ID="))
+        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn the_kernel_name_wins() {
+        assert_eq!(pick_host("box", "other", || "nixos".into()), "box");
+    }
+
+    #[test]
+    fn an_unnamed_machine_falls_back_to_the_system_not_a_distribution() {
+        assert_eq!(pick_host("", "", || "arch".into()), "arch");
+        assert_eq!(pick_host("(none)", "etc-name", || "arch".into()), "etc-name");
+        assert_eq!(pick_host("", "", String::new), "localhost");
+    }
+
+    #[test]
+    fn os_release_id_drops_quotes() {
+        assert_eq!(os_release_id("NAME=NixOS\nID=\"nixos\"\nID_LIKE=x"), "nixos");
+        assert_eq!(os_release_id("ID=arch"), "arch");
+        assert_eq!(os_release_id("NAME=x"), "");
+    }
 }
 
 /// `scripts/keyring/unlock.sh`, with the password on its stdin (not in its environment, where

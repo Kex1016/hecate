@@ -361,7 +361,7 @@ impl Settings {
             }
         ) {
             s.desc = if !self.cakeos_installed {
-                "This is not a CakeOS install.".into()
+                "No system updater here.".into()
             } else if self.behind() > 0 {
                 format!("{} new changes upstream.", self.behind())
             } else {
@@ -406,7 +406,15 @@ impl Settings {
 
     fn column(&self, items: &[Item]) -> Column {
         let mut out = Column::new();
+        let mut skip = false;
         for (index, item) in items.iter().enumerate() {
+            if let Item::Section(t) = *item {
+                // CakeOS's own section only shows on a CakeOS install.
+                skip = t == model::CAKEOS_SECTION && !self.cakeos_installed;
+            }
+            if skip {
+                continue;
+            }
             match *item {
                 Item::Section(t) => out.push(Entry::Section(t.to_owned())),
                 Item::Note { text, narrator } => out.push(Entry::Note {
