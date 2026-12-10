@@ -172,6 +172,11 @@ case $width$height$refresh in *[!0-9]*) die 64 "width, height and refresh must b
 # The performance overlay and frame limiter in Steam's quick access menu: Steam writes the
 # overlay preset to MANGOHUD_CONFIGFILE and gamescope's mangoapp draws it. The file must be
 # outside /tmp, which is private inside Steam's FHS sandbox; the runtime dir is shared.
+# The frame limit is the GAMESCOPE_FPS_LIMIT atom, which gamescope's Vulkan WSI layer enforces in
+# the game (programs.gamescope.enableWsi, set by the NixOS module). SteamOS's own
+# STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER is left out: it limits by changing the panel's refresh rate,
+# which a nested gamescope cannot do (David's second run: the limit did nothing). Steam's
+# scaling, NIS, tearing and VRR switches are left out too until each is checked on the PC.
 rundir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hecate-steam"
 session_env=(
     STEAM_USE_MANGOAPP=1
@@ -179,15 +184,9 @@ session_env=(
     STEAM_MANGOAPP_HORIZONTAL_SUPPORTED=1
     STEAM_DISABLE_MANGOAPP_ATOM_WORKAROUND=1
     "MANGOHUD_CONFIGFILE=$rundir/mangohud.config"
-    STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER=1
-    "GAMESCOPE_LIMITER_FILE=$rundir/limiter"
-    STEAM_GAMESCOPE_HAS_TEARING_SUPPORT=1
-    STEAM_GAMESCOPE_TEARING_SUPPORTED=1
-    STEAM_GAMESCOPE_NIS_SUPPORTED=1
-    STEAM_GAMESCOPE_FANCY_SCALING_SUPPORT=1
+    ENABLE_GAMESCOPE_WSI=1
     SRT_URLOPEN_PREFER_STEAM=1
 )
-[ "$vrr" != true ] || session_env+=(STEAM_GAMESCOPE_VRR_SUPPORTED=1)
 
 gamescope_args=(--backend wayland -f -W "$width" -H "$height" -r "$refresh")
 [ "$vrr" != true ] || gamescope_args+=(--adaptive-sync)
@@ -216,7 +215,6 @@ say "starting on ${output:-the default output}: ${width}x${height}@${refresh}${v
 # Nothing shows before Steam has picked an overlay preset.
 mkdir -p "$rundir"
 echo no_display >"$rundir/mangohud.config"
-: >"$rundir/limiter"
 "${cmd[@]}"
 
 # hecate opens a new window on the focused output, which may have moved since we asked. Put

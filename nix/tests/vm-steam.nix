@@ -24,7 +24,7 @@ let
           system.stateVersion = "26.05";
         }
       ];
-    }).config.programs.steam.extraPackages;
+    }).config;
   # gamescope's stand-in: log the arguments, then run what follows `--` like the real one.
   gamescope = pkgs.writeShellScriptBin "gamescope" ''
     printf '%s\n' "$@" > /tmp/gamescope.args
@@ -41,12 +41,13 @@ let
       steam://*) exit 0 ;;
     esac
     echo "$PATH" > /tmp/steam.path
-    env | grep -E '^(STEAM_|MANGOHUD_|GAMESCOPE_|SRT_)' | sort > /tmp/steam.env
+    env | grep -E '^(STEAM_|MANGOHUD_|GAMESCOPE_|SRT_|ENABLE_GAMESCOPE)' | sort > /tmp/steam.env
     echo $$ > /tmp/steam.pid
     while sleep 0.2; do :; done
   '';
 in
-assert builtins.any (p: p.name == fhsHelpers.name) steamExtra;
+assert builtins.any (p: p.name == fhsHelpers.name) steamExtra.programs.steam.extraPackages;
+assert steamExtra.programs.gamescope.enableWsi;
 pkgs.testers.runNixOSTest {
   name = "hecate-steam";
   nodes.machine =
@@ -142,7 +143,8 @@ pkgs.testers.runNixOSTest {
         print(senv)
         assert senv.get("STEAM_USE_MANGOAPP") == "1", senv
         assert senv.get("STEAM_MANGOAPP_PRESETS_SUPPORTED") == "1", senv
-        assert senv.get("STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER") == "1", senv
+        assert "STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER" not in senv, senv
+        assert senv.get("ENABLE_GAMESCOPE_WSI") == "1", senv
         cfgfile = senv["MANGOHUD_CONFIGFILE"]
         assert cfgfile.startswith("/run/user/1000/"), cfgfile
         assert machine.succeed(f"cat {cfgfile}").strip() == "no_display"

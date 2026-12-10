@@ -21,7 +21,9 @@ in
         Put hecate-steam's SteamOS helper shims into Steam's FHS environment at
         `/usr/bin/steamos-polkit-helpers/` (`programs.steam.extraPackages`), where Steam's
         SteamOS mode looks for them: the BIOS and dock firmware checks say "nothing to update"
-        instead of failing every update check. Desktop Steam never calls them. The session itself
+        instead of failing every update check. Desktop Steam never calls them. Also turns on
+        gamescope's Vulkan WSI layer (`programs.gamescope.enableWsi`), which the frame limiter
+        in Steam's quick access menu needs. The session itself
         is the Home Manager option `wayland.windowManager.hecate.gaming.steamSession.enable`.
       '';
     };
@@ -38,5 +40,9 @@ in
 
   config = lib.mkIf (cfg.enable && cfg.gaming.steamSession.enable) {
     programs.steam.extraPackages = [ cfg.gaming.steamSession.package.fhsHelpers ];
+    # gamescope's Vulkan WSI layer (64- and 32-bit) enforces the frame limit Steam sets in its
+    # quick access menu; without it the limit does nothing in the game. The layer only acts
+    # inside gamescope. SteamOS and Jovian always have it.
+    programs.gamescope.enableWsi = lib.mkDefault true;
   };
 }
