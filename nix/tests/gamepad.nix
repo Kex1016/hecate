@@ -356,7 +356,7 @@ pkgs.testers.runNixOSTest {
         # Nothing focused, a pad press: gamepad mode, and the home opens with it (G5).
         def enter_pad_mode():
             pad("tap 360 a")
-            st = wait_mode("pad")
+            wait_mode("pad")
             if HOME:
                 wait_layer("hecate-shell:padHome")
                 shot("pad-home")
