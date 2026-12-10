@@ -5,6 +5,7 @@ pub mod bar;
 pub mod claude;
 pub mod notify;
 pub mod osd;
+pub mod pad;
 pub mod quick;
 
 use crate::core::panel::Erased;

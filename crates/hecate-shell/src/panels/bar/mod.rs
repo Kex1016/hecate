@@ -16,6 +16,7 @@
 //! Not ported: the weather window and the power-profile chips.
 
 pub mod fmt;
+pub mod pad;
 pub mod resources;
 pub mod tray;
 
@@ -35,8 +36,10 @@ use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{Anchor, LayerSize, LayerSpec, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::ipc::compositor;
+use crate::panels::pad as pp;
 use crate::services::apple::{AirPods, airpods};
 use crate::services::claude::{Bridge, bridge};
+use crate::services::gamepad;
 use crate::services::updates::{self, Updates};
 use crate::services::{self, Handle, audio, mpris, network, notifications, tray as tray_svc, upower};
 
@@ -110,6 +113,11 @@ pub enum Message {
     Transport(mpris::Command),
     MenuClick(String, i32),
     Done,
+    // the pad bar (plan part 5)
+    Gamepad(Arc<gamepad::State>),
+    Crumb(Option<pp::Crumb>),
+    /// The 4 s of a new notification in the middle are over.
+    FlashEnd,
 }
 
 pub struct Bar {
@@ -138,6 +146,11 @@ pub struct Bar {
     spell_gen: u64,
     /// Service handles held for commands (the subscriptions hold their own).
     handles: Option<Handles>,
+    /// The pads, for the pad bar.
+    pads: Arc<gamepad::State>,
+    pad_crumb: Option<pp::Crumb>,
+    /// The newest notification and when it came, while it shows in place of the clock.
+    pad_flash: Option<(u32, std::time::Instant)>,
 }
 
 struct Handles {
@@ -174,6 +187,9 @@ impl Default for Bar {
             hover_gen: 0,
             spell_gen: 0,
             handles: None,
+            pads: Default::default(),
+            pad_crumb: pp::crumb(),
+            pad_flash: None,
         }
     }
 }
@@ -1119,9 +1135,23 @@ impl Panel for Bar {
         "bar"
     }
 
-    fn surfaces(&self, _ctx: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
         if !self.open {
             return vec![];
+        }
+        if pp::on(ctx) {
+            // the pad bar: taller, no hover windows (no pointer)
+            let h = pp::BAR as u32;
+            return vec![Surface::layer(
+                "main",
+                On::Each,
+                LayerSpec {
+                    anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                    size: LayerSize::fill_width(h),
+                    exclusive_zone: Some(h as i32),
+                    ..Default::default()
+                },
+            )];
         }
         let mut out = vec![Surface::layer(
             "main",
@@ -1154,6 +1184,7 @@ impl Panel for Bar {
 
     fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
         match surface.key.as_str() {
+            _ if pp::on(ctx) => self.pad_view(ctx),
             "hover" => self.popup_view(ctx),
             _ => self.bar_view(&surface.output, ctx),
         }
@@ -1172,7 +1203,36 @@ impl Panel for Bar {
                 {
                     self.close_popup();
                 }
-                self.notes = s
+                // pad mode: a new notification takes the clock's place for 4 s
+                let newest =
+                    |st: &notifications::State| st.list.iter().max_by_key(|n| n.time).map(|n| (n.id, n.time));
+                let flash = match (newest(&self.notes), newest(&s)) {
+                    (old, Some((id, t)))
+                        if pp::on(ctx)
+                            && old.is_none_or(|(_, ot)| t > ot)
+                            && s.popups().any(|n| n.id == id) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                self.notes = s;
+                if let Some(id) = flash {
+                    self.pad_flash = Some((id, std::time::Instant::now()));
+                    return later(pad::FLASH.as_millis() as u64 + 50, Message::FlashEnd);
+                }
+            }
+            Message::Gamepad(s) => {
+                if s.mode != gamepad::Mode::Pad {
+                    self.pad_flash = None;
+                }
+                self.pads = s;
+            }
+            Message::Crumb(c) => self.pad_crumb = c,
+            Message::FlashEnd => {
+                if self.flash(std::time::Instant::now()).is_none() {
+                    self.pad_flash = None;
+                }
             }
             Message::Mpris(s) => self.mpris = s,
             Message::Tray(s) => self.tray = s,
@@ -1387,6 +1447,8 @@ impl Panel for Bar {
             services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
             services::watch::<mpris::Mpris>(ctx).map(Message::Mpris),
             services::watch::<tray_svc::Tray>(ctx).map(Message::Tray),
+            services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
+            pp::crumbs().map(Message::Crumb),
         ];
         if ctx.config.updates.enable_check {
             subs.push(services::watch::<Updates>(ctx).map(Message::Updates));

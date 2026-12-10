@@ -11,6 +11,7 @@
 //! on a right click or Shift+Enter, where the QML shell used a long press.)
 
 mod lists;
+pub mod pad;
 pub mod support;
 pub mod timer;
 pub mod todo;
@@ -29,7 +30,10 @@ use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKe
 use crate::ipc::Checked;
 use crate::panels::bar::fmt::Now;
 use crate::panels::common;
+use crate::panels::pad as pp;
 use crate::services::{self, Handle, audio, bluetooth, brightness, idle, network, notifications};
+use haiiro_iced::pad as kit;
+use std::time::Instant;
 use timer::Timers;
 use todo::Item;
 
@@ -198,6 +202,13 @@ pub enum Message {
     TimerLap,
     TimerAdd(i64),
     TimerReset,
+    // pad mode (plan part 5)
+    Pad(kit::Input),
+    PadTick(Instant),
+    PadEvent(kit::Event),
+    /// LT/RT on a focused slider: set it and let go.
+    PadSlide(Knob, f32),
+    Gamepad(Arc<services::gamepad::State>),
 }
 
 pub struct Quick {
@@ -233,6 +244,7 @@ pub struct Quick {
     pub(crate) uptime: String,
     /// Keeps the notification server running while the panel is up.
     notes_handle: Option<Handle<notifications::Notifications>>,
+    pub(crate) pad: kit::Pad,
 }
 
 impl Default for Quick {
@@ -269,6 +281,7 @@ impl Default for Quick {
             host: String::new(),
             uptime: String::new(),
             notes_handle: None,
+            pad: kit::Pad::default(),
         }
     }
 }
@@ -363,7 +376,26 @@ impl Quick {
                 |(a, b)| Message::EasyIs(a, b),
             ),
             Task::perform(toggles::vpn_list(), Message::VpnList),
+            self.pad_reset(),
         ])
+    }
+
+    /// Opening (or a list opening in place) starts the pad focus at the top.
+    fn pad_reset(&mut self) -> Task<Message> {
+        self.pad.release_all();
+        self.pad.set_focus(None);
+        kit::focus_first(Message::PadEvent)
+    }
+
+    /// The pad's commands: B leaves the password field, then the list, then the panel.
+    fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
+        let (typing, list) = (pad::typing(self), self.list.is_some());
+        pp::handle(&self.pad, cmds, Message::PadEvent, move |cmd| match cmd {
+            kit::Cmd::B if typing => Some(Message::Key(Key::Named(Named::Escape), Default::default(), false)),
+            kit::Cmd::B if list => Some(Message::Back),
+            kit::Cmd::B => Some(Message::Close),
+            _ => None,
+        })
     }
 
     fn open_list(&mut self, kind: ListKind) -> Task<Message> {
@@ -386,7 +418,7 @@ impl Quick {
             ListKind::Vpn => return Task::perform(toggles::vpn_list(), Message::VpnList),
             _ => {}
         }
-        Task::none()
+        self.pad_reset()
     }
 
     fn back(&mut self) {
@@ -575,11 +607,18 @@ impl Panel for Quick {
         "quick"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        // pad mode bookkeeping (the core asks for surfaces after every message): the pad
+        // bar's crumb, and part 9's text field that keeps gamepad mode on
+        pp::set_open("quick", kit::Icon::Quick, self.open);
+        pp::set_typing("quick", pad::typing(self) && pp::on(ctx));
         if !self.mapped {
             return vec![];
         }
-        let keyboard = if self.open {
+        let keyboard = if self.open && pp::on(ctx) {
+            // no pointer to click into it: the keys come here (the Wi-Fi password, part 9)
+            KeyboardInteractivity::Exclusive
+        } else if self.open {
             KeyboardInteractivity::OnDemand
         } else {
             KeyboardInteractivity::None
@@ -588,13 +627,16 @@ impl Panel for Quick {
             Surface::layer(
                 "main",
                 On::Focused,
-                common::fullscreen(Layer::Top, keyboard, haiiro_iced::tokens::BAR_HEIGHT as i32),
+                common::fullscreen(Layer::Top, keyboard, pp::bar_height(ctx) as i32),
             )
             .namespace("sidebarRight"),
         ]
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if pp::on(ctx) {
+            return pad::view(self, ctx);
+        }
         view::view(self, ctx)
     }
 
@@ -644,9 +686,34 @@ impl Panel for Quick {
             Message::StopwatchTick => self.timers.refresh_stopwatch(support::now_ms() / 10),
             Message::Toggle(chip) => return self.toggle(chip, ctx),
             Message::Open(kind) => return self.open_list(kind),
-            Message::Back => self.back(),
+            Message::Back => {
+                self.back();
+                return self.pad_reset();
+            }
             Message::Slide(knob, v) => self.slide(knob, v, ctx),
             Message::SlideEnd => return self.slide_end(),
+            Message::PadSlide(knob, v) => {
+                self.slide(knob, v, ctx);
+                return self.slide_end();
+            }
+            Message::Pad(input) => {
+                if !self.open {
+                    return Task::none();
+                }
+                let cmds = self.pad.input(input, Instant::now());
+                return self.pad_cmds(cmds);
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                return self.pad_cmds(cmds);
+            }
+            Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
+            Message::Gamepad(_) => {
+                if self.open && pp::on(ctx) {
+                    return kit::ensure_focus(&self.pad, Message::PadEvent);
+                }
+                self.pad.release_all();
+            }
             Message::Then(then) => {
                 let t = self.set_open(false, ctx);
                 let after = match then {
@@ -902,6 +969,13 @@ impl Panel for Quick {
         }
         if self.timers.ticking() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::TimerTick));
+        }
+        subs.push(Subscription::batch([
+            pp::watch(ctx).map(Message::Gamepad),
+            pp::input(ctx, self.open).map(Message::Pad),
+        ]));
+        if self.open {
+            subs.push(self.pad.subscription().map(Message::PadTick));
         }
         Subscription::batch(subs)
     }
