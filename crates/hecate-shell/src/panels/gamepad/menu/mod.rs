@@ -237,6 +237,9 @@ impl ShellMenu {
         if open == self.open {
             return Task::none();
         }
+        if self.open != open {
+            tracing::debug!("gamepad: shell menu {}", if open { "open" } else { "closed" });
+        }
         self.open = open;
         self.hold = None;
         if open {
@@ -506,6 +509,7 @@ impl ShellMenu {
         }
         // The UI-side watchdog: nobody touched the pad for the grab's whole span.
         if self.open && self.last_input.is_some_and(|t| now >= t + GRAB_FOR) {
+            tracing::debug!("gamepad: no pad input for {GRAB_FOR:?}, closing the shell menu");
             task = Task::batch([task, self.set_open(false, ctx)]);
         }
         task
