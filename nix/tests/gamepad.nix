@@ -204,14 +204,17 @@ pkgs.testers.runNixOSTest {
             assert time.monotonic() < deadline, f"{app_id} never focused (focused: {w and w.get('app_id')})"
             time.sleep(2)
 
-    def shot(name, settle=3, timeout=300):
+    def shot(name, settle=3, tries=6):
         """A screenshot once the output has held still for `settle` seconds (TCG: a panel is
-        mapped long before it is drawn)."""
+        mapped long before it is drawn), or after `tries` frames: the home redraws while its
+        art loads, and under TCG that can take minutes."""
         path = f"/tmp/out/shots/{name}.png"
-        deadline, prev = time.monotonic() + timeout, None
-        while True:
+        prev = None
+        for n in range(tries):
             h = sh(f"grim -l 1 {path} && md5sum < {path}").split()[0]
-            if h == prev or time.monotonic() > deadline:
+            if h == prev or n == tries - 1:
+                if h != prev:
+                    notes.append(f"{name}: still changing after {tries} frames")
                 return path
             prev = h
             time.sleep(settle)
