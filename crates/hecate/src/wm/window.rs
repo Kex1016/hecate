@@ -166,6 +166,7 @@ pub struct ResolvedRules {
     pub fixed_position: bool,
     pub no_animations: bool,
     pub opacity: Option<f32>,
+    pub pointer_lock: crate::config::PointerLock,
     /// Indices of matched rules, in order.
     pub matched: Vec<usize>,
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Games' pointer locks: a `pointer_lock = "allow" | "deny"` window rule decides whether a window
+  may lock or confine the pointer, and `gaming.release_pointer_lock` (Mod+Escape) frees the
+  pointer from an active lock until the next click in that window, even while the game inhibits
+  shortcuts. The keys are taken only while a lock is active, so Mod+Escape still opens the
+  shell's settings otherwise. Also the `release_pointer_lock` action; `msg gaming` and
+  `msg rules` show the rule and a pending release.
+
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an
   `x` or a middle click closes one; a workspace strip on top switches workspaces and takes

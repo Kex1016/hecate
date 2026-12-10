@@ -56,7 +56,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `{"identify": {"ms": 1500}}` | flashes each window's border and draws id + app_id on top |
 | `"clients"`               | connected clients: pid, executable, security context, bound globals |
 | `"protocols"`             | advertised globals and versions |
-| `"gaming"`                | per output: VRR, tearing, direct scanout (+ reason when not), explicit sync; per window: content type, tearing request, pointer constraints |
+| `"gaming"`                | per output: VRR, tearing, direct scanout (+ reason when not), explicit sync; per window: content type, tearing request, pointer constraints (`pointer_locked`, `pointer_confined`, the `pointer_lock` rule, `pointer_lock_released`); `release_pointer_lock`, the keys that release a lock |
 | `{"frames": {"output": ...}}` | frame timing stats |
 | `{"debug": {"overlay": "damage", "enable": true}}` | visual debug overlays |
 | `{"log_level": "debug"}`  | runtime log verbosity |
@@ -79,7 +79,9 @@ Actions the shell needs that aren't window management (all go through
 next|prev|<index>`, `set_cursor_theme <name> <size>` (re-exports
 `XCURSOR_*` and updates the default cursor), `power_off_outputs` /
 `power_on_outputs` (same effect as wlr-output-power), `focus_output
-<name>`, `move_cursor <x> <y>`.
+<name>`, `move_cursor <x> <y>`, `release_pointer_lock` (frees the pointer
+from the lock or confinement of the window under it until the next click
+there; `gaming.release_pointer_lock`, Mod+Escape, does the same).
 
 ### Border tints
 

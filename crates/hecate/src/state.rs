@@ -194,6 +194,9 @@ pub struct Hecate {
     pub idle_inhibitors: Vec<WlSurface>,
     /// Surfaces with an active keyboard shortcuts inhibitor.
     pub shortcut_inhibitors: Vec<WlSurface>,
+    /// Root surface whose pointer lock was released (`release_pointer_lock`): its constraints
+    /// stay off until the next click in it.
+    pub pointer_lock_released: Option<WlSurface>,
     /// Keys whose press triggered a bind; their release is swallowed.
     pub suppressed_keys: Vec<u32>,
     /// Transparent hold-style binds whose key is down: key code and release action.
@@ -604,6 +607,7 @@ impl Hecate {
             dnd_icon: None,
             idle_inhibitors: Vec::new(),
             shortcut_inhibitors: Vec::new(),
+            pointer_lock_released: None,
             suppressed_keys: Vec::new(),
             transparent_holds: Vec::new(),
             mods_changed_pending: false,

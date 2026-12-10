@@ -318,6 +318,12 @@ pub struct WindowDetails {
     pub inhibits_idle: bool,
     pub inhibits_shortcuts: bool,
     pub tearing_requested: bool,
+    /// The `pointer_lock` window rule in force: `"allow"` or `"deny"`.
+    #[serde(default)]
+    pub pointer_lock: String,
+    /// Its pointer lock was released (`release_pointer_lock`) until the next click in it.
+    #[serde(default)]
+    pub pointer_lock_released: bool,
     /// Matched window rules: (index, the rule as JSON).
     pub matched_rules: Vec<(usize, serde_json::Value)>,
     /// A rule that would match this window, as TOML.
@@ -396,6 +402,9 @@ pub struct ClientInfo {
 pub struct Gaming {
     pub outputs: Vec<GamingOutput>,
     pub windows: Vec<GamingWindow>,
+    /// `gaming.release_pointer_lock`: the keys that release an active pointer lock, if any.
+    #[serde(default)]
+    pub release_pointer_lock: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -417,6 +426,12 @@ pub struct GamingWindow {
     pub tearing_requested: bool,
     pub pointer_locked: bool,
     pub pointer_confined: bool,
+    /// The `pointer_lock` window rule in force: `"allow"` or `"deny"`.
+    #[serde(default)]
+    pub pointer_lock: String,
+    /// Released (`release_pointer_lock`) until the next click in the window.
+    #[serde(default)]
+    pub pointer_lock_released: bool,
     pub fullscreen: bool,
 }
 
