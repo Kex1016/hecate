@@ -8,7 +8,7 @@ started as, which is what an owner check sees in /proc/<pid>/comm):
   steam          with no URL: the Steam client, which holds every pad node all the time and
                  never counts. With `steam://rungameid/<appid>`: logs the launch and starts the
                  game the fixture says (native: a fake-game window with app id
-                 `fake-game-<appid>`; proton: a `gamescope` window whose fake-game holds
+                 `steam_app_<appid>`, Steam's class for game windows; proton: a `gamescope` window whose fake-game holds
                  nothing and whose winedevice.exe holds Steam's virtual pad).
   hecate-steam   G9's launcher as the controller home calls it (`hecate-steam --run <appid>`):
                  logs the call and hands the game to `steam steam://rungameid/<appid>`.
@@ -135,7 +135,8 @@ def main():
             cmd = ["foot", "--app-id", "gamescope", "-e", "sh", "-c",
                    f"{here}/winedevice.exe & exec {here}/fake-game --no-pad"]
         else:
-            cmd = ["foot", "--app-id", f"fake-game-{appid}", "-e", f"{here}/fake-game"]
+            # Steam's own name for a game's window (the X class it gives games it runs).
+            cmd = ["foot", "--app-id", f"steam_app_{appid}", "-e", f"{here}/fake-game"]
         # Nothing inherited: the caller (a test's `su`) waits for its output to close.
         quiet = subprocess.DEVNULL
         subprocess.Popen(cmd, env=env, start_new_session=True, stdin=quiet, stdout=quiet, stderr=quiet)
