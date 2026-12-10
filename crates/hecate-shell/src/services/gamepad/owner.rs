@@ -155,21 +155,27 @@ pub fn decide(focus: Option<&Focus>, table: &Table, rules: &Rules) -> Owner {
     };
     let tree_ids: BTreeSet<String> = tree.iter().filter_map(|p| table.steam_app_id(*p)).collect();
 
-    // Holders of a pad node.
-    for p in table.procs.values() {
-        if p.holds.is_empty() || p.pid == rules.self_pid || is_steam_client(table, p.pid) {
+    // Holders of a pad node: in the window's tree, or carrying its app id.
+    let mut candidates: BTreeSet<i32> = tree.clone();
+    if !tree_ids.is_empty() {
+        candidates.extend(
+            table
+                .procs
+                .keys()
+                .filter(|p| !tree.contains(p))
+                .filter(|p| table.steam_app_id(**p).is_some_and(|a| tree_ids.contains(&a))),
+        );
+    }
+    for &p in &candidates {
+        if p == rules.self_pid || is_steam_client(table, p) || table.holds(p).is_empty() {
             continue;
         }
-        let in_games = listed(table, &rules.games, p.pid);
-        if !in_games && listed(table, &rules.ignore, p.pid) {
+        let in_games = listed(table, &rules.games, p);
+        if !in_games && listed(table, &rules.ignore, p) {
             continue;
         }
-        let app_id = table.steam_app_id(p.pid);
-        let same_app = app_id.as_ref().is_some_and(|a| tree_ids.contains(a));
-        if tree.contains(&p.pid) || same_app {
-            let app_id = app_id.or_else(|| tree_ids.iter().next().cloned());
-            return game(p.pid, app_id);
-        }
+        let app_id = table.steam_app_id(p).or_else(|| tree_ids.iter().next().cloned());
+        return game(p, app_id);
     }
 
     // Big Picture: the Steam client in big-screen mode, in this window's tree.
