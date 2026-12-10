@@ -10,6 +10,8 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 /// Keys this version doesn't type, kept as they are.
@@ -99,6 +101,8 @@ section! {
         repos: Repos = Repos::default(),
         // ── login screen ──
         greeter: Greeter = Greeter::default(),
+        // ── gamepad ──
+        gamepad: Gamepad = Gamepad::default(),
     }
 }
 
@@ -598,5 +602,54 @@ section! {
         show_status_text: bool = true,
         /// Empty means "Locked", like the lock screen.
         status_text: String = String::new(),
+    }
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| s(x)).collect()
+}
+
+section! {
+    /// Gamepad mode and the shell's pad actions (plan part 11). All optional.
+    pub struct Gamepad {
+        enable: bool = true,
+        /// `view+menu`, or `guide` for machines without Steam.
+        button: String = s("view+menu"),
+        /// Shell button and chords to actions, over games too.
+        binds: BTreeMap<String, String> = [
+            ("View+Menu", "menu"),
+            ("View+Menu+RB", "screenshot"),
+            ("View+Menu+LB", "record"),
+            ("View+Menu+Up", "volume +5"),
+            ("View+Menu+Down", "volume -5"),
+            ("View+Menu+Y", "mic-mute"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (s(k), s(v)))
+        .collect(),
+        /// The shell menu over a game.
+        menu: Vec<String> = strings(&[
+            "screenshot", "record", "volume", "mic-mute", "gamemode", "notifications", "quit-game", "session",
+        ]),
+        /// The square menu's eight cells.
+        square: Vec<String> = strings(&[
+            "home", "launcher", "quick", "notifications", "media", "windows", "screenshot", "session",
+        ]),
+        /// Programs (or window app ids) that are always a game while focused.
+        games: Vec<String> = Vec::new(),
+        /// Programs that never count as a game by holding a pad: browsers (one that ran a
+        /// Gamepad API page keeps the pad open until restarted) and input remappers.
+        ignore: Vec<String> = crate::services::gamepad::owner::default_ignore(),
+        art: GamepadArt = GamepadArt::default(),
+        /// Stick dead zone, 0..1.
+        deadzone: f64 = 0.35,
+        rumble: bool = true,
+    }
+}
+
+section! {
+    pub struct GamepadArt {
+        /// Covers other than the focused one dithered to the haiiro palette.
+        dither: bool = true,
     }
 }

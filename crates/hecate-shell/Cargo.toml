@@ -11,6 +11,11 @@ rust-version.workspace = true
 name = "hecate-shell"
 path = "src/main.rs"
 
+# test pads and stand-in games for the gamepad tests (G1, G8)
+[[bin]]
+name = "hecate-testpad"
+path = "src/services/gamepad/bin/testpad.rs"
+
 [dependencies]
 hecate-ipc = { path = "../hecate-ipc" }
 # the haiiro component kit (N2); N7's panels draw with it
@@ -40,6 +45,9 @@ md5 = "0.7"
 percent-encoding = "2"
 # lock (N13): passwords zeroed in memory
 zeroize = "1"
+# gamepad (G1): pads through SDL's mapping database, uinput test pads
+gilrs = "0.11"
+evdev = "0.13"
 
 [dev-dependencies]
 tempfile = "3"

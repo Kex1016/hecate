@@ -1,0 +1,401 @@
+//! Gamepads (plan parts 1 to 3, task G1): the pads ([`pads`]), who holds them ([`owner`]) and
+//! the mode switch between the desktop, gamepad mode and "a game has the pad" ([`mode`]).
+//!
+//! Panels read [`State`] with `services::watch::<Gamepad>(ctx)`: `mode` flips there, so a
+//! panel switches to its pad layout in place. Pad input comes from [`events`] (raw: the kit's
+//! pad layer does dead zones, repeat and held-A). A panel whose text field takes or loses the
+//! keyboard calls [`set_text_field`], so typing on the real keyboard keeps gamepad mode on
+//! (part 9).
+//!
+//! The owner check runs only while a pad is connected: right away on a pad hotplug or a focus
+//! change, every 3 s, and just before a pad press would enter gamepad mode.
+
+pub mod activity;
+pub mod mode;
+pub mod nodes;
+pub mod owner;
+pub mod pads;
+pub mod procs;
+pub mod testpad;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use futures::{Stream, StreamExt};
+use iced::Subscription;
+use tokio::sync::{broadcast, mpsc};
+
+pub use mode::{Activity, Mode};
+pub use owner::{Focus, Owner, Rules};
+pub use pads::{Axis, Battery, Button, Connection, Input, Kind, Pad, PadEvent, PadId};
+
+use super::hub::{Handle, Io, Service, Status};
+use crate::config::Config;
+use crate::ipc::compositor;
+use nodes::Roots;
+
+/// The service.
+pub struct Gamepad;
+
+/// A process holding a pad node, for Settings › gamepad's tester.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: i32,
+    pub name: String,
+    pub node: PathBuf,
+    pub app_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
+    pub status: Status,
+    /// `gamepad.enable`: off means never gamepad mode (the owner check still runs).
+    pub enabled: bool,
+    pub mode: Mode,
+    pub owner: Owner,
+    /// Connected pads, by player number.
+    pub pads: Vec<Pad>,
+    /// Who holds a pad node now (the Steam client included), from the last check.
+    pub holders: Vec<Holder>,
+    /// A shell text field has the keyboard.
+    pub text_field: bool,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    /// A shell text field took (true) or lost (false) the keyboard.
+    TextField(bool),
+    /// A short rumble: on one pad, or every pad that can. 120 ms confirms a held A.
+    Rumble { pad: Option<PadId>, ms: u32 },
+    /// Run the owner check now.
+    Recheck,
+}
+
+impl Service for Gamepad {
+    const NAME: &'static str = "gamepad";
+    type State = State;
+    type Command = Command;
+
+    fn run(io: Io<Self>) -> impl std::future::Future<Output = ()> + Send + 'static {
+        run(io)
+    }
+}
+
+/// Every pad event from now on (raw), for as long as the subscription lives.
+pub fn events() -> Subscription<PadEvent> {
+    Subscription::run_with("gamepad-events", |_| event_stream())
+}
+
+/// The same as a stream (it holds the service running).
+pub fn event_stream() -> impl Stream<Item = PadEvent> + Send + 'static {
+    let handle = Handle::<Gamepad>::get();
+    let rx = bus().subscribe();
+    futures::stream::unfold((handle, rx), |(handle, mut rx)| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => return Some((ev, (handle, rx))),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+/// Tell the service a shell text field took or lost the keyboard. No-op when it isn't running.
+pub fn set_text_field(on: bool) {
+    if Handle::<Gamepad>::is_running() {
+        Handle::<Gamepad>::get().send(Command::TextField(on));
+    }
+}
+
+/// The mode now, without starting the service (Desktop when it isn't running).
+pub fn mode() -> Mode {
+    if Handle::<Gamepad>::is_running() {
+        Handle::<Gamepad>::get().state().mode
+    } else {
+        Mode::Desktop
+    }
+}
+
+fn bus() -> &'static broadcast::Sender<PadEvent> {
+    static TX: OnceLock<broadcast::Sender<PadEvent>> = OnceLock::new();
+    TX.get_or_init(|| broadcast::channel(256).0)
+}
+
+/// Where the owner check looks.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub roots: Roots,
+    pub proc: PathBuf,
+    pub uid: u32,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Paths {
+            roots: Roots::default(),
+            proc: PathBuf::from("/proc"),
+            // SAFETY: getuid can't fail.
+            uid: unsafe { libc::getuid() },
+        }
+    }
+}
+
+/// One owner check: sysfs for the pad nodes, /proc for their holders, then the rules.
+pub fn check(paths: &Paths, focus: Option<&Focus>, rules: &Rules) -> (Owner, Vec<Holder>) {
+    let pad_nodes = nodes::scan(&paths.roots);
+    let set: HashSet<PathBuf> = pad_nodes
+        .iter()
+        .flat_map(|n| n.all().map(|p| p.to_owned()))
+        .collect();
+    let table = procs::Table::scan(&paths.proc, paths.uid, &set);
+    let owner = owner::decide(focus, &table, rules);
+    let holders = table
+        .procs
+        .values()
+        .flat_map(|p| {
+            p.holds.iter().map(|node| Holder {
+                pid: p.pid,
+                name: table.exe_name(p.pid),
+                node: node.clone(),
+                app_id: table.steam_app_id(p.pid),
+            })
+        })
+        .collect();
+    (owner, holders)
+}
+
+fn rules(config: &Config) -> Rules {
+    Rules {
+        games: config.gamepad.games.clone(),
+        ignore: config.gamepad.ignore.clone(),
+        self_pid: std::process::id() as i32,
+    }
+}
+
+/// Stops the pad thread and the activity stream when the service task ends.
+struct Guard {
+    stop: Arc<AtomicBool>,
+    tasks: Vec<tokio::task::AbortHandle>,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+}
+
+/// Whether an input should wake gamepad mode: a press, or a stick past the dead zone.
+fn wakes(input: &Input, deadzone: f32) -> bool {
+    match input {
+        Input::Pressed(_) => true,
+        Input::Released(_) => false,
+        Input::Axis(Axis::LT | Axis::RT, _) => false,
+        Input::Axis(_, v) => v.abs() > deadzone,
+    }
+}
+
+struct Run {
+    io: Io<Gamepad>,
+    paths: Paths,
+    config: Arc<Config>,
+    rules: Rules,
+    switch: mode::Switch,
+    comp: compositor::State,
+    raw: Vec<pads::RawPad>,
+    pads: Vec<Pad>,
+}
+
+impl Run {
+    fn focus(&self) -> Option<Focus> {
+        self.comp.focused_window().map(Focus::from_window)
+    }
+
+    /// Run the owner check (only with a pad connected) and fold it into the mode.
+    fn recheck(&mut self) -> Owner {
+        let (owner, holders) = if self.pads.is_empty() {
+            (Owner::Free, Vec::new())
+        } else {
+            let started = Instant::now();
+            let r = check(&self.paths, self.focus().as_ref(), &self.rules);
+            let took = started.elapsed();
+            if took > Duration::from_millis(5) {
+                tracing::debug!("gamepad: owner check took {took:?}");
+            }
+            r
+        };
+        let changed = self.switch.owner(&owner);
+        self.publish(Some(owner.clone()), Some(holders), changed);
+        owner
+    }
+
+    fn publish(&mut self, owner: Option<Owner>, holders: Option<Vec<Holder>>, changed: Option<Mode>) {
+        let mode = self.switch.mode();
+        let text_field = self.switch.text_field();
+        let pads = self.pads.clone();
+        let enabled = self.config.gamepad.enable;
+        self.io.state.modify(|s| {
+            s.mode = mode;
+            s.text_field = text_field;
+            s.pads = pads;
+            s.enabled = enabled;
+            if let Some(o) = owner {
+                s.owner = o;
+            }
+            if let Some(h) = holders {
+                s.holders = h;
+            }
+        });
+        if changed == Some(Mode::Pad) {
+            tracing::debug!("gamepad: pad mode");
+            super::hub::runtime().spawn(activity::hide_pointer());
+        } else if let Some(m) = changed {
+            tracing::debug!("gamepad: {m:?}");
+        }
+    }
+
+    fn pads_changed(&mut self, raw: Vec<pads::RawPad>) {
+        self.raw = raw;
+        let nodes = nodes::scan(&self.paths.roots);
+        let before = std::mem::take(&mut self.pads);
+        self.pads = pads::assemble(&self.raw, &nodes, &before);
+        self.pads.sort_by_key(|p| p.player);
+        for p in &self.pads {
+            let new = before.iter().all(|b| b.id != p.id);
+            if new && let Some(node) = p.event_node() {
+                pads::set_led(&self.paths.roots, node, p.player);
+            }
+        }
+        self.io.state.modify(|s| s.status = Status::Ready);
+        if self.pads.is_empty() {
+            let changed = self.switch.leave_pad();
+            self.publish(None, None, changed);
+        }
+        self.recheck();
+    }
+
+    fn input(&mut self, ev: PadEvent) {
+        // Steam's virtual pad mirrors a real one: its input would come twice.
+        let real = self.pads.iter().any(|p| !p.steam_virtual);
+        if real && self.pads.iter().any(|p| p.id == ev.pad && p.steam_virtual) {
+            return;
+        }
+        let _ = bus().send(ev);
+        let deadzone = self.config.gamepad.deadzone as f32;
+        if self.config.gamepad.enable && self.switch.mode() != Mode::Pad && wakes(&ev.input, deadzone) {
+            // A fresh check: a game may have opened the pad since the last one.
+            let owner = self.recheck();
+            let changed = self.switch.pad_input(&owner);
+            self.publish(None, None, changed);
+        }
+    }
+
+    fn compositor(&mut self, update: &compositor::Update) {
+        let before = self.focus();
+        if self.comp.apply(update) && self.focus() != before {
+            self.recheck();
+        }
+    }
+
+    fn activity(&mut self, a: Activity) {
+        let changed = self.switch.activity(a);
+        if changed.is_some() {
+            self.publish(None, None, changed);
+        }
+    }
+
+    fn command(&mut self, cmd: Command, to_pads: &std::sync::mpsc::Sender<pads::ToPads>) {
+        match cmd {
+            Command::TextField(on) => {
+                self.switch.set_text_field(on);
+                self.publish(None, None, None);
+            }
+            Command::Rumble { pad, ms } => {
+                if self.config.gamepad.rumble {
+                    let _ = to_pads.send(pads::ToPads::Rumble { pad, ms });
+                }
+            }
+            Command::Recheck => {
+                self.recheck();
+            }
+        }
+    }
+
+    fn configured(&mut self, config: Arc<Config>) {
+        self.config = config;
+        self.rules = rules(&self.config);
+        let changed = if self.config.gamepad.enable {
+            None
+        } else {
+            self.switch.leave_pad()
+        };
+        self.publish(None, None, changed);
+        self.recheck();
+    }
+}
+
+async fn run(mut io: Io<Gamepad>) {
+    let config = io.config.borrow_and_update().clone();
+    let (pad_tx, mut pad_rx) = mpsc::unbounded_channel();
+    let (to_pads, from_service) = std::sync::mpsc::channel();
+    let (act_tx, mut act_rx) = mpsc::unbounded_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    pads::spawn(pad_tx, from_service, stop.clone());
+    let activity = tokio::spawn(activity::stream(act_tx)).abort_handle();
+    let _guard = Guard {
+        stop,
+        tasks: vec![activity],
+    };
+    let mut comp_events = Box::pin(compositor::events());
+    let mut tick = tokio::time::interval(Duration::from_secs(3));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut config_rx = io.config.clone();
+    let mut commands = std::mem::replace(&mut io.commands, mpsc::unbounded_channel().1);
+    let mut r = Run {
+        rules: rules(&config),
+        config,
+        io,
+        paths: Paths::default(),
+        switch: mode::Switch::default(),
+        comp: compositor::State::default(),
+        raw: Vec::new(),
+        pads: Vec::new(),
+    };
+    r.publish(None, None, None);
+    let mut pads_alive = true;
+    loop {
+        tokio::select! {
+            msg = pad_rx.recv(), if pads_alive => match msg {
+                Some(pads::FromPads::Failed(e)) => {
+                    tracing::warn!("gamepad: {e}");
+                    r.io.state.modify(|s| s.status = Status::Unavailable(e));
+                }
+                Some(pads::FromPads::Pads(raw)) => r.pads_changed(raw),
+                Some(pads::FromPads::Input(ev)) => r.input(ev),
+                // The pad thread ended (gilrs failed): keep answering the rest.
+                None => pads_alive = false,
+            },
+            Some(update) = comp_events.next() => r.compositor(&update),
+            Some(a) = act_rx.recv() => r.activity(a),
+            _ = tick.tick() => {
+                if !r.pads.is_empty() {
+                    r.recheck();
+                }
+            }
+            Some(cmd) = commands.recv() => r.command(cmd, &to_pads),
+            Ok(()) = config_rx.changed() => {
+                let c = config_rx.borrow_and_update().clone();
+                r.configured(c);
+            }
+        }
+    }
+}

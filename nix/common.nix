@@ -104,6 +104,8 @@ rec {
       libGL
       vulkan-loader
       linux-pam
+      # gilrs (gamepads) links libudev
+      udev
     ];
     cargoExtraArgs = "--locked -p hecate-shell";
   };

@@ -11,6 +11,7 @@ pub mod bluetooth;
 pub mod brightness;
 pub mod claude;
 pub mod dbus;
+pub mod gamepad;
 pub mod greeter_sync;
 pub mod hub;
 pub mod idle;
