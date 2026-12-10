@@ -84,7 +84,7 @@ pkgs.testers.runNixOSTest {
       imports = [ self.nixosModules.default ];
       virtualisation = {
         memorySize = 3072;
-        cores = 2;
+        cores = 4;
       };
       programs.hecate = {
         enable = true;
