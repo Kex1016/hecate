@@ -316,7 +316,7 @@ impl PadHome {
             }
             TileState::Idle | TileState::Failed => {
                 let argv = launch::argv(&game);
-                let pid = launch::spawn(&argv);
+                let pid = launch::spawn(&argv, &game.title);
                 if pid.is_none() {
                     self.toast(format!("couldn't run {}", argv.first().map_or("", |s| s)));
                     return Task::none();
@@ -338,10 +338,11 @@ impl PadHome {
             return Task::none();
         };
         if let Launch::Steam { appid } = game.launch {
-            crate::panels::launcher::apps::spawn(&[
-                "steam".into(),
-                format!("steam://gameproperties/{appid}"),
-            ]);
+            // in its own scope too: this may be what starts Steam
+            let _ = launch::spawn(
+                &["steam".into(), format!("steam://gameproperties/{appid}")],
+                "steam",
+            );
         }
         Task::none()
     }
