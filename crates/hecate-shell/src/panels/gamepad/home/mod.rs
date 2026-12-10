@@ -44,6 +44,8 @@ use model::{Dir, Model, Page};
 pub const PAD_BAR: i32 = 64;
 /// Cover tile and hero band sizes, in logical pixels (the board's).
 pub const COVER: (u32, u32) = (192, 288);
+/// The games page's covers: smaller, so two rows fit with their names.
+pub const SMALL_COVER: (u32, u32) = (144, 216);
 pub const HERO: (u32, u32) = (1520, 200);
 
 /// What the home does, from the pad layer's commands ([`pad::Cmd`]), the keyboard or the
@@ -89,7 +91,7 @@ pub enum Message {
     Gamepad(Arc<gamepad::State>),
     /// Raw input from a pad.
     Pad(gamepad::PadEvent),
-    Art(GameId, ArtKind, Option<Art>),
+    Art(GameId, ArtKey, Option<Art>),
     Tick,
     PadTick(Instant),
     Closed,
@@ -104,9 +106,9 @@ pub struct PadHome {
     pub model: Model,
     pub library: Arc<games::State>,
     /// Art in memory, by game and kind.
-    art: BTreeMap<(GameId, ArtKindKey), Art>,
+    art: BTreeMap<(GameId, ArtKey), Art>,
     /// Art asked for and not back yet.
-    loading: BTreeSet<(GameId, ArtKindKey)>,
+    loading: BTreeSet<(GameId, ArtKey)>,
     pub launches: Launches,
     pub owner: Owner,
     /// A line at the bottom for a few seconds ("starting Saltwind…").
@@ -117,18 +119,29 @@ pub struct PadHome {
     pub mode: Mode,
 }
 
-/// [`ArtKind`] as a map key (it isn't `Ord`).
+/// Which piece of art at which size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ArtKindKey {
+pub enum ArtKey {
+    /// The continue row's cover.
     Cover,
+    /// The games page's cover.
+    SmallCover,
     Hero,
 }
 
-impl From<ArtKind> for ArtKindKey {
-    fn from(k: ArtKind) -> Self {
-        match k {
-            ArtKind::Cover => ArtKindKey::Cover,
-            ArtKind::Hero => ArtKindKey::Hero,
+impl ArtKey {
+    fn kind(self) -> ArtKind {
+        match self {
+            ArtKey::Cover | ArtKey::SmallCover => ArtKind::Cover,
+            ArtKey::Hero => ArtKind::Hero,
+        }
+    }
+
+    pub fn size(self) -> (u32, u32) {
+        match self {
+            ArtKey::Cover => COVER,
+            ArtKey::SmallCover => SMALL_COVER,
+            ArtKey::Hero => HERO,
         }
     }
 }
@@ -203,12 +216,26 @@ impl PadHome {
             .state(game, &ctx.compositor.windows, &launch::proc_parent)
     }
 
+    /// The cover at the size the page shows.
     pub fn cover(&self, id: &GameId) -> Option<&Art> {
-        self.art.get(&(id.clone(), ArtKindKey::Cover))
+        self.art.get(&(id.clone(), self.cover_key()))
+    }
+
+    /// The cover in the details window (always the big one).
+    pub fn big_cover(&self, id: &GameId) -> Option<&Art> {
+        self.art.get(&(id.clone(), ArtKey::Cover))
+    }
+
+    pub fn cover_key(&self) -> ArtKey {
+        if self.model.page == Page::Games {
+            ArtKey::SmallCover
+        } else {
+            ArtKey::Cover
+        }
     }
 
     pub fn hero(&self, id: &GameId) -> Option<&Art> {
-        self.art.get(&(id.clone(), ArtKindKey::Hero))
+        self.art.get(&(id.clone(), ArtKey::Hero))
     }
 
     fn set_open(&mut self, open: bool) -> Task<Message> {
@@ -237,17 +264,17 @@ impl PadHome {
         }
         let games = self.games();
         let window = self.model.art_window(games);
-        let mut want: Vec<(Game, ArtKind)> = window
-            .iter()
-            .map(|&i| (games[i].clone(), ArtKind::Cover))
-            .collect();
-        if self.model.page == Page::Home
-            && let Some(g) = self.model.focused(games)
-        {
-            want.push((g.clone(), ArtKind::Hero));
+        let cover = self.cover_key();
+        let mut want: Vec<(Game, ArtKey)> = window.iter().map(|&i| (games[i].clone(), cover)).collect();
+        if let Some(g) = self.model.focused(games) {
+            if self.model.page == Page::Home {
+                want.push((g.clone(), ArtKey::Hero));
+            }
+            if self.model.details {
+                want.push((g.clone(), ArtKey::Cover));
+            }
         }
-        let keep: BTreeSet<(GameId, ArtKindKey)> =
-            want.iter().map(|(g, k)| (g.id.clone(), (*k).into())).collect();
+        let keep: BTreeSet<(GameId, ArtKey)> = want.iter().map(|(g, k)| (g.id.clone(), *k)).collect();
         // the heroes of the continue row stay too: moving along it must not flash
         let heroes: BTreeSet<GameId> = if self.model.page == Page::Home {
             window.iter().map(|&i| games[i].id.clone()).collect()
@@ -255,20 +282,17 @@ impl PadHome {
             BTreeSet::new()
         };
         self.art
-            .retain(|k, _| keep.contains(k) || (k.1 == ArtKindKey::Hero && heroes.contains(&k.0)));
+            .retain(|k, _| keep.contains(k) || (k.1 == ArtKey::Hero && heroes.contains(&k.0)));
         let mut tasks = Vec::new();
         for (game, kind) in want {
-            let key = (game.id.clone(), ArtKindKey::from(kind));
+            let key = (game.id.clone(), kind);
             if self.art.contains_key(&key) || self.loading.contains(&key) {
                 continue;
             }
             self.loading.insert(key);
-            let (w, h) = match kind {
-                ArtKind::Cover => COVER,
-                ArtKind::Hero => HERO,
-            };
+            let (w, h) = kind.size();
             let id = game.id.clone();
-            tasks.push(Task::perform(art::load(game, kind, w, h), move |a| {
+            tasks.push(Task::perform(art::load(game, kind.kind(), w, h), move |a| {
                 Message::Art(id.clone(), kind, a)
             }));
         }
@@ -375,7 +399,7 @@ impl PadHome {
             }
         };
         let after_focus = self.model.focused(&self.library.games).map(|g| g.id.clone());
-        if before_focus != after_focus || matches!(nav, Nav::Tab(_) | Nav::X | Nav::Menu) {
+        if before_focus != after_focus || matches!(nav, Nav::Tab(_) | Nav::X | Nav::Menu | Nav::Y) {
             return Task::batch([task, self.want_art()]);
         }
         task
@@ -573,7 +597,7 @@ impl Panel for PadHome {
                 self.want_art()
             }
             Message::Art(id, kind, art) => {
-                let key = (id, ArtKindKey::from(kind));
+                let key = (id, kind);
                 self.loading.remove(&key);
                 if let Some(a) = art {
                     self.art.insert(key, a);

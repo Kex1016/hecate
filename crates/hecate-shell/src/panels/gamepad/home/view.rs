@@ -10,7 +10,7 @@ use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use super::launch::TileState;
 use super::model::{self, COLUMNS, Filter, PAGES, Page, VISIBLE_ROWS};
-use super::{COVER, HERO, Message, PadHome, dither_on};
+use super::{HERO, Message, PadHome, dither_on};
 use crate::core::panel::Ctx;
 use crate::panels::common;
 use crate::services::games::Game;
@@ -59,22 +59,22 @@ fn tile<'a>(
     state: TileState,
     dither: bool,
 ) -> Element<'a, Message> {
+    let (w, h) = home.cover_key().size();
+    let (w, h) = (w as f32, h as f32);
     let art: Element<'a, Message> = match home.cover(&game.id) {
         Some(a) => {
-            let h = if focused || !dither {
+            let h_ = if focused || !dither {
                 a.original.clone()
             } else {
                 a.dithered.clone()
             };
-            image(h)
-                .width(COVER.0 as f32)
-                .height(COVER.1 as f32)
+            image(h_)
+                .width(w)
+                .height(h)
                 .filter_method(image::FilterMethod::Nearest)
                 .into()
         }
-        None => checker(Ink::Overlay, Ink::Surface)
-            .size(COVER.0 as f32, COVER.1 as f32)
-            .into(),
+        None => checker(Ink::Overlay, Ink::Surface).size(w, h).into(),
     };
     let (meta, meta_ink) = match state {
         TileState::Starting => ("starting…".to_owned(), Ink::Gold),
@@ -86,9 +86,9 @@ fn tile<'a>(
         art,
         md(game.title.clone())
             .ink(if focused { Ink::Rose } else { Ink::Text })
-            .width(COVER.0 as f32)
+            .width(w)
             .truncate(),
-        sm(meta).ink(meta_ink).width(COVER.0 as f32).truncate(),
+        sm(meta).ink(meta_ink).width(w).truncate(),
     ]
     .spacing(8.);
     // the kit's focus frame (rose, 3px, `»` outside) goes over the tile's hairline
@@ -260,9 +260,12 @@ fn games_page<'a>(home: &'a PadHome, ctx: &'a Ctx) -> Element<'a, Message> {
             .filter(|&f| f < COLUMNS)
             .unwrap_or(usize::MAX);
         grid = grid.push(covers(home, ctx, &tiles[from..to], focus, |g| {
-            let mut parts = vec![model::source_label(g.id.source).to_owned()];
-            parts.extend(model::playtime(g.playtime));
+            // the chips say the source; the narrow tile keeps play time and size
+            let mut parts: Vec<String> = model::playtime(g.playtime).into_iter().collect();
             parts.extend(model::size(g.size_bytes));
+            if parts.is_empty() {
+                parts.push(model::source_label(g.id.source).to_owned());
+            }
             parts.join(" · ")
         }));
     }
@@ -294,14 +297,15 @@ fn hand_over<'a>(home: &'a PadHome, page: Page) -> Element<'a, Message> {
 
 fn details<'a>(home: &'a PadHome, ctx: &'a Ctx, game: &'a Game) -> Element<'a, Message> {
     let state = home.tile_state(game, ctx);
-    let cover: Element<'a, Message> = match home.cover(&game.id) {
+    let (cw, ch) = super::COVER;
+    let cover: Element<'a, Message> = match home.big_cover(&game.id) {
         Some(a) => image(a.original.clone())
-            .width(COVER.0 as f32)
-            .height(COVER.1 as f32)
+            .width(cw as f32)
+            .height(ch as f32)
             .filter_method(image::FilterMethod::Nearest)
             .into(),
         None => checker(Ink::Overlay, Ink::Surface)
-            .size(COVER.0 as f32, COVER.1 as f32)
+            .size(cw as f32, ch as f32)
             .into(),
     };
     let mut played = vec![];
