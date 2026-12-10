@@ -6,6 +6,9 @@
 //! Do-not-disturb and a fullscreen window on the output (`notifications.silentInFullscreen`)
 //! hold every toast back; held-back notifications wait in the quick panel.
 //!
+//! A notification with the `value` hint (a copy, a download) draws its progress bar under the
+//! body; the app replacing it moves the bar without counting a new unread one.
+//!
 //! Switching `notify` on starts the notification server ([`notifications`]), which takes
 //! `org.freedesktop.Notifications`.
 
@@ -13,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use haiiro_iced::slider::{Job, progress};
 use haiiro_iced::{Ink, Role};
 use haiiro_iced::{InkButton, Pixelate, Toast, Urgency, caption, text, toast_stack};
 use iced::widget::{Column, Space, container, image, mouse_area, row};
@@ -288,6 +292,9 @@ impl Notify {
         if !body.is_empty() {
             t = t.body(clip_body(&body));
         }
+        if let Some(p) = n.progress {
+            t = t.push(progress_bar(p));
+        }
         if let Some(Some(h)) = self.images.get(&n.image) {
             t = t.art(
                 iced::widget::stack![
@@ -333,6 +340,24 @@ impl Notify {
     }
 }
 
+/// The progress bar's height: a 14px code line, 4px, the 10px track.
+const PROGRESS_H: f32 = 18. + 4. + haiiro_iced::slider::TRACK;
+
+/// The kit's Progress for the `value` hint: `progress  42%`, foam `done` at 100.
+pub fn progress_bar<'a, M: 'a>(percent: u8) -> Element<'a, M> {
+    let (word, job) = progress_words(percent);
+    progress(word, format!("{percent}%"), job)
+}
+
+/// The word and the job for a percentage.
+pub fn progress_words(percent: u8) -> (&'static str, Job) {
+    if percent >= 100 {
+        ("done", Job::Done)
+    } else {
+        ("progress", Job::Running(percent as f32 / 100.))
+    }
+}
+
 /// How tall a toast draws: the frame (40px), the title, the body lines, the buttons.
 pub fn toast_height(n: &Notification) -> f32 {
     let body = plain(&n.body);
@@ -345,6 +370,9 @@ pub fn toast_height(n: &Notification) -> f32 {
     let has_art = !n.image.is_empty();
     if has_art {
         h = h.max(40. + 48.);
+    }
+    if n.progress.is_some() {
+        h += PROGRESS_H + 6.;
     }
     let buttons = n.actions.iter().any(|a| a.identifier != "default") || is_critical(n) || is_permission(n);
     if buttons {

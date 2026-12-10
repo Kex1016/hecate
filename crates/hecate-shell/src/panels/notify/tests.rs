@@ -19,6 +19,7 @@ fn note(id: u32, time: i64) -> Notification {
         resident: false,
         claude_request: false,
         urgent: false,
+        progress: None,
         expires: None,
         live: true,
     }
@@ -118,4 +119,16 @@ fn taller_with_body_and_buttons() {
         text: "reply".into(),
     }];
     assert!(toast_height(&with) > toast_height(&plain_one));
+}
+
+#[test]
+fn progress_adds_a_bar() {
+    let plain = note(1, 0);
+    let mut copying = note(2, 0);
+    copying.progress = Some(40);
+    assert_eq!(toast_height(&copying), toast_height(&plain) + PROGRESS_H + 6.);
+    assert!(
+        matches!(progress_words(40), ("progress", haiiro_iced::Job::Running(f)) if (f - 0.4).abs() < 1e-6)
+    );
+    assert!(matches!(progress_words(100), ("done", haiiro_iced::Job::Done)));
 }

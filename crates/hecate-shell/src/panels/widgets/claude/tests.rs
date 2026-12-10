@@ -170,6 +170,7 @@ fn only_what_arrived_while_locked_and_was_not_cleared_is_missed() {
         resident: false,
         claude_request: false,
         urgent: false,
+        progress: None,
         expires: None,
         live: false,
     };

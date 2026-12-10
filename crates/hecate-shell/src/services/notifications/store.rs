@@ -103,6 +103,8 @@ pub struct Notification {
     pub claude_request: bool,
     /// Never times out and never gets through do-not-disturb (see [`is_urgent`]).
     pub urgent: bool,
+    /// The `value` hint, 0 to 100: how far a copy or download has got.
+    pub progress: Option<u8>,
     /// When its popup times out, ms since the epoch.
     pub expires: Option<i64>,
     /// Still tracked by the server: its actions can be invoked. False for ones from the file.
@@ -126,6 +128,8 @@ pub struct Incoming {
     pub transient: bool,
     pub resident: bool,
     pub claude_request: bool,
+    /// The `value` hint, 0 to 100.
+    pub progress: Option<u8>,
     /// ms; -1 the server's choice, 0 never.
     pub expire_timeout: i32,
 }
@@ -198,9 +202,12 @@ impl Store {
         let replacing = (n.replaces_id != 0)
             .then(|| self.list.iter().position(|o| o.id == n.replaces_id && o.live))
             .flatten();
-        let id = match replacing {
-            Some(i) => self.list.remove(i).id,
-            None => self.take_id(),
+        let (id, was_popup) = match replacing {
+            Some(i) => {
+                let old = self.list.remove(i);
+                (old.id, old.popup)
+            }
+            None => (self.take_id(), false),
         };
         let has_default_action = n.actions.iter().any(|a| a.identifier == "default");
         let mut notification = Notification {
@@ -225,6 +232,7 @@ impl Store {
             resident: n.resident,
             claude_request: n.claude_request,
             urgent,
+            progress: n.progress,
             expires: None,
             live: true,
         };
@@ -238,7 +246,10 @@ impl Store {
                 };
                 notification.expires = Some(now + ms);
             }
-            self.unread += 1;
+            // a copy or download moving its bar is the same message, not a new one
+            if !(was_popup && n.progress.is_some()) {
+                self.unread += 1;
+            }
         }
         self.list.push(notification);
         id
@@ -420,6 +431,7 @@ pub fn parse(text: &str) -> Vec<Notification> {
             resident: false,
             claude_request: false,
             urgent: false,
+            progress: None,
             expires: None,
             live: false,
         })
