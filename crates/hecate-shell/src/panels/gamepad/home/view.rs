@@ -16,6 +16,8 @@ use crate::panels::common;
 use crate::services::games::Game;
 
 const WINDOW: (f32, f32) = (1600., 860.);
+/// The window less its padding, the tab row, the hint strip and the gaps between them.
+const PAGE_HEIGHT: f32 = WINDOW.1 - 40. - 40. - 32. - 2. * 20. - 28.;
 const TILE_PAD: f32 = 16.;
 /// Gap between covers, and the room left of the row for the focused tile's `»` (the board's).
 const GAP: f32 = 24.;
@@ -358,7 +360,9 @@ pub fn view<'a>(home: &'a PadHome, ctx: &'a Ctx) -> Element<'a, Message> {
         .gap(20.)
         .padding(Padding::from([20., 40.]))
         .push(tabs(m.page))
-        .push(container(page).height(Length::Fill))
+        // the frame's column doesn't hand Fill down, so the page gets what is left of the
+        // window by number: the hint strip stays at the foot, as on the board
+        .push(container(page).height(PAGE_HEIGHT))
         .push(
             row![
                 hints(home, foot),
