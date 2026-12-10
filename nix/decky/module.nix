@@ -49,6 +49,20 @@ in
       description = "Where Decky keeps plugins (`plugins/`), their settings, data and logs.";
     };
 
+    allowedUsers = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [ "alice" ];
+      description = ''
+        Who may connect to Decky's port (127.0.0.1:1337) and Steam's CEF debugging port
+        (127.0.0.1:8080), besides root: the account that runs Steam. Anyone who reaches Decky's
+        port can install a root plugin without a click (its `/auth/token` answers anyone), so
+        this is what keeps other local users and services from becoming root through it. An
+        nftables table of its own (`inet hecate-decky`) rejects every other user's connection,
+        whichever firewall the system uses. `null`: no restriction (as on a Deck).
+      '';
+    };
+
     cefDebugging = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -96,7 +110,11 @@ in
         systemd.services.decky-loader = {
           description = "Decky Loader (Steam UI plugin loader)";
           wantedBy = [ "multi-user.target" ];
-          after = [ "network.target" ];
+          after = [
+            "network.target"
+          ]
+          ++ lib.optional (cfg.allowedUsers != null) "decky-loader-access.service";
+          requires = lib.optional (cfg.allowedUsers != null) "decky-loader-access.service";
           # Decky's own "restart" and "shut down" buttons call `systemctl ... plugin_loader`.
           aliases = [ "plugin_loader.service" ];
 
@@ -119,7 +137,10 @@ in
 
           preStart = ''
             mkdir -p ${lib.escapeShellArg "${cfg.stateDir}/plugins"}
-            chown -R ${lib.escapeShellArg "${cfg.user}:"} ${lib.escapeShellArg cfg.stateDir}
+            # Not recursive: Decky keeps root plugins, every plugin.json and plugins/ itself
+            # root-owned (it chowns plugins/ to root at start) so the plugin user can't edit code
+            # that runs as root; it chowns what it installs itself.
+            chown ${lib.escapeShellArg "${cfg.user}:"} ${lib.escapeShellArg cfg.stateDir}
           '';
 
           serviceConfig = {
@@ -133,6 +154,41 @@ in
             TimeoutStopSec = 45;
           };
         };
+
+        # Only root and allowedUsers may open a connection to Decky's or Steam's debugging port.
+        # A table of its own, loaded by its own unit, so it works with either firewall and
+        # names resolve at load time (uids may be assigned at activation).
+        systemd.services.decky-loader-access = lib.mkIf (cfg.allowedUsers != null) (
+          let
+            users = lib.concatStringsSep ", " ([ "root" ] ++ cfg.allowedUsers);
+            rules = pkgs.writeText "hecate-decky.nft" ''
+              table inet hecate-decky {
+                chain output {
+                  type filter hook output priority filter; policy accept;
+                  oifname "lo" tcp dport { 1337, 8080 } ct state new meta skuid != { ${users} } counter reject with tcp reset
+                }
+              }
+            '';
+          in
+          {
+            description = "Who may reach Decky's and Steam's debugging ports";
+            wantedBy = [ "multi-user.target" ];
+            before = [ "decky-loader.service" ];
+            # nftables.service with flushRuleset would drop this table: load it again after.
+            partOf = lib.optional config.networking.nftables.enable "nftables.service";
+            after = [
+              "nftables.service"
+              "firewall.service"
+            ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStartPre = "-${pkgs.nftables}/bin/nft delete table inet hecate-decky";
+              ExecStart = "${pkgs.nftables}/bin/nft -f ${rules}";
+              ExecStop = "${pkgs.nftables}/bin/nft delete table inet hecate-decky";
+            };
+          }
+        );
 
         systemd.tmpfiles.settings.decky-loader.${cfg.stateDir}.d = {
           user = cfg.user;

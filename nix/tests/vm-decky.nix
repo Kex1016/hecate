@@ -53,11 +53,15 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     {
       imports = [ self.nixosModules.default ];
-      programs.hecate.gaming.decky.enable = true;
+      programs.hecate.gaming.decky = {
+        enable = true;
+        allowedUsers = [ "alice" ];
+      };
       users.users.alice = {
         isNormalUser = true;
         uid = 1000;
       };
+      users.users.bob.isNormalUser = true;
       environment.systemPackages = [ pkgs.curl ];
       systemd.services.cef-stand-in = {
         wantedBy = [ "multi-user.target" ];
@@ -80,6 +84,14 @@ pkgs.testers.runNixOSTest {
         token = machine.succeed("curl -sf http://127.0.0.1:1337/auth/token").strip()
         assert len(token) > 10, token
 
+    with subtest("only root and allowedUsers reach the ports"):
+        machine.succeed("curl -sf http://127.0.0.1:1337/auth/token")
+        machine.succeed("su alice -c 'curl -sf http://127.0.0.1:1337/auth/token'")
+        machine.succeed("su alice -c 'curl -sf http://127.0.0.1:8080/json'")
+        machine.fail("su bob -c 'curl -sf --max-time 5 http://127.0.0.1:1337/auth/token'")
+        machine.fail("su bob -c 'curl -sf --max-time 5 http://127.0.0.1:8080/json'")
+        machine.fail("su -s /bin/sh decky -c 'curl -sf --max-time 5 http://127.0.0.1:1337/auth/token'")
+
     with subtest("runs as root, state dir owned by the decky user"):
         machine.succeed("test \"$(systemctl show -P MainPID decky-loader | xargs ps -o user= -p)\" = root")
         machine.succeed("test \"$(stat -c %U /var/lib/decky-loader)\" = decky")
@@ -96,10 +108,19 @@ pkgs.testers.runNixOSTest {
             "cat /var/lib/decky-loader/data/hecate-test/whoami | grep -qx 'decky /var/lib/decky-loader'",
             timeout=300,
         )
-        machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins/hecate-test/main.py)\" = decky")
 
     with subtest("its updater can't rewrite units"):
         machine.succeed("systemctl show -P Environment decky-loader | grep -q KEEP_SYSTEMD_SERVICE=1")
+
+    with subtest("a restart leaves root-owned plugin files root's"):
+        machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins/hecate-test/plugin.json)\" = root")
+        machine.succeed("touch /var/lib/decky-loader/plugins/hecate-test/root-file")
+        machine.succeed("systemctl restart decky-loader")
+        machine.wait_for_open_port(1337)
+        machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins/hecate-test/plugin.json)\" = root")
+        machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins/hecate-test/root-file)\" = root")
+        machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins)\" = root")
+        machine.succeed("test \"$(stat -c %U /var/lib/decky-loader)\" = decky")
 
     with subtest("stopping it stops the plugins"):
         machine.succeed("systemctl stop decky-loader")
