@@ -179,6 +179,8 @@
           # The shell end to end: every panel driven and screenshotted (TCG: slow).
           vm-native-shell = import ./nix/tests/vm-native-shell.nix { inherit self pkgs; };
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
+          # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
+          vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
         }
       );
 
