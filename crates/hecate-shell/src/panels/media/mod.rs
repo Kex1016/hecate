@@ -5,6 +5,7 @@
 //! another by hand. `e` opens the equalizer beside it.
 
 pub mod art;
+pub mod pad;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,9 +22,12 @@ use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
 };
 use crate::ipc::Checked;
+use crate::panels::pad as pp;
 use crate::panels::quick::support;
 use crate::services::mpris::{self, Command, Loop, Mpris, Player};
 use crate::services::{self, Handle};
+use haiiro_iced::pad as kit;
+use std::time::Instant;
 
 /// Room around the window for the notch label and the pixelate cells.
 const PAD: f32 = 12.;
@@ -50,6 +54,13 @@ pub enum Message {
     /// The seek slider moves (seconds).
     Seek(f32),
     SeekEnd,
+    // pad mode (plan part 5)
+    /// LT/RT on the seek bar: this many seconds.
+    PadSeek(i64),
+    Pad(kit::Input),
+    PadTick(Instant),
+    PadEvent(kit::Event),
+    Gamepad(Arc<crate::services::gamepad::State>),
 }
 
 #[derive(Default)]
@@ -63,6 +74,7 @@ pub struct Media {
     art: Option<(String, image::Handle)>,
     art_wanted: String,
     seeking: Option<f32>,
+    pub(crate) pad: kit::Pad,
 }
 
 impl Media {
@@ -81,6 +93,9 @@ impl Media {
                 Handle::<services::notifications::Notifications>::get()
                     .send(services::notifications::Command::TimeoutAll);
             }
+            self.pad.release_all();
+            // the surface has no widget tree yet for a focus operation: start on play/pause
+            self.pad.set_focus(Some(pad::PLAY.into()));
             return Task::batch([self.want_art(), self.send(Command::RefreshPositions)]);
         }
         Task::none()
@@ -136,6 +151,21 @@ impl Media {
         self.send(Command::Pick(Some(
             players[(i + 1) % players.len()].bus_name.clone(),
         )))
+    }
+
+    /// The pad's commands: LB/RB switch players, B closes.
+    fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let mut rest = Vec::new();
+        for cmd in cmds {
+            match cmd {
+                kit::Cmd::Tab(_) => tasks.push(self.next_player()),
+                kit::Cmd::B => tasks.push(Task::done(Message::Close)),
+                c => rest.push(c),
+            }
+        }
+        tasks.push(pp::handle(&self.pad, rest, Message::PadEvent, |_| None));
+        Task::batch(tasks)
     }
 
     fn key(&mut self, key: Key, modifiers: keyboard::Modifiers, captured: bool) -> Task<Message> {
@@ -196,9 +226,27 @@ impl Panel for Media {
         "media"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        // pad mode bookkeeping (the core asks for surfaces after every message): the pad
+        // bar's crumb
+        pp::set_open("media", kit::Icon::Media, self.open);
         if !self.mapped {
             return vec![];
+        }
+        if pp::on(ctx) {
+            let keyboard = if self.open {
+                KeyboardInteractivity::Exclusive
+            } else {
+                KeyboardInteractivity::None
+            };
+            return vec![
+                Surface::layer(
+                    "main",
+                    On::Focused,
+                    crate::panels::common::fullscreen(Layer::Top, keyboard, pp::bar_height(ctx) as i32),
+                )
+                .namespace("mediaControls"),
+            ];
         }
         vec![
             Surface::layer(
@@ -229,6 +277,9 @@ impl Panel for Media {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if pp::on(ctx) {
+            return pad::view(self, ctx);
+        }
         let window = Pixelate::new(self.window(), self.open)
             .reduced_motion(ctx.config.motion.reduced)
             .on_closed(Message::Closed);
@@ -238,9 +289,28 @@ impl Panel for Media {
             .into()
     }
 
-    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Nop => {}
+            Message::PadSeek(s) => return self.seek_by(s),
+            Message::Pad(input) => {
+                if !self.open {
+                    return Task::none();
+                }
+                let cmds = self.pad.input(input, Instant::now());
+                return self.pad_cmds(cmds);
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                return self.pad_cmds(cmds);
+            }
+            Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
+            Message::Gamepad(_) => {
+                if self.open && pp::on(ctx) {
+                    return kit::ensure_focus(&self.pad, Message::PadEvent);
+                }
+                self.pad.release_all();
+            }
             Message::State(s) => {
                 self.state = s;
                 self.now_ms = support::now_ms();
@@ -297,10 +367,17 @@ impl Panel for Media {
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        let gamepad = Subscription::batch([
+            pp::watch(ctx).map(Message::Gamepad),
+            pp::input(ctx, self.open).map(Message::Pad),
+        ]);
         if !self.mapped {
-            return Subscription::none();
+            return gamepad;
         }
-        let mut subs = vec![services::watch::<Mpris>(ctx).map(Message::State)];
+        let mut subs = vec![services::watch::<Mpris>(ctx).map(Message::State), gamepad];
+        if self.open {
+            subs.push(self.pad.subscription().map(Message::PadTick));
+        }
         if self.open {
             subs.push(event::listen_with(focus));
             if self.active().is_some_and(Player::is_playing) {

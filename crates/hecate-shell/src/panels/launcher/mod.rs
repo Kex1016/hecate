@@ -9,6 +9,7 @@
 
 pub mod apps;
 pub mod matching;
+pub mod pad;
 pub mod sources;
 mod view;
 
@@ -23,9 +24,12 @@ use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::panels::common;
+use crate::panels::pad as pp;
 use apps::App;
+use haiiro_iced::pad as kit;
 use matching::Mode;
 use sources::{Act, FileHit, Inputs};
+use std::time::Instant;
 
 /// The field's widget id.
 pub const FIELD: &str = "launcher-field";
@@ -56,6 +60,15 @@ pub enum Message {
     Translated(String, String),
     FileHits(String, Vec<FileHit>),
     Scrolled(f32, f32),
+    // pad mode (plan part 5, part 9)
+    Pad(kit::Input),
+    PadTick(Instant),
+    PadEvent(kit::Event),
+    /// A or Y: the caret back into the field.
+    PadField,
+    /// B or Escape in the field: leave it for the results.
+    PadLeaveField,
+    Gamepad(Arc<crate::services::gamepad::State>),
 }
 
 #[derive(Default)]
@@ -72,6 +85,7 @@ pub struct Launcher {
     edited: bool,
     /// The list's scroll offset and height, to keep the selection in view.
     scroll: (f32, f32),
+    pub(crate) pad: kit::Pad,
 }
 
 impl Launcher {
@@ -126,6 +140,9 @@ impl Launcher {
         self.open = true;
         self.mapped = true;
         let mut tasks = vec![self.set_query(query), common::focus(FIELD)];
+        // pad mode opens with the caret in the field (the board)
+        self.pad.release_all();
+        self.pad.set_focus(Some(pad::FIELD_ID.into()));
         if opening {
             tasks.push(load_apps());
             tasks.push(load_clips());
@@ -305,6 +322,10 @@ impl Launcher {
         if !self.open {
             return Task::none();
         }
+        // pad mode: Escape leaves the field first (the board), then closes
+        if pp::on(ctx) && matches!(key, Key::Named(Named::Escape)) && pad::typing(self) {
+            return self.leave_field();
+        }
         let edited = std::mem::take(&mut self.edited);
         let grid = self.grid_mode();
         let groups = self.groups();
@@ -352,6 +373,26 @@ impl Launcher {
             }
             _ => Task::none(),
         }
+    }
+
+    /// The pad's commands: B leaves the field, then closes; Y puts the caret back.
+    fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
+        let typing = pad::typing(self);
+        pp::handle(&self.pad, cmds, Message::PadEvent, move |cmd| match cmd {
+            kit::Cmd::B if typing => Some(Message::PadLeaveField),
+            kit::Cmd::B => Some(Message::Close),
+            kit::Cmd::Y => Some(Message::PadField),
+            _ => None,
+        })
+    }
+
+    /// Out of the field: the pad focus goes to the first result and the field lets go of the
+    /// keyboard, so a key typed now leaves gamepad mode.
+    fn leave_field(&mut self) -> Task<Message> {
+        let groups = self.groups();
+        let first = sources::flatten(&groups).iter().position(|(_, r)| !r.placeholder);
+        self.pad.set_focus(first.map(pad::row_id));
+        unfocus_field()
     }
 
     fn toggle_pin(&mut self, entry: &str) {
@@ -405,6 +446,11 @@ impl Launcher {
 }
 
 /// `msg` after `delay`.
+/// Takes the keyboard caret out of every field.
+fn unfocus_field() -> Task<Message> {
+    iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+}
+
 fn later(delay: Duration, msg: Message) -> Task<Message> {
     Task::perform(common::sleep(delay), move |_| msg.clone())
 }
@@ -581,7 +627,11 @@ impl Panel for Launcher {
         "launcher"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        // pad mode bookkeeping (the core asks for surfaces after every message): the pad
+        // bar's crumb, and part 9's text field that keeps gamepad mode on
+        pp::set_open("launcher", kit::Icon::Search, self.open);
+        pp::set_typing("launcher", pad::typing(self) && pp::on(ctx));
         if !self.mapped {
             return vec![];
         }
@@ -598,6 +648,9 @@ impl Panel for Launcher {
     }
 
     fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if pp::on(ctx) {
+            return pad::view(self, ctx);
+        }
         view::view(self, surface, ctx)
     }
 
@@ -610,6 +663,39 @@ impl Panel for Launcher {
                 Task::none()
             }
             Message::Activate(i, alt) => self.activate(i, alt, ctx),
+            Message::Pad(input) => {
+                if !self.open {
+                    return Task::none();
+                }
+                let cmds = self.pad.input(input, Instant::now());
+                self.pad_cmds(cmds)
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                self.pad_cmds(cmds)
+            }
+            Message::PadEvent(e) => {
+                let was = pad::typing(self);
+                self.pad.apply(e, Instant::now());
+                if let Some(i) = self.pad.focused().and_then(pad::row_index) {
+                    self.selected = i;
+                }
+                if was && !pad::typing(self) {
+                    return unfocus_field();
+                }
+                Task::none()
+            }
+            Message::PadField => {
+                self.pad.set_focus(Some(pad::FIELD_ID.into()));
+                common::focus(FIELD)
+            }
+            Message::PadLeaveField => self.leave_field(),
+            Message::Gamepad(_) => {
+                if !(self.open && pp::on(ctx)) {
+                    self.pad.release_all();
+                }
+                Task::none()
+            }
             Message::Close => self.close(),
             Message::Closed => {
                 if !self.open {
@@ -675,6 +761,18 @@ impl Panel for Launcher {
             _ => {}
         }
         Task::none()
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        let gamepad = Subscription::batch([
+            pp::watch(ctx).map(Message::Gamepad),
+            pp::input(ctx, self.open).map(Message::Pad),
+        ]);
+        if self.open {
+            Subscription::batch([gamepad, self.pad.subscription().map(Message::PadTick)])
+        } else {
+            gamepad
+        }
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
