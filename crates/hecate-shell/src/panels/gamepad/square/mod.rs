@@ -202,7 +202,9 @@ pub fn run(action: &str) {
     match action {
         "home" => home::post(home::Request::Open),
         "launcher" => shell(&["search", "open"]),
-        "quick" | "notifications" => shell(&["sidebarRight", "open"]),
+        "quick" => shell(&["sidebarRight", "open"]),
+        // G6's pad notifications list
+        "notifications" => shell(&["shortcut", "trigger", "notificationsOpen"]),
         "media" => shell(&["mediaControls", "open"]),
         "screenshot" => shell(&["region", "screenshot"]),
         "session" => shell(&["session", "open"]),
@@ -355,6 +357,8 @@ fn view<'a>(s: &'a PadSquare, ctx: &'a Ctx) -> Element<'a, Message> {
     }
     let frame = Frame::new()
         .label("hecate: ~/summon")
+        // three 200 px cells, two 12 px gaps, 24 px padding each side
+        .width(3. * 200. + 2. * 12. + 2. * 24. + 10.)
         .padding(24.)
         .push(grid)
         .foot(pad::hints(
