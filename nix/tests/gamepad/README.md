@@ -48,7 +48,7 @@ listed so those tasks can build to it (or say what they built instead):
 | square menu | G5 | Hold View+Menu: the 3x3 grid; stick to a cell, release opens it; centre cancels | Cell config in the shell config |
 | shell menu over a game | G7 | View+Menu over the game opens the shell menu; while open the game's log gets no events (EVIOCGRAB); B closes it and events reach the game again; the same with the shell killed (`kill -9`) and with the pad unplugged while the menu is open: the game reads the pad afterwards | The menu's namespace |
 | game exits | G1 | Stopping the game: the next pad press enters pad mode | – |
-| leave pad mode | G1, G6 | A key press leaves pad mode; typing in the launcher's search field keeps it | hecate's e2e key FIFO (`HECATE_E2E_KEYS`, as in `vm-native-shell.nix`) |
+| leave pad mode | G1, G2, G6 | A key press leaves pad mode; typing in the launcher's search field keeps it | hecate's e2e key FIFO (`HECATE_E2E_KEYS`, as in `vm-native-shell.nix`) |
 | pad layouts | G6 | A screenshot of every panel's pad layout (bar, launcher, quick panel, notifications, media, session menu, settings pages) | Each panel's namespace, as in `vm-native-shell.nix` |
 | budgets | G1, G5 | Pad press to frame ≤ 50 ms (D-pad on the home); the shell's owner scan ≤ 5 ms; home opens ≤ 150 ms with art cached (second open) | Press to frame: the marks file joined with the shell's `WAYLAND_DEBUG` commits on the pad layer, N16's `parse.py` way. Owner scan: the shell logs each scan's duration at debug level (or `msg gamepad state` carries the last one) |
 

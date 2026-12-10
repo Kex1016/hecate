@@ -29,6 +29,8 @@ let
   withHome = withShell && has "panels/gamepad/home";
   withSquare = withShell && has "panels/gamepad/square";
   withMenu = withShell && has "panels/gamepad/menu";
+  # G2: hecate reports keyboard and pointer activity, which is how a key press leaves pad mode.
+  withActivity = withShell && builtins.pathExists ../../crates/hecate/src/ipc/activity.rs;
   py = b: if b then "True" else "False";
   shell = self.packages.${system}.hecate-shell;
   # No idle lock, screen-off or suspend in the middle of a slow run; no desktop widgets.
@@ -153,7 +155,8 @@ pkgs.testers.runNixOSTest {
     OWNER = "${fakes}/libexec/owner.py"
     KEYS = "${./native-shell/keys.py}"
     SHELL, HOME, SQUARE, MENU = ${py withShell}, ${py withHome}, ${py withSquare}, ${py withMenu}
-    print(f"shell steps: gamepad service {SHELL}, home {HOME}, square menu {SQUARE}, shell menu {MENU}")
+    ACTIVITY = ${py withActivity}
+    print(f"shell steps: gamepad service {SHELL}, home {HOME}, square menu {SQUARE}, shell menu {MENU}, input activity {ACTIVITY}")
     failures, notes, budgets = [], [], {}
     t0 = time.monotonic()
 
@@ -633,7 +636,8 @@ pkgs.testers.runNixOSTest {
             wait_mode("desktop")
             shot("desktop-after-key")
 
-        step("leave-pad-mode", leave_pad_mode)
+        if ACTIVITY:
+            step("leave-pad-mode", leave_pad_mode)
 
     if SHELL:
         sh("journalctl --user -u hecate-shell-gamepad --no-pager -o short-monotonic > /tmp/out/shell-journal.txt || true")
