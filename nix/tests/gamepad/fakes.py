@@ -10,6 +10,8 @@ started as, which is what an owner check sees in /proc/<pid>/comm):
                  game the fixture says (native: a fake-game window with app id
                  `fake-game-<appid>`; proton: a `gamescope` window whose fake-game holds
                  nothing and whose winedevice.exe holds Steam's virtual pad).
+  hecate-steam   G9's launcher as the controller home calls it (`hecate-steam --run <appid>`):
+                 logs the call and hands the game to `steam steam://rungameid/<appid>`.
   winedevice.exe Wine's service process: holds Steam's virtual pad with the app id in its
                  environment, as G0 found on David's PC.
 
@@ -102,7 +104,19 @@ def arg(flag, default=None):
 
 def main():
     me = os.path.basename(sys.argv[0])
+    # The interpreter's wrapper execs python again, so comm says python: name it ourselves
+    # (PR_SET_NAME, 15 bytes), as the real program's comm would be.
+    import ctypes
+
+    ctypes.CDLL(None).prctl(15, me.encode()[:15], 0, 0, 0)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if me == "hecate-steam":
+        appid = arg("--run")
+        log("hecate-steam.log", " ".join(sys.argv[1:]))
+        if appid:
+            here = os.path.dirname(os.path.abspath(sys.argv[0]))
+            os.execv(f"{here}/steam", ["steam", f"steam://rungameid/{appid}"])
+        return
     if me == "winedevice.exe":
         appid = os.environ.get("SteamAppId", "0")
         hold(arg("--pads", "28de:11ff").split(","), f"winedevice-{appid}.log")
@@ -122,7 +136,9 @@ def main():
                    f"{here}/winedevice.exe & exec {here}/fake-game --no-pad"]
         else:
             cmd = ["foot", "--app-id", f"fake-game-{appid}", "-e", f"{here}/fake-game"]
-        subprocess.Popen(cmd, env=env, start_new_session=True)
+        # Nothing inherited: the caller (a test's `su`) waits for its output to close.
+        quiet = subprocess.DEVNULL
+        subprocess.Popen(cmd, env=env, start_new_session=True, stdin=quiet, stdout=quiet, stderr=quiet)
     else:  # fake-game
         appid = os.environ.get("SteamAppId") or str(os.getpid())
         if "--no-pad" in sys.argv:

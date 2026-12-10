@@ -4,11 +4,11 @@
 # winedevice.exe, and a Steam folder from a fixture (VDF files, a binary shortcuts.vdf,
 # placeholder art). What each part is: gamepad/README.md.
 #
-# Today it checks the harness against hecate and the plan's owner rules (gamepad/owner.py, the
-# oracle G1's owner check is compared with) and measures the owner-scan budget. The shell's
-# steps (pad mode, controller home, launch, shell menu over a game, leaving pad mode, the pad
-# layouts' screenshots, press-to-frame and home-open budgets) join as G1 to G7 land: the list,
-# and what each needs from the shell, is in gamepad/README.md.
+# The harness steps check the stand-ins against hecate and the plan's owner rules
+# (gamepad/owner.py, the oracle the shell's owner check is compared with) and measure the
+# owner-scan budget. The shell's steps join by themselves as the pad wave lands: each is on
+# when the source it drives is in the tree (G1's gamepad service, G5's controller home and
+# square menu, G7's shell menu). gamepad/README.md lists every step and what it needs.
 #
 # With KVM: `nix build .#checks.x86_64-linux.vm-gamepad` (results in result/). Without KVM:
 # build `.#checks.x86_64-linux.vm-gamepad.driver` and run
@@ -22,6 +22,26 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   hecate = import ./e2e-hecate.nix { inherit (self.packages.${system}) hecate; };
 
+  # The pad wave's parts, on once their source is in the tree.
+  shellSrc = ../../crates/hecate-shell/src;
+  has = path: builtins.pathExists (shellSrc + "/${path}");
+  withShell = has "services/gamepad";
+  withHome = withShell && has "panels/gamepad/home";
+  withSquare = withShell && has "panels/gamepad/square";
+  withMenu = withShell && has "panels/gamepad/menu";
+  py = b: if b then "True" else "False";
+  shell = self.packages.${system}.hecate-shell;
+  # No idle lock, screen-off or suspend in the middle of a slow run; no desktop widgets.
+  shellConfig = pkgs.writeText "gamepad-shell-config.json" (
+    builtins.toJSON {
+      hyprland.idle = {
+        lock = 0;
+        screenOff = 0;
+        suspend = 0;
+      };
+    }
+  );
+
   python = pkgs.python3.withPackages (p: [ p.evdev ]);
   steamFixture = pkgs.runCommand "hecate-gamepad-steam-fixture" {
     nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pillow ])) ];
@@ -33,19 +53,27 @@ let
     cp ${./gamepad/owner.py} $out/libexec/owner.py
     sed -i '1i #!${python}/bin/python3' $out/libexec/fakes.py
     chmod +x $out/libexec/fakes.py
-    for name in fake-game steam winedevice.exe; do
+    for name in fake-game steam hecate-steam winedevice.exe; do
       ln -s $out/libexec/fakes.py "$out/bin/$name"
     done
   '';
 
   toml = pkgs.formats.toml { };
-  hecateConfig = toml.generate "hecate-gamepad.toml" {
-    general.background_color = "#191724";
-    splash.enable = false;
-    animations.enable = false;
-    background.blobs.enable = false;
-    blur.enable = false;
-  };
+  hecateConfig = toml.generate "hecate-gamepad.toml" (
+    {
+      general.background_color = "#191724";
+      splash.enable = false;
+      animations.enable = false;
+      background.blobs.enable = false;
+      blur.enable = false;
+    }
+    // lib.optionalAttrs withShell {
+      shell_binds = import ../shell-binds.nix { inherit shell; };
+      layer_rules = lib.filter (rule: removeAttrs rule [ "match" ] != { }) (
+        map (rule: removeAttrs rule [ "animation" ]) (import ../shell-layer-rules.nix)
+      );
+    }
+  );
 in
 pkgs.testers.runNixOSTest {
   name = "hecate-vm-gamepad";
@@ -77,7 +105,8 @@ pkgs.testers.runNixOSTest {
         pkgs.foot
         pkgs.grim
         pkgs.jq
-      ];
+      ]
+      ++ lib.optional withShell shell;
       # The test's uinput 360 pad counts as a real pad (uinput devices are all under
       # /devices/virtual/, where only Steam's count): G1's switch, which owner.py honours too.
       environment.variables.HECATE_TEST_PADS = "1";
@@ -93,9 +122,26 @@ pkgs.testers.runNixOSTest {
           HECATE_E2E_RENDER = "1";
           HECATE_E2E_OUTPUTS = "1";
           HECATE_E2E_SIZE = "1920x1080";
+          HECATE_E2E_KEYS = "/run/user/1000/e2e-keys";
           LIBGL_ALWAYS_SOFTWARE = "1";
         };
-        serviceConfig.ExecStart = "${hecate}/bin/hecate --backend headless";
+        serviceConfig = {
+          ExecStartPre = "${pkgs.bash}/bin/sh -c 'rm -f /run/user/1000/e2e-keys; ${pkgs.coreutils}/bin/mkfifo -m 600 /run/user/1000/e2e-keys'";
+          ExecStart = "${hecate}/bin/hecate --backend headless";
+        };
+      };
+      systemd.user.services.hecate-shell-gamepad = lib.mkIf withShell {
+        description = "hecate-shell (native, for the gamepad test)";
+        environment = {
+          # The stand-ins first: the home launches through `hecate-steam`.
+          PATH = lib.mkForce "${fakes}/bin:/run/wrappers/bin:/run/current-system/sw/bin";
+          HECATE_TEST_PADS = "1";
+          HECATE_SHELL_LOG = "info";
+          GAMEPAD_TEST_DIR = "/tmp/gamepad";
+          LIBGL_ALWAYS_SOFTWARE = "1";
+          RUST_BACKTRACE = "1";
+        };
+        serviceConfig.ExecStart = "${shell}/bin/hecate-shell";
       };
     };
 
@@ -105,6 +151,9 @@ pkgs.testers.runNixOSTest {
     import time
 
     OWNER = "${fakes}/libexec/owner.py"
+    KEYS = "${./native-shell/keys.py}"
+    SHELL, HOME, SQUARE, MENU = ${py withShell}, ${py withHome}, ${py withSquare}, ${py withMenu}
+    print(f"shell steps: gamepad service {SHELL}, home {HOME}, square menu {SQUARE}, shell menu {MENU}")
     failures, notes, budgets = [], [], {}
     t0 = time.monotonic()
 
@@ -155,8 +204,77 @@ pkgs.testers.runNixOSTest {
             assert time.monotonic() < deadline, f"{app_id} never focused (focused: {w and w.get('app_id')})"
             time.sleep(2)
 
-    def shot(name):
-        sh(f"grim -l 1 /tmp/out/shots/{name}.png")
+    def shot(name, settle=3, timeout=300):
+        """A screenshot once the output has held still for `settle` seconds (TCG: a panel is
+        mapped long before it is drawn)."""
+        path = f"/tmp/out/shots/{name}.png"
+        deadline, prev = time.monotonic() + timeout, None
+        while True:
+            h = sh(f"grim -l 1 {path} && md5sum < {path}").split()[0]
+            if h == prev or time.monotonic() > deadline:
+                return path
+            prev = h
+            time.sleep(settle)
+
+    # --- the shell (G1 on) -----------------------------------------------------------------
+    def layers():
+        return json.loads(sh("hecate msg --json layers"))
+
+    def wait_layer(ns, timeout=300, gone=False):
+        deadline = time.monotonic() + timeout
+        while True:
+            ls = layers()
+            if any(l.get("namespace") == ns for l in ls) != gone:
+                return
+            assert time.monotonic() < deadline, f"layer {ns} {'still mapped' if gone else 'never mapped'} after {timeout}s: {[l.get('namespace') for l in ls]}"
+            time.sleep(1)
+
+    def msg(*args, tries=6):
+        """`hecate-shell msg`, again while the shell is too busy to answer in its 10 s (TCG)."""
+        cmd = "hecate-shell msg " + " ".join(shlex.quote(a) for a in args)
+        out = ""
+        for _ in range(tries):
+            rc, out = sh(cmd + " 2>&1", check=False)
+            if rc == 0:
+                return out
+            if "no answer" not in out:
+                break
+            time.sleep(5)
+        raise AssertionError(f"{cmd}: {out.strip()}")
+
+    def state(recheck=True):
+        if recheck:
+            msg("gamepad", "recheck")
+        return json.loads(msg("gamepad", "state"))
+
+    def wait_mode(mode, timeout=120):
+        deadline = time.monotonic() + timeout
+        while True:
+            st = state(recheck=False)
+            if st["mode"] == mode:
+                return st
+            assert time.monotonic() < deadline, f"mode never {mode}: {st}"
+            time.sleep(1)
+
+    def agree(focused_pid):
+        """The shell's owner check and the oracle's agree (G1 on)."""
+        if not SHELL:
+            return
+        o = owner(focused=focused_pid)
+        st = state()
+        kind = st["owner"]["kind"]
+        if o["owner"] == "free":
+            assert kind == "free", f"shell says {st['owner']}, oracle free: {o}"
+        else:
+            assert kind == "game", f"shell says {st['owner']}, oracle game {o['game']}: {o}"
+            assert st["owner"]["pid"] == o["game"], f"shell's holder {st['owner']} vs oracle {o['game']}"
+        budgets.setdefault("shell owner check under TCG (us)", []).append(st["last_check_us"])
+
+    def keys(*args):
+        sh(f"python3 {KEYS} /run/user/1000/e2e-keys " + " ".join(shlex.quote(str(a)) for a in args))
+
+    def lines(path):
+        return int(machine.succeed(f"wc -l < {path} 2>/dev/null || echo 0").strip() or 0)
 
     def game_log(appid):
         return sh(f"cat /tmp/gamepad/game-{appid}.log 2>/dev/null || true")
@@ -179,28 +297,30 @@ pkgs.testers.runNixOSTest {
     def pads():
         machine.systemctl("start gamepad-test-pads")
         machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
-        for ids, name in (("045e:028e", "Microsoft X-Box 360 pad"), ("28de:11ff", "Microsoft X-Box 360 pad 0")):
-            vid, pid = ids.split(":")
-            # Each pad: an input device with the ids and name, an event node and a js node.
-            dev = machine.wait_until_succeeds(
-                f"for d in /sys/class/input/input*; do "
-                f"[ \"$(cat $d/id/vendor)\" = {vid} ] && [ \"$(cat $d/id/product)\" = {pid} ] && echo $d; done | head -1 | grep .",
-                timeout=60,
-            ).strip()
-            assert machine.succeed(f"cat {dev}/name").strip() == name, f"{ids}: wrong name"
-            nodes = machine.succeed(f"ls -d {dev}/event* {dev}/js* | xargs -n1 basename").split()
-            assert any(n.startswith("event") for n in nodes) and any(n.startswith("js") for n in nodes), f"{ids}: nodes {nodes}"
-            for n in nodes:
-                # logind's uaccess: alice can read the pad, nobody else is given it.
-                machine.wait_until_succeeds(f"getfacl -p /dev/input/{n} | grep -q '^user:alice:rw'", timeout=60)
-                sh(f"python3 -c 'open(\"/dev/input/{n}\", \"rb\")'")
+        deadline = time.monotonic() + 120
+        while True:
+            o = owner()
+            if sorted(o["pads"].values()) == ["045e:028e", "045e:028e", "28de:11ff", "28de:11ff"]:
+                break
+            assert time.monotonic() < deadline, f"pads: {o['pads']}"
+            time.sleep(2)
+        names = {"045e:028e": "Microsoft X-Box 360 pad", "28de:11ff": "Microsoft X-Box 360 pad 0"}
+        for node, ids in o["pads"].items():
+            n = node.rsplit("/", 1)[1]
+            # Each pad: an event node and a js node, with the name xpad (or Steam) gives it.
+            name = machine.succeed(f"cat /sys/class/input/{n}/device/name").strip()
+            assert name == names[ids], f"{node} ({ids}) is named {name!r}"
+            # logind's uaccess: alice (the seat's session) can read it.
+            machine.wait_until_succeeds(f"getfacl -p {node} | grep -q '^user:alice:rw'", timeout=120)
+            sh(f"python3 -c 'open(\"{node}\", \"rb\")'")
+        for ids in names:
+            kinds = sorted(n.rsplit("/", 1)[1].rstrip("0123456789") for n, i in o["pads"].items() if i == ids)
+            assert kinds == ["event", "js"], f"{ids}: nodes {kinds}"
         props = machine.succeed("udevadm info /dev/input/js0")
         assert "ID_INPUT_JOYSTICK=1" in props, props
-        o = owner()
-        assert sorted(o["pads"].values()) == ["045e:028e", "28de:11ff"], o["pads"]
         # Without the test's allowance the uinput 360 pad is a virtual non-Steam device: ignored.
         o = owner(test_pads=False)
-        assert list(o["pads"].values()) == ["28de:11ff"], o["pads"]
+        assert sorted(o["pads"].values()) == ["28de:11ff", "28de:11ff"], o["pads"]
         assert o["owner"] == "free" and not o["holders"], o
 
     step("pads", pads)
@@ -218,15 +338,85 @@ pkgs.testers.runNixOSTest {
 
     step("steam-client", steam_client)
 
+    if SHELL:
+        def shell_start():
+            sh("mkdir -p ~/.config/illogical-impulse")
+            machine.succeed("install -o alice -m 644 ${shellConfig} /home/alice/.config/illogical-impulse/config.json")
+            sh("systemctl --user start hecate-shell-gamepad")
+            wait_layer("hecate-shell:bar", timeout=900)
+            st = state()
+            assert st["enabled"] and st["mode"] == "desktop", st
+            ids = sorted(f"{p['vendor']}:{p['product']}" for p in st["pads"])
+            assert ids == ["045e:028e", "28de:11ff"], f"the shell's pads: {st['pads']}"
+            agree(None)
+            shot("desktop")
+
+        step("shell-start", shell_start)
+
+        # Nothing focused, a pad press: gamepad mode, and the home opens with it (G5).
+        def enter_pad_mode():
+            pad("tap 360 a")
+            st = wait_mode("pad")
+            if HOME:
+                wait_layer("hecate-shell:padHome")
+                shot("pad-home")
+            else:
+                shot("pad-mode")
+
+        step("enter-pad-mode", enter_pad_mode)
+
+        if HOME:
+            def home_moves():
+                for d in ("right", "right", "down", "up", "left"):
+                    pad(f"dpad 360 {d}")
+                    shot(f"pad-home-{d}")
+                pad("tap 360 rb")
+                shot("pad-games-page")
+                pad("tap 360 lb")
+                pad("tap 360 b")
+                wait_layer("hecate-shell:padHome", gone=True)
+                msg("shortcut", "trigger", "padHomeOpen")
+                wait_layer("hecate-shell:padHome")
+
+            step("home-moves", home_moves)
+
+        if SQUARE:
+            def square_menu():
+                msg("shortcut", "trigger", "padHomeClose")
+                wait_layer("hecate-shell:padHome", gone=True)
+                pad("hold 360 view+menu")
+                wait_layer("hecate-shell:padSquare", timeout=120)
+                pad("stick 360 left 0 -1")
+                shot("pad-square-up")
+                pad("stick 360 left 0 0")
+                pad("release 360 view+menu")
+                # Released in the centre: cancelled, nothing opens.
+                wait_layer("hecate-shell:padSquare", gone=True)
+                assert state(recheck=False)["mode"] == "pad"
+
+            step("square-menu", square_menu)
+
     # --- a native game, launched the way the controller home will -----------------------------
     def native_game():
-        sh("steam steam://rungameid/400100")
+        if HOME:
+            # A on the home's first tile: the most recently played game, Lantern Hollow.
+            msg("shortcut", "trigger", "padHomeOpen")
+            wait_layer("hecate-shell:padHome")
+            pad("tap 360 a")
+            wait_log("/tmp/gamepad/hecate-steam.log", "--run 400100", timeout=300)
+        else:
+            sh("steam steam://rungameid/400100")
         w = wait_focused("fake-game-400100")
         wait_log("/tmp/gamepad/game-400100.log", "open /dev/input/event")
         o = owner(focused=w["pid"])
         assert o["owner"] == "game", o
         holder = next(h for h in o["holders"] if h["pid"] == o["game"])
         assert holder["comm"] == "fake-game" and holder["appid"] == "400100", holder
+        agree(w["pid"])
+        if SHELL:
+            wait_mode("game")
+            if HOME:
+                wait_layer("hecate-shell:padHome", gone=True)
         # The game reads the pad: A (BTN_A = 304) down and up.
         pad("tap 360 a")
         machine.wait_until_succeeds("grep -q ' 1 304 1$' /tmp/gamepad/game-400100.log", timeout=60)
@@ -244,6 +434,7 @@ pkgs.testers.runNixOSTest {
         o = owner(focused=w["pid"])
         assert o["owner"] == "free", o
         assert any(h["comm"] == "fake-game" for h in o["holders"]), "the background game stopped holding the pad"
+        agree(w["pid"])
         sh("systemctl --user stop plain-foot")
         wait_focused("fake-game-400100")
 
@@ -261,8 +452,66 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("test $(grep -c 'open /dev/input/event' /tmp/gamepad/game-400100.log) -ge 2", timeout=120)
         o = owner(focused=focused()["pid"])
         assert o["owner"] == "game", o
+        agree(focused()["pid"])
 
     step("unplug", unplug)
+
+    if MENU:
+        GAME = "/tmp/gamepad/game-400100.log"
+
+        def quiet_while_open(what):
+            """While the menu is open the game reads nothing (EVIOCGRAB)."""
+            before = lines(GAME)
+            pad("dpad 360 down")
+            pad("dpad 360 up")
+            time.sleep(3)
+            after = lines(GAME)
+            assert after == before, f"{what}: the game read {after - before} lines with the shell menu open"
+
+        def reads_again(what):
+            before = lines(GAME)
+            pad("dpad 360 down")
+            machine.wait_until_succeeds(f"test $(wc -l < {GAME}) -gt {before}", timeout=60)
+
+        def open_menu():
+            pad("chord 360 view+menu 150")
+            wait_layer("hecate-shell:pad-menu", timeout=120)
+
+        def shell_menu():
+            open_menu()
+            shot("pad-shell-menu")
+            quiet_while_open("open")
+            pad("tap 360 b")
+            wait_layer("hecate-shell:pad-menu", gone=True)
+            reads_again("after B")
+
+        step("shell-menu", shell_menu)
+
+        def shell_menu_killed():
+            open_menu()
+            quiet_while_open("before the kill")
+            sh("systemctl --user kill -s KILL hecate-shell-gamepad")
+            reads_again("after kill -9")
+            sh("systemctl --user reset-failed hecate-shell-gamepad; systemctl --user restart hecate-shell-gamepad")
+            wait_layer("hecate-shell:bar", timeout=900)
+
+        step("shell-menu-killed", shell_menu_killed)
+
+        def shell_menu_unplug():
+            open_menu()
+            machine.systemctl("stop gamepad-test-pads")
+            machine.succeed("rm -f /run/gamepad-pads")
+            machine.systemctl("start gamepad-test-pads")
+            machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+            machine.wait_until_succeeds(f"test $(grep -c 'open /dev/input/event' {GAME}) -ge 3", timeout=120)
+            # The replugged pad is grabbed again while the menu is open (rescan every 2 s).
+            time.sleep(5)
+            quiet_while_open("after a replug")
+            pad("tap 360 b")
+            wait_layer("hecate-shell:pad-menu", gone=True)
+            reads_again("after a replug and B")
+
+        step("shell-menu-unplug", shell_menu_unplug)
 
     # --- a Proton game: a gamescope window, Wine's service holds Steam's virtual pad -----------
     def proton_game():
@@ -274,18 +523,20 @@ pkgs.testers.runNixOSTest {
         holder = next(h for h in o["holders"] if h["pid"] == o["game"])
         assert holder["comm"] == "winedevice.exe" and holder["appid"] == "400200", holder
         assert holder["nodes"] and all(o["pads"][n] == "28de:11ff" for n in holder["nodes"]), holder
+        agree(w["pid"])
         launches = sh("cat /tmp/gamepad/steam-launches.log")
         assert "rungameid/400100" in launches and "rungameid/400200" in launches, launches
         shot("proton-game")
 
     step("proton-game", proton_game)
 
+
     # --- budget: the owner scan with a busy process table -------------------------------------
     def scan_budget():
         w = focused()
         for n in (0, 300):
             if n:
-                sh(f"for i in $(seq {n}); do setsid -f sleep 3600; done")
+                sh(f"for i in $(seq {n}); do setsid -f sleep 3600 </dev/null >/dev/null 2>&1; done")
             o = owner(focused=w["pid"], repeat=50)
             assert o["owner"] == "game", o
             budgets[f"owner scan, reference Python, {o['processes']} processes (ms)"] = {
@@ -294,6 +545,24 @@ pkgs.testers.runNixOSTest {
         sh("pkill -u alice -x sleep || true")
 
     step("owner-scan-budget", scan_budget)
+
+    if SHELL:
+        # The games end: the next pad press enters gamepad mode; a key press leaves it.
+        def games_exit():
+            sh("pkill -x fake-game; pkill -x winedevice.exe; pkill -x foot; true")
+            machine.wait_until_fails("pgrep -x fake-game", timeout=60)
+            agree(None)
+            pad("tap 360 a")
+            wait_mode("pad")
+
+        step("games-exit", games_exit)
+
+        def leave_pad_mode():
+            keys("key", "escape")
+            wait_mode("desktop")
+            shot("desktop-after-key")
+
+        step("leave-pad-mode", leave_pad_mode)
 
     machine.succeed("cp /run/gamepad-marks /tmp/gamepad/* /tmp/out/ 2>/dev/null || true")
     machine.succeed(f"echo {shlex.quote(json.dumps(budgets, indent=1))} > /tmp/out/budgets.json; chmod -R a+r /tmp/out")
