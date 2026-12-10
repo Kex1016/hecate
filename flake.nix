@@ -83,6 +83,8 @@
         '';
         # Steam's big-screen UI fullscreen in gamescope, with the SteamOS shims it needs.
         hecate-steam = pkgs.callPackage ./nix/steam-session { inherit hecate; };
+        # Decky Loader (Jovian-NixOS's package, pinned), for programs.hecate.gaming.decky.
+        decky-loader = pkgs.callPackage ./nix/decky/package.nix { };
         default = hecate;
       });
 
@@ -187,6 +189,8 @@
           # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
           vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
           vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
+          # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
+          vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
         }
       );
 
