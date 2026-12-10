@@ -136,7 +136,7 @@ pkgs.testers.runNixOSTest {
           # The stand-ins first: the home launches through `hecate-steam`.
           PATH = lib.mkForce "${fakes}/bin:/run/wrappers/bin:/run/current-system/sw/bin";
           HECATE_TEST_PADS = "1";
-          HECATE_SHELL_LOG = "info";
+          HECATE_SHELL_LOG = "info,hecate_shell::panels::gamepad=debug,hecate_shell::services::gamepad=debug";
           GAMEPAD_TEST_DIR = "/tmp/gamepad";
           LIBGL_ALWAYS_SOFTWARE = "1";
           RUST_BACKTRACE = "1";
@@ -568,6 +568,8 @@ pkgs.testers.runNixOSTest {
 
         step("leave-pad-mode", leave_pad_mode)
 
+    if SHELL:
+        sh("journalctl --user -u hecate-shell-gamepad --no-pager -o short-monotonic > /tmp/out/shell-journal.txt || true")
     machine.succeed("cp /run/gamepad-marks /tmp/gamepad/* /tmp/out/ 2>/dev/null || true")
     machine.succeed(f"echo {shlex.quote(json.dumps(budgets, indent=1))} > /tmp/out/budgets.json; chmod -R a+r /tmp/out")
     machine.copy_from_machine("/tmp/out", "")
