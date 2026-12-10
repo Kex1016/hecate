@@ -1,7 +1,9 @@
 //! haiiro-gallery: every part of the kit, page by page, in its states.
 //!
 //! `haiiro-gallery [--page <name>]`, `haiiro-gallery --list-pages`. Tab walks the focus,
-//! F1..F9 switch pages, `p` replays the pixelate on the pixelate page.
+//! F1..F11 switch pages, `p` replays the pixelate on the pixelate page. On the `padfocus` page
+//! the keyboard stands in for a pad: arrows are the D-pad, Enter A, Escape B, `x` X, `y` Y,
+//! `q`/`e` LB/RB, `z`/`c` LT/RT, `m` Menu, `k`/`j` the right stick down/up.
 
 use haiiro_iced::iced::keyboard::{self, Key, key::Named};
 use haiiro_iced::iced::widget::{Column, Row, Space, column, container, row, stack};
@@ -9,9 +11,10 @@ use haiiro_iced::iced::{Element, Length, Padding, Subscription, Task};
 use haiiro_iced::pixel::{self, Glyph};
 use haiiro_iced::shell::{self, Day, Osd, Ws};
 use haiiro_iced::*;
+use std::time::Instant;
 
-const PAGES: [&str; 9] = [
-    "type", "controls", "fields", "lists", "table", "overlays", "bar", "free", "pixelate",
+const PAGES: [&str; 11] = [
+    "type", "controls", "fields", "lists", "table", "overlays", "bar", "free", "pixelate", "pad", "padfocus",
 ];
 
 struct Gallery {
@@ -31,6 +34,8 @@ struct Gallery {
     row: usize,
     todo: [bool; 3],
     shown: bool,
+    pad: pad::Pad,
+    said: String,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +58,10 @@ enum Message {
     Todo(usize),
     Replay,
     Noop,
+    PadInput(pad::Input),
+    PadTick(Instant),
+    PadEvent(pad::Event),
+    Said(String),
 }
 
 impl Gallery {
@@ -74,6 +83,12 @@ impl Gallery {
             row: 1,
             todo: [true, false, false],
             shown: true,
+            pad: {
+                let mut p = pad::Pad::default();
+                p.set_focus(Some(pad::Id::from("tile-0")));
+                p
+            },
+            said: "nothing yet".into(),
         }
     }
 
@@ -99,8 +114,32 @@ impl Gallery {
                 self.shown = !self.shown;
             }
             Message::Noop => {}
+            Message::PadInput(input) => {
+                let cmds = self.pad.input(input, Instant::now());
+                return self.pad_cmds(cmds);
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                return self.pad_cmds(cmds);
+            }
+            Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
+            Message::Said(s) => self.said = s,
         }
         Task::none()
+    }
+
+    fn pad_cmds(&mut self, cmds: Vec<pad::Cmd>) -> Task<Message> {
+        Task::batch(cmds.into_iter().map(|cmd| match cmd {
+            pad::Cmd::B => Task::done(Message::Said("B: back".into())),
+            pad::Cmd::Y => Task::done(Message::Said("Y: search".into())),
+            pad::Cmd::Menu => Task::done(Message::Said("Menu: options".into())),
+            pad::Cmd::Tab(t) => Task::done(Message::Said(format!("tab {t:+}"))),
+            pad::Cmd::HoldDone(id) => Task::batch([
+                Task::done(Message::Said(format!("held A on {id}: rumble"))),
+                pad::perform(&self.pad, pad::Cmd::HoldDone(id), Message::PadEvent),
+            ]),
+            cmd => pad::perform(&self.pad, cmd, Message::PadEvent),
+        }))
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -113,6 +152,8 @@ impl Gallery {
             "overlays" => return self.overlays(),
             "bar" => return self.bar_page(),
             "free" => return self.free_page(),
+            "pad" => self.pad_page(),
+            "padfocus" => self.pad_focus_page(),
             _ => self.pixelate_page(),
         };
         on_base(page)
@@ -126,7 +167,7 @@ impl Gallery {
                     key: Key::Named(n), ..
                 } => {
                     use Named::*;
-                    let i = [F1, F2, F3, F4, F5, F6, F7, F8, F9]
+                    let i = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11]
                         .iter()
                         .position(|k| *k == n)?;
                     Some(Message::Page(i))
@@ -137,6 +178,14 @@ impl Gallery {
                 } if c == "p" => Some(Message::Replay),
                 _ => None,
             }),
+            if PAGES[self.page] == "padfocus" {
+                Subscription::batch([
+                    keyboard::listen().filter_map(key_to_pad).map(Message::PadInput),
+                    self.pad.subscription().map(Message::PadTick),
+                ])
+            } else {
+                Subscription::none()
+            },
         ])
     }
 
@@ -955,6 +1004,257 @@ impl Gallery {
         .spacing(16)
         .into()
     }
+
+    fn pad_page(&self) -> Element<'_, Message> {
+        use pad::{Glyph, Icon, Kind, RingInk, Scale};
+        let glyphs = Row::with_children(Glyph::ALL.iter().map(|g| pad::glyph(*g, Scale::X1)))
+            .spacing(12)
+            .align_y(iced::Alignment::Center);
+        let big = Row::with_children(
+            [
+                Glyph::A,
+                Glyph::B,
+                Glyph::X,
+                Glyph::Y,
+                Glyph::Lb,
+                Glyph::Rt,
+                Glyph::DpadUd,
+                Glyph::StickR,
+            ]
+            .iter()
+            .map(|g| pad::glyph(*g, Scale::X2)),
+        )
+        .spacing(16);
+        let icons = Row::with_children(Icon::ALL.iter().map(|i| pad::icon(*i, Scale::X1))).spacing(14);
+        let icons2 = Row::with_children(Icon::ALL[..14].iter().map(|i| pad::icon(*i, Scale::X2))).spacing(12);
+        let icons3 = Row::with_children(
+            [
+                Icon::Home,
+                Icon::Games,
+                Icon::Screenshot,
+                Icon::Power,
+                Icon::Pad,
+                Icon::Record,
+            ]
+            .iter()
+            .map(|i| pad::icon(*i, Scale::X3)),
+        )
+        .spacing(24);
+        let rings = |ink| {
+            Row::with_children(
+                [0., 0.25, 0.5, 0.75, 1.]
+                    .into_iter()
+                    .map(move |p| pad::hold_ring(p, ink, p == 1.)),
+            )
+            .spacing(16)
+        };
+        let ring2 = Row::with_children([
+            pad::hold_ring_at(0.5, RingInk::Danger, false, Scale::X2),
+            pad::hold_ring_at(1., RingInk::Reboot, true, Scale::X2),
+        ])
+        .spacing(24);
+        let actions = pad::Actions::new()
+            .a("play")
+            .b("close")
+            .x("sort")
+            .y("details")
+            .tabs("pages")
+            .triggers("adjust")
+            .menu("options")
+            .shell("hold: square menu");
+        let sec = |name: &str, body: Element<'static, Message>| -> Element<'static, Message> {
+            column![label(name.to_string()), body].spacing(10).into()
+        };
+        column![
+            sec(
+                "controller glyphs, 24 and 48",
+                column![glyphs, big].spacing(12).into()
+            ),
+            sec(
+                "pad icons, 24, 48 and 72",
+                column![icons, icons2, icons3].spacing(12).into()
+            ),
+            sec(
+                "held-a ring: love and gold, 0 to full",
+                row![rings(RingInk::Danger), rings(RingInk::Reboot), ring2]
+                    .spacing(32)
+                    .align_y(iced::Alignment::Center)
+                    .into()
+            ),
+            sec("hints, xbox one", pad::hints(&actions, Kind::One)),
+            sec("hints, xbox 360", pad::hints(&actions, Kind::X360)),
+        ]
+        .spacing(22)
+        .into()
+    }
+
+    fn pad_focus_page(&self) -> Element<'_, Message> {
+        use pad::{Icon, Look, RingInk, Scale};
+        let tiles = [
+            (Icon::Home, "home"),
+            (Icon::Games, "games"),
+            (Icon::Apps, "apps"),
+            (Icon::Quick, "toggles"),
+            (Icon::Media, "media"),
+            (Icon::Bell, "alerts"),
+            (Icon::Windows, "windows"),
+            (Icon::Settings, "settings"),
+        ];
+        let tile = |i: usize| -> Element<'_, Message> {
+            let (icon, name) = tiles[i];
+            let id = format!("tile-{i}");
+            self.pad
+                .item(
+                    id.clone(),
+                    deco(column![pad::icon(icon, Scale::X2), text(Role::ValueLg, name)].spacing(10))
+                        .width(150)
+                        .height(150)
+                        .padding(16)
+                        .under(|r, b| {
+                            draw::rect(r, b, Ink::Surface.color());
+                            draw::outline(r, b, 2., Ink::InkHairline.color());
+                        }),
+                )
+                .on_a(Message::Said(format!("A on {name}")))
+                .into()
+        };
+        let grid = column![
+            Row::with_children((0..4).map(tile)).spacing(20),
+            Row::with_children((4..8).map(tile)).spacing(20),
+        ]
+        .spacing(20);
+        let row_item = |id: &str, icon: Icon, name: String, meta: Element<'static, Message>| {
+            let row = row![
+                pad::icon(icon, Scale::X1),
+                text(Role::ValueLg, name).width(Length::Fill),
+                meta
+            ]
+            .spacing(20)
+            .align_y(iced::Alignment::Center);
+            self.pad
+                .item(
+                    id.to_string(),
+                    container(row)
+                        .padding([0, 20])
+                        .height(64)
+                        .center_y(64)
+                        .width(Length::Fill),
+                )
+                .look(Look::Row)
+        };
+        let vol = self.volume;
+        let reboot = pad::Id::from("reboot");
+        let ring: Element<'_, Message> = match self.pad.hold_progress(&reboot) {
+            Some(p) => pad::hold_ring(p, RingInk::Reboot, self.pad.hold_done(&reboot)),
+            None => pad::hold_ring(0., RingInk::Reboot, false),
+        };
+        let mut rows = vec![
+            row_item(
+                "volume",
+                Icon::Volume,
+                "volume".into(),
+                pixel::text_bar(vol / 100., 10, Ink::Foam),
+            )
+            .on_step(
+                Message::Volume((vol - 5.).max(0.)),
+                Message::Volume((vol + 5.).min(100.)),
+            )
+            .into(),
+            row_item("reboot", Icon::Reboot, "reboot".into(), ring)
+                .hold(true)
+                .on_a(Message::Said("rebooting (held A)".into()))
+                .into(),
+        ];
+        for (i, (icon, name)) in [
+            (Icon::Wifi, "wi-fi"),
+            (Icon::Bluetooth, "bluetooth"),
+            (Icon::Gamemode, "game mode"),
+            (Icon::Mic, "microphone"),
+            (Icon::Screenshot, "screenshot"),
+            (Icon::Record, "record a clip"),
+            (Icon::Sleep, "sleep"),
+            (Icon::Logout, "log out"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rows.push(
+                row_item(&format!("row-{i}"), icon, name.into(), Space::new().into())
+                    .on_a(Message::Said(format!("A on {name}")))
+                    .on_x(Message::Said(format!("X on {name}")))
+                    .into(),
+            );
+        }
+        let list = scroll(Column::with_children(rows).spacing(6).padding([0, 8]))
+            .height(Length::Fill)
+            .width(460);
+        let focused = self
+            .pad
+            .focused()
+            .map(|i| i.to_string())
+            .unwrap_or("nothing".into());
+        let status = text(Role::Body, format!("focus: {focused} · last: {}", self.said)).ink(Ink::Subtle);
+        let hints = pad::hints(
+            &pad::Actions::new()
+                .a("select")
+                .b("back")
+                .x("dismiss")
+                .y("search")
+                .tabs("pages")
+                .triggers("adjust"),
+            self.pad.kind(),
+        );
+        column![
+            status,
+            row![
+                container(grid).padding(iced::Padding {
+                    left: 40.,
+                    ..Default::default()
+                }),
+                list
+            ]
+            .spacing(48)
+            .height(Length::Fill),
+            hints,
+        ]
+        .spacing(20)
+        .into()
+    }
+}
+
+/// The keyboard as a stand-in pad on the `padfocus` page.
+fn key_to_pad(event: keyboard::Event) -> Option<pad::Input> {
+    use pad::{Axis, Button, Input};
+    let (key, down) = match event {
+        keyboard::Event::KeyPressed {
+            key, repeat: false, ..
+        } => (key, true),
+        keyboard::Event::KeyReleased { key, .. } => (key, false),
+        _ => return None,
+    };
+    let button = match key.as_ref() {
+        Key::Named(Named::ArrowUp) => Button::Up,
+        Key::Named(Named::ArrowDown) => Button::Down,
+        Key::Named(Named::ArrowLeft) => Button::Left,
+        Key::Named(Named::ArrowRight) => Button::Right,
+        Key::Named(Named::Enter) => Button::A,
+        Key::Named(Named::Escape) => Button::B,
+        Key::Character("x") => Button::X,
+        Key::Character("y") => Button::Y,
+        Key::Character("q") => Button::LB,
+        Key::Character("e") => Button::RB,
+        Key::Character("z") => Button::LT,
+        Key::Character("c") => Button::RT,
+        Key::Character("m") => Button::Menu,
+        Key::Character("k") => return Some(Input::Axis(Axis::RightY, if down { 1. } else { 0. })),
+        Key::Character("j") => return Some(Input::Axis(Axis::RightY, if down { -1. } else { 0. })),
+        _ => return None,
+    };
+    Some(if down {
+        Input::Pressed(button)
+    } else {
+        Input::Released(button)
+    })
 }
 
 fn on_base<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

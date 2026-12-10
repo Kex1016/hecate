@@ -18,6 +18,7 @@ pub mod free;
 pub mod input;
 pub mod list;
 pub mod overlay;
+pub mod pad;
 pub mod pixel;
 pub mod pixelate;
 pub mod press;

@@ -38,6 +38,7 @@ repository's `resources/fonts/haiiro` (for development; Nix should set
 | `free`, `blobs` | `FreeWidget` with the clearing, `free_art`; `blobs()` background |
 | `dither` | `checker`, `veil`, `dith` placeholders |
 | `pixelate` | `Pixelate`: in and out in 16/8/4/2px cells, 125ms a step, 60ms stagger per index |
+| `pad` | gamepad mode: `Pad` (raw pad input to commands: repeat 350/90 ms, dead zone 0.35, triggers, right-stick scroll, held A), `Item` and `perform` (directional focus by screen position, scroll into view, the rose frame with `»`), `hints` from `Actions`, controller `glyph`s for One and 360, 24/48/72px pad `icon`s, `hold_ring` |
 | `focus`, `press`, `deco`, `draw` | Tab walking, `inert`, `on_keys`; the pressable and painted boxes everything is built from |
 
 ## Gallery and screenshots
@@ -48,7 +49,7 @@ nix-shell crates/haiiro-iced/harness/shell.nix --arg pkgs 'import <nixpkgs> {}' 
    SHOT_IDLE_S=3 crates/haiiro-iced/harness/shot.sh target/debug/haiiro-gallery /tmp/shots 1 2'
 ```
 
-`haiiro-gallery --page <name>` opens one page (`--list-pages`); F1..F9 switch pages, Tab walks the
+`haiiro-gallery --page <name>` opens one page (`--list-pages`); F1..F11 switch pages (the `padfocus` page takes the keyboard as a pad: arrows, Enter, Escape, x, y, q/e, z/c, m), Tab walks the
 focus, `p` replays the pixelate. `shot.sh` runs each page in headless cage (pixman, lavapipe),
 grabs it with grim and counts frames drawn while idle (must be 0).
 
