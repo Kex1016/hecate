@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+echo "[hecate-steam] steamos-update-os $*: OS updates come from CakeOS's updater (update-cakeos)" >&2
+exit 7
