@@ -9,7 +9,8 @@
 //!
 //! While the menu is open the shell holds every pad with `EVIOCGRAB`, so the game sees no
 //! presses, and reads them itself; closing gives them back (see [`evdev`] for every path that
-//! releases a grab). Up and down move, A does it (held 1 s for quit game and the session
+//! releases a grab). It never takes the keyboard (that would take focus from the game). Up
+//! and down move, A does it (held 1 s for quit game and the session
 //! choices that end things), left and right change the volume, X dismisses a notification,
 //! B goes back, and the shell button closes it again.
 //!
@@ -35,9 +36,8 @@ use futures::SinkExt;
 use haiiro_iced::iced;
 use haiiro_iced::tokens::Ink;
 use haiiro_iced::{Frame, ListRow, Pixelate, hint, hr};
-use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
-use iced::{Alignment, Element, Length, Subscription, Task, event, stream};
+use iced::{Alignment, Element, Length, Subscription, Task, stream};
 
 use self::actions::Action;
 use self::button::{Binds, Button, Out, PadEvent, ShellButton, Which};
@@ -126,7 +126,6 @@ pub fn needs_hold(choice: session::Choice) -> bool {
 pub enum Message {
     Pad(Input),
     Tick,
-    Key(Key),
     Hover(usize),
     Choose(usize),
     Close,
@@ -660,17 +659,6 @@ fn pads() -> impl futures::Stream<Item = Input> {
     })
 }
 
-fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
-    match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. })
-            if status != event::Status::Captured =>
-        {
-            Some(Message::Key(key))
-        }
-        _ => None,
-    }
-}
-
 impl Panel for ShellMenu {
     type Message = Message;
 
@@ -681,18 +669,16 @@ impl Panel for ShellMenu {
     fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
         let mut out = Vec::new();
         if self.mapped {
-            let keyboard = if self.open {
-                KeyboardInteractivity::Exclusive
-            } else {
-                KeyboardInteractivity::None
-            };
+            // Never the keyboard: an exclusive layer takes the focus from the game's window,
+            // which hecate reports as "no window focused" (and the owner check would let go).
+            // The menu is the pad's; the keyboard stays the game's.
             out.push(
                 Surface::layer(
                     "main",
                     On::Focused,
-                    common::fullscreen(Layer::Overlay, keyboard, 0),
+                    common::fullscreen(Layer::Overlay, KeyboardInteractivity::None, 0),
                 )
-                .namespace("hecate-shell:pad-menu"),
+                .namespace("pad-menu"),
             );
         }
         if self.toast.is_some() {
@@ -714,7 +700,7 @@ impl Panel for ShellMenu {
                         events_transparent: true,
                     },
                 )
-                .namespace("hecate-shell:pad-toast"),
+                .namespace("pad-toast"),
             );
         }
         out
@@ -731,33 +717,6 @@ impl Panel for ShellMenu {
         match message {
             Message::Pad(input) => self.pad(input, ctx),
             Message::Tick => self.tick(ctx),
-            Message::Key(key) => {
-                if !self.open {
-                    return Task::none();
-                }
-                let n = self.rows(ctx);
-                match key.as_ref() {
-                    Key::Named(Named::Escape) => {
-                        if self.page == Page::Main {
-                            self.set_open(false, ctx)
-                        } else {
-                            self.page = Page::Main;
-                            self.current = 0;
-                            Task::none()
-                        }
-                    }
-                    Key::Named(Named::ArrowDown) if n > 0 => {
-                        self.current = (self.current + 1) % n;
-                        Task::none()
-                    }
-                    Key::Named(Named::ArrowUp) if n > 0 => {
-                        self.current = (self.current + n - 1) % n;
-                        Task::none()
-                    }
-                    Key::Named(Named::Enter) => self.activate(self.current, ctx),
-                    _ => Task::none(),
-                }
-            }
             Message::Hover(i) => {
                 if self.hold.is_none() {
                     self.current = i;
@@ -826,7 +785,8 @@ impl Panel for ShellMenu {
                 // The game went away or lost focus: give the pad back.
                 if self.open
                     && let Some(g) = &self.game
-                    && ctx.compositor.focused_window != Some(g.window)
+                    && (!ctx.compositor.windows.iter().any(|w| w.id == g.window)
+                        || ctx.compositor.focused_window.is_some_and(|f| f != g.window))
                 {
                     return self.set_open(false, ctx);
                 }
@@ -859,14 +819,6 @@ impl Panel for ShellMenu {
             }
         }
         Subscription::batch(subs)
-    }
-
-    fn keys(&self, _: &Ctx) -> Subscription<Message> {
-        if self.open {
-            event::listen_with(keys)
-        } else {
-            Subscription::none()
-        }
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {

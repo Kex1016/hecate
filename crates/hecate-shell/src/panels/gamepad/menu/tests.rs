@@ -512,14 +512,34 @@ fn the_menu_grabs_and_always_gives_back() {
 
     // the game losing focus
     let _ = m.shortcut("padMenuOpen", true, &ctx);
+    // a layer taking the keyboard (no window focused) keeps it open
     let mut other = ctx.clone();
     other.compositor.focused_window = None;
     let _ = m.event(
         &Event::Compositor(Arc::new(hecate_ipc::Event::WindowFocusChanged { id: None })),
         &other,
     );
+    assert!(m.open);
+    // another window taking focus closes it
+    other.compositor.focused_window = Some(7);
+    let _ = m.event(
+        &Event::Compositor(Arc::new(hecate_ipc::Event::WindowFocusChanged { id: Some(7) })),
+        &other,
+    );
     assert!(!m.open);
     assert_eq!(evdev::grab_until(), None, "focus change gives the pads back");
+
+    // the game's window gone
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    let mut gone = ctx.clone();
+    gone.compositor.windows.clear();
+    gone.compositor.focused_window = None;
+    let _ = m.event(
+        &Event::Compositor(Arc::new(hecate_ipc::Event::WindowFocusChanged { id: None })),
+        &gone,
+    );
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None, "the game exiting gives the pads back");
 
     // every pad unplugged
     let _ = m.shortcut("padMenuOpen", true, &ctx);
@@ -569,7 +589,7 @@ fn the_menu_grabs_and_always_gives_back() {
     feed(&mut m, Button::B, false, &ctx);
     assert_eq!(m.page, Page::Main);
     assert!(m.open);
-    let _ = m.update(Message::Key(Key::Named(Named::Escape)), &ctx);
+    let _ = m.update(Message::Close, &ctx);
     assert!(!m.open);
     assert_eq!(evdev::grab_until(), None);
 }

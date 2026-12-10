@@ -200,14 +200,10 @@ impl Settings {
             }
             left.push(Entry::Setting(Box::new(s)));
         }
-        let mut buttons: Vec<_> = binds
-            .keys()
-            .map(|k| btn(&menu::chord_text(k, which, false), Ink::C1))
-            .collect();
-        buttons.push(btn("new", Ink::C3));
+        let buttons = vec![btn("new bind", Ink::C3)];
         let mut remap = Setting::new(
             "pad:remap".into(),
-            "remap",
+            "",
             Control::Buttons { lead: None, buttons },
             Op::PadRemap,
         );
@@ -220,7 +216,7 @@ impl Settings {
                 l.peak.iter().map(|b| b.name()).collect::<Vec<_>>().join("+")
             ),
             (None, Some(e)) => e.clone(),
-            (None, None) => "Pick a chord, then press the new one on a pad.".into(),
+            (None, None) => "On a bind: ← → picks its action, enter takes a new chord from a pad.".into(),
         };
         if g.listen.is_some() {
             remap.desc_ink = Ink::Gold;
@@ -400,16 +396,10 @@ impl Settings {
     }
 
     /// A button of the remap row, or "add a row".
-    pub(super) fn pad_press(&mut self, op: &Op, button: usize) -> bool {
+    pub(super) fn pad_press(&mut self, op: &Op) -> bool {
         match op {
             Op::PadRemap => {
-                let keys: Vec<String> = binds_of(&self.get("gamepad.binds")).into_keys().collect();
-                self.pads.error = None;
-                self.pads.listen = Some(Listen {
-                    key: keys.get(button).cloned(),
-                    peak: BTreeSet::new(),
-                });
-                menu::REMAPPING.store(true, Ordering::Relaxed);
+                self.pad_listen(None);
                 true
             }
             Op::PadMenuAdd => {
@@ -439,6 +429,16 @@ impl Settings {
             .collect();
         self.write_cfg(key, json!(list));
         true
+    }
+
+    /// Listen for a chord on a pad: for the bind `key`, or a new one.
+    pub(super) fn pad_listen(&mut self, key: Option<String>) {
+        self.pads.error = None;
+        self.pads.listen = Some(Listen {
+            key,
+            peak: BTreeSet::new(),
+        });
+        menu::REMAPPING.store(true, Ordering::Relaxed);
     }
 
     /// Stop listening for a chord.
