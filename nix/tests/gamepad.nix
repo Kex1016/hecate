@@ -418,7 +418,7 @@ pkgs.testers.runNixOSTest {
                 sh("steam steam://rungameid/400100")
         else:
             sh("steam steam://rungameid/400100")
-        w = wait_focused("fake-game-400100")
+        w = wait_focused("steam_app_400100")
         wait_log("/tmp/gamepad/game-400100.log", "open /dev/input/event")
         o = owner(focused=w["pid"])
         assert o["owner"] == "game", o
@@ -448,7 +448,7 @@ pkgs.testers.runNixOSTest {
         assert any(h["comm"] == "fake-game" for h in o["holders"]), "the background game stopped holding the pad"
         agree(w["pid"])
         sh("systemctl --user stop plain-foot")
-        wait_focused("fake-game-400100")
+        wait_focused("steam_app_400100")
 
     step("background-game", background_game)
 
