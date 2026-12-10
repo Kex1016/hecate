@@ -190,7 +190,9 @@ impl Service for Games {
             match loaded {
                 Ok((games, dirs)) => {
                     // watch before publishing, so a change right after the state shows up
-                    let added = watcher.as_mut().is_some_and(|w| watch_more(w, &mut watched, dirs));
+                    let added = watcher
+                        .as_mut()
+                        .is_some_and(|w| watch_more(w, &mut watched, dirs));
                     io.state.set(State { loaded: true, games });
                     if added {
                         // what changed before the watches were in place went unseen: look again
@@ -255,7 +257,11 @@ fn relevant(path: &Path) -> bool {
 
 /// Start watching the directories not yet watched (only ones that exist now; the next load
 /// tries the rest again). Whether any was added.
-fn watch_more(w: &mut notify::RecommendedWatcher, watched: &mut HashSet<PathBuf>, dirs: Vec<PathBuf>) -> bool {
+fn watch_more(
+    w: &mut notify::RecommendedWatcher,
+    watched: &mut HashSet<PathBuf>,
+    dirs: Vec<PathBuf>,
+) -> bool {
     use notify::{RecursiveMode, Watcher};
     let mut added = false;
     for d in dirs {

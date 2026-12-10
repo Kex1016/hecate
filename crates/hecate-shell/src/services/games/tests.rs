@@ -49,7 +49,9 @@ fn put(path: &Path, text: impl AsRef<[u8]>) {
 
 fn picture(path: &Path, w: u32, h: u32, rgb: [u8; 3]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    ::image::RgbImage::from_pixel(w, h, ::image::Rgb(rgb)).save(path).unwrap();
+    ::image::RgbImage::from_pixel(w, h, ::image::Rgb(rgb))
+        .save(path)
+        .unwrap();
 }
 
 fn bin_str(out: &mut Vec<u8>, key: &str, val: &str) {
@@ -135,10 +137,16 @@ fn fixture() -> Fx {
     );
     for (name, text) in [
         ("quake", include_str!("fixtures/applications/quake.desktop")),
-        ("steam-440", include_str!("fixtures/applications/steam-440.desktop")),
+        (
+            "steam-440",
+            include_str!("fixtures/applications/steam-440.desktop"),
+        ),
         ("steam", include_str!("fixtures/applications/steam.desktop")),
         ("editor", include_str!("fixtures/applications/editor.desktop")),
-        ("hidden-game", include_str!("fixtures/applications/hidden-game.desktop")),
+        (
+            "hidden-game",
+            include_str!("fixtures/applications/hidden-game.desktop"),
+        ),
     ] {
         put(&xdg.join(format!("applications/{name}.desktop")), text);
     }
@@ -163,7 +171,11 @@ fn roots_are_deduped_by_canonical_path() {
     std::os::unix::fs::symlink(&fx.root, home.join(".steam/steam")).unwrap();
     let found = SteamSource::discover(&home);
     assert_eq!(found.roots, vec![fx.root.clone()]);
-    assert!(SteamSource::discover(&fx.tmp.path().join("nobody")).roots.is_empty());
+    assert!(
+        SteamSource::discover(&fx.tmp.path().join("nobody"))
+            .roots
+            .is_empty()
+    );
 }
 
 #[test]
@@ -183,7 +195,12 @@ fn manifests_skip_tools_and_unfinished_installs() {
 fn steam_games_carry_stats_from_every_user() {
     let fx = fixture();
     let games = fx.steam_source().games();
-    let by = |id: &str| games.iter().find(|g| g.id.id == id && g.id.source == Source::Steam).unwrap();
+    let by = |id: &str| {
+        games
+            .iter()
+            .find(|g| g.id.id == id && g.id.source == Source::Steam)
+            .unwrap()
+    };
     assert_eq!(games.iter().filter(|g| g.id.source == Source::Steam).count(), 2);
     let tf2 = by("440");
     assert_eq!(tf2.title, "Team Fortress 2");
@@ -213,12 +230,24 @@ fn shortcuts_come_from_binary_vdf() {
     assert_eq!(list[1].last_played, Some(0));
 
     let games = fx.steam_source().games();
-    let g = games.iter().find(|g| g.id.source == Source::SteamShortcut && g.title == "Celeste Mod").unwrap();
+    let g = games
+        .iter()
+        .find(|g| g.id.source == Source::SteamShortcut && g.title == "Celeste Mod")
+        .unwrap();
     let gameid = ((SHORTCUT as u64) << 32) | 0x0200_0000;
     assert_eq!(steam::shortcut_gameid(SHORTCUT), gameid);
     assert_eq!(g.id.id, SHORTCUT.to_string());
-    assert_eq!(g.launch, Launch::SteamShortcut { appid: SHORTCUT, gameid });
-    assert_eq!(g.launch.argv(), ["hecate-steam".to_owned(), "--run".into(), gameid.to_string()]);
+    assert_eq!(
+        g.launch,
+        Launch::SteamShortcut {
+            appid: SHORTCUT,
+            gameid
+        }
+    );
+    assert_eq!(
+        g.launch.argv(),
+        ["hecate-steam".to_owned(), "--run".into(), gameid.to_string()]
+    );
     assert_eq!(g.art.icon.as_deref(), Some("/games/celeste/icon.png"));
     let never = games.iter().find(|g| g.title == "Zelda Fan Game").unwrap();
     assert_eq!(never.last_played, None);
@@ -243,9 +272,21 @@ fn desktop_source_keeps_games_and_drops_steams_own() {
     .games();
     assert_eq!(games.len(), 1);
     let q = &games[0];
-    assert_eq!(q.id, GameId { source: Source::Desktop, id: "quake.desktop".into() });
+    assert_eq!(
+        q.id,
+        GameId {
+            source: Source::Desktop,
+            id: "quake.desktop".into()
+        }
+    );
     assert_eq!(q.title, "Quake");
-    assert_eq!(q.launch, Launch::Desktop { id: "quake.desktop".into(), argv: vec!["quake".into(), "--fullscreen".into()] });
+    assert_eq!(
+        q.launch,
+        Launch::Desktop {
+            id: "quake.desktop".into(),
+            argv: vec!["quake".into(), "--fullscreen".into()]
+        }
+    );
     assert_eq!(q.launch.argv(), ["quake", "--fullscreen"]);
     assert_eq!(q.art.icon.as_deref(), Some("quake"));
 }
@@ -259,7 +300,13 @@ fn library_merges_and_sorts_by_last_played_then_title() {
         titles,
         // played: shortcut (1.75e9), tf2 (1.7e9), cs2 (1.65e9); never played, by title
         // regardless of case: Quake, Zelda Fan Game
-        ["Celeste Mod", "Team Fortress 2", "counter-Strike 2", "Quake", "Zelda Fan Game"]
+        [
+            "Celeste Mod",
+            "Team Fortress 2",
+            "counter-Strike 2",
+            "Quake",
+            "Zelda Fan Game"
+        ]
     );
     // twice the same source gives every game once
     let mut twice = fx.sources();
@@ -279,19 +326,30 @@ fn never_played_titles_sort_case_insensitively() {
             self.0
                 .iter()
                 .map(|(t, lp)| Game {
-                    id: GameId { source: Source::Desktop, id: (*t).into() },
+                    id: GameId {
+                        source: Source::Desktop,
+                        id: (*t).into(),
+                    },
                     title: (*t).into(),
                     last_played: *lp,
                     playtime: None,
                     installed: true,
                     size_bytes: None,
-                    launch: Launch::Desktop { id: (*t).into(), argv: vec![] },
+                    launch: Launch::Desktop {
+                        id: (*t).into(),
+                        argv: vec![],
+                    },
                     art: ArtFiles::default(),
                 })
                 .collect()
         }
     }
-    let src: Vec<Box<dyn GameSource>> = vec![Box::new(Fixed(vec![("b", None), ("A", None), ("c", Some(1)), ("a2", None)]))];
+    let src: Vec<Box<dyn GameSource>> = vec![Box::new(Fixed(vec![
+        ("b", None),
+        ("A", None),
+        ("c", Some(1)),
+        ("a2", None),
+    ]))];
     let titles: Vec<String> = library(&src).into_iter().map(|g| g.title).collect();
     assert_eq!(titles, ["c", "A", "a2", "b"]);
 }
@@ -332,7 +390,10 @@ fn art_paths_new_layout_old_layout_and_grid_override() {
     assert_eq!(a.hero, None);
 
     let a = steam::art_files(&cache, &grids, 441);
-    assert_eq!(a.cover, Some(cache.join("441/0123456789abcdef/library_600x900.jpg")));
+    assert_eq!(
+        a.cover,
+        Some(cache.join("441/0123456789abcdef/library_600x900.jpg"))
+    );
     assert_eq!(a.hero, Some(cache.join("441/0123456789abcdef/library_hero.jpg")));
 
     let a = steam::art_files(&cache, &grids, 442);
@@ -354,19 +415,30 @@ fn art_paths_new_layout_old_layout_and_grid_override() {
 fn shortcut_games_get_their_grid_art_by_the_shortcut_appid() {
     let fx = fixture();
     picture(&fx.user().join(format!("grid/{SHORTCUT}p.png")), 4, 6, [9, 9, 9]);
-    picture(&fx.cache().join(format!("{SHORTCUT2}_header.jpg")), 4, 2, [9, 9, 9]);
+    picture(
+        &fx.cache().join(format!("{SHORTCUT2}_header.jpg")),
+        4,
+        2,
+        [9, 9, 9],
+    );
     let games = fx.steam_source().games();
     let g = games.iter().find(|g| g.title == "Celeste Mod").unwrap();
     assert_eq!(g.art.cover, Some(fx.user().join(format!("grid/{SHORTCUT}p.png"))));
     let z = games.iter().find(|g| g.title == "Zelda Fan Game").unwrap();
-    assert_eq!(z.art.header, Some(fx.cache().join(format!("{SHORTCUT2}_header.jpg"))));
+    assert_eq!(
+        z.art.header,
+        Some(fx.cache().join(format!("{SHORTCUT2}_header.jpg")))
+    );
 }
 
 // ---- art loading and its cache ----
 
 fn game_with(art: ArtFiles) -> Game {
     Game {
-        id: GameId { source: Source::Steam, id: "7".into() },
+        id: GameId {
+            source: Source::Steam,
+            id: "7".into(),
+        },
         title: "Seven".into(),
         last_played: None,
         playtime: None,
@@ -379,7 +451,12 @@ fn game_with(art: ArtFiles) -> Game {
 
 fn pixels(a: &art::Art) -> (u32, u32, Vec<u8>) {
     match &a.original {
-        iced::widget::image::Handle::Rgba { width, height, pixels, .. } => (*width, *height, pixels.to_vec()),
+        iced::widget::image::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } => (*width, *height, pixels.to_vec()),
         other => panic!("not rgba: {other:?}"),
     }
 }
@@ -406,10 +483,17 @@ fn cover_scales_to_cover_the_tile_and_caches_two_pngs() {
     // a wide picture: red left half, blue right half, so a centre crop keeps both
     let mut im = ::image::RgbImage::new(200, 100);
     for (x, _, p) in im.enumerate_pixels_mut() {
-        *p = if x < 100 { ::image::Rgb([200, 0, 0]) } else { ::image::Rgb([0, 0, 200]) };
+        *p = if x < 100 {
+            ::image::Rgb([200, 0, 0])
+        } else {
+            ::image::Rgb([0, 0, 200])
+        };
     }
     im.save(&cover).unwrap();
-    let game = game_with(ArtFiles { cover: Some(cover.clone()), ..Default::default() });
+    let game = game_with(ArtFiles {
+        cover: Some(cover.clone()),
+        ..Default::default()
+    });
 
     let a = art::load_blocking(&cache, &game, ArtKind::Cover, 96, 144, &[]).unwrap();
     assert_eq!((a.width, a.height), (96, 144));
@@ -427,9 +511,14 @@ fn cover_scales_to_cover_the_tile_and_caches_two_pngs() {
         .iter()
         .map(|(_, h)| [(h >> 16) as u8, (h >> 8) as u8, *h as u8])
         .collect();
-    let d = ::image::open(files.iter().find(|f| f.to_string_lossy().ends_with(".dither.png")).unwrap())
-        .unwrap()
-        .to_rgba8();
+    let d = ::image::open(
+        files
+            .iter()
+            .find(|f| f.to_string_lossy().ends_with(".dither.png"))
+            .unwrap(),
+    )
+    .unwrap()
+    .to_rgba8();
     assert_eq!(d.dimensions(), (96, 144));
     assert!(d.pixels().all(|p| pal.contains(&[p[0], p[1], p[2]])));
 }
@@ -440,7 +529,10 @@ fn a_second_load_reads_the_cache_and_a_new_mtime_misses() {
     let cache = tmp.path().join("cache");
     let cover = tmp.path().join("cover.png");
     picture(&cover, 40, 60, [200, 0, 0]);
-    let game = game_with(ArtFiles { cover: Some(cover.clone()), ..Default::default() });
+    let game = game_with(ArtFiles {
+        cover: Some(cover.clone()),
+        ..Default::default()
+    });
 
     let first = art::load_blocking(&cache, &game, ArtKind::Cover, 20, 30, &[]).unwrap();
     assert!(px(&first, 10, 15)[0] > 150);
@@ -448,8 +540,13 @@ fn a_second_load_reads_the_cache_and_a_new_mtime_misses() {
     assert_eq!(files.len(), 2);
 
     // replace the cached original with a green one: only a disk hit can show it
-    let original = files.iter().find(|f| !f.to_string_lossy().ends_with(".dither.png")).unwrap();
-    ::image::RgbaImage::from_pixel(20, 30, ::image::Rgba([0, 200, 0, 255])).save(original).unwrap();
+    let original = files
+        .iter()
+        .find(|f| !f.to_string_lossy().ends_with(".dither.png"))
+        .unwrap();
+    ::image::RgbaImage::from_pixel(20, 30, ::image::Rgba([0, 200, 0, 255]))
+        .save(original)
+        .unwrap();
     let hit = art::load_blocking(&cache, &game, ArtKind::Cover, 20, 30, &[]).unwrap();
     assert_eq!(px(&hit, 10, 15), [0, 200, 0]);
     assert_eq!(pngs(&cache).len(), 2);
@@ -461,7 +558,8 @@ fn a_second_load_reads_the_cache_and_a_new_mtime_misses() {
     // the file changes (new picture, later mtime): a miss, drawn fresh
     picture(&cover, 40, 60, [0, 0, 200]);
     let f = std::fs::File::options().write(true).open(&cover).unwrap();
-    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
     let fresh = art::load_blocking(&cache, &game, ArtKind::Cover, 20, 30, &[]).unwrap();
     assert!(px(&fresh, 10, 15)[2] > 150);
     assert_eq!(pngs(&cache).len(), 6);
@@ -473,10 +571,15 @@ fn a_cache_entry_of_the_wrong_size_is_ignored() {
     let cache = tmp.path().join("cache");
     let cover = tmp.path().join("cover.png");
     picture(&cover, 40, 60, [200, 0, 0]);
-    let game = game_with(ArtFiles { cover: Some(cover), ..Default::default() });
+    let game = game_with(ArtFiles {
+        cover: Some(cover),
+        ..Default::default()
+    });
     art::load_blocking(&cache, &game, ArtKind::Cover, 20, 30, &[]).unwrap();
     for f in pngs(&cache) {
-        ::image::RgbaImage::from_pixel(3, 3, ::image::Rgba([0, 200, 0, 255])).save(f).unwrap();
+        ::image::RgbaImage::from_pixel(3, 3, ::image::Rgba([0, 200, 0, 255]))
+            .save(f)
+            .unwrap();
     }
     let a = art::load_blocking(&cache, &game, ArtKind::Cover, 20, 30, &[]).unwrap();
     assert_eq!((a.width, a.height), (20, 30));
@@ -492,14 +595,25 @@ fn cover_falls_back_to_the_header_then_a_generated_tile() {
     std::fs::write(&junk, b"this is not a picture").unwrap();
 
     // a cover that won't decode is as good as none: the header, centred on a background
-    let game = game_with(ArtFiles { cover: Some(junk.clone()), header: Some(header), ..Default::default() });
+    let game = game_with(ArtFiles {
+        cover: Some(junk.clone()),
+        header: Some(header),
+        ..Default::default()
+    });
     let a = art::load_blocking(&tmp.path().join("c1"), &game, ArtKind::Cover, 92, 138, &[]).unwrap();
     assert_eq!((a.width, a.height), (92, 138));
     assert!(px(&a, 46, 69)[0] > 200, "the header is in the middle");
-    assert_eq!(px(&a, 0, 0), [0x19, 0x17, 0x24], "the background is base in the corner");
+    assert_eq!(
+        px(&a, 0, 0),
+        [0x19, 0x17, 0x24],
+        "the background is base in the corner"
+    );
 
     // nothing usable: the generated tile, the same as asking for it directly
-    let game = game_with(ArtFiles { cover: Some(junk.clone()), ..Default::default() });
+    let game = game_with(ArtFiles {
+        cover: Some(junk.clone()),
+        ..Default::default()
+    });
     let a = art::load_blocking(&tmp.path().join("c2"), &game, ArtKind::Cover, 92, 138, &[]).unwrap();
     let tile = art::generated_tile(&game.id, 92, 138);
     assert_eq!(pixels(&a).2, tile.into_raw());
@@ -511,8 +625,16 @@ fn cover_falls_back_to_the_header_then_a_generated_tile() {
 fn cover_falls_back_to_the_desktop_icon() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
-    picture(&data.join("icons/hicolor/256x256/apps/quake.png"), 256, 256, [250, 250, 250]);
-    let game = game_with(ArtFiles { icon: Some("quake".into()), ..Default::default() });
+    picture(
+        &data.join("icons/hicolor/256x256/apps/quake.png"),
+        256,
+        256,
+        [250, 250, 250],
+    );
+    let game = game_with(ArtFiles {
+        icon: Some("quake".into()),
+        ..Default::default()
+    });
     let a = art::load_blocking(&tmp.path().join("c"), &game, ArtKind::Cover, 92, 138, &[data]).unwrap();
     assert!(px(&a, 46, 69)[0] > 200);
     assert_eq!(px(&a, 2, 2), [0x19, 0x17, 0x24]);
@@ -524,14 +646,31 @@ fn hero_is_the_file_or_nothing() {
     let cache = tmp.path().join("cache");
     let hero = tmp.path().join("hero.jpg");
     picture(&hero, 192, 62, [10, 200, 10]);
-    let with = game_with(ArtFiles { hero: Some(hero), header: Some(tmp.path().join("nope.jpg")), ..Default::default() });
+    let with = game_with(ArtFiles {
+        hero: Some(hero),
+        header: Some(tmp.path().join("nope.jpg")),
+        ..Default::default()
+    });
     let a = art::load_blocking(&cache, &with, ArtKind::Hero, 96, 31, &[]).unwrap();
     assert_eq!((a.width, a.height), (96, 31));
     assert!(px(&a, 48, 15)[1] > 150);
-    assert!(art::load_blocking(&cache, &game_with(ArtFiles::default()), ArtKind::Hero, 96, 31, &[]).is_none());
+    assert!(
+        art::load_blocking(
+            &cache,
+            &game_with(ArtFiles::default()),
+            ArtKind::Hero,
+            96,
+            31,
+            &[]
+        )
+        .is_none()
+    );
     let junk = tmp.path().join("junk.jpg");
     std::fs::write(&junk, [0u8; 64]).unwrap();
-    let bad = game_with(ArtFiles { hero: Some(junk), ..Default::default() });
+    let bad = game_with(ArtFiles {
+        hero: Some(junk),
+        ..Default::default()
+    });
     assert!(art::load_blocking(&cache, &bad, ArtKind::Hero, 96, 31, &[]).is_none());
     // zero-sized tiles never panic
     assert!(art::load_blocking(&cache, &with, ArtKind::Hero, 0, 31, &[]).is_none());
@@ -551,7 +690,11 @@ fn watcher_events_are_the_games_files() {
     ] {
         assert!(relevant(Path::new(p)), "{p}");
     }
-    for p in ["/s/steamapps/downloading", "/s/userdata/1/config/other.vdf", "/d/applications/mimeinfo.cache"] {
+    for p in [
+        "/s/steamapps/downloading",
+        "/s/userdata/1/config/other.vdf",
+        "/d/applications/mimeinfo.cache",
+    ] {
         assert!(!relevant(Path::new(p)), "{p}");
     }
 }
@@ -563,7 +706,10 @@ fn the_service_loads_then_follows_the_files() {
     let rt = crate::services::hub::runtime();
     rt.block_on(async {
         let h = Handle::<Games>::get();
-        let s = h.wait_for(Duration::from_secs(20), |s| s.loaded).await.expect("loads");
+        let s = h
+            .wait_for(Duration::from_secs(20), |s| s.loaded)
+            .await
+            .expect("loads");
         assert_eq!(s.games.len(), 5);
 
         // a game installs: its manifest appears
@@ -572,7 +718,9 @@ fn the_service_loads_then_follows_the_files() {
             "\"AppState\" { \"appid\" \"5000\" \"name\" \"Fresh Install\" \"StateFlags\" \"4\" }",
         );
         let s = h
-            .wait_for(Duration::from_secs(20), |s| s.games.iter().any(|g| g.title == "Fresh Install"))
+            .wait_for(Duration::from_secs(20), |s| {
+                s.games.iter().any(|g| g.title == "Fresh Install")
+            })
             .await
             .expect("manifest noticed");
         assert_eq!(s.games.len(), 6);
@@ -582,16 +730,20 @@ fn the_service_loads_then_follows_the_files() {
             &fx.xdg.join("applications/doom.desktop"),
             "[Desktop Entry]\nType=Application\nName=Doom\nExec=doom\nCategories=Game;\n",
         );
-        h.wait_for(Duration::from_secs(20), |s| s.games.iter().any(|g| g.title == "Doom"))
-            .await
-            .expect("entry noticed");
+        h.wait_for(Duration::from_secs(20), |s| {
+            s.games.iter().any(|g| g.title == "Doom")
+        })
+        .await
+        .expect("entry noticed");
 
         // and by hand
         std::fs::remove_file(fx.xdg.join("applications/doom.desktop")).unwrap();
         h.send(Command::Refresh);
-        h.wait_for(Duration::from_secs(20), |s| !s.games.iter().any(|g| g.title == "Doom"))
-            .await
-            .expect("refresh");
+        h.wait_for(Duration::from_secs(20), |s| {
+            !s.games.iter().any(|g| g.title == "Doom")
+        })
+        .await
+        .expect("refresh");
     });
     *TEST_SOURCES.lock().unwrap() = None;
 }

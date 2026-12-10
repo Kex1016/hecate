@@ -47,7 +47,16 @@ pub struct Art {
 /// hero -> None when the game has none). Runs on the services runtime.
 pub async fn load(game: Game, kind: ArtKind, w: u32, h: u32) -> Option<Art> {
     crate::services::hub::runtime()
-        .spawn_blocking(move || load_blocking(&cache_dir(), &game, kind, w, h, &crate::panels::launcher::apps::data_dirs()))
+        .spawn_blocking(move || {
+            load_blocking(
+                &cache_dir(),
+                &game,
+                kind,
+                w,
+                h,
+                &crate::panels::launcher::apps::data_dirs(),
+            )
+        })
         .await
         .ok()
         .flatten()
@@ -145,7 +154,14 @@ fn icon_file(icon: &str, data_dirs: &[PathBuf]) -> Option<PathBuf> {
 // ---- loading ----
 
 /// [`load`], on the calling thread, with the cache directory given.
-pub fn load_blocking(cache: &Path, game: &Game, kind: ArtKind, w: u32, h: u32, data_dirs: &[PathBuf]) -> Option<Art> {
+pub fn load_blocking(
+    cache: &Path,
+    game: &Game,
+    kind: ArtKind,
+    w: u32,
+    h: u32,
+    data_dirs: &[PathBuf],
+) -> Option<Art> {
     if w == 0 || h == 0 || w > 16384 || h > 16384 {
         return None;
     }
@@ -224,12 +240,7 @@ fn centred(src: &RgbaImage, game: &Game, w: u32, h: u32, bw: u32, bh: u32) -> Rg
     let nh = ((sh as f64 * scale).round() as u32).clamp(1, h);
     let scaled = imageops::resize(src, nw, nh, FilterType::CatmullRom);
     let mut out = generated_tile(&game.id, w, h);
-    imageops::overlay(
-        &mut out,
-        &scaled,
-        ((w - nw) / 2) as i64,
-        ((h - nh) / 2) as i64,
-    );
+    imageops::overlay(&mut out, &scaled, ((w - nw) / 2) as i64, ((h - nh) / 2) as i64);
     out
 }
 
@@ -282,7 +293,11 @@ const SPREAD: f32 = 72.0;
 fn palette_rgb() -> [[f32; 3]; 15] {
     let mut out = [[0.0; 3]; 15];
     for (o, (_, hex)) in out.iter_mut().zip(palette::ALL.iter()) {
-        *o = [(hex >> 16 & 0xff) as f32, (hex >> 8 & 0xff) as f32, (hex & 0xff) as f32];
+        *o = [
+            (hex >> 16 & 0xff) as f32,
+            (hex >> 8 & 0xff) as f32,
+            (hex & 0xff) as f32,
+        ];
     }
     out
 }
@@ -351,7 +366,10 @@ fn cache_key(game: &Game, kind: ArtKind, w: u32, h: u32, cand: &Candidate) -> St
 }
 
 fn paths(cache: &Path, key: &str) -> (PathBuf, PathBuf) {
-    (cache.join(format!("{key}.png")), cache.join(format!("{key}.dither.png")))
+    (
+        cache.join(format!("{key}.png")),
+        cache.join(format!("{key}.dither.png")),
+    )
 }
 
 fn read_cache(cache: &Path, key: &str, w: u32, h: u32) -> Option<Art> {
@@ -383,8 +401,13 @@ fn write_png(img: &RgbaImage, path: &Path) -> std::io::Result<()> {
         ::image::codecs::png::CompressionType::Fast,
         ::image::codecs::png::FilterType::Adaptive,
     );
-    enc.write_image(img.as_raw(), img.width(), img.height(), ::image::ExtendedColorType::Rgba8)
-        .map_err(std::io::Error::other)?;
+    enc.write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        ::image::ExtendedColorType::Rgba8,
+    )
+    .map_err(std::io::Error::other)?;
     std::fs::rename(&tmp, path)
 }
 
@@ -443,7 +466,12 @@ impl ArtCache {
         self.tick += 1;
         self.items.insert((id, kind, w, h), (art, self.tick));
         while self.items.len() > self.capacity {
-            let Some(oldest) = self.items.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = self
+                .items
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             self.items.remove(&oldest);
@@ -468,7 +496,12 @@ mod tests {
 
     fn img(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| {
-            ::image::Rgba([(x * 255 / w.max(1)) as u8, (y * 255 / h.max(1)) as u8, ((x + y) % 256) as u8, 255])
+            ::image::Rgba([
+                (x * 255 / w.max(1)) as u8,
+                (y * 255 / h.max(1)) as u8,
+                ((x + y) % 256) as u8,
+                255,
+            ])
         })
     }
 
@@ -491,7 +524,11 @@ mod tests {
         let a = dither_haiiro(&src, 4);
         assert_eq!(a, dither_haiiro(&src, 4));
         for (x, y, p) in a.enumerate_pixels() {
-            assert_eq!(p, a.get_pixel(x / 4 * 4, y / 4 * 4), "art pixel at {x},{y} is not uniform");
+            assert_eq!(
+                p,
+                a.get_pixel(x / 4 * 4, y / 4 * 4),
+                "art pixel at {x},{y} is not uniform"
+            );
         }
     }
 
@@ -500,7 +537,13 @@ mod tests {
         // the threshold moves a channel by at most +-36: a flat base stays in the dark end
         let flat = RgbaImage::from_pixel(8, 8, rgba(palette::BASE));
         let out = dither_haiiro(&flat, 1);
-        let dark = [palette::BASE, palette::SURFACE, palette::OVERLAY, palette::HIGHLIGHT_LOW, palette::HIGHLIGHT_MED];
+        let dark = [
+            palette::BASE,
+            palette::SURFACE,
+            palette::OVERLAY,
+            palette::HIGHLIGHT_LOW,
+            palette::HIGHLIGHT_MED,
+        ];
         assert!(out.pixels().all(|p| dark.iter().any(|d| *p == rgba(*d))));
         let bases = out.pixels().filter(|p| **p == rgba(palette::BASE)).count();
         assert!(bases >= 32, "{bases} of 64 are base");

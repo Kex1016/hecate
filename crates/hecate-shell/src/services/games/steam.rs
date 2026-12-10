@@ -153,7 +153,10 @@ pub fn shortcut_gameid(appid: u32) -> u64 {
 pub fn library_folders(root: &Path) -> Vec<PathBuf> {
     let mut found = vec![root.to_path_buf()];
     let file = root.join("steamapps/libraryfolders.vdf");
-    if let Some(v) = std::fs::read_to_string(&file).ok().and_then(|t| vdf::parse_text(&t)) {
+    if let Some(v) = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| vdf::parse_text(&t))
+    {
         // the top key is `libraryfolders`; older Steams wrote `"1" "/path"` strings instead
         // of maps
         if let Some(folders) = v.get("libraryfolders") {

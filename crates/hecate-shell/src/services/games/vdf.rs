@@ -20,7 +20,10 @@ impl Value {
     /// The first child called `key`, whatever its case.
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
-            Value::Map(m) => m.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v),
+            Value::Map(m) => m
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v),
             _ => None,
         }
     }
@@ -263,9 +266,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v.path(&["appstate", "APPID"]).and_then(Value::as_u64), Some(440));
-        assert_eq!(v.path(&["AppState", "name"]).and_then(Value::as_str), Some("Team Fortress 2"));
         assert_eq!(
-            v.path(&["AppState", "userconfig", "language"]).and_then(Value::as_str),
+            v.path(&["AppState", "name"]).and_then(Value::as_str),
+            Some("Team Fortress 2")
+        );
+        assert_eq!(
+            v.path(&["AppState", "userconfig", "language"])
+                .and_then(Value::as_str),
             Some("english")
         );
         assert!(v.path(&["AppState", "nothing"]).is_none());
