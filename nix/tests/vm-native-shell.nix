@@ -483,6 +483,24 @@ pkgs.testers.runNixOSTest {
 
     step("launcher", launcher)
 
+    # --- what the launcher started outlives the shell (a crash, then a restart) ------------------
+    def launcher_survives():
+        pid = sh("pgrep -n -x foot").strip()
+        cgroup = sh(f"cat /proc/{pid}/cgroup")
+        assert "hecate-shell-e2e" not in cgroup and "app-hecate_shell-foot-" in cgroup, cgroup
+        windows = len(json.loads(sh("hecate msg --json windows")))
+        sh("systemctl --user kill -s SIGKILL hecate-shell-e2e")
+        sh("while systemctl --user is-active -q hecate-shell-e2e; do sleep 1; done", timeout=120)
+        time.sleep(3)
+        sh(f"kill -0 {pid}")
+        assert len(json.loads(sh("hecate msg --json windows"))) == windows, "a window went with the shell"
+        sh("systemctl --user reset-failed hecate-shell-e2e || true")
+        sh("systemctl --user restart hecate-shell-e2e")
+        wait_layer("hecate-shell:bar", "headless-1", timeout=600)
+        sh(f"kill -0 {pid}")
+
+    step("launcher-survives", launcher_survives)
+
     # Two windows for Alt+Tab, whether or not the launcher step opened one.
     for i in range(2 - len(json.loads(sh("hecate msg --json windows")))):
         sh(f"systemd-run --user --collect --unit e2e-foot-{i + 2} foot --title second-{i}")
