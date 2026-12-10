@@ -306,6 +306,69 @@ fn groups_put_the_latest_app_first() {
     );
 }
 
+#[test]
+fn the_value_hint_is_progress() {
+    let mut hints: HashMap<String, OwnedValue> = HashMap::new();
+    hints.insert("value".into(), OwnedValue::from(42i32));
+    let n = incoming_from_hints(&hints);
+    assert_eq!(n.progress, Some(42));
+    hints.insert("value".into(), OwnedValue::from(250u32));
+    assert_eq!(incoming_from_hints(&hints).progress, Some(100));
+    hints.insert("value".into(), OwnedValue::from(-3i32));
+    assert_eq!(incoming_from_hints(&hints).progress, Some(0));
+    hints.insert("value".into(), Value::from("half").try_into().unwrap());
+    assert_eq!(incoming_from_hints(&hints).progress, None);
+    assert_eq!(incoming_from_hints(&HashMap::new()).progress, None);
+}
+
+fn incoming_from_hints(hints: &HashMap<String, OwnedValue>) -> Incoming {
+    super::incoming(
+        "app".into(),
+        0,
+        String::new(),
+        "copying".into(),
+        String::new(),
+        vec![],
+        hints,
+    )
+}
+
+#[test]
+fn moving_a_progress_bar_is_not_a_new_unread_one() {
+    let mut s = Store::new(vec![]);
+    let id = s.notify(
+        Incoming {
+            progress: Some(10),
+            ..incoming("copying")
+        },
+        0,
+        5000,
+    );
+    assert_eq!(s.unread, 1);
+    let again = s.notify(
+        Incoming {
+            replaces_id: id,
+            progress: Some(60),
+            ..incoming("copying")
+        },
+        100,
+        5000,
+    );
+    assert_eq!(again, id);
+    assert_eq!(s.unread, 1);
+    assert_eq!(s.get(id).unwrap().progress, Some(60));
+    // a plain replacement still counts, as before
+    s.notify(
+        Incoming {
+            replaces_id: id,
+            ..incoming("copied")
+        },
+        200,
+        5000,
+    );
+    assert_eq!(s.unread, 2);
+}
+
 #[zbus::proxy(
     interface = "org.freedesktop.Notifications",
     default_service = "org.freedesktop.Notifications",

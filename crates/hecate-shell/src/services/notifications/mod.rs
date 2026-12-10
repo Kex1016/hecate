@@ -503,8 +503,25 @@ pub(crate) fn incoming(
         transient: b("transient"),
         resident: b("resident"),
         claude_request: hints.contains_key("x-hecate-claude-request"),
+        progress: hints.get("value").and_then(|v| progress_value(v)),
         expire_timeout: -1,
     }
+}
+
+/// The `value` hint (an int, 0 to 100 by the spec) as a percentage; anything else is ignored.
+pub(crate) fn progress_value(v: &Value<'_>) -> Option<u8> {
+    let n: i64 = match v {
+        Value::U8(n) => *n as i64,
+        Value::I16(n) => *n as i64,
+        Value::U16(n) => *n as i64,
+        Value::I32(n) => *n as i64,
+        Value::U32(n) => *n as i64,
+        Value::I64(n) => *n,
+        Value::U64(n) => (*n).min(100) as i64,
+        Value::F64(f) if f.is_finite() => f.round() as i64,
+        _ => return None,
+    };
+    Some(n.clamp(0, 100) as u8)
 }
 
 /// The `image-data` hint (or its older names) as RGBA8.

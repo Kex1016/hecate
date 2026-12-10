@@ -238,3 +238,22 @@ fn the_three_segments_show_by_their_rules() {
     let _ = Panel::update(&mut bar, Message::Pods(Arc::new(airpods::State::default())), &ctx);
     assert!(bar.popup.is_none());
 }
+
+#[test]
+fn power_profile_chips() {
+    let p = Profiles {
+        active: "balanced".into(),
+        performance: false,
+    };
+    assert_eq!(
+        profile_chips(&p),
+        vec![("power-saver", "saver", false), ("balanced", "balanced", true)]
+    );
+    let p = Profiles {
+        active: "performance".into(),
+        performance: true,
+    };
+    let chips = profile_chips(&p);
+    assert_eq!(chips.len(), 3);
+    assert_eq!(chips[2], ("performance", "perf", true));
+}
