@@ -563,11 +563,13 @@ pkgs.testers.runNixOSTest {
 
         def shell_menu_idle():
             """No pad input for 30 s: the menu lets the pad go and closes (never strands it)."""
-            idles = logged("no pad input")
+            # Two clocks close it at the same 30 s: the reader's grab deadline ("pads released",
+            # then the menu follows) and the UI watchdog ("no pad input"); either may win.
+            releases = logged("pads released")
             open_menu()
             try:
                 quiet_while_open("open")
-                wait_logged("no pad input", idles, timeout=180)
+                wait_logged("pads released", releases, timeout=180)
                 wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
                 reads_again("after the idle close")
             finally:
