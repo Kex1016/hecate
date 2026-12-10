@@ -1,4 +1,9 @@
-# hecate
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/hecate-lockup-dark.svg">
+    <img alt="hecate" src="assets/logo/hecate-lockup-light.svg" width="366">
+  </picture>
+</h1>
 
 A stacking Wayland compositor written in Rust on Smithay, in the spirit of
 [labwc](https://github.com/labwc/labwc) without the Openbox baggage, plus a
