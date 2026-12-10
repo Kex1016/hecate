@@ -189,6 +189,7 @@ mod tests {
             urgent: false,
             expires: None,
             live: true,
+            progress: None,
         }
     }
 

@@ -96,7 +96,9 @@ impl State {
             Event::KeyboardLayoutsChanged { .. }
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }
-            | Event::Signal { .. } => {}
+            | Event::Signal { .. }
+            // Only on `input_activity_stream` connections (the gamepad service's own).
+            | Event::InputActivity { .. } => {}
         }
     }
 
