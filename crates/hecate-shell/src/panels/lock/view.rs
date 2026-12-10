@@ -22,6 +22,7 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
 
 use super::Message;
 use super::auth::Target;
+use crate::panels::distro_logo;
 use crate::services::mpris;
 
 /// A key pressed on a lock surface. Its text never shows in logs.
@@ -103,6 +104,9 @@ pub struct Shown {
     pub leaving: bool,
     /// The veil is lifted too: nothing but the blobs, the frame the session carries on from.
     pub unveiled: bool,
+    /// The login screen: the distribution's logo bottom left, when the system gives one
+    /// ([`crate::panels::distro_logo`]). Off on the lock, which has no mark.
+    pub distro_mark: bool,
 }
 
 /// One chip of a choice (a user, a session).
@@ -270,6 +274,10 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
 /// The strip along the bottom, and the last notifications above it.
 fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
     let mut strip = row![].spacing(24.).align_y(iced::Alignment::Center);
+    if let Some(logo) = s.distro_mark.then(distro_logo::distro).flatten() {
+        // about a line of text tall: whole multiples only
+        strip = strip.push(distro_logo::view(logo, distro_logo::scale_for(logo, 32., 2)));
+    }
     if let Some(m) = &s.media {
         strip = strip.push(
             row![

@@ -38,6 +38,18 @@ in
       '';
     };
 
+    distroLogo = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = lib.literalExpression "./my-distro-logo.png";
+      description = ''
+        The logo of the distribution hecate runs on, as a PNG drawn at 1x on a pixel grid (the
+        shell scales it by whole multiples only). Installed as /etc/hecate/distro-logo.png: the
+        bundled shell shows it at the head of Settings › about, in place of hecate's moon, and
+        bottom left on the login screen. Unset, the shell shows only hecate's own mark.
+      '';
+    };
+
     shell.enable = lib.mkEnableOption ''
       the system services the bundled shell relies on (lock screen PAM, geoclue, upower,
       NetworkManager, i2c for ddcutil, ydotool, bluetooth). Turn the shell itself on with the
@@ -73,6 +85,10 @@ in
           configPackages = [ cfg.package ];
         };
       }
+
+      (lib.mkIf (cfg.distroLogo != null) {
+        environment.etc."hecate/distro-logo.png".source = cfg.distroLogo;
+      })
 
       (lib.mkIf cfg.fonts.enable {
         fonts.packages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.haiiro-fonts ];

@@ -11,6 +11,7 @@ use crate::core::panel::Erased;
 
 pub mod alt_tab;
 pub mod common;
+pub mod distro_logo;
 pub mod eq;
 pub mod launcher;
 pub mod lock;

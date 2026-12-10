@@ -534,6 +534,7 @@ impl Greeter {
             },
             leaving: self.leave != Leave::No,
             unveiled: matches!(self.leave, Leave::Bare | Leave::Launching),
+            distro_mark: true,
         }
     }
 

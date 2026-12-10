@@ -14,7 +14,7 @@ use super::items::{Btn, Control, Entry, Setting};
 use super::model::{Group, Page};
 use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, Settings, Zone, home, search};
 use crate::core::panel::Ctx;
-use crate::panels::common;
+use crate::panels::{common, distro_logo};
 
 pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let reduced = common::reduced_motion(ctx);
@@ -243,12 +243,49 @@ fn page_body<'a>(s: &'a Settings, page: &'static Page) -> Element<'a, Message> {
         }
         cols = cols.push(c);
     }
-    let _ = page;
-    scroll(cols)
+    let body: Element<'a, Message> = if page.id == "about" {
+        column![about_mark(s), cols].width(Length::Fill).into()
+    } else {
+        cols.into()
+    };
+    scroll(body)
         .id(PAGE_SCROLL)
         .on_scroll(|v| Message::Scrolled(v.absolute_offset().y, v.bounds().height))
         .height(Length::Fill)
         .into()
+}
+
+/// The about page's head: the system's mark and name. A distribution's logo when it gives one
+/// ([`distro_logo`]) with the distribution's name, else hecate's moon; scaled by whole multiples
+/// to about 96px.
+fn about_mark<'a>(s: &'a Settings) -> Element<'a, Message> {
+    let (logo, name, line) = match distro_logo::distro() {
+        Some(l) if !s.info.distro.is_empty() => (l, s.info.distro.clone(), "running hecate, drawn in haiiro"),
+        Some(l) => (l, "hecate".to_owned(), "running hecate, drawn in haiiro"),
+        None => (
+            distro_logo::moon(),
+            "hecate".to_owned(),
+            "a Wayland compositor and shell, drawn in haiiro",
+        ),
+    };
+    let scale = distro_logo::scale_for(logo, 96., 4);
+    let words = column![
+        text(Role::Nav, name).ink(Ink::Text),
+        caption(line).ink(Ink::InkMuted)
+    ]
+    .spacing(4.);
+    container(
+        row![distro_logo::view(logo, scale), words]
+            .spacing(24.)
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding {
+        top: 8.,
+        right: 8.,
+        bottom: 16.,
+        left: 8.,
+    })
+    .into()
 }
 
 fn actions<'a>(buttons: Vec<(Btn, super::items::Op)>) -> Element<'a, Message> {

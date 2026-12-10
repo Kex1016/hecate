@@ -441,6 +441,7 @@ impl Lock {
             sessions: Vec::new(),
             leaving: false,
             unveiled: false,
+            distro_mark: false,
         }
     }
 }
