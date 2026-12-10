@@ -254,8 +254,47 @@ fn owner_window(owner: &Owner) -> Option<u64> {
     }
 }
 
-/// Starts `argv` detached (its own process group, reaped by a thread) and returns its pid.
-pub fn spawn(argv: &[String]) -> Option<i32> {
+/// `argv` in a transient scope of the user's systemd (`systemd-run --user --scope`), so a game
+/// lives in its own cgroup and outlives the shell: started straight from the shell it sits in
+/// the shell unit's cgroup, which systemd kills when the shell dies or restarts. `--scope`
+/// execs the command itself, so the pid we get is still the game's. `None` when there is no
+/// user manager to ask (the headless harness): the game is then started as it is.
+pub fn scoped(argv: &[String], name: &str, runtime_dir: Option<&std::path::Path>) -> Option<Vec<String>> {
+    let bus = runtime_dir?.join("systemd/private");
+    if !bus.exists() {
+        return None;
+    }
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut scoped = vec![
+        "systemd-run".to_owned(),
+        "--user".into(),
+        "--scope".into(),
+        "--collect".into(),
+        "--quiet".into(),
+        format!("--unit=app-hecate_shell-{name}-{stamp:x}"),
+        "--".into(),
+    ];
+    scoped.extend(argv.iter().cloned());
+    Some(scoped)
+}
+
+/// Starts `argv` detached, in its own scope where there is a user manager ([`scoped`]), and
+/// returns its pid.
+pub fn spawn(argv: &[String], name: &str) -> Option<i32> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    match scoped(argv, name, runtime.as_deref()) {
+        Some(scoped) => spawn_plain(&scoped),
+        None => spawn_plain(argv),
+    }
+}
+
+fn spawn_plain(argv: &[String]) -> Option<i32> {
     use std::process::{Command, Stdio};
     let (program, args) = argv.split_first()?;
     let mut cmd = Command::new(program);
