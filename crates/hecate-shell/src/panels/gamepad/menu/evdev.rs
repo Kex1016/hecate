@@ -579,6 +579,18 @@ fn reader(tx: broadcast::Sender<Input>) {
             }
         }
         if grabbed != want {
+            tracing::debug!(
+                "gamepad: pads {} ({})",
+                if want { "grabbed" } else { "released" },
+                open.iter()
+                    .map(|o| format!(
+                        "{}{}",
+                        o.node.path.display(),
+                        if o.grabbed == want { "" } else { " failed" }
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             grabbed = want;
             let _ = tx.send(Input::Grabbed(want));
         }
