@@ -10,6 +10,8 @@ let
   cfg = config.programs.hecate;
 in
 {
+  imports = [ (import ./steam-session/nixos.nix self) ];
+
   options.programs.hecate = {
     enable = lib.mkEnableOption "the hecate Wayland compositor";
 

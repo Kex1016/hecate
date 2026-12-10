@@ -7,6 +7,24 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   hecate = self.packages.${system}.hecate;
   hecateSteam = self.packages.${system}.hecate-steam;
+  fhsHelpers = hecateSteam.fhsHelpers;
+  # The NixOS module puts the helpers into Steam's FHS environment when gaming and Steam are on.
+  steamExtra =
+    (self.inputs.nixpkgs.lib.nixosSystem {
+      inherit system;
+      modules = [
+        self.nixosModules.default
+        {
+          programs.hecate.enable = true;
+          programs.hecate.gaming.enable = true;
+          programs.steam.enable = true;
+          nixpkgs.config.allowUnfree = true;
+          boot.loader.grub.enable = false;
+          fileSystems."/".device = "none";
+          system.stateVersion = "26.05";
+        }
+      ];
+    }).config.programs.steam.extraPackages;
   # gamescope's stand-in: log the arguments, then run what follows `--` like the real one.
   gamescope = pkgs.writeShellScriptBin "gamescope" ''
     printf '%s\n' "$@" > /tmp/gamescope.args
@@ -23,10 +41,12 @@ let
       steam://*) exit 0 ;;
     esac
     echo "$PATH" > /tmp/steam.path
+    env | grep -E '^(STEAM_|MANGOHUD_|GAMESCOPE_|SRT_)' | sort > /tmp/steam.env
     echo $$ > /tmp/steam.pid
     while sleep 0.2; do :; done
   '';
 in
+assert builtins.any (p: p.name == fhsHelpers.name) steamExtra;
 pkgs.testers.runNixOSTest {
   name = "hecate-steam";
   nodes.machine =
@@ -93,6 +113,15 @@ pkgs.testers.runNixOSTest {
         assert "-gamepadui -steamos3 -steampal -steamdeck steam://rungameid/620" in cmd, cmd
         assert not unit_active("hecate-steam.service")
 
+    with subtest("a rotated output gets its logical size"):
+        machine.succeed(as_alice("hecate msg output headless-1 transform 90"))
+        machine.wait_until_succeeds(as_alice("hecate msg --json focused-output | jq -e '.logical.transform == \"90\"'"), timeout=10)
+        cmd = machine.succeed(as_alice("hecate-steam --dry-run"))
+        print(cmd)
+        assert f"-W {want[1]} -H {want[0]} -r {want[2]}" in cmd, (cmd, want)
+        machine.succeed(as_alice("hecate msg output headless-1 transform normal"))
+        machine.wait_until_succeeds(as_alice("hecate msg --json focused-output | jq -e '.logical.transform == \"normal\"'"), timeout=10)
+
     with subtest("--run takes a number and nothing else"):
         machine.fail(as_alice("hecate-steam --run '620;touch /tmp/pwned'"))
         machine.fail("test -e /tmp/pwned")
@@ -106,11 +135,23 @@ pkgs.testers.runNixOSTest {
         assert args[args.index("-H") + 1] == want[1], (args, want)
         assert args[args.index("-r") + 1] == want[2], (args, want)
         assert "-e" in args and "--force-grab-cursor" not in args, args
+        # The quick access menu's performance overlay: gamescope runs mangoapp, Steam knows it
+        # does and where the preset file is (outside /tmp, which Steam's sandbox hides).
+        assert "--mangoapp" in args, args
+        senv = dict(l.split("=", 1) for l in machine.succeed("cat /tmp/steam.env").splitlines())
+        print(senv)
+        assert senv.get("STEAM_USE_MANGOAPP") == "1", senv
+        assert senv.get("STEAM_MANGOAPP_PRESETS_SUPPORTED") == "1", senv
+        assert senv.get("STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER") == "1", senv
+        cfgfile = senv["MANGOHUD_CONFIGFILE"]
+        assert cfgfile.startswith("/run/user/1000/"), cfgfile
+        assert machine.succeed(f"cat {cfgfile}").strip() == "no_display"
         assert "-gamepadui -steamos3 -steampal -steamdeck" in steam_log(), steam_log()
         assert unit_active("hecate-steam.service")
         # Steam's PATH starts with the shims.
         path = machine.succeed("cat /tmp/steam.path").strip().split(":")
         assert path[0].endswith("/libexec/hecate-steam/shims"), path
+        machine.succeed(as_alice("export PATH=$(cat /tmp/steam.path); command -v mangoapp", display=False))
 
     with subtest("--run with the session up goes to its Steam"):
         machine.succeed(as_alice("hecate-steam --run 620"))
@@ -126,8 +167,18 @@ pkgs.testers.runNixOSTest {
         assert code("steamos-update-os")[0] == 7
         assert code("pkexec --disable-internal-agent /usr/bin/steamos-polkit-helpers/steamos-update check")[0] == 7
         assert code("steamos-select-branch -c")[1].strip().endswith("main")
-        for helper in ["steamos-format-sdcard /dev/vda", "steamos-set-hostname x", "jupiter-biosupdate", "steamos-factory-reset-config"]:
+        for helper in ["steamos-format-sdcard /dev/vda", "steamos-set-hostname x", "steamos-factory-reset-config"]:
             assert code(f"pkexec --disable-internal-agent {helper}")[0] == 1, helper
+        # Firmware checks run on every "Check for updates": "nothing to update", or Steam pops an error.
+        for helper in ["jupiter-biosupdate", "jupiter-dock-updater"]:
+            assert code(f"pkexec --disable-internal-agent {helper}")[0] == 0, helper
+
+    with subtest("the same helpers at Steam's absolute path, for its FHS environment"):
+        h = "${fhsHelpers}/bin/steamos-polkit-helpers"
+        assert machine.execute(f"{h}/jupiter-biosupdate --check-only")[0] == 0
+        assert machine.execute(f"{h}/jupiter-dock-updater --check")[0] == 0
+        assert machine.execute(f"{h}/steamos-update check")[0] == 7
+        assert machine.execute(f"{h}/steamos-format-sdcard /dev/vda")[0] == 1
 
     with subtest("Switch to Desktop ends the session"):
         machine.succeed(as_alice("export PATH=$(cat /tmp/steam.path); steamos-session-select plasma", display=False))

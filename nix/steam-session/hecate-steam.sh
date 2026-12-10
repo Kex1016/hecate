@@ -15,6 +15,7 @@ set -euo pipefail
 
 unit=hecate-steam
 shims="${HECATE_STEAM_SHIMS:?run through the hecate-steam wrapper}"
+mangoapp="${HECATE_STEAM_MANGOAPP:?run through the hecate-steam wrapper}"
 
 keep=0 dry=0 stop=0 status=0 appid="" output="" width="" height="" refresh="" vrr=""
 
@@ -137,29 +138,61 @@ if desktop_steam; then
     fi
 fi
 
-# Where to open: the focused output, at its current mode. Without a compositor to ask, flags or
+# Where to open: the output of the focused window (focused-output alone flips with the pointer,
+# found on David's PC), else the focused output; at its logical size (a rotated or scaled output
+# is not its mode's size) and its current refresh. Without a compositor to ask, flags or
 # 1920x1080@60.
 if [ -z "$width$height$refresh" ] && command -v hecate >/dev/null 2>&1; then
+    if [ -z "$output" ]; then
+        output=$(hecate msg --json focused-window 2>/dev/null | jq -r '.output // empty' 2>/dev/null || true)
+    fi
     if [ -n "$output" ]; then
         info=$(hecate msg --json outputs 2>/dev/null | jq -c --arg n "$output" '.[$n] // empty' || true)
     else
         info=$(hecate msg --json focused-output 2>/dev/null || true)
     fi
     if [ -n "$info" ] && [ "$info" != null ]; then
-        read -r output width height refresh vrr < <(jq -r '
-            .modes[.current_mode] as $m
-            | [.name, $m.width, $m.height, (($m.refresh_rate + 500) / 1000 | floor), (.vrr_enabled // false)]
-            | @tsv' <<<"$info")
+        # "|"-separated: tabs are IFS whitespace, so an empty field would shift the rest.
+        IFS='|' read -r output width height refresh vrr < <(jq -r '
+            (if .current_mode == null then null else .modes[.current_mode] end) as $m
+            | [.name,
+               (.logical.width // $m.width // "" | if type == "number" then round else . end),
+               (.logical.height // $m.height // "" | if type == "number" then round else . end),
+               (if $m == null then "" else (($m.refresh_rate + 500) / 1000 | floor) end),
+               (.vrr_enabled // false)]
+            | map(tostring) | join("|")' <<<"$info")
     else
         say "hecate did not name an output; using defaults"
+        output=""
     fi
 fi
 width=${width:-1920} height=${height:-1080} refresh=${refresh:-60}
 case $width$height$refresh in *[!0-9]*) die 64 "width, height and refresh must be numbers" ;; esac
 
+# The performance overlay and frame limiter in Steam's quick access menu: Steam writes the
+# overlay preset to MANGOHUD_CONFIGFILE and gamescope's mangoapp draws it. The file must be
+# outside /tmp, which is private inside Steam's FHS sandbox; the runtime dir is shared.
+rundir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hecate-steam"
+session_env=(
+    STEAM_USE_MANGOAPP=1
+    STEAM_MANGOAPP_PRESETS_SUPPORTED=1
+    STEAM_MANGOAPP_HORIZONTAL_SUPPORTED=1
+    STEAM_DISABLE_MANGOAPP_ATOM_WORKAROUND=1
+    "MANGOHUD_CONFIGFILE=$rundir/mangohud.config"
+    STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER=1
+    "GAMESCOPE_LIMITER_FILE=$rundir/limiter"
+    STEAM_GAMESCOPE_HAS_TEARING_SUPPORT=1
+    STEAM_GAMESCOPE_TEARING_SUPPORTED=1
+    STEAM_GAMESCOPE_NIS_SUPPORTED=1
+    STEAM_GAMESCOPE_FANCY_SCALING_SUPPORT=1
+    SRT_URLOPEN_PREFER_STEAM=1
+)
+[ "$vrr" != true ] || session_env+=(STEAM_GAMESCOPE_VRR_SUPPORTED=1)
+
 gamescope_args=(--backend wayland -f -W "$width" -H "$height" -r "$refresh")
 [ "$vrr" != true ] || gamescope_args+=(--adaptive-sync)
-gamescope_args+=(-e --)
+# --mangoapp: gamescope starts mangoapp itself, inside its X server, with this environment.
+gamescope_args+=(--mangoapp -e --)
 # SteamOS mode: the Deck-only menus, which call the shims first on PATH.
 steam_args=(steam -gamepadui -steamos3 -steampal -steamdeck)
 [ -z "$appid" ] || steam_args+=("steam://rungameid/$appid")
@@ -167,7 +200,8 @@ steam_args=(steam -gamepadui -steamos3 -steampal -steamdeck)
 cmd=(systemd-run --user "--unit=$unit" --collect
     "--description=Steam in gamescope"
     --setenv=WAYLAND_DISPLAY
-    "--setenv=PATH=$shims:$PATH"
+    "--setenv=PATH=$shims:${mangoapp%/*}:$PATH"
+    "${session_env[@]/#/--setenv=}"
     gamescope "${gamescope_args[@]}" "${steam_args[@]}")
 
 if [ "$dry" = 1 ]; then
@@ -179,4 +213,25 @@ fi
 command -v gamescope >/dev/null 2>&1 || die 1 "gamescope is not installed (programs.hecate.gaming.enable)"
 command -v steam >/dev/null 2>&1 || die 1 "steam is not installed (programs.steam.enable)"
 say "starting on ${output:-the default output}: ${width}x${height}@${refresh}${vrr:+ vrr=$vrr}"
+# Nothing shows before Steam has picked an overlay preset.
+mkdir -p "$rundir"
+echo no_display >"$rundir/mangohud.config"
+: >"$rundir/limiter"
 "${cmd[@]}"
+
+# hecate opens a new window on the focused output, which may have moved since we asked. Put
+# gamescope's window where its size was measured for, once it shows up (in the background, so
+# the launcher does not wait).
+if [ -n "$output" ]; then
+    (
+        for _ in $(seq 1 120); do
+            win=$(hecate msg --json window --app-id gamescope 2>/dev/null || true)
+            on=$(jq -r '(.window.output // .output) // empty' <<<"$win" 2>/dev/null || true)
+            if [ -n "$on" ]; then
+                [ "$on" = "$output" ] || hecate msg action --app-id gamescope move-to-output "$output" >/dev/null 2>&1 || true
+                exit 0
+            fi
+            sleep 0.25
+        done
+    ) </dev/null >/dev/null 2>&1 &
+fi
