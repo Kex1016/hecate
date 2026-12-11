@@ -17,6 +17,7 @@ Runs as root (uinput) and reads commands, one per line, from a FIFO:
   stick <pad> left|right <x> <y>    -1.0 .. 1.0 each, 0 0 centres it
   trigger <pad> lt|rt <0..1>
   dpad <pad> up|down|left|right [ms]  a tap on the hat
+  wait <ms>                     sleep, so steps sent together keep their timing in the VM
   mark <text>                   a line in the marks file and nothing else
 
 Every SYN_REPORT it writes is logged to the marks file as
@@ -104,6 +105,8 @@ class Pads:
         cmd, args = words[0], words[1:]
         if cmd == "mark":
             self.mark("-", " ".join(args))
+        elif cmd == "wait":
+            time.sleep(int(args[0]) / 1000)
         elif cmd in ("press", "hold"):
             self.buttons(args[0], args[1], 1)
         elif cmd == "release":

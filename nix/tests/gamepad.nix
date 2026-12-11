@@ -540,9 +540,9 @@ pkgs.testers.runNixOSTest {
             View/Menu the game saw pressed must have come up again."""
             start = lines(GAME)
             grabs = logged("pads grabbed")
-            pad("hold 360 view+menu")
-            time.sleep(0.15)
-            pad("release 360 view")
+            # One write, so View comes up 150 ms after the press inside the VM: from here the
+            # second command can land after the shell button's 250 ms hold, a square-menu hold.
+            pad("hold 360 view+menu\nwait 150\nrelease 360 view")
             time.sleep(5)
             pad("release 360 menu")
             try:
