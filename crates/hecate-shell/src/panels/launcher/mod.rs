@@ -68,6 +68,11 @@ pub enum Message {
     PadField,
     /// B or Escape in the field: leave it for the results.
     PadLeaveField,
+    /// B while the pad focus is on the field: ask iced whether the field has the caret.
+    PadB,
+    /// The answer: whether the field really has the caret. It may
+    /// not (its focus missed, the mouse took it away), and then B closes.
+    PadBack(bool),
     Gamepad(Arc<crate::services::gamepad::State>),
 }
 
@@ -375,11 +380,12 @@ impl Launcher {
         }
     }
 
-    /// The pad's commands: B leaves the field, then closes; Y puts the caret back.
+    /// The pad's commands: B leaves the field when it has the caret, otherwise closes; Y puts
+    /// the caret back.
     fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
         let typing = pad::typing(self);
         pp::handle(&self.pad, cmds, Message::PadEvent, move |cmd| match cmd {
-            kit::Cmd::B if typing => Some(Message::PadLeaveField),
+            kit::Cmd::B if typing => Some(Message::PadB),
             kit::Cmd::B => Some(Message::Close),
             kit::Cmd::Y => Some(Message::PadField),
             _ => None,
@@ -447,6 +453,13 @@ impl Launcher {
 
 /// `msg` after `delay`.
 /// Takes the keyboard caret out of every field.
+/// Whether the search field has the keyboard now.
+fn field_has_caret() -> Task<bool> {
+    iced::widget::operation::is_focused(iced::widget::Id::new(FIELD))
+        .collect()
+        .map(|found: Vec<bool>| found.contains(&true))
+}
+
 fn unfocus_field() -> Task<Message> {
     iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
 }
@@ -680,16 +693,28 @@ impl Panel for Launcher {
                 if let Some(i) = self.pad.focused().and_then(pad::row_index) {
                     self.selected = i;
                 }
-                if was && !pad::typing(self) {
-                    return unfocus_field();
+                match (was, pad::typing(self)) {
+                    (true, false) => unfocus_field(),
+                    // the D-pad moved back up onto the field: the caret goes with it
+                    (false, true) => common::focus(FIELD),
+                    _ => Task::none(),
                 }
-                Task::none()
             }
             Message::PadField => {
                 self.pad.set_focus(Some(pad::FIELD_ID.into()));
                 common::focus(FIELD)
             }
             Message::PadLeaveField => self.leave_field(),
+            Message::PadB => field_has_caret().map(Message::PadBack),
+            Message::PadBack(caret) => {
+                if !(self.open && pad::typing(self)) {
+                    Task::none()
+                } else if caret {
+                    self.leave_field()
+                } else {
+                    self.close()
+                }
+            }
             Message::Gamepad(_) => {
                 if !(self.open && pp::on(ctx)) {
                     self.pad.release_all();

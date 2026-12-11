@@ -1017,3 +1017,97 @@ fn state_json_for_the_vm_test() {
     assert_eq!(v["owner"]["app_id"], "504230");
     assert!(v["last_check_us"].is_u64());
 }
+
+#[test]
+fn a_hat_back_at_the_centre_releases_its_arm() {
+    use super::pads::{Button, Input};
+    use gilrs::Axis as G;
+    let mut x = None;
+    assert_eq!(
+        pads::hat(&mut x, G::DPadX, 1.),
+        vec![Input::Pressed(Button::Right)]
+    );
+    assert!(pads::hat(&mut x, G::DPadX, 1.).is_empty());
+    assert_eq!(
+        pads::hat(&mut x, G::DPadX, 0.),
+        vec![Input::Released(Button::Right)]
+    );
+    assert_eq!(x, None);
+    assert!(pads::hat(&mut x, G::DPadX, 0.).is_empty());
+    // straight across without passing the centre
+    pads::hat(&mut x, G::DPadX, -1.);
+    assert_eq!(
+        pads::hat(&mut x, G::DPadX, 1.),
+        vec![Input::Released(Button::Left), Input::Pressed(Button::Right)]
+    );
+    // gilrs reports a hat's up as positive
+    let mut y = None;
+    assert_eq!(pads::hat(&mut y, G::DPadY, 1.), vec![Input::Pressed(Button::Up)]);
+    assert_eq!(pads::hat(&mut y, G::DPadY, 0.), vec![Input::Released(Button::Up)]);
+    assert!(pads::hat(&mut y, G::LeftStickX, 1.).is_empty());
+}
+
+#[test]
+fn state_json_lists_the_held_buttons() {
+    let v = super::target::to_json(&super::State::default());
+    assert!(v["held"].is_array());
+}
+
+/// The D-pad comes up again through gilrs: xpad (and every XInput dongle) reports it as a hat,
+/// and the release at the centre once went missing, so the kit repeated the direction for ever.
+/// Needs a writable `/dev/uinput`, like [`uinput_pad_and_stand_in_game`].
+#[test]
+fn uinput_dpad_hat_press_and_release() {
+    use super::pads::{Button, FromPads, Input};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    if fs::OpenOptions::new().write(true).open("/dev/uinput").is_err() {
+        eprintln!("skipped: no writable /dev/uinput");
+        return;
+    }
+    let mut pad = testpad::TestPad::new(testpad::Model::X360).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_commands, commands_rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    pads::spawn(tx, commands_rx, stop.clone());
+    let next = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<FromPads>, until: Instant| loop {
+        match rx.try_recv() {
+            Ok(m) => return Some(m),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(_) => return None,
+        }
+    };
+    // wait for gilrs to list the pad
+    let until = Instant::now() + Duration::from_secs(5);
+    let id = loop {
+        match next(&mut rx, until) {
+            Some(FromPads::Pads(p)) => {
+                if let Some(r) = p.iter().find(|r| r.vendor == 0x045e && r.product == 0x028e) {
+                    break r.id;
+                }
+            }
+            Some(_) => {}
+            None => panic!("gilrs never listed the uinput pad"),
+        }
+    };
+    for b in [Button::Down, Button::Right, Button::Up, Button::Left] {
+        pad.press(b).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        pad.release(b).unwrap();
+        let mut got = Vec::new();
+        let until = Instant::now() + Duration::from_secs(2);
+        while got.len() < 2 {
+            match next(&mut rx, until) {
+                Some(FromPads::Input(ev)) if ev.pad == id => got.push(ev.input),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert_eq!(got, vec![Input::Pressed(b), Input::Released(b)], "{b:?}");
+    }
+    stop.store(true, Ordering::Relaxed);
+}

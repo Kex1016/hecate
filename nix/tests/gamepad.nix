@@ -417,6 +417,44 @@ pkgs.testers.runNixOSTest {
 
             step("home-moves", home_moves)
 
+            def dpad_release():
+                """A D-pad that is a hat (xpad, every XInput dongle) comes up again: tapped, then
+                held past the repeat delay, the shell has no button left down afterwards. The
+                centre's release once went missing and the home repeated the move for ever."""
+                for hold_ms in (80, 900):
+                    for d in ("down", "up"):
+                        pad(f"dpad 360 {d} {hold_ms}")
+                time.sleep(1)
+                held = state(recheck=False)["held"]
+                assert held == [], f"buttons still down after the D-pad came up: {held}"
+                shot("pad-home-dpad-released")
+
+            step("dpad-release", dpad_release)
+
+            def launcher_b():
+                """B closes the launcher: from the field once it has left it, from the results,
+                and from the field when the D-pad put the pad focus back on it."""
+                msg("shortcut", "trigger", "padHomeClose")
+                wait_layer("hecate-shell:padHome", gone=True)
+                msg("shortcut", "trigger", "searchToggle")
+                wait_layer("hecate-shell:launcher")
+                pad("tap 360 b")  # leaves the field
+                pad("tap 360 b")
+                wait_layer("hecate-shell:launcher", gone=True)
+                msg("shortcut", "trigger", "searchToggle")
+                wait_layer("hecate-shell:launcher")
+                pad("dpad 360 down")
+                pad("dpad 360 up")  # back on the field, with the caret
+                time.sleep(1)
+                pad("tap 360 b")
+                pad("tap 360 b")
+                wait_layer("hecate-shell:launcher", gone=True, timeout=30)
+                assert state(recheck=False)["held"] == []
+                msg("shortcut", "trigger", "padHomeOpen")
+                wait_layer("hecate-shell:padHome")
+
+            step("launcher-b", launcher_b)
+
         if SQUARE:
             def square_menu():
                 msg("shortcut", "trigger", "padHomeClose")
