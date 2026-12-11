@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A grabbing popup opened beside another client's grabbing popup (not nested in it) now ends
+  the old grab instead of killing the client with `not_the_topmost_popup`.
+
 - Games' pointer locks: a `pointer_lock = "allow" | "deny"` window rule decides whether a window
   may lock or confine the pointer, and `gaming.release_pointer_lock` (Mod+Escape) frees the
   pointer from an active lock until the next click in that window, even while the game inhibits
