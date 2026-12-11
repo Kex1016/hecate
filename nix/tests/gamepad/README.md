@@ -43,6 +43,7 @@ Shell steps, each on when its source is in the tree (`gamepad.nix` checks the pa
 | enter-pad-mode | G1 (G5) | A pad press with nothing focused: mode `pad`, and the home opens (`hecate-shell:padHome`) |
 | home-moves | G5 | D-pad moves, RB to the games page, B closes, `padHomeOpen` reopens; a screenshot per move |
 | square-menu | G5, G7 | Hold View+Menu: `hecate-shell:padSquare`; stick up, back to the centre, release: cancelled, still pad mode |
+| locked-pad | G5, N18 #2 | With the home open, `lock activate`: mode `desktop`, the home closes; A, RB, X, Y and the d-pad under the lock enter no pad mode, map no `hecate-shell:pad*` layer and launch nothing; the password unlocks and the next press enters pad mode |
 | native-game | G5 | A on the home's first tile writes `hecate-steam --run 400100`; the game's window takes the focus, mode `game`, the home closes |
 | shell-menu | G7 | View+Menu over the game: the menu grabs the pads (the test waits for the shell's "pads grabbed" line) and the game reads nothing; B closes it and the game reads again |
 | shell-menu-releases | G7, RG1 #1 | View up, then Menu 5 s later: the menu grabs only after Menu is up, and every View/Menu press the game saw has its release |

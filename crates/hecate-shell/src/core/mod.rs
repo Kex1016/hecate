@@ -387,6 +387,9 @@ impl Shell {
             self.ctx.locking = locking;
             self.touched = Touched::All;
         }
+        // The pad drives nothing under the lock (N18 #2); idempotent, so it also covers a
+        // shell that starts locked.
+        crate::services::gamepad::block("lock", locking);
         let redraw = self.redraw();
         Task::batch([task, reconcile, lock, redraw])
     }

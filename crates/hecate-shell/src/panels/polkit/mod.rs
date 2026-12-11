@@ -50,6 +50,41 @@ impl Polkit {
         self.state.request.is_some()
     }
 
+    fn handle(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::State(s) => self.set_state(s),
+            Message::Input(t) => {
+                self.typed = t;
+                self.refused = false;
+                Task::none()
+            }
+            Message::Allow => self.allow(),
+            Message::Deny => self.deny(),
+            Message::Key(key, mods, captured) => match key {
+                // the field leaves Esc alone
+                Key::Named(Named::Escape) => self.deny(),
+                // The field missed its focus (its surface came up late): it takes the key that
+                // slipped past it, and the focus (N16 bug 2).
+                _ if !captured && self.ready() => match common::stray_text(&key, mods) {
+                    Some(text) => {
+                        self.typed.push_str(&text);
+                        self.refused = false;
+                        common::focus(FIELD)
+                    }
+                    None => Task::none(),
+                },
+                _ => Task::none(),
+            },
+            Message::Closed => {
+                if !self.active() {
+                    self.mapped = false;
+                    self.shown = None;
+                }
+                Task::none()
+            }
+        }
+    }
+
     /// The helper waits for an answer (`interactionAvailable`).
     fn ready(&self) -> bool {
         self.state.request.as_ref().is_some_and(|r| r.prompt.is_some())
@@ -171,38 +206,10 @@ impl Panel for Polkit {
     }
 
     fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
-        match message {
-            Message::State(s) => self.set_state(s),
-            Message::Input(t) => {
-                self.typed = t;
-                self.refused = false;
-                Task::none()
-            }
-            Message::Allow => self.allow(),
-            Message::Deny => self.deny(),
-            Message::Key(key, mods, captured) => match key {
-                // the field leaves Esc alone
-                Key::Named(Named::Escape) => self.deny(),
-                // The field missed its focus (its surface came up late): it takes the key that
-                // slipped past it, and the focus (N16 bug 2).
-                _ if !captured && self.ready() => match common::stray_text(&key, mods) {
-                    Some(text) => {
-                        self.typed.push_str(&text);
-                        self.refused = false;
-                        common::focus(FIELD)
-                    }
-                    None => Task::none(),
-                },
-                _ => Task::none(),
-            },
-            Message::Closed => {
-                if !self.active() {
-                    self.mapped = false;
-                    self.shown = None;
-                }
-                Task::none()
-            }
-        }
+        let task = self.handle(message);
+        // the pad drives nothing behind the dialog (N18 #2)
+        crate::services::gamepad::block("polkit", self.active());
+        task
     }
 
     fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
@@ -211,6 +218,7 @@ impl Panel for Polkit {
             self.shown = None;
             self.state = Arc::default();
             self.typed.clear();
+            crate::services::gamepad::block("polkit", false);
         }
         Task::none()
     }
