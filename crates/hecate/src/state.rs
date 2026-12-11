@@ -166,6 +166,8 @@ pub struct Hecate {
 
     pub seat: Seat<State>,
     pub popups: PopupManager,
+    /// The last popup grab granted, so a sibling grab can end it first (see `XdgShellHandler::grab`).
+    pub popup_grab: Option<smithay::desktop::PopupGrab<State>>,
     pub wm: Wm,
     pub output_state: HashMap<Output, OutputState>,
     /// Outputs changed; output-management needs to resend heads.
@@ -591,6 +593,7 @@ impl Hecate {
             tablet_state,
             seat,
             popups: PopupManager::default(),
+            popup_grab: None,
             output_state: HashMap::new(),
             output_heads_dirty: true,
             satellite: None,

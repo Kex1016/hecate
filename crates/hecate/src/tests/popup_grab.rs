@@ -217,3 +217,26 @@ fn a_client_with_no_focus_cannot_grab() {
         "the focused app keeps the keyboard"
     );
 }
+
+/// hecate-shell's bar swaps its hover window by asking for the new grabbing popup before the
+/// old one is destroyed (iced_exwlshell destroys surfaces at the end of its loop turn). Smithay
+/// calls that `not_the_topmost_popup` and kills the client; hecate ends the old grab instead.
+#[test]
+fn a_sibling_grabbing_popup_replaces_the_grab_instead_of_killing_the_client() {
+    let (mut f, app, window) = app();
+    let first = grabbing_popup(&mut f, app, &window);
+    assert!(!f.client(app).state.popup(&first).done, "granted");
+
+    // a second grabbing popup on the window, while the first still has the grab
+    let second = grabbing_popup(&mut f, app, &window);
+
+    assert!(
+        f.client(app).state.popup(&first).done,
+        "the old grab's popup is dismissed"
+    );
+    assert!(
+        !f.client(app).state.popup(&second).done,
+        "the new popup has the grab"
+    );
+    assert!(has_keyboard(&mut f, app, &second), "and the keyboard");
+}

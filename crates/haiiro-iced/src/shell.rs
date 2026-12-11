@@ -30,7 +30,9 @@ pub fn bar<'a, M: 'a>(
         .width(Length::FillPortion(1))
         .clip(true);
     let center = grp(center.into_iter().collect());
-    let right = container(grp(right.into_iter().collect()).width(Length::Fill))
+    // the right group shrinks to its segments so the container can push it to the right
+    // edge: a Fill row would lay them out from the left of its half, just after the clock
+    let right = container(grp(right.into_iter().collect()).width(Length::Shrink))
         .width(Length::FillPortion(1))
         .align_x(iced::alignment::Horizontal::Right)
         .clip(true);
@@ -150,14 +152,11 @@ pub fn bar_value<'a, M: 'a>(name: impl Into<String>, value: impl Into<String>) -
 
 /// Now playing in iris, cut with `…` at 260px or less.
 pub fn bar_playing<'a, M: 'a>(words: impl Into<String>) -> Element<'a, M> {
-    container(
-        text(Role::Body, words)
-            .ink(Ink::Iris)
-            .truncate()
-            .width(Length::Fill),
-    )
-    .max_width(260)
-    .into()
+    // its own width up to 260px (Fill would take the bar's spare room and push the right
+    // group apart)
+    container(text(Role::Body, words).ink(Ink::Iris).truncate())
+        .max_width(260)
+        .into()
 }
 
 /// A tray slot: a 16px icon, or a dithered square when the app has no haiiro icon.
@@ -679,4 +678,66 @@ pub fn ruled<'a, M: 'a>(lines: impl IntoIterator<Item = String>) -> Element<'a, 
     }))
     .width(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::Size;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::widget::Tree;
+
+    use crate::draw::Renderer;
+
+    fn block<'a>(w: f32) -> Element<'a, ()> {
+        Space::new().width(w).height(10).into()
+    }
+
+    /// The bar laid out 1920px wide: each group's children, left to right, as (x, width).
+    fn groups(mut bar: Element<'_, ()>) -> Vec<Vec<(f32, f32)>> {
+        let renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            iced::Font::default(),
+            iced::Pixels(16.),
+        ));
+        let mut tree = Tree::new(&bar);
+        let node = bar.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(1920., 40.)),
+        );
+        // deco > row > [container > row, row, container > row]
+        let row = Layout::new(&node).children().next().unwrap();
+        row.children()
+            .enumerate()
+            .map(|(i, group)| {
+                let group = if i == 1 {
+                    group
+                } else {
+                    group.children().next().unwrap()
+                };
+                group
+                    .children()
+                    .map(|c| (c.bounds().x, c.bounds().width))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_right_group_ends_at_the_right_edge() {
+        let g = groups(bar([block(10.)], [block(100.)], [block(30.), block(40.)]));
+        let (x, w) = *g[2].last().unwrap();
+        assert_eq!(x + w, 1920. - 16., "the last segment ends 16px in: {g:?}");
+        let (x, _) = g[2][0];
+        assert_eq!(x, 1920. - 16. - 40. - 16. - 30., "{g:?}");
+        // now playing takes its own width, not the room between the clock and the tray
+        let g = groups(bar(
+            [block(10.)],
+            [block(100.)],
+            [bar_playing("♪ track"), block(40.)],
+        ));
+        let (x, w) = g[2][0];
+        assert!(w < 260., "now playing shrinks to its words: {w}");
+        assert_eq!(x + w + 16. + 40., 1920. - 16., "{g:?}");
+    }
 }

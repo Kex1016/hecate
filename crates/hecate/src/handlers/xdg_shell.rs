@@ -7,6 +7,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::utils::{Rectangle, Serial};
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
@@ -45,12 +46,43 @@ impl XdgShellHandler for State {
     }
 
     fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
+        let parent = surface.get_parent_surface();
         let popup = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
         };
         let refusal = self.popup_grab_refusal(popup.wl_surface());
         let seat = self.hecate.seat.clone();
+        // A grab whose parent is not the topmost grabbing popup (a sibling, or a fresh popup on
+        // the root while the old one waits to be destroyed) is `not_the_topmost_popup` to
+        // smithay, which kills the client. hecate-shell's bar swaps hover windows that way.
+        // End the old grab instead: the spec lets the compositor dismiss grabbing popups.
+        if let Some(old) = self.hecate.popup_grab.as_mut()
+            && !old.has_ended()
+        {
+            let top = old
+                .current_grab()
+                .and_then(|f| f.wl_surface().map(|s| s.into_owned()));
+            if parent.is_some() && parent != top {
+                tracing::debug!("a sibling popup grab ends the previous grab");
+                old.ungrab(PopupUngrabStrategy::All);
+                // End its pointer and keyboard grabs now: left in place, the keyboard one
+                // swallows the new popup's set_focus, and replacing the pointer one later
+                // unsets the new keyboard grab when both used the same serial.
+                let pointer = seat.get_pointer().unwrap();
+                if pointer.is_grabbed() {
+                    pointer.unset_grab(
+                        self,
+                        smithay::utils::SERIAL_COUNTER.next_serial(),
+                        smithay::backend::input::InputTime::now(),
+                    );
+                }
+                let keyboard = seat.get_keyboard().unwrap();
+                if keyboard.is_grabbed() {
+                    keyboard.unset_grab(self);
+                }
+            }
+        }
         let mut grab = match self.hecate.popups.grab_popup(root.clone(), popup, &seat, serial) {
             Ok(grab) => grab,
             Err(err) => {
@@ -88,6 +120,7 @@ impl XdgShellHandler for State {
             keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
         pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        self.hecate.popup_grab = Some(grab);
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {

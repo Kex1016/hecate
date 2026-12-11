@@ -126,3 +126,31 @@ fn changes_in_place_when_the_protocol_allows() {
         "{steps:?}"
     );
 }
+
+#[test]
+fn a_popup_waits_for_the_old_one_to_go() {
+    let none = BTreeMap::new();
+    let o = outputs(&["A"]);
+    let hover = |x| Surface::popup("hover", "main", (200, 100), (x, 0, 1, 1));
+    let before = expand(&[("bar", vec![bar(), hover(8)])], &o, None, &none);
+    let after = expand(&[("bar", vec![bar(), hover(64)])], &o, None, &none);
+    // the hover window moves: a close and an open of the popup
+    let steps = plan(&before, &after);
+    assert!(
+        matches!(steps.as_slice(), [Step::Close(_), Step::Open(..)]),
+        "{steps:?}"
+    );
+    // the open waits: the old popup still has the grab until it is destroyed
+    let held = hold_popup_opens(steps, &before, false);
+    assert!(matches!(held.as_slice(), [Step::Close(_)]), "{held:?}");
+    // the old one closed, not gone yet: still nothing opens
+    let open_bar = expand(&[("bar", vec![bar()])], &o, None, &none);
+    let steps = plan(&open_bar, &after);
+    assert!(hold_popup_opens(steps.clone(), &open_bar, true).is_empty());
+    // gone: it opens
+    assert_eq!(hold_popup_opens(steps.clone(), &open_bar, false), steps);
+    // layer surfaces never wait
+    let two = expand(&[("bar", vec![bar()]), ("osd", vec![bar()])], &o, None, &none);
+    let steps = plan(&open_bar, &two);
+    assert_eq!(hold_popup_opens(steps.clone(), &open_bar, true), steps);
+}
