@@ -2,7 +2,7 @@ diff --git a/crates/hecate/src/cli.rs b/crates/hecate/src/cli.rs
 index ab3cde0..cdaa8c1 100644
 --- a/crates/hecate/src/cli.rs
 +++ b/crates/hecate/src/cli.rs
-@@ -185,7 +185,79 @@ fn run_compositor(
+@@ -185,7 +185,86 @@ fn run_compositor(
          hecate,
      } = &mut state
      {
@@ -71,7 +71,14 @@ index ab3cde0..cdaa8c1 100644
 +                                } else {
 +                                    smithay::backend::input::KeyState::Released
 +                                };
++                                // Through G2's activity rule too, as a real keyboard's key is.
++                                let seen = crate::ipc::activity::Seen::KeyPress;
++                                let private = state.activity_is_private(seen);
++                                let before = state.hecate.pointer_location;
 +                                state.handle_key(code.into(), st, smithay::backend::input::InputTime::now());
++                                if st == smithay::backend::input::KeyState::Pressed && !private {
++                                    state.note_input_activity(seen, before);
++                                }
 +                            }
 +                        }
 +                        None => {}

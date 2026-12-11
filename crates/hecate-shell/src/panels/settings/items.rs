@@ -35,6 +35,19 @@ pub enum Op {
     CalSubmit,
     CalCancel,
     CalTarget,
+    /// Settings › gamepad: a bind's action (its key in `gamepad.binds`).
+    PadBind(String),
+    /// The remap buttons: one per bind, then "new".
+    PadRemap,
+    /// A pick of `gamepad.menu` or `gamepad.square`, by position.
+    PadList(&'static str, usize),
+    PadMenuAdd,
+    /// `gamepad.games` or `gamepad.ignore`, comma-separated.
+    PadCsv(&'static str),
+    /// Settings › gamepad › buttons: learn this button (its name) from the next press.
+    PadLearn(String),
+    /// Forget the pad's own button map.
+    PadMapReset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +134,7 @@ pub struct Setting {
 }
 
 impl Setting {
-    fn new(id: String, name: &str, ctl: Control, op: Op) -> Setting {
+    pub(super) fn new(id: String, name: &str, ctl: Control, op: Op) -> Setting {
         Setting {
             id,
             name: name.to_owned(),
@@ -503,6 +516,7 @@ impl Settings {
             Body::Columns(cols) => cols.iter().map(|c| self.column(c)).collect(),
             Body::Displays => self.display_columns(),
             Body::Calendars => self.calendar_columns(),
+            Body::Gamepad => self.gamepad_columns(),
         }
     }
 

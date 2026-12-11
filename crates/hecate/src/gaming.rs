@@ -7,7 +7,6 @@ use smithay::reexports::wayland_protocols::wp::content_type::v1::server::wp_cont
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::content_type::ContentTypeSurfaceCachedState;
-use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 
 use crate::config::{Tearing, Vrr};
 use crate::state::State;
@@ -118,7 +117,6 @@ impl State {
                 }
             })
             .collect();
-        let pointer = self.hecate.seat.get_pointer();
         let windows = self
             .hecate
             .wm
@@ -126,27 +124,26 @@ impl State {
             .iter()
             .map(|w| {
                 let surface = w.toplevel_surface().wl_surface();
-                let (locked, confined) = pointer
-                    .as_ref()
-                    .map(|p| {
-                        with_pointer_constraint(surface, p, |c| match c.as_deref() {
-                            Some(c @ PointerConstraint::Locked(_)) if c.is_active() => (true, false),
-                            Some(c @ PointerConstraint::Confined(_)) if c.is_active() => (false, true),
-                            _ => (false, false),
-                        })
-                    })
-                    .unwrap_or((false, false));
+                let lock = self.constraint_status(w);
+                let rule = w.data().rules.pointer_lock;
                 ipc::GamingWindow {
                     id: w.wid(),
                     app_id: Some(w.app_id()).filter(|a| !a.is_empty()),
                     content_type: content_type(surface).map(String::from),
                     tearing_requested: self.window_wants_tearing(w),
-                    pointer_locked: locked,
-                    pointer_confined: confined,
+                    pointer_locked: lock.locked,
+                    pointer_confined: lock.confined,
+                    pointer_lock: rule.as_str().into(),
+                    pointer_lock_released: lock.released,
                     fullscreen: w.data().fullscreen,
                 }
             })
             .collect();
-        ipc::Gaming { outputs, windows }
+        let release = &self.hecate.config.gaming.release_pointer_lock;
+        ipc::Gaming {
+            outputs,
+            windows,
+            release_pointer_lock: Some(release.clone()).filter(|r| !r.is_empty()),
+        }
     }
 }

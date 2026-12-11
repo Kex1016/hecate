@@ -103,10 +103,11 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+J`                      | `shell:barToggle`                       |
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
 | `Mod+Ctrl+T` / `Mod+Ctrl+Alt+T` | `shell:wallpaperSelectorToggle` / `wallpaperSelectorRandom` |
-| `Mod+Escape`                 | `shell:settingsToggle` (the settings dashboard) |
+| `Mod+Escape`                 | `shell:settingsToggle` (the settings dashboard); while a game locks the pointer, hecate takes it first to release the lock (`gaming.release_pointer_lock`) |
 | `Mod+L`                      | lock (`hecate-shell msg lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |
+| `Mod+Print`                  | `shell:padCapture` (whole screen: a GameSir pad's Capture arrives as Super+Print) |
 | `Mod+Shift+A`                | `shell:regionSearch` (Google Lens)      |
 | `Mod+Shift+X`                | `shell:regionOcr`                       |
 | `Mod+Shift+T`                | `shell:regionTranslate`                 |

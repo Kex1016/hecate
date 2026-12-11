@@ -128,7 +128,9 @@ Switch name in brackets where it differs from the panel's module.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages.
 - **quick** (`quickPanel`, `sidebarRight`): the quick panel (Mod+N): toggles, sliders,
   notifications, calendar, to-do and timer.
-- **media** (`mediaControls`): the media panel (Mod+M).
+- **media** (`mediaControls`): the media panel (Mod+M). Its visualiser (and the bar's media
+  hover's) runs `cava` only while that window is open on a playing player, with motion on and
+  Game Mode off; cava stops writing after a second of silence.
 - **eq** (`equalizer`): the equalizer, driving EasyEffects through `scripts/eq/equalizer.sh`.
   Auto mode keeps running while its window is closed.
 - **updater** (`cakeosUpdater`): what is new upstream, then apply through `update-cakeos`.

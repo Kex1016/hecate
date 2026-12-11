@@ -119,6 +119,11 @@ pub const TARGETS: &[Target] = &[
         functions: &[f("toggle"), f("enable"), f("disable"), fr("isOn", Bool)],
     },
     Target {
+        name: "gamepad",
+        panel: Some("gamepad"),
+        functions: &[fr("state", Str), f("recheck")],
+    },
+    Target {
         name: "icloudDrive",
         panel: Some("apple"),
         functions: &[f("mount"), f("unmount"), fr("status", Str)],

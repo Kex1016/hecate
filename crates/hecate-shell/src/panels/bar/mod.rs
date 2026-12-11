@@ -13,9 +13,13 @@
 //! (`ClaudeSegment.qml`) while `claude.enable` and `claude.bridge.enable` are on; the AirPods
 //! segment (`AirPodsSegment.qml`) while AirPods are connected through librepods.
 //!
-//! Not ported: the weather window and the power-profile chips.
+//! The battery window ends with power-profiles-daemon's chips (saver, balanced, and perf where
+//! it is offered); a click sets the profile. Without the daemon the row is left out.
+//!
+//! Not ported (dropped, see `decisions.md`): the weather window and the gamma OSD.
 
 pub mod fmt;
+pub mod pad;
 pub mod resources;
 pub mod tray;
 
@@ -35,8 +39,12 @@ use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{Anchor, LayerSize, LayerSpec, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::ipc::compositor;
+use crate::panels::pad as pp;
+use crate::panels::widgets::sources::{self as widget_sources, Profiles};
 use crate::services::apple::{AirPods, airpods};
+use crate::services::cava;
 use crate::services::claude::{Bridge, bridge};
+use crate::services::gamepad;
 use crate::services::updates::{self, Updates};
 use crate::services::{self, Handle, audio, mpris, network, notifications, tray as tray_svc, upower};
 
@@ -45,6 +53,9 @@ const HEIGHT: u32 = 40;
 /// The gap between the bar and a hover window's frame, and the room around it.
 const GAP: f32 = 24.;
 const NOTCH: f32 = 12.;
+
+/// The media hover's visualiser bars: 8 px each, across its 320 px.
+const HOVER_BARS: usize = 40;
 
 /// One segment with a hover window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +101,10 @@ pub enum Message {
     Pods(Arc<airpods::State>),
     /// An AirPods noise mode chip.
     Noise(String),
+    /// power-profiles-daemon's state, read when the battery window opens and after a set.
+    Profiles(Option<Profiles>),
+    /// A power-profile chip (`power-saver`, `balanced`, `performance`).
+    SetProfile(String),
     Usage(Usage),
     /// The pointer moved on the bar of this output.
     Pointer(Option<String>, f32),
@@ -110,6 +125,13 @@ pub enum Message {
     Transport(mpris::Command),
     MenuClick(String, i32),
     Done,
+    // the pad bar (plan part 5)
+    Gamepad(Arc<gamepad::State>),
+    Crumb(Option<pp::Crumb>),
+    /// The 4 s of a new notification in the middle are over.
+    FlashEnd,
+    /// A frame of the media hover's visualiser.
+    Bars(cava::Frame),
 }
 
 pub struct Bar {
@@ -130,6 +152,8 @@ pub struct Bar {
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
+    /// None until read, or without power-profiles-daemon.
+    profiles: Option<Profiles>,
     pointer: BTreeMap<Option<String>, f32>,
     hovered: Option<(Option<String>, Seg)>,
     popup_hovered: bool,
@@ -138,6 +162,13 @@ pub struct Bar {
     spell_gen: u64,
     /// Service handles held for commands (the subscriptions hold their own).
     handles: Option<Handles>,
+    /// The pads, for the pad bar.
+    pads: Arc<gamepad::State>,
+    pad_crumb: Option<pp::Crumb>,
+    /// The newest notification and when it came, while it shows in place of the clock.
+    pad_flash: Option<(u32, std::time::Instant)>,
+    /// cava's last frame for the media hover.
+    bars: cava::Frame,
 }
 
 struct Handles {
@@ -167,6 +198,7 @@ impl Default for Bar {
             icons: Default::default(),
             layouts: None,
             usage: None,
+            profiles: None,
             pointer: BTreeMap::new(),
             hovered: None,
             popup_hovered: false,
@@ -174,6 +206,10 @@ impl Default for Bar {
             hover_gen: 0,
             spell_gen: 0,
             handles: None,
+            bars: Default::default(),
+            pads: Default::default(),
+            pad_crumb: pp::crumb(),
+            pad_flash: None,
         }
     }
 }
@@ -539,7 +575,8 @@ impl Bar {
         let (w, h) = match seg {
             Seg::Logo => (320., lines(0) + 3. * 32. + 20.),
             Seg::Clock => (300., 7. * 22. + 18.),
-            Seg::Media => (360., lines(3) + 36. + 40.),
+            // the track, the visualiser (12 + 40) and the transport
+            Seg::Media => (360., lines(3) + 36. + 40. + 52.),
             Seg::Tray(_) => (260., lines(3)),
             Seg::Menu(key) => {
                 let n = self
@@ -563,7 +600,10 @@ impl Bar {
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
-            Seg::Battery => (300., 30. + 46.),
+            Seg::Battery => (
+                300.,
+                30. + 46. + if self.profiles.is_some() { 8. + 26. } else { 0. },
+            ),
             Seg::Notify => {
                 let n = self.notes.list.len().min(3);
                 (360., n as f32 * 44. + line)
@@ -654,6 +694,12 @@ impl Bar {
                 }
                 let playing = p.playback == mpris::Playback::Playing;
                 let bus = Some(p.bus_name.clone());
+                // the visualiser strip, as the QML hover had it: while cava runs
+                if self.cava_on(ctx) && self.bars.len() == HOVER_BARS {
+                    c = c
+                        .push(Space::new().height(12))
+                        .push(haiiro_iced::pixel::spark(self.bars.to_vec(), true));
+                }
                 c = c.push(Space::new().height(12)).push(kit::transport(
                     playing,
                     p.can_go_previous
@@ -946,6 +992,15 @@ impl Bar {
                         text(Role::Body, fmt::duration(secs)).size(18.),
                     ));
                 }
+                if let Some(p) = &self.profiles {
+                    let chips = profile_chips(p).into_iter().map(|(id, label, on)| {
+                        mouse_area(haiiro_iced::chip(label, on))
+                            .on_press(Message::SetProfile(id.to_owned()))
+                            .interaction(mouse::Interaction::Pointer)
+                            .into()
+                    });
+                    c = c.push(Row::with_children(chips).spacing(8));
+                }
                 ("bat".into(), if low { Ink::Love } else { Ink::Pine }, c.into())
             }
             Seg::Notify => {
@@ -976,6 +1031,17 @@ impl Bar {
                 ("notify".into(), Ink::Pine, c.into())
             }
         }
+    }
+
+    /// Whether cava runs for the media hover: while it is open on a playing player, and not
+    /// with reduced motion or in Game Mode.
+    fn cava_on(&self, ctx: &Ctx) -> bool {
+        matches!(self.popup, Some(Open { seg: Seg::Media, .. }))
+            && self
+                .mpris
+                .active()
+                .is_some_and(|p| p.playback == mpris::Playback::Playing)
+            && !crate::panels::common::reduced_motion(ctx)
     }
 
     fn popup_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Message> {
@@ -1026,7 +1092,19 @@ impl Bar {
             self.handles().tray.send(tray_svc::Command::CloseMenu(key));
         }
         let first_logo = seg == Seg::Logo && !matches!(self.popup, Some(Open { seg: Seg::Logo, .. }));
+        let first_battery = seg == Seg::Battery
+            && !matches!(
+                self.popup,
+                Some(Open {
+                    seg: Seg::Battery,
+                    ..
+                })
+            );
+        self.bars = Default::default();
         self.popup = Some(Open { output, seg, x });
+        if first_battery {
+            return Task::perform(widget_sources::profiles(), Message::Profiles);
+        }
         if first_logo {
             let last = self.usage.map(|u| u.counters).unwrap_or_default();
             return Task::perform(resources::sample(last), Message::Usage);
@@ -1037,6 +1115,20 @@ impl Bar {
     fn spell_delay(&self, ctx: &Ctx) -> u64 {
         ctx.config.bar.workspaces.show_number_delay.max(0) as u64
     }
+}
+
+/// The power-profile chips in the battery window: (profile, label, on). `perf` only where the
+/// daemon offers it, as in `BatteryIndicator.qml`.
+pub fn profile_chips(p: &Profiles) -> Vec<(&'static str, &'static str, bool)> {
+    [
+        ("power-saver", "saver"),
+        ("balanced", "balanced"),
+        ("performance", "perf"),
+    ]
+    .into_iter()
+    .filter(|(id, _)| *id != "performance" || p.performance)
+    .map(|(id, label)| (id, label, p.active == id))
+    .collect()
 }
 
 /// The layout's short code (`English (US)` -> `us`).
@@ -1119,9 +1211,23 @@ impl Panel for Bar {
         "bar"
     }
 
-    fn surfaces(&self, _ctx: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
         if !self.open {
             return vec![];
+        }
+        if pp::on(ctx) {
+            // the pad bar: taller, no hover windows (no pointer)
+            let h = pp::BAR as u32;
+            return vec![Surface::layer(
+                "main",
+                On::Each,
+                LayerSpec {
+                    anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                    size: LayerSize::fill_width(h),
+                    exclusive_zone: Some(h as i32),
+                    ..Default::default()
+                },
+            )];
         }
         let mut out = vec![Surface::layer(
             "main",
@@ -1154,6 +1260,7 @@ impl Panel for Bar {
 
     fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
         match surface.key.as_str() {
+            _ if pp::on(ctx) => self.pad_view(ctx),
             "hover" => self.popup_view(ctx),
             _ => self.bar_view(&surface.output, ctx),
         }
@@ -1172,7 +1279,37 @@ impl Panel for Bar {
                 {
                     self.close_popup();
                 }
-                self.notes = s
+                // pad mode: a new notification takes the clock's place for 4 s
+                let newest =
+                    |st: &notifications::State| st.list.iter().max_by_key(|n| n.time).map(|n| (n.id, n.time));
+                let flash = match (newest(&self.notes), newest(&s)) {
+                    (old, Some((id, t)))
+                        if pp::on(ctx)
+                            && old.is_none_or(|(_, ot)| t > ot)
+                            && s.popups().any(|n| n.id == id) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                self.notes = s;
+                if let Some(id) = flash {
+                    self.pad_flash = Some((id, std::time::Instant::now()));
+                    return later(pad::FLASH.as_millis() as u64 + 50, Message::FlashEnd);
+                }
+            }
+            Message::Bars(f) => self.bars = f,
+            Message::Gamepad(s) => {
+                if s.mode != gamepad::Mode::Pad {
+                    self.pad_flash = None;
+                }
+                self.pads = s;
+            }
+            Message::Crumb(c) => self.pad_crumb = c,
+            Message::FlashEnd => {
+                if self.flash(std::time::Instant::now()).is_none() {
+                    self.pad_flash = None;
+                }
             }
             Message::Mpris(s) => self.mpris = s,
             Message::Tray(s) => self.tray = s,
@@ -1198,6 +1335,17 @@ impl Panel for Bar {
                 self.pods = s
             }
             Message::Noise(id) => Handle::<AirPods>::get().send(airpods::Command::SetNoise(id)),
+            Message::Profiles(p) => self.profiles = p,
+            Message::SetProfile(id) => {
+                if self.profiles.as_ref().is_some_and(|p| p.active == id) {
+                    return Task::none();
+                }
+                // show the choice at once; the daemon's answer corrects it
+                if let Some(p) = &mut self.profiles {
+                    p.active = id.clone();
+                }
+                return Task::perform(widget_sources::set_profile(id), Message::Profiles);
+            }
             Message::Usage(u) => {
                 self.usage = Some(u);
                 if matches!(self.popup, Some(Open { seg: Seg::Logo, .. })) {
@@ -1387,6 +1535,8 @@ impl Panel for Bar {
             services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
             services::watch::<mpris::Mpris>(ctx).map(Message::Mpris),
             services::watch::<tray_svc::Tray>(ctx).map(Message::Tray),
+            services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
+            pp::crumbs().map(Message::Crumb),
         ];
         if ctx.config.updates.enable_check {
             subs.push(services::watch::<Updates>(ctx).map(Message::Updates));
@@ -1396,6 +1546,9 @@ impl Panel for Bar {
         }
         if ctx.config.apple.airpods.enable {
             subs.push(services::watch::<AirPods>(ctx).map(Message::Pods));
+        }
+        if self.cava_on(ctx) {
+            subs.push(cava::frames(HOVER_BARS).map(Message::Bars));
         }
         Subscription::batch(subs)
     }

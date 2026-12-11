@@ -186,6 +186,12 @@ pub fn validate(config: &Config) -> Result<(), LoadError> {
             }
         }
     }
+    let release = &config.gaming.release_pointer_lock;
+    if !release.is_empty()
+        && let Err(e) = release.parse::<KeyCombo>()
+    {
+        errors.push(format!("gaming.release_pointer_lock {release:?}: {e}"));
+    }
     for k in config.mouse_binds.keys() {
         if let Err(e) = k.parse::<KeyCombo>() {
             errors.push(format!("mouse_binds.{k:?}: {e}"));

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# One branch, "main", as on a SteamOS stable install.
+echo "[hecate-steam] steamos-select-branch $*" >&2
+case "${1:-}" in
+-c | -l) echo main ;;
+*) ;;
+esac
+exit 0

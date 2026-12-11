@@ -81,6 +81,10 @@
           mkdir -p $out/bin
           ln -s ${hecate}/bin/hecate-mcp $out/bin/hecate-mcp
         '';
+        # Steam's big-screen UI fullscreen in gamescope, with the SteamOS shims it needs.
+        hecate-steam = pkgs.callPackage ./nix/steam-session { inherit hecate; };
+        # Decky Loader (Jovian-NixOS's package, pinned), for programs.hecate.gaming.decky.
+        decky-loader = pkgs.callPackage ./nix/decky/package.nix { };
         default = hecate;
       });
 
@@ -91,6 +95,7 @@
         hecate = self.packages.${final.stdenv.hostPlatform.system}.hecate;
         hecate-shell = self.packages.${final.stdenv.hostPlatform.system}.hecate-shell;
         haiiro-fonts = self.packages.${final.stdenv.hostPlatform.system}.haiiro-fonts;
+        hecate-steam = self.packages.${final.stdenv.hostPlatform.system}.hecate-steam;
       };
 
       devShells = forAllSystems (pkgs: {
@@ -130,6 +135,7 @@
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
           hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
           hecate-ocr = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-ocr;
+          hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
@@ -159,6 +165,7 @@
                   wayland.windowManager.hecate = {
                     enable = true;
                     shell.enable = true;
+                    gaming.steamSession.enable = true;
                     settings.binds."Mod+T".spawn = [ "foot" ];
                   };
                 }
@@ -179,6 +186,11 @@
           # The shell end to end: every panel driven and screenshotted (TCG: slow).
           vm-native-shell = import ./nix/tests/vm-native-shell.nix { inherit self pkgs; };
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
+          # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
+          vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
+          vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
+          # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
+          vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
         }
       );
 

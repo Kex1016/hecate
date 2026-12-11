@@ -366,6 +366,8 @@ pub enum Body {
     Displays,
     /// Calendar accounts.
     Calendars,
+    /// Settings › gamepad (its own module: binds, picks, the tester).
+    Gamepad,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -876,6 +878,12 @@ pub const PAGES: &[Page] = &[
         Group::Shell,
         "claude weather updates music",
         Body::Columns(SERVICES),
+    ),
+    page(
+        "gamepad",
+        Group::Shell,
+        "controller pad xbox binds chord remap shell menu square steam rumble dead zone tester",
+        Body::Gamepad,
     ),
     page(
         "windows",

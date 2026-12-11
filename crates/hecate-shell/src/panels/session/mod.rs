@@ -5,7 +5,7 @@
 
 use haiiro_iced::iced;
 use haiiro_iced::text::seg;
-use haiiro_iced::tokens::{BAR_HEIGHT, LINE};
+use haiiro_iced::tokens::LINE;
 use haiiro_iced::{Frame, Ink, InkButton, ListRow, Pixelate, PromptLine, TextInput, hint, hr, keycap};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
@@ -16,6 +16,11 @@ use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKe
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::launcher::apps;
+use crate::panels::pad as pp;
+use haiiro_iced::pad as kit;
+use std::time::Instant;
+
+pub mod pad;
 
 pub const PASSWORD: &str = "session-boot-password";
 
@@ -95,6 +100,11 @@ pub enum Message {
     BootCancel,
     BootDone(Result<(), String>),
     BootClosed,
+    /// Pad mode (plan part 5).
+    Pad(kit::Input),
+    PadTick(Instant),
+    PadEvent(kit::Event),
+    Gamepad(std::sync::Arc<crate::services::gamepad::State>),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -118,6 +128,7 @@ pub struct Session {
     pub download: bool,
     pub boot: Boot,
     boot_mapped: bool,
+    pub pad: kit::Pad,
 }
 
 impl Session {
@@ -136,7 +147,27 @@ impl Session {
         self.boot = Boot::default();
         self.package_manager = false;
         self.download = false;
+        self.pad.release_all();
+        // the surface has no widget tree yet for a focus operation: start on the top row
+        self.pad.set_focus(Some(pad::id(pad::ROWS[0])));
         Task::perform(warnings(), |(p, d)| Message::Warnings(p, d))
+    }
+
+    /// The pad's commands: B cancels (the warning first, then the menu; the boot dialog leaves
+    /// its field); the kit does the rest.
+    fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
+        let (boot, pending) = (self.boot.open, self.pending.is_some());
+        pp::handle(&self.pad, cmds, Message::PadEvent, move |cmd| match cmd {
+            kit::Cmd::B if boot => Some(Message::BootCancel),
+            kit::Cmd::B if pending => Some(Message::Refuse),
+            kit::Cmd::B => Some(Message::Close),
+            _ => None,
+        })
+    }
+
+    /// Part 9: whether the boot dialog's password field has the keyboard.
+    pub fn typing(&self) -> bool {
+        self.open && self.boot.open
     }
 
     fn warned(&self) -> bool {
@@ -159,7 +190,7 @@ impl Session {
         if it.warn && self.warned() {
             self.pending = Some(it.choice);
             self.last_pending = Some(it.choice);
-            return Task::none();
+            return kit::focus_first(Message::PadEvent);
         }
         run(it.choice, ctx);
         self.set_open(false)
@@ -368,7 +399,11 @@ impl Panel for Session {
         "session"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        // pad mode bookkeeping (the core asks for surfaces after every message): the pad
+        // bar's crumb, and part 9's text field that keeps gamepad mode on
+        pp::set_open("session", kit::Icon::Power, self.open);
+        pp::set_typing("session", self.typing() && pp::on(ctx));
         if !self.mapped {
             return vec![];
         }
@@ -380,7 +415,7 @@ impl Panel for Session {
         vec![Surface::layer(
             "main",
             On::Focused,
-            common::fullscreen(Layer::Overlay, keyboard, BAR_HEIGHT as i32),
+            common::fullscreen(Layer::Overlay, keyboard, pp::bar_height(ctx) as i32),
         )]
     }
 
@@ -455,6 +490,30 @@ impl Panel for Session {
                 }
                 Task::none()
             }
+            Message::Pad(input) => {
+                if !self.open {
+                    return Task::none();
+                }
+                let cmds = self.pad.input(input, Instant::now());
+                self.pad_cmds(cmds)
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                self.pad_cmds(cmds)
+            }
+            Message::PadEvent(e) => {
+                self.pad.apply(e, Instant::now());
+                Task::none()
+            }
+            Message::Gamepad(_) => {
+                // the mode may have flipped: the layout switches in place, with a focus
+                if self.open && pp::on(ctx) {
+                    kit::ensure_focus(&self.pad, Message::PadEvent)
+                } else {
+                    self.pad.release_all();
+                    Task::none()
+                }
+            }
         }
     }
 
@@ -464,6 +523,18 @@ impl Panel for Session {
             self.mapped = false;
         }
         Task::none()
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        let gamepad = Subscription::batch([
+            pp::watch(ctx).map(Message::Gamepad),
+            pp::input(ctx, self.open).map(Message::Pad),
+        ]);
+        if self.open {
+            Subscription::batch([gamepad, self.pad.subscription().map(Message::PadTick)])
+        } else {
+            gamepad
+        }
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
@@ -638,6 +709,9 @@ fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
 }
 
 fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
+    if pp::on(ctx) {
+        return pad_view(s, ctx);
+    }
     let reduced = common::reduced_motion(ctx);
     // A hidden copy of the warning above the menu keeps the menu centred whether or not the
     // warning shows under it.
@@ -657,6 +731,35 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
     let mut layers: Vec<Element<'a, Message>> = vec![
         common::veil(true, s.open.then_some(Message::Close)),
         container(stack_).center(Length::Fill).into(),
+    ];
+    if s.boot_mapped {
+        layers.push(common::veil(false, s.boot.open.then_some(Message::BootCancel)));
+        layers.push(
+            container(
+                Pixelate::new(boot_dialog(s), s.boot.open)
+                    .reduced_motion(reduced)
+                    .on_closed(Message::BootClosed),
+            )
+            .center(Length::Fill)
+            .into(),
+        );
+    }
+    stack(layers).into()
+}
+
+/// The pad layout: the menu (with its warning) in one pad frame; the boot dialog stays the
+/// keyboard one.
+fn pad_view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
+    let reduced = common::reduced_motion(ctx);
+    let mut layers: Vec<Element<'a, Message>> = vec![
+        common::veil(true, s.open.then_some(Message::Close)),
+        container(
+            Pixelate::new(pad::view(s, ctx), s.open)
+                .reduced_motion(reduced)
+                .on_closed(Message::Closed),
+        )
+        .center(Length::Fill)
+        .into(),
     ];
     if s.boot_mapped {
         layers.push(common::veil(false, s.boot.open.then_some(Message::BootCancel)));

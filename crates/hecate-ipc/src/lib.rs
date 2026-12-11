@@ -68,6 +68,12 @@ pub enum Request {
     LogLevel(String),
     EventStream,
     KeyStream,
+    /// Switches the connection to a stream of `InputActivity` events: which kind of input
+    /// device was used, never what was typed. At most one per source per 100 ms.
+    InputActivityStream,
+    /// Hide the pointer until it next moves (8 px), clicks, scrolls or a touch lands.
+    /// The shell sends it on entering gamepad mode.
+    HidePointer,
 }
 
 fn default_identify_ms() -> u32 {
@@ -312,6 +318,12 @@ pub struct WindowDetails {
     pub inhibits_idle: bool,
     pub inhibits_shortcuts: bool,
     pub tearing_requested: bool,
+    /// The `pointer_lock` window rule in force: `"allow"` or `"deny"`.
+    #[serde(default)]
+    pub pointer_lock: String,
+    /// Its pointer lock was released (`release_pointer_lock`) until the next click in it.
+    #[serde(default)]
+    pub pointer_lock_released: bool,
     /// Matched window rules: (index, the rule as JSON).
     pub matched_rules: Vec<(usize, serde_json::Value)>,
     /// A rule that would match this window, as TOML.
@@ -390,6 +402,9 @@ pub struct ClientInfo {
 pub struct Gaming {
     pub outputs: Vec<GamingOutput>,
     pub windows: Vec<GamingWindow>,
+    /// `gaming.release_pointer_lock`: the keys that release an active pointer lock, if any.
+    #[serde(default)]
+    pub release_pointer_lock: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -411,6 +426,12 @@ pub struct GamingWindow {
     pub tearing_requested: bool,
     pub pointer_locked: bool,
     pub pointer_confined: bool,
+    /// The `pointer_lock` window rule in force: `"allow"` or `"deny"`.
+    #[serde(default)]
+    pub pointer_lock: String,
+    /// Released (`release_pointer_lock`) until the next click in the window.
+    #[serde(default)]
+    pub pointer_lock_released: bool,
     pub fullscreen: bool,
 }
 
@@ -553,6 +574,21 @@ pub enum Event {
     LockChanged {
         locked: bool,
     },
+    /// Input reached hecate, on an `input_activity_stream` connection only. Carries the kind
+    /// of device and nothing else: no key codes, symbols, positions or targets.
+    InputActivity {
+        source: InputSource,
+    },
+}
+
+/// What kind of device an `InputActivity` event came from. Tablets and touchpad gestures
+/// count as `Pointer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSource {
+    Keyboard,
+    Pointer,
+    Touch,
 }
 
 /// One line on a `key_stream` connection.
@@ -590,6 +626,25 @@ pub fn socket_path(runtime_dir: &str, wayland_display: &str, pid: u32) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_activity_shapes() {
+        assert_eq!(
+            serde_json::to_string(&Request::InputActivityStream).unwrap(),
+            r#""input_activity_stream""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::HidePointer).unwrap(),
+            r#""hide_pointer""#
+        );
+        let e = Event::InputActivity {
+            source: InputSource::Keyboard,
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"InputActivity":{"source":"keyboard"}}"#
+        );
+    }
 
     #[test]
     fn request_shapes() {

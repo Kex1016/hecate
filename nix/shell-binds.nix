@@ -66,6 +66,9 @@ in
 
   "Mod+Shift+S" = trigger "regionScreenshot";
   "Print" = trigger "regionScreenshot";
+  # Capture on pads whose dongle sends it as a keyboard's Super+Print (GameSir, XInput mode):
+  # the whole screen, as Capture does on a Switch.
+  "Mod+Print" = trigger "padCapture";
   "Mod+Shift+A" = trigger "regionSearch";
   "Mod+Shift+X" = trigger "regionOcr";
   "Mod+Shift+T" = trigger "regionTranslate";

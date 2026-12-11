@@ -49,6 +49,8 @@ pub enum Message {
     Closed(Id),
     /// `iced_exwlshell` made a session-lock surface (before its first frame).
     LockSurface(Id),
+    /// A key went down on one of the shell's own surfaces (for gamepad mode's leave rule).
+    KeyActivity,
 }
 
 /// Options for [`run`].
@@ -358,6 +360,14 @@ impl Shell {
             },
             Message::Opened(id) => self.opened(id),
             Message::LockSurface(id) => self.lock_surface(id, None),
+            Message::KeyActivity => {
+                use crate::services::{gamepad, hub::Handle};
+                if Handle::<gamepad::Gamepad>::is_running() {
+                    Handle::<gamepad::Gamepad>::get()
+                        .send(gamepad::Command::Activity(gamepad::Activity::Keyboard));
+                }
+                Task::none()
+            }
             Message::Closed(id) => {
                 self.lock_windows.remove(&id);
                 self.closing.remove(&id);
@@ -377,6 +387,9 @@ impl Shell {
             self.ctx.locking = locking;
             self.touched = Touched::All;
         }
+        // The pad drives nothing under the lock (N18 #2); idempotent, so it also covers a
+        // shell that starts locked.
+        crate::services::gamepad::block("lock", locking);
         let redraw = self.redraw();
         Task::batch([task, reconcile, lock, redraw])
     }
@@ -846,6 +859,10 @@ impl Shell {
             self.shell_events.listen().map(Message::Wayland),
             iced::window::open_events().map(Message::Opened),
             iced::window::close_events().map(Message::Closed),
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => Some(Message::KeyActivity),
+                _ => None,
+            }),
         ];
         for (i, p) in self.panels.iter().enumerate() {
             if self.enabled[i] {

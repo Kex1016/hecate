@@ -5,6 +5,7 @@ pub mod bar;
 pub mod claude;
 pub mod notify;
 pub mod osd;
+pub mod pad;
 pub mod quick;
 
 use crate::core::panel::Erased;
@@ -13,6 +14,7 @@ pub mod alt_tab;
 pub mod common;
 pub mod distro_logo;
 pub mod eq;
+pub mod gamepad;
 pub mod launcher;
 pub mod lock;
 pub mod media;
@@ -34,6 +36,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(MprisTarget::default()),
         Box::new(BrightnessTarget::default()),
         Box::new(GreeterSyncTarget::default()),
+        Box::new(crate::services::gamepad::target::GamepadTarget::default()),
         Box::new(crate::services::apple::targets::AppleTargets::default()),
         Box::new(bar::Bar::default()),
         Box::new(osd::OsdPanel::default()),
@@ -59,5 +62,8 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(lock::Lock::default()),
         Box::new(lock::idle::IdlePanel::default()),
         Box::new(lock::greeter::Greeter::default()),
+        Box::new(gamepad::home::PadHome::default()),
+        Box::new(gamepad::square::PadSquare::default()),
+        Box::new(gamepad::menu::ShellMenu::default()),
     ]
 }

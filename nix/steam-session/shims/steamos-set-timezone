@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Safe: the same thing the desktop's own settings do, and polkit still asks.
+echo "[hecate-steam] steamos-set-timezone $*" >&2
+[ $# -eq 1 ] || exit 1
+exec timedatectl set-timezone "$1"

@@ -39,9 +39,15 @@ pub const PANELS: &[PanelName] = &[
     p("updater", "the CakeOS updater"),
     p("screenTranslator", "the screen translator"),
     p(
+        "padMenu",
+        "the shell button, its chords and the shell menu over a game",
+    ),
+    p(
         "wallpapers",
         "the wallpaper picker, and the iCloud Photos album as wallpaper",
     ),
+    p("padHome", "gamepad mode's controller home and games page"),
+    p("padSquare", "gamepad mode's square menu (hold View + Menu)"),
 ];
 
 /// Parts with no place in a normal run, or no surface.
@@ -62,6 +68,10 @@ pub const OTHER: &[PanelName] = &[
     p(
         "greeterSync",
         "runs `hecate-greetd sync` at start and when what it reads changes, a service",
+    ),
+    p(
+        "gamepad",
+        "the gamepad service (pads, who holds them, gamepad mode) and its `gamepad` IPC target",
     ),
     p(
         "greeter",

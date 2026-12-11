@@ -13,6 +13,7 @@
 
 pub(crate) mod about;
 pub(crate) mod calendars;
+mod gamepad;
 mod hecate;
 mod home;
 mod items;
@@ -111,6 +112,9 @@ pub enum Message {
     Account(Result<Option<calendars::Account>, String>, String),
     Form(Result<calendars::Account, String>),
     Rechecked(String, Result<Option<calendars::Account>, String>),
+    /// Settings › gamepad: the pads read live, and G1's service.
+    Pad(crate::panels::gamepad::menu::evdev::Input),
+    PadService(Arc<crate::services::gamepad::State>),
     Nothing,
 }
 
@@ -148,6 +152,8 @@ pub struct Settings {
     started: bool,
     scroll: (f32, f32),
     pub home_data: home::Data,
+    /// Settings › gamepad's live state.
+    pub pads: gamepad::Pads,
 }
 
 impl Default for Settings {
@@ -189,6 +195,7 @@ impl Settings {
             started: false,
             scroll: (0.0, 600.0),
             home_data: home::Data::default(),
+            pads: gamepad::Pads::default(),
         }
     }
 
@@ -615,6 +622,10 @@ impl Settings {
                     self.save_profile(if t.is_empty() { "human" } else { t }, &k);
                 }
             }
+            Op::PadCsv(_) => {
+                let op = s.op.clone();
+                self.pad_text(&op, text);
+            }
             Op::NewAlias => {
                 if let Some((name, app)) = parse_alias(text) {
                     let mut map: serde_json::Map<String, Value> =
@@ -795,6 +806,10 @@ impl Settings {
                 }
                 tail
             }
+            Op::PadBind(_) | Op::PadList(..) => {
+                self.pad_step(&s, dir);
+                tail
+            }
             _ => {
                 let Some(n) = s.num else {
                     return tail;
@@ -835,6 +850,10 @@ impl Settings {
                     self.aliases().into_iter().map(|(k, v)| (k, json!(v))).collect();
                 map.remove(&name);
                 self.write_cfg("launcher.aliases", Value::Object(map));
+                tail
+            }
+            Op::PadRemap | Op::PadMenuAdd | Op::PadLearn(_) | Op::PadMapReset => {
+                self.pad_press(&s.op);
                 tail
             }
             Op::CalEdit(account) => {
@@ -1031,6 +1050,10 @@ impl Settings {
         if esc && !captured_esc_is_ours(self.zone, captured) {
             return Task::none();
         }
+        if esc && (self.pads.listen.is_some() || self.pads.learn.is_some()) {
+            self.pad_cancel();
+            return Task::none();
+        }
         if esc {
             return match self.zone {
                 Zone::Search => self.end_search(ctx),
@@ -1144,6 +1167,13 @@ impl Settings {
                     Task::none()
                 }
             }
+            // Settings › gamepad: Enter on a bind listens for its new chord
+            (Control::Spin { .. }, _) if space_or_enter && matches!(s.op, Op::PadBind(_)) => {
+                if let Op::PadBind(key) = &s.op {
+                    self.pad_listen(Some(key.clone()));
+                }
+                Task::none()
+            }
             (Control::Spin { .. }, Key::Named(Named::ArrowLeft)) => self.step(&id, 0, -1, ctx),
             (Control::Spin { .. }, Key::Named(Named::ArrowRight)) => self.step(&id, 0, 1, ctx),
             (Control::Pair { .. }, Key::Named(Named::ArrowLeft)) => {
@@ -1239,7 +1269,14 @@ impl Panel for Settings {
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         self.sync(ctx);
+        // the tester's holders and a remap in progress follow the page being shown
+        self.pad_holders();
         match message {
+            Message::Pad(input) => self.pad_input(input, ctx),
+            Message::PadService(s) => {
+                self.pads.service = s;
+                Task::none()
+            }
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
             Message::Close => self.set_open(false, ctx),
             Message::Closed => {
@@ -1456,6 +1493,12 @@ impl Panel for Settings {
             return Subscription::none();
         }
         let mut subs = vec![];
+        if self.pad_page_open() {
+            subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
+            subs.push(
+                crate::services::watch::<crate::services::gamepad::Gamepad>(ctx).map(Message::PadService),
+            );
+        }
         if self.home {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));

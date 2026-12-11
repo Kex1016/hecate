@@ -15,6 +15,8 @@ use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::{self, ZwpLockedPointerV1};
+use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1};
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1};
 use smithay::reexports::wayland_protocols::wp::commit_timing::v1::client::wp_commit_timer_v1::WpCommitTimerV1;
 use smithay::reexports::wayland_protocols::wp::commit_timing::v1::client::wp_commit_timing_manager_v1::WpCommitTimingManagerV1;
@@ -91,6 +93,7 @@ use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_display::WlDisplay;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
@@ -149,6 +152,9 @@ pub struct State {
     pub fifo_manager: Option<WpFifoManagerV1>,
     pub commit_timing_manager: Option<WpCommitTimingManagerV1>,
     pub content_type_manager: Option<WpContentTypeManagerV1>,
+    pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
+    /// Per locked pointer: `locked` (true) and `unlocked` (false) events, in order.
+    pub locked_pointers: Vec<(ZwpLockedPointerV1, Vec<bool>)>,
     /// Grabs that received `cleared`, once per event.
     pub focus_grabs_cleared: Vec<HyprlandFocusGrabV1>,
     pub output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
@@ -386,6 +392,7 @@ impl WsHandle {
 pub struct Seat {
     pub keyboard: Option<Keyboard>,
     pub touch: Option<WlTouch>,
+    pub pointer: Option<WlPointer>,
     /// wl_touch events, in order.
     pub touch_events: Vec<TouchEvent>,
 }
@@ -624,6 +631,8 @@ impl Client {
             fifo_manager: None,
             commit_timing_manager: None,
             content_type_manager: None,
+            pointer_constraints: None,
+            locked_pointers: Vec::new(),
             focus_grabs_cleared: Vec::new(),
             output_source_manager: None,
             toplevel_source_manager: None,
@@ -827,6 +836,34 @@ impl State {
     ) -> impl Iterator<Item = &KeyboardEvent> + '_ {
         let surface = self.surfaces.get_mut(surface).unwrap();
         surface.recent_keyboard_events()
+    }
+
+    /// A persistent pointer lock on `surface` (mouse-look in a game).
+    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
+        let pointer = self
+            .seats
+            .values()
+            .find_map(|s| s.pointer.clone())
+            .expect("a wl_pointer");
+        let lock = self.pointer_constraints.as_ref().unwrap().lock_pointer(
+            surface,
+            &pointer,
+            None,
+            zwp_pointer_constraints_v1::Lifetime::Persistent,
+            &self.qh,
+            (),
+        );
+        self.locked_pointers.push((lock.clone(), Vec::new()));
+        lock
+    }
+
+    /// `locked`/`unlocked` events of a lock since the last call: true for `locked`.
+    pub fn lock_events(&mut self, lock: &ZwpLockedPointerV1) -> Vec<bool> {
+        self.locked_pointers
+            .iter_mut()
+            .find(|(l, _)| l == lock)
+            .map(|(_, e)| std::mem::take(e))
+            .unwrap_or_default()
     }
 
     pub fn inhibit_shortcuts(&self, surface: &WlSurface) -> ZwpKeyboardShortcutsInhibitorV1 {
@@ -1144,6 +1181,8 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == ExtForeignToplevelListV1::interface().name {
                     let version = min(version, ExtForeignToplevelListV1::interface().version);
                     state.ext_toplevel_list = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ZwpPointerConstraintsV1::interface().name {
+                    state.pointer_constraints = Some(registry.bind(name, 1, qh, ()));
                 } else if interface == ZwpKeyboardShortcutsInhibitManagerV1::interface().name {
                     let version = min(version, ZwpKeyboardShortcutsInhibitManagerV1::interface().version);
                     state.ksim = Some(registry.bind(name, version, qh, ()));
@@ -1222,6 +1261,9 @@ impl Dispatch<WlSeat, ()> for State {
         }
         if let Some(caps) = caps {
             let data = state.seats.get_mut(seat).unwrap();
+            if caps.contains(wl_seat::Capability::Pointer) && data.pointer.is_none() {
+                data.pointer = Some(seat.get_pointer(qh, ()));
+            }
             let touch = caps.contains(wl_seat::Capability::Touch);
             if touch && data.touch.is_none() {
                 data.touch = Some(seat.get_touch(qh, seat.clone()));
@@ -1643,6 +1685,51 @@ impl Dispatch<WpViewport, ()> for State {
         _qhandle: &QueueHandle<Self>,
     ) {
         unreachable!()
+    }
+}
+
+impl Dispatch<ZwpPointerConstraintsV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpPointerConstraintsV1,
+        _event: <ZwpPointerConstraintsV1 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        unreachable!()
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        let locked = match event {
+            zwp_locked_pointer_v1::Event::Locked => true,
+            zwp_locked_pointer_v1::Event::Unlocked => false,
+            _ => return,
+        };
+        if let Some((_, events)) = state.locked_pointers.iter_mut().find(|(l, _)| l == proxy) {
+            events.push(locked);
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlPointer,
+        _event: wl_pointer::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
     }
 }
 

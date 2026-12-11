@@ -126,6 +126,11 @@ pub enum MsgCommand {
     EventStream,
     /// Print key presses as hecate sees them, with the bind string to use
     Keys,
+    /// Print which kind of device is being used (keyboard, pointer, touch), as the shell's
+    /// gamepad mode sees it: no keys, at most one line per kind per 100 ms
+    Activity,
+    /// Hide the pointer until it next moves, clicks or scrolls
+    HidePointer,
     /// Reload the config file
     Reload,
     /// Validate a config file using the running compositor's parser
@@ -360,6 +365,15 @@ fn print_details(d: &Value) {
         s(d, "inhibits_shortcuts")
     );
     println!("tearing:      {}", s(d, "tearing_requested"));
+    println!(
+        "pointer lock: {}{}",
+        d["pointer_lock"].as_str().unwrap_or("allow"),
+        if d["pointer_lock_released"].as_bool() == Some(true) {
+            " (released until the next click)"
+        } else {
+            ""
+        }
+    );
     match d["matched_rules"].as_array() {
         Some(rules) if !rules.is_empty() => {
             println!("rules:");
@@ -404,6 +418,7 @@ fn stream(req: Request, pretty: bool) -> anyhow::Result<()> {
                     body["workspaces"].as_array().map_or(0, |a| a.len())
                 ),
                 "OutputsChanged" => format!("{} outputs", body["outputs"].as_object().map_or(0, |a| a.len())),
+                "InputActivity" => s(body, "source"),
                 _ => body.to_string(),
             };
             println!("{name}: {summary}");
@@ -649,6 +664,10 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
             eprintln!("press keys (Ctrl+C to stop)…");
             stream(Request::KeyStream, !json)?
         }
+        MsgCommand::Activity => stream(Request::InputActivityStream, !json)?,
+        MsgCommand::HidePointer => {
+            request(Request::HidePointer)?;
+        }
         MsgCommand::Reload => {
             request(Request::Reload)?;
         }
@@ -697,6 +716,32 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                         _ => "yes".into(),
                     }
                 );
+            }
+            // Windows with something to say about the pointer: a lock, a confinement, a
+            // release waiting for a click, or a `deny` rule.
+            for w in v["windows"].as_array().into_iter().flatten() {
+                let flag = |k: &str| w[k].as_bool() == Some(true);
+                let rule = w["pointer_lock"].as_str().unwrap_or("allow");
+                let state = if flag("pointer_lock_released") {
+                    "released until the next click"
+                } else if flag("pointer_locked") {
+                    "locked"
+                } else if flag("pointer_confined") {
+                    "confined"
+                } else if rule == "deny" {
+                    "free"
+                } else {
+                    continue;
+                };
+                println!(
+                    "window {} ({}): pointer {state} | rule {rule}",
+                    s(w, "id"),
+                    w["app_id"].as_str().unwrap_or("-"),
+                );
+            }
+            match v["release_pointer_lock"].as_str() {
+                Some(keys) => println!("release pointer lock: {keys}"),
+                None => println!("release pointer lock: off (release_pointer_lock action only)"),
             }
         }),
         MsgCommand::Frames { output } => out(request(Request::Frames { output })?, &|v| {

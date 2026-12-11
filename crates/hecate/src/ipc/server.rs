@@ -21,6 +21,8 @@ pub struct IpcServer {
     clients: Vec<IpcClient>,
     /// Last snapshot sent to event streams, to send only changes.
     last: Snapshot,
+    /// Input-activity throttle and the hidden pointer.
+    pub activity: super::activity::Activity,
 }
 
 #[derive(Default, PartialEq)]
@@ -42,6 +44,7 @@ struct IpcClient {
     outbuf: Vec<u8>,
     event_stream: bool,
     key_stream: bool,
+    activity_stream: bool,
     /// Waiting for a pick; the reply goes out when the user clicks.
     pending_pick: Option<ipc::PickKind>,
     closed: bool,
@@ -98,8 +101,15 @@ impl IpcServer {
             next_id: 1,
             clients: Vec::new(),
             last: Snapshot::default(),
+            activity: Default::default(),
         });
         Ok(())
+    }
+}
+
+impl IpcServer {
+    pub fn has_activity_streams(&self) -> bool {
+        self.clients.iter().any(|c| c.activity_stream && !c.closed)
     }
 }
 
@@ -143,6 +153,7 @@ impl State {
             outbuf: Vec::new(),
             event_stream: false,
             key_stream: false,
+            activity_stream: false,
             pending_pick: None,
             closed: false,
         });
@@ -386,6 +397,16 @@ impl State {
                 }
                 Reply::unit()
             }
+            Request::InputActivityStream => {
+                if let Some(c) = self.ipc_client(id) {
+                    c.activity_stream = true;
+                }
+                Reply::unit()
+            }
+            Request::HidePointer => {
+                self.hide_pointer();
+                Reply::unit()
+            }
         })
     }
 
@@ -519,6 +540,22 @@ impl State {
             .clients
             .iter()
             .filter(|c| c.event_stream)
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            self.ipc_send(id, &event);
+        }
+    }
+
+    /// Send an `InputActivity` event to the connections that asked for them.
+    pub fn ipc_broadcast_activity(&mut self, event: Event) {
+        let Some(server) = self.hecate.ipc.as_ref() else {
+            return;
+        };
+        let ids: Vec<u64> = server
+            .clients
+            .iter()
+            .filter(|c| c.activity_stream)
             .map(|c| c.id)
             .collect();
         for id in ids {

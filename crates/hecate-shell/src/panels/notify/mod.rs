@@ -6,23 +6,33 @@
 //! Do-not-disturb and a fullscreen window on the output (`notifications.silentInFullscreen`)
 //! hold every toast back; held-back notifications wait in the quick panel.
 //!
+//! A notification with the `value` hint (a copy, a download) draws its progress bar under the
+//! body; the app replacing it moves the bar without counting a new unread one.
+//!
 //! Switching `notify` on starts the notification server ([`notifications`]), which takes
 //! `org.freedesktop.Notifications`.
+
+pub mod pad;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use haiiro_iced::slider::{Job, progress};
 use haiiro_iced::{Ink, Role};
 use haiiro_iced::{InkButton, Pixelate, Toast, Urgency, caption, text, toast_stack};
 use iced::widget::{Column, Space, container, image, mouse_area, row};
 use iced::{Element, Length, Subscription, Task};
 
 use crate::core::panel::{Ctx, Event, Panel};
+use crate::core::surfaces::KeyboardInteractivity;
 use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
 use crate::ipc::compositor;
+use crate::panels::pad as pp;
 use crate::services::notifications::{self, Notification};
 use crate::services::{self, Handle};
+use haiiro_iced::pad as kit;
+use std::time::Instant;
 
 /// At most this many toasts at once.
 pub const MAX_SHOWN: usize = 3;
@@ -45,6 +55,17 @@ pub enum Message {
     Discard(u32),
     Invoke(u32, String),
     Closed(u32),
+    // the pad list (plan part 5)
+    OpenList(bool),
+    CloseList,
+    ListClosed,
+    /// A on a card: its default action, else it goes.
+    PadOpen(u32),
+    PadClearAll,
+    Pad(kit::Input),
+    PadTick(Instant),
+    PadEvent(kit::Event),
+    Gamepad(Arc<crate::services::gamepad::State>),
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +83,10 @@ pub struct Notify {
     now_ms: i64,
     more: usize,
     handle: Option<Handle<notifications::Notifications>>,
+    /// The pad list (square menu's bell cell).
+    pub list_open: bool,
+    list_mapped: bool,
+    pub pad: kit::Pad,
 }
 
 /// A request that needs an answer: the `permission` category, or Claude asking whether it may
@@ -187,7 +212,11 @@ impl Notify {
     /// marked shown or not (a hidden one stays until its close frames played).
     fn sync(&mut self, ctx: &Ctx) -> Task<Message> {
         let muted = self.muted(ctx);
-        let wanted = wanted(&self.notes, muted);
+        let mut wanted = wanted(&self.notes, muted);
+        // pad mode: the pad bar shows new ones instead; only what needs an answer pops up
+        if pp::on(ctx) || self.list_open {
+            wanted.retain(|n| is_critical(n) || is_permission(n));
+        }
         let ids: Vec<u32> = wanted.iter().take(MAX_SHOWN).map(|n| n.id).collect();
         self.more = wanted.len().saturating_sub(MAX_SHOWN);
         let reduced = ctx.config.motion.reduced;
@@ -228,6 +257,34 @@ impl Notify {
         let used: Vec<String> = self.entries.iter().map(|e| e.n.image.clone()).collect();
         self.images.retain(|k, _| used.contains(k));
         Task::batch(tasks)
+    }
+
+    fn set_list(&mut self, open: bool, ctx: &Ctx) -> Task<Message> {
+        if open == self.list_open {
+            return Task::none();
+        }
+        self.list_open = open;
+        let t = self.sync(ctx);
+        if !open {
+            return t;
+        }
+        self.list_mapped = true;
+        self.now_ms = now_ms();
+        self.send(notifications::Command::MarkAllRead);
+        self.pad.release_all();
+        // the surface has no widget tree yet for a focus operation: start on the top card
+        let first = pad::listed(self).first().map(|n| pad::card_id(n.id));
+        self.pad.set_focus(first);
+        t
+    }
+
+    /// The pad's commands: Y clears the list, B closes it.
+    fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
+        pp::handle(&self.pad, cmds, Message::PadEvent, |cmd| match cmd {
+            kit::Cmd::Y => Some(Message::PadClearAll),
+            kit::Cmd::B => Some(Message::CloseList),
+            _ => None,
+        })
     }
 
     fn send(&mut self, c: notifications::Command) {
@@ -288,6 +345,9 @@ impl Notify {
         if !body.is_empty() {
             t = t.body(clip_body(&body));
         }
+        if let Some(p) = n.progress {
+            t = t.push(progress_bar(p));
+        }
         if let Some(Some(h)) = self.images.get(&n.image) {
             t = t.art(
                 iced::widget::stack![
@@ -333,6 +393,24 @@ impl Notify {
     }
 }
 
+/// The progress bar's height: a 14px code line, 4px, the 10px track.
+const PROGRESS_H: f32 = 18. + 4. + haiiro_iced::slider::TRACK;
+
+/// The kit's Progress for the `value` hint: `progress  42%`, foam `done` at 100.
+pub fn progress_bar<'a, M: 'a>(percent: u8) -> Element<'a, M> {
+    let (word, job) = progress_words(percent);
+    progress(word, format!("{percent}%"), job)
+}
+
+/// The word and the job for a percentage.
+pub fn progress_words(percent: u8) -> (&'static str, Job) {
+    if percent >= 100 {
+        ("done", Job::Done)
+    } else {
+        ("progress", Job::Running(percent as f32 / 100.))
+    }
+}
+
 /// How tall a toast draws: the frame (40px), the title, the body lines, the buttons.
 pub fn toast_height(n: &Notification) -> f32 {
     let body = plain(&n.body);
@@ -345,6 +423,9 @@ pub fn toast_height(n: &Notification) -> f32 {
     let has_art = !n.image.is_empty();
     if has_art {
         h = h.max(40. + 48.);
+    }
+    if n.progress.is_some() {
+        h += PROGRESS_H + 6.;
     }
     let buttons = n.actions.iter().any(|a| a.identifier != "default") || is_critical(n) || is_permission(n);
     if buttons {
@@ -384,34 +465,55 @@ impl Panel for Notify {
         "notify"
     }
 
-    fn surfaces(&self, _ctx: &Ctx) -> Vec<Surface> {
-        if self.entries.is_empty() {
-            return vec![];
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        // pad mode bookkeeping (the core asks for surfaces after every message): the pad
+        // bar's crumb
+        pp::set_open("notifications", kit::Icon::Bell, self.list_open);
+        let mut out = Vec::new();
+        if self.list_mapped {
+            let keyboard = if self.list_open {
+                KeyboardInteractivity::Exclusive
+            } else {
+                KeyboardInteractivity::None
+            };
+            out.push(
+                Surface::layer(
+                    "list",
+                    On::Focused,
+                    crate::panels::common::fullscreen(Layer::Overlay, keyboard, 0),
+                )
+                .namespace("notificationList"),
+            );
         }
-        let bar = haiiro_iced::tokens::BAR_HEIGHT as i32;
-        vec![
-            Surface::layer(
-                "main",
-                On::Focused,
-                LayerSpec {
-                    layer: Layer::Overlay,
-                    anchor: Anchor::Top | Anchor::Right,
-                    size: LayerSize::px((WIDTH + 2. * PAD) as u32, self.height().ceil() as u32),
-                    exclusive_zone: Some(0),
-                    margin: Some(Margin {
-                        top: bar + 32 - PAD as i32,
-                        right: 24 - PAD as i32,
-                        bottom: 0,
-                        left: 0,
-                    }),
-                    ..Default::default()
-                },
-            )
-            .namespace("notificationPopup"),
-        ]
+        if self.entries.is_empty() {
+            return out;
+        }
+        let bar = pp::bar_height(ctx) as i32;
+        out.extend([Surface::layer(
+            "main",
+            On::Focused,
+            LayerSpec {
+                layer: Layer::Overlay,
+                anchor: Anchor::Top | Anchor::Right,
+                size: LayerSize::px((WIDTH + 2. * PAD) as u32, self.height().ceil() as u32),
+                exclusive_zone: Some(0),
+                margin: Some(Margin {
+                    top: bar + 32 - PAD as i32,
+                    right: 24 - PAD as i32,
+                    bottom: 0,
+                    left: 0,
+                }),
+                ..Default::default()
+            },
+        )
+        .namespace("notificationPopup")]);
+        out
     }
 
-    fn view<'a>(&'a self, _surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+    fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if surface.key == "list" {
+            return pad::view(self, ctx);
+        }
         let reduced = ctx.config.motion.reduced;
         let toasts = self.entries.iter().enumerate().map(|(i, e)| {
             Pixelate::new(self.toast(e), e.shown)
@@ -437,7 +539,12 @@ impl Panel for Notify {
             Message::Notes(s) => {
                 self.notes = s;
                 self.now_ms = now_ms();
-                return self.sync(ctx);
+                let t = self.sync(ctx);
+                if self.list_open {
+                    // a dismissed card takes its focus with it
+                    return Task::batch([t, kit::ensure_focus(&self.pad, Message::PadEvent)]);
+                }
+                return t;
             }
             Message::Tick => self.now_ms = now_ms(),
             Message::Image(path, h) => {
@@ -469,8 +576,83 @@ impl Panel for Notify {
                 activation_token: None,
             }),
             Message::Closed(id) => self.entries.retain(|e| e.shown || e.n.id != id),
+            Message::OpenList(open) => return self.set_list(open, ctx),
+            Message::CloseList => return self.set_list(false, ctx),
+            Message::ListClosed => {
+                if !self.list_open {
+                    self.list_mapped = false;
+                }
+            }
+            Message::PadOpen(id) => {
+                let has_default = self
+                    .notes
+                    .list
+                    .iter()
+                    .find(|n| n.id == id)
+                    .is_some_and(|n| n.has_default_action);
+                if has_default {
+                    self.send(notifications::Command::Invoke {
+                        id,
+                        action: "default".into(),
+                        activation_token: None,
+                    });
+                    return self.set_list(false, ctx);
+                }
+                self.send(notifications::Command::Discard(vec![id]));
+            }
+            Message::Pad(input) => {
+                if !self.list_open {
+                    return Task::none();
+                }
+                let cmds = self.pad.input(input, Instant::now());
+                return self.pad_cmds(cmds);
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                return self.pad_cmds(cmds);
+            }
+            Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
+            Message::PadClearAll => self.send(notifications::Command::DiscardAll),
+            Message::Gamepad(_) => {
+                // toasts give way to the pad bar in pad mode, and come back after
+                let t = self.sync(ctx);
+                if self.list_open {
+                    return Task::batch([t, kit::ensure_focus(&self.pad, Message::PadEvent)]);
+                }
+                return t;
+            }
         }
         Task::none()
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.list_open {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::CloseList),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["notificationsToggle", "notificationsOpen", "notificationsClose"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        if !pressed {
+            return Task::none();
+        }
+        match name {
+            "notificationsToggle" => self.set_list(!self.list_open, ctx),
+            "notificationsOpen" => self.set_list(true, ctx),
+            "notificationsClose" => self.set_list(false, ctx),
+            _ => Task::none(),
+        }
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
@@ -481,6 +663,8 @@ impl Panel for Notify {
                 } else {
                     self.entries.clear();
                     self.handle = None;
+                    self.list_open = false;
+                    self.list_mapped = false;
                 }
                 Task::none()
             }
@@ -491,7 +675,17 @@ impl Panel for Notify {
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
-        let mut subs = vec![services::watch::<notifications::Notifications>(ctx).map(Message::Notes)];
+        let mut subs = vec![
+            services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
+            Subscription::batch([
+                pp::watch(ctx).map(Message::Gamepad),
+                pp::input(ctx, self.list_open).map(Message::Pad),
+            ]),
+        ];
+        if self.list_open {
+            subs.push(self.pad.subscription().map(Message::PadTick));
+            subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::Tick));
+        }
         // the ages only move while toasts show
         if !self.entries.is_empty() {
             subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::Tick));
