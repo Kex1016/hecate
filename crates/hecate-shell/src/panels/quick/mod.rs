@@ -186,6 +186,9 @@ pub enum Message {
     VpnDone,
     NightToggle,
     NightAuto,
+    /// A minute passed: the night-light schedule looks again (with what `night_active` says).
+    NightTick,
+    NightCheck(bool),
     // probes
     GameModeIs(bool),
     NightIs(bool),
@@ -224,6 +227,7 @@ pub struct Quick {
     pub(crate) idle: Arc<idle::State>,
     pub(crate) game_mode: bool,
     pub(crate) night: bool,
+    pub(crate) night_schedule: toggles::Schedule,
     pub(crate) gamma: i64,
     /// `None` until probed.
     pub(crate) easy_available: bool,
@@ -263,6 +267,7 @@ impl Default for Quick {
             idle: Default::default(),
             game_mode: false,
             night: false,
+            night_schedule: toggles::Schedule::default(),
             gamma: 100,
             easy_available: false,
             easy_active: false,
@@ -479,6 +484,8 @@ impl Quick {
             Chip::NightLight => {
                 let on = !self.night;
                 self.night = on;
+                let now = Now::local();
+                self.night_schedule.manual(now.hour * 60 + now.minute);
                 let kelvin = _ctx.config.light.night.color_temperature;
                 return Task::perform(toggles::set_night(on, kelvin), |_| Message::Nop);
             }
@@ -506,6 +513,7 @@ impl Quick {
 
     fn set_game_mode(&mut self, on: bool) -> Task<Message> {
         self.game_mode = on;
+        common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
         Task::perform(toggles::set_game_mode(on), |_| Message::Nop)
     }
 
@@ -878,8 +886,31 @@ impl Panel for Quick {
             Message::NightAuto => {
                 let on = !ctx.config.light.night.automatic;
                 common::set_config("light.night.automatic", on.into());
+                self.night_schedule.reset();
+                if on {
+                    return Task::perform(toggles::night_active(), Message::NightCheck);
+                }
             }
-            Message::GameModeIs(on) => self.game_mode = on,
+            Message::NightTick => return Task::perform(toggles::night_active(), Message::NightCheck),
+            Message::NightCheck(active) => {
+                self.night = active;
+                let night = &ctx.config.light.night;
+                let now = Now::local();
+                if let Some(on) = self.night_schedule.tick(
+                    now.hour * 60 + now.minute,
+                    active,
+                    night.automatic,
+                    &night.from,
+                    &night.to,
+                ) {
+                    self.night = on;
+                    return Task::perform(toggles::set_night(on, night.color_temperature), |_| Message::Nop);
+                }
+            }
+            Message::GameModeIs(on) => {
+                self.game_mode = on;
+                common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+            }
             Message::NightIs(on) => self.night = on,
             Message::EasyIs(available, active) => {
                 self.easy_available = available;
@@ -977,6 +1008,10 @@ impl Panel for Quick {
         }
         if self.timers.ticking() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::TimerTick));
+        }
+        // the night-light schedule, whether the panel was opened or not
+        if ctx.config.light.night.automatic {
+            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::NightTick));
         }
         subs.push(Subscription::batch([
             pp::watch(ctx).map(Message::Gamepad),

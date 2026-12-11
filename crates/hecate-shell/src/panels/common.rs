@@ -200,8 +200,12 @@ pub fn user() -> String {
 
 /// Whether to cut instead of pixelating.
 pub fn reduced_motion(ctx: &crate::core::panel::Ctx) -> bool {
-    ctx.config.motion.reduced
+    ctx.config.motion.reduced || GAME_MODE.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// Game Mode is on: every transition is a cut, as with reduced motion (the QML
+/// `Appearance.animation.cut`). The quick panel, which owns the toggle, sets it.
+pub static GAME_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 mod tests {
