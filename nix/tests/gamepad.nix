@@ -665,6 +665,11 @@ pkgs.testers.runNixOSTest {
         step("games-exit", games_exit)
 
         def leave_pad_mode():
+            """A key leaves pad mode. With the home open it has the keyboard (an exclusive
+            layer), so hecate's activity stream stays quiet (RG1 #2) and the shell itself has
+            to count the key."""
+            if HOME:
+                wait_layer("hecate-shell:padHome")
             keys("key", "escape")
             wait_mode("desktop")
             shot("desktop-after-key")

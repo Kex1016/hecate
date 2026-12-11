@@ -350,7 +350,12 @@ impl Run {
             Command::Recheck => {
                 self.recheck();
             }
-            Command::Activity(a) => self.activity(a),
+            Command::Activity(a) => {
+                if self.switch.mode() == Mode::Pad {
+                    tracing::debug!("gamepad: {a:?} on the shell's own surfaces");
+                }
+                self.activity(a)
+            }
             Command::Holders(on) => {
                 if on {
                     self.holders_wanted += 1;
