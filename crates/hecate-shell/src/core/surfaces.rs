@@ -251,5 +251,24 @@ pub fn plan(open: &BTreeMap<SurfaceKey, Placed>, wanted: &BTreeMap<SurfaceKey, P
         .collect()
 }
 
+/// Drops the popup opens of `steps` while one of our popups is closing (`going`: asked to close,
+/// its `Closed` not seen yet) or `steps` closes one. iced_exwlshell creates a popup at once but
+/// destroys a closed one only at the end of its loop turn, so a hover window swapped in one
+/// step asked for the new grabbing popup while the old one still had the grab, and smithay
+/// killed the shell with `not_the_topmost_popup` ("Protocol error 2 on object wl_surface").
+/// The open comes back on the reconcile after the old popup's `Closed`.
+pub fn hold_popup_opens(steps: Vec<Step>, open: &BTreeMap<SurfaceKey, Placed>, going: bool) -> Vec<Step> {
+    let closing = steps
+        .iter()
+        .any(|s| matches!(s, Step::Close(k) if matches!(open.get(k).map(|p| &p.kind), Some(Kind::Popup(_)))));
+    if !going && !closing {
+        return steps;
+    }
+    steps
+        .into_iter()
+        .filter(|s| !matches!(s, Step::Open(_, p) if matches!(p.kind, Kind::Popup(_))))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

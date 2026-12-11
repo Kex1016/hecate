@@ -220,6 +220,10 @@ pub struct Shell {
     by_id: HashMap<Id, SurfaceKey>,
     /// Closed by the core before iced had them: closed for real when their `Opened` comes.
     closing: HashSet<Id>,
+    /// Popups asked to close whose `Closed` hasn't come: no popup opens until they are gone
+    /// ([`surfaces::hold_popup_opens`]). When it was asked, so one that never shows can't
+    /// hold the others for good.
+    popups_going: HashMap<Id, std::time::Instant>,
     /// Panels the current update reached.
     touched: Touched,
     /// Wayland outputs: registry name -> output name.
@@ -257,6 +261,7 @@ impl Shell {
             open: BTreeMap::new(),
             by_id: HashMap::new(),
             closing: HashSet::new(),
+            popups_going: HashMap::new(),
             touched: Touched::None,
             outputs: BTreeMap::new(),
             shell_events,
@@ -371,6 +376,7 @@ impl Shell {
             Message::Closed(id) => {
                 self.lock_windows.remove(&id);
                 self.closing.remove(&id);
+                self.popups_going.remove(&id);
                 if let Some(key) = self.by_id.remove(&id) {
                     tracing::debug!("surface closed: {key}");
                     self.open.remove(&key);
@@ -707,6 +713,9 @@ impl Shell {
         // a field focus asked by a panel that closed stops trying (R5 #6)
         crate::panels::common::focus_settle(|name| !wanted.iter().any(|(n, s)| *n == name && !s.is_empty()));
         let steps = surfaces::plan(&current, &placed);
+        self.popups_going
+            .retain(|_, at| at.elapsed() < std::time::Duration::from_secs(2));
+        let steps = surfaces::hold_popup_opens(steps, &current, !self.popups_going.is_empty());
         let tasks: Vec<Task<Message>> = steps.into_iter().filter_map(|s| self.step(s)).collect();
         Task::batch(tasks)
     }
@@ -726,6 +735,9 @@ impl Shell {
             Step::Close(key) => {
                 let open = self.open.remove(&key)?;
                 self.by_id.remove(&open.id);
+                if matches!(open.placed.kind, Kind::Popup(_)) {
+                    self.popups_going.insert(open.id, std::time::Instant::now());
+                }
                 tracing::debug!("close {key}");
                 if !open.shown {
                     // iced would drop the close of a surface it doesn't have yet, and the surface
