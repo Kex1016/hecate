@@ -42,6 +42,11 @@ pub fn typing(l: &Launcher) -> bool {
     l.open && l.pad.focused().is_none_or(|id| id.as_str() == FIELD_ID)
 }
 
+/// Whether a result can take the pad focus (B in the field closes when none can).
+fn has_results(l: &Launcher) -> bool {
+    sources::flatten(&l.groups()).iter().any(|(_, r)| !r.placeholder)
+}
+
 fn icon(r: &sources::Row, l: &Launcher) -> Icon {
     match &r.act {
         Act::App(i) => match l.inputs.apps.get(*i) {
@@ -58,7 +63,9 @@ fn icon(r: &sources::Row, l: &Launcher) -> Icon {
 }
 
 pub fn actions(l: &Launcher) -> Actions {
-    if typing(l) {
+    if typing(l) && !has_results(l) {
+        Actions::new().b("close")
+    } else if typing(l) {
         Actions::new().moves("results").b("leave the field")
     } else {
         Actions::new().a("open").y("search").b("close")

@@ -22,10 +22,10 @@ pub mod testpad;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::{Stream, StreamExt};
@@ -165,6 +165,33 @@ pub fn mode() -> Mode {
 /// How long the last owner check took, in microseconds (part 12's budget is 5 ms). Not in
 /// [`State`], so a check that changes nothing wakes no panel.
 pub static LAST_CHECK_US: AtomicU64 = AtomicU64::new(0);
+
+/// The buttons each pad has down now, by the events the pad thread sent (pressed and not yet
+/// released).
+/// Not in [`State`] either; `gamepad state` prints it, so a test can tell a release went missing.
+static HELD: Mutex<BTreeSet<(PadId, Button)>> = Mutex::new(BTreeSet::new());
+
+/// [`HELD`] now.
+pub fn held() -> Vec<(PadId, Button)> {
+    HELD.lock()
+        .map(|h| h.iter().copied().collect())
+        .unwrap_or_default()
+}
+
+fn track_held(ev: &PadEvent) {
+    let Ok(mut held) = HELD.lock() else {
+        return;
+    };
+    match ev.input {
+        Input::Pressed(b) => {
+            held.insert((ev.pad, b));
+        }
+        Input::Released(b) => {
+            held.remove(&(ev.pad, b));
+        }
+        Input::Axis(..) => {}
+    }
+}
 
 fn bus() -> &'static broadcast::Sender<PadEvent> {
     static TX: OnceLock<broadcast::Sender<PadEvent>> = OnceLock::new();
@@ -323,6 +350,9 @@ impl Run {
         let before = std::mem::take(&mut self.pads);
         self.pads = pads::assemble(&self.raw, &nodes, &before);
         self.pads.sort_by_key(|p| p.player);
+        if let Ok(mut held) = HELD.lock() {
+            held.retain(|(pad, _)| self.pads.iter().any(|p| p.id == *pad));
+        }
         for p in &self.pads {
             let new = before.iter().all(|b| b.id != p.id);
             if new && let Some(node) = p.event_node() {
@@ -344,6 +374,7 @@ impl Run {
             return;
         }
         // Blocked (locked, polkit): the pad reaches no panel and wakes nothing.
+        track_held(&ev);
         if self.switch.blocked() || blocked() {
             return;
         }

@@ -42,6 +42,8 @@ Shell steps, each on when its source is in the tree (`gamepad.nix` checks the pa
 | shell-start | G1 | The shell sees both pads (`vendor:product`), mode `desktop` |
 | enter-pad-mode | G1 (G5) | A pad press with nothing focused: mode `pad`, and the home opens (`hecate-shell:padHome`) |
 | home-moves | G5 | D-pad moves, RB to the games page, B closes, `padHomeOpen` reopens; a screenshot per move |
+| dpad-release | G1 | The D-pad (a hat) tapped and held past the repeat delay: afterwards `gamepad state` has nothing in `held` |
+| launcher-b | N7, G6 | `searchToggle` in pad mode with nothing searched: B, B closes. Again, typing `steam`: D-pad down then up (the caret comes back), B, B closes |
 | square-menu | G5, G7 | Hold View+Menu: `hecate-shell:padSquare`; stick up, back to the centre, release: cancelled, still pad mode |
 | locked-pad | G5, N18 #2 | With the home open, `lock activate`: mode `desktop`, the home closes; A, RB, X, Y and the d-pad under the lock enter no pad mode, map no `hecate-shell:pad*` layer and launch nothing; the password unlocks and the next press enters pad mode |
 | native-game | G5 | A on the home's first tile writes `hecate-steam --run 400100`; the game's window takes the focus, mode `game`, the home closes |
