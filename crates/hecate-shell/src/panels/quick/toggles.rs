@@ -38,8 +38,71 @@ pub async fn set_game_mode(on: bool) {
 
 // ── night light ─────────────────────────────────────────────────────────────────────────
 
+/// niri and hecate warm the screen with `wlsunset` (wlr-gamma-control), as the QML shell did
+/// (`WM.niriLike`); Hyprland has `hyprsunset`.
 fn niri() -> bool {
-    std::env::var_os("NIRI_SOCKET").is_some()
+    std::env::var_os("NIRI_SOCKET").is_some() || hecate()
+}
+
+fn hecate() -> bool {
+    if std::env::var_os("HECATE_SOCKET").is_some() {
+        return true;
+    }
+    ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"]
+        .iter()
+        .any(|v| std::env::var(v).is_ok_and(|d| d.to_lowercase().contains("hecate")))
+}
+
+/// "HH:mm" as minutes since midnight.
+pub fn minutes(hhmm: &str) -> Option<u32> {
+    let (h, m) = hhmm.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Whether `t` lies between `from` and `to`, across midnight when `from` is later.
+pub fn in_between(t: u32, from: u32, to: u32) -> bool {
+    if from < to {
+        t >= from && t <= to
+    } else {
+        t >= from || t <= to
+    }
+}
+
+/// `light.night.automatic` (what `Hyprsunset.qml` did every minute): warm the screen between
+/// `from` and `to`. Flipping the toggle by hand wins until the next `from` or `to` passes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Schedule {
+    /// The minute of the day the toggle was flipped by hand.
+    manual: Option<u32>,
+}
+
+impl Schedule {
+    /// The toggle was flipped by hand at minute `now`.
+    pub fn manual(&mut self, now: u32) {
+        self.manual = Some(now);
+    }
+
+    /// `automatic` was turned on or off: the schedule decides again.
+    pub fn reset(&mut self) {
+        self.manual = None;
+    }
+
+    /// At minute `now`, with night light `on`: what it should be switched to, if anything.
+    pub fn tick(&mut self, now: u32, on: bool, automatic: bool, from: &str, to: &str) -> Option<bool> {
+        let (from, to) = (minutes(from)?, minutes(to)?);
+        if let Some(set) = self.manual
+            && (in_between(from, set, now) || in_between(to, set, now))
+            && set != now
+        {
+            self.manual = None;
+        }
+        if !automatic || self.manual.is_some() {
+            return None;
+        }
+        let want = in_between(now, from, to);
+        (want != on).then_some(want)
+    }
 }
 
 /// `hyprctl hyprsunset temperature` prints the current Kelvin, `6500` meaning off.

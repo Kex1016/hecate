@@ -23,3 +23,46 @@ fn lists_and_tabs_have_the_names_quick_panel_takes() {
     assert_eq!(Tab::parse("todo"), Some(Tab::Todo));
     assert_eq!(Tab::parse("clock"), None);
 }
+
+#[test]
+fn night_schedule_follows_the_clock() {
+    use super::toggles::{Schedule, in_between, minutes};
+    assert_eq!(minutes("19:00"), Some(1140));
+    assert_eq!(minutes("06:30"), Some(390));
+    assert_eq!(minutes("25:00"), None);
+    assert_eq!(minutes("7"), None);
+    // across midnight
+    assert!(in_between(23 * 60, 1140, 390));
+    assert!(in_between(60, 1140, 390));
+    assert!(!in_between(12 * 60, 1140, 390));
+    // within a day
+    assert!(in_between(12 * 60, 9 * 60, 17 * 60));
+    assert!(!in_between(18 * 60, 9 * 60, 17 * 60));
+
+    let mut s = Schedule::default();
+    // evening: on; already on: nothing; morning: off
+    assert_eq!(s.tick(1200, false, true, "19:00", "06:30"), Some(true));
+    assert_eq!(s.tick(1201, true, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(400, true, true, "19:00", "06:30"), Some(false));
+    // not automatic, or a bad time: nothing
+    assert_eq!(s.tick(1200, false, false, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1200, false, true, "7pm", "06:30"), None);
+    // switched off by hand in the evening: stays off until "to" passes
+    s.manual(1200);
+    assert_eq!(s.tick(1200, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1300, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(100, false, true, "19:00", "06:30"), None);
+    // 06:30 passed: the schedule is back (daytime, off)
+    assert_eq!(s.tick(391, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1140, false, true, "19:00", "06:30"), Some(true));
+    // switched on by hand at noon: on until 19:00, then the schedule keeps it on
+    let mut s = Schedule::default();
+    s.manual(720);
+    assert_eq!(s.tick(721, true, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1141, true, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(391, true, true, "19:00", "06:30"), Some(false));
+    // turning automatic on again forgets the hand
+    s.manual(720);
+    s.reset();
+    assert_eq!(s.tick(721, true, true, "19:00", "06:30"), Some(false));
+}
