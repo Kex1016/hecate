@@ -243,7 +243,7 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
   text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
   pavucontrol, ddcutil, grim, slurp, swappy, wf-recorder, hecate-ocr, wl-clipboard, cliphist,
-  fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset,
+  fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset, cava,
   icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into
   `home.packages` (and system-wide with the NixOS module's `fonts.enable`) for every other

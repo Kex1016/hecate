@@ -257,3 +257,40 @@ fn power_profile_chips() {
     assert_eq!(chips.len(), 3);
     assert_eq!(chips[2], ("performance", "perf", true));
 }
+
+#[test]
+fn the_media_hover_runs_cava_only_while_playing() {
+    let mut bar = Bar::default();
+    let ctx = Ctx::new(Default::default());
+    let playing = |on: bool| {
+        Arc::new(mpris::State {
+            players: vec![mpris::Player {
+                bus_name: "a".into(),
+                playback: if on {
+                    mpris::Playback::Playing
+                } else {
+                    mpris::Playback::Paused
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    bar.mpris = playing(true);
+    assert!(!bar.cava_on(&ctx));
+    let out = Some("DP-1".to_owned());
+    let _ = bar.update(Message::Enter(out.clone(), Seg::Media), &ctx);
+    let _ = bar.update(Message::OpenAfter(bar.hover_gen), &ctx);
+    assert!(bar.cava_on(&ctx));
+    bar.mpris = playing(false);
+    assert!(!bar.cava_on(&ctx));
+    bar.mpris = playing(true);
+    // reduced motion: no bars
+    let mut c = crate::config::Config::default();
+    c.motion.reduced = true;
+    assert!(!bar.cava_on(&Ctx::new(Arc::new(c))));
+    // another hover: no bars
+    let _ = bar.update(Message::Enter(out.clone(), Seg::Clock), &ctx);
+    let _ = bar.update(Message::OpenAfter(bar.hover_gen), &ctx);
+    assert!(!bar.cava_on(&ctx));
+}
