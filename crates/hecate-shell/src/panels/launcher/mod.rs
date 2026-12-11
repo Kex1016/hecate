@@ -393,12 +393,18 @@ impl Launcher {
     }
 
     /// Out of the field: the pad focus goes to the first result and the field lets go of the
-    /// keyboard, so a key typed now leaves gamepad mode.
+    /// keyboard, so a key typed now leaves gamepad mode. With no result to go to, it closes:
+    /// a pad focus on nothing would still count as the field, and B would never close.
     fn leave_field(&mut self) -> Task<Message> {
         let groups = self.groups();
         let first = sources::flatten(&groups).iter().position(|(_, r)| !r.placeholder);
-        self.pad.set_focus(first.map(pad::row_id));
-        unfocus_field()
+        match first {
+            Some(i) => {
+                self.pad.set_focus(Some(pad::row_id(i)));
+                unfocus_field()
+            }
+            None => self.close(),
+        }
     }
 
     fn toggle_pin(&mut self, entry: &str) {
@@ -706,10 +712,12 @@ impl Panel for Launcher {
             }
             Message::PadLeaveField => self.leave_field(),
             Message::PadB => field_has_caret().map(Message::PadBack),
+            // One answer per B. An earlier B may have left the field while this one waited
+            // (two quick presses): then this B is one on the results, and closes.
             Message::PadBack(caret) => {
-                if !(self.open && pad::typing(self)) {
+                if !self.open {
                     Task::none()
-                } else if caret {
+                } else if caret && pad::typing(self) {
                     self.leave_field()
                 } else {
                     self.close()

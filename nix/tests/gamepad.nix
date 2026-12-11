@@ -438,9 +438,15 @@ pkgs.testers.runNixOSTest {
                 wait_layer("hecate-shell:padHome", gone=True)
                 msg("shortcut", "trigger", "searchToggle")
                 wait_layer("hecate-shell:launcher")
+                shot("launcher-open")
+                # two quick presses: the second may come before the first is answered
                 pad("tap 360 b")  # leaves the field
                 pad("tap 360 b")
-                wait_layer("hecate-shell:launcher", gone=True)
+                try:
+                    wait_layer("hecate-shell:launcher", gone=True, timeout=60)
+                except Exception:
+                    shot("launcher-after-b-b")
+                    raise
                 msg("shortcut", "trigger", "searchToggle")
                 wait_layer("hecate-shell:launcher")
                 pad("dpad 360 down")
