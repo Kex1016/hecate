@@ -448,6 +448,18 @@ pkgs.testers.runNixOSTest {
                 except Exception:
                     shot("launcher-after-b-b")
                     raise
+                # nothing searched, the D-pad pressed first (it has nowhere to go), then B, B
+                msg("shortcut", "trigger", "searchToggle")
+                wait_layer("hecate-shell:launcher")
+                pad("dpad 360 down")
+                pad("dpad 360 up")
+                pad("tap 360 b")
+                pad("tap 360 b")
+                try:
+                    wait_layer("hecate-shell:launcher", gone=True, timeout=90)
+                except Exception:
+                    shot("launcher-empty-after-dpad-b-b")
+                    raise
                 msg("shortcut", "trigger", "searchToggle")
                 wait_layer("hecate-shell:launcher")
                 shot("launcher-open-again")
