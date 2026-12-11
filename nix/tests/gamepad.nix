@@ -142,7 +142,7 @@ pkgs.testers.runNixOSTest {
           # The stand-ins first: the home launches through `hecate-steam`.
           PATH = lib.mkForce "${fakes}/bin:/run/wrappers/bin:/run/current-system/sw/bin";
           HECATE_TEST_PADS = "1";
-          HECATE_SHELL_LOG = "info,hecate_shell::panels::gamepad=debug,hecate_shell::services::gamepad=debug";
+          HECATE_SHELL_LOG = "info,hecate_shell::panels::gamepad=debug,hecate_shell::services::gamepad=debug,hecate_shell::panels::launcher=debug";
           GAMEPAD_TEST_DIR = "/tmp/gamepad";
           LIBGL_ALWAYS_SOFTWARE = "1";
           RUST_BACKTRACE = "1";
@@ -451,7 +451,7 @@ pkgs.testers.runNixOSTest {
                 msg("shortcut", "trigger", "searchToggle")
                 wait_layer("hecate-shell:launcher")
                 shot("launcher-open-again")
-                keys("type", "=1+1")  # a result for the D-pad to go to
+                keys("type", "steam")  # a result (the web search) for the D-pad to go to
                 time.sleep(2)
                 pad("dpad 360 down")
                 pad("dpad 360 up")  # back on the field, with the caret
