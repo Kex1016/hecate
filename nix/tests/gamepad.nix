@@ -424,8 +424,11 @@ pkgs.testers.runNixOSTest {
                 for hold_ms in (80, 900):
                     for d in ("down", "up"):
                         pad(f"dpad 360 {d} {hold_ms}")
-                time.sleep(1)
-                held = state(recheck=False)["held"]
+                # `pad` only queues the line: pads.py is still holding the arms for about 2 s.
+                # A lost release never comes, so waiting well past that still catches one.
+                deadline = time.monotonic() + 15
+                while (held := state(recheck=False)["held"]) and time.monotonic() < deadline:
+                    time.sleep(1)
                 assert held == [], f"buttons still down after the D-pad came up: {held}"
                 shot("pad-home-dpad-released")
 
