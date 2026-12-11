@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A grabbing popup opened beside another client's grabbing popup (not nested in it) now ends
+  the old grab instead of killing the client with `not_the_topmost_popup`.
+- The shell's bar no longer dies with "Protocol error 2 on object wl_surface" when the pointer
+  moves between tray icons or a tray menu opens: a popup waits until the one it replaces is
+  gone. The bar's right group (tray, updates, layout...) sits at the right edge again.
+
 - Games' pointer locks: a `pointer_lock = "allow" | "deny"` window rule decides whether a window
   may lock or confine the pointer, and `gaming.release_pointer_lock` (Mod+Escape) frees the
   pointer from an active lock until the next click in that window, even while the game inhibits
