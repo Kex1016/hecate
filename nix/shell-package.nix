@@ -74,6 +74,8 @@ let
       ydotool
       networkmanager
       wlsunset
+      # the media panel's and the media hover's visualiser
+      cava
       # iCloud: Photos as a wallpaper album, Drive as a mount
       icloudpd
       rclone

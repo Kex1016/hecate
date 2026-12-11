@@ -17,6 +17,8 @@ use crate::services::mpris::{Loop, Player};
 
 pub const WIDTH: f32 = 820.;
 const ART: f32 = 240.;
+/// The visualiser's bars beside the art, under the track.
+pub const BARS: usize = 60;
 
 pub const PLAY: &str = "media-play";
 pub const PREVIOUS: &str = "media-previous";
@@ -65,7 +67,7 @@ fn control<'a>(
     it.into()
 }
 
-fn playing<'a>(m: &'a Media, p: &'a Player) -> Element<'a, Message> {
+fn playing<'a>(m: &'a Media, p: &'a Player, ctx: &Ctx) -> Element<'a, Message> {
     let length_s = p.track.length / 1_000_000;
     let position_s = p.position_at(m.now_ms) / 1_000_000;
     let shown = m.seeking.unwrap_or(position_s as f32);
@@ -106,6 +108,10 @@ fn playing<'a>(m: &'a Media, p: &'a Player) -> Element<'a, Message> {
                 .width(Length::Fill),
         );
     }
+    let info = info
+        .height(ART)
+        .push(Space::new().height(Length::Fill))
+        .push(haiiro_iced::pixel::spark(m.bars(ctx, BARS), true));
     let muted = Ink::Subtle.color();
     let time = |s: i64| if length_s > 0 { clock(s) } else { "-:--".into() };
     let seek = m
@@ -197,7 +203,7 @@ fn playing<'a>(m: &'a Media, p: &'a Player) -> Element<'a, Message> {
 /// The media panel in pad layout, centred under the pad bar.
 pub fn view<'a>(m: &'a Media, ctx: &'a Ctx) -> Element<'a, Message> {
     let body: Element<'a, Message> = match m.active() {
-        Some(p) => playing(m, p),
+        Some(p) => playing(m, p, ctx),
         None => column![
             haiiro_iced::body("Nothing is playing.").size(pp::MD),
             haiiro_iced::body("Start something in spotify, cider, a browser or mpv.")

@@ -42,6 +42,7 @@ use crate::ipc::compositor;
 use crate::panels::pad as pp;
 use crate::panels::widgets::sources::{self as widget_sources, Profiles};
 use crate::services::apple::{AirPods, airpods};
+use crate::services::cava;
 use crate::services::claude::{Bridge, bridge};
 use crate::services::gamepad;
 use crate::services::updates::{self, Updates};
@@ -52,6 +53,9 @@ const HEIGHT: u32 = 40;
 /// The gap between the bar and a hover window's frame, and the room around it.
 const GAP: f32 = 24.;
 const NOTCH: f32 = 12.;
+
+/// The media hover's visualiser bars: 8 px each, across its 320 px.
+const HOVER_BARS: usize = 40;
 
 /// One segment with a hover window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +130,8 @@ pub enum Message {
     Crumb(Option<pp::Crumb>),
     /// The 4 s of a new notification in the middle are over.
     FlashEnd,
+    /// A frame of the media hover's visualiser.
+    Bars(cava::Frame),
 }
 
 pub struct Bar {
@@ -161,6 +167,8 @@ pub struct Bar {
     pad_crumb: Option<pp::Crumb>,
     /// The newest notification and when it came, while it shows in place of the clock.
     pad_flash: Option<(u32, std::time::Instant)>,
+    /// cava's last frame for the media hover.
+    bars: cava::Frame,
 }
 
 struct Handles {
@@ -198,6 +206,7 @@ impl Default for Bar {
             hover_gen: 0,
             spell_gen: 0,
             handles: None,
+            bars: Default::default(),
             pads: Default::default(),
             pad_crumb: pp::crumb(),
             pad_flash: None,
@@ -566,7 +575,8 @@ impl Bar {
         let (w, h) = match seg {
             Seg::Logo => (320., lines(0) + 3. * 32. + 20.),
             Seg::Clock => (300., 7. * 22. + 18.),
-            Seg::Media => (360., lines(3) + 36. + 40.),
+            // the track, the visualiser (12 + 40) and the transport
+            Seg::Media => (360., lines(3) + 36. + 40. + 52.),
             Seg::Tray(_) => (260., lines(3)),
             Seg::Menu(key) => {
                 let n = self
@@ -684,6 +694,12 @@ impl Bar {
                 }
                 let playing = p.playback == mpris::Playback::Playing;
                 let bus = Some(p.bus_name.clone());
+                // the visualiser strip, as the QML hover had it: while cava runs
+                if self.cava_on(ctx) && self.bars.len() == HOVER_BARS {
+                    c = c
+                        .push(Space::new().height(12))
+                        .push(haiiro_iced::pixel::spark(self.bars.to_vec(), true));
+                }
                 c = c.push(Space::new().height(12)).push(kit::transport(
                     playing,
                     p.can_go_previous
@@ -1017,6 +1033,17 @@ impl Bar {
         }
     }
 
+    /// Whether cava runs for the media hover: while it is open on a playing player, and not
+    /// with reduced motion or in Game Mode.
+    fn cava_on(&self, ctx: &Ctx) -> bool {
+        matches!(self.popup, Some(Open { seg: Seg::Media, .. }))
+            && self
+                .mpris
+                .active()
+                .is_some_and(|p| p.playback == mpris::Playback::Playing)
+            && !crate::panels::common::reduced_motion(ctx)
+    }
+
     fn popup_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Message> {
         let Some(open) = &self.popup else {
             return Space::new().into();
@@ -1073,6 +1100,7 @@ impl Bar {
                     ..
                 })
             );
+        self.bars = Default::default();
         self.popup = Some(Open { output, seg, x });
         if first_battery {
             return Task::perform(widget_sources::profiles(), Message::Profiles);
@@ -1270,6 +1298,7 @@ impl Panel for Bar {
                     return later(pad::FLASH.as_millis() as u64 + 50, Message::FlashEnd);
                 }
             }
+            Message::Bars(f) => self.bars = f,
             Message::Gamepad(s) => {
                 if s.mode != gamepad::Mode::Pad {
                     self.pad_flash = None;
@@ -1517,6 +1546,9 @@ impl Panel for Bar {
         }
         if ctx.config.apple.airpods.enable {
             subs.push(services::watch::<AirPods>(ctx).map(Message::Pods));
+        }
+        if self.cava_on(ctx) {
+            subs.push(cava::frames(HOVER_BARS).map(Message::Bars));
         }
         Subscription::batch(subs)
     }

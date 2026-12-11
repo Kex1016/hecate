@@ -2,7 +2,8 @@
 //! under the bar, 80 px from the left edge: the dithered art, the track, the seek bar, the
 //! transport strip with shuffle and repeat, and one chip per open player. It shows the player
 //! the MPRIS service ranks first (Spotify or Cider, then a browser or mpv), and a chip picks
-//! another by hand. `e` opens the equalizer beside it.
+//! another by hand. `e` opens the equalizer beside it. Under the track, cava's bars move with
+//! the sound while the player plays (see [`Media::cava_on`]).
 
 pub mod art;
 pub mod pad;
@@ -22,8 +23,10 @@ use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
 };
 use crate::ipc::Checked;
+use crate::panels::common;
 use crate::panels::pad as pp;
 use crate::panels::quick::support;
+use crate::services::cava;
 use crate::services::mpris::{self, Command, Loop, Mpris, Player};
 use crate::services::{self, Handle};
 use haiiro_iced::pad as kit;
@@ -34,6 +37,8 @@ const PAD: f32 = 12.;
 /// Where the window sits on the Media board: 80 px from the left, a bar and 40 px down.
 const LEFT: i32 = 80;
 const TOP: i32 = BAR_HEIGHT as i32 + 40;
+/// The visualiser's bars in the window: 8 px each, across the frame's 600 px.
+pub const BARS: usize = 75;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -61,6 +66,8 @@ pub enum Message {
     PadTick(Instant),
     PadEvent(kit::Event),
     Gamepad(Arc<crate::services::gamepad::State>),
+    /// A frame of the visualiser.
+    Bars(cava::Frame),
 }
 
 #[derive(Default)]
@@ -74,6 +81,8 @@ pub struct Media {
     art: Option<(String, image::Handle)>,
     art_wanted: String,
     seeking: Option<f32>,
+    /// cava's last frame (empty until the first one).
+    bars: cava::Frame,
     pub(crate) pad: kit::Pad,
 }
 
@@ -87,6 +96,7 @@ impl Media {
         if open {
             self.mapped = true;
             self.focused = false;
+            self.bars = Default::default();
             self.now_ms = support::now_ms();
             // Notifications.timeoutAll(): the toasts get out of the way
             if Handle::<services::notifications::Notifications>::is_running() {
@@ -126,6 +136,21 @@ impl Media {
 
     fn active(&self) -> Option<&Player> {
         self.state.active()
+    }
+
+    /// Whether cava runs: only while the window is open and its player plays, and not with
+    /// reduced motion or in Game Mode (the bars are motion, and a game wants the CPU).
+    pub(crate) fn cava_on(&self, ctx: &Ctx) -> bool {
+        self.open && self.active().is_some_and(Player::is_playing) && !common::reduced_motion(ctx)
+    }
+
+    /// The bars to draw, `n` of them: cava's last frame while it runs, else a flat row.
+    pub(crate) fn bars(&self, ctx: &Ctx, n: usize) -> Vec<f32> {
+        if self.cava_on(ctx) && self.bars.len() == n {
+            self.bars.to_vec()
+        } else {
+            vec![0.; n]
+        }
     }
 
     fn seek_by(&self, seconds: i64) -> Task<Message> {
@@ -203,7 +228,8 @@ pub fn clock(seconds: i64) -> String {
 
 /// How tall the window is, so the layer is just big enough.
 pub fn height(has_player: bool) -> f32 {
-    if has_player { 385. } else { 150. }
+    // the visualiser and its gap: 40 + 10
+    if has_player { 435. } else { 150. }
 }
 
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
@@ -280,7 +306,7 @@ impl Panel for Media {
         if pp::on(ctx) {
             return pad::view(self, ctx);
         }
-        let window = Pixelate::new(self.window(), self.open)
+        let window = Pixelate::new(self.window(ctx), self.open)
             .reduced_motion(ctx.config.motion.reduced)
             .on_closed(Message::Closed);
         iced::widget::container(window)
@@ -292,6 +318,7 @@ impl Panel for Media {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Nop => {}
+            Message::Bars(f) => self.bars = f,
             Message::PadSeek(s) => return self.seek_by(s),
             Message::Pad(input) => {
                 if !self.open {
@@ -384,6 +411,10 @@ impl Panel for Media {
                 subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             }
         }
+        if self.cava_on(ctx) {
+            let n = if pp::on(ctx) { pad::BARS } else { BARS };
+            subs.push(cava::frames(n).map(Message::Bars));
+        }
         Subscription::batch(subs)
     }
 
@@ -427,7 +458,7 @@ impl Panel for Media {
 }
 
 impl Media {
-    fn window<'a>(&'a self) -> Element<'a, Message> {
+    fn window<'a>(&'a self, ctx: &Ctx) -> Element<'a, Message> {
         let mut f = Frame::new().label("hecate: ~/media").width(PANEL_WIDTH).gap(10.);
         let Some(p) = self.active() else {
             return f
@@ -508,6 +539,10 @@ impl Media {
                     .on_release(Message::SeekEnd),
             );
         f = f.push(row![art, info].spacing(16));
+        f = f.push(
+            iced::widget::container(haiiro_iced::pixel::spark(self.bars(ctx, BARS), true))
+                .center_x(Length::Fill),
+        );
 
         let shuffle = p.shuffle.unwrap_or(false);
         let loop_state = p.loop_status.unwrap_or(Loop::None);
