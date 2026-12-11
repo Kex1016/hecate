@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The checks pull Qt (the shell) and two NixOS VMs; the runner's preinstalled SDKs leave
+      # The checks build the shell and several NixOS VMs; the runner's preinstalled SDKs leave
       # too little disk for that.
       - name: Free disk space
         run: |

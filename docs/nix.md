@@ -26,10 +26,10 @@ formatter.<system>               nixfmt
 
 Systems: `x86_64-linux`, `aarch64-linux`.
 
-Inputs: `nixpkgs` (unstable; QuickShell comes from there), `crane` (incremental Rust
-builds, cached deps) and `home-manager` (only for the `hm` and `vm-shell` checks; it follows
-`nixpkgs`). The shell sources aren't inputs: they're vendored under `shell/` (see
-[shell.md](shell.md#repo-layout)). No flake-utils; a small `forAllSystems` helper is enough.
+Inputs: `nixpkgs` (unstable), `crane` (incremental Rust builds, cached deps) and
+`home-manager` (only for the `hm` check; it follows `nixpkgs`). The shell is the
+`hecate-shell` crate in this workspace (see [shell.md](shell.md)). No flake-utils; a small
+`forAllSystems` helper is enough.
 
 ## Package
 
