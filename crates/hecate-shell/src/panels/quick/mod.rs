@@ -513,6 +513,7 @@ impl Quick {
 
     fn set_game_mode(&mut self, on: bool) -> Task<Message> {
         self.game_mode = on;
+        common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
         Task::perform(toggles::set_game_mode(on), |_| Message::Nop)
     }
 
@@ -906,7 +907,10 @@ impl Panel for Quick {
                     return Task::perform(toggles::set_night(on, night.color_temperature), |_| Message::Nop);
                 }
             }
-            Message::GameModeIs(on) => self.game_mode = on,
+            Message::GameModeIs(on) => {
+                self.game_mode = on;
+                common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+            }
             Message::NightIs(on) => self.night = on,
             Message::EasyIs(available, active) => {
                 self.easy_available = available;
