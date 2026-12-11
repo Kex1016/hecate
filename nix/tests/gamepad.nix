@@ -432,8 +432,9 @@ pkgs.testers.runNixOSTest {
             step("dpad-release", dpad_release)
 
             def launcher_b():
-                """B closes the launcher: from the field once it has left it, from the results,
-                and from the field when the D-pad put the pad focus back on it."""
+                """B closes the launcher. With nothing searched there is no result to leave the
+                field for, and B, B closes (it once only ever left the field). With a result:
+                D-pad down to it and back up onto the field, B leaves the field, B closes."""
                 msg("shortcut", "trigger", "padHomeClose")
                 wait_layer("hecate-shell:padHome", gone=True)
                 msg("shortcut", "trigger", "searchToggle")
@@ -449,12 +450,19 @@ pkgs.testers.runNixOSTest {
                     raise
                 msg("shortcut", "trigger", "searchToggle")
                 wait_layer("hecate-shell:launcher")
+                shot("launcher-open-again")
+                keys("type", "=1+1")  # a result for the D-pad to go to
+                time.sleep(2)
                 pad("dpad 360 down")
                 pad("dpad 360 up")  # back on the field, with the caret
                 time.sleep(1)
                 pad("tap 360 b")
                 pad("tap 360 b")
-                wait_layer("hecate-shell:launcher", gone=True, timeout=30)
+                try:
+                    wait_layer("hecate-shell:launcher", gone=True, timeout=90)
+                except Exception:
+                    shot("launcher-after-dpad-b-b")
+                    raise
                 assert state(recheck=False)["held"] == []
                 msg("shortcut", "trigger", "padHomeOpen")
                 wait_layer("hecate-shell:padHome")

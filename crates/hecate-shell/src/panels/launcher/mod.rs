@@ -711,10 +711,18 @@ impl Panel for Launcher {
                 common::focus(FIELD)
             }
             Message::PadLeaveField => self.leave_field(),
-            Message::PadB => field_has_caret().map(Message::PadBack),
+            Message::PadB => {
+                tracing::debug!("launcher: pad B in the field, asking for the caret");
+                field_has_caret().map(Message::PadBack)
+            }
             // One answer per B. An earlier B may have left the field while this one waited
             // (two quick presses): then this B is one on the results, and closes.
             Message::PadBack(caret) => {
+                tracing::debug!(
+                    "launcher: pad B, caret {caret}, open {}, typing {}",
+                    self.open,
+                    pad::typing(self)
+                );
                 if !self.open {
                     Task::none()
                 } else if caret && pad::typing(self) {
