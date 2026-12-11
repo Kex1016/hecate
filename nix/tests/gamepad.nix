@@ -60,6 +60,9 @@ let
     done
   '';
 
+  # The lock step unlocks with it.
+  password = "pad-pass-1";
+
   toml = pkgs.formats.toml { };
   hecateConfig = toml.generate "hecate-gamepad.toml" (
     {
@@ -97,6 +100,7 @@ pkgs.testers.runNixOSTest {
       users.users.alice = {
         isNormalUser = true;
         uid = 1000;
+        initialPassword = password;
       };
       # A seat session on tty1: logind's uaccess gives it the joystick nodes, as on a desktop.
       services.getty.autologinUser = "alice";
@@ -156,6 +160,7 @@ pkgs.testers.runNixOSTest {
     KEYS = "${./native-shell/keys.py}"
     SHELL, HOME, SQUARE, MENU = ${py withShell}, ${py withHome}, ${py withSquare}, ${py withMenu}
     ACTIVITY = ${py withActivity}
+    PASSWORD = "${password}"
     print(f"shell steps: gamepad service {SHELL}, home {HOME}, square menu {SQUARE}, shell menu {MENU}, input activity {ACTIVITY}")
     failures, notes, budgets = [], [], {}
     t0 = time.monotonic()
@@ -288,6 +293,22 @@ pkgs.testers.runNixOSTest {
     def keys(*args):
         sh(f"python3 {KEYS} /run/user/1000/e2e-keys " + " ".join(shlex.quote(str(a)) for a in args))
 
+    def locked():
+        """hecate's lock state: the event stream starts with it."""
+        for t in (10, 30, 60):
+            out = sh(f"timeout {t} hecate msg event-stream || true").replace(" ", "")
+            if '"locked":true' in out:
+                return True
+            if '"locked":false' in out:
+                return False
+        raise AssertionError("hecate's event stream never said whether the session is locked")
+
+    def wait_locked(want, timeout=180):
+        deadline = time.monotonic() + timeout
+        while locked() != want:
+            assert time.monotonic() < deadline, f"the session never {'locked' if want else 'unlocked'}"
+            time.sleep(2)
+
     def lines(path):
         return int(machine.succeed(f"wc -l < {path} 2>/dev/null || echo 0").strip() or 0)
 
@@ -411,6 +432,40 @@ pkgs.testers.runNixOSTest {
                 assert state(recheck=False)["mode"] == "pad"
 
             step("square-menu", square_menu)
+
+    if HOME:
+        def locked_pad():
+            """N18 #2: under the lock the pad drives nothing. Locking leaves pad mode and closes
+            the home; pad presses then neither enter pad mode, open the home nor launch the
+            game on its first tile. After the unlock the next press enters pad mode again."""
+            msg("shortcut", "trigger", "padHomeOpen")
+            wait_layer("hecate-shell:padHome")
+            assert state(recheck=False)["mode"] == "pad"
+            msg("lock", "activate")
+            wait_locked(True)
+            wait_mode("desktop")
+            wait_layer("hecate-shell:padHome", gone=True)
+            launched = lines("/tmp/gamepad/hecate-steam.log")
+            for b in ("a", "a", "rb", "a", "x", "y"):
+                pad(f"tap 360 {b}")
+                time.sleep(2)
+            pad("dpad 360 down")
+            pad("tap 360 a")
+            time.sleep(10)
+            st = state(recheck=False)
+            assert st["mode"] == "desktop", f"a pad press under the lock entered {st['mode']}"
+            assert not any(l.get("namespace", "").startswith("hecate-shell:pad") for l in layers()), [l.get("namespace") for l in layers()]
+            assert lines("/tmp/gamepad/hecate-steam.log") == launched, "a pad press under the lock launched a game"
+            assert locked(), "the pad unlocked the session"
+            shot("pad-under-lock")
+            keys("type", PASSWORD)
+            keys("key", "enter")
+            wait_locked(False)
+            pad("tap 360 a")
+            wait_mode("pad")
+            wait_layer("hecate-shell:padHome")
+
+        step("locked-pad", locked_pad)
 
     # --- a native game, launched the way the controller home will -----------------------------
     def native_game():

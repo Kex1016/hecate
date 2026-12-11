@@ -511,7 +511,7 @@ impl PadHome {
         }
         match (was, state.mode) {
             (Mode::Pad, Mode::Pad) => Task::none(),
-            (_, Mode::Pad) if !shell_busy(ctx) => self.set_open(true),
+            (_, Mode::Pad) if !shell_busy(ctx) && !ctx.locking => self.set_open(true),
             (Mode::Pad, _) => self.set_open(false),
             _ => Task::none(),
         }
@@ -665,7 +665,8 @@ impl Panel for PadHome {
             Subscription::run(inbox).map(Message::Request),
             crate::services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
         ];
-        if self.open {
+        // never under the lock or the polkit dialog (N18 #2)
+        if self.open && !ctx.locking && !gamepad::blocked() {
             subs.push(gamepad::events().map(Message::Pad));
         }
         // the library is loaded while the home is up or a launch is being watched
@@ -696,6 +697,13 @@ impl Panel for PadHome {
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
         if !pressed {
             return Task::none();
+        }
+        // under the lock the home only closes (N18 #2)
+        if ctx.locking {
+            return match name {
+                "padHome" | "padHomeClose" | "padHomeB" => self.set_open(false),
+                _ => Task::none(),
+            };
         }
         let nav = match name {
             "padHome" => return self.set_open(!self.open),

@@ -122,8 +122,9 @@ pub fn watch(ctx: &Ctx) -> Subscription<Arc<gamepad::State>> {
 
 /// The pad events, as the kit's input, while the panel is `open` in pad mode. Remembers the
 /// kind of the pad pressed last for the glyphs.
+/// Nothing while the session is locked or the pad is blocked (N18 #2).
 pub fn input(ctx: &Ctx, open: bool) -> Subscription<pad::Input> {
-    if !(open && on(ctx)) {
+    if !(open && on(ctx)) || ctx.locking || gamepad::blocked() {
         return Subscription::none();
     }
     gamepad::events().map(|e| {

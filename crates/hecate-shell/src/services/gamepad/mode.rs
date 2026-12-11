@@ -9,6 +9,11 @@
 //! | pad | key press into a focused shell text field | pad |
 //! | pad or desktop | owner becomes `Game` or `Fullscreen` | game |
 //! | game | owner becomes `Free` | desktop (the next pad press enters pad mode) |
+//! | pad | the shell blocks the pad (session lock, polkit dialog) | desktop |
+//!
+//! While the pad is blocked a pad press never enters gamepad mode (N18 #2): the lock screen
+//! and the polkit dialog are driven by the keyboard, and a pad must not reach the controller
+//! home, the launcher or the session menu behind them.
 //!
 //! Pure: the service feeds it and acts on what it returns.
 
@@ -40,6 +45,8 @@ pub struct Switch {
     mode: Mode,
     /// A shell text field has keyboard focus (panels report it).
     text_field: bool,
+    /// The session is locked (or locking) or a polkit dialog is up: no gamepad mode.
+    blocked: bool,
 }
 
 impl Switch {
@@ -53,6 +60,16 @@ impl Switch {
 
     pub fn set_text_field(&mut self, on: bool) {
         self.text_field = on;
+    }
+
+    pub fn blocked(&self) -> bool {
+        self.blocked
+    }
+
+    /// The shell blocked (or unblocked) the pad. Blocking leaves gamepad mode.
+    pub fn set_blocked(&mut self, on: bool) -> Option<Mode> {
+        self.blocked = on;
+        if on { self.leave_pad() } else { None }
     }
 
     /// The owner check answered. Returns the new mode if it changed.
@@ -70,6 +87,9 @@ impl Switch {
     pub fn pad_input(&mut self, owner: &Owner) -> Option<Mode> {
         if !owner.is_free() {
             return self.set(Mode::Game);
+        }
+        if self.blocked {
+            return None;
         }
         match self.mode {
             Mode::Desktop | Mode::Game => self.set(Mode::Pad),

@@ -532,6 +532,29 @@ fn pad_mode_opens_and_closes_the_home() {
 }
 
 #[test]
+fn the_home_stays_shut_under_the_lock() {
+    // N18 #2: pad mode under the lock opens nothing, and its shortcuts only close the home
+    let mut ctx = ctx();
+    ctx.locking = true;
+    let mut h = PadHome::default();
+    let state = |mode| gamepad::State {
+        mode,
+        ..gamepad::State::default()
+    };
+    let _ = h.gamepad(&state(Mode::Pad), &ctx);
+    assert!(!h.open);
+    let _ = h.shortcut("padHomeOpen", true, &ctx);
+    let _ = h.shortcut("padHome", true, &ctx);
+    assert!(!h.open);
+    ctx.locking = false;
+    let _ = h.shortcut("padHomeOpen", true, &ctx);
+    assert!(h.open);
+    ctx.locking = true;
+    let _ = h.shortcut("padHomeClose", true, &ctx);
+    assert!(!h.open);
+}
+
+#[test]
 fn dither_setting() {
     assert!(dither_on(&ctx()));
     let mut config = Config::default();

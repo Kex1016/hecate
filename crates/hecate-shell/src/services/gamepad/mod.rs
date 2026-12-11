@@ -79,6 +79,8 @@ pub enum Command {
     Recheck,
     /// Keep [`State::holders`] current (true) or stop (false). Counted: each true needs a false.
     Holders(bool),
+    /// The shell blocked the pad (true) or stopped blocking it: see [`block`].
+    Blocked(bool),
     /// Input that reached the shell's own surfaces. hecate's `input_activity_stream` leaves out
     /// keys typed into an exclusive-keyboard layer surface (RG1 #2), and the controller home
     /// is one, so the shell reports the keys its own surfaces get itself.
@@ -120,6 +122,35 @@ pub fn set_text_field(on: bool) {
     if Handle::<Gamepad>::is_running() {
         Handle::<Gamepad>::get().send(Command::TextField(on));
     }
+}
+
+/// Who blocks the pad now (`"lock"`, `"polkit"`). See [`block`].
+static BLOCKERS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+/// Whether anyone blocks the pad, for checks that can't wait for the service.
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// The pad must not drive the shell (N18 #2): from the lock request until the unlock, and
+/// while the polkit dialog is up. While any `who` blocks it, gamepad mode is left and never
+/// entered, and [`events`] carries nothing, so no panel acts on the pad (the shell menu over a
+/// game reads the pads itself and resets on the lock). Call it whenever the answer may have
+/// changed; the service hears only real changes.
+pub fn block(who: &'static str, on: bool) {
+    let mut b = BLOCKERS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = !b.is_empty();
+    b.retain(|w| *w != who);
+    if on {
+        b.push(who);
+    }
+    let after = !b.is_empty();
+    BLOCKED.store(after, Ordering::SeqCst);
+    if before != after && Handle::<Gamepad>::is_running() {
+        Handle::<Gamepad>::get().send(Command::Blocked(after));
+    }
+}
+
+/// Whether the pad is blocked now (see [`block`]).
+pub fn blocked() -> bool {
+    BLOCKED.load(Ordering::SeqCst)
 }
 
 /// The mode now, without starting the service (Desktop when it isn't running).
@@ -312,6 +343,10 @@ impl Run {
         if real && self.pads.iter().any(|p| p.id == ev.pad && p.steam_virtual) {
             return;
         }
+        // Blocked (locked, polkit): the pad reaches no panel and wakes nothing.
+        if self.switch.blocked() || blocked() {
+            return;
+        }
         let _ = bus().send(ev);
         let deadzone = self.config.gamepad.deadzone as f32;
         if self.config.gamepad.enable && self.switch.mode() != Mode::Pad && wakes(&ev.input, deadzone) {
@@ -349,6 +384,13 @@ impl Run {
             }
             Command::Recheck => {
                 self.recheck();
+            }
+            Command::Blocked(on) => {
+                let changed = self.switch.set_blocked(on);
+                if on {
+                    tracing::debug!("gamepad: blocked");
+                }
+                self.publish(None, None, changed);
             }
             Command::Activity(a) => {
                 if self.switch.mode() == Mode::Pad {
@@ -412,7 +454,9 @@ async fn run(mut io: Io<Gamepad>) {
         pads: Vec::new(),
         holders_wanted: 0,
     };
-    r.publish(None, None, None);
+    // A block set before the service started (the shell came up locked).
+    let changed = r.switch.set_blocked(blocked());
+    r.publish(None, None, changed);
     let mut pads_alive = true;
     loop {
         tokio::select! {

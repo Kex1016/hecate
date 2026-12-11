@@ -946,6 +946,42 @@ fn uinput_pad_and_stand_in_game() {
 /// The service starts with no pads and no hecate (gilrs finds nothing in a container), takes
 /// commands, and stays out of gamepad mode.
 #[test]
+fn blocked_pad_never_enters_pad_mode() {
+    // N18 #2: the lock (or the polkit dialog) leaves pad mode and keeps it off
+    let mut s = Switch::default();
+    s.pad_input(&Owner::Free);
+    assert_eq!(s.mode(), Mode::Pad);
+    assert_eq!(s.set_blocked(true), Some(Mode::Desktop));
+    assert_eq!(s.pad_input(&Owner::Free), None);
+    assert_eq!(s.pad_input(&Owner::Free), None);
+    assert_eq!(s.mode(), Mode::Desktop);
+    // a game taking the pad still counts (shell actions over it check the lock themselves)
+    assert_eq!(s.owner(&game()), Some(Mode::Game));
+    assert_eq!(s.owner(&Owner::Free), Some(Mode::Desktop));
+    assert_eq!(s.pad_input(&Owner::Free), None);
+    // unblocked: the next press enters pad mode again
+    assert_eq!(s.set_blocked(false), None);
+    assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
+    // blocking out of the desktop changes nothing
+    let mut s = Switch::default();
+    assert_eq!(s.set_blocked(true), None);
+    assert!(s.blocked());
+}
+
+#[test]
+fn blockers_are_counted() {
+    // the lock and the polkit dialog block on their own; the pad is free once both let go
+    super::block("test-a", true);
+    super::block("test-b", true);
+    super::block("test-a", true);
+    assert!(super::blocked());
+    super::block("test-a", false);
+    assert!(super::blocked());
+    super::block("test-b", false);
+    assert!(!super::blocked());
+}
+
+#[test]
 fn service_runs_without_pads() {
     use super::{Command, Gamepad, State};
     use crate::services::Handle;
