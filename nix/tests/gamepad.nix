@@ -474,6 +474,9 @@ pkgs.testers.runNixOSTest {
         o = owner(focused=focused()["pid"])
         assert o["owner"] == "game", o
         agree(focused()["pid"])
+        # The shell menu's reader looks for new pads every 2 s (evdev.rs RESCAN): a chord sent
+        # before its next scan goes to a pad it hasn't opened yet and is lost.
+        time.sleep(3)
 
     step("unplug", unplug)
 
