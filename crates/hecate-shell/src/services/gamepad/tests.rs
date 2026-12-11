@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::mode::{Activity, Mode, Switch};
 use super::nodes::{self, Roots};
@@ -744,22 +745,25 @@ fn mode_table() {
     assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
     assert_eq!(s.pad_input(&Owner::Free), None);
     // pad -> desktop on pointer, touch
-    assert_eq!(s.activity(Activity::Pointer), Some(Mode::Desktop));
+    assert_eq!(s.activity(Activity::Pointer, Instant::now()), Some(Mode::Desktop));
     s.pad_input(&Owner::Free);
-    assert_eq!(s.activity(Activity::Touch), Some(Mode::Desktop));
+    assert_eq!(s.activity(Activity::Touch, Instant::now()), Some(Mode::Desktop));
     // key press without a shell text field leaves
     s.pad_input(&Owner::Free);
-    assert_eq!(s.activity(Activity::Keyboard), Some(Mode::Desktop));
+    assert_eq!(
+        s.activity(Activity::Keyboard, Instant::now()),
+        Some(Mode::Desktop)
+    );
     // key press into a shell text field stays
     s.pad_input(&Owner::Free);
     s.set_text_field(true);
-    assert_eq!(s.activity(Activity::Keyboard), None);
+    assert_eq!(s.activity(Activity::Keyboard, Instant::now()), None);
     assert_eq!(s.mode(), Mode::Pad);
     // but the mouse still leaves
-    assert_eq!(s.activity(Activity::Pointer), Some(Mode::Desktop));
+    assert_eq!(s.activity(Activity::Pointer, Instant::now()), Some(Mode::Desktop));
     s.set_text_field(false);
     // activity in the desktop changes nothing
-    assert_eq!(s.activity(Activity::Keyboard), None);
+    assert_eq!(s.activity(Activity::Keyboard, Instant::now()), None);
     // pad or desktop -> game when the owner is a game or the fallback
     assert_eq!(s.owner(&game()), Some(Mode::Game));
     s.owner(&Owner::Free);
@@ -779,6 +783,42 @@ fn mode_table() {
     s.pad_input(&Owner::Free);
     assert_eq!(s.leave_pad(), Some(Mode::Desktop));
     assert_eq!(s.leave_pad(), None);
+}
+
+#[test]
+fn pad_echo_stays_in_pad_mode() {
+    // Steam's desktop configuration types Enter and moves the pointer for the pad: that echo
+    // must not leave the gamepad mode the same press entered.
+    let t = Instant::now();
+    let mut s = Switch::default();
+    s.pad_seen(t);
+    assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
+    assert_eq!(
+        s.activity(Activity::Keyboard, t + Duration::from_millis(20)),
+        None
+    );
+    assert_eq!(
+        s.activity(Activity::Pointer, t + Duration::from_millis(250)),
+        None
+    );
+    // touch is never the pad's
+    assert_eq!(
+        s.activity(Activity::Touch, t + Duration::from_millis(20)),
+        Some(Mode::Desktop)
+    );
+    // once the pad is quiet, the keyboard leaves again
+    s.pad_input(&Owner::Free);
+    assert_eq!(
+        s.activity(Activity::Keyboard, t + super::mode::ECHO),
+        Some(Mode::Desktop)
+    );
+    // and the pointer too
+    s.pad_seen(t + Duration::from_secs(1));
+    s.pad_input(&Owner::Free);
+    assert_eq!(
+        s.activity(Activity::Pointer, t + Duration::from_secs(2)),
+        Some(Mode::Desktop)
+    );
 }
 
 #[test]

@@ -272,6 +272,15 @@ impl Drop for Guard {
     }
 }
 
+/// Whether an input is the pad being used, for [`mode::Switch::pad_seen`]: any button, or any
+/// axis (triggers included, Steam's desktop configuration clicks with them) past the dead zone.
+fn used(input: &Input, deadzone: f32) -> bool {
+    match input {
+        Input::Pressed(_) | Input::Released(_) => true,
+        Input::Axis(_, v) => v.abs() > deadzone,
+    }
+}
+
 /// Whether an input should wake gamepad mode: a press, or a stick past the dead zone.
 fn wakes(input: &Input, deadzone: f32) -> bool {
     match input {
@@ -375,11 +384,14 @@ impl Run {
         }
         // Blocked (locked, polkit): the pad reaches no panel and wakes nothing.
         track_held(&ev);
+        let deadzone = self.config.gamepad.deadzone as f32;
+        if used(&ev.input, deadzone) {
+            self.switch.pad_seen(Instant::now());
+        }
         if self.switch.blocked() || blocked() {
             return;
         }
         let _ = bus().send(ev);
-        let deadzone = self.config.gamepad.deadzone as f32;
         if self.config.gamepad.enable && self.switch.mode() != Mode::Pad && wakes(&ev.input, deadzone) {
             // A fresh check: a game may have opened the pad since the last one.
             let owner = self.recheck();
@@ -396,7 +408,11 @@ impl Run {
     }
 
     fn activity(&mut self, a: Activity) {
-        let changed = self.switch.activity(a);
+        let now = Instant::now();
+        if self.switch.mode() == Mode::Pad && self.switch.echo(now) {
+            tracing::debug!("gamepad: {a:?} right after pad input, its echo: staying in pad mode");
+        }
+        let changed = self.switch.activity(a, now);
         if changed.is_some() {
             self.publish(None, None, changed);
         }
