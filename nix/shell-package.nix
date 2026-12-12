@@ -2,7 +2,6 @@
 # its PATH. See docs/shell.md.
 #
 # bin/hecate-shell        the shell, and `hecate-shell msg ...` to call it
-# bin/hecate-share-picker xdg-desktop-portal-wlr's chooser (asks the shell's picker)
 {
   lib,
   stdenv,
@@ -99,20 +98,6 @@ stdenv.mkDerivation {
     makeWrapper ${hecate-shell-native}/bin/hecate-shell $out/bin/hecate-shell \
       --prefix PATH : ${lib.makeBinPath runtimeTools} \
       --set-default HAIIRO_FONTS_DIR ${haiiro-fonts}
-
-    # xdg-desktop-portal-wlr's screen sharing chooser (chooser_type=simple): open the shell's
-    # picker and print its answer ("Monitor: DP-1", "Window: hecate-…", nothing to decline).
-    cat > $out/bin/hecate-share-picker <<EOF
-    #!${stdenv.shell}
-    dir=\$(${pkgs.coreutils}/bin/mktemp -d) || exit 1
-    trap '${pkgs.coreutils}/bin/rm -rf "\$dir"' EXIT
-    ${pkgs.coreutils}/bin/mkfifo "\$dir/answer" || exit 1
-    # xdg-desktop-portal-wlr doesn't say who asks; the app that has focus almost always does.
-    app=\$(hecate msg --json focused-window 2>/dev/null | ${pkgs.jq}/bin/jq -r '.app_id // empty' 2>/dev/null)
-    $out/bin/hecate-shell msg sharePicker pickFor "\$dir/answer" "\$app" >/dev/null || exit 1
-    ${pkgs.coreutils}/bin/timeout 600 ${pkgs.coreutils}/bin/cat "\$dir/answer"
-    EOF
-    chmod +x $out/bin/hecate-share-picker
 
     runHook postInstall
   '';

@@ -87,7 +87,6 @@ in
           extraPortals = [
             # Crossroads (resources/hecate-portals.conf says what it answers)
             self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads
-            pkgs.xdg-desktop-portal-wlr
             pkgs.xdg-desktop-portal-gtk
           ];
           configPackages = [ cfg.package ];

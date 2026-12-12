@@ -589,8 +589,19 @@ pkgs.testers.runNixOSTest {
 
     step("settings", settings)
 
-    # --- share picker (no portal: the IPC call the portal's chooser makes) ----------------------
-    step("share", lambda: simple("share-picker", "hecate-shell:share", ["sharePicker", "pick", "/tmp/e2e-share-answer"], settle=5))
+    # --- share picker (no portal: the question Crossroads asks, from `hecate-shell msg`) --------
+    def share():
+        base = frame()
+        q = '{"id": "/e2e/share", "kind": "screencast", "app_name": "e2e", "monitors": true, "windows": true, "multiple": true, "cursor": "embedded", "persist": 2, "again": ""}'
+        # `portal ask` holds its connection until the person answers: leave it in the background.
+        sh("(hecate-shell msg portal ask " + shlex.quote(q) + " > /tmp/e2e-share-answer 2>&1 &)")
+        wait_layer("hecate-shell:share", timeout=120)
+        shot("share-picker", before=base, ns="hecate-shell:share", settle=5)
+        close_with_escape("hecate-shell:share")
+        # Escape is "cancelled by the person": response 1.
+        sh("for i in $(seq 50); do grep -q 'response.:1' /tmp/e2e-share-answer && break; sleep 0.2; done; grep -q 'response.:1' /tmp/e2e-share-answer")
+
+    step("share", share)
 
     # --- region selector ---------------------------------------------------------------------
     step("region", lambda: simple("region-selector", "hecate-shell:region", ["region", "screenshot"], settle=5))

@@ -61,10 +61,10 @@ Does:
 - `services.displayManager.sessionPackages = [ cfg.package ]`
 - `hardware.graphics.enable = true`
 - `security.polkit.enable = true`, `programs.dconf.enable = true`
-- `xdg.portal`: enable, `extraPortals = [ xdg-desktop-portal-wlr xdg-desktop-portal-gtk ]`,
+- `xdg.portal`: enable, `extraPortals = [ hecate-crossroads xdg-desktop-portal-gtk ]`,
   `configPackages = [ cfg.package ]`. The shipped `hecate-portals.conf`:
-  `default=gtk`, `ScreenCast=wlr`, `Screenshot=wlr`,
-  `Secret=gnome-keyring`.
+  `default=hecate;gtk`, Settings, Inhibit, Notification, `ScreenCast` and `Screenshot` from
+  Crossroads (`hecate`), what it doesn't serve yet from GTK, `Secret=gnome-keyring`.
   (`xdg-desktop-portal-gnome` won't work: it needs Mutter's D-Bus
   screencast API, which niri emulates and we don't.)
 - Optional `programs.hecate.shell.enable`: system-side needs of the
@@ -237,7 +237,6 @@ What `hecate-shell` is (`nix/shell-package.nix`):
   `nix/shell-native.nix` from its own crane dependency build, so the compositor never waits
   for iced and wgpu), wrapped with the commands it runs on its `PATH` and
   `HAIIRO_FONTS_DIR`. `hecate-shell msg <target> <function>` calls it.
-- `bin/hecate-share-picker`: xdg-desktop-portal-wlr's chooser, which asks the shell's picker.
 - `share/hecate-shell/scripts`: the scripts it runs (`crates/hecate-shell/scripts`), also
   `passthru.scripts`.
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
