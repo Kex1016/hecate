@@ -2,10 +2,14 @@
 //! `services/BluetoothStatus.qml`: adapters, devices with their batteries, power, discovery,
 //! connect/disconnect/pair/forget.
 //!
-//! Pairing goes without an agent of its own (BlueZ's default: "just works" devices pair, ones
-//! that need a PIN or passkey fail with the reason in [`State::error`]).
+//! The service is also BlueZ's pairing agent ([`agent`]): PIN, passkey and numeric-comparison
+//! devices pair through questions in [`State::pairing`], which the shell's pairing dialog
+//! draws and answers with [`Command::PairingReply`]. The Ley pages (Settings › bluetooth)
+//! add the adapter's name and visibility, renaming, blocking and cancelling a pairing.
 
-use std::collections::BTreeMap;
+pub mod agent;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures::StreamExt;
 use zbus::Connection;
@@ -15,7 +19,9 @@ use super::dbus;
 use super::hub::{Backoff, Io, Service, Status, bus};
 use super::value::{Props, PropsExt};
 
-const DEST: &str = "org.bluez";
+pub use agent::{Ask, Pairing, Reply};
+
+pub(crate) const DEST: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
@@ -29,6 +35,8 @@ pub struct Adapter {
     pub discovering: bool,
     pub discoverable: bool,
     pub pairable: bool,
+    /// Seconds discoverable stays on (0: until switched off).
+    pub discoverable_timeout: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -48,8 +56,26 @@ pub struct Device {
     /// 0..100 while BlueZ reports one (only while connected).
     pub battery: Option<u8>,
     pub rssi: Option<i16>,
+    /// Pairs with a PIN instead of Secure Simple Pairing (old keyboards and headsets).
+    pub legacy_pairing: bool,
+    /// The profiles it offers (128-bit UUIDs).
+    pub uuids: Vec<String>,
     /// A connect, disconnect or pair this service started is running.
     pub busy: bool,
+}
+
+/// What a device is, for its icon and its row ("gamepad", "audio").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Audio,
+    Keyboard,
+    Mouse,
+    Gamepad,
+    Phone,
+    Computer,
+    Watch,
+    Printer,
+    Other,
 }
 
 impl Device {
@@ -67,6 +93,21 @@ impl Device {
             && n.split('-').count() == 6
             && n.split('-')
                 .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    }
+
+    /// From BlueZ's icon name.
+    pub fn kind(&self) -> Kind {
+        match self.icon.as_str() {
+            i if i.starts_with("audio-") => Kind::Audio,
+            "input-keyboard" => Kind::Keyboard,
+            "input-mouse" | "input-tablet" => Kind::Mouse,
+            "input-gaming" => Kind::Gamepad,
+            "phone" => Kind::Phone,
+            "computer" => Kind::Computer,
+            "printer" => Kind::Printer,
+            i if i.contains("watch") => Kind::Watch,
+            _ => Kind::Other,
+        }
     }
 
     fn merge(&mut self, p: &Props) {
@@ -105,6 +146,12 @@ impl Device {
         if let Some(v) = p.i64("Percentage") {
             self.battery = Some(v.clamp(0, 100) as u8);
         }
+        if let Some(v) = p.bool("LegacyPairing") {
+            self.legacy_pairing = v;
+        }
+        if p.contains_key("UUIDs") {
+            self.uuids = p.strs("UUIDs");
+        }
     }
 }
 
@@ -128,16 +175,39 @@ impl Adapter {
         if let Some(v) = p.bool("Pairable") {
             self.pairable = v;
         }
+        if let Some(v) = p.i64("DiscoverableTimeout") {
+            self.discoverable_timeout = v.max(0) as u32;
+        }
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub status: Status,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,
     /// The last failed command, for a toast: (device or adapter path, BlueZ's message).
     pub error: Option<(String, String)>,
+    /// Registered as BlueZ's pairing agent; else why not.
+    pub agent: Result<(), String>,
+    /// The pairing question the dialog shows.
+    pub pairing: Option<Pairing>,
+    /// Questions waiting behind it.
+    pub pairing_queued: usize,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            status: Status::default(),
+            adapters: vec![],
+            devices: vec![],
+            error: None,
+            agent: Err("not registered yet".into()),
+            pairing: None,
+            pairing_queued: 0,
+        }
+    }
 }
 
 fn sort(list: &mut [&Device]) {
@@ -224,7 +294,27 @@ pub enum Command {
     SetTrusted(String, bool),
     /// Remove the pairing.
     Forget(String),
+    /// Stop a pairing that is running.
+    CancelPairing(String),
+    /// Answer pairing question `serial` (a click meant for an older question does nothing).
+    PairingReply {
+        serial: u64,
+        reply: Reply,
+    },
+    /// The default adapter's name.
+    SetAdapterName(String),
+    /// Visible to other devices; on for [`DISCOVERABLE_SECS`] when switched on.
+    SetDiscoverable(bool),
+    /// Accept pairings other devices start.
+    SetPairable(bool),
+    /// The device's alias (empty: back to its own name).
+    Rename(String, String),
+    /// Refuse every connection from it.
+    SetBlocked(String, bool),
 }
+
+/// How long "visible to others" stays on (the Ley board's 3 minutes).
+pub const DISCOVERABLE_SECS: u32 = 180;
 
 pub struct Bluetooth;
 
@@ -362,10 +452,21 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
     .await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
+    // The pairing agent, on a connection of its own (see `agent`).
+    let (agent_tx, mut agent_rx) = tokio::sync::mpsc::unbounded_channel();
+    let agent_conn = zbus::connection::Builder::system()?
+        .serve_at(agent::PATH, agent::Agent::new(agent_tx))?
+        .build()
+        .await?;
+    let mut questions = agent::Questions::default();
+    // Devices this shell is pairing with (its own Pair calls).
+    let mut ours: BTreeSet<String> = BTreeSet::new();
+
     let mut known = Known::default();
     if dbus::has_owner(&conn, DEST).await {
         known = load(&conn).await?;
         publish(io, &known);
+        register(io, &agent_conn).await;
     } else {
         io.state
             .modify(|s| s.status = Status::Unavailable("bluetoothd is not running".into()));
@@ -373,9 +474,12 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
     loop {
         tokio::select! {
             Some(up) = owner.next() => {
+                questions.clear();
+                ours.clear();
                 if up {
                     known = load(&conn).await?;
                     publish(io, &known);
+                    register(io, &agent_conn).await;
                 } else {
                     known = Known::default();
                     io.state.modify(|s| *s = State { status: Status::Unavailable("bluetoothd is not running".into()), ..Default::default() });
@@ -385,7 +489,14 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
                 let path = c.path.as_str();
                 match c.iface.as_str() {
                     ADAPTER => if let Some(a) = known.adapters.get_mut(path) { a.merge(&c.changed) },
-                    DEVICE | BATTERY => if let Some(d) = known.devices.get_mut(path) { d.merge(&c.changed) },
+                    DEVICE | BATTERY => if let Some(d) = known.devices.get_mut(path) {
+                        d.merge(&c.changed);
+                        questions.rename(path, &d.name);
+                        // Paired: shown codes and questions about pairing it are done.
+                        if c.changed.bool("Paired") == Some(true) {
+                            questions.done(path, tokio::time::Instant::now());
+                        }
+                    },
                     _ => continue,
                 }
                 publish(io, &known);
@@ -403,6 +514,9 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
                 }
             }
             Some((path, result)) = done_rx.recv() => {
+                if ours.remove(&path) {
+                    questions.done(&path, tokio::time::Instant::now());
+                }
                 io.state.modify(|s| {
                     if let Some(d) = s.devices.iter_mut().find(|d| d.path == path) {
                         d.busy = false;
@@ -412,11 +526,76 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
                     }
                 });
             }
+            Some(incoming) = agent_rx.recv() => {
+                let now = tokio::time::Instant::now();
+                match incoming {
+                    agent::Incoming::Ask { device, ask, reply } => {
+                        let d = known.devices.get(&device);
+                        let open = known.adapters.values().any(|a| a.discoverable || a.pairable);
+                        let cx = agent::Context {
+                            name: d.map(|d| d.name.clone()).unwrap_or_else(|| agent::address_of(&device)),
+                            icon: d.map(|d| d.icon.clone()).unwrap_or_default(),
+                            ours: ours.contains(&device),
+                            open,
+                        };
+                        questions.ask(device, ask, reply, cx, now);
+                    }
+                    agent::Incoming::Cancel => questions.cancel(now),
+                    agent::Incoming::Release => {
+                        questions.clear();
+                        io.state.modify(|s| s.agent = Err("BlueZ released the agent".into()));
+                    }
+                }
+            }
+            () = async {
+                match questions.deadline() {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let agent::Then::CancelPairing(device) = questions.expire(tokio::time::Instant::now()) {
+                    cancel_pairing(&conn, &device).await;
+                }
+            }
             command = io.commands.recv() => {
                 let Some(command) = command else { return Ok(()) };
-                command_(io, &conn, command, &done_tx).await;
+                match command {
+                    Command::PairingReply { serial, reply } => {
+                        if let agent::Then::CancelPairing(device) = questions.answer(serial, reply, tokio::time::Instant::now()) {
+                            cancel_pairing(&conn, &device).await;
+                        }
+                    }
+                    Command::Pair(ref path) if known.devices.contains_key(path) => {
+                        ours.insert(path.clone());
+                        command_(io, &conn, command, &done_tx).await;
+                    }
+                    command => command_(io, &conn, command, &done_tx).await,
+                }
             }
         }
+        io.state.modify(|s| {
+            s.pairing = questions.current().cloned();
+            s.pairing_queued = questions.waiting();
+        });
+    }
+}
+
+/// Register the agent with BlueZ; the state says whether it worked.
+async fn register(io: &Io<Bluetooth>, agent_conn: &Connection) {
+    let r = agent::register(agent_conn).await.map_err(|e| e.to_string());
+    match &r {
+        Ok(()) => tracing::info!("bluetooth: pairing agent registered"),
+        Err(e) => tracing::warn!("bluetooth: pairing agent: {e}"),
+    }
+    io.state.modify(|s| s.agent = r);
+}
+
+async fn cancel_pairing(conn: &Connection, device: &str) {
+    if let Err(e) = conn
+        .call_method(Some(DEST), device, Some(DEVICE), "CancelPairing", &())
+        .await
+    {
+        tracing::debug!("bluetooth: cancel pairing {device}: {e}");
     }
 }
 
@@ -485,6 +664,60 @@ async fn command_(
                     .map(|_| ());
                 set_error(&path, r);
             }
+        }
+        Command::CancelPairing(path) => cancel_pairing(conn, &path).await,
+        // Answered in the loop.
+        Command::PairingReply { .. } => {}
+        Command::SetAdapterName(name) => {
+            if let Some(a) = adapter {
+                set_error(
+                    &a,
+                    dbus::set(conn, DEST, &a, ADAPTER, "Alias", Value::from(name.trim())).await,
+                );
+            }
+        }
+        Command::SetDiscoverable(on) => {
+            if let Some(a) = adapter {
+                if on {
+                    set_error(
+                        &a,
+                        dbus::set(
+                            conn,
+                            DEST,
+                            &a,
+                            ADAPTER,
+                            "DiscoverableTimeout",
+                            Value::U32(DISCOVERABLE_SECS),
+                        )
+                        .await,
+                    );
+                }
+                set_error(
+                    &a,
+                    dbus::set(conn, DEST, &a, ADAPTER, "Discoverable", Value::Bool(on)).await,
+                );
+            }
+        }
+        Command::SetPairable(on) => {
+            if let Some(a) = adapter {
+                set_error(
+                    &a,
+                    dbus::set(conn, DEST, &a, ADAPTER, "Pairable", Value::Bool(on)).await,
+                );
+            }
+        }
+        Command::Rename(path, _) | Command::SetBlocked(path, _) if state.device(&path).is_none() => {}
+        Command::Rename(path, name) => {
+            set_error(
+                &path,
+                dbus::set(conn, DEST, &path, DEVICE, "Alias", Value::from(name.trim())).await,
+            );
+        }
+        Command::SetBlocked(path, on) => {
+            set_error(
+                &path,
+                dbus::set(conn, DEST, &path, DEVICE, "Blocked", Value::Bool(on)).await,
+            );
         }
         Command::Connect(path) | Command::Disconnect(path) | Command::Pair(path)
             if state.device(&path).is_none() => {}

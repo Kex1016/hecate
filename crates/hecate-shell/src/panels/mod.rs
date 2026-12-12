@@ -18,6 +18,7 @@ pub mod gamepad;
 pub mod launcher;
 pub mod lock;
 pub mod media;
+pub mod pairing;
 pub mod polkit;
 pub mod region;
 pub mod session;
@@ -44,6 +45,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(launcher::Launcher::default()),
         Box::new(session::Session::default()),
         Box::new(polkit::Polkit::default()),
+        Box::new(pairing::Pairing::default()),
         Box::new(share::Share::default()),
         Box::new(region::Region::default()),
         Box::new(settings::Settings::default()),
