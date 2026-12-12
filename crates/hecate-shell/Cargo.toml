@@ -20,6 +20,8 @@ path = "src/services/gamepad/bin/testpad.rs"
 hecate-ipc = { path = "../hecate-ipc" }
 # the haiiro component kit (N2); N7's panels draw with it
 haiiro-iced = { path = "../haiiro-iced" }
+# the thumbnail cache (services/images/thumbs.rs), shared with Satchel and Scry (V1)
+hecate-preview = { path = "../hecate-preview", default-features = false, features = ["thumbs"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

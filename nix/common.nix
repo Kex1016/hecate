@@ -23,6 +23,8 @@
   # hecate-lens's PipeWire producer (crates/hecate-lens; pipewire-sys and libspa-sys run bindgen).
   pipewire,
   rustPlatform,
+  # hecate-preview's HEIC/HEIF/AVIF decoding (its `heif` feature).
+  libheif,
 }:
 let
   workspaceFiles = [
@@ -163,6 +165,7 @@ rec {
         linux-pam
         onnxruntime
         pipewire
+        libheif
       ];
       cargoExtraArgs = "--locked --workspace";
     };
