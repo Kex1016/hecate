@@ -84,7 +84,7 @@ impl Pixel {
     pub fn row_to_rgba(self, src: &[u8], dst: &mut [u8]) {
         let [r, g, b] = self.rgb_offsets();
         let alpha = self.has_alpha();
-        for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
             d[0] = s[r];
             d[1] = s[g];
             d[2] = s[b];

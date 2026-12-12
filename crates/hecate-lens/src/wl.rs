@@ -650,8 +650,10 @@ impl Dispatch<cap_session::ExtImageCopyCaptureSessionV1, usize> for State {
             }
             cap_session::Event::DmabufFormat { format, modifiers } => {
                 let mods = modifiers
-                    .chunks_exact(8)
-                    .map(|m| u64::from_ne_bytes(m.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|m| u64::from_ne_bytes(*m))
                     .collect();
                 p.dmabuf_formats.push((format, mods));
             }
