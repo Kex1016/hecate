@@ -8,7 +8,7 @@
 
 use std::ffi::{CString, OsStr};
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind as IoKind, Read, Write};
+use std::io::{ErrorKind as IoKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ pub enum Verify {
 pub struct CopyOpts {
     pub reflink: Reflink,
     pub verify: Verify,
-    /// `fsync` the copy before it's renamed into place (moves across filesystems: the source
+    /// `fsync` the copy before it gets its name (moves across filesystems: the source
     /// is removed only once the copy is on disk).
     pub fsync: bool,
     /// Copy the owner and group too (root only; otherwise left as ours).
@@ -126,6 +126,74 @@ fn commit(ctx: &Ctx, mut temp: Temp, dst: &Path, replace: Replace) -> Result<()>
     }
     temp.armed = false;
     Ok(())
+}
+
+/// Where a file copy is written before it gets its name.
+enum Staging {
+    /// An unnamed `O_TMPFILE` inode in the destination folder, linked in last: no name exists
+    /// until the copy is complete, and nothing is left behind even by a crash.
+    Anon,
+    /// A `.satchel-*.part` sibling, renamed last (filesystems without `O_TMPFILE`, and
+    /// overwrites, which need a rename to replace in one step).
+    Named(Temp),
+}
+
+/// Linking an `O_TMPFILE` inode in needs `/proc/self/fd` (or `CAP_DAC_READ_SEARCH`).
+fn proc_fd_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| Path::new("/proc/self/fd").is_dir())
+}
+
+fn create_staged(dst: &Path, replace: Replace) -> Result<(Staging, File)> {
+    let dir = dst.parent().unwrap_or(Path::new("."));
+    if replace == Replace::Never && proc_fd_available() {
+        let flags = rfs::OFlags::TMPFILE | rfs::OFlags::RDWR | rfs::OFlags::CLOEXEC;
+        // any error (no O_TMPFILE here, or a real one) goes to the named path, which reports it
+        if let Ok(fd) = rfs::open(dir, flags, Mode::from_raw_mode(0o600)) {
+            return Ok((Staging::Anon, File::from(fd)));
+        }
+    }
+    let (temp, out) = create_temp(dst, |p| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC)
+            .open(p)
+    })?;
+    Ok((Staging::Named(temp), out))
+}
+
+/// Gives the staged copy its name `dst`.
+fn commit_staged(ctx: &Ctx, staging: Staging, out: &File, dst: &Path, replace: Replace) -> Result<()> {
+    match staging {
+        Staging::Named(temp) => commit(ctx, temp, dst, replace),
+        Staging::Anon => {
+            ctx.fault(Point::Rename, dst)?;
+            use std::os::fd::AsRawFd;
+            use std::sync::atomic::AtomicBool;
+            // AT_EMPTY_PATH skips a lookup through /proc; it needs CAP_DAC_READ_SEARCH before
+            // Linux 6.10, so remember when it's refused
+            static EMPTY_PATH_REFUSED: AtomicBool = AtomicBool::new(false);
+            if !EMPTY_PATH_REFUSED.load(Ordering::Relaxed) {
+                match rfs::linkat(out, c"", CWD, dst, AtFlags::EMPTY_PATH) {
+                    Ok(()) => return Ok(()),
+                    Err(Errno::EXIST) => return Err(Error::Exists(dst.to_path_buf())),
+                    Err(Errno::NOENT | Errno::PERM | Errno::INVAL) => {
+                        EMPTY_PATH_REFUSED.store(true, Ordering::Relaxed)
+                    }
+                    Err(e) => return Err(Error::errno(Op::Rename, dst, e)),
+                }
+            }
+            let proc = format!("/proc/self/fd/{}", out.as_raw_fd());
+            match rfs::linkat(CWD, proc.as_str(), CWD, dst, AtFlags::SYMLINK_FOLLOW) {
+                Ok(()) => Ok(()),
+                Err(Errno::EXIST) => Err(Error::Exists(dst.to_path_buf())),
+                Err(e) => Err(Error::errno(Op::Rename, dst, e)),
+            }
+        }
+    }
 }
 
 /// Copies the bytes of `src` into `out` from `start` to `end`, preferring `copy_file_range`.
@@ -256,8 +324,8 @@ pub(crate) fn copied_mode_of(mode: u32, uid: u32, owner: bool) -> u32 {
     }
 }
 
-/// Copies the regular file `src` to `dst` (see the module docs). The copy is written to a
-/// temporary sibling and renamed into place last; on any error or cancel nothing is left.
+/// Copies the regular file `src` to `dst` (see the module docs). The copy is staged (unnamed,
+/// or a temporary sibling) and given its name last; on any error or cancel nothing is left.
 pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Replace) -> Result<()> {
     ctx.checkpoint()?;
     ctx.progress.set_current(src);
@@ -274,14 +342,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
     let size = meta.len();
 
     ctx.fault(Point::Create, dst)?;
-    let (temp, out) = create_temp(dst, |p| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC)
-            .open(p)
-    })?;
+    let (staging, out) = create_staged(dst, replace)?;
 
     let before = ctx.progress.bytes_done.load(Ordering::Relaxed);
     let mut cloned = false;
@@ -301,19 +362,22 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
                 return Err(e);
             }
         }
-        // holes at the end
-        rfs::ftruncate(&out, size).map_err(|e| Error::errno(Op::Write, dst, e))?;
+        if sparse {
+            // holes at the end
+            rfs::ftruncate(&out, size).map_err(|e| Error::errno(Op::Write, dst, e))?;
+        }
     }
 
     // check before anything is in place
-    let got = out.metadata().ctx(Op::Stat, dst)?.len();
+    let out_meta = out.metadata().ctx(Op::Stat, dst)?;
+    let got = out_meta.len();
     if got != size {
         return Err(Error::Verify {
             path: src.to_path_buf(),
             what: format!("{got} bytes instead of {size}"),
         });
     }
-    if opts.verify == Verify::Content && !same_content(ctx, &input, &temp.path, size, dst)? {
+    if opts.verify == Verify::Content && !same_content(ctx, &input, &out, size, dst)? {
         return Err(Error::Verify {
             path: src.to_path_buf(),
             what: "the bytes differ".into(),
@@ -322,7 +386,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
 
     ctx.fault(Point::Attrs, dst)?;
     copy_xattrs(&input, &out);
-    if opts.owner {
+    if opts.owner && (out_meta.uid(), out_meta.gid()) != (meta.uid(), meta.gid()) {
         let _ = rfs::fchown(
             &out,
             Some(rfs::Uid::from_raw(meta.uid())),
@@ -335,29 +399,30 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
         ctx.fault(Point::Sync, dst)?;
         rfs::fsync(&out).ctx(Op::Sync, dst)?;
     }
+    commit_staged(ctx, staging, &out, dst, replace)?;
     drop(out);
-    commit(ctx, temp, dst, replace)?;
     ctx.progress.add_file();
     Ok(())
 }
 
-fn same_content(ctx: &Ctx, input: &File, copy: &Path, size: u64, dst: &Path) -> Result<bool> {
-    let mut a = input.try_clone().ctx(Op::Read, dst)?;
-    std::io::Seek::seek(&mut a, std::io::SeekFrom::Start(0)).ctx(Op::Read, dst)?;
-    let mut b = File::open(copy).ctx(Op::Read, dst)?;
+fn same_content(ctx: &Ctx, input: &File, copy: &File, size: u64, dst: &Path) -> Result<bool> {
     let (mut ba, mut bb) = (vec![0u8; BUF], vec![0u8; BUF]);
-    let mut left = size;
-    while left > 0 {
+    let mut off = 0;
+    while off < size {
         ctx.checkpoint()?;
-        let n = (left as usize).min(BUF);
-        a.read_exact(&mut ba[..n]).ctx(Op::Read, dst)?;
-        b.read_exact(&mut bb[..n]).ctx(Op::Read, dst)?;
+        let n = ((size - off) as usize).min(BUF);
+        read_exact_at(input, &mut ba[..n], off).ctx(Op::Read, dst)?;
+        read_exact_at(copy, &mut bb[..n], off).ctx(Op::Read, dst)?;
         if ba[..n] != bb[..n] {
             return Ok(false);
         }
-        left -= n as u64;
+        off += n as u64;
     }
     Ok(true)
+}
+
+fn read_exact_at(f: &File, buf: &mut [u8], off: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(f, buf, off)
 }
 
 /// Recreates the symlink `src` at `dst` (same target text), through a temporary name.

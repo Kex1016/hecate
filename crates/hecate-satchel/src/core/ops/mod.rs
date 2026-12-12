@@ -2,11 +2,13 @@
 //!
 //! The rules that keep data safe:
 //!
-//! - **Nothing is written under its final name until it is whole.** A file is copied into a
-//!   temporary sibling (`.satchel-<pid>-<n>.part`), checked, given its permissions, times and
-//!   attributes, and only then renamed into place: without replacing anything unless the user
-//!   chose "overwrite", in which case the rename replaces the old file in one step. A failed or
-//!   cancelled copy removes the temporary file; nothing partial is ever left behind.
+//! - **Nothing is written under its final name until it is whole.** A file is copied into an
+//!   unnamed `O_TMPFILE` inode in the destination folder (or, where the filesystem has none and
+//!   for overwrites, a temporary sibling `.satchel-<pid>-<n>.part`), checked, given its
+//!   permissions, times and attributes, and only then linked or renamed into place: without
+//!   replacing anything unless the user chose "overwrite", in which case the rename replaces the
+//!   old file in one step. A failed or cancelled copy leaves nothing; an unnamed one leaves
+//!   nothing even after a crash.
 //! - **A move across filesystems copies, checks, syncs and only then removes the source**, one
 //!   file at a time, so at any moment every file exists whole in at least one place.
 //! - **Deleting never follows a symlink**: trees are removed relative to open folder handles

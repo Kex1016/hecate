@@ -1,5 +1,6 @@
 //! Copies one big file and a tree of small files with the engine and with `cp -a --reflink=auto`,
-//! and prints both times. `cargo run --release --example copy_bench -- <scratch dir> [MiB] [files]`.
+//! and prints both times. `cargo run --release --example copy_bench -- <scratch dir> [MiB] [files]`,
+//! or `-- --one <src> <dst>` for one engine copy to profile.
 
 use std::fs;
 use std::io::Write;
@@ -39,12 +40,46 @@ fn sync() {
     let _ = Command::new("sync").status();
 }
 
-fn best(runs: usize, f: impl FnMut(usize) -> Duration) -> Duration {
-    (0..runs).map(f).min().unwrap()
+/// Runs the engine and `cp` `runs` times each, alternating which goes first, and returns
+/// the median time of each.
+fn race(runs: usize, mut one: impl FnMut(usize) -> (Duration, Duration)) -> (Duration, Duration) {
+    let (mut e, mut c): (Vec<_>, Vec<_>) = (0..runs).map(&mut one).unzip();
+    e.sort();
+    c.sort();
+    (e[runs / 2], c[runs / 2])
+}
+
+/// One engine copy and one `cp` of `src`, in the order `i` picks, each into a fresh name that
+/// is removed (and synced) before the next.
+fn bench_one(root: &Path, src: &Path, i: usize, dir: bool) -> (Duration, Duration) {
+    let run = |engine_side: bool| {
+        let d = root.join(format!("out-{i}-{engine_side}"));
+        let t = if engine_side { engine(src, &d) } else { cp(src, &d) };
+        if dir {
+            fs::remove_dir_all(&d).unwrap();
+        } else {
+            fs::remove_file(&d).unwrap();
+        }
+        sync();
+        t
+    };
+    if i.is_multiple_of(2) {
+        let e = run(true);
+        (e, run(false))
+    } else {
+        let c = run(false);
+        (run(true), c)
+    }
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    // `--one <src> <dst>`: a single engine copy, for strace or perf
+    if args.peek().is_some_and(|a| a == "--one") {
+        let (src, dst) = (args.nth(1).unwrap(), args.next().unwrap());
+        println!("{:?}", engine(Path::new(&src), Path::new(&dst)));
+        return;
+    }
     let root = PathBuf::from(args.next().expect("scratch dir"));
     let mib: usize = args.next().map(|a| a.parse().unwrap()).unwrap_or(512);
     let files: usize = args.next().map(|a| a.parse().unwrap()).unwrap_or(10_000);
@@ -77,41 +112,9 @@ fn main() {
     }
     sync();
 
-    let fresh = |name: &str, i: usize| {
-        let p = root.join(format!("{name}-{i}"));
-        let _ = fs::remove_dir_all(&p);
-        let _ = fs::remove_file(&p);
-        p
-    };
-    let runs = 3;
-    let e_big = best(runs, |i| {
-        let d = fresh("e-big", i);
-        let t = engine(&big, &d);
-        fs::remove_file(&d).unwrap();
-        sync();
-        t
-    });
-    let c_big = best(runs, |i| {
-        let d = fresh("c-big", i);
-        let t = cp(&big, &d);
-        fs::remove_file(&d).unwrap();
-        sync();
-        t
-    });
-    let e_tree = best(runs, |i| {
-        let d = fresh("e-tree", i);
-        let t = engine(&tree, &d);
-        fs::remove_dir_all(&d).unwrap();
-        sync();
-        t
-    });
-    let c_tree = best(runs, |i| {
-        let d = fresh("c-tree", i);
-        let t = cp(&tree, &d);
-        fs::remove_dir_all(&d).unwrap();
-        sync();
-        t
-    });
+    let runs = 9;
+    let (e_big, c_big) = race(runs, |i| bench_one(&root, &big, i, false));
+    let (e_tree, c_tree) = race(runs, |i| bench_one(&root, &tree, i, true));
     let pct = |e: Duration, c: Duration| (e.as_secs_f64() / c.as_secs_f64() - 1.0) * 100.0;
     println!(
         "big file {mib} MiB: engine {e_big:?}, cp {c_big:?} ({:+.1}%)",
