@@ -11,7 +11,9 @@
 //! - [`undo`]: the session undo log.
 //! - [`clipboard`]: the file clipboard formats other apps read and write.
 //! - [`mime`]: what type an entry is, on top of the shared mime database.
+//! - [`archive`]: the archive explorer (F1c): archives as folders, extract, compress, change.
 
+pub mod archive;
 pub mod clipboard;
 pub mod mime;
 pub mod ops;
