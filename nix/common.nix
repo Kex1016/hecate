@@ -25,8 +25,17 @@
   rustPlatform,
   # hecate-preview's HEIC/HEIF/AVIF decoding (its `heif` feature).
   libheif,
+  # Satchel's archive explorer (crates/hecate-satchel/src/core/archive) links libarchive.
+  libarchive,
+  lz4,
 }:
 let
+  # nixpkgs builds libarchive without liblz4, which leaves .tar.lz4 to an external `lz4`
+  # program; Satchel runs no archive programs. Its own test suite already ran in nixpkgs.
+  libarchiveLz4 = libarchive.overrideAttrs (old: {
+    buildInputs = old.buildInputs ++ [ lz4 ];
+    doCheck = false;
+  });
   workspaceFiles = [
     ../Cargo.toml
     ../Cargo.lock
@@ -46,6 +55,9 @@ let
   ];
 in
 rec {
+  # For Satchel's package (F2a) and the dev shell.
+  inherit libarchiveLz4;
+
   # The scripts the shell runs (crates/hecate-shell/scripts): the Claude hook and bridge, the
   # keyring unlock, the equalizer backend, the recorder. A store path of their own, baked into
   # the shell binary (HECATE_SHELL_SCRIPTS) and installed by the shell package.
@@ -166,6 +178,7 @@ rec {
         onnxruntime
         pipewire
         libheif
+        libarchiveLz4
       ];
       cargoExtraArgs = "--locked --workspace";
     };

@@ -122,8 +122,11 @@
             foot
             xwayland-satellite
           ];
-          # The shell's lock links libpam.
-          buildInputs = [ pkgs.linux-pam ];
+          # The shell's lock links libpam; Satchel's archive explorer links libarchive.
+          buildInputs = [
+            pkgs.linux-pam
+            (common pkgs).libarchiveLz4
+          ];
           LD_LIBRARY_PATH = lib.makeLibraryPath (
             with pkgs;
             [
