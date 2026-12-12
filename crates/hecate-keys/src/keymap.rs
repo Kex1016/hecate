@@ -27,8 +27,12 @@ use crate::key::{Key, parse_sequence};
 pub enum Support {
     /// The command exists; the chord is active.
     Yes,
-    /// The app has no such command; the chord is listed as unknown in the help.
-    No,
+    /// The app has no such command; the chord is listed as unknown in the help and a
+    /// diagnostic says so.
+    Unknown,
+    /// The command exists but its arguments are wrong (`arrow sideways`): listed with the
+    /// reason and reported as a diagnostic.
+    Invalid(String),
     /// The command is known but not available (yazi plugins today); the chord is listed with
     /// this reason in the help.
     Unsupported(String),
@@ -327,12 +331,20 @@ impl<'c> Loader<'c> {
                 }
                 match verdict {
                     Support::Yes => active.push(chord),
-                    Support::No => {
+                    Support::Unknown => {
                         let reason = format!("unknown command `{}`", chord.run[0].name);
                         km.diagnostics.push(Diagnostic {
                             origin: chord.origin.clone(),
                             section: section.clone(),
                             message: format!("`{}` runs {reason}, not bound", chord.keys_text()),
+                        });
+                        inactive.push(Inactive { chord, reason });
+                    }
+                    Support::Invalid(reason) => {
+                        km.diagnostics.push(Diagnostic {
+                            origin: chord.origin.clone(),
+                            section: section.clone(),
+                            message: format!("`{}`: {reason}, not bound", chord.keys_text()),
                         });
                         inactive.push(Inactive { chord, reason });
                     }
@@ -355,6 +367,11 @@ impl Keymap {
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    /// Adds problems found outside the loader (an unreadable file).
+    pub fn push_diagnostics(&mut self, more: impl IntoIterator<Item = Diagnostic>) {
+        self.diagnostics.extend(more);
     }
 
     pub fn sections(&self) -> impl Iterator<Item = &str> {
@@ -623,7 +640,7 @@ nonsense = 1
         let cmds = |_: &str, a: &Action| match a.name.as_str() {
             "quit" | "arrow" | "yank" | "cd" | "toggle_all" => Support::Yes,
             "plugin" => Support::Unsupported("plugins aren't supported yet".into()),
-            _ => Support::No,
+            _ => Support::Unknown,
         };
         let text = r#"[mgr]
 keymap = [

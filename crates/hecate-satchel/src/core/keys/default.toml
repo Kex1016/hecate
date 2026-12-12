@@ -1,0 +1,313 @@
+# Satchel's default keys, in yazi's keymap.toml format (https://yazi-rs.github.io/docs/configuration/keymap).
+#
+# Put your own in ~/.config/hecate-satchel/keymap.toml with prepend_keymap / append_keymap, or
+# `keymap = [...]` to replace a whole section. yazi's own ~/.config/yazi/keymap.toml is read
+# first (set `[keys] use_yazi_keymap = false` in hecate-satchel.toml to turn that off).
+#
+# Differences from yazi's defaults, on purpose:
+#   z / Z   jump with zoxide's database / fuzzy jump, built in (yazi runs the plugins of the same names)
+#   u / U   undo / redo (yazi has no undo)
+#   e       open in the editor app (Scribe)
+#   T       a terminal here (yazi uses T to toggle the maximised preview)
+#   M / '   set a mark / jump to one, then a letter
+#   The desktop chords below the yazi ones: Ctrl+C/X/V, Ctrl+Z, F2, Delete, Ctrl+L, ...
+#   They replace yazi's Ctrl+C (close) and Ctrl+Z (suspend), which mean little in a window.
+
+[mgr]
+keymap = [
+    # Leaving
+    { on = "<Esc>", run = "escape", desc = "Exit visual mode, clear selection, or cancel search" },
+    { on = "<C-[>", run = "escape", desc = "Exit visual mode, clear selection, or cancel search" },
+    { on = "q", run = "quit", desc = "Quit" },
+    { on = "Q", run = "quit --no-cwd-file", desc = "Quit without writing the cwd file" },
+    { on = "<C-q>", run = "close", desc = "Close the current tab, or quit if it is the last" },
+
+    # Moving
+    { on = "k", run = "arrow -1", desc = "Move up" },
+    { on = "j", run = "arrow 1", desc = "Move down" },
+    { on = "<Up>", run = "arrow -1", desc = "Move up" },
+    { on = "<Down>", run = "arrow 1", desc = "Move down" },
+    { on = "<C-u>", run = "arrow -50%", desc = "Move up half a page" },
+    { on = "<C-d>", run = "arrow 50%", desc = "Move down half a page" },
+    { on = "<C-b>", run = "arrow -100%", desc = "Move up a page" },
+    { on = "<C-f>", run = "arrow 100%", desc = "Move down a page" },
+    { on = "<PageUp>", run = "arrow -100%", desc = "Move up a page" },
+    { on = "<PageDown>", run = "arrow 100%", desc = "Move down a page" },
+    { on = "<Home>", run = "arrow top", desc = "Go to the top" },
+    { on = "<End>", run = "arrow bot", desc = "Go to the bottom" },
+    { on = [ "g", "g" ], run = "arrow top", desc = "Go to the top" },
+    { on = "G", run = "arrow bot", desc = "Go to the bottom" },
+
+    { on = "h", run = "leave", desc = "Go to the parent folder" },
+    { on = "l", run = "enter", desc = "Enter the hovered folder" },
+    { on = "<Left>", run = "leave", desc = "Go to the parent folder" },
+    { on = "<Right>", run = "enter", desc = "Enter the hovered folder" },
+    { on = "H", run = "back", desc = "Back to the previous folder" },
+    { on = "L", run = "forward", desc = "Forward to the next folder" },
+
+    # Scrolling the preview
+    { on = "K", run = "seek -5", desc = "Scroll the preview up" },
+    { on = "J", run = "seek 5", desc = "Scroll the preview down" },
+
+    # Selection
+    { on = "<Space>", run = [ "toggle --state=none", "arrow 1" ], desc = "Toggle the hovered file, then move down" },
+    { on = "v", run = "visual_mode", desc = "Enter visual mode (selection)" },
+    { on = "V", run = "visual_mode --unset", desc = "Enter visual mode (unset)" },
+    { on = "<C-a>", run = "toggle_all --state=on", desc = "Select all files" },
+    { on = "<C-r>", run = "toggle_all --state=none", desc = "Invert the selection" },
+
+    # Operations
+    { on = "o", run = "open", desc = "Open the selected files" },
+    { on = "<Enter>", run = "open", desc = "Open the selected files" },
+    { on = "O", run = "open --interactive", desc = "Open with..." },
+    { on = "<S-Enter>", run = "open --interactive", desc = "Open with..." },
+    { on = "e", run = "edit", desc = "Open in the editor app" },
+    { on = "<Tab>", run = "spot", desc = "Spot the hovered file" },
+    { on = "y", run = "yank", desc = "Yank the selected files (copy)" },
+    { on = "x", run = "yank --cut", desc = "Yank the selected files (cut)" },
+    { on = "X", run = "unyank", desc = "Cancel the yank status" },
+    { on = "p", run = "paste", desc = "Paste the yanked files" },
+    { on = "P", run = "paste --force", desc = "Paste the yanked files, overwriting" },
+    { on = "-", run = "link", desc = "Symlink the absolute path of the yanked files" },
+    { on = "_", run = "link --relative", desc = "Symlink the relative path of the yanked files" },
+    { on = "<C-->", run = "hardlink", desc = "Hardlink the yanked files" },
+    { on = "d", run = "remove", desc = "Move the files to the trash" },
+    { on = "D", run = "remove --permanently", desc = "Delete the files for good" },
+    { on = "a", run = "create", desc = "Create a file (end with / for a folder)" },
+    { on = "r", run = "rename --cursor=before_ext", desc = "Rename; a selection opens the bulk rename" },
+    { on = "u", run = "undo", desc = "Undo the last operation" },
+    { on = "U", run = "redo", desc = "Redo" },
+    { on = ";", run = "shell --interactive", desc = "Run a shell command" },
+    { on = ":", run = "shell --block --interactive", desc = "Run a shell command and wait" },
+    { on = "T", run = "terminal", desc = "Open a terminal here" },
+    { on = ".", run = "hidden toggle", desc = "Toggle the visibility of hidden files" },
+    { on = "w", run = "tasks_show", desc = "Show the task list" },
+    { on = "<F1>", run = "help", desc = "Open the help" },
+    { on = "~", run = "help", desc = "Open the help" },
+    { on = "<F5>", run = "reload", desc = "Reload the folders" },
+
+    # Finding and searching
+    { on = "/", run = "find --smart", desc = "Find the next file" },
+    { on = "?", run = "find --previous --smart", desc = "Find the previous file" },
+    { on = "n", run = "find_arrow", desc = "Go to the next found file" },
+    { on = "N", run = "find_arrow --previous", desc = "Go to the previous found file" },
+    { on = "f", run = "filter --smart", desc = "Filter the files" },
+    { on = "s", run = "search --via=fd", desc = "Search files by name" },
+    { on = "S", run = "search --via=rg", desc = "Search files by content" },
+    { on = "<C-s>", run = "search --cancel", desc = "Cancel the ongoing search" },
+    { on = "z", run = "jump zoxide", desc = "Jump to a folder with zoxide's history" },
+    { on = "Z", run = "jump fuzzy", desc = "Jump to a folder or file by name" },
+
+    # Marks
+    { on = "M", run = "mark set", desc = "Set a mark (then a letter)" },
+    { on = "'", run = "mark jump", desc = "Jump to a mark (then a letter)" },
+
+    # Copying text
+    { on = [ "c", "c" ], run = "copy path", desc = "Copy the file path" },
+    { on = [ "c", "d" ], run = "copy dirname", desc = "Copy the folder path" },
+    { on = [ "c", "f" ], run = "copy filename", desc = "Copy the file name" },
+    { on = [ "c", "n" ], run = "copy name_without_ext", desc = "Copy the file name without its extension" },
+
+    # Sorting
+    { on = [ ",", "m" ], run = [ "sort mtime --reverse=no", "linemode mtime" ], desc = "Sort by modified time" },
+    { on = [ ",", "M" ], run = [ "sort mtime --reverse", "linemode mtime" ], desc = "Sort by modified time (reverse)" },
+    { on = [ ",", "b" ], run = [ "sort btime --reverse=no", "linemode btime" ], desc = "Sort by created time" },
+    { on = [ ",", "B" ], run = [ "sort btime --reverse", "linemode btime" ], desc = "Sort by created time (reverse)" },
+    { on = [ ",", "e" ], run = "sort extension --reverse=no", desc = "Sort by extension" },
+    { on = [ ",", "E" ], run = "sort extension --reverse", desc = "Sort by extension (reverse)" },
+    { on = [ ",", "a" ], run = "sort alphabetical --reverse=no", desc = "Sort alphabetically" },
+    { on = [ ",", "A" ], run = "sort alphabetical --reverse", desc = "Sort alphabetically (reverse)" },
+    { on = [ ",", "n" ], run = "sort natural --reverse=no", desc = "Sort naturally" },
+    { on = [ ",", "N" ], run = "sort natural --reverse", desc = "Sort naturally (reverse)" },
+    { on = [ ",", "s" ], run = [ "sort size --reverse=no", "linemode size" ], desc = "Sort by size" },
+    { on = [ ",", "S" ], run = [ "sort size --reverse", "linemode size" ], desc = "Sort by size (reverse)" },
+    { on = [ ",", "t" ], run = "sort mime --reverse=no", desc = "Sort by type" },
+    { on = [ ",", "T" ], run = "sort mime --reverse", desc = "Sort by type (reverse)" },
+
+    # Linemode
+    { on = [ "m", "s" ], run = "linemode size", desc = "Show the size on each row" },
+    { on = [ "m", "p" ], run = "linemode permissions", desc = "Show the permissions on each row" },
+    { on = [ "m", "b" ], run = "linemode btime", desc = "Show the creation time on each row" },
+    { on = [ "m", "m" ], run = "linemode mtime", desc = "Show the modification time on each row" },
+    { on = [ "m", "o" ], run = "linemode owner", desc = "Show the owner on each row" },
+    { on = [ "m", "n" ], run = "linemode none", desc = "Show nothing on each row" },
+
+    # Tabs
+    { on = "t", run = "tab_create --current", desc = "Create a tab here" },
+    { on = "1", run = "tab_switch 0", desc = "Switch to the first tab" },
+    { on = "2", run = "tab_switch 1", desc = "Switch to the second tab" },
+    { on = "3", run = "tab_switch 2", desc = "Switch to the third tab" },
+    { on = "4", run = "tab_switch 3", desc = "Switch to the fourth tab" },
+    { on = "5", run = "tab_switch 4", desc = "Switch to the fifth tab" },
+    { on = "6", run = "tab_switch 5", desc = "Switch to the sixth tab" },
+    { on = "7", run = "tab_switch 6", desc = "Switch to the seventh tab" },
+    { on = "8", run = "tab_switch 7", desc = "Switch to the eighth tab" },
+    { on = "9", run = "tab_switch 8", desc = "Switch to the ninth tab" },
+    { on = "[", run = "tab_switch -1 --relative", desc = "Switch to the previous tab" },
+    { on = "]", run = "tab_switch 1 --relative", desc = "Switch to the next tab" },
+    { on = "{", run = "tab_swap -1", desc = "Swap with the previous tab" },
+    { on = "}", run = "tab_swap 1", desc = "Swap with the next tab" },
+
+    # Goto
+    { on = [ "g", "h" ], run = "cd ~", desc = "Go home" },
+    { on = [ "g", "c" ], run = "cd ~/.config", desc = "Go to ~/.config" },
+    { on = [ "g", "d" ], run = "cd ~/Downloads", desc = "Go to ~/Downloads" },
+    { on = [ "g", "D" ], run = "cd ~/Documents", desc = "Go to ~/Documents" },
+    { on = [ "g", "p" ], run = "cd ~/Pictures", desc = "Go to ~/Pictures" },
+    { on = [ "g", "m" ], run = "cd ~/Music", desc = "Go to ~/Music" },
+    { on = [ "g", "v" ], run = "cd ~/Videos", desc = "Go to ~/Videos" },
+    { on = [ "g", "/" ], run = "cd /", desc = "Go to /" },
+    { on = [ "g", "e" ], run = "cd /etc", desc = "Go to /etc" },
+    { on = [ "g", "t" ], run = "cd trash:///", desc = "Go to the trash" },
+    { on = [ "g", "r" ], run = "cd recent:///", desc = "Go to the recent files" },
+    { on = [ "g", "s" ], run = "connect", desc = "Connect to a server (sftp, smb, davs, ...)" },
+    { on = [ "g", "<Space>" ], run = "cd --interactive", desc = "Go to a typed path" },
+
+    # Desktop chords: they clash with nothing above except yazi's Ctrl+C and Ctrl+Z.
+    { on = "<C-c>", run = "yank", desc = "Copy the selected files" },
+    { on = "<C-x>", run = "yank --cut", desc = "Cut the selected files" },
+    { on = "<C-v>", run = "paste", desc = "Paste the copied files" },
+    { on = "<C-z>", run = "undo", desc = "Undo" },
+    { on = "<C-S-z>", run = "redo", desc = "Redo" },
+    { on = "<F2>", run = "rename --cursor=before_ext", desc = "Rename" },
+    { on = "<Delete>", run = "remove", desc = "Move the files to the trash" },
+    { on = "<S-Delete>", run = "remove --permanently", desc = "Delete the files for good" },
+    { on = "<C-l>", run = "cd --interactive", desc = "Go to a typed path" },
+    { on = "<C-t>", run = "tab_create --current", desc = "Create a tab here" },
+    { on = "<C-w>", run = "close", desc = "Close the current tab, or quit if it is the last" },
+    { on = "<A-Left>", run = "back", desc = "Back to the previous folder" },
+    { on = "<A-Right>", run = "forward", desc = "Forward to the next folder" },
+    { on = "<A-Up>", run = "leave", desc = "Go to the parent folder" },
+]
+
+[tasks]
+keymap = [
+    { on = "<Esc>", run = "close", desc = "Close the task list" },
+    { on = "<C-[>", run = "close", desc = "Close the task list" },
+    { on = "<C-c>", run = "close", desc = "Close the task list" },
+    { on = "w", run = "close", desc = "Close the task list" },
+    { on = "k", run = "arrow -1", desc = "Previous task" },
+    { on = "j", run = "arrow 1", desc = "Next task" },
+    { on = "<Up>", run = "arrow -1", desc = "Previous task" },
+    { on = "<Down>", run = "arrow 1", desc = "Next task" },
+    { on = "<Enter>", run = "inspect", desc = "Inspect the task" },
+    { on = "<Space>", run = "pause", desc = "Pause or resume the task" },
+    { on = "x", run = "cancel", desc = "Cancel the task" },
+    { on = "~", run = "help", desc = "Open the help" },
+    { on = "<F1>", run = "help", desc = "Open the help" },
+]
+
+[spot]
+keymap = [
+    { on = "<Esc>", run = "close", desc = "Close the spot" },
+    { on = "<C-[>", run = "close", desc = "Close the spot" },
+    { on = "<Tab>", run = "close", desc = "Close the spot" },
+    { on = "k", run = "arrow -1", desc = "Previous row" },
+    { on = "j", run = "arrow 1", desc = "Next row" },
+    { on = "<Up>", run = "arrow -1", desc = "Previous row" },
+    { on = "<Down>", run = "arrow 1", desc = "Next row" },
+    { on = "h", run = "swipe -1", desc = "Spot the previous file" },
+    { on = "l", run = "swipe 1", desc = "Spot the next file" },
+    { on = "<Left>", run = "swipe -1", desc = "Spot the previous file" },
+    { on = "<Right>", run = "swipe 1", desc = "Spot the next file" },
+    { on = [ "c", "c" ], run = "copy cell", desc = "Copy the selected row" },
+    # Ours: what the spot edits.
+    { on = "C", run = "chmod", desc = "Change the permissions" },
+    { on = "O", run = "chown", desc = "Change the owner and group (asks for the password)" },
+    { on = "t", run = "tag", desc = "Edit the tags" },
+    { on = "n", run = "note", desc = "Edit the comment" },
+    { on = "0", run = "rating 0", desc = "Clear the rating" },
+    { on = "1", run = "rating 1", desc = "Rate one star" },
+    { on = "2", run = "rating 2", desc = "Rate two stars" },
+    { on = "3", run = "rating 3", desc = "Rate three stars" },
+    { on = "4", run = "rating 4", desc = "Rate four stars" },
+    { on = "5", run = "rating 5", desc = "Rate five stars" },
+    { on = "s", run = "checksum", desc = "Compute the checksums" },
+]
+
+[pick]
+keymap = [
+    { on = "<Esc>", run = "close", desc = "Cancel" },
+    { on = "<C-[>", run = "close", desc = "Cancel" },
+    { on = "<C-c>", run = "close", desc = "Cancel" },
+    { on = "<Enter>", run = "close --submit", desc = "Pick" },
+    { on = "k", run = "arrow -1", desc = "Up" },
+    { on = "j", run = "arrow 1", desc = "Down" },
+    { on = "<Up>", run = "arrow -1", desc = "Up" },
+    { on = "<Down>", run = "arrow 1", desc = "Down" },
+    { on = "~", run = "help", desc = "Open the help" },
+    { on = "<F1>", run = "help", desc = "Open the help" },
+]
+
+[input]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Cancel the prompt" },
+    { on = "<C-[>", run = "escape", desc = "Cancel the prompt" },
+    { on = "<C-c>", run = "close", desc = "Cancel the prompt" },
+    { on = "<Enter>", run = "close --submit", desc = "Submit" },
+    { on = "<Tab>", run = "complete", desc = "Complete" },
+    { on = "<Left>", run = "move -1", desc = "Move the cursor left" },
+    { on = "<Right>", run = "move 1", desc = "Move the cursor right" },
+    { on = "<Home>", run = "move bol", desc = "Start of the line" },
+    { on = "<End>", run = "move eol", desc = "End of the line" },
+    { on = "<C-a>", run = "move bol", desc = "Start of the line" },
+    { on = "<C-e>", run = "move eol", desc = "End of the line" },
+    { on = "<C-b>", run = "move -1", desc = "Move the cursor left" },
+    { on = "<C-f>", run = "move 1", desc = "Move the cursor right" },
+    { on = "<A-b>", run = "backward", desc = "Back a word" },
+    { on = "<A-f>", run = "forward", desc = "Forward a word" },
+    { on = "<A-Left>", run = "backward", desc = "Back a word" },
+    { on = "<A-Right>", run = "forward", desc = "Forward a word" },
+    { on = "<Backspace>", run = "backspace", desc = "Delete the character before the cursor" },
+    { on = "<C-h>", run = "backspace", desc = "Delete the character before the cursor" },
+    { on = "<Delete>", run = "delete", desc = "Delete the character under the cursor" },
+    { on = "<C-d>", run = "delete", desc = "Delete the character under the cursor" },
+    { on = "<C-u>", run = "kill bol", desc = "Delete to the start of the line" },
+    { on = "<C-k>", run = "kill eol", desc = "Delete to the end of the line" },
+    { on = "<C-w>", run = "kill backward", desc = "Delete the word before the cursor" },
+    { on = "<A-d>", run = "kill forward", desc = "Delete the word after the cursor" },
+    { on = "<C-y>", run = "paste", desc = "Paste the last deleted text" },
+    { on = "<C-v>", run = "paste", desc = "Paste the clipboard" },
+    { on = "<C-z>", run = "undo", desc = "Undo" },
+    { on = "<C-S-z>", run = "redo", desc = "Redo" },
+]
+
+[confirm]
+keymap = [
+    { on = "<Esc>", run = "close", desc = "Cancel" },
+    { on = "<C-[>", run = "close", desc = "Cancel" },
+    { on = "<C-c>", run = "close", desc = "Cancel" },
+    { on = "n", run = "close", desc = "Cancel" },
+    { on = "<Enter>", run = "close --submit", desc = "Confirm" },
+    { on = "y", run = "close --submit", desc = "Confirm" },
+    { on = "k", run = "arrow -1", desc = "Up" },
+    { on = "j", run = "arrow 1", desc = "Down" },
+    { on = "<Up>", run = "arrow -1", desc = "Up" },
+    { on = "<Down>", run = "arrow 1", desc = "Down" },
+]
+
+[cmp]
+keymap = [
+    { on = "<Esc>", run = "close", desc = "Cancel the completion" },
+    { on = "<C-[>", run = "close", desc = "Cancel the completion" },
+    { on = "<C-c>", run = "close", desc = "Cancel the completion" },
+    { on = "<Tab>", run = "close --submit", desc = "Accept the completion" },
+    { on = "<Enter>", run = "close --submit", desc = "Accept the completion" },
+    { on = "<C-p>", run = "arrow -1", desc = "Previous candidate" },
+    { on = "<C-n>", run = "arrow 1", desc = "Next candidate" },
+    { on = "<Up>", run = "arrow -1", desc = "Previous candidate" },
+    { on = "<Down>", run = "arrow 1", desc = "Next candidate" },
+]
+
+[help]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Clear the filter, or hide the help" },
+    { on = "<C-[>", run = "escape", desc = "Clear the filter, or hide the help" },
+    { on = "q", run = "close", desc = "Hide the help" },
+    { on = "<F1>", run = "close", desc = "Hide the help" },
+    { on = "k", run = "arrow -1", desc = "Up" },
+    { on = "j", run = "arrow 1", desc = "Down" },
+    { on = "<Up>", run = "arrow -1", desc = "Up" },
+    { on = "<Down>", run = "arrow 1", desc = "Down" },
+    { on = "/", run = "filter", desc = "Filter the help" },
+]

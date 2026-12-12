@@ -1,0 +1,6 @@
+//! The part of Satchel with no UI in it.
+
+// F1b, the model.
+pub mod config;
+pub mod keys;
+pub mod plugin;
