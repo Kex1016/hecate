@@ -4,5 +4,6 @@
 pub mod config;
 pub mod keys;
 pub mod open;
+pub mod places;
 pub mod plugin;
 pub mod state;
