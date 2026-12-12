@@ -20,7 +20,6 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 khronos-egl = { version = "6", features = ["static"] }
 raw-window-handle = "0.6"
 iced_wgpu = "0.14"
-wgpu = { version = "27", default-features = false }
 libc = "0.2"
 
 [dev-dependencies]
