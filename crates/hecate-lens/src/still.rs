@@ -37,7 +37,14 @@ impl Image {
 
     /// As [`Image::from_frame`], scaled down (box filter) to fit inside `max_w`×`max_h` in the
     /// same pass, without a full-size copy (previews).
-    pub(crate) fn from_frame_fit(bytes: &[u8], stride: u32, pixel: Pixel, rect: Rect, max_w: u32, max_h: u32) -> Image {
+    pub(crate) fn from_frame_fit(
+        bytes: &[u8],
+        stride: u32,
+        pixel: Pixel,
+        rect: Rect,
+        max_w: u32,
+        max_h: u32,
+    ) -> Image {
         let (w, h) = (rect.width, rect.height);
         let (nw, nh) = fit(w, h, max_w, max_h);
         if (nw, nh) == (w, h) {

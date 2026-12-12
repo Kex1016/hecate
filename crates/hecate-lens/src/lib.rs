@@ -48,6 +48,16 @@ pub enum Source {
     Region { output: String, rect: Rect },
 }
 
+impl Source {
+    /// The window hecate's IPC calls `id` (`hecate msg windows`): hecate names its
+    /// ext-foreign-toplevel-list handles `hecate-<id as 16 hex digits>` and never reuses an id
+    /// (`crates/hecate/src/protocols/foreign_toplevel.rs`), so the share picker and the portal
+    /// can go from IPC window ids to a capture without listing.
+    pub fn window(id: u64) -> Source {
+        Source::Toplevel(format!("hecate-{id:016x}"))
+    }
+}
+
 /// A rectangle in an output's buffer pixels (the mode's pixels, not logical ones).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rect {

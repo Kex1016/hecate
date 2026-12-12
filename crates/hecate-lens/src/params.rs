@@ -360,14 +360,21 @@ mod tests {
         // What PipeWire hands back: every value a one-entry choice.
         let wrap = |v: Value| -> Value {
             match v {
-                Value::Id(x) => Value::Choice(ChoiceValue::Id(Choice(ChoiceFlags::empty(), ChoiceEnum::None(x)))),
-                Value::Rectangle(x) => {
-                    Value::Choice(ChoiceValue::Rectangle(Choice(ChoiceFlags::empty(), ChoiceEnum::None(x))))
+                Value::Id(x) => {
+                    Value::Choice(ChoiceValue::Id(Choice(ChoiceFlags::empty(), ChoiceEnum::None(x))))
                 }
-                Value::Fraction(x) => {
-                    Value::Choice(ChoiceValue::Fraction(Choice(ChoiceFlags::empty(), ChoiceEnum::None(x))))
-                }
-                Value::Long(x) => Value::Choice(ChoiceValue::Long(Choice(ChoiceFlags::empty(), ChoiceEnum::None(x)))),
+                Value::Rectangle(x) => Value::Choice(ChoiceValue::Rectangle(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::None(x),
+                ))),
+                Value::Fraction(x) => Value::Choice(ChoiceValue::Fraction(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::None(x),
+                ))),
+                Value::Long(x) => Value::Choice(ChoiceValue::Long(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::None(x),
+                ))),
                 other => other,
             }
         };

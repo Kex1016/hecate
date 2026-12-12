@@ -812,7 +812,8 @@ fn run(
                 let Some(n) = params::parse_format(p.as_bytes()) else {
                     tracing::warn!(
                         "a format Lens can't read: {:?}",
-                        spa::pod::deserialize::PodDeserializer::deserialize_any_from(p.as_bytes()).map(|(_, v)| v)
+                        spa::pod::deserialize::PodDeserializer::deserialize_any_from(p.as_bytes())
+                            .map(|(_, v)| v)
                     );
                     return;
                 };
