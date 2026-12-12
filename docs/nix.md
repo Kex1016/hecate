@@ -63,8 +63,9 @@ Does:
 - `security.polkit.enable = true`, `programs.dconf.enable = true`
 - `xdg.portal`: enable, `extraPortals = [ xdg-desktop-portal-wlr xdg-desktop-portal-gtk ]`,
   `configPackages = [ cfg.package ]`. The shipped `hecate-portals.conf`:
-  `default=gtk`, `ScreenCast=wlr`, `Screenshot=wlr`,
-  `Secret=gnome-keyring`.
+  `default=hecate;gtk` (Crossroads first: Settings, Inhibit, Notification,
+  AppChooser, Access, GlobalShortcuts, Background, Wallpaper), `ScreenCast=wlr`,
+  `Screenshot=wlr`, `Secret=gnome-keyring`, `Print` and `Email` from GTK.
   (`xdg-desktop-portal-gnome` won't work: it needs Mutter's D-Bus
   screencast API, which niri emulates and we don't.)
 - Optional `programs.hecate.shell.enable`: system-side needs of the
