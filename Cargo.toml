@@ -1,10 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-lens"]
-members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-crossroads"]
-members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-preview", "crates/hecate-mpv", "crates/hecate-satchel"]
-members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-keys", "crates/hecate-satchel"]
-members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-sysinfo", "crates/hecate-wisp/helper"]
+members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-lens", "crates/hecate-crossroads", "crates/hecate-preview", "crates/hecate-mpv", "crates/hecate-satchel", "crates/hecate-keys", "crates/hecate-sysinfo", "crates/hecate-wisp/helper"]
 
 [workspace.package]
 version = "1.0.0"

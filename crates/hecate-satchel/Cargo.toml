@@ -1,6 +1,5 @@
 [package]
 name = "hecate-satchel"
-description = "Satchel, hecate's file manager"
 description = "Satchel, hecate's file manager: the engine and the model behind the UI"
 version.workspace = true
 edition.workspace = true
@@ -21,12 +20,9 @@ percent-encoding = "2"
 rustix = { version = "1", features = ["fs", "process", "system"] }
 thiserror.workspace = true
 tracing.workspace = true
-[dependencies]
 hecate-keys = { path = "../hecate-keys" }
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
 toml = "0.9"
 globset = "0.4"
 ignore = "0.4"
