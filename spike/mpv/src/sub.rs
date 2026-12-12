@@ -132,6 +132,8 @@ impl Surf {
 }
 
 pub struct Sub {
+    /// Whether `place` ran since the last `begin_frame`.
+    seen: std::sync::atomic::AtomicBool,
     tx: Sender<Cmd>,
     surf: Arc<Mutex<Surf>>,
     stats: Arc<Stats>,
@@ -209,11 +211,28 @@ impl Sub {
                 }
             })?;
         init_rx.recv()??;
-        Ok(Arc::new(Sub { tx, surf, stats, thread: Mutex::new(Some(thread)) }))
+        Ok(Arc::new(Sub { seen: std::sync::atomic::AtomicBool::new(false), tx, surf, stats, thread: Mutex::new(Some(thread)) }))
     }
 
-    /// Called from the widget's `draw`, before iced commits the parent surface.
+    /// A new window frame begins. If the previous frame didn't draw the video (scrolled fully
+    /// out of view, so iced skipped the widget), park the subsurface.
+    pub fn begin_frame(&self) {
+        if self.seen.swap(false, Relaxed) {
+            return;
+        }
+        let last = self.surf.lock().unwrap().geom;
+        if let Some(g) = last
+            && !g.hidden()
+        {
+            let hidden = Rectangle::new(g.view.position(), iced::Size::ZERO);
+            self.place(g.view, hidden, g.scale);
+            self.seen.store(false, Relaxed);
+        }
+    }
+
+    /// Called right before iced renders and commits the parent surface.
     pub fn place(&self, view: Rectangle, visible: Rectangle, scale: f32) {
+        self.seen.store(true, Relaxed);
         let g = Geom { view, visible, scale };
         let t = Instant::now();
         let resize = {

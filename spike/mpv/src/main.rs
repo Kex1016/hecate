@@ -373,6 +373,14 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let content = self.content();
+        match &self.backend {
+            Some(Backend::Sub(s)) => stack![HoleFrame { sub: s.clone() }, content].into(),
+            _ => content,
+        }
+    }
+
+    fn content(&self) -> Element<'_, Message> {
         let video: Element<'_, Message> = match &self.backend {
             Some(Backend::Sub(s)) => Hole { sub: s.clone() }.into(),
             Some(Backend::Tex(t)) => iced::widget::shader(tex::Program { tex: t.clone() })
@@ -475,11 +483,20 @@ fn panel(_: &iced::Theme) -> container::Style {
 
 /// The subsurface route's widget: takes space, draws nothing (a transparent hole), and tells the
 /// subsurface where it is and what of it is visible each time iced draws.
+///
+/// `draw` only knows bounds in its parent's coordinates (a scrollable translates its content),
+/// so it computes the visible part relative to the view (`viewport` is in the same space) and
+/// hands it to a primitive: iced transforms a primitive's bounds into window coordinates before
+/// `prepare`, which runs on the window thread right before the frame is rendered and committed.
+/// A widget scrolled fully out of view isn't drawn at all, so a [`HoleFrame`] primitive at the
+/// root starts each frame and parks the subsurface when the previous frame didn't place it.
 struct Hole {
     sub: Arc<sub::Sub>,
 }
 
-impl<Message, Theme, R: iced::advanced::Renderer> Widget<Message, Theme, R> for Hole {
+type R = iced::Renderer;
+
+impl<Message, Theme> Widget<Message, Theme, R> for Hole {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
@@ -488,10 +505,14 @@ impl<Message, Theme, R: iced::advanced::Renderer> Widget<Message, Theme, R> for 
         layout::Node::new(limits.max())
     }
 
-    fn draw(&self, _: &Tree, _: &mut R, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle) {
+    fn draw(&self, _: &Tree, renderer: &mut R, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle) {
+        use iced_wgpu::primitive::Renderer as _;
         let view = layout.bounds();
-        let visible = view.intersection(viewport).unwrap_or(Rectangle::new(view.position(), Size::ZERO));
-        self.sub.place(view, visible, scale_factor());
+        let crop = view
+            .intersection(viewport)
+            .map(|v| Rectangle::new(iced::Point::new(v.x - view.x, v.y - view.y), v.size()))
+            .unwrap_or(Rectangle::new(iced::Point::ORIGIN, Size::ZERO));
+        renderer.draw_primitive(view, HolePrimitive { sub: self.sub.clone(), crop });
     }
 
     fn tag(&self) -> widget::tree::Tag {
@@ -499,9 +520,90 @@ impl<Message, Theme, R: iced::advanced::Renderer> Widget<Message, Theme, R> for 
     }
 }
 
-impl<'a, Message: 'a, Theme: 'a, R: iced::advanced::Renderer + 'a> From<Hole> for Element<'a, Message, Theme, R> {
+impl<'a, Message: 'a, Theme: 'a> From<Hole> for Element<'a, Message, Theme, R> {
     fn from(h: Hole) -> Self {
         Element::new(h)
+    }
+}
+
+struct HolePrimitive {
+    sub: Arc<sub::Sub>,
+    /// The visible part, relative to the view's origin (logical pixels).
+    crop: Rectangle,
+}
+
+impl std::fmt::Debug for HolePrimitive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HolePrimitive")
+    }
+}
+
+struct NoPipeline;
+impl iced::widget::shader::Pipeline for NoPipeline {
+    fn new(_: &wgpu::Device, _: &wgpu::Queue, _: wgpu::TextureFormat) -> Self {
+        NoPipeline
+    }
+}
+
+impl iced::widget::shader::Primitive for HolePrimitive {
+    type Pipeline = NoPipeline;
+
+    fn prepare(&self, _: &mut NoPipeline, _: &wgpu::Device, _: &wgpu::Queue, bounds: &Rectangle, viewport: &iced::widget::shader::Viewport) {
+        let c = self.crop;
+        let visible = Rectangle { x: bounds.x + c.x, y: bounds.y + c.y, width: c.width, height: c.height };
+        self.sub.place(*bounds, visible, viewport.scale_factor() as f32);
+    }
+
+    fn draw(&self, _: &NoPipeline, _: &mut wgpu::RenderPass<'_>) -> bool {
+        true
+    }
+}
+
+/// Root-level marker: its primitive is prepared before the scrollable's layer each frame.
+struct HoleFrame {
+    sub: Arc<sub::Sub>,
+}
+
+impl<Message, Theme> Widget<Message, Theme, R> for HoleFrame {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &R, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(&self, _: &Tree, renderer: &mut R, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, _: &Rectangle) {
+        use iced_wgpu::primitive::Renderer as _;
+        renderer.draw_primitive(layout.bounds(), FramePrimitive { sub: self.sub.clone() });
+    }
+}
+
+impl<'a, Message: 'a, Theme: 'a> From<HoleFrame> for Element<'a, Message, Theme, R> {
+    fn from(h: HoleFrame) -> Self {
+        Element::new(h)
+    }
+}
+
+struct FramePrimitive {
+    sub: Arc<sub::Sub>,
+}
+
+impl std::fmt::Debug for FramePrimitive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FramePrimitive")
+    }
+}
+
+impl iced::widget::shader::Primitive for FramePrimitive {
+    type Pipeline = NoPipeline;
+
+    fn prepare(&self, _: &mut NoPipeline, _: &wgpu::Device, _: &wgpu::Queue, _: &Rectangle, _: &iced::widget::shader::Viewport) {
+        self.sub.begin_frame();
+    }
+
+    fn draw(&self, _: &NoPipeline, _: &mut wgpu::RenderPass<'_>) -> bool {
+        true
     }
 }
 

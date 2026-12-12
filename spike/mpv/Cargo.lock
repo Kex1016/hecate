@@ -1734,6 +1734,7 @@ dependencies = [
  "ash",
  "glow",
  "iced",
+ "iced_wgpu",
  "khronos-egl",
  "libc",
  "raw-window-handle",

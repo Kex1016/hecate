@@ -11,7 +11,7 @@ printf '[splash]\nenable = false\n[animations]\nenable = false\n' > $OUT/hecate.
 HECATE_CONFIG=$OUT/hecate.toml HECATE_NO_SESSION=1 HECATE_E2E_RENDER=1 HECATE_E2E_OUTPUTS=1 \
   HECATE_E2E_SIZE=1920x1080 setsid $HECATE --backend headless > $OUT/hecate.log 2>&1 </dev/null &
 HPID=$!
-for _ in $(seq 1 100); do ls $XDG_RUNTIME_DIR/wayland-? >/dev/null 2>&1 && break; sleep 0.1; done
+for _ in $(seq 1 100); do ls $XDG_RUNTIME_DIR/wayland-? $XDG_RUNTIME_DIR/hecate.*.sock >/dev/null 2>&1 && break; sleep 0.1; done
 export WAYLAND_DISPLAY=$(basename $(ls $XDG_RUNTIME_DIR/wayland-? | head -1))
 export HECATE_SOCKET=$(ls $XDG_RUNTIME_DIR/hecate.*.sock | head -1)
 export ICED_BACKEND=wgpu PATH=$(dirname $HECATE):$PATH
