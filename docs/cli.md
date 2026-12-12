@@ -97,6 +97,8 @@ ones:
 | `hecate msg reload` | reload the config file |
 | `hecate msg version` | compositor and IPC version |
 | `hecate msg clients` | connected Wayland clients: pid, executable, security context (sandboxed or not), bound globals. Helps when an app misbehaves |
+| `hecate msg capture-sessions` | who is capturing the screen or a window now: id, protocol, what (output, region or window id), pid and executable; `(cursor)` marks a cursor session |
+| `hecate msg stop-capture <id>` | end that capture (the client gets `stopped`, or no more wlr-screencopy frames) |
 | `hecate msg protocols` | globals hecate advertises, with versions |
 
 ## Session

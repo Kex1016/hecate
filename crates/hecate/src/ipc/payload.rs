@@ -356,19 +356,27 @@ impl State {
                 continue;
             }
             seen.push(client.id());
-            let pid = client.get_credentials(dh).ok().map(|c| c.pid);
-            let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
-            let ctx = client
-                .get_data::<crate::state::ClientState>()
-                .and_then(|d| d.security_context.clone());
-            out.push(ipc::ClientInfo {
-                pid,
-                executable: exe.map(|p| p.to_string_lossy().into_owned()),
-                sandboxed: ctx.is_some(),
-                sandbox_engine: ctx.and_then(|c| c.sandbox_engine),
-            });
+            out.push(client_info(dh, &client));
         }
         out
+    }
+}
+
+/// Pid, executable and sandbox of a Wayland client.
+pub fn client_info(
+    dh: &smithay::reexports::wayland_server::DisplayHandle,
+    client: &smithay::reexports::wayland_server::Client,
+) -> ipc::ClientInfo {
+    let pid = client.get_credentials(dh).ok().map(|c| c.pid);
+    let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+    let ctx = client
+        .get_data::<crate::state::ClientState>()
+        .and_then(|d| d.security_context.clone());
+    ipc::ClientInfo {
+        pid,
+        executable: exe.map(|p| p.to_string_lossy().into_owned()),
+        sandboxed: ctx.is_some(),
+        sandbox_engine: ctx.and_then(|c| c.sandbox_engine),
     }
 }
 

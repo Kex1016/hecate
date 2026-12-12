@@ -151,7 +151,8 @@ impl State {
         let export = &mut self.hecate.toplevel_export_state;
         export.frames.retain(|f| f.resource.is_alive());
         export.damage.retain(|(_, id), _| wm.window_by_id(*id).is_some());
-        if export.frames.iter().all(|f| f.copy.is_none()) {
+        // Nothing behind the lock is captured (P1a): copies wait for the unlock.
+        if export.frames.iter().all(|f| f.copy.is_none()) || wm.is_locked() {
             return;
         }
         let mut frames = std::mem::take(&mut self.hecate.toplevel_export_state.frames);

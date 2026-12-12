@@ -523,6 +523,48 @@ fn the_event_stream_says_when_the_session_locks_and_unlocks() {
     assert_eq!(after, Some(false), "unlocked");
 }
 
+/// The next `CaptureSessionsChanged` on an event stream: how many sessions it lists.
+fn next_captures(f: &mut Fixture, events: &mut KeyStream) -> Option<usize> {
+    while let Some(e) = events.next(f) {
+        if let Some(c) = e.get("CaptureSessionsChanged") {
+            return c["sessions"].as_array().map(|a| a.len());
+        }
+    }
+    None
+}
+
+/// P1a: the bar's capture dot follows `CaptureSessionsChanged`, which is in the full state.
+#[test]
+fn the_event_stream_says_who_is_capturing() {
+    let mut f = Fixture::new();
+    if !f.enable_rendering() {
+        return;
+    }
+    f.add_output("headless-1", (400, 300));
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    let mut events = KeyStream::open_request(&mut f, "capture-events", "event_stream");
+    assert_eq!(
+        next_captures(&mut f, &mut events),
+        Some(0),
+        "the full state: none"
+    );
+
+    let o = f.client(id).output("headless-1");
+    let session = f.client(id).state.capture_session_output(&o);
+    f.double_roundtrip(id);
+    // A stream that starts before the first diff may hear the empty list twice.
+    let mut now = next_captures(&mut f, &mut events);
+    while now == Some(0) {
+        now = next_captures(&mut f, &mut events);
+    }
+    assert_eq!(now, Some(1), "one started");
+
+    session.destroy();
+    f.double_roundtrip(id);
+    assert_eq!(next_captures(&mut f, &mut events), Some(0), "it ended");
+}
+
 /// R4 #2: nor the admin password typed into the polkit dialog.
 #[test]
 fn key_stream_reports_nothing_while_an_exclusive_layer_has_the_keyboard() {

@@ -162,6 +162,10 @@ pub enum MsgCommand {
     },
     /// Connected clients
     Clients,
+    /// Who is capturing the screen or a window now
+    CaptureSessions,
+    /// End a capture session (ids from `capture-sessions`)
+    StopCapture { id: u64 },
     /// Globals hecate advertises
     Protocols,
     /// Focus a window
@@ -419,6 +423,10 @@ fn stream(req: Request, pretty: bool) -> anyhow::Result<()> {
                 ),
                 "OutputsChanged" => format!("{} outputs", body["outputs"].as_object().map_or(0, |a| a.len())),
                 "InputActivity" => s(body, "source"),
+                "CaptureSessionsChanged" => format!(
+                    "{} capture sessions",
+                    body["sessions"].as_array().map_or(0, |a| a.len())
+                ),
                 _ => body.to_string(),
             };
             println!("{name}: {summary}");
@@ -831,6 +839,36 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 );
             }
         }),
+        MsgCommand::CaptureSessions => out(request(Request::CaptureSessions)?, &|v| {
+            for c in v.as_array().into_iter().flatten() {
+                let target = match c["target"].as_object().and_then(|t| t.iter().next()) {
+                    Some((kind, body)) => format!(
+                        "{kind} {}",
+                        body.as_object()
+                            .and_then(|b| b.values().next())
+                            .map(|v| v.to_string().trim_matches('"').to_string())
+                            .unwrap_or_default()
+                    ),
+                    None => s(c, "target"),
+                };
+                println!(
+                    "{:<6} {:<24} {:<20} {:<8} {}{}",
+                    s(c, "id"),
+                    s(c, "protocol"),
+                    target,
+                    s(&c["client"], "pid"),
+                    s(&c["client"], "executable"),
+                    if c["cursor"].as_bool() == Some(true) {
+                        "  (cursor)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }),
+        MsgCommand::StopCapture { id } => {
+            request(Request::StopCapture { id })?;
+        }
         MsgCommand::Protocols => out(request(Request::Protocols)?, &|v| {
             for p in v.as_array().into_iter().flatten() {
                 println!("{}", p.as_str().unwrap_or(""));

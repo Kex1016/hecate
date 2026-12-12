@@ -1,11 +1,13 @@
 //! wlr-screencopy-unstable-v1 (grim, wf-recorder, xdg-desktop-portal-wlr, QuickShell).
 //!
-//! Adapted from niri (src/protocols/screencopy.rs), GPL-3.0-or-later.
+//! Adapted from niri (src/protocols/screencopy.rs), GPL-3.0-or-later. Since P1a each manager is
+//! listed in `capture_sessions` while its client copies frames, and `stop_capture` refuses it
+//! further frames.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer, Fourcc};
@@ -36,7 +38,16 @@ fn shm_stride(size: Size<i32, Physical>) -> i32 {
     size.w * 4
 }
 
+/// A manager counts as capturing for this long after its last copy.
+const ACTIVE_FOR: Duration = Duration::from_secs(2);
+
 pub struct ScreencopyQueue {
+    /// For `capture_sessions` / `stop_capture`.
+    id: u64,
+    /// The last copy: when, which output, and whether it was a region.
+    last_copy: Option<(Instant, String, bool)>,
+    /// `stop_capture` ended it: every further frame fails.
+    stopped: bool,
     damage_tracker: OutputDamageTracker,
     /// Frames waiting for the client to call copy or destroy.
     pending_frames: HashSet<ZwlrScreencopyFrameV1>,
@@ -45,8 +56,11 @@ pub struct ScreencopyQueue {
 }
 
 impl ScreencopyQueue {
-    fn new() -> Self {
+    fn new(id: u64) -> Self {
         Self {
+            id,
+            last_copy: None,
+            stopped: false,
             damage_tracker: OutputDamageTracker::new((0, 0), 1.0, Transform::Normal),
             pending_frames: HashSet::new(),
             screencopies: Vec::new(),
@@ -125,6 +139,52 @@ impl ScreencopyManagerState {
         self.cleanup_queues();
     }
 
+    /// Managers whose client copied a frame lately, for `capture_sessions`.
+    pub fn sessions(&self, dh: &DisplayHandle) -> Vec<hecate_ipc::CaptureSession> {
+        let now = Instant::now();
+        self.queues
+            .iter()
+            .filter(|(m, q)| m.is_alive() && !q.stopped)
+            .filter_map(|(manager, q)| {
+                let (at, output, region) = q.last_copy.as_ref()?;
+                if now.duration_since(*at) > ACTIVE_FOR {
+                    return None;
+                }
+                let client = manager.client()?;
+                let target = if *region {
+                    hecate_ipc::CaptureTarget::Region {
+                        output: output.clone(),
+                    }
+                } else {
+                    hecate_ipc::CaptureTarget::Output { name: output.clone() }
+                };
+                Some(hecate_ipc::CaptureSession {
+                    id: q.id,
+                    protocol: hecate_ipc::CaptureProtocol::WlrScreencopy,
+                    target,
+                    cursor: false,
+                    client: crate::ipc::payload::client_info(dh, &client),
+                })
+            })
+            .collect()
+    }
+
+    /// Refuse the manager with this id any further frame. False if there is none.
+    pub fn stop(&mut self, id: u64) -> bool {
+        let Some(queue) = self.queues.values_mut().find(|q| q.id == id && !q.stopped) else {
+            return false;
+        };
+        queue.stopped = true;
+        queue.last_copy = None;
+        // Dropping a queued copy fails it.
+        queue.screencopies.clear();
+        for frame in queue.pending_frames.drain() {
+            frame.failed();
+        }
+        self.cleanup_queues();
+        true
+    }
+
     fn cleanup_queues(&mut self) {
         self.queues
             .retain(|manager, queue| manager.is_alive() || !queue.is_empty());
@@ -141,11 +201,12 @@ impl GlobalDispatch2<ZwlrScreencopyManagerV1, State> for ScreencopyManagerGlobal
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(manager, EmptyData);
+        let id = state.hecate.capture.next_id();
         state
             .hecate
             .screencopy_state
             .queues
-            .insert(manager, ScreencopyQueue::new());
+            .insert(manager, ScreencopyQueue::new(id));
     }
 
     fn can_view(&self, client: &Client) -> bool {
@@ -163,7 +224,20 @@ impl Dispatch2<ZwlrScreencopyManagerV1, State> for EmptyData {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, State>,
     ) {
+        let stopped = state
+            .hecate
+            .screencopy_state
+            .queues
+            .get(manager)
+            .is_some_and(|q| q.stopped);
         let (frame, overlay_cursor, buffer_size, region_loc, output) = match request {
+            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, .. }
+            | zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, .. }
+                if stopped =>
+            {
+                data_init.init(frame, ScreencopyFrameState::Failed).failed();
+                return;
+            }
             zwlr_screencopy_manager_v1::Request::CaptureOutput {
                 frame,
                 overlay_cursor,
@@ -333,6 +407,11 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for ScreencopyFrameState {
             return;
         };
         copied.store(true, Ordering::SeqCst);
+        if let Some(queue) = state.hecate.screencopy_state.queues.get_mut(manager) {
+            let region = info.region_loc != Point::from((0, 0))
+                || info.output.current_mode().map(|m| m.size) != Some(info.buffer_size);
+            queue.last_copy = Some((Instant::now(), info.output.name(), region));
+        }
 
         let screencopy = Screencopy {
             buffer,
