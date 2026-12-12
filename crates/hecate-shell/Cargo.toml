@@ -18,6 +18,8 @@ path = "src/services/gamepad/bin/testpad.rs"
 
 [dependencies]
 hecate-ipc = { path = "../hecate-ipc" }
+# one sampler for the bar's resources window and the system widgets (M1)
+hecate-sysinfo = { path = "../hecate-sysinfo" }
 # the haiiro component kit (N2); N7's panels draw with it
 haiiro-iced = { path = "../haiiro-iced" }
 anyhow.workspace = true

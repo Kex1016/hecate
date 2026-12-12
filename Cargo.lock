@@ -2077,6 +2077,7 @@ dependencies = [
  "gilrs",
  "haiiro-iced",
  "hecate-ipc",
+ "hecate-sysinfo",
  "iced",
  "iced_exwlshell",
  "image",
