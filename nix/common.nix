@@ -20,6 +20,8 @@
   linux-pam,
   # hecate-ocr's runtime (crates/hecate-ocr, through the `ort` crate).
   onnxruntime,
+  # hecate-preview's HEIC/HEIF/AVIF decoding (its `heif` feature).
+  libheif,
 }:
 let
   workspaceFiles = [
@@ -142,6 +144,7 @@ rec {
       buildInputs = commonArgs.buildInputs ++ [
         linux-pam
         onnxruntime
+        libheif
       ];
       cargoExtraArgs = "--locked --workspace";
     };

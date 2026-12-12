@@ -51,7 +51,11 @@ fn fixture() -> (tempfile::TempDir, MimeDb) {
         m.join("magic"),
         magic_file(&[
             (50, "image/png", &[(0, 0, b"\x89PNG", None, 1)]),
-            (60, "application/schema+json", &[(0, 0, b"{", None, 1), (1, 1, b"\"$schema\"", None, 8)]),
+            (
+                60,
+                "application/schema+json",
+                &[(0, 0, b"{", None, 1), (1, 1, b"\"$schema\"", None, 8)],
+            ),
             (40, "application/json", &[(0, 0, b"{", None, 1)]),
             (50, "application/gzip", &[(0, 0, b"\x1f\x8b", None, 1)]),
             (30, "image/x-masked", &[(0, 0, b"\xf0\x0f", Some(b"\xf0\x0f"), 1)]),
@@ -73,7 +77,11 @@ fn fixture() -> (tempfile::TempDir, MimeDb) {
     // A more important directory that drops a type's globs and adds one.
     let user = dir.path().join("user/mime");
     std::fs::create_dir_all(&user).unwrap();
-    std::fs::write(user.join("globs2"), "50:application/x-old:__NOGLOBS__\n50:text/x-mine:*.mine\n").unwrap();
+    std::fs::write(
+        user.join("globs2"),
+        "50:application/x-old:__NOGLOBS__\n50:text/x-mine:*.mine\n",
+    )
+    .unwrap();
     let db = MimeDb::from_dirs(&[user, m]);
     (dir, db)
 }
@@ -88,11 +96,17 @@ fn names() {
     assert_eq!(name(&db, "a.PNG").as_deref(), Some("image/png"));
     assert_eq!(name(&db, "/some/dir/a.png").as_deref(), Some("image/png"));
     // The longest pattern wins at equal weight; the weight wins first.
-    assert_eq!(name(&db, "x.tar.gz").as_deref(), Some("application/x-compressed-tar"));
+    assert_eq!(
+        name(&db, "x.tar.gz").as_deref(),
+        Some("application/x-compressed-tar")
+    );
     assert_eq!(name(&db, "x.gz").as_deref(), Some("application/gzip"));
     assert_eq!(name(&db, "Makefile").as_deref(), Some("text/x-makefile"));
     assert_eq!(name(&db, "makefile.am").as_deref(), Some("text/x-makefile"));
-    assert_eq!(name(&db, "libz.so.1.3").as_deref(), Some("application/x-sharedlib"));
+    assert_eq!(
+        name(&db, "libz.so.1.3").as_deref(),
+        Some("application/x-sharedlib")
+    );
     assert_eq!(name(&db, "README.md").as_deref(), Some("text/x-readme"));
     // Case-sensitive: `.C` is C++, `.c` C.
     assert_eq!(name(&db, "a.C").as_deref(), Some("text/x-c++src"));
@@ -117,13 +131,20 @@ fn json_tie_is_ambiguous_and_magic_decides() {
     assert!(g.ambiguous);
     assert_eq!(g.candidates.len(), 2);
     // xdg-mime's bug: it answered text/plain here. Plain JSON stays JSON.
-    assert_eq!(db.guess(OsStr::new("a.json"), Some(b"{\"a\": 1}")).as_str(), "application/json");
     assert_eq!(
-        db.guess(OsStr::new("a.json"), Some(b"{ \"$schema\": \"x\" }")).as_str(),
+        db.guess(OsStr::new("a.json"), Some(b"{\"a\": 1}")).as_str(),
+        "application/json"
+    );
+    assert_eq!(
+        db.guess(OsStr::new("a.json"), Some(b"{ \"$schema\": \"x\" }"))
+            .as_str(),
         "application/schema+json"
     );
     // Content that magic doesn't know: the first candidate, never text/plain.
-    assert_eq!(db.guess(OsStr::new("a.json"), Some(b"[1, 2]")).as_str(), "application/json");
+    assert_eq!(
+        db.guess(OsStr::new("a.json"), Some(b"[1, 2]")).as_str(),
+        "application/json"
+    );
     // Without content.
     assert_eq!(db.guess(OsStr::new("a.json"), None).as_str(), "application/json");
 }
@@ -134,11 +155,23 @@ fn content() {
     assert_eq!(db.by_content(b"\x89PNG\r\n").unwrap().as_str(), "image/png");
     assert_eq!(db.by_content(b"\xf5\x3f").unwrap().as_str(), "image/x-masked");
     assert!(db.by_content(b"hello").is_none());
-    assert_eq!(db.guess(OsStr::new("noext"), Some(b"\x1f\x8b\x08")).as_str(), "application/gzip");
-    assert_eq!(db.guess(OsStr::new("noext"), Some(b"plain words\n")).as_str(), "text/plain");
-    assert_eq!(db.guess(OsStr::new("noext"), Some(b"\0\x01\x02")).as_str(), OCTET_STREAM);
+    assert_eq!(
+        db.guess(OsStr::new("noext"), Some(b"\x1f\x8b\x08")).as_str(),
+        "application/gzip"
+    );
+    assert_eq!(
+        db.guess(OsStr::new("noext"), Some(b"plain words\n")).as_str(),
+        "text/plain"
+    );
+    assert_eq!(
+        db.guess(OsStr::new("noext"), Some(b"\0\x01\x02")).as_str(),
+        OCTET_STREAM
+    );
     // An unambiguous name wins over content.
-    assert_eq!(db.guess(OsStr::new("a.png"), Some(b"\x1f\x8b")).as_str(), "image/png");
+    assert_eq!(
+        db.guess(OsStr::new("a.png"), Some(b"\x1f\x8b")).as_str(),
+        "image/png"
+    );
     assert!(db.sniff_len() >= 10);
 }
 
@@ -158,8 +191,14 @@ fn hierarchy_icons_comments() {
     assert_eq!(db.generic_icon(&m("image/png")), "image-x-generic");
     assert_eq!(db.generic_icon(&m("application/json")), "text-x-script");
     assert_eq!(db.comment(&m("image/png"), None).as_deref(), Some("PNG image"));
-    assert_eq!(db.comment(&m("image/png"), Some("de")).as_deref(), Some("PNG-Bild"));
-    assert_eq!(db.comment(&m("image/png"), Some("fr")).as_deref(), Some("PNG image"));
+    assert_eq!(
+        db.comment(&m("image/png"), Some("de")).as_deref(),
+        Some("PNG-Bild")
+    );
+    assert_eq!(
+        db.comment(&m("image/png"), Some("fr")).as_deref(),
+        Some("PNG image")
+    );
 }
 
 #[test]
@@ -171,7 +210,9 @@ fn shared_between_threads() {
 /// The real shared-mime-info, when the environment points at one (`MIME_DIR`).
 #[test]
 fn system_database() {
-    let Some(dir) = std::env::var_os("MIME_DIR") else { return };
+    let Some(dir) = std::env::var_os("MIME_DIR") else {
+        return;
+    };
     let t = std::time::Instant::now();
     let db = MimeDb::from_dirs(&[PathBuf::from(dir)]);
     eprintln!("loaded {db:?} in {:?}", t.elapsed());
@@ -190,7 +231,14 @@ fn system_database() {
         Some("PNG image")
     );
     // 10,000 names in well under F0's 400 ms.
-    let names: Vec<String> = (0..10_000).map(|i| format!("file-{i}.{}", ["rs", "png", "json", "tar.gz", "txt", "nix", "c", "md"][i % 8])).collect();
+    let names: Vec<String> = (0..10_000)
+        .map(|i| {
+            format!(
+                "file-{i}.{}",
+                ["rs", "png", "json", "tar.gz", "txt", "nix", "c", "md"][i % 8]
+            )
+        })
+        .collect();
     let t = std::time::Instant::now();
     for n in &names {
         std::hint::black_box(db.by_name(OsStr::new(n)));

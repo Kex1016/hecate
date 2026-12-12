@@ -13,7 +13,14 @@ pub struct Pattern {
 
 impl Pattern {
     pub fn new(pattern: &[u8], cs: bool) -> Self {
-        Pattern { pat: if cs { pattern.to_vec() } else { pattern.to_ascii_lowercase() }, cs }
+        Pattern {
+            pat: if cs {
+                pattern.to_vec()
+            } else {
+                pattern.to_ascii_lowercase()
+            },
+            cs,
+        }
     }
 
     /// `name` as given and lowercased (computed once by the caller for every pattern).

@@ -18,7 +18,9 @@ impl MagicRule {
         let n = self.value.len();
         (0..self.range.max(1)).any(|d| {
             let at = self.offset + d;
-            let Some(window) = data.get(at..at + n) else { return false };
+            let Some(window) = data.get(at..at + n) else {
+                return false;
+            };
             match &self.mask {
                 None => window == self.value.as_slice(),
                 Some(mask) => window
@@ -107,7 +109,11 @@ pub fn parse(data: &[u8]) -> Result<Vec<Match>, Error> {
         while p.i < data.len() && data[p.i] != b'[' {
             rules.push(p.rule()?);
         }
-        out.push(Match { priority: priority as u32, mime, rules });
+        out.push(Match {
+            priority: priority as u32,
+            mime,
+            rules,
+        });
     }
     Ok(out)
 }
@@ -139,16 +145,27 @@ impl Parser<'_> {
             .ok_or(Error::Syntax(start))
     }
     fn bytes(&mut self, n: usize) -> Result<Vec<u8>, Error> {
-        let v = self.d.get(self.i..self.i + n).ok_or(Error::Syntax(self.i))?.to_vec();
+        let v = self
+            .d
+            .get(self.i..self.i + n)
+            .ok_or(Error::Syntax(self.i))?
+            .to_vec();
         self.i += n;
         Ok(v)
     }
     fn rule(&mut self) -> Result<MagicRule, Error> {
-        let indent = if self.peek()? == b'>' { 0 } else { self.number()? as u32 };
+        let indent = if self.peek()? == b'>' {
+            0
+        } else {
+            self.number()? as u32
+        };
         self.expect(b'>')?;
         let offset = self.number()?;
         self.expect(b'=')?;
-        let len = u16::from_be_bytes([self.peek()?, *self.d.get(self.i + 1).ok_or(Error::Syntax(self.i))?]) as usize;
+        let len = u16::from_be_bytes([
+            self.peek()?,
+            *self.d.get(self.i + 1).ok_or(Error::Syntax(self.i))?,
+        ]) as usize;
         self.i += 2;
         let mut value = self.bytes(len)?;
         let mut mask = None;
@@ -186,6 +203,12 @@ impl Parser<'_> {
                 }
             }
         }
-        Ok(MagicRule { indent, offset, value, mask, range })
+        Ok(MagicRule {
+            indent,
+            offset,
+            value,
+            mask,
+            range,
+        })
     }
 }

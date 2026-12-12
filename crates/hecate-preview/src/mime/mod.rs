@@ -218,20 +218,30 @@ impl MimeDb {
                 continue;
             };
             let flags = parts.next().unwrap_or(b"");
-            let Ok(mime) = std::str::from_utf8(mime) else { continue };
+            let Ok(mime) = std::str::from_utf8(mime) else {
+                continue;
+            };
             let mime = Mime::new(mime);
             if pattern == b"__NOGLOBS__" {
                 self.remove_globs(&mime);
                 continue;
             }
-            let weight = std::str::from_utf8(weight).ok().and_then(|w| w.parse().ok()).unwrap_or(50);
+            let weight = std::str::from_utf8(weight)
+                .ok()
+                .and_then(|w| w.parse().ok())
+                .unwrap_or(50);
             let cs = flags.split(|&b| b == b',').any(|f| f == b"cs");
             self.add_glob(pattern, mime, weight, cs);
         }
     }
 
     fn remove_globs(&mut self, mime: &Mime) {
-        for map in [&mut self.literal, &mut self.literal_cs, &mut self.ext, &mut self.ext_cs] {
+        for map in [
+            &mut self.literal,
+            &mut self.literal_cs,
+            &mut self.ext,
+            &mut self.ext_cs,
+        ] {
             for v in map.values_mut() {
                 v.retain(|e| &e.mime != mime);
             }
@@ -240,16 +250,27 @@ impl MimeDb {
     }
 
     fn add_glob(&mut self, pattern: &[u8], mime: Mime, weight: u32, cs: bool) {
-        let entry = GlobEntry { mime, weight, len: pattern.len() };
+        let entry = GlobEntry {
+            mime,
+            weight,
+            len: pattern.len(),
+        };
         let key = |p: &[u8]| if cs { p.to_vec() } else { p.to_ascii_lowercase() };
         let push = |map: &mut HashMap<Vec<u8>, Vec<GlobEntry>>, k: Vec<u8>, e: GlobEntry| {
             let v = map.entry(k).or_default();
-            if !v.iter().any(|x| x.mime == e.mime && x.weight == e.weight && x.len == e.len) {
+            if !v
+                .iter()
+                .any(|x| x.mime == e.mime && x.weight == e.weight && x.len == e.len)
+            {
                 v.push(e);
             }
         };
         if !glob::has_wildcards(pattern) {
-            let map = if cs { &mut self.literal_cs } else { &mut self.literal };
+            let map = if cs {
+                &mut self.literal_cs
+            } else {
+                &mut self.literal
+            };
             push(map, key(pattern), entry);
         } else if let Some(suffix) = pattern.strip_prefix(b"*.")
             && !glob::has_wildcards(suffix)
@@ -299,7 +320,10 @@ impl MimeDb {
 
     /// The type magic finds in `data` (the start of a file), if any rule matches.
     pub fn by_content(&self, data: &[u8]) -> Option<Mime> {
-        self.magic.iter().find(|m| m.matches(data)).map(|m| m.mime.clone())
+        self.magic
+            .iter()
+            .find(|m| m.matches(data))
+            .map(|m| m.mime.clone())
     }
 
     /// Every type magic finds at the highest priority that matches (for ties).
@@ -351,7 +375,11 @@ impl MimeDb {
         if let Some(g) = by_name {
             return self.unalias(&g.mime);
         }
-        if looks_like_text(data) { Mime::new(TEXT_PLAIN) } else { Mime::new(OCTET_STREAM) }
+        if looks_like_text(data) {
+            Mime::new(TEXT_PLAIN)
+        } else {
+            Mime::new(OCTET_STREAM)
+        }
     }
 
     /// Read the start of `path` and [`Self::guess`] its type. Directories are
@@ -375,7 +403,10 @@ impl MimeDb {
     pub fn parents(&self, mime: &Mime) -> Vec<Mime> {
         let mime = self.unalias(mime);
         let mut out = self.parents.get(&mime).cloned().unwrap_or_default();
-        if mime.media() == "text" && mime.as_str() != TEXT_PLAIN && !out.iter().any(|m| m.as_str() == TEXT_PLAIN) {
+        if mime.media() == "text"
+            && mime.as_str() != TEXT_PLAIN
+            && !out.iter().any(|m| m.as_str() == TEXT_PLAIN)
+        {
             out.push(Mime::new(TEXT_PLAIN));
         }
         if mime.media() != "inode" && mime.as_str() != OCTET_STREAM && out.is_empty() {
@@ -407,7 +438,10 @@ impl MimeDb {
     /// The icon name for a type (`image-png`, or the `icons` file's entry).
     pub fn icon(&self, mime: &Mime) -> String {
         let mime = self.unalias(mime);
-        self.icons.get(&mime).cloned().unwrap_or_else(|| mime.as_str().replace('/', "-"))
+        self.icons
+            .get(&mime)
+            .cloned()
+            .unwrap_or_else(|| mime.as_str().replace('/', "-"))
     }
 
     /// The generic icon name (`image-x-generic`).
@@ -458,7 +492,11 @@ fn best(found: Vec<&GlobEntry>) -> Option<Guess> {
             candidates.push(e.mime.clone());
         }
     }
-    Some(Guess { mime: candidates[0].clone(), ambiguous: candidates.len() > 1, candidates })
+    Some(Guess {
+        mime: candidates[0].clone(),
+        ambiguous: candidates.len() > 1,
+        candidates,
+    })
 }
 
 fn pairs(s: &str, sep: char) -> impl Iterator<Item = (&str, &str)> {
@@ -480,7 +518,9 @@ pub fn read_head(path: &Path, n: usize) -> Option<Vec<u8>> {
 /// The spec's fallback: no NUL and no other control bytes in the first 128 bytes (UTF-8 is fine).
 pub fn looks_like_text(data: &[u8]) -> bool {
     let head = &data[..data.len().min(128)];
-    !head.iter().any(|&b| b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c | 0x1b))
+    !head
+        .iter()
+        .any(|&b| b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c | 0x1b))
 }
 
 fn comment_from_xml(xml: &str, lang: Option<&str>) -> Option<String> {
@@ -492,7 +532,9 @@ fn comment_from_xml(xml: &str, lang: Option<&str>) -> Option<String> {
         let Some(gt) = rest.find('>') else { break };
         let attrs = &rest[..gt];
         let body_start = gt + 1;
-        let Some(end) = rest[body_start..].find("</comment>") else { break };
+        let Some(end) = rest[body_start..].find("</comment>") else {
+            break;
+        };
         let text = unescape(&rest[body_start..body_start + end]);
         rest = &rest[body_start + end..];
         let attr_lang = attrs
