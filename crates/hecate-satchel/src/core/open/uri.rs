@@ -9,10 +9,10 @@ fn unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
 }
 
-/// `file:///home/u/a%20b` for an absolute path.
-pub fn path_to_uri(path: &Path) -> String {
-    let mut out = String::from("file://");
-    for &b in path.as_os_str().as_bytes() {
+/// Percent-encodes bytes, keeping `/`: a name that isn't UTF-8 becomes plain ASCII.
+pub fn encode_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
         if unreserved(b) {
             out.push(b as char);
         } else {
@@ -20,6 +20,11 @@ pub fn path_to_uri(path: &Path) -> String {
         }
     }
     out
+}
+
+/// `file:///home/u/a%20b` for an absolute path.
+pub fn path_to_uri(path: &Path) -> String {
+    format!("file://{}", encode_bytes(path.as_os_str().as_bytes()))
 }
 
 /// The path of a `file://` URI (host empty or `localhost`), or `None` for any other scheme or

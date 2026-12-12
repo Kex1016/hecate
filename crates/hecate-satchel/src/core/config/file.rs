@@ -6,7 +6,7 @@ use serde::Deserialize;
 macro_rules! name_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $text:literal),+ $(,)? }) => {
         $(#[$m])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
         pub enum $name {
             $(#[serde(rename = $text)] $var),+
         }
