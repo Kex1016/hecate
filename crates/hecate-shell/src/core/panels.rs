@@ -29,6 +29,14 @@ pub const PANELS: &[PanelName] = &[
     p("share", "the screen-share picker"),
     p("quick", "the quick panel (sidebar)"),
     p("launcher", "the launcher"),
+    p(
+        "reliquary",
+        "the clipboard history (Mod+V); it also runs the clipboard service",
+    ),
+    p(
+        "devices",
+        "removable drives: the mounted toast, the list and the LUKS passphrase dialog; it also runs the udisks service",
+    ),
     p("claudeSessions", "Claude sessions and the permission bridge"),
     p("claudeAsk", "the Claude ask panel"),
     p("claudeFailToast", "the failed-command toast"),

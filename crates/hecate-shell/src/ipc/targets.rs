@@ -104,9 +104,19 @@ pub const TARGETS: &[Target] = &[
         functions: OPEN_CLOSE,
     },
     Target {
+        name: "clipboard",
+        panel: Some("reliquary"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
         name: "cliphistService",
         panel: Some("launcher"),
         functions: &[f("update")],
+    },
+    Target {
+        name: "devices",
+        panel: Some("devices"),
+        functions: OPEN_CLOSE,
     },
     Target {
         name: "equalizer",

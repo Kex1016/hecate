@@ -50,7 +50,10 @@ pub enum Message {
     /// The close frames have played.
     Closed,
     Apps(Arc<Vec<App>>),
-    Clips(Vec<String>),
+    /// The clipboard history's entries in the launcher's list format, and the pinned ones.
+    Clips(Vec<String>, Vec<(String, String)>),
+    /// The clipboard service's state changed while the clipboard list is open.
+    ClipState(Arc<crate::services::clipboard::State>),
     Contacts(Arc<Vec<crate::services::apple::contacts::Contact>>),
     /// The pause after typing is over.
     Typed(u64),
@@ -108,15 +111,6 @@ impl Launcher {
         self.inputs.engine_base_url = c.search.engine_base_url.clone();
         self.inputs.excluded_sites = c.search.excluded_sites.clone();
         self.inputs.claude_ready = c.claude.enable;
-        self.inputs.pins = c
-            .search
-            .clipboard_pins
-            .iter()
-            .map(|p| {
-                let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-                (s("id"), s("text"))
-            })
-            .collect();
     }
 
     /// Opens with `query`, or closes when the same mode is asked for again.
@@ -288,8 +282,14 @@ impl Launcher {
             Act::Terminal(t) => apps::in_terminal(terminal, t),
             Act::Copy(t) => common::copy_text(t),
             Act::Clip(entry) => {
-                apps::sh_args("printf '%s' \"$1\" | cliphist decode | wl-copy", &[entry]);
-                type_into_focused(None);
+                // Reliquary's service puts it back on the clipboard; `clipboard.paste` also
+                // sends Ctrl+V to the window that had the focus (plan part 4).
+                if let Some(id) = sources::clip_number_id(entry) {
+                    send_clip(crate::services::clipboard::Command::Select(id));
+                    if ctx.config.clipboard.paste {
+                        type_into_focused(None);
+                    }
+                }
             }
             Act::Emoji { glyph, name } => {
                 common::copy_text(glyph);
@@ -344,7 +344,12 @@ impl Launcher {
                 }
             }
             Key::Named(Named::Delete) if self.mode() == Mode::Clipboard => match current.map(|r| r.act) {
-                Some(Act::Clip(entry)) => delete_clip(entry),
+                Some(Act::Clip(entry)) => {
+                    if let Some(id) = sources::clip_number_id(&entry) {
+                        send_clip(crate::services::clipboard::Command::Delete(id));
+                    }
+                    Task::none()
+                }
                 _ => Task::none(),
             },
             _ if captured => Task::none(),
@@ -395,28 +400,12 @@ impl Launcher {
         unfocus_field()
     }
 
+    /// Pin or unpin the entry in the clipboard service (Reliquary's pins are the same ones).
     fn toggle_pin(&mut self, entry: &str) {
-        let mut pins = self.inputs.pins.clone();
-        match sources::pin_index(&pins, entry) {
-            Some(i) => {
-                pins.remove(i);
-            }
-            None => pins.push((
-                sources::clip_id(entry).to_owned(),
-                if sources::clip_image(entry).is_some() {
-                    String::new()
-                } else {
-                    sources::clip_text(entry).to_owned()
-                },
-            )),
+        if let Some(id) = sources::clip_number_id(entry) {
+            let pinned = sources::is_pinned(&self.inputs.pins, entry);
+            send_clip(crate::services::clipboard::Command::Pin(id, !pinned));
         }
-        self.inputs.pins = pins.clone();
-        let value = serde_json::Value::Array(
-            pins.into_iter()
-                .map(|(id, text)| serde_json::json!({ "id": id, "text": text }))
-                .collect(),
-        );
-        common::set_config("search.clipboardPins", value);
     }
 
     fn input(&mut self, text: String) -> Task<Message> {
@@ -494,10 +483,22 @@ fn load_apps() -> Task<Message> {
     )
 }
 
+/// The clipboard history as the list shows it: from Reliquary's service, when it is running.
 fn load_clips() -> Task<Message> {
-    Task::perform(output(vec!["cliphist".into(), "list".into()]), |out| {
-        Message::Clips(out.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect())
-    })
+    let (clips, pins) = crate::services::Handle::<crate::services::clipboard::Clipboard>::is_running()
+        .then(|| crate::services::Handle::<crate::services::clipboard::Clipboard>::get().state())
+        .map(|state| sources::clips_from_state(&state))
+        .unwrap_or_default();
+    Task::done(Message::Clips(clips, pins))
+}
+
+/// A command for the clipboard service, if it is running (it isn't before hecate has said
+/// whether the session is locked; nothing to change then).
+fn send_clip(command: crate::services::clipboard::Command) {
+    use crate::services::{Handle, clipboard::Clipboard};
+    if Handle::<Clipboard>::is_running() {
+        Handle::<Clipboard>::get().send(command);
+    }
 }
 
 fn load_contacts() -> Task<Message> {
@@ -507,22 +508,8 @@ fn load_contacts() -> Task<Message> {
     )
 }
 
-fn delete_clip(entry: String) -> Task<Message> {
-    Task::perform(
-        output(vec![
-            "bash".into(),
-            "-c".into(),
-            "printf '%s\\n' \"$1\" | cliphist delete".into(),
-            "_".into(),
-            entry,
-        ]),
-        |_| (),
-    )
-    .then(|_| load_clips())
-}
-
 /// Types into the window that had focus once the launcher has gone: `text`, or Ctrl+V.
-fn type_into_focused(text: Option<&str>) {
+pub(crate) fn type_into_focused(text: Option<&str>) {
     match text {
         None => apps::sh(
             "sleep 0.2; if command -v wtype >/dev/null; then wtype -M ctrl -k v -m ctrl; \
@@ -712,8 +699,15 @@ impl Panel for Launcher {
                 self.inputs.contacts = list;
                 Task::none()
             }
-            Message::Clips(clips) => {
+            Message::Clips(clips, pins) => {
                 self.inputs.clips = clips;
+                self.inputs.pins = pins;
+                Task::none()
+            }
+            Message::ClipState(state) => {
+                let (clips, pins) = sources::clips_from_state(&state);
+                self.inputs.clips = clips;
+                self.inputs.pins = pins;
                 Task::none()
             }
             Message::Typed(g) if g == self.generation => self.start_async(),
@@ -768,8 +762,19 @@ impl Panel for Launcher {
             pp::watch(ctx).map(Message::Gamepad),
             pp::input(ctx, self.open).map(Message::Pad),
         ]);
+        // The clipboard list follows the history while it is open. The service is only joined
+        // once it runs (Reliquary starts it after the lock state is known), never started here.
+        let clips = if self.open
+            && self.mode() == Mode::Clipboard
+            && crate::core::services_may_start(&ctx.compositor)
+            && crate::services::Handle::<crate::services::clipboard::Clipboard>::is_running()
+        {
+            crate::services::watch::<crate::services::clipboard::Clipboard>(ctx).map(Message::ClipState)
+        } else {
+            Subscription::none()
+        };
         if self.open {
-            Subscription::batch([gamepad, self.pad.subscription().map(Message::PadTick)])
+            Subscription::batch([gamepad, clips, self.pad.subscription().map(Message::PadTick)])
         } else {
             gamepad
         }
@@ -790,7 +795,8 @@ impl Panel for Launcher {
     fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
         if call.target() == "cliphistService" {
             // `Cliphist.qml`'s `update`: read the history again (the clipboard mode reads it
-            // each time it opens; this is for a list already showing)
+            // each time it opens; this is for a list already showing). It now comes from
+            // Reliquary's service, which the list follows by itself.
             return match call.function() {
                 "update" => Answer::ok(load_clips()),
                 _ => Answer::Pass,
@@ -810,7 +816,7 @@ impl Panel for Launcher {
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
-        &["searchToggle", "overviewClipboardToggle", "overviewEmojiToggle"]
+        &["searchToggle", "overviewEmojiToggle"]
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, _: &Ctx) -> Task<Message> {
@@ -819,7 +825,6 @@ impl Panel for Launcher {
         }
         match name {
             "searchToggle" => self.toggle(),
-            "overviewClipboardToggle" => self.open_in(Mode::Clipboard),
             "overviewEmojiToggle" => self.open_in(Mode::Emoji),
             _ => Task::none(),
         }

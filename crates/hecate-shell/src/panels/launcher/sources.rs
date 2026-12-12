@@ -1,5 +1,5 @@
 //! What the launcher lists for a query: `LauncherSearch.qml`'s groups, as plain rows. The
-//! slow sources (qalc, trans, file search, cliphist) run as processes in the panel; their last
+//! slow sources (qalc, trans, file search) run as processes in the panel; their last
 //! answers come in through [`Inputs`].
 
 use std::sync::{Arc, LazyLock};
@@ -23,7 +23,7 @@ pub enum Act {
     Sh(String),
     /// Put text on the clipboard.
     Copy(String),
-    /// A cliphist line: decode it onto the clipboard and paste it into the focused window.
+    /// A history entry (`<id>\t<text>`): put it back on the clipboard through the service.
     Clip(String),
     /// Copy the glyph and type it into the focused window (Shift+Enter only copies).
     Emoji { glyph: String, name: String },
@@ -116,9 +116,9 @@ pub struct Inputs {
     pub apps: Arc<Vec<App>>,
     pub searchable: Arc<Vec<Searchable>>,
     pub aliases: Aliases,
-    /// `cliphist list`, newest first.
+    /// The clipboard history, newest first (`<id>\t<text>`, from Reliquary's service).
     pub clips: Vec<String>,
-    /// `search.clipboardPins`: `(id, text)`.
+    /// The pinned entries: `(id, text)`.
     pub pins: Vec<(String, String)>,
     pub recent_emoji: Vec<(String, String)>,
     /// `(expression, result)` of the last qalc run.
@@ -199,7 +199,7 @@ pub fn fuzzy<'a, T>(items: &'a [T], q: &str, text: impl Fn(&T) -> &str) -> Vec<&
     scored.into_iter().map(|(_, _, t)| t).collect()
 }
 
-/// A cliphist line: `<id>\t<text>`.
+/// A history line: `<id>\t<text>`.
 pub fn clip_id(entry: &str) -> &str {
     entry.split('\t').next().unwrap_or("")
 }
@@ -227,6 +227,44 @@ pub fn clip_image(entry: &str) -> Option<String> {
             .trim()
             .to_owned(),
     )
+}
+
+/// The id of a clipboard entry in the list format (`<id>\t<text>`), as the service numbers it.
+pub fn clip_number_id(entry: &str) -> Option<u64> {
+    clip_id(entry).parse().ok()
+}
+
+/// The clipboard service's entries in the list's format (`<id>\t<text>`; a picture's text is
+/// cliphist's `[[ binary data <size> <type> <w>x<h> ]]`, which the list turns into a picture
+/// row), newest first, and its pins as `(id, text)`.
+pub fn clips_from_state(state: &crate::services::clipboard::State) -> (Vec<String>, Vec<(String, String)>) {
+    use crate::services::clipboard::store::Kind;
+    let mut clips = Vec::new();
+    let mut pins = Vec::new();
+    for e in &state.entries {
+        let text = match e.kind {
+            Kind::Image => {
+                let kind = e.mime.rsplit('/').next().unwrap_or("png");
+                match e.dimensions {
+                    Some((w, h)) => format!("[[ binary data {} bytes {kind} {w}x{h} ]]", e.size),
+                    None => format!("[[ binary data {} bytes {kind} 0x0 ]]", e.size),
+                }
+            }
+            _ => e.preview.clone(),
+        };
+        if e.pinned {
+            pins.push((
+                e.id.to_string(),
+                if e.kind == Kind::Image {
+                    String::new()
+                } else {
+                    text.clone()
+                },
+            ));
+        }
+        clips.push(format!("{}\t{text}", e.id));
+    }
+    (clips, pins)
 }
 
 pub fn is_pinned(pins: &[(String, String)], entry: &str) -> bool {

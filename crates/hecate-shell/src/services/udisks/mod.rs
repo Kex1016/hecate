@@ -20,8 +20,8 @@
 //! - **Notices**: what the toast says is in [`State::notices`], oldest first with growing ids;
 //!   a panel shows the ones past the id it last showed.
 //!
-//! Phones (MTP) and network shares stay with gvfs. `mounts.never` is read from the shell
-//! config's `mounts` object, which the typed config doesn't name yet.
+//! Phones (MTP) and network shares stay with gvfs. `mounts.never` is the shell config's list of
+//! volume UUIDs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -169,17 +169,17 @@ pub fn set_locked(on: bool) {
 /// `mounts.never`: volume UUIDs that are never mounted by themselves.
 pub fn never_from_config(config: &Config) -> Vec<String> {
     config
-        .extra
-        .get("mounts")
-        .and_then(|m| m.get("never"))
-        .and_then(|n| n.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim().to_lowercase()))
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+        .mounts
+        .never
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Whether the session is locked as far as the service knows.
+pub fn is_locked() -> bool {
+    LOCKED.load(Ordering::SeqCst)
 }
 
 pub struct Udisks;

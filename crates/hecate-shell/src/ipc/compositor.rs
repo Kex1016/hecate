@@ -36,6 +36,10 @@ pub struct State {
     pub overview_open: bool,
     /// The session is locked, by this shell or any other locker (hecate's `LockChanged`).
     pub session_locked: bool,
+    /// hecate has said whether the session is locked (its first `LockChanged`, which opens
+    /// every event stream). Until then `session_locked` is a guess: a service that must not run
+    /// under the lock waits for it (the clipboard history, auto-mounting).
+    pub lock_known: bool,
 }
 
 impl State {
@@ -92,7 +96,10 @@ impl State {
                 }
             }
             Event::OverviewChanged { open } => self.overview_open = *open,
-            Event::LockChanged { locked } => self.session_locked = *locked,
+            Event::LockChanged { locked } => {
+                self.session_locked = *locked;
+                self.lock_known = true;
+            }
             Event::KeyboardLayoutsChanged { .. }
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }

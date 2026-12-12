@@ -103,6 +103,34 @@ section! {
         greeter: Greeter = Greeter::default(),
         // ── gamepad ──
         gamepad: Gamepad = Gamepad::default(),
+        // ── portal services (S1, S2) ──
+        /// Reliquary: the clipboard history.
+        clipboard: Clipboard = Clipboard::default(),
+        /// Removable drives.
+        mounts: Mounts = Mounts::default(),
+    }
+}
+
+section! {
+    /// Reliquary's history (`clipboard`).
+    pub struct Clipboard {
+        /// Entries kept; pinned ones don't count.
+        max: u32 = 200,
+        /// Days an unpinned entry stays.
+        days: u32 = 7,
+        /// App ids (parts of them) whose copies are never kept; a list here replaces the
+        /// built-in password managers.
+        ignore: Vec<String> = crate::services::clipboard::default_ignore(),
+        /// Enter in Reliquary also sends Ctrl+V to the window that had the focus.
+        paste: bool = false,
+    }
+}
+
+section! {
+    /// Removable drives (`mounts`).
+    pub struct Mounts {
+        /// Volume UUIDs that are never mounted by themselves (any case).
+        never: Vec<String> = Vec::new(),
     }
 }
 

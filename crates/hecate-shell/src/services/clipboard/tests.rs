@@ -275,7 +275,7 @@ fn text_goes_back_under_every_alias() {
 }
 
 #[test]
-fn settings_come_from_the_clipboard_object() {
+fn settings_come_from_the_clipboard_section() {
     let mut c = Config::default();
     assert_eq!(
         Settings::from_config(&c),
@@ -284,20 +284,18 @@ fn settings_come_from_the_clipboard_object() {
             ignore: default_ignore(),
         }
     );
-    c.extra.insert(
-        "clipboard".into(),
-        json!({ "max": 50, "days": 30.0, "ignore": ["foo"], "paste": true }),
-    );
+    c.clipboard.max = 50;
+    c.clipboard.days = 30;
+    c.clipboard.ignore = strings(&["foo"]);
     let s = Settings::from_config(&c);
     assert_eq!(s.limits, Limits { max: 50, days: 30 });
     assert_eq!(s.ignore, strings(&["foo"]));
-    c.extra.insert(
-        "clipboard".into(),
-        json!({ "max": 0, "days": "many", "ignore": [] }),
-    );
+    c.clipboard.max = 0;
+    c.clipboard.days = 0;
+    c.clipboard.ignore = vec![];
     let s = Settings::from_config(&c);
     assert_eq!(s.limits.max, 1, "at least one entry");
-    assert_eq!(s.limits.days, 7, "a bad value is the default");
+    assert_eq!(s.limits.days, 1, "at least a day");
     assert!(s.ignore.is_empty(), "an empty list ignores nothing");
 }
 
@@ -386,10 +384,8 @@ async fn keeps_the_history() {
         return;
     }
     let mut config = Config::default();
-    config.extra.insert(
-        "clipboard".into(),
-        json!({ "max": 4, "days": 7, "ignore": ["zzz"] }),
-    );
+    config.clipboard.max = 4;
+    config.clipboard.ignore = strings(&["zzz"]);
     configure(&Arc::new(config));
 
     let h = Handle::<Clipboard>::get();
