@@ -38,6 +38,15 @@ pub fn answer(id: &str, answer: Value) {
 /// Answers given since the core last looked.
 static ANSWERS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
 
+/// Take the answer a panel gave to `id` (panel tests; ids must be unique across tests, which
+/// run in parallel on the one static).
+#[cfg(test)]
+pub fn take_answer(id: &str) -> Option<Value> {
+    let mut answers = ANSWERS.lock().unwrap();
+    let at = answers.iter().position(|(i, _)| i == id)?;
+    Some(answers.remove(at).1)
+}
+
 fn take_answers() -> Vec<(String, Value)> {
     std::mem::take(&mut *ANSWERS.lock().unwrap())
 }
