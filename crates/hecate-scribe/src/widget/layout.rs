@@ -119,24 +119,37 @@ impl LineLayout {
         self.cells.last().map_or(0, |c| c.ch)
     }
 
-    /// Splits the line into rows of at most `cols` columns, at grapheme boundaries. Each row is
-    /// a range of cell indexes; an empty line is one empty row.
+    /// Splits the line into rows of at most `cols` columns, after the last blank that fits
+    /// (a word too long for a row is split between graphemes). Each row is a range of cell
+    /// indexes; an empty line is one empty row.
     pub fn rows(&self, cols: usize) -> Vec<std::ops::Range<usize>> {
         let cols = cols.max(1);
-        let mut rows = Vec::new();
-        let (mut start, mut used) = (0, 0);
-        for (i, c) in self.cells.iter().enumerate() {
-            let w = if c.kind == Kind::Tab {
+        let w = |c: &Cell| {
+            if c.kind == Kind::Tab {
                 c.width.min(cols)
             } else {
                 c.width
-            };
-            if used + w > cols && i > start {
-                rows.push(start..i);
-                start = i;
-                used = 0;
             }
-            used += w;
+        };
+        let mut rows = Vec::new();
+        let (mut start, mut used) = (0, 0);
+        let mut blank: Option<usize> = None;
+        for (i, c) in self.cells.iter().enumerate() {
+            if used + w(c) > cols && i > start {
+                let at = match blank {
+                    // Not at a blank itself: blanks at the end of a row stay on it.
+                    Some(b) if b + 1 < i && !matches!(c.kind, Kind::Space | Kind::Tab) => b + 1,
+                    _ => i,
+                };
+                rows.push(start..at);
+                start = at;
+                used = self.cells[at..i].iter().map(w).sum();
+                blank = None;
+            }
+            if matches!(c.kind, Kind::Space | Kind::Tab) {
+                blank = Some(i);
+            }
+            used += w(c);
         }
         rows.push(start..self.cells.len());
         rows
@@ -171,10 +184,16 @@ mod tests {
     }
 
     #[test]
-    fn rows_wrap_at_graphemes() {
+    fn rows_wrap_after_blanks_and_split_long_words() {
         let l = LineLayout::new("abcd灰ef", 5);
         assert_eq!(l.rows(5), vec![0..4, 4..7]);
         assert_eq!(LineLayout::new("", 4).rows(10), vec![0..0]);
+        // "one two three": the row ends after the blank, not inside "three".
+        let l = LineLayout::new("one two three", 4);
+        assert_eq!(l.rows(10), vec![0..8, 8..13]);
+        // A blank right at the edge starts the next row.
+        let l = LineLayout::new("abcdef    gh", 4);
+        assert_eq!(l.rows(6), vec![0..6, 6..12]);
     }
 
     #[test]

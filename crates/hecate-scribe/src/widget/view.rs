@@ -18,7 +18,7 @@ use haiiro_iced::iced::advanced::renderer::{self, Renderer as _};
 use haiiro_iced::iced::advanced::widget::{Tree, Widget, tree};
 use haiiro_iced::iced::advanced::{Clipboard, Layout, Shell};
 use haiiro_iced::iced::{Color, Element, Event, Length, Point, Rectangle, Size, keyboard, mouse, window};
-use haiiro_iced::tokens::{self, Ink, alpha, hex, palette};
+use haiiro_iced::tokens::{self, Ink, hex, palette};
 
 use super::editor::{Editor, Input, MarkKind, Mode, Row};
 use super::keys::{self, Whitespace};
@@ -315,6 +315,14 @@ impl<'a, M> Widget<M, haiiro_iced::iced::Theme, Renderer> for Scribe<'a, M> {
     }
 }
 
+/// `ink` at `a` over surface, mixed in sRGB as the boards' CSS does (iced blends in linear
+/// light, which makes a translucent tint come out much stronger).
+fn mix(ink: u32, a: f32) -> Color {
+    let ch = |v: u32, shift: u32| ((v >> shift) & 0xff) as f32;
+    let m = |shift| (ch(ink, shift) * a + ch(palette::SURFACE, shift) * (1. - a)).round() as u32;
+    hex(m(16) << 16 | m(8) << 8 | m(0))
+}
+
 /// A row's colours for one cell.
 struct Paint {
     fg: Color,
@@ -391,8 +399,8 @@ impl<'a, M> Scribe<'a, M> {
             let mark = e.marks().iter().find(|m| m.line == row.line).map(|m| m.kind);
             let is_cur = show_cursor && row.line == cursor_line;
             match mark {
-                Some(MarkKind::Error) => draw::rect(r, line_rect, alpha(hex(palette::LOVE), 0.16)),
-                Some(MarkKind::Added) => draw::rect(r, line_rect, alpha(hex(palette::FOAM), 0.12)),
+                Some(MarkKind::Error) => draw::rect(r, line_rect, mix(palette::LOVE, 0.16)),
+                Some(MarkKind::Added) => draw::rect(r, line_rect, mix(palette::FOAM, 0.12)),
                 None if is_cur => draw::rect(r, line_rect, hex(palette::OVERLAY)),
                 None => {}
             }
