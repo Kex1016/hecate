@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
-fn twenty_eight_targets() {
-    assert_eq!(TARGETS.len(), 28);
+fn twenty_nine_targets() {
+    assert_eq!(TARGETS.len(), 29);
     let names: BTreeSet<&str> = TARGETS.iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 28, "a target is listed twice");
+    assert_eq!(names.len(), 29, "a target is listed twice");
     let mut sorted: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
     sorted.sort_unstable();
     assert_eq!(sorted, TARGETS.iter().map(|t| t.name).collect::<Vec<_>>());
@@ -144,14 +144,14 @@ fn server_and_client_talk() {
     rt.shutdown_background();
 }
 
-/// The table and the panels agree: every target (but `shortcut`, which the core answers) is
-/// answered by some panel, and no panel answers a name the table lacks.
+/// The table and the panels agree: every target (but `shortcut` and `portal`, which the core
+/// answers) is answered by some panel, and no panel answers a name the table lacks.
 #[test]
 fn every_target_has_a_panel_that_answers_it() {
     let panels = crate::panels::all();
     let answered: BTreeSet<&str> = panels.iter().flat_map(|p| p.targets().iter().copied()).collect();
     for t in TARGETS {
-        if t.name != "shortcut" {
+        if t.name != "shortcut" && t.name != "portal" {
             assert!(answered.contains(t.name), "no panel answers {}", t.name);
         }
     }
@@ -161,4 +161,77 @@ fn every_target_has_a_panel_that_answers_it() {
             "a panel answers {name}, which the table lacks"
         );
     }
+}
+
+/// A held request (`portal ask`) learns that its caller hung up, and a caller that sends a
+/// second line while the first waits still gets both answers in order.
+#[test]
+fn held_requests_see_their_caller_hang_up() {
+    use futures::StreamExt;
+    use std::io::{BufRead, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shell.sock");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let server_path = path.clone();
+    rt.spawn(async move {
+        let mut events = std::pin::pin!(server::serve(server_path));
+        while let Some(event) = events.next().await {
+            if let server::ServerEvent::Request(incoming) = event {
+                match &incoming.request {
+                    Request::Call(c) if c.target == "hold" => {
+                        let _ = held_tx.send(incoming.responder);
+                    }
+                    Request::Call(c) => incoming.responder.send(Response::Ok(Some(c.function.clone()))),
+                    Request::Targets => incoming.responder.send(Response::NotMine),
+                }
+            }
+        }
+    });
+    for _ in 0..100 {
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let line = |target: &str, function: &str| {
+        let mut l = serde_json::to_string(&Request::Call(Call::new(target, function, &[]))).unwrap();
+        l.push('\n');
+        l
+    };
+    let wait_gone = |r: &server::Responder| {
+        for _ in 0..100 {
+            if r.is_gone() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+
+    // A second line while the first is held: answered after it, in order.
+    let mut s = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    s.write_all(line("hold", "a").as_bytes()).unwrap();
+    let held = held_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    s.write_all(line("bar", "b").as_bytes()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!held.is_gone());
+    held.send(Response::Ok(Some("a".into())));
+    let mut answers = std::io::BufReader::new(s.try_clone().unwrap()).lines();
+    assert!(answers.next().unwrap().unwrap().contains("\"a\""));
+    assert!(answers.next().unwrap().unwrap().contains("\"b\""));
+
+    // Hung up while held: gone.
+    let mut s = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    s.write_all(line("hold", "c").as_bytes()).unwrap();
+    let held = held_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(!held.is_gone());
+    drop(s);
+    assert!(wait_gone(&held), "the hang-up was not seen");
+    rt.shutdown_background();
 }

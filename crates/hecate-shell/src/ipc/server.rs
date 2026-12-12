@@ -21,7 +21,11 @@ pub struct Incoming {
 /// Answers one request. Cloneable (app messages must be), but only the first answer counts;
 /// dropping every clone unanswered answers `not_mine`.
 #[derive(Clone)]
-pub struct Responder(Arc<Mutex<Option<oneshot::Sender<Response>>>>);
+pub struct Responder(
+    Arc<Mutex<Option<oneshot::Sender<Response>>>>,
+    /// The caller stopped sending (its connection closed, or it shut down its write side).
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl std::fmt::Debug for Responder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -32,13 +36,25 @@ impl std::fmt::Debug for Responder {
 impl Responder {
     pub fn new() -> (Responder, oneshot::Receiver<Response>) {
         let (tx, rx) = oneshot::channel();
-        (Responder(Arc::new(Mutex::new(Some(tx)))), rx)
+        (Responder(Arc::new(Mutex::new(Some(tx))), Arc::default()), rx)
     }
 
     pub fn send(&self, response: Response) {
         if let Some(tx) = self.0.lock().ok().and_then(|mut t| t.take()) {
             let _ = tx.send(response);
         }
+    }
+
+    /// Answered already, or the caller is gone: its connection closed (or shut its write side)
+    /// while the request was held. A `portal ask` whose asker left ends there; Crossroads keeps
+    /// its side open for as long as it waits.
+    pub fn is_gone(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::Relaxed)
+            || self
+                .0
+                .lock()
+                .map(|t| t.as_ref().is_none_or(|tx| tx.is_closed()))
+                .unwrap_or(true)
     }
 }
 
@@ -105,14 +121,24 @@ impl Drop for RemoveOnDrop {
 async fn connection(stream: UnixStream, mut out: futures::channel::mpsc::Sender<ServerEvent>) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    // A line read while an answer was awaited (a caller that doesn't wait): handled next.
+    let mut early: Option<String> = None;
+    loop {
+        let line = match early.take() {
+            Some(l) => l,
+            None => match lines.next_line().await {
+                Ok(Some(l)) => l,
+                _ => return,
+            },
+        };
         if line.trim().is_empty() {
             continue;
         }
         let response = match serde_json::from_str::<Request>(&line) {
             Err(e) => Response::Error(format!("bad request: {e}")),
             Ok(request) => {
-                let (responder, rx) = Responder::new();
+                let (responder, mut rx) = Responder::new();
+                let hung_up = responder.1.clone();
                 if out
                     .send(ServerEvent::Request(Incoming { request, responder }))
                     .await
@@ -120,7 +146,26 @@ async fn connection(stream: UnixStream, mut out: futures::channel::mpsc::Sender<
                 {
                     return;
                 }
-                rx.await.unwrap_or(Response::NotMine)
+                // Watch the connection while the answer is awaited, so a held request
+                // (`portal ask`) sees its asker hang up. The answer is still written, for a
+                // caller that only shut its write side.
+                let mut closed = false;
+                loop {
+                    if early.is_some() || closed {
+                        break rx.await.unwrap_or(Response::NotMine);
+                    }
+                    tokio::select! {
+                        r = &mut rx => break r.unwrap_or(Response::NotMine),
+                        // Cancel safe (tokio's docs): no half line is lost.
+                        l = lines.next_line() => match l {
+                            Ok(Some(l)) => early = Some(l),
+                            _ => {
+                                closed = true;
+                                hung_up.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        },
+                    }
+                }
             }
         };
         let mut text = serde_json::to_string(&response).unwrap_or_else(|_| "{}".into());
