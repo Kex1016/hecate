@@ -71,6 +71,12 @@
           inherit hecate-ocr-models;
         };
         hecate-ocr-models = pkgs.callPackage ./nix/ocr-models.nix { };
+        # Crossroads, the xdg-desktop-portal backend (crates/hecate-crossroads).
+        hecate-crossroads = pkgs.callPackage ./nix/portal.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-crossroads-deps = hecate-crossroads.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
@@ -135,6 +141,7 @@
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
           hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
           hecate-ocr = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-ocr;
+          hecate-crossroads = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).

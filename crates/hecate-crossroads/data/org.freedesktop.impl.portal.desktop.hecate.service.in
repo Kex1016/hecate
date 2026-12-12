@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.hecate
+Exec=@libexec@/hecate-crossroads
+SystemdService=hecate-crossroads.service
