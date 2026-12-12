@@ -254,6 +254,17 @@ impl Cache {
             .unwrap_or(0)
     }
 
+    /// Active connections: (path, profile uuid, NM's state: 1 activating, 2 activated, ...).
+    pub fn active_connections(&self) -> Vec<(String, String, i64)> {
+        self.paths(ROOT, iface::NM, "ActiveConnections")
+            .into_iter()
+            .filter_map(|a| {
+                let p = self.props(&a, iface::ACTIVE)?;
+                Some((a.clone(), p.str("Uuid")?, p.i64("State").unwrap_or(0)))
+            })
+            .collect()
+    }
+
     pub fn wifi_device(&self) -> Option<zbus::zvariant::OwnedObjectPath> {
         self.devices()
             .into_iter()

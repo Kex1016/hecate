@@ -45,6 +45,8 @@ md5 = "0.7"
 percent-encoding = "2"
 # lock (N13): passwords zeroed in memory
 zeroize = "1"
+# Ley (W1): WireGuard keys made and checked here, no wg binary
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 # gamepad (G1): pads through SDL's mapping database, uinput test pads
 gilrs = "0.11"
 evdev = "0.13"
