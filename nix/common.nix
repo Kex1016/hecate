@@ -20,6 +20,9 @@
   linux-pam,
   # hecate-ocr's runtime (crates/hecate-ocr, through the `ort` crate).
   onnxruntime,
+  # hecate-lens's PipeWire producer (crates/hecate-lens; pipewire-sys and libspa-sys run bindgen).
+  pipewire,
+  rustPlatform,
 }:
 let
   workspaceFiles = [
@@ -132,6 +135,22 @@ rec {
     };
   ocrArtifacts = craneLib.buildDepsOnly ocrArgs;
 
+  # hecate-lens (Lens, the capture library) and its test CLI: PipeWire, GBM and Wayland only.
+  lensArgs = withoutRev commonArgs // {
+    pname = "hecate-lens";
+    nativeBuildInputs = [
+      pkg-config
+      rustPlatform.bindgenHook
+    ];
+    buildInputs = [
+      pipewire
+      libgbm
+      wayland
+    ];
+    cargoExtraArgs = "--locked -p hecate-lens";
+  };
+  lensArtifacts = craneLib.buildDepsOnly lensArgs;
+
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
@@ -139,9 +158,11 @@ rec {
     commonArgs
     // ortEnv
     // {
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ rustPlatform.bindgenHook ];
       buildInputs = commonArgs.buildInputs ++ [
         linux-pam
         onnxruntime
+        pipewire
       ];
       cargoExtraArgs = "--locked --workspace";
     };

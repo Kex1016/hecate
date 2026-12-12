@@ -71,6 +71,11 @@
           inherit hecate-ocr-models;
         };
         hecate-ocr-models = pkgs.callPackage ./nix/ocr-models.nix { };
+        # Lens's CLI (crates/hecate-lens): list, offer, still, cast and preview from a terminal.
+        hecate-lens = pkgs.callPackage ./nix/lens.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.

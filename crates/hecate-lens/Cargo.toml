@@ -1,0 +1,29 @@
+[package]
+name = "hecate-lens"
+description = "Lens: hecate's capture library (ext-image-copy-capture to PipeWire, stills, previews) and its test CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hecate-lens"
+path = "src/bin/hecate-lens.rs"
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# The PipeWire producer. `v0_3_45` for the stream calls the spike used (trigger_process on a driver).
+pipewire = { version = "0.9", features = ["v0_3_45"] }
+# DMA-BUF buffers: allocated with GBM on the compositor's render node. No import features: the
+# buffers go to the compositor through zwp_linux_dmabuf_v1 and to PipeWire as fds.
+gbm = { version = "0.18", default-features = false }
+rustix = { version = "1", features = ["fs", "mm", "time", "pipe", "event", "process"] }
+png = "0.17"
+libc = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
