@@ -18,6 +18,7 @@
 //!
 //! Not ported (dropped, see `decisions.md`): the weather window and the gamma OSD.
 
+pub mod captures;
 pub mod fmt;
 pub mod pad;
 pub mod resources;
@@ -42,6 +43,7 @@ use crate::ipc::compositor;
 use crate::panels::pad as pp;
 use crate::panels::widgets::sources::{self as widget_sources, Profiles};
 use crate::services::apple::{AirPods, airpods};
+use crate::services::casts::{self, Casts};
 use crate::services::cava;
 use crate::services::claude::{Bridge, bridge};
 use crate::services::gamepad;
@@ -77,6 +79,8 @@ pub enum Seg {
     Network,
     Battery,
     Notify,
+    /// Who sees the screen (board CaptureMarks).
+    Capture,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +103,9 @@ pub enum Message {
     Updates(Arc<updates::State>),
     Bridge(Arc<bridge::State>),
     Pods(Arc<airpods::State>),
+    Casts(Arc<casts::State>),
+    /// A capture mark's stop button.
+    StopCapture(captures::Stop),
     /// An AirPods noise mode chip.
     Noise(String),
     /// power-profiles-daemon's state, read when the battery window opens and after a set.
@@ -149,6 +156,7 @@ pub struct Bar {
     updates: Arc<updates::State>,
     bridge: Arc<bridge::State>,
     pods: Arc<airpods::State>,
+    casts: Arc<casts::State>,
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
@@ -169,6 +177,8 @@ pub struct Bar {
     pad_flash: Option<(u32, std::time::Instant)>,
     /// cava's last frame for the media hover.
     bars: cava::Frame,
+    /// Rows in the capture window, as last drawn (its height).
+    capture_count: std::cell::Cell<usize>,
 }
 
 struct Handles {
@@ -195,6 +205,7 @@ impl Default for Bar {
             updates: Default::default(),
             bridge: Default::default(),
             pods: Default::default(),
+            casts: Default::default(),
             icons: Default::default(),
             layouts: None,
             usage: None,
@@ -210,6 +221,7 @@ impl Default for Bar {
             pads: Default::default(),
             pad_crumb: pp::crumb(),
             pad_flash: None,
+            capture_count: Default::default(),
         }
     }
 }
@@ -340,6 +352,20 @@ pub fn charge_word(d: &upower::Device, on_battery: bool) -> &'static str {
 }
 
 impl Bar {
+    /// Who sees the screen, the shell's own captures left out.
+    pub fn capture_marks(&self, ctx: &Ctx) -> Vec<captures::Mark> {
+        if ctx.compositor.captures.is_empty() && self.casts.casts.is_empty() {
+            return Vec::new();
+        }
+        captures::marks(
+            &ctx.compositor.captures,
+            &self.casts,
+            &ctx.compositor.windows,
+            std::process::id() as i32,
+            captures::parent_pid,
+        )
+    }
+
     fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {
         d.state != upower::Charge::Charging && d.percentage <= cfg.battery.low as f64
     }
@@ -426,11 +452,25 @@ impl Bar {
         let format = fmt::clock_format(&cfg.time.format, cfg.time.second_precision);
         let time = fmt::qt_format(&self.now, &format).to_lowercase();
         let date = fmt::qt_format(&self.now, "ddd d MMM").to_lowercase();
-        let centre = vec![self.segment(
+        let mut centre = vec![self.segment(
             output,
             Seg::Clock,
             Row::with_children(kit::bar_clock(time, date)).spacing(16),
         )];
+        // right of the clock: who sees the screen
+        let marks = self.capture_marks(ctx);
+        self.capture_count.set(marks.len());
+        if let Some((name, more)) = captures::words(&marks) {
+            let mut r = Row::new()
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .push(text(Role::Body, "■").ink(Ink::Love))
+                .push(text(Role::Body, name).ink(Ink::Text));
+            if more > 0 {
+                r = r.push(text(Role::Body, format!("+{more}")).ink(Ink::Muted));
+            }
+            centre.push(self.segment(output, Seg::Capture, r));
+        }
 
         // right
         let mut right: Vec<Element<'a, Message>> = Vec::new();
@@ -597,6 +637,7 @@ impl Bar {
                 (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
+            Seg::Capture => (380., self.capture_count.get().clamp(1, 6) as f32 * 30. + line),
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
@@ -892,6 +933,33 @@ impl Bar {
                     Ink::Pine
                 };
                 ("claude: ~/sessions".into(), tone, c.into())
+            }
+            Seg::Capture => {
+                let marks = self.capture_marks(ctx);
+                self.capture_count.set(marks.len());
+                let mut c = Column::new().spacing(6);
+                if marks.is_empty() {
+                    c = c.push(text(Role::Body, "nothing sees the screen").ink(Ink::Muted));
+                }
+                for m in marks.into_iter().take(6) {
+                    c = c.push(
+                        row![
+                            text(Role::Body, "■").ink(Ink::Love),
+                            text(Role::Body, m.name).ink(Ink::Text),
+                            text(Role::Body, fmt::elide_left(&m.what, 24))
+                                .ink(Ink::Muted)
+                                .width(Length::Fill),
+                            haiiro_iced::InkButton::new("stop")
+                                .love()
+                                .show_focus(false)
+                                .on_press(Message::StopCapture(m.stop)),
+                        ]
+                        .spacing(8)
+                        .align_y(iced::Alignment::Center),
+                    );
+                }
+                c = c.push(text(Role::Caption, "these apps see your screen now").ink(Ink::Muted));
+                ("capture: ~/now".into(), Ink::Love, c.into())
             }
             Seg::Pods => {
                 let p = &self.pods;
@@ -1328,6 +1396,27 @@ impl Panel for Bar {
                 self.updates = s
             }
             Message::Bridge(s) => self.bridge = s,
+            Message::Casts(s) => self.casts = s,
+            Message::StopCapture(stop) => {
+                return match stop {
+                    captures::Stop::Portal(session) => {
+                        Handle::<Casts>::get().send(casts::Command::Stop(session));
+                        Task::none()
+                    }
+                    captures::Stop::Compositor(ids) => Task::perform(
+                        async move {
+                            for id in ids {
+                                if let Err(e) =
+                                    compositor::request(hecate_ipc::Request::StopCapture { id }).await
+                                {
+                                    tracing::warn!("bar: stop capture {id}: {e}");
+                                }
+                            }
+                        },
+                        |_| Message::Done,
+                    ),
+                };
+            }
             Message::Pods(s) => {
                 if !s.connected && matches!(self.popup, Some(Open { seg: Seg::Pods, .. })) {
                     self.close_popup();
@@ -1547,6 +1636,7 @@ impl Panel for Bar {
         if ctx.config.apple.airpods.enable {
             subs.push(services::watch::<AirPods>(ctx).map(Message::Pods));
         }
+        subs.push(services::watch::<Casts>(ctx).map(Message::Casts));
         if self.cava_on(ctx) {
             subs.push(cava::frames(HOVER_BARS).map(Message::Bars));
         }
@@ -1616,6 +1706,11 @@ impl Bar {
             (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle"),
             (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => call_shell("cakeosUpdater", "open"),
             (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle"),
+            // Lens (C3) takes this over: its row for the app
+            (Seg::Capture, mouse::Button::Left) => {
+                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
+                self.open_popup(output, Seg::Capture)
+            }
             (Seg::Pods, mouse::Button::Left) => {
                 let next = next_noise_mode(&self.pods.noise_mode);
                 Handle::<AirPods>::get().send(airpods::Command::SetNoise(next.to_owned()));
