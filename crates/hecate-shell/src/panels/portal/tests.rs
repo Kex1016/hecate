@@ -1,0 +1,247 @@
+//! The portal dialogs' state: every kind read, keyed and answered, without a surface.
+
+use std::sync::Arc;
+
+use haiiro_iced::iced::keyboard::{Key, Modifiers, key::Named};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::config::Config;
+
+fn ctx() -> Ctx {
+    let mut c = Ctx::new(Arc::new(Config::default()));
+    c.outputs = ["DP-1".to_owned(), "HDMI-A-1".to_owned()].into_iter().collect();
+    c
+}
+
+fn ch(s: &str) -> Message {
+    Message::Key(Key::Character(s.into()), Modifiers::empty(), false)
+}
+
+fn named(n: Named, m: Modifiers) -> Message {
+    Message::Key(Key::Named(n), m, false)
+}
+
+/// Answers the panel gave for `id` since the last look.
+fn take(p: &mut Portal, id: &str) -> Vec<Value> {
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut p.sent)
+        .into_iter()
+        .partition(|(i, _)| i == id);
+    p.sent = rest;
+    mine.into_iter().map(|(_, v)| v).collect()
+}
+
+#[test]
+fn access_allows_and_denies() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask(
+        "/a/1",
+        &json!({"kind": "access", "app_name": "Zen", "title": "Use the camera?", "choices": [{"id": "c", "label": "x", "options": [], "default": "false"}]}),
+        &c,
+    );
+    assert_eq!(p.surfaces(&c).len(), 1);
+    let _ = p.update(Message::Choice(0, "true".into()), &c);
+    let _ = p.update(ch("y"), &c);
+    assert_eq!(
+        take(&mut p, "/a/1"),
+        vec![json!({"response": 0, "choices": [["c", "true"]]})]
+    );
+    // a second key answers nothing twice
+    let _ = p.update(ch("n"), &c);
+    assert!(take(&mut p, "/a/1").is_empty());
+    // still drawn while it pixelates out
+    assert_eq!(p.surfaces(&c).len(), 1);
+    let _ = p.update(Message::Closed, &c);
+    assert!(p.surfaces(&c).is_empty());
+
+    let _ = p.portal_ask("/a/2", &json!({"kind": "access", "title": "t"}), &c);
+    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    assert_eq!(take(&mut p, "/a/2"), vec![json!({"response": 1})]);
+}
+
+#[test]
+fn open_with_picks_by_key() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask(
+        "/o/1",
+        &json!({"kind": "app_chooser", "filename": "zine.pdf", "activation_token": "tok",
+            "apps": [{"id": "okular"}, {"id": "scry"}, {"id": "zen"}]}),
+        &c,
+    );
+    let _ = p.update(ch("j"), &c);
+    let _ = p.update(ch("j"), &c);
+    let _ = p.update(ch("j"), &c);
+    let _ = p.update(ch("k"), &c);
+    let _ = p.update(ch("a"), &c);
+    let _ = p.portal_update("/o/1", &json!({"apps": [{"id": "new"}, {"id": "scry"}]}), &c);
+    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    assert_eq!(
+        take(&mut p, "/o/1"),
+        vec![json!({"response": 0, "choice": "scry", "always": true, "activation_token": "tok"})]
+    );
+    let _ = p.update(Message::Closed, &c);
+    let _ = p.portal_ask(
+        "/o/2",
+        &json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
+        &c,
+    );
+    let _ = p.update(ch("2"), &c);
+    let _ = p.update(ch("y"), &c);
+    assert_eq!(take(&mut p, "/o/2")[0]["choice"], "b");
+}
+
+#[test]
+fn shortcuts_take_a_pressed_chord() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask(
+        "/s/1",
+        &json!({"kind": "shortcuts", "app_name": "Vesktop", "shortcuts": [
+            {"id": "ptt", "description": "push to talk", "asked": "Ctrl+grave", "key": "Ctrl+grave", "error": ""},
+            {"id": "deafen", "description": "toggle deafen", "asked": "Ctrl+Shift+d", "key": "Ctrl+Shift+d", "error": "Ctrl+Shift+d is a config bind"},
+            {"id": "call", "description": "answer a call", "asked": "Ctrl+Shift+a", "key": "Ctrl+Shift+a", "error": ""}]}),
+        &c,
+    );
+    // to the deafen row, listen, press Super+F10
+    let _ = p.update(ch("j"), &c);
+    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    // a lone modifier waits for the key
+    let _ = p.update(named(Named::Super, Modifiers::LOGO), &c);
+    let _ = p.update(named(Named::F10, Modifiers::LOGO), &c);
+    // a typing key alone is refused at once, and the row keeps its key
+    let _ = p.update(ch("j"), &c);
+    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    let _ = p.update(
+        Message::Key(Key::Character("x".into()), Modifiers::SHIFT, false),
+        &c,
+    );
+    {
+        let Some(Question {
+            kind: Kind::Shortcuts(s),
+            ..
+        }) = &p.shown
+        else {
+            panic!()
+        };
+        assert_eq!(s.rows[1].key, "Super+F10");
+        assert!(s.rows[1].changed && s.rows[1].error.is_empty());
+        assert!(s.rows[2].error.contains("typing key"));
+        assert_eq!(s.rows[2].key, "Ctrl+Shift+a");
+        assert!(!s.listening);
+    }
+    // Del leaves the call unbound; y binds
+    let _ = p.update(named(Named::Delete, Modifiers::empty()), &c);
+    let _ = p.update(ch("y"), &c);
+    assert_eq!(
+        take(&mut p, "/s/1"),
+        vec![json!({"response": 0, "shortcuts": [
+            {"id": "ptt", "key": "Ctrl+grave"}, {"id": "deafen", "key": "Super+F10"}, {"id": "call", "key": ""}]})]
+    );
+}
+
+#[test]
+fn a_chord_moves_from_the_row_that_had_it() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask(
+        "/s/2",
+        &json!({"kind": "shortcuts", "shortcuts": [
+            {"id": "a", "key": "Ctrl+F1"}, {"id": "b", "key": "Ctrl+F2"}]}),
+        &c,
+    );
+    let _ = p.update(Message::Listen(1), &c);
+    let _ = p.update(named(Named::F1, Modifiers::CTRL), &c);
+    let Some(Question {
+        kind: Kind::Shortcuts(s),
+        ..
+    }) = &p.shown
+    else {
+        panic!()
+    };
+    assert_eq!(s.rows[0].key, "");
+    assert_eq!(s.rows[1].key, "Ctrl+F1");
+    // Esc while listening only stops listening
+    let _ = p.update(Message::Listen(0), &c);
+    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    assert!(take(&mut p, "/s/2").is_empty());
+    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    assert_eq!(take(&mut p, "/s/2"), vec![json!({"response": 1})]);
+}
+
+#[test]
+fn background_remembers_or_not() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask("/b/1", &json!({"kind": "background", "app_name": "Discord"}), &c);
+    let _ = p.update(ch("r"), &c);
+    let _ = p.update(ch("y"), &c);
+    assert_eq!(
+        take(&mut p, "/b/1"),
+        vec![json!({"response": 0, "allow": true, "remember": false})]
+    );
+    let _ = p.update(Message::Closed, &c);
+    let _ = p.portal_ask("/b/2", &json!({"kind": "background"}), &c);
+    let _ = p.update(ch("n"), &c);
+    assert_eq!(
+        take(&mut p, "/b/2"),
+        vec![json!({"response": 0, "allow": false, "remember": true})]
+    );
+}
+
+#[test]
+fn a_closed_question_answers_nothing() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask("/c/1", &json!({"kind": "background"}), &c);
+    let _ = p.portal_close("/c/1", &c);
+    let _ = p.update(ch("y"), &c);
+    assert!(take(&mut p, "/c/1").is_empty());
+    // a question it can't read is answered 2 at once
+    let _ = p.portal_ask("/c/2", &json!({"kind": "screencast"}), &c);
+    assert_eq!(take(&mut p, "/c/2"), vec![json!({"response": 2})]);
+}
+
+#[test]
+fn wallpaper_places_and_destination() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = p.portal_ask(
+        "/w/1",
+        &json!({"kind": "wallpaper", "app_name": "Zen", "path": "/p/a.jpg", "name": "a.jpg", "set_on": "background"}),
+        &c,
+    );
+    let _ = p.update(ch("s"), &c);
+    let _ = p.update(ch("d"), &c);
+    let Some(Question {
+        kind: Kind::Wallpaper(w),
+        ..
+    }) = &p.shown
+    else {
+        panic!()
+    };
+    assert_eq!(w.outputs, vec!["DP-1".to_owned(), "HDMI-A-1".to_owned()]);
+    assert_eq!(
+        question::wallpaper_answer(w, true),
+        json!({"response": 0, "where": "DP-1", "dither": false})
+    );
+    let _ = p.update(ch("n"), &c);
+    assert_eq!(take(&mut p, "/w/1"), vec![json!({"response": 1})]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src/aurora.jpg");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"one").unwrap();
+    let walls = dir.path().join("walls");
+    std::fs::create_dir_all(&walls).unwrap();
+    assert_eq!(destination(&walls, &src), walls.join("aurora.jpg"));
+    std::fs::write(walls.join("aurora.jpg"), b"other").unwrap();
+    assert_eq!(destination(&walls, &src), walls.join("aurora-2.jpg"));
+    std::fs::write(walls.join("aurora-2.jpg"), b"one").unwrap();
+    assert_eq!(
+        destination(&walls, &src),
+        walls.join("aurora-2.jpg"),
+        "the same picture again"
+    );
+}
