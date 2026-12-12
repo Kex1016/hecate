@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::copy::{copied_mode, copy_file, copy_special, copy_symlink};
+use super::copy::{copied_mode_of, copy_file, copy_special, copy_symlink};
 use super::fault::Point;
 use super::names::{keep_both_on_disk, normalize};
 use super::{CopyOpts, Ctx, Replace, is_fatal, mkdir, rename_noreplace};
@@ -335,11 +335,11 @@ impl<'a> Transfer<'a> {
             let renamed = match replace {
                 Replace::Atomic => self
                     .ctx
-                    .fault(Point::Rename, src)
+                    .fault(Point::MoveRename, src)
                     .and_then(|()| std::fs::rename(src, dst).ctx(Op::Rename, src)),
                 Replace::Never => self
                     .ctx
-                    .fault(Point::Rename, src)
+                    .fault(Point::MoveRename, src)
                     .and_then(|()| rename_noreplace(src, dst)),
             };
             match renamed {
@@ -397,7 +397,7 @@ impl<'a> Transfer<'a> {
         if self.mode == Mode::Move && !merge {
             let renamed = self
                 .ctx
-                .fault(Point::Rename, src)
+                .fault(Point::MoveRename, src)
                 .and_then(|()| rename_noreplace(src, dst));
             match renamed {
                 Ok(()) => {
@@ -475,13 +475,10 @@ impl<'a> Transfer<'a> {
         in_created: bool,
     ) {
         if created {
-            if let Ok(meta) = std::fs::symlink_metadata(src).or_else(|_| std::fs::symlink_metadata(dst)) {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(
-                    dst,
-                    std::fs::Permissions::from_mode(copied_mode(&meta, self.opts.owner)),
-                );
-            }
+            // from the entry read before the walk: a moved source folder is gone by now
+            use std::os::unix::fs::PermissionsExt;
+            let mode = copied_mode_of(s.mode, s.uid, self.opts.owner);
+            let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode));
             if let (Some(mtime), Some(atime)) = (s.mtime, s.atime)
                 && let Ok(f) = std::fs::File::open(dst)
             {

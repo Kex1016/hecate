@@ -18,8 +18,15 @@ pub fn next(state: &mut u64) -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
-    File { data: Vec<u8>, mode: u32 },
-    Dir { mode: u32 },
+    /// Length and a hash of the bytes (the bytes themselves would flood a failing assert).
+    File {
+        len: u64,
+        hash: u64,
+        mode: u32,
+    },
+    Dir {
+        mode: u32,
+    },
     Link(PathBuf),
 }
 
@@ -45,8 +52,12 @@ pub fn snapshot(root: &Path) -> Snapshot {
                 mode: meta.mode() & 0o7777,
             }
         } else {
+            let data = std::fs::read(&p).unwrap();
+            let mut h = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&data, &mut h);
             Node::File {
-                data: std::fs::read(&p).unwrap(),
+                len: data.len() as u64,
+                hash: std::hash::Hasher::finish(&h),
                 mode: meta.mode() & 0o7777,
             }
         };

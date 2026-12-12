@@ -27,8 +27,11 @@ pub enum Point {
     Sync,
     /// Setting permissions, times or attributes.
     Attrs,
-    /// The rename into place (and every rename a move or a trash does).
+    /// The rename into place of a copy, a trash or a restore.
     Rename,
+    /// The rename a move tries first (fails with `EXDEV` across filesystems: tests fail it with
+    /// that to move "across filesystems" inside one temporary folder).
+    MoveRename,
     /// Removing a file or link (a moved source, a temporary file isn't counted).
     Unlink,
     /// Removing a folder.
@@ -45,7 +48,7 @@ impl Point {
             Point::Write => Op::Write,
             Point::Sync => Op::Sync,
             Point::Attrs => Op::Times,
-            Point::Rename => Op::Rename,
+            Point::Rename | Point::MoveRename => Op::Rename,
             Point::Unlink | Point::Rmdir => Op::Remove,
         }
     }

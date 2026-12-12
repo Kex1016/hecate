@@ -982,3 +982,251 @@ fn link(task: &TaskCtx, sources: &[PathBuf], dest: &Path, kind: LinkKind) -> Out
     };
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::trash::tests::with_home_trash;
+
+    /// A scheduler whose events land in a channel; conflicts are answered by `answer`.
+    fn scheduler(answer: Option<Resolution>) -> (Scheduler, mpsc::Receiver<TaskEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let s = Scheduler::new(2, move |ev| match ev {
+            TaskEvent::Ask { reply, .. } if answer.is_some() => reply.send(answer.unwrap()),
+            other => {
+                let _ = tx.lock().unwrap().send(other);
+            }
+        });
+        (s, rx)
+    }
+
+    fn wait_finished(rx: &mpsc::Receiver<TaskEvent>, id: u64) -> Finished {
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("task didn't finish")
+            {
+                TaskEvent::Finished(f) if f.info.id == id => return *f,
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn copy_then_undo_then_redo() {
+        with_home_trash(|data| {
+            let src = data.join("src");
+            std::fs::create_dir_all(src.join("d")).unwrap();
+            std::fs::write(src.join("d/f"), b"hello").unwrap();
+            let dst = data.join("dst");
+            std::fs::create_dir(&dst).unwrap();
+            let (s, rx) = scheduler(None);
+            let id = s.submit(Job::Copy {
+                sources: vec![src.join("d")],
+                dest: dst.clone(),
+                opts: CopyOpts::default(),
+            });
+            let f = wait_finished(&rx, id);
+            assert_eq!(f.info.state, TaskState::Done);
+            assert_eq!(f.info.files_total, 2);
+            assert_eq!(f.info.bytes_done, 5);
+            assert!(f.undo_step.is_some());
+            assert_eq!(s.undo_hint().as_deref(), Some("copy d"));
+            assert_eq!(std::fs::read(dst.join("d/f")).unwrap(), b"hello");
+
+            let id = s.submit(Job::Undo);
+            assert_eq!(wait_finished(&rx, id).info.state, TaskState::Done);
+            assert!(!dst.join("d").exists(), "undo should trash the copy");
+            assert!(
+                crate::core::trash::list()
+                    .iter()
+                    .any(|e| e.item.original == dst.join("d"))
+            );
+            assert_eq!(s.redo_hint().as_deref(), Some("trash d"));
+
+            let id = s.submit(Job::Redo);
+            assert_eq!(wait_finished(&rx, id).info.state, TaskState::Done);
+            assert_eq!(
+                std::fs::read(dst.join("d/f")).unwrap(),
+                b"hello",
+                "redo brings the copy back"
+            );
+            assert_eq!(s.undo_hint().as_deref(), Some("restore d"));
+            s.shutdown();
+        });
+    }
+
+    #[test]
+    fn conflicts_go_to_the_ui_and_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("f"), b"new").unwrap();
+        std::fs::write(dst.join("f"), b"old").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let s = Scheduler::new(1, move |ev| {
+            let _ = tx.lock().unwrap().send(ev);
+        });
+        let id = s.submit(Job::Copy {
+            sources: vec![src.join("f")],
+            dest: dst.clone(),
+            opts: CopyOpts::default(),
+        });
+        // the question arrives; the task waits for it
+        let reply = loop {
+            if let TaskEvent::Ask { conflict, reply, .. } = rx.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                assert_eq!(conflict.dst, dst.join("f"));
+                break reply;
+            }
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(s.tasks()[0].state, TaskState::Asking);
+        reply.send(Resolution::once(Choice::KeepBoth));
+        let f = loop {
+            if let TaskEvent::Finished(f) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                break f;
+            }
+        };
+        assert_eq!(f.info.id, id);
+        assert_eq!(std::fs::read(dst.join("f (1)")).unwrap(), b"new");
+        assert_eq!(std::fs::read(dst.join("f")).unwrap(), b"old");
+        s.shutdown();
+    }
+
+    #[test]
+    fn pause_resume_and_cancel_mid_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("big");
+        std::fs::write(&src, vec![3u8; 64 << 20]).unwrap();
+        let dst = dir.path().join("out");
+        std::fs::create_dir(&dst).unwrap();
+        let (s, rx) = scheduler(None);
+        let opts = CopyOpts {
+            reflink: ops::Reflink::Never,
+            ..CopyOpts::default()
+        };
+        let id = s.submit(Job::Copy {
+            sources: vec![src.clone()],
+            dest: dst.clone(),
+            opts,
+        });
+        s.pause(id);
+        std::thread::sleep(Duration::from_millis(300));
+        let paused_at = s
+            .tasks()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.bytes_done)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let still = s
+            .tasks()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.bytes_done)
+            .unwrap();
+        assert_eq!(paused_at, still, "a paused task kept copying");
+        s.cancel(id);
+        let f = wait_finished(&rx, id);
+        assert_eq!(f.info.state, TaskState::Cancelled);
+        assert!(!dst.join("big").exists());
+        assert!(crate::core::ops::temp_files_in(dir.path()).is_empty());
+        assert!(f.undo_step.is_none());
+        s.shutdown();
+    }
+
+    #[test]
+    fn trash_delete_chmod_link_rename() {
+        with_home_trash(|data| {
+            let d = data.join("w");
+            std::fs::create_dir(&d).unwrap();
+            for n in ["a", "b", "c"] {
+                std::fs::write(d.join(n), n).unwrap();
+            }
+            let (s, rx) = scheduler(None);
+            let id = s.submit(Job::Trash {
+                paths: vec![d.join("a")],
+            });
+            assert!(wait_finished(&rx, id).undo_step.is_some());
+            assert!(!d.join("a").exists());
+            let id = s.submit(Job::Undo);
+            wait_finished(&rx, id);
+            assert!(d.join("a").exists(), "undo restores from the trash");
+
+            let id = s.submit(Job::Delete {
+                paths: vec![d.join("b")],
+            });
+            let f = wait_finished(&rx, id);
+            assert!(f.undo_step.is_none() && !d.join("b").exists());
+
+            let id = s.submit(Job::Chmod {
+                paths: vec![d.join("c")],
+                spec: ModeSpec::Set(0o600),
+                recursive: false,
+            });
+            wait_finished(&rx, id);
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(d.join("c")).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let id = s.submit(Job::Undo);
+            wait_finished(&rx, id);
+            assert_ne!(
+                std::fs::metadata(d.join("c")).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+
+            let sub = d.join("sub");
+            std::fs::create_dir(&sub).unwrap();
+            let id = s.submit(Job::Link {
+                sources: vec![d.join("c")],
+                dest: sub.clone(),
+                kind: LinkKind::Relative,
+            });
+            wait_finished(&rx, id);
+            assert_eq!(std::fs::read_link(sub.join("c")).unwrap(), Path::new("../c"));
+            assert_eq!(std::fs::read(sub.join("c")).unwrap(), b"c");
+
+            let id = s.submit(Job::Rename {
+                from: d.join("c"),
+                to: d.join("renamed"),
+            });
+            wait_finished(&rx, id);
+            assert!(d.join("renamed").exists());
+            let id = s.submit(Job::Undo);
+            wait_finished(&rx, id);
+            assert!(d.join("c").exists() && !d.join("renamed").exists());
+            s.shutdown();
+        });
+    }
+
+    #[test]
+    fn busy_under_a_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("big");
+        std::fs::write(&src, vec![1u8; 32 << 20]).unwrap();
+        std::fs::create_dir(dir.path().join("x")).unwrap();
+        let (s, rx) = scheduler(None);
+        let opts = CopyOpts {
+            reflink: ops::Reflink::Never,
+            ..CopyOpts::default()
+        };
+        let id = s.submit(Job::Copy {
+            sources: vec![src],
+            dest: dir.path().join("x"),
+            opts,
+        });
+        s.pause(id);
+        assert!(s.busy_under(dir.path()));
+        assert!(!s.busy_under(Path::new("/nonexistent")));
+        s.cancel(id);
+        wait_finished(&rx, id);
+        assert!(s.wait_idle_under(dir.path(), Duration::from_secs(2)));
+        s.shutdown();
+    }
+}

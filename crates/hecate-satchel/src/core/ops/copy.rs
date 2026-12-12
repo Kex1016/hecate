@@ -244,8 +244,12 @@ fn timestamps(meta: &std::fs::Metadata) -> Timestamps {
 /// The mode the copy gets: the source's, minus setuid/setgid when the owner doesn't come along
 /// (as `cp -p` does).
 pub(crate) fn copied_mode(meta: &std::fs::Metadata, owner: bool) -> u32 {
-    let mode = meta.mode() & 0o7777;
-    if owner || meta.uid() == rustix::process::geteuid().as_raw() {
+    copied_mode_of(meta.mode(), meta.uid(), owner)
+}
+
+pub(crate) fn copied_mode_of(mode: u32, uid: u32, owner: bool) -> u32 {
+    let mode = mode & 0o7777;
+    if owner || uid == rustix::process::geteuid().as_raw() {
         mode
     } else {
         mode & !0o6000

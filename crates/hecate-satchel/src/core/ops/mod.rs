@@ -15,11 +15,15 @@
 //!   the rules above still hold.
 
 mod copy;
+#[cfg(test)]
+pub(crate) use copy::temp_files_in;
 pub mod fault;
 mod fsops;
 pub mod names;
 mod transfer;
 
+#[cfg(test)]
+mod tests;
 #[cfg(test)]
 pub(crate) mod testutil;
 
