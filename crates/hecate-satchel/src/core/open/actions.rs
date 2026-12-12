@@ -1,0 +1,239 @@
+//! The user's own context-menu entries: `[[action]]` in `hecate-satchel.toml` (a name, what it
+//! applies to, a command, once per file or once for all of them).
+//!
+//! The command line uses the desktop entry's file codes: `%f` is one file, `%F` is all of them,
+//! `%d` is the folder. With no code the files are appended.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use hecate_keys::action::split_words;
+
+use crate::core::config::{ActionMode, UserAction};
+
+/// A file an action may apply to.
+#[derive(Clone, Copy, Debug)]
+pub struct Subject<'a> {
+    pub path: &'a Path,
+    pub mime: &'a str,
+}
+
+/// Does the action apply to this file? With no `match` it applies to every file; with both
+/// `mime` and `glob`, either is enough.
+pub fn applies(action: &UserAction, file: Subject<'_>) -> bool {
+    let rule = &action.r#match;
+    if rule.mime.is_empty() && rule.glob.is_empty() {
+        return true;
+    }
+    rule.mime.iter().any(|p| mime_matches(p, file.mime))
+        || rule.glob.iter().any(|g| glob_matches(g, file.path))
+}
+
+fn mime_matches(pattern: &str, mime: &str) -> bool {
+    match pattern.strip_suffix("/*") {
+        Some(major) => mime.split_once('/').is_some_and(|(m, _)| m == major),
+        None => pattern == mime,
+    }
+}
+
+fn glob_matches(glob: &str, path: &Path) -> bool {
+    // A glob with no `/` matches the file name (`*.png`); with one it matches the whole path.
+    let Ok(g) = globset::GlobBuilder::new(glob).literal_separator(true).build() else {
+        return false;
+    };
+    let m = g.compile_matcher();
+    if glob.contains('/') {
+        m.is_match(path)
+    } else {
+        path.file_name().is_some_and(|n| m.is_match(n))
+    }
+}
+
+/// The command lines for `files`: one per file in `each` mode, one in `all` mode.
+pub fn commands(action: &UserAction, files: &[PathBuf]) -> Result<Vec<Vec<OsString>>, String> {
+    let words = split_words(&action.run).map_err(|e| e.to_string())?;
+    if words.is_empty() {
+        return Err("the action has an empty command".into());
+    }
+    let has_one = words.iter().any(|w| w.contains("%f"));
+    let has_all = words.iter().any(|w| w.contains("%F"));
+    let one = |f: &PathBuf| -> Vec<OsString> { expand(&words, std::slice::from_ref(f), false) };
+    Ok(match action.mode {
+        ActionMode::Each => files.iter().map(one).collect(),
+        ActionMode::All => {
+            if has_one && !has_all {
+                // `%f` in an "all at once" action takes the first file; the rest would be
+                // silently dropped, so say so.
+                return Err("an action that runs once for all files must use %F, not %f".into());
+            }
+            vec![expand(&words, files, true)]
+        }
+    })
+}
+
+fn expand(words: &[String], files: &[PathBuf], all: bool) -> Vec<OsString> {
+    let any_code = words.iter().any(|w| w.contains("%f") || w.contains("%F"));
+    let dir = files
+        .first()
+        .and_then(|f| f.parent())
+        .map(|p| p.as_os_str().to_owned())
+        .unwrap_or_default();
+    let mut out: Vec<OsString> = Vec::new();
+    for w in words {
+        if w == "%F" {
+            out.extend(files.iter().map(|f| f.as_os_str().to_owned()));
+            continue;
+        }
+        let mut piece = OsString::new();
+        let mut rest = w.as_str();
+        while let Some(i) = rest.find('%') {
+            piece.push(&rest[..i]);
+            match rest[i + 1..].chars().next() {
+                Some('f') => piece.push(files.first().map(|f| f.as_os_str()).unwrap_or_default()),
+                Some('F') => {
+                    for (n, f) in files.iter().enumerate() {
+                        if n > 0 {
+                            piece.push(" ");
+                        }
+                        piece.push(f);
+                    }
+                }
+                Some('d') => piece.push(&dir),
+                Some('%') => piece.push("%"),
+                _ => {
+                    piece.push("%");
+                    rest = &rest[i + 1..];
+                    continue;
+                }
+            }
+            rest = &rest[i + 2..];
+        }
+        piece.push(rest);
+        out.push(piece);
+    }
+    if !any_code {
+        let take: &[PathBuf] = if all { files } else { &files[..files.len().min(1)] };
+        out.extend(take.iter().map(|f| f.as_os_str().to_owned()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::ActionRule;
+
+    fn action(run: &str, mode: ActionMode, mime: &[&str], glob: &[&str]) -> UserAction {
+        UserAction {
+            name: "a".into(),
+            run: run.into(),
+            r#match: ActionRule {
+                mime: mime.iter().map(|s| s.to_string()).collect(),
+                glob: glob.iter().map(|s| s.to_string()).collect(),
+            },
+            mode,
+            terminal: false,
+        }
+    }
+
+    fn files(f: &[&str]) -> Vec<PathBuf> {
+        f.iter().map(PathBuf::from).collect()
+    }
+
+    fn s(c: &[OsString]) -> Vec<String> {
+        c.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn matching() {
+        let img = action("x", ActionMode::Each, &["image/*"], &[]);
+        let png = action("x", ActionMode::Each, &[], &["*.png"]);
+        let pdf = action("x", ActionMode::Each, &["application/pdf"], &[]);
+        let any = action("x", ActionMode::Each, &[], &[]);
+        let f = Subject {
+            path: Path::new("/a/b/pic.png"),
+            mime: "image/png",
+        };
+        assert!(applies(&img, f) && applies(&png, f) && applies(&any, f));
+        assert!(!applies(&pdf, f));
+        let g = Subject {
+            path: Path::new("/a/b/doc.pdf"),
+            mime: "application/pdf",
+        };
+        assert!(applies(&pdf, g) && !applies(&img, g) && !applies(&png, g));
+        let both = action("x", ActionMode::Each, &["application/pdf"], &["*.png"]);
+        assert!(applies(&both, f) && applies(&both, g));
+        let imgtype = Subject {
+            path: Path::new("/a/photo"),
+            mime: "image/jpeg",
+        };
+        assert!(applies(&img, imgtype));
+        assert!(!applies(
+            &action("x", ActionMode::Each, &["imag/*"], &[]),
+            imgtype
+        ));
+    }
+
+    #[test]
+    fn glob_with_a_slash_matches_the_path() {
+        let a = action("x", ActionMode::Each, &[], &["**/src/*.rs"]);
+        assert!(applies(
+            &a,
+            Subject {
+                path: Path::new("/p/src/main.rs"),
+                mime: "text/x-rust"
+            }
+        ));
+        assert!(!applies(
+            &a,
+            Subject {
+                path: Path::new("/p/lib/main.rs"),
+                mime: "text/x-rust"
+            }
+        ));
+    }
+
+    #[test]
+    fn each_runs_once_per_file() {
+        let a = action("mogrify -resize 50% %f", ActionMode::Each, &[], &[]);
+        let c = commands(&a, &files(&["/a/1.png", "/a/2.png"])).unwrap();
+        assert_eq!(c.len(), 2);
+        assert_eq!(s(&c[0]), ["mogrify", "-resize", "50%", "/a/1.png"]);
+        assert_eq!(s(&c[1])[3], "/a/2.png");
+    }
+
+    #[test]
+    fn all_runs_once() {
+        let a = action("tar cf out.tar %F", ActionMode::All, &[], &[]);
+        let c = commands(&a, &files(&["/a/1", "/a/2 x"])).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(s(&c[0]), ["tar", "cf", "out.tar", "/a/1", "/a/2 x"]);
+    }
+
+    #[test]
+    fn no_code_appends_the_files() {
+        let a = action("shred -u", ActionMode::Each, &[], &[]);
+        let c = commands(&a, &files(&["/a/1", "/a/2"])).unwrap();
+        assert_eq!(s(&c[0]), ["shred", "-u", "/a/1"]);
+        let a = action("sha256sum", ActionMode::All, &[], &[]);
+        let c = commands(&a, &files(&["/a/1", "/a/2"])).unwrap();
+        assert_eq!(s(&c[0]), ["sha256sum", "/a/1", "/a/2"]);
+    }
+
+    #[test]
+    fn folder_code_and_literal_percent() {
+        let a = action("cp %f %d/backup 100%%", ActionMode::Each, &[], &[]);
+        let c = commands(&a, &files(&["/a/1"])).unwrap();
+        assert_eq!(s(&c[0]), ["cp", "/a/1", "/a/backup", "100%"]);
+        let a = action("echo 50%", ActionMode::Each, &[], &[]);
+        let c = commands(&a, &files(&["/a/1"])).unwrap();
+        assert_eq!(s(&c[0]), ["echo", "50%", "/a/1"]);
+    }
+
+    #[test]
+    fn mistakes_are_errors() {
+        assert!(commands(&action("", ActionMode::Each, &[], &[]), &files(&["/a"])).is_err());
+        assert!(commands(&action("x \"oops", ActionMode::Each, &[], &[]), &files(&["/a"])).is_err());
+        assert!(commands(&action("x %f", ActionMode::All, &[], &[]), &files(&["/a", "/b"])).is_err());
+    }
+}
