@@ -2039,6 +2039,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-crossroads"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "hecate-ipc",
+ "libc",
+ "notify",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus",
+]
+
+[[package]]
 name = "hecate-ipc"
 version = "1.0.0"
 dependencies = [
