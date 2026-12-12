@@ -307,12 +307,18 @@ impl Conn {
     }
 
     /// Ask the compositor to copy the session's next frame into `buffer`.
-    pub fn capture(&mut self, idx: usize, buffer: &wl_buffer::WlBuffer, width: u32, height: u32) {
+    ///
+    /// `full` damages the whole buffer: the protocol wants that the first time a buffer is
+    /// captured, and after a failed frame left it in an unknown state. Otherwise no damage is
+    /// sent: Lens never writes into its buffers (consumers only read them), so the compositor
+    /// only has to bring the buffer up to date from its own damage history.
+    pub fn capture(&mut self, idx: usize, buffer: &wl_buffer::WlBuffer, width: u32, height: u32, full: bool) {
         let s = &self.sessions[idx];
         let proxy = s.create_frame(&self.qh, idx);
         proxy.attach_buffer(buffer);
-        // The whole buffer may hold anything (PipeWire rotates its buffers): ask for all of it.
-        proxy.damage_buffer(0, 0, width as i32, height as i32);
+        if full {
+            proxy.damage_buffer(0, 0, width as i32, height as i32);
+        }
         proxy.capture();
         if let Some(old) = self.state.sessions[idx].frame.replace(Frame {
             proxy,

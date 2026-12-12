@@ -291,6 +291,8 @@ struct Buf {
     height: u32,
     /// Per plane: offset, stride, size (for the chunks).
     planes: Vec<(u32, u32, u32)>,
+    /// The compositor has filled it before: later frames send no buffer damage.
+    captured: bool,
     _mem: Memory,
 }
 
@@ -443,6 +445,7 @@ unsafe fn on_add_buffer(
                         width: w,
                         height: h,
                         planes: vec![(0, stride, size as u32)],
+                        captured: false,
                         _mem: Memory::Shm(fd),
                     },
                     vec![(raw, spa::sys::SPA_DATA_MemFd, size as u32)],
@@ -483,6 +486,7 @@ unsafe fn on_add_buffer(
                         width: w,
                         height: h,
                         planes,
+                        captured: false,
                         _mem: Memory::Dma(b),
                     },
                     datas,
@@ -549,6 +553,7 @@ struct CursorCache {
     session: Option<usize>,
     cursor: Option<usize>,
     buffer: Option<(WlBuffer, OwnedFd, u32, u32, Pixel)>,
+    buffer_captured: bool,
     generation: u32,
     /// Latest image: width, height, pixel format, bytes (stride = width * 4).
     image: Option<(u32, u32, Pixel, Vec<u8>)>,
@@ -1004,8 +1009,13 @@ fn run(
                         retry_at = now + 5_000_000;
                     }
                     // Buffer constraints: the buffer is the old size; it is kept until PipeWire
-                    // renegotiates and removes it.
+                    // renegotiates and removes it. Its contents are unknown now.
                     spare = buf.filter(|b| known(*b));
+                    if let Some(b) = spare
+                        && let Some(bb) = shared.borrow_mut().buffers.get_mut(&(b as usize))
+                    {
+                        bb.captured = false;
+                    }
                 }
                 FrameStatus::Pending => unreachable!(),
             }
@@ -1027,6 +1037,7 @@ fn run(
                         .chain(PREFERENCE)
                         .find(|p| c.shm_formats.contains(&p.shm()));
                     cc.buffer = None;
+                    cc.buffer_captured = false;
                     if let Some(pixel) = pixel
                         && c.width > 0
                         && c.height > 0
@@ -1039,6 +1050,9 @@ fn run(
                 }
                 if let Some(f) = conn.take_finished(si) {
                     cursor_frame_in_flight = false;
+                    if matches!(f.status, FrameStatus::Failed(_)) {
+                        cc.buffer_captured = false;
+                    }
                     if let (FrameStatus::Ready, Some((_, fd, w, h, pixel))) = (&f.status, &cc.buffer) {
                         let bytes = read_memfd(fd, (w * h * BPP) as usize)?;
                         cc.image = Some((*w, *h, *pixel, bytes));
@@ -1054,7 +1068,8 @@ fn run(
                     && streaming
                     && let Some((wl, _, w, h, _)) = &cc.buffer
                 {
-                    conn.capture(si, wl, *w, *h);
+                    conn.capture(si, wl, *w, *h, !cc.buffer_captured);
+                    cc.buffer_captured = true;
                     cursor_frame_in_flight = true;
                 }
             }
@@ -1083,16 +1098,19 @@ fn run(
                             s.buffers.get(&(b as usize)).map(|bb| {
                                 let c = conn.state.sessions[main].constraints.as_ref();
                                 let ok = c.is_some_and(|c| (c.width, c.height) == (bb.width, bb.height));
-                                (bb.wl.clone(), bb.width, bb.height, ok)
+                                (bb.wl.clone(), bb.width, bb.height, bb.captured, ok)
                             })
                         };
                         match fits {
-                            Some((wl, w, h, true)) => {
-                                conn.capture(main, &wl, w, h);
+                            Some((wl, w, h, captured, true)) => {
+                                conn.capture(main, &wl, w, h, !captured);
+                                if let Some(bb) = shared.borrow_mut().buffers.get_mut(&(b as usize)) {
+                                    bb.captured = true;
+                                }
                                 inflight = Some(b);
                             }
                             // An old-size buffer: wait for the renegotiation to replace it.
-                            Some((_, _, _, false)) => {
+                            Some((_, _, _, _, false)) => {
                                 spare = Some(b);
                                 wait_ms = 5;
                             }

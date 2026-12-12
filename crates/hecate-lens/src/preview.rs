@@ -122,18 +122,24 @@ fn run(
                     }
                 }
                 FrameStatus::Failed(FrameFailure::Stopped) => return Ok(()),
-                // New constraints follow; the next round makes a new buffer.
-                FrameStatus::Failed(_) => (),
+                // New constraints follow (the next round makes a new buffer), or retry with
+                // the whole buffer damaged.
+                FrameStatus::Failed(_) => {
+                    if let Some(t) = &mut target {
+                        t.captured = false;
+                    }
+                }
                 FrameStatus::Pending => unreachable!(),
             }
         }
         let now = now_ns();
         let mut wait = Duration::from_millis(250);
         if !conn.in_flight(s)
-            && let Some(t) = &target
+            && let Some(t) = &mut target
         {
             if now >= next_at {
-                conn.capture(s, &t.wl, t.width, t.height);
+                conn.capture(s, &t.wl, t.width, t.height, !t.captured);
+                t.captured = true;
                 next_at = now + interval;
             } else {
                 wait = Duration::from_nanos(next_at - now);

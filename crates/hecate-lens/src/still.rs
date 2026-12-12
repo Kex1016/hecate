@@ -211,6 +211,8 @@ pub(crate) struct ShmTarget {
     pub width: u32,
     pub height: u32,
     pub pixel: Pixel,
+    /// The compositor has filled this buffer before (see [`Conn::capture`]).
+    pub captured: bool,
 }
 
 impl ShmTarget {
@@ -225,6 +227,7 @@ impl ShmTarget {
             width: c.width,
             height: c.height,
             pixel,
+            captured: false,
         })
     }
 
@@ -271,7 +274,7 @@ pub fn still(opts: &StillOptions) -> Result<Image, Error> {
     for _ in 0..3 {
         let c = conn.wait_constraints(s, end.saturating_duration_since(Instant::now()))?;
         let target = ShmTarget::new(&conn, &c)?;
-        conn.capture(s, &target.wl, target.width, target.height);
+        conn.capture(s, &target.wl, target.width, target.height, true);
         loop {
             if let Some(f) = conn.take_finished(s) {
                 match f.status {
