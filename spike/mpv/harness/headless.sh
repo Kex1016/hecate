@@ -34,6 +34,7 @@ cases=(
   "copy-webp-play|6|--route copy --file $MEDIA/anim.webp"
   "dmabuf-1080p-play|6|--route dmabuf --file $MEDIA/h264-1080p60.mp4"
   "sw-webp-play|6|--route sw --file $MEDIA/anim.webp"
+  "sw-webp-playlistloop|6|--route sw --file $MEDIA/anim.webp --mpv loop-file=no --mpv loop-playlist=inf"
   "sub-1080p-storm|5|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario storm"
   "sub-1080p-faststorm|5|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario storm --mpv profile=fast"
   "copy-1080p-storm|5|--route copy --file $MEDIA/h264-1080p60.mp4 --scenario storm"

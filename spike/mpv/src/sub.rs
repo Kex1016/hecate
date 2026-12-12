@@ -26,7 +26,8 @@ use khronos_egl as egl;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
@@ -138,6 +139,11 @@ pub struct Sub {
     surf: Arc<Mutex<Surf>>,
     stats: Arc<Stats>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Size of the last buffer swapped, signalled on every swap.
+    shown: Arc<(Mutex<(i32, i32)>, Condvar)>,
+    /// Window frames begun; the render thread swaps at most once per window frame in sync mode
+    /// when MPV_SPIKE_SUB=one-per-frame.
+    window_frames: Arc<AtomicU64>,
 }
 
 struct State;
@@ -195,12 +201,14 @@ impl Sub {
         let (tx, rx) = mpsc::channel();
         let (init_tx, init_rx) = mpsc::sync_channel(1);
         let display = SendPtr(display);
-        let (tx2, st, surf2) = (tx.clone(), stats.clone(), surf.clone());
+        let shown = Arc::new((Mutex::new((1, 1)), Condvar::new()));
+        let window_frames = Arc::new(AtomicU64::new(0));
+        let (tx2, st, surf2, shown2, wf2) = (tx.clone(), stats.clone(), surf.clone(), shown.clone(), window_frames.clone());
         let thread = std::thread::Builder::new()
             .name("mpv-sub".into())
             .spawn(move || {
                 let (display, child_ptr) = (display, child_ptr);
-                match Renderer::new(display.0, child_ptr.0, mpv, st, surf2, tx2) {
+                match Renderer::new(display.0, child_ptr.0, mpv, st, surf2, tx2, shown2, wf2) {
                     Ok(mut r) => {
                         let _ = init_tx.send(Ok(()));
                         r.run(rx, queue);
@@ -211,12 +219,13 @@ impl Sub {
                 }
             })?;
         init_rx.recv()??;
-        Ok(Arc::new(Sub { seen: std::sync::atomic::AtomicBool::new(false), tx, surf, stats, thread: Mutex::new(Some(thread)) }))
+        Ok(Arc::new(Sub { seen: std::sync::atomic::AtomicBool::new(false), tx, surf, stats, thread: Mutex::new(Some(thread)), shown, window_frames }))
     }
 
     /// A new window frame begins. If the previous frame didn't draw the video (scrolled fully
     /// out of view, so iced skipped the widget), park the subsurface.
     pub fn begin_frame(&self) {
+        self.window_frames.fetch_add(1, Relaxed);
         if self.seen.swap(false, Relaxed) {
             return;
         }
@@ -259,8 +268,13 @@ impl Sub {
         };
         self.stats.geometry_changes.fetch_add(1, Relaxed);
         if let Some(size) = resize {
-            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-            if self.tx.send(Cmd::Resize(size, ack_tx)).is_ok() && ack_rx.recv_timeout(SYNC_TIMEOUT).is_err() {
+            let (ack_tx, _ack_rx) = mpsc::sync_channel(1);
+            let _ = self.tx.send(Cmd::Resize(size, ack_tx));
+            // Any swap at the new size counts, whichever command drew it.
+            let (lock, cv) = &*self.shown;
+            let shown = lock.lock().unwrap();
+            let (_shown, timeout) = cv.wait_timeout_while(shown, SYNC_TIMEOUT, |s| *s != size).unwrap();
+            if timeout.timed_out() {
                 // The window frame shows the old frame stretched to the new size.
                 self.stats.late.fetch_add(1, Relaxed);
                 self.stats.stretched.fetch_add(1, Relaxed);
@@ -286,10 +300,16 @@ struct Renderer {
     _mpv: Arc<Mpv>,
     stats: Arc<Stats>,
     size: (i32, i32),
+    shown: Arc<(Mutex<(i32, i32)>, Condvar)>,
+    window_frames: Arc<AtomicU64>,
+    /// Window frame of the last swap.
+    swapped_in: u64,
+    one_per_frame: bool,
 }
 
 impl Renderer {
-    fn new(display: *mut c_void, child: *mut c_void, mpv: Arc<Mpv>, stats: Arc<Stats>, surf: Arc<Mutex<Surf>>, tx: Sender<Cmd>) -> anyhow::Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(display: *mut c_void, child: *mut c_void, mpv: Arc<Mpv>, stats: Arc<Stats>, surf: Arc<Mutex<Surf>>, tx: Sender<Cmd>, shown: Arc<(Mutex<(i32, i32)>, Condvar)>, window_frames: Arc<AtomicU64>) -> anyhow::Result<Self> {
         let ctx = Context::new(gl::PLATFORM_WAYLAND_KHR, display, true)?;
         let egl_window = unsafe { wl_egl_window_create(child, 1, 1) };
         anyhow::ensure!(!egl_window.is_null(), "wl_egl_window_create failed");
@@ -323,7 +343,8 @@ impl Renderer {
         rc.set_update_callback(move || {
             let _ = tx.send(Cmd::Update);
         });
-        Ok(Renderer { surf, egl_window, ctx, surface, rc: Some(rc), _mpv: mpv, stats, size: (1, 1) })
+        let one_per_frame = std::env::var("MPV_SPIKE_SUB").as_deref() == Ok("one-per-frame");
+        Ok(Renderer { surf, egl_window, ctx, surface, rc: Some(rc), _mpv: mpv, stats, size: (1, 1), shown, window_frames, swapped_in: u64::MAX, one_per_frame })
     }
 
     fn run(&mut self, rx: Receiver<Cmd>, mut queue: wayland_client::EventQueue<State>) {
@@ -340,16 +361,26 @@ impl Renderer {
                 Cmd::Quit => break,
                 Cmd::Update => {
                     let flags = self.rc.as_ref().unwrap().update();
-                    let target = self.surf.lock().unwrap().target;
+                    let (target, sync) = {
+                        let s = self.surf.lock().unwrap();
+                        (s.target, s.sync)
+                    };
                     if flags & mpv::UPDATE_FRAME != 0 && target != (1, 1) {
-                        self.draw(target);
+                        // In sync mode every swap waits in the compositor's cache for iced's
+                        // next commit; with one-per-frame a second swap in the same window frame
+                        // is skipped (mpv drops or repeats that video frame instead).
+                        if self.one_per_frame && sync && self.swapped_in == self.window_frames.load(Relaxed) {
+                            self.stats.held.fetch_add(1, Relaxed);
+                        } else {
+                            self.draw(target, true);
+                        }
                     }
                     self.maybe_desync();
                 }
                 Cmd::Resize(size, ack) => {
                     // Skip stale requests: only the latest size matters.
-                    if self.surf.lock().unwrap().target == size {
-                        self.draw(size);
+                    if self.surf.lock().unwrap().target == size && self.size != size {
+                        self.draw(size, false);
                     }
                     let _ = ack.send(());
                 }
@@ -378,7 +409,7 @@ impl Renderer {
         }
     }
 
-    fn draw(&mut self, size: (i32, i32)) {
+    fn draw(&mut self, size: (i32, i32), block: bool) {
         let t = Instant::now();
         if size != self.size {
             unsafe { wl_egl_window_resize(self.egl_window, size.0, size.1, 0, 0) };
@@ -387,9 +418,12 @@ impl Renderer {
         let (w, h) = size;
         let mut fbo = OpenglFbo { fbo: 0, w, h, internal_format: 0 };
         let mut flip: i32 = 1;
+        // A resize frame renders now instead of waiting for the video frame's display time.
+        let mut block_for_target: i32 = block as i32;
         let mut params = [
             mpv::param(mpv::PARAM_OPENGL_FBO, &mut fbo as *mut _ as *mut c_void),
             mpv::param(mpv::PARAM_FLIP_Y, &mut flip as *mut _ as *mut c_void),
+            mpv::param(mpv::PARAM_BLOCK_FOR_TARGET_TIME, &mut block_for_target as *mut _ as *mut c_void),
             mpv::end(),
         ];
         let rc = self.rc.as_ref().unwrap();
@@ -397,17 +431,29 @@ impl Renderer {
             eprintln!("mpv render: {e}");
             return;
         }
+        let t_render = t.elapsed();
         {
             // The viewport for this buffer and the swap (attach + commit) go out together.
             let mut s = self.surf.lock().unwrap();
             if let Some(g) = s.geom {
                 s.set_viewport(g, size);
             }
+            let ts = Instant::now();
             if let Err(e) = self.ctx.egl.swap_buffers(self.ctx.display, self.surface) {
                 eprintln!("swap: {e}");
                 return;
             }
+            self.stats.swap_us.lock().unwrap().push(ts.elapsed().as_micros() as u64);
             s.buf = size;
+        }
+        self.swapped_in = self.window_frames.load(Relaxed);
+        {
+            let (lock, cv) = &*self.shown;
+            *lock.lock().unwrap() = size;
+            cv.notify_all();
+        }
+        if std::env::var_os("MPV_SPIKE_DEBUG").is_some() && t.elapsed().as_millis() > 25 {
+            eprintln!("draw {size:?}: render {:?} swap {:?}", t_render, t.elapsed() - t_render);
         }
         rc.report_swap();
         self.stats.frame_presented();

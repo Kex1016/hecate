@@ -8,23 +8,31 @@
 #
 # It prints a summary at the end and leaves everything in /tmp/v0-pc (results.tar.gz is what to
 # send back).
+#
+# Follow-up run (about 4 minutes, 12 cases: the fixed subsurface resize sync, its
+# one-swap-per-window-frame variant, dropped frames counted only while measuring, and looping
+# animated WebP), results in /tmp/v0-pc2:
+#
+#   cd /tmp/v0-hecate && git pull && cd spike/mpv && ./harness/pc.sh followup
 set -u
 cd "$(dirname "$(realpath "$0")")/.."
-OUT=${OUT:-/tmp/v0-pc}
+SET=${1:-${V0_SET:-full}}
+if [[ $SET == followup ]]; then OUT=${OUT:-/tmp/v0-pc2}; else OUT=${OUT:-/tmp/v0-pc}; fi
 mkdir -p $OUT/media
 if [[ -z ${IN_V0_SHELL:-} ]]; then
   echo "== entering the spike's nix shell (first time downloads mpv, ffmpeg and Rust)"
   NP=$(nix eval --raw --impure --expr "(builtins.getFlake \"git+file://$(realpath ../..)\").inputs.nixpkgs.outPath")
-  exec nix-shell shell.nix --arg pkgs "import $NP {}" --arg software false --run "IN_V0_SHELL=1 OUT=$OUT $0"
+  exec nix-shell shell.nix --arg pkgs "import $NP {}" --arg software false --run "IN_V0_SHELL=1 V0_SET=$SET OUT=$OUT $0"
 fi
 
 echo "== building the spike"
 cargo build --release 2>&1 | tail -2
 BIN=$PWD/target/release/mpv-spike
 
-echo "== making test media in $OUT/media (once)"
-M=$OUT/media
+echo "== making test media in /tmp/v0-pc/media (once)"
 mk() { [[ -s $M/$1 ]] || ffmpeg -hide_banner -loglevel error -y "${@:2}" $M/$1; }
+M=/tmp/v0-pc/media
+mkdir -p $M
 mk h264-1080p60.mp4 -f lavfi -i "testsrc2=size=1920x1080:rate=60,format=yuv420p" -f lavfi -i "sine=frequency=440" -t 20 -c:v libx264 -preset ultrafast -crf 23 -c:a aac -shortest
 mk hevc-2160p60.mp4 -f lavfi -i "testsrc2=size=3840x2160:rate=60,format=yuv420p10le" -f lavfi -i "sine=frequency=440" -t 20 -c:v libx265 -preset ultrafast -x265-params log-level=error -tag:v hvc1 -c:a aac -shortest
 mk av1-2160p60.mkv -f lavfi -i "testsrc2=size=3840x2160:rate=60,format=yuv420p10le" -t 20 -c:v libsvtav1 -preset 12
@@ -42,7 +50,25 @@ ticks() { awk '{print $14+$15}' /proc/$1/stat 2>/dev/null || echo 0; }
 HZ=$(getconf CLK_TCK)
 rm -f $OUT/summary.txt
 
-# name | args
+# name | args [| env]
+if [[ $SET == followup ]]; then
+  OPF=MPV_SPIKE_SUB=one-per-frame
+  LOOP="--mpv loop-file=no --mpv loop-playlist=inf"
+  cases=(
+    "sub-storm|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario storm"
+    "sub-storm-opf|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario storm|$OPF"
+    "dmabuf-storm|--route dmabuf --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario storm"
+    "sub-panestorm|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario storm --layout pane"
+    "sub-panestorm-opf|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario storm --layout pane|$OPF"
+    "dmabuf-panestorm|--route dmabuf --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario storm --layout pane"
+    "sub-scroll|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario scroll"
+    "sub-scroll-opf|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario scroll|$OPF"
+    "sub-hevc4k-play|--route sub --file $M/hevc-2160p60.mp4 --mpv hwdec=vaapi --size 1920x1080"
+    "dmabuf-hevc4k-play|--route dmabuf --file $M/hevc-2160p60.mp4 --mpv hwdec=vaapi --size 1920x1080"
+    "sub-webp-loop|--route sub --file $M/anim.webp $LOOP"
+    "dmabuf-webp-loop|--route dmabuf --file $M/anim.webp $LOOP"
+  )
+else
 cases=(
   "sub-1080p-play|--route sub --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi"
   "dmabuf-1080p-play|--route dmabuf --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi"
@@ -69,12 +95,13 @@ cases=(
   "dmabuf-scroll|--route dmabuf --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi --scenario scroll"
   "sw-scroll|--route sw --file $M/h264-1080p60.mp4 --mpv hwdec=vaapi-copy --scenario scroll"
 )
+fi
 export ICED_BACKEND=wgpu
 for c in "${cases[@]}"; do
-  IFS='|' read -r name args <<<"$c"
+  IFS='|' read -r name args envs <<<"$c"
   h0=$(ticks $HPID); t0=$(date +%s.%N)
   # shellcheck disable=SC2086
-  $BIN $args --duration 12 --out $OUT/$name.json > $OUT/$name.log 2>&1
+  env ${envs:-} $BIN $args --duration 12 --out $OUT/$name.json > $OUT/$name.log 2>&1
   rc=$?
   h1=$(ticks $HPID); t1=$(date +%s.%N)
   hc=$(echo "scale=1; 100*($h1-$h0)/$HZ/($t1-$t0)" | bc)

@@ -28,6 +28,10 @@ pub struct Stats {
     pub first_frame_ms: Mutex<Option<f64>>,
     /// Per-frame render+present time on the render thread, microseconds.
     pub render_us: Mutex<Vec<u64>>,
+    /// Subsurface route: time spent in eglSwapBuffers, microseconds.
+    pub swap_us: Mutex<Vec<u64>>,
+    /// Subsurface route: Update frames skipped because one was already swapped this window frame.
+    pub held: AtomicU64,
     /// Time the window thread waited for the video at a geometry change, microseconds.
     pub sync_wait_us: Mutex<Vec<u64>>,
     pub renderer: Mutex<String>,

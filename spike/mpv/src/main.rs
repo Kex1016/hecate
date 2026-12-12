@@ -125,6 +125,7 @@ struct App {
     loaded_at: Option<Instant>,
     /// CPU seconds and frame count at the start of the measuring window.
     measure_from: Option<(Instant, f64, u64)>,
+    drops_at_measure: i64,
     result: Option<serde_like::Obj>,
     /// Storm/scroll animation state.
     anim_t0: Option<Instant>,
@@ -165,6 +166,7 @@ impl App {
                 window: None,
                 loaded_at: None,
                 measure_from: None,
+                drops_at_measure: 0,
                 result: None,
                 anim_t0: None,
                 scroll_y: 0.0,
@@ -270,6 +272,7 @@ impl App {
         let t = now.saturating_duration_since(loaded).as_secs_f64();
         if self.measure_from.is_none() && t >= WARMUP {
             self.measure_from = Some((now, cpu_seconds(), self.stats.frames.load(Relaxed)));
+            self.drops_at_measure = self.mpv.as_ref().and_then(|m| m.get_i64("frame-drop-count")).unwrap_or(0);
             self.anim_t0 = Some(now);
             if self.args.scenario == Scenario::Storm && !self.args.pane && std::env::var("MPV_SPIKE_RESIZE").as_deref() != Ok("iced") {
                 spawn_compositor_resizes(self.args.size);
@@ -355,6 +358,14 @@ impl App {
         o.n("sync_wait_p95_ms", percentile(&waits, 0.95) / 1000.0);
         o.n("sync_wait_max_ms", percentile(&waits, 1.0) / 1000.0);
         o.n("mpv_frame_drop_count", mpv.get_i64("frame-drop-count").unwrap_or(-1) as f64);
+        o.n("mpv_frame_drops_measured", (mpv.get_i64("frame-drop-count").unwrap_or(0) - self.drops_at_measure) as f64);
+        let swaps = s.swap_us.lock().unwrap().clone();
+        o.n("swap_p50_ms", percentile(&swaps, 0.5) / 1000.0);
+        o.n("swap_p95_ms", percentile(&swaps, 0.95) / 1000.0);
+        o.n("swap_max_ms", percentile(&swaps, 1.0) / 1000.0);
+        o.n("swaps_over_20ms", swaps.iter().filter(|&&u| u > 20_000).count() as f64);
+        o.n("held_frames", s.held.load(Relaxed) as f64);
+        o.s("variant", std::env::var("MPV_SPIKE_SUB").unwrap_or_default());
         o.n("mpv_decoder_frame_drop_count", mpv.get_i64("decoder-frame-drop-count").unwrap_or(-1) as f64);
         o.n("mpv_vo_delayed_frame_count", mpv.get_i64("vo-delayed-frame-count").unwrap_or(-1) as f64);
         o.n("mpv_estimated_vf_fps", mpv.get_f64("estimated-vf-fps").unwrap_or(0.0));

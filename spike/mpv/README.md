@@ -24,3 +24,8 @@ nix-shell shell.nix --arg pkgs "import $(nix eval --raw --impure --expr \
 # a real hecate session on a GPU
 harness/pc.sh
 ```
+
+Environment switches: `MPV_SPIKE_SUB=one-per-frame` makes the subsurface route swap at most once
+per iced frame while it is synchronized; `MPV_SPIKE_RESIZE=iced` makes a full-window storm use
+iced's `window::resize` instead of `hecate msg action resize_to`. `./harness/pc.sh followup`
+runs the short second PC set.
