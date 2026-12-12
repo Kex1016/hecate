@@ -368,6 +368,8 @@ pub enum Body {
     Calendars,
     /// Settings › gamepad (its own module: binds, picks, the tester).
     Gamepad,
+    /// Settings › shortcuts: what programs got through the GlobalShortcuts portal.
+    Shortcuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -885,6 +887,15 @@ pub const PAGES: &[Page] = &[
         "controller pad xbox binds chord remap shell menu square steam rumble dead zone tester",
         Body::Gamepad,
     ),
+    Page {
+        note: "kept by Crossroads in ~/.local/state/hecate-crossroads/shortcuts.json",
+        ..page(
+            "shortcuts",
+            Group::Hecate,
+            "global shortcuts portal keys push to talk programs apps background",
+            Body::Shortcuts,
+        )
+    },
     page(
         "windows",
         Group::Hecate,

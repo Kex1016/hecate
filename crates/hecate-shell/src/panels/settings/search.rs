@@ -69,6 +69,12 @@ pub fn entries_of(page: &Page) -> Vec<Entry> {
             e("what counts as a game", "always a game", "", false),
             e("what counts as a game", "never a game", "", false),
         ],
+        Body::Shortcuts => vec![e(
+            "global shortcuts",
+            "change",
+            "Enter on a key, then press the chord.",
+            false,
+        )],
         Body::Calendars => vec![
             e("sync", "every", "", false),
             e(
