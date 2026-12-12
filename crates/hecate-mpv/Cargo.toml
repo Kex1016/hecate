@@ -1,0 +1,30 @@
+[package]
+name = "hecate-mpv"
+description = "libmpv inside iced: a Wayland subsurface under the window, mpv's software render as the fallback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+haiiro-iced = { path = "../haiiro-iced" }
+tracing.workspace = true
+thiserror.workspace = true
+# libmpv is opened at run time, so building (and Satchel without a video preview) needs no mpv.
+libloading = "0.8"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client"] }
+khronos-egl = { version = "6", features = ["static"] }
+raw-window-handle = "0.6"
+iced_wgpu = "0.14"
+wgpu = { version = "27", default-features = false }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[example]]
+name = "player"
