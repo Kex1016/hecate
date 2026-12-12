@@ -1,0 +1,14 @@
+[package]
+name = "hecate-keys"
+description = "yazi's keymap.toml format: keys, chords, sections, the help list"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+toml = "0.9"
+
+[dev-dependencies]
