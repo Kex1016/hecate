@@ -195,7 +195,7 @@ impl MimeDb {
                 }
             }
         }
-        db.magic.sort_by(|a, b| b.priority.cmp(&a.priority));
+        db.magic.sort_by_key(|m| std::cmp::Reverse(m.priority));
         db.sniff_len = db.magic.iter().map(|m| m.extent()).max().unwrap_or(0);
         db
     }

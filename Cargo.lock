@@ -2174,6 +2174,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

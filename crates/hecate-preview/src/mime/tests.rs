@@ -2,6 +2,7 @@ use super::*;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
+#[allow(clippy::type_complexity)]
 fn magic_file(sections: &[(u32, &str, &[(u32, usize, &[u8], Option<&[u8]>, usize)])]) -> Vec<u8> {
     let mut out = b"MIME-Magic\0\n".to_vec();
     for (prio, mime, rules) in sections {

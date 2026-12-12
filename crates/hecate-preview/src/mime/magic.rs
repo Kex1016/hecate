@@ -193,7 +193,7 @@ impl Parser<'_> {
             }
         }
         // Values of a word size are stored big-endian: swap them on little-endian hosts.
-        if cfg!(target_endian = "little") && (word == 2 || word == 4) && len % word == 0 {
+        if cfg!(target_endian = "little") && (word == 2 || word == 4) && len.is_multiple_of(word) {
             for chunk in value.chunks_mut(word) {
                 chunk.reverse();
             }

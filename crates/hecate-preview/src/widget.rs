@@ -193,7 +193,7 @@ impl View {
         self.offset = Vector::ZERO;
     }
     pub fn pan(&mut self, by: Vector) {
-        self.offset = self.offset + by;
+        self.offset += by;
     }
     /// Back to fit, unrotated (a new file).
     pub fn reset(&mut self) {

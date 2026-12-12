@@ -131,7 +131,7 @@ mod tests {
         let make = b"Witch\0";
         let model = b"Witch Lens Eye\0";
         let mut extra = Vec::new();
-        let mut entry = |tag: u16, ty: u16, count: u32, value: [u8; 4], t: &mut Vec<u8>| {
+        let entry = |tag: u16, ty: u16, count: u32, value: [u8; 4], t: &mut Vec<u8>| {
             t.extend(tag.to_be_bytes());
             t.extend(ty.to_be_bytes());
             t.extend(count.to_be_bytes());
