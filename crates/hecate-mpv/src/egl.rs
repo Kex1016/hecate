@@ -122,6 +122,28 @@ impl Context {
     }
 }
 
+impl Context {
+    /// The bound framebuffer's pixel at (`x`, `y`), for debugging.
+    pub fn read_pixel(&self, x: i32, y: i32) -> [u8; 4] {
+        type ReadPixels = unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void);
+        let mut px = [0u8; 4];
+        if let Some(f) = self.egl.get_proc_address("glReadPixels") {
+            unsafe {
+                std::mem::transmute::<extern "system" fn(), ReadPixels>(f)(
+                    x,
+                    y,
+                    1,
+                    1,
+                    0x1908, // GL_RGBA
+                    0x1401, // GL_UNSIGNED_BYTE
+                    px.as_mut_ptr() as *mut c_void,
+                );
+            }
+        }
+        px
+    }
+}
+
 impl Drop for Context {
     fn drop(&mut self) {
         let _ = self.egl.make_current(self.display, None, None, None);

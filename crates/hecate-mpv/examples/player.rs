@@ -1,7 +1,7 @@
 //! A test player for hecate-mpv, and the harness V1 measures the routes with.
 //!
 //!   player <media> [--layout full|pane] [--scenario play|storm|scroll|hide]
-//!          [--duration <s>] [--loop off|file|reopen] [--sw]
+//!          [--duration <s>] [--loop off|file|reopen] [--sw] [--mpv key=value]...
 //!
 //! `full` is Scry's layout (video under a transport bar); `pane` is Satchel's preview pane (a
 //! file list, a scrolling column with the video in it, an info column). Scenarios run after a
@@ -41,6 +41,8 @@ struct Args {
     looping: Looping,
     software: bool,
     size: Size,
+    /// More mpv options (`--mpv key=value`).
+    mpv: Vec<(String, String)>,
 }
 
 fn parse_args() -> Args {
@@ -52,6 +54,7 @@ fn parse_args() -> Args {
         looping: Looping::File,
         software: false,
         size: Size::new(1280.0, 720.0),
+        mpv: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -74,6 +77,11 @@ fn parse_args() -> Args {
                 }
             }
             "--sw" => a.software = true,
+            "--mpv" => {
+                if let Some((k, v)) = it.next().as_deref().and_then(|o| o.split_once('=')) {
+                    a.mpv.push((k.into(), v.into()));
+                }
+            }
             _ => a.file = PathBuf::from(x),
         }
     }
@@ -100,6 +108,7 @@ struct App {
     shown: bool,
     paused: bool,
     restarted: bool,
+    finished: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +136,7 @@ impl App {
                 shown: true,
                 paused: false,
                 restarted: false,
+                finished: false,
             },
             window::oldest().map(Message::Opened),
         )
@@ -142,6 +152,7 @@ impl App {
             Message::Handles(h) => {
                 let opts = Options {
                     software: self.args.software || Options::default().software,
+                    mpv: self.args.mpv.clone(),
                     ..Options::default()
                 };
                 match Player::new(h, &opts).and_then(|p| {
@@ -228,6 +239,9 @@ impl App {
     }
 
     fn finish(&mut self) -> Task<Message> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Task::none();
+        }
         let Some(p) = &self.player else {
             println!("{{\"error\": {:?}}}", self.error.clone().unwrap_or_default());
             return iced::exit();
@@ -236,7 +250,7 @@ impl App {
         let measured = self.anim_t0.map_or(0.0, |a| a.elapsed().as_secs_f64()).max(1e-6);
         let drops = p.mpv().get_i64("frame-drop-count").unwrap_or(0);
         println!(
-            "{{\"route\": {:?}, \"renderer\": {:?}, \"scenario\": {:?}, \"layout\": {:?}, \"restarted\": {}, \"frames\": {}, \"fps_after_warmup\": {:.1}, \"geometry_changes\": {}, \"late\": {}, \"wait_p50_ms\": {:.2}, \"wait_max_ms\": {:.2}, \"render_p50_ms\": {:.2}, \"render_p95_ms\": {:.2}, \"mpv_drops\": {}}}",
+            "{{\"route\": {:?}, \"renderer\": {:?}, \"scenario\": {:?}, \"layout\": {:?}, \"restarted\": {}, \"frames\": {}, \"fps_after_warmup\": {:.1}, \"geometry_changes\": {}, \"late\": {}, \"wait_p50_ms\": {:.2}, \"wait_max_ms\": {:.2}, \"resize_p50_ms\": {:.2}, \"resize_max_ms\": {:.2}, \"render_p50_ms\": {:.2}, \"render_p95_ms\": {:.2}, \"mpv_drops\": {}}}",
             format!("{:?}", p.route()).to_lowercase(),
             p.renderer(),
             format!("{:?}", self.args.scenario).to_lowercase(),
@@ -248,6 +262,8 @@ impl App {
             s.late,
             s.wait_p50_ms,
             s.wait_max_ms,
+            s.resize_p50_ms,
+            s.resize_max_ms,
             s.render_p50_ms,
             s.render_p95_ms,
             drops,

@@ -165,7 +165,15 @@ impl Surf {
 }
 
 /// Shared with the render thread: the size of the last buffer swapped.
-type Shown = Arc<(Mutex<(i32, i32)>, Condvar)>;
+type Shown = Arc<(Mutex<ShownState>, Condvar)>;
+
+struct ShownState {
+    /// Size of the last buffer swapped.
+    size: (i32, i32),
+    /// The size iced last asked for, when, and one output frame then: the swap at that size
+    /// gives the resize latency.
+    asked: Option<((i32, i32), Instant, Duration)>,
+}
 
 pub struct Sub {
     /// Whether `place` ran since the last `begin_frame`.
@@ -328,7 +336,13 @@ impl Sub {
         let (tx, rx) = mpsc::channel();
         let (init_tx, init_rx) = mpsc::sync_channel(1);
         let display = SendPtr(h.display_ptr());
-        let shown: Shown = Arc::new((Mutex::new((1, 1)), Condvar::new()));
+        let shown: Shown = Arc::new((
+            Mutex::new(ShownState {
+                size: (1, 1),
+                asked: None,
+            }),
+            Condvar::new(),
+        ));
         let showing = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Stats::default());
         let ctx = (
@@ -393,6 +407,7 @@ impl Sub {
         }
         let mut s = self.surf.lock().unwrap();
         if s.geom.is_some() && !s.parked {
+            tracing::debug!("mpv: view not drawn this frame, unmapping");
             s.park();
             self.showing.store(false, Release);
             if let Some(g) = s.geom.as_mut() {
@@ -414,6 +429,7 @@ impl Sub {
             s.geom = Some(g);
             s.last_change = Instant::now();
             if g.hidden() {
+                tracing::debug!(?g, "mpv: view hidden, unmapping");
                 s.park();
                 self.showing.store(false, Release);
                 return;
@@ -439,22 +455,37 @@ impl Sub {
         };
         self.stats.geometry_changes.fetch_add(1, Relaxed);
         let Some(size) = resize else { return };
+        let refresh = self.refresh_mhz.load(Relaxed);
+        let frame = wait_budget(refresh.max(1), false).min(Duration::from_millis(50));
         {
             // Unparking or a new size: any swap at that size counts, whichever command drew it.
-            *self.shown.0.lock().unwrap() = (0, 0);
+            let mut st = self.shown.0.lock().unwrap();
+            st.size = (0, 0);
+            st.asked = Some((
+                size,
+                Instant::now(),
+                if refresh == 0 {
+                    Duration::from_micros(16_667)
+                } else {
+                    frame
+                },
+            ));
         }
         let _ = self.tx.send(Cmd::Resize(size));
-        let budget = wait_budget(self.refresh_mhz.load(Relaxed), self.software);
+        // Software GL takes longer than a frame to draw: iced doesn't wait for it (X0 #7).
+        let budget = match std::env::var("HECATE_MPV_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            Some(ms) => Duration::from_millis(ms),
+            None => wait_budget(refresh, self.software),
+        };
         if budget.is_zero() {
             return;
         }
         let (lock, cv) = &*self.shown;
         let shown = lock.lock().unwrap();
-        let (_shown, timeout) = cv.wait_timeout_while(shown, budget, |s| *s != size).unwrap();
-        if timeout.timed_out() {
-            // This window frame shows the old frame stretched (or, unparking, the black hole).
-            self.stats.late.fetch_add(1, Relaxed);
-        }
+        let _ = cv.wait_timeout_while(shown, budget, |s| s.size != size).unwrap();
         self.stats.wait(t.elapsed());
     }
 
@@ -648,6 +679,10 @@ impl Renderer {
             tracing::warn!("mpv render: {e}");
             return;
         }
+        if tracing::enabled!(tracing::Level::TRACE) {
+            let px = self.ctx.read_pixel(size.0 / 2, size.1 / 2);
+            tracing::trace!(?size, block, ?px, "mpv: rendered");
+        }
         let newly_showing;
         {
             // The viewport for this buffer and the swap (attach + commit) go out together.
@@ -666,7 +701,14 @@ impl Renderer {
         }
         {
             let (lock, cv) = &*self.shown;
-            *lock.lock().unwrap() = size;
+            let mut st = lock.lock().unwrap();
+            st.size = size;
+            if let Some((asked, at, frame)) = st.asked
+                && asked == size
+            {
+                st.asked = None;
+                self.stats.resized(at.elapsed(), frame);
+            }
             cv.notify_all();
         }
         rc.report_swap();

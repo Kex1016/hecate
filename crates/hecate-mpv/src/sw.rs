@@ -38,6 +38,8 @@ pub struct Sw {
     tx: Sender<Cmd>,
     latest: Mutex<Option<Arc<Frame>>>,
     target: Mutex<(u32, u32)>,
+    /// The size last asked for and when (for the resize latency).
+    asked: Mutex<Option<((u32, u32), Instant)>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub(crate) stats: Arc<Stats>,
 }
@@ -55,6 +57,7 @@ impl Sw {
             tx: tx.clone(),
             latest: Mutex::new(None),
             target: Mutex::new((0, 0)),
+            asked: Mutex::new(None),
             thread: Mutex::new(None),
             stats: Arc::new(Stats::default()),
         });
@@ -97,6 +100,7 @@ impl Sw {
         };
         if changed {
             self.stats.geometry_changes.fetch_add(1, Relaxed);
+            *self.asked.lock().unwrap() = Some(((w, h), Instant::now()));
             let _ = self.tx.send(Cmd::Resize(w, h));
         }
         self.latest.lock().unwrap().clone()
@@ -147,6 +151,16 @@ fn run(
         };
         seq += 1;
         frame.seq = seq;
+        {
+            let mut asked = sw.asked.lock().unwrap();
+            if let Some((a, at)) = *asked
+                && a == (frame.w, frame.h)
+            {
+                *asked = None;
+                sw.stats
+                    .resized(at.elapsed(), std::time::Duration::from_micros(16_667));
+            }
+        }
         *sw.latest.lock().unwrap() = Some(Arc::new(frame));
         sw.stats.frame(t.elapsed());
         rc.report_swap();
