@@ -31,6 +31,18 @@
 //!   Crossroads write the choice to `~/.config/hecate-mimeapps.list`. `update` sends
 //!   `{"apps": [...]}`.
 //!
+//! - `shortcuts` (GlobalShortcuts): `configure` (true when the app asked to change shortcuts
+//!   it already has), `shortcuts`: `[{"id", "description", "asked", "key", "error"}]`, keys
+//!   in hecate's config syntax (`Ctrl+Shift+d`, `Super+F10`, "" for none): `asked` is what the
+//!   app prefers, `key` what it would get, `error` why `key` is taken now (asked again with
+//!   the reasons when hecate refused a choice). Answer: `{"response", "shortcuts":
+//!   [{"id", "key"}]}`, `key` "" leaves one unbound.
+//! - `background` (Background): `comment` (from the desktop file). Answer: `{"response",
+//!   "allow": bool, "remember": bool}`.
+//! - `wallpaper` (Wallpaper): `path` (a local file Crossroads checked), `name`, `set_on`
+//!   (`background` or `both`; the lock screen keeps the blobs). The shell sets it before it
+//!   answers. Answer: `{"response", "where": "all" | "<output>", "dither": bool}`.
+//!
 //! `response` is the portal's: 0 done, 1 cancelled by the person, 2 ended another way.
 //!
 //! `not_mine` (the shell runs but has no portal dialogs), an unknown target, or no shell at
@@ -124,8 +136,14 @@ pub enum Outcome {
 
 /// Ask the person `question` (its `id` is set to the request's path) and wait for the answer
 /// or the request's `Close`, whichever comes first.
-pub async fn ask(request: &Request, mut question: Value) -> Outcome {
-    let id = request.path().to_string();
+pub async fn ask(request: &Request, question: Value) -> Outcome {
+    ask_as(request.path().as_str(), request.closed(), question).await
+}
+
+/// [`ask`] for a question that has no `Request` object (`GlobalShortcuts.ConfigureShortcuts`
+/// lives as long as its session): `id` names it to the shell, and `gone` ending withdraws it.
+pub async fn ask_as(id: &str, gone: impl std::future::Future<Output = ()>, mut question: Value) -> Outcome {
+    let id = id.to_owned();
     if let Value::Object(map) = &mut question {
         map.insert("id".into(), Value::String(id.clone()));
     }
@@ -149,7 +167,7 @@ pub async fn ask(request: &Request, mut question: Value) -> Outcome {
                 }
             },
         },
-        () = request.closed() => {
+        () = gone => {
             if let Err(e) = call(TARGET, "close", vec![id.clone()]).await {
                 tracing::debug!("portal: closing {id}: {e}");
             }

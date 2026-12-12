@@ -12,9 +12,13 @@
 //! | `org.freedesktop.impl.portal.Notification` | [`notification`] | its notification server |
 //! | `org.freedesktop.impl.portal.AppChooser` | [`app_chooser`] | yes (`portal.ask`) |
 //! | `org.freedesktop.impl.portal.Access` | [`access`] | yes (`portal.ask`) |
+//! | `org.freedesktop.impl.portal.GlobalShortcuts` | [`global_shortcuts`] | yes (`portal.ask`), and hecate |
+//! | `org.freedesktop.impl.portal.Background` | [`background`] | `NotifyBackground` (`portal.ask`); app states from hecate |
+//! | `org.freedesktop.impl.portal.Wallpaper` | [`wallpaper`] | yes (`portal.ask`) |
 //!
 //! Besides the portal interfaces it serves `moe.haiiro.hecate.Crossroads1` ([`control`]):
-//! the inhibitor list and the session-end steps the shell's session menu drives.
+//! the inhibitor list and the session-end steps the shell's session menu drives; and
+//! `moe.haiiro.hecate.Shortcuts1` ([`global_shortcuts::Control`]) for Settings › shortcuts.
 //!
 //! Later tasks hang their interfaces on the same pieces: [`request`] (the per-call `Request`
 //! objects), [`session`] (per-session `Session` objects), [`shell`] (asking the shell) and
@@ -22,11 +26,14 @@
 
 pub mod access;
 pub mod app_chooser;
+pub mod background;
 pub mod compositor;
 pub mod control;
 pub mod desktop;
+pub mod global_shortcuts;
 pub mod idle;
 pub mod inhibit;
+pub mod keys;
 pub mod mimeapps;
 pub mod notification;
 pub mod refuse;
@@ -34,6 +41,7 @@ pub mod request;
 pub mod session;
 pub mod settings;
 pub mod shell;
+pub mod wallpaper;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,6 +105,7 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
     let idle = idle::IdleHold::start();
     let inhibits = inhibit::Inhibits::new(conn.clone(), idle);
     let notifications = notification::Notifications::new(conn.clone());
+    let shortcuts = global_shortcuts::Shortcuts::new(conn.clone());
 
     let server = conn.object_server();
     server
@@ -132,13 +141,47 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         .await
         .context("Access")?;
     server
+        .at(
+            PORTAL_PATH,
+            global_shortcuts::Interface {
+                shortcuts: shortcuts.clone(),
+                requests: requests.clone(),
+                sessions: sessions.clone(),
+            },
+        )
+        .await
+        .context("GlobalShortcuts")?;
+    server
+        .at(
+            PORTAL_PATH,
+            background::Interface {
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("Background")?;
+    server
+        .at(
+            PORTAL_PATH,
+            wallpaper::Interface {
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("Wallpaper")?;
+    server
         .at(control::PATH, control::Interface(inhibits.clone()))
         .await
         .context("Crossroads1")?;
+    server
+        .at(control::PATH, global_shortcuts::Control(shortcuts.clone()))
+        .await
+        .context("Shortcuts1")?;
 
     settings.clone().watch(conn.clone());
     inhibits.clone().watch_lock();
     notifications.clone().listen().await;
+    background::watch(conn.clone());
 
     conn.request_name(BUS_NAME)
         .await
@@ -147,6 +190,7 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         settings,
         inhibits,
         notifications,
+        shortcuts,
         requests,
         sessions,
     })
@@ -158,6 +202,7 @@ pub struct Services {
     pub settings: Arc<settings::Settings>,
     pub inhibits: Arc<inhibit::Inhibits>,
     pub notifications: Arc<notification::Notifications>,
+    pub shortcuts: Arc<global_shortcuts::Shortcuts>,
     pub requests: request::Registry,
     pub sessions: session::Registry,
 }

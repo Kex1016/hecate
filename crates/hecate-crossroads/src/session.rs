@@ -91,6 +91,24 @@ impl Registry {
         self.entries.lock().unwrap().get(path).map(|e| e.app_id.clone())
     }
 
+    /// A future that ends when the session at `path` does (at once if it is gone).
+    pub fn closed_future(
+        &self,
+        path: &OwnedObjectPath,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let rx = self
+            .entries
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|e| e.closed.subscribe());
+        async move {
+            if let Some(mut rx) = rx {
+                let _ = rx.wait_for(|c| *c).await;
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.lock().unwrap().len()
     }
