@@ -1,0 +1,27 @@
+diff --git a/crates/hecate/src/cli.rs b/crates/hecate/src/cli.rs
+index ab3cde0..c4bf199 100644
+--- a/crates/hecate/src/cli.rs
++++ b/crates/hecate/src/cli.rs
+@@ -185,7 +185,21 @@ fn run_compositor(
+         hecate,
+     } = &mut state
+     {
+-        h.add_output(hecate, "headless-1", (1920, 1080));
++        // LOCAL P0 PATCH (never commit): renderer + N outputs for headless measurements.
++        if std::env::var_os("HECATE_E2E_RENDER").is_some() {
++            h.add_renderer()?;
++        }
++        let size = std::env::var("HECATE_E2E_SIZE")
++            .ok()
++            .and_then(|s| {
++                let (w, h) = s.split_once('x')?;
++                Some((w.parse().ok()?, h.parse().ok()?))
++            })
++            .unwrap_or((1920, 1080));
++        let n: usize = std::env::var("HECATE_E2E_OUTPUTS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
++        for i in 1..=n {
++            h.add_output(hecate, &format!("headless-{i}"), size);
++        }
+     }
+ 
+     if let Err(err) = crate::ipc::IpcServer::start(&mut state) {

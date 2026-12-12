@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>P0 loading</title>
+<body style="background:#222;color:#eee;font:20px monospace"><p id=s>press a key</p><video id=v autoplay muted style="width:640px"></video>
+<script>
+let frames=0,t0=0;
+function show(t){document.title=t;document.getElementById('s').textContent=t;}
+async function go(){
+  try{
+    const s=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:60}});
+    const v=document.getElementById('v'); v.srcObject=s;
+    const st=s.getVideoTracks()[0].getSettings();
+    show('P0 started '+st.width+'x'+st.height);
+    const cb=(now,meta)=>{frames++; if(!t0)t0=now; const fps=frames>1?(frames-1)/((now-t0)/1000):0;
+      show(`P0 frames=${frames} fps=${fps.toFixed(1)} ${v.videoWidth}x${v.videoHeight}`); v.requestVideoFrameCallback(cb);};
+    v.requestVideoFrameCallback(cb);
+  }catch(e){show('P0 error '+e.name+': '+e.message);}
+}
+addEventListener('keydown',go,{once:true});
+addEventListener('load',()=>show('P0 ready'));
+</script>

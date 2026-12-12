@@ -1,0 +1,22 @@
+# P0 capture spike: deleted once P1a and C1 have used it. Not part of hecate's workspace.
+[workspace]
+
+[package]
+name = "p0-capture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+pipewire = { version = "0.9", features = ["v0_3_45"] }
+libspa = "0.9"
+rustix = { version = "1", features = ["fs", "mm", "time", "process", "event"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "io-util", "time", "sync"] }
+anyhow = "1"
+
+[profile.release]
+debug = 1

@@ -1,0 +1,10 @@
+user_pref("media.navigator.permission.disabled", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("media.webrtc.capture.allow-pipewire", true);
+user_pref("widget.use-xdg-desktop-portal.file-picker", 0);
+user_pref("media.getdisplaymedia.require_transient_activation", false);
