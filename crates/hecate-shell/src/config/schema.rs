@@ -243,6 +243,8 @@ section! {
         lock: i64 = 300,
         screen_off: i64 = 600,
         suspend: i64 = 10800,
+        /// While locked: the screens turn off after this long without input (0 = never).
+        locked_screen_off: i64 = 30,
     }
 }
 
@@ -375,6 +377,9 @@ section! {
 section! {
     pub struct Lock {
         launch_on_startup: bool = false,
+        /// Lock before every sleep. Only switched off together with `hyprland.idle.lock` = 0
+        /// does the machine sleep unlocked.
+        before_sleep: bool = true,
         show_media: bool = true,
         /// "none", "count" or "all".
         notifications: String = s("count"),

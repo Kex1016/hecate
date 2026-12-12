@@ -513,6 +513,8 @@ impl Quick {
 
     fn set_game_mode(&mut self, on: bool) -> Task<Message> {
         self.game_mode = on;
+        // Game Mode holds lock and screen-off (plan part 3).
+        crate::services::idle::hold(crate::services::idle::Source::GameMode, on);
         common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
         Task::perform(toggles::set_game_mode(on), |_| Message::Nop)
     }
@@ -909,6 +911,7 @@ impl Panel for Quick {
             }
             Message::GameModeIs(on) => {
                 self.game_mode = on;
+                crate::services::idle::hold(crate::services::idle::Source::GameMode, on);
                 common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
             }
             Message::NightIs(on) => self.night = on,

@@ -158,6 +158,8 @@ impl Lock {
         }
         tracing::info!("lock: locking");
         self.want = true;
+        // Up only once hecate confirms this lock.
+        self.locked = false;
         self.auth.reset();
         self.auth.failed = false;
         self.auth.failure = None;
@@ -261,6 +263,9 @@ impl Lock {
         }
         tracing::info!("lock: authenticated, unlocking");
         self.want = false;
+        // The core unlocks without a lock event: forget the confirmation here, or the next
+        // sleep would let its inhibitor go before the new lock is up.
+        self.locked = false;
         let _ = std::fs::remove_file(&self.flag);
         if let Some(p) = password
             && ctx.config.lock.security.unlock_keyring
@@ -669,13 +674,19 @@ impl Panel for Lock {
                 self.notes = Some(s);
                 Task::none()
             }
-            Message::Logind(sleep::Sleep::Preparing | sleep::Sleep::LockRequested) => {
+            Message::Logind(sleep::Sleep::Preparing) => {
+                if !sleep::lock_before_sleep(&ctx.config) {
+                    // `idle.lock` = 0 and `lock.beforeSleep` off: the one way to sleep unlocked.
+                    sleep::release();
+                    return Task::none();
+                }
                 let task = self.activate(ctx);
                 if self.locked {
                     sleep::release();
                 }
                 task
             }
+            Message::Logind(sleep::Sleep::LockRequested) => self.activate(ctx),
             Message::Logind(sleep::Sleep::Woke) => Task::none(),
             // The greeter's chips; the lock has none.
             Message::PickUser(_) | Message::PickSession(_) | Message::KeyUp(_) => Task::none(),
@@ -686,8 +697,9 @@ impl Panel for Lock {
         match event {
             LockEvent::Locked => {
                 self.locked = true;
-                // Locked before the machine sleeps: let it.
-                sleep::release();
+                // Locked before the machine sleeps: let it (an ordinary lock keeps the
+                // inhibitor for the next sleep).
+                sleep::locked();
                 let user = self.user.clone();
                 Task::perform(fingers_enrolled(user), Message::FingersEnrolled)
             }

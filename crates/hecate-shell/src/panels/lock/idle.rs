@@ -1,26 +1,34 @@
 //! `idle`: what happens after the idle times in `hyprland.idle` (seconds, 0 = never), the QML
-//! shell's `HecateIdle`. The idle service ([`crate::services::idle`]) says when each time has
-//! passed (inhibitors, keep-awake included, hold them off); this panel acts on the moment one
-//! passes:
+//! shell's `HecateIdle`, and the idle rules of plan part 3. The idle service
+//! ([`crate::services::idle`]) says when each time has passed (inhibitors and holds hold them
+//! off); this panel acts on the moment one passes:
 //! - `lock`: lock the screen;
-//! - `screenOff`: `hecate msg action power_off_outputs` (any input turns them back on);
-//! - `suspend`: lock first unless locking is off (`lock` = 0), then `systemctl suspend`.
+//! - `screenOff`, and `lockedScreenOff` while locked: `hecate msg action power_off_outputs`
+//!   (any input, a pad's included, turns them back on);
+//! - `suspend`: through [`sleep::suspend`], which locks first and waits for the lock unless
+//!   the machine may sleep unlocked ([`sleep::lock_before_sleep`]).
 //!
-//! Locking goes through `lock activate` as `hecate-shell msg` sends it, so it reaches the native
-//! lock when `lock` is listed and the QML one otherwise.
+//! It also feeds the service what only the shell sees: the session lock and running captures
+//! (hecate's IPC events), and a game holding a pad (the gamepad service's owner check). Game
+//! Mode is the quick panel's.
+//!
+//! Locking goes through `lock activate` as `hecate-shell msg` sends it.
 
 use std::sync::Arc;
 
 use haiiro_iced::iced;
 use iced::{Element, Subscription, Task};
 
+use super::sleep;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::SurfaceKey;
-use crate::services::idle::{Idle, Idled, State};
+use crate::services::gamepad::{self, Gamepad, Owner};
+use crate::services::idle::{self, Idle, Idled, Source, State};
 
 #[derive(Debug, Clone)]
 pub enum Message {
     State(Arc<State>),
+    Gamepad(Arc<gamepad::State>),
 }
 
 /// What to do when the idle flags move.
@@ -31,15 +39,26 @@ pub struct Actions {
     pub suspend: bool,
 }
 
-/// The rising edges between two idle states, with `HecateIdle`'s rule that suspending locks
-/// first when locking is on.
-pub fn actions(before: Idled, now: Idled, lock_seconds: u32) -> Actions {
-    let suspend = now.suspend && !before.suspend;
+/// The rising edges between two idle states. Suspending locks first when `lock_first`
+/// ([`sleep::lock_before_sleep`]); the screens go off for `screenOff`, and for
+/// `lockedScreenOff` while locked.
+pub fn actions(before: Idled, now: Idled, lock_first: bool) -> Actions {
+    let rose = |b: bool, n: bool| n && !b;
+    let suspend = rose(before.suspend, now.suspend);
     Actions {
-        lock: (now.lock && !before.lock) || (suspend && lock_seconds > 0),
-        screen_off: now.screen_off && !before.screen_off,
+        lock: rose(before.lock, now.lock) || (suspend && lock_first),
+        screen_off: rose(before.screen_off, now.screen_off)
+            || rose(before.locked_screen_off, now.locked_screen_off),
         suspend,
     }
+}
+
+/// Whether captures hold the screen on: any frame session (cursor-only sessions ride along
+/// with one) of a client other than this shell (its own previews and screenshots don't).
+pub fn capturing(sessions: &[hecate_ipc::CaptureSession], own_pid: i32) -> bool {
+    sessions
+        .iter()
+        .any(|s| !s.cursor && s.client.pid != Some(own_pid))
 }
 
 #[derive(Default)]
@@ -48,21 +67,20 @@ pub struct IdlePanel {
 }
 
 impl IdlePanel {
-    fn run(actions: Actions) {
-        let runtime = crate::services::hub::runtime();
-        if actions.lock {
+    fn run(actions: Actions, lock_first: bool) {
+        if actions.suspend {
+            tracing::info!("idle: suspending");
+            // Locks first (and waits for it) when it must.
+            sleep::suspend(sleep::Verb::Suspend, lock_first);
+        } else if actions.lock {
             tracing::info!("idle: locking");
-            runtime.spawn_blocking(|| {
+            crate::services::hub::runtime().spawn_blocking(|| {
                 crate::ipc::client::msg(crate::ipc::Call::new("lock", "activate", &[]));
             });
         }
         if actions.screen_off {
             tracing::info!("idle: screens off");
             crate::panels::launcher::apps::sh("hecate msg action power_off_outputs");
-        }
-        if actions.suspend {
-            tracing::info!("idle: suspending");
-            crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
         }
     }
 }
@@ -78,22 +96,47 @@ impl Panel for IdlePanel {
         iced::widget::Space::new().into()
     }
 
-    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
-        let Message::State(state) = message;
-        let todo = actions(self.idled, state.idled, state.times.lock);
-        self.idled = state.idled;
-        Self::run(todo);
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::State(state) => {
+                let lock_first = sleep::lock_before_sleep(&ctx.config);
+                let todo = actions(self.idled, state.idled, lock_first);
+                self.idled = state.idled;
+                Self::run(todo, lock_first);
+            }
+            Message::Gamepad(pad) => {
+                idle::hold(Source::PadGame, matches!(pad.owner, Owner::Game { .. }));
+            }
+        }
         Task::none()
     }
 
-    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
-        if let Event::Enabled(false) = event {
-            self.idled = Idled::default();
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(true) => idle::set_locked(ctx.compositor.session_locked),
+            Event::Enabled(false) => {
+                self.idled = Idled::default();
+                idle::hold(Source::Capture, false);
+                idle::hold(Source::PadGame, false);
+            }
+            Event::Compositor(e) => match &**e {
+                hecate_ipc::Event::LockChanged { .. } => {
+                    idle::set_locked(ctx.compositor.session_locked);
+                }
+                hecate_ipc::Event::CaptureSessionsChanged { sessions } => {
+                    idle::hold(Source::Capture, capturing(sessions, std::process::id() as i32));
+                }
+                _ => {}
+            },
+            _ => {}
         }
         Task::none()
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
-        crate::services::watch::<Idle>(ctx).map(Message::State)
+        Subscription::batch([
+            crate::services::watch::<Idle>(ctx).map(Message::State),
+            crate::services::watch::<Gamepad>(ctx).map(Message::Gamepad),
+        ])
     }
 }

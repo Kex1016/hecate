@@ -152,7 +152,9 @@ Switch name in brackets where it differs from the panel's module.
   (`claudeFailToast`): Claude's session list with permission toasts, the ask panel, and the
   failure toast. Services in `services/claude/`.
 - **lock** (`lock`): the lock screen. See below.
-- **idle** (`idle`): the idle lock. It locks on the idle service's lock flag.
+- **idle** (`idle`): acts on the idle service's flags (lock, screens off, sleep, and screens off
+  while locked) and feeds the service the session lock, running captures and a game holding a
+  pad. See "Idle and lock rules" below.
 - **greeter**: the login screen, `hecate-shell greeter` only. See below.
 - **altTab** (`altTab`): no surfaces. Alt+Tab is hecate's own switcher, next to the overview.
   The name only keeps the old binds quiet.
@@ -206,11 +208,40 @@ takes `hook.py` from it).
 - **Keys**: `view::KeyTrap` takes every key on a lock surface, so the field needs no focus.
   While the session is locked, only the lock panel hears the keyboard.
 - **Sleep**: a delay inhibitor locks before suspend, and logind's `Lock` signal locks.
-  `Unlock` is ignored on purpose.
+  `Unlock` is ignored on purpose. The inhibitor is let go only while a sleep waits on it.
+  The shell's own ways to sleep go through `sleep::suspend`, which locks and waits for hecate
+  to confirm it, and stays awake if the lock never comes.
 - **Restart**: a file in `$XDG_RUNTIME_DIR/hecate-shell/locked` says the session is locked. A shell
   started while it exists locks again at once, so a crash never unlocks.
 - **Power**: reboot and shutdown arm first and then need the password.
 - **Secrets**: `secret.rs` zeroizes typed text on drop, and its Debug output is redacted.
+
+## Idle and lock rules
+
+The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idle,sleep}.rs`.
+
+- **Activity**: keyboard, pointer, touch and tablet (hecate), and pad input: the gamepad
+  service calls hecate's `notify_activity` at most once a second for any button and any axis
+  past the dead zone, also while locked (it wakes the screens; the pad stays blocked).
+- **What holds idle off** (`holds.rs`): Wayland idle inhibitors, hecate's fullscreen rule and
+  keep-awake hold lock, screens off and sleep (hecate applies them). The service adds:
+  `org.freedesktop.ScreenSaver.Inhibit`, a logind inhibitor on `idle` (logind's
+  `BlockInhibited`, read every 5 s) and a game holding a pad, which hold all three; Game Mode
+  and a running capture of another app, which hold lock and screens off but not sleep. A held
+  time counts again from the moment the hold ends.
+- **`org.freedesktop.ScreenSaver`** (`/org/freedesktop/ScreenSaver` and `/ScreenSaver`) and
+  **`org.gnome.Mutter.IdleMonitor`** (`GetIdletime`) are the idle service's (`screensaver.rs`):
+  Steam, SDL games and browsers call them. Only the caller that took a cookie can give it
+  back, and its cookies go when it leaves the bus. `SimulateUserActivity` is ignored while
+  locked.
+- **Lock before sleep**: always, unless `hyprland.idle.lock` is 0 and `lock.beforeSleep` is
+  false.
+- **While locked**: the screens turn off after `hyprland.idle.lockedScreenOff` seconds (default
+  30) without input, through an input-idle notification, so a video or game behind the lock
+  doesn't keep them on. A running capture does.
+- **Session menu**: log out, reboot, shut down and firmware settings ask Crossroads'
+  `QueryEnd` first and list the apps keeping the session ("Zen is keeping the session:
+  Download in progress"); sleep and hibernate list the apps that asked not to sleep.
 
 ## Greeter mode
 
