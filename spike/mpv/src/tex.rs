@@ -56,7 +56,8 @@ impl std::fmt::Debug for Tex {
 
 impl Tex {
     /// `wake` asks iced for a redraw (a new frame is ready).
-    pub fn new(kind: Kind, mpv: Arc<Mpv>, stats: Arc<Stats>, wake: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Arc<Self>> {
+    pub fn new(kind: Kind, mpv: Arc<Mpv>, wl_display: *mut c_void, stats: Arc<Stats>, wake: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Arc<Self>> {
+        let wl = wl_display as usize;
         let (tx, rx) = mpsc::channel();
         let tex = Arc::new(Tex {
             tx: tx.clone(),
@@ -69,7 +70,7 @@ impl Tex {
         let (init_tx, init_rx) = mpsc::sync_channel(1);
         let t2 = tex.clone();
         let thread = std::thread::Builder::new().name("mpv-tex".into()).spawn(move || {
-            match Worker::new(kind, mpv, t2, tx) {
+            match Worker::new(kind, mpv, wl as *mut c_void, t2, tx) {
                 Ok(mut w) => {
                     let _ = init_tx.send(Ok(()));
                     w.run(rx);
@@ -131,7 +132,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(kind: Kind, mpv: Arc<Mpv>, tex: Arc<Tex>, tx: Sender<Cmd>) -> anyhow::Result<Self> {
+    fn new(kind: Kind, mpv: Arc<Mpv>, wl_display: *mut c_void, tex: Arc<Tex>, tx: Sender<Cmd>) -> anyhow::Result<Self> {
         let (gl, mut rc) = match kind {
             Kind::Copy => {
                 let ctx = Context::new(gl::PLATFORM_SURFACELESS_MESA, std::ptr::null_mut(), false)?;
@@ -142,6 +143,8 @@ impl Worker {
                 let mut params = [
                     mpv::param(mpv::PARAM_API_TYPE, mpv::API_OPENGL.as_ptr() as *mut c_void),
                     mpv::param(mpv::PARAM_OPENGL_INIT_PARAMS, &mut init as *mut _ as *mut c_void),
+                    // For VA-API interop (mpv makes its VADisplay from it); the null param is ignored.
+                    mpv::param(if wl_display.is_null() { mpv::PARAM_INVALID } else { mpv::PARAM_WL_DISPLAY }, wl_display),
                     mpv::end(),
                 ];
                 let rc = unsafe { RenderContext::new(&mpv, &mut params) }?;

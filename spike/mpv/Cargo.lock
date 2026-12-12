@@ -1731,6 +1731,7 @@ name = "mpv-spike"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ash",
  "glow",
  "iced",
  "khronos-egl",

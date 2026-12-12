@@ -13,7 +13,8 @@ HECATE_CONFIG=$OUT/hecate.toml HECATE_NO_SESSION=1 HECATE_E2E_RENDER=1 HECATE_E2
 HPID=$!
 for _ in $(seq 1 100); do ls $XDG_RUNTIME_DIR/wayland-? >/dev/null 2>&1 && break; sleep 0.1; done
 export WAYLAND_DISPLAY=$(basename $(ls $XDG_RUNTIME_DIR/wayland-? | head -1))
-export ICED_BACKEND=wgpu
+export HECATE_SOCKET=$(ls $XDG_RUNTIME_DIR/hecate.*.sock | head -1)
+export ICED_BACKEND=wgpu PATH=$(dirname $HECATE):$PATH
 ticks() { awk '{print $14+$15}' /proc/$1/stat; }
 HZ=$(getconf CLK_TCK)
 
@@ -25,16 +26,23 @@ cases=(
   "sub-2160p-play|6|--route sub --file $MEDIA/h264-2160p60.mp4"
   "copy-2160p-play|6|--route copy --file $MEDIA/h264-2160p60.mp4"
   "sw-2160p-play|6|--route sw --file $MEDIA/h264-2160p60.mp4"
+  "sub-1080p-fast|6|--route sub --file $MEDIA/h264-1080p60.mp4 --mpv profile=fast"
+  "copy-1080p-fast|6|--route copy --file $MEDIA/h264-1080p60.mp4 --mpv profile=fast"
+  "sub-2160p-fast|6|--route sub --file $MEDIA/h264-2160p60.mp4 --mpv profile=fast"
+  "copy-2160p-fast|6|--route copy --file $MEDIA/h264-2160p60.mp4 --mpv profile=fast"
   "sub-webp-play|6|--route sub --file $MEDIA/anim.webp"
   "copy-webp-play|6|--route copy --file $MEDIA/anim.webp"
+  "dmabuf-1080p-play|6|--route dmabuf --file $MEDIA/h264-1080p60.mp4"
   "sw-webp-play|6|--route sw --file $MEDIA/anim.webp"
   "sub-1080p-storm|5|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario storm"
+  "sub-1080p-faststorm|5|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario storm --mpv profile=fast"
   "copy-1080p-storm|5|--route copy --file $MEDIA/h264-1080p60.mp4 --scenario storm"
   "sw-1080p-storm|5|--route sw --file $MEDIA/h264-1080p60.mp4 --scenario storm"
   "sub-1080p-panestorm|5|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario storm --layout pane"
   "copy-1080p-panestorm|5|--route copy --file $MEDIA/h264-1080p60.mp4 --scenario storm --layout pane"
   "sw-1080p-panestorm|5|--route sw --file $MEDIA/h264-1080p60.mp4 --scenario storm --layout pane"
   "sub-1080p-scroll|5.2|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario scroll"
+  "sub-1080p-fastpanestorm|5|--route sub --file $MEDIA/h264-1080p60.mp4 --scenario storm --layout pane --mpv profile=fast"
   "copy-1080p-scroll|5.2|--route copy --file $MEDIA/h264-1080p60.mp4 --scenario scroll"
   "sw-1080p-scroll|5.2|--route sw --file $MEDIA/h264-1080p60.mp4 --scenario scroll"
 )
@@ -45,7 +53,7 @@ for c in "${cases[@]}"; do
   # shellcheck disable=SC2086
   $BIN $args --mpv ao=null --duration ${DURATION:-12} --out $OUT/$name.json > $OUT/$name.log 2>&1 &
   pid=$!
-  (sleep $shot; grim $OUT/$name.png 2>/dev/null) &
+  (sleep $shot; grim $OUT/$name.png 2>/dev/null; if [[ $name =~ storm|scroll ]]; then for i in 1 2 3; do sleep 0.37; grim $OUT/$name-$i.png 2>/dev/null; done; fi) &
   wait $pid; rc=$?
   h1=$(ticks $HPID); t1=$(date +%s.%N)
   hc=$(echo "scale=1; 100*($h1-$h0)/$HZ/($t1-$t0)" | bc)

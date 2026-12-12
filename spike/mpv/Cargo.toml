@@ -16,6 +16,7 @@ khronos-egl = { version = "6", features = ["static"] }
 glow = "0.16"
 wgpu = { version = "27", default-features = false, features = ["wgsl", "vulkan"] }
 raw-window-handle = "0.6"
+ash = "0.38"
 libc = "0.2"
 anyhow = "1"
 

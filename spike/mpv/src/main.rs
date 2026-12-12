@@ -5,6 +5,7 @@
 //!
 //! Prints one JSON object with the measurements and exits when the scenario ends.
 
+mod dmabuf;
 mod gl;
 mod mpv;
 mod stats;
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Route {
     Sub,
+    Dmabuf,
     Copy,
     Sw,
 }
@@ -67,6 +69,7 @@ fn parse_args() -> Args {
             "--route" => {
                 a.route = match v().as_str() {
                     "sub" => Route::Sub,
+                    "dmabuf" => Route::Dmabuf,
                     "copy" => Route::Copy,
                     "sw" => Route::Sw,
                     r => panic!("unknown route {r}"),
@@ -110,6 +113,7 @@ static WAKE_RX: Mutex<Option<fmpsc::UnboundedReceiver<()>>> = Mutex::new(None);
 enum Backend {
     Sub(Arc<sub::Sub>),
     Tex(Arc<tex::Tex>),
+    Dmabuf(Arc<dmabuf::Dmabuf>),
 }
 
 struct App {
@@ -135,6 +139,7 @@ struct App {
 enum Message {
     Opened(window::Id),
     Handles(Option<(usize, usize)>),
+    Scale(f32),
     Tick(Instant),
     Frame(Instant),
     Wake,
@@ -185,6 +190,11 @@ impl App {
                     }
                 })
                 .map(Message::Handles)
+                .chain(window::scale_factor(id).map(Message::Scale))
+            }
+            Message::Scale(f) => {
+                SCALE.store(f.to_bits(), Relaxed);
+                Task::none()
             }
             Message::Handles(h) => {
                 if let Err(e) = self.start(h) {
@@ -217,7 +227,15 @@ impl App {
             Route::Copy | Route::Sw => {
                 let kind = if self.args.route == Route::Copy { tex::Kind::Copy } else { tex::Kind::Sw };
                 let tx = self.wake_tx.clone();
-                Backend::Tex(tex::Tex::new(kind, mpv.clone(), self.stats.clone(), move || {
+                let wl = handles.map(|h| h.0).unwrap_or(0) as *mut std::ffi::c_void;
+                Backend::Tex(tex::Tex::new(kind, mpv.clone(), wl, self.stats.clone(), move || {
+                    let _ = tx.unbounded_send(());
+                })?)
+            }
+            Route::Dmabuf => {
+                let tx = self.wake_tx.clone();
+                let wl = handles.map(|h| h.0).unwrap_or(0) as *mut std::ffi::c_void;
+                Backend::Dmabuf(dmabuf::Dmabuf::new(mpv.clone(), wl, self.stats.clone(), move || {
                     let _ = tx.unbounded_send(());
                 })?)
             }
@@ -253,6 +271,9 @@ impl App {
         if self.measure_from.is_none() && t >= WARMUP {
             self.measure_from = Some((now, cpu_seconds(), self.stats.frames.load(Relaxed)));
             self.anim_t0 = Some(now);
+            if self.args.scenario == Scenario::Storm && !self.args.pane && std::env::var("MPV_SPIKE_RESIZE").as_deref() != Ok("iced") {
+                spawn_compositor_resizes(self.args.size);
+            }
         }
         let mut task = Task::none();
         if let Some(a0) = self.anim_t0 {
@@ -265,9 +286,11 @@ impl App {
                         self.pane_h = 360.0 + 160.0 * phase;
                     }
                     Scenario::Storm => {
-                        let s = Size::new(self.args.size.width + 300.0 * phase, self.args.size.height + 180.0 * phase);
-                        if let Some(id) = self.window {
-                            task = window::resize(id, s);
+                        if std::env::var("MPV_SPIKE_RESIZE").as_deref() == Ok("iced") {
+                            let s = Size::new(self.args.size.width + 300.0 * phase, self.args.size.height + 180.0 * phase);
+                            if let Some(id) = self.window {
+                                task = window::resize(id, s);
+                            }
                         }
                     }
                     Scenario::Scroll => {
@@ -344,6 +367,7 @@ impl App {
         match self.backend.take() {
             Some(Backend::Sub(s)) => s.quit(),
             Some(Backend::Tex(t)) => t.quit(),
+            Some(Backend::Dmabuf(d)) => d.quit(),
             None => {}
         }
     }
@@ -352,6 +376,10 @@ impl App {
         let video: Element<'_, Message> = match &self.backend {
             Some(Backend::Sub(s)) => Hole { sub: s.clone() }.into(),
             Some(Backend::Tex(t)) => iced::widget::shader(tex::Program { tex: t.clone() })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            Some(Backend::Dmabuf(d)) => iced::widget::shader(dmabuf::Program { dmabuf: d.clone() })
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
@@ -396,11 +424,38 @@ impl App {
         if animating {
             subs.push(window::frames().map(Message::Frame));
         }
-        if matches!(self.backend, Some(Backend::Tex(_))) {
+        if matches!(self.backend, Some(Backend::Tex(_) | Backend::Dmabuf(_))) {
             subs.push(Subscription::run(wake_stream));
         }
         Subscription::batch(subs)
     }
+}
+
+/// Resizes the (focused) spike window from the compositor's side, as an interactive resize
+/// does: `hecate msg action resize_to` as fast as it goes, for the animation's length.
+fn spawn_compositor_resizes(base: Size) {
+    std::thread::spawn(move || {
+        let t0 = Instant::now();
+        let mut n = 0;
+        while t0.elapsed().as_secs_f64() < ANIM {
+            let at = t0.elapsed().as_secs_f64();
+            let phase = (at * std::f64::consts::TAU * 0.7).sin() as f32;
+            let (w, h) = ((base.width + 300.0 * phase) as i32, (base.height + 180.0 * phase) as i32);
+            let json = format!("{{\"resize_to\":{{\"width\":{w},\"height\":{h}}}}}");
+            let ok = std::process::Command::new("hecate")
+                .args(["msg", "action", &json])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                eprintln!("hecate msg action resize_to failed");
+                break;
+            }
+            n += 1;
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        eprintln!("compositor resizes sent: {n}");
+    });
 }
 
 fn wake_stream() -> impl iced::futures::Stream<Item = Message> {
@@ -450,9 +505,11 @@ impl<'a, Message: 'a, Theme: 'a, R: iced::advanced::Renderer + 'a> From<Hole> fo
     }
 }
 
-/// The spike runs at the output's integer scale; `MPV_SPIKE_SCALE` overrides it.
+static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
+
+/// The window's scale factor, as iced reported it when the window opened.
 fn scale_factor() -> f32 {
-    std::env::var("MPV_SPIKE_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0)
+    f32::from_bits(SCALE.load(Relaxed))
 }
 
 /// A tiny JSON writer (the spike has no serde).
