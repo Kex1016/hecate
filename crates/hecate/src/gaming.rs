@@ -136,6 +136,7 @@ impl State {
                     pointer_lock: rule.as_str().into(),
                     pointer_lock_released: lock.released,
                     fullscreen: w.data().fullscreen,
+                    frame_rate: crate::ipc::frame_rate::of(w),
                 }
             })
             .collect();

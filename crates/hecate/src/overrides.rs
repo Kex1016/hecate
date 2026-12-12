@@ -36,7 +36,8 @@ pub fn get_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 impl State {
     /// The config with overrides applied, or an error if it doesn't validate.
     fn config_with_overrides(&self, overrides: &[(String, Value)]) -> Result<crate::config::Config, String> {
-        let mut value = serde_json::to_value(&self.hecate.file_config).map_err(|e| e.to_string())?;
+        let base = self.with_output_profile(&self.hecate.file_config);
+        let mut value = serde_json::to_value(&base).map_err(|e| e.to_string())?;
         for (path, v) in overrides {
             set_path(&mut value, path, v.clone())?;
         }
@@ -93,8 +94,9 @@ impl State {
         get_path(&value, path).cloned()
     }
 
-    /// Re-apply overrides on top of a freshly loaded file config.
+    /// Re-apply the output profile and overrides on top of a freshly loaded file config.
     pub fn effective_config(&self, file: &crate::config::Config) -> crate::config::Config {
+        let file = &self.with_output_profile(file);
         if self.hecate.overrides.is_empty() {
             return file.clone();
         }

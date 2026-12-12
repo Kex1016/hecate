@@ -171,6 +171,19 @@ impl State {
         seen == Seen::KeyPress && (self.hecate.wm.is_locked() || self.keyboard_on_exclusive_layer())
     }
 
+    /// The `notify_activity` action: input hecate doesn't see (a pad) counts as activity.
+    /// Resets ext-idle-notify's timers, so the shell's idle service starts over (lock, screen
+    /// off, suspend), and turns outputs that `power_off_outputs` turned off back on, as any
+    /// input does. While locked it wakes the screens and does nothing else.
+    pub fn notify_activity(&mut self) {
+        self.hecate.idle_notifier_state.notify_activity(&self.hecate.seat);
+        if self.hecate.wake_outputs_on_input {
+            self.hecate.wake_outputs_on_input = false;
+            self.backend.set_outputs_powered(&mut self.hecate, true);
+            self.hecate.queue_redraw_all();
+        }
+    }
+
     /// `hide_pointer` from IPC.
     pub fn hide_pointer(&mut self) {
         if let Some(server) = self.hecate.ipc.as_mut() {

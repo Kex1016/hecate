@@ -77,3 +77,23 @@ fn removed_output_fails_control() {
         "failed after the output went away"
     );
 }
+
+/// The `notify_activity` action (the shell's pad service): outputs turned off for idle come
+/// back on, as with any input.
+#[test]
+fn notify_activity_wakes_outputs_turned_off() {
+    let mut f = Fixture::new();
+    let output = f.add_output("headless-1", (1920, 1080));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    assert!(f.hecate().hecate.output_state[&output].powered_off);
+    let reply = f.hecate().ipc_request(hecate_ipc::Request::Action {
+        action: serde_json::json!("notify_activity"),
+        target: None,
+    });
+    assert!(matches!(reply, Some(hecate_ipc::Reply::Ok(_))), "{reply:?}");
+    assert!(!f.hecate().hecate.output_state[&output].powered_off);
+    assert!(!f.hecate().hecate.wake_outputs_on_input);
+    // Outputs that are on stay on.
+    f.hecate().do_action(Action::NotifyActivity, None);
+    assert!(!f.hecate().hecate.output_state[&output].powered_off);
+}

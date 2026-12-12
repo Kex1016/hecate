@@ -65,6 +65,10 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"event_stream"`          | switches the connection to an event stream (below) |
 | `"input_activity_stream"` | switches the connection to a stream of `InputActivity` events (below) |
 | `"hide_pointer"`          | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands (the shell sends it on entering gamepad mode) |
+| `{"shortcuts": {"register": {"owner": ..., "shortcuts": [{"id": ..., "key": ..., "description": ...}]}}}` | binds shortcuts for this connection (the GlobalShortcuts portal); a result per shortcut, bound or why not. See [Client shortcuts](#client-shortcuts) |
+| `{"shortcuts": {"unregister": {"owner": ...}}}` | drops this connection's shortcuts for `owner` (all without it) |
+| `{"shortcuts": "list"}`   | every registered shortcut: owner, id, key, description, pid, `shadowed` |
+| `{"output_profiles": "status" \| "save" \| {"reset": {"monitors": [...]}} \| "reload"}` | the output state file's per-monitor-set profiles. See [Output profiles](#output-profiles) |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
 `{"pid": 1234}`, `"focused"`, or `"pick"`, optionally with `workspace` /
@@ -81,7 +85,93 @@ next|prev|<index>`, `set_cursor_theme <name> <size>` (re-exports
 `power_on_outputs` (same effect as wlr-output-power), `focus_output
 <name>`, `move_cursor <x> <y>`, `release_pointer_lock` (frees the pointer
 from the lock or confinement of the window under it until the next click
-there; `gaming.release_pointer_lock`, Mod+Escape, does the same).
+there; `gaming.release_pointer_lock`, Mod+Escape, does the same),
+`notify_activity` (counts as user activity for input hecate doesn't see,
+the shell's pad service sends it at most once a second while a pad is used:
+ext-idle-notify's timers start over and outputs `power_off_outputs` turned
+off come back on; it never unlocks anything).
+
+`{"window": ...}` and `"gaming"` also give each window's `frame_rate`: the
+buffers its main surface committed over the last second (a game's frame
+rate; gamescope's output rate for gamescope), `null` until it has been
+watched for a second. It is read on request only and never part of the
+event stream, which would otherwise change every frame.
+
+### Client shortcuts
+
+A connection registers shortcuts under an `owner` (the portal uses the
+session handle) and keeps them while it stays open:
+
+```json
+{"shortcuts": {"register": {"owner": "/org/freedesktop/portal/desktop/session/1_42/obs",
+  "shortcuts": [{"id": "record", "key": "Ctrl+Alt+P", "description": "Start recording"}]}}}
+{"ok": [{"id": "record", "key": "Ctrl+Alt+p", "error": null}]}
+```
+
+Registering again for the same owner replaces its list. From then on that
+connection, and no other, gets a line when a shortcut goes down and when it
+comes up, between its replies (a reply is always `{"ok": ...}` or
+`{"error": ...}`; anything else is an event):
+
+```json
+{"Shortcut": {"owner": "/org/.../obs", "id": "record", "pressed": true, "time": 81234567}}
+```
+
+`time` is the key event's time in milliseconds (CLOCK_MONOTONIC). The
+release goes to the same connection whatever the modifiers do in between.
+What keeps it from being a key logger:
+
+- a combo needs Ctrl, Alt or Super (`Mod`), unless the key types nothing
+  (F1 to F35, `XF86*` media keys, Pause, Scroll_Lock, Print, Cancel);
+  `Shift+a` or a bare `a` is refused. Keyboard keys only, never a modifier on
+  its own;
+- a combo a config, shell or base bind holds, the pointer-lock release
+  (`gaming.release_pointer_lock`) or another client's shortcut is refused.
+  Binds are matched first, so one added to the config later wins (the
+  shortcut shows `"shadowed": true`);
+- nothing fires while the session is locked, an exclusive-keyboard layer
+  surface (the polkit dialog) has the keyboard, the overview, Alt+Tab or a
+  pick has the keys, keybinds are toggled off, or the focused window
+  inhibits shortcuts. A shortcut held when the session locks is released
+  at once and its key's own release is swallowed;
+- the connection hears about its own shortcuts and nothing else; the press
+  never reaches the focused window. When it closes, its shortcuts go.
+
+At most 64 per owner and 512 in all. `"binds"` lists them with source
+`"client"`. `hecate msg shortcuts` lists them, and `hecate msg shortcuts
+listen Ctrl+Alt+P F13` registers some and prints their presses.
+
+### Output profiles
+
+`config.toml` is read-only (Home Manager), so what is set at runtime is kept
+in the output state file, `$XDG_STATE_HOME/hecate/outputs.toml`
+(`output_state` in [config.md](config.md)). It holds one profile per set of
+connected monitors (enabled or not), each named `make model serial` from its
+EDID, never by connector; two monitors that would read the same get
+` @<connector>` added. When a set is connected its profile goes over the
+config's `[outputs]`, which are only the defaults, and runtime overrides go
+over both: config `<` profile `<` `set` / wlr-output-management.
+
+- `"save"` keeps the outputs as they are (mode, position, scale, transform,
+  enabled, plus VRR and focus at startup from the effective config) as the
+  profile of the monitors connected now, and drops those monitors'
+  `outputs.<connector>` overrides, which it now holds. The settings app
+  applies through wlr-output-management, asks "keep these settings?", and
+  saves on yes (or `unset`s on no).
+- `{"reset": {}}` forgets the profile of the monitors connected now and drops
+  their overrides: back to the config's values. `{"reset": {"monitors":
+  [...]}}` forgets another set's profile.
+- `"status"` (and every other reply) gives the file's `path` (`null` when it
+  is off), the `monitors` connected now with their `connectors`, whether a
+  profile is `active`, every profile, and an `error` when the file couldn't
+  be read or written (invalid entries are skipped and named there).
+- `"reload"` reads the file again.
+
+A hotplug that changes the set applies the new set's profile, or the
+config's values when it has none. The profile in use is remembered with its
+connectors, so the next start lays it over the config before the first
+output is lit and the first modeset is already right. `hecate msg
+output-profiles [status|save|reset|reload]` wraps these.
 
 ### Border tints
 
@@ -139,6 +229,9 @@ isn't using the mouse). Tablets and touchpad gestures are `pointer`. The
 plain `event_stream` never carries these. `hide_pointer` also restarts the
 100 ms window, so the first input after entering gamepad mode always gets
 through.
+
+`Shortcut` events go only to the connection that registered the shortcut
+(see [Client shortcuts](#client-shortcuts)).
 
 ## CLI
 

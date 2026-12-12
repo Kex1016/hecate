@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod client;
+pub mod frame_rate;
 pub mod payload;
 pub mod server;
 

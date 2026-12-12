@@ -228,7 +228,8 @@ impl State {
     }
 
     pub fn ipc_binds(&self) -> Vec<ipc::Bind> {
-        self.hecate
+        let mut binds: Vec<ipc::Bind> = self
+            .hecate
             .binds
             .iter()
             .map(|b| ipc::Bind {
@@ -237,7 +238,17 @@ impl State {
                 action: serde_json::to_value(&b.value).unwrap_or_default(),
                 description: b.value.description.clone(),
             })
-            .collect()
+            .collect();
+        // Shortcuts clients registered (the GlobalShortcuts portal), after the binds that
+        // win over them.
+        let shortcuts = self.hecate.ipc.iter().flat_map(|s| s.shortcuts.iter());
+        binds.extend(shortcuts.map(|s| ipc::Bind {
+            key: s.combo.to_string(),
+            source: "client".into(),
+            action: serde_json::json!({ "shortcut": { "owner": s.owner, "id": s.id } }),
+            description: s.description.clone(),
+        }));
+        binds
     }
 
     pub fn ipc_window_details(&self, w: &Window) -> ipc::WindowDetails {
@@ -281,6 +292,7 @@ impl State {
             tearing_requested: tearing,
             pointer_lock: pointer_lock.as_str().into(),
             pointer_lock_released,
+            frame_rate: super::frame_rate::of(w),
             matched_rules: matched,
             suggested_rule_toml: toml,
             suggested_rule_nix: nix,

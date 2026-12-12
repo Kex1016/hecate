@@ -172,6 +172,8 @@ pub struct Hecate {
     pub output_state: HashMap<Output, OutputState>,
     /// Outputs changed; output-management needs to resend heads.
     pub output_heads_dirty: bool,
+    /// The output state file's profiles (`config::output_state`).
+    pub output_profiles: crate::config::output_state::OutputProfiles,
     pub satellite: Option<crate::xwayland::Satellite>,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
@@ -279,6 +281,10 @@ impl State {
             create_socket,
         )?;
         let mut state = State { backend, hecate };
+        // The profile last in use goes over `[outputs]` before the first output is lit.
+        state.load_output_state();
+        let file = state.hecate.file_config.clone();
+        state.hecate.config.outputs = state.effective_config(&file).outputs;
         // Decoding runs while the GPU and the outputs come up, not before the first frame.
         state.hecate.start_splash_decoding();
         state.backend.init(&mut state.hecate);
@@ -301,6 +307,7 @@ impl State {
         crate::protocols::foreign_toplevel::refresh(self);
         crate::protocols::ext_workspace::refresh(self);
         crate::protocols::output_management::refresh(self);
+        self.refresh_output_profile();
         self.refresh_image_copy_capture();
         self.refresh_toplevel_export();
         self.refresh_focus_grab();
@@ -598,6 +605,7 @@ impl Hecate {
             output_heads_dirty: true,
             satellite: None,
             wake_outputs_on_input: false,
+            output_profiles: Default::default(),
             blobs: Default::default(),
             splash: Default::default(),
             splash_done: false,

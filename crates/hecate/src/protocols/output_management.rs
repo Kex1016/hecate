@@ -97,6 +97,16 @@ impl OutputManagementState {
             current: Vec::new(),
         }
     }
+
+    /// Grows each time the heads change.
+    pub fn serial(&self) -> u32 {
+        self.serial
+    }
+
+    /// The connected monitors, enabled or not, as last announced.
+    pub fn heads(&self) -> &[HeadInfo] {
+        &self.current
+    }
 }
 
 /// Resend heads if outputs changed. Called once per loop iteration.

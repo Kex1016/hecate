@@ -145,6 +145,17 @@ impl Headless {
             .collect()
     }
 
+    /// Unplug a monitor (tests): it is no longer connected at all.
+    pub fn unplug(&mut self, hecate: &mut Hecate, name: &str) {
+        self.known.retain(|(n, _)| n != name);
+        if let Some(o) = hecate.wm.output_by_name(name).cloned() {
+            hecate.remove_output(&o);
+            self.targets.remove(name);
+            self.frames.remove(name);
+        }
+        hecate.output_heads_dirty = true;
+    }
+
     /// Enable/disable outputs and switch modes per the config.
     pub fn apply_output_config(&mut self, hecate: &mut Hecate) {
         for (name, size) in self.known.clone() {

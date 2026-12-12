@@ -23,6 +23,8 @@ pub struct IpcServer {
     last: Snapshot,
     /// Input-activity throttle and the hidden pointer.
     pub activity: super::activity::Activity,
+    /// Shortcuts clients registered (`shortcuts register`), and which of them are down.
+    pub shortcuts: crate::input::shortcuts::Shortcuts,
 }
 
 #[derive(Default, PartialEq)]
@@ -102,6 +104,7 @@ impl IpcServer {
             clients: Vec::new(),
             last: Snapshot::default(),
             activity: Default::default(),
+            shortcuts: Default::default(),
         });
         Ok(())
     }
@@ -110,6 +113,12 @@ impl IpcServer {
 impl IpcServer {
     pub fn has_activity_streams(&self) -> bool {
         self.clients.iter().any(|c| c.activity_stream && !c.closed)
+    }
+
+    /// The process at the other end of connection `id`.
+    pub fn peer_pid(&self, id: u64) -> Option<i32> {
+        let client = self.clients.iter().find(|c| c.id == id)?;
+        crate::input::shortcuts::peer_pid(&client.stream)
     }
 }
 
@@ -217,6 +226,11 @@ impl State {
         self.hecate.ipc.as_mut()?.clients.iter_mut().find(|c| c.id == id)
     }
 
+    /// Send one line to connection `id` only (a `Shortcut` event to the client that owns it).
+    pub fn ipc_send_to<T: serde::Serialize>(&mut self, id: u64, value: &T) {
+        self.ipc_send(id, value);
+    }
+
     fn ipc_send<T: serde::Serialize>(&mut self, id: u64, value: &T) {
         let Ok(mut line) = serde_json::to_vec(value) else {
             return;
@@ -248,14 +262,17 @@ impl State {
                 }
             }
         }
-        let closed: Vec<Option<RegistrationToken>> = server
+        let closed: Vec<(u64, Option<RegistrationToken>)> = server
             .clients
             .iter_mut()
             .filter(|c| c.closed)
-            .map(|c| c.token.take())
+            .map(|c| (c.id, c.token.take()))
             .collect();
+        for (id, _) in &closed {
+            server.shortcuts.connection_closed(*id);
+        }
         server.clients.retain(|c| !c.closed);
-        for t in closed.into_iter().flatten() {
+        for t in closed.into_iter().filter_map(|(_, t)| t) {
             self.hecate.event_loop.remove(t);
         }
     }
@@ -407,6 +424,8 @@ impl State {
                 self.hide_pointer();
                 Reply::unit()
             }
+            Request::Shortcuts(request) => self.ipc_shortcuts(id, request),
+            Request::OutputProfiles(request) => self.ipc_output_profiles(request),
         })
     }
 

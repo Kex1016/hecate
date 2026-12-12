@@ -7,6 +7,7 @@ pub mod binds;
 pub mod defaults;
 pub mod keys;
 pub mod load;
+pub mod output_state;
 pub mod watch;
 
 use std::collections::BTreeMap;
@@ -30,6 +31,9 @@ pub struct Config {
     pub general: General,
     pub border: Border,
     pub outputs: BTreeMap<String, OutputConfig>,
+    /// The output state file: per-monitor-set profiles kept at runtime (the settings app's
+    /// displays page), laid over `outputs`.
+    pub output_state: output_state::OutputStateFile,
     pub gaming: Gaming,
     pub splash: Splash,
     pub xwayland: Xwayland,
@@ -74,6 +78,7 @@ impl Default for Config {
             general: General::default(),
             border: Border::default(),
             outputs: BTreeMap::new(),
+            output_state: Default::default(),
             gaming: Gaming::default(),
             splash: Splash::default(),
             xwayland: Xwayland::default(),

@@ -131,6 +131,18 @@ pub enum MsgCommand {
     Activity,
     /// Hide the pointer until it next moves, clicks or scrolls
     HidePointer,
+    /// Shortcuts apps registered through the portal, or register some and print their
+    /// presses (`shortcuts listen Ctrl+Alt+P F13`)
+    Shortcuts {
+        #[command(subcommand)]
+        command: Option<ShortcutsCommand>,
+    },
+    /// The output state file's per-monitor-set profiles: show them, keep the outputs as they
+    /// are for the monitors connected now (`save`), or forget that (`reset`)
+    OutputProfiles {
+        #[command(subcommand)]
+        command: Option<OutputProfilesCommand>,
+    },
     /// Reload the config file
     Reload,
     /// Validate a config file using the running compositor's parser
@@ -214,6 +226,37 @@ pub enum BlobsCommand {
     Export { path: Option<String> },
     /// Continue from exported simulations (`-` reads stdin)
     Import { path: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ShortcutsCommand {
+    /// Every registered shortcut
+    List,
+    /// Register shortcuts for as long as this runs and print each press and release
+    Listen {
+        /// The owner to register under
+        #[arg(long, default_value = "hecate-msg")]
+        owner: String,
+        /// Key combos, e.g. `Ctrl+Alt+P`, `F13`
+        #[arg(required = true)]
+        keys: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OutputProfilesCommand {
+    /// The file, the monitors connected now and every profile
+    Status,
+    /// Keep the outputs as they are now as the profile of the monitors connected now
+    Save,
+    /// Forget the profile of the monitors connected now (or of `--monitor`s): back to the config
+    Reset {
+        /// A monitor of the profile to forget (`make model serial`, as `status` lists them)
+        #[arg(long = "monitor")]
+        monitors: Vec<String>,
+    },
+    /// Read the file again
+    Reload,
 }
 
 fn connect() -> anyhow::Result<UnixStream> {
@@ -365,6 +408,9 @@ fn print_details(d: &Value) {
         s(d, "inhibits_shortcuts")
     );
     println!("tearing:      {}", s(d, "tearing_requested"));
+    if let Some(fps) = d["frame_rate"].as_f64() {
+        println!("frame rate:   {fps:.0} fps");
+    }
     println!(
         "pointer lock: {}{}",
         d["pointer_lock"].as_str().unwrap_or("allow"),
@@ -383,6 +429,103 @@ fn print_details(d: &Value) {
         }
         _ => println!("rules:        none"),
     }
+}
+
+fn print_output_profiles(v: &Value) {
+    println!("file:      {}", v["path"].as_str().unwrap_or("off"));
+    if let Some(e) = v["error"].as_str() {
+        println!("error:     {e}");
+    }
+    let monitors: Vec<&str> = v["monitors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str())
+        .collect();
+    println!(
+        "connected: {}{}",
+        if monitors.is_empty() {
+            "-".into()
+        } else {
+            monitors
+                .iter()
+                .map(|m| format!("{m} ({})", v["connectors"][*m].as_str().unwrap_or("?")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+        if v["active"].as_bool() == Some(true) {
+            " — profile in force"
+        } else {
+            " — no profile, config values"
+        }
+    );
+    for p in v["profiles"].as_array().into_iter().flatten() {
+        let set: Vec<&str> = p["monitors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str())
+            .collect();
+        println!("profile [{}]", set.join(", "));
+        for (id, o) in p["outputs"].as_object().into_iter().flatten() {
+            println!("  {id}: {o}");
+        }
+    }
+}
+
+/// `shortcuts listen`: register, then print `Shortcut` events until interrupted.
+fn listen_shortcuts(owner: String, keys: Vec<String>, json: bool) -> anyhow::Result<()> {
+    let mut stream = connect()?;
+    let shortcuts = keys
+        .iter()
+        .map(|k| ipc::ShortcutRequest {
+            id: k.clone(),
+            key: k.clone(),
+            description: None,
+        })
+        .collect();
+    send(
+        &mut stream,
+        &Request::Shortcuts(ipc::Shortcuts::Register { owner, shortcuts }),
+    )?;
+    let mut reader = BufReader::new(stream);
+    let results = read_reply(&mut reader)?;
+    let mut bound = 0;
+    for r in results.as_array().into_iter().flatten() {
+        match r["error"].as_str() {
+            Some(e) => eprintln!("{}: {e}", s(r, "id")),
+            None => {
+                bound += 1;
+                eprintln!("{}: bound as {}", s(r, "id"), s(r, "key"));
+            }
+        }
+    }
+    if bound == 0 {
+        anyhow::bail!("nothing bound");
+    }
+    eprintln!("press them (Ctrl+C to stop)…");
+    for line in reader.lines() {
+        let line = line?;
+        if json {
+            println!("{line}");
+            continue;
+        }
+        let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+        let e = &v["Shortcut"];
+        if e.is_object() {
+            println!(
+                "{} {} at {} ms",
+                s(e, "id"),
+                if e["pressed"].as_bool() == Some(true) {
+                    "down"
+                } else {
+                    "up"
+                },
+                s(e, "time")
+            );
+        }
+    }
+    Ok(())
 }
 
 fn print_value_table(v: &Value) {
@@ -667,6 +810,36 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
         MsgCommand::Activity => stream(Request::InputActivityStream, !json)?,
         MsgCommand::HidePointer => {
             request(Request::HidePointer)?;
+        }
+        MsgCommand::Shortcuts { command } => match command.unwrap_or(ShortcutsCommand::List) {
+            ShortcutsCommand::List => out(request(Request::Shortcuts(ipc::Shortcuts::List))?, &|v| {
+                for sc in v.as_array().into_iter().flatten() {
+                    println!(
+                        "{:<24} {:<20} {:<20} {}{}",
+                        s(sc, "key"),
+                        s(sc, "owner"),
+                        s(sc, "id"),
+                        sc["description"].as_str().unwrap_or(""),
+                        if sc["shadowed"].as_bool() == Some(true) {
+                            " (a config bind takes it)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }),
+            ShortcutsCommand::Listen { owner, keys } => listen_shortcuts(owner, keys, json)?,
+        },
+        MsgCommand::OutputProfiles { command } => {
+            let req = match command.unwrap_or(OutputProfilesCommand::Status) {
+                OutputProfilesCommand::Status => ipc::OutputProfiles::Status,
+                OutputProfilesCommand::Save => ipc::OutputProfiles::Save,
+                OutputProfilesCommand::Reset { monitors } => ipc::OutputProfiles::Reset {
+                    monitors: (!monitors.is_empty()).then_some(monitors),
+                },
+                OutputProfilesCommand::Reload => ipc::OutputProfiles::Reload,
+            };
+            out(request(Request::OutputProfiles(req))?, &print_output_profiles)
         }
         MsgCommand::Reload => {
             request(Request::Reload)?;

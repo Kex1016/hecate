@@ -42,6 +42,7 @@ impl State {
                 // Any input turns them back on.
                 self.hecate.wake_outputs_on_input = true;
             }
+            Action::NotifyActivity => self.notify_activity(),
             Action::PowerOnOutputs => {
                 self.backend.set_outputs_powered(&mut self.hecate, true);
                 self.hecate.queue_redraw_all();
@@ -458,8 +459,12 @@ impl State {
             Ok(config) => {
                 tracing::info!("config reloaded");
                 self.hecate.last_config_error = None;
+                let state_file_moved = config.output_state != self.hecate.file_config.output_state;
+                self.hecate.file_config = config.clone();
+                if state_file_moved {
+                    self.load_output_state();
+                }
                 let effective = self.effective_config(&config);
-                self.hecate.file_config = config;
                 self.apply_config(effective);
                 self.ipc_broadcast_event(hecate_ipc::Event::ConfigReloaded { failed: false });
             }

@@ -125,3 +125,35 @@ fn content_type_game_and_window_rule_count_as_tearing_requests() {
     );
     assert!(f.hecate().ipc_gaming().outputs[0].tearing_allowed, "window rule");
 }
+
+/// A window's frame rate (Wisp's Game Mode overlay): new buffers over the last second, in
+/// `window` and `gaming`.
+#[test]
+fn frame_rate_counts_new_buffers() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    let s = f.map_window(id, (400, 300), RED, Some("game"));
+    let details = |f: &mut Fixture| {
+        let w = f.hecate().focused_window().unwrap();
+        f.hecate().ipc_window_details(&w).frame_rate
+    };
+    assert_eq!(details(&mut f), None, "not a second yet");
+    std::thread::sleep(std::time::Duration::from_millis(1050));
+    assert_eq!(
+        details(&mut f),
+        Some(0.0),
+        "the mapping commit is over a second old"
+    );
+    for _ in 0..12 {
+        let w = f.client(id).window(&s);
+        w.attach_color(RED);
+        w.commit();
+        f.double_roundtrip(id);
+    }
+    // A commit without a new buffer isn't a frame.
+    f.client(id).window(&s).commit();
+    f.double_roundtrip(id);
+    assert_eq!(details(&mut f), Some(12.0));
+    assert_eq!(f.hecate().ipc_gaming().windows[0].frame_rate, Some(12.0));
+}

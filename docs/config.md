@@ -81,6 +81,12 @@ transform = "90"
 mode = "1920x1080@60"
 position = [0, 0]
 
+[output_state]
+enable = true                  # profiles per set of connected monitors, kept at runtime (the settings
+                               # app's displays page, `hecate msg output-profiles save`) and laid over
+                               # [outputs], which are then only the defaults; see ipc.md#output-profiles
+# path = "~/.local/state/hecate/outputs.toml"   # default $XDG_STATE_HOME/hecate/outputs.toml
+
 [gaming]
 allow_tearing = "fullscreen"   # "never" | "fullscreen" | "always"
 direct_scanout = true          # fullscreen windows go straight to the display (primary plane) and the cursor uses the cursor plane; overlay planes are never used
@@ -461,6 +467,12 @@ works unchanged once action names are mapped, because binds have the same
   are capped at 32 (validation error above that). Switching `kind` or
   `scope` on reload migrates windows to the nearest workspace by index.
 - Output `mode` accepts `WxH`, `WxH@Hz` (closest match) or exact decimals.
+- **Output profiles** (`output_state`): `[outputs]` here are defaults. What the settings app's
+  displays page keeps is written to `$XDG_STATE_HOME/hecate/outputs.toml` as a profile for the
+  set of monitors connected then (by make, model and serial, not connector) and laid over
+  `[outputs]` whenever that set is connected; "reset to defaults" forgets it. Runtime
+  overrides (`hecate msg set`, wlr-output-management) go over both. Details in
+  [ipc.md](ipc.md#output-profiles).
 - Tip: `hecate msg pick --rule` (or `--rule --nix`) prints a rule for a
   window you click, ready to paste. See [cli.md](cli.md).
 - Window rule matching uses globs on `app_id`, `title`, `sandbox_engine`,
