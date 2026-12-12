@@ -46,6 +46,10 @@ pub enum RunKind {
     Binary,
     /// A script with an interpreter.
     Script,
+    /// An executable `.desktop` file that is not an installed application: it could be
+    /// anything that arrived in an archive or a clone, so it is asked about like a program.
+    /// Running it means [`Opener::launch_desktop_file`], not [`Opener::run`].
+    DesktopFile,
 }
 
 /// What opening one or more files comes to.
@@ -57,7 +61,8 @@ pub enum Decision {
     Launch { app: String, files: Vec<PathBuf> },
     /// An executable file: ask whether to run it, run it in a terminal, or open it.
     Run { path: PathBuf, kind: RunKind },
-    /// An executable `.desktop` file: launch what it describes.
+    /// An executable `.desktop` file from an applications folder (an installed app): launch what
+    /// it describes. Any other executable `.desktop` file is a `Run` with `RunKind::DesktopFile`.
     DesktopEntry(PathBuf),
     /// Nothing is set up for this type: show the candidates (the third tier is every app).
     Choose { mime: String, files: Vec<PathBuf> },
@@ -191,7 +196,14 @@ impl Opener {
             if f.executable()
                 && (f.mime == "application/x-desktop" || f.path.extension().is_some_and(|e| e == "desktop"))
             {
-                out.push(Decision::DesktopEntry(f.path.clone()));
+                if self.apps.iter().any(|a| a.path == f.path) {
+                    out.push(Decision::DesktopEntry(f.path.clone()));
+                } else {
+                    out.push(Decision::Run {
+                        path: f.path.clone(),
+                        kind: RunKind::DesktopFile,
+                    });
+                }
                 continue;
             }
             if let Some(kind) = run_kind(f) {
@@ -262,7 +274,8 @@ impl Opener {
         Ok(children)
     }
 
-    /// Launches an executable `.desktop` file (it is trusted because it is executable).
+    /// Launches an executable `.desktop` file. The caller asks first for one that is not an
+    /// installed application (`RunKind::DesktopFile`).
     pub fn launch_desktop_file(&self, path: &Path) -> Result<Vec<Child>, LaunchError> {
         let text = std::fs::read_to_string(path).map_err(|_| LaunchError::NotDesktop(path.to_path_buf()))?;
         let app = App::parse("", path, &text).ok_or_else(|| LaunchError::NotDesktop(path.to_path_buf()))?;
@@ -486,15 +499,36 @@ mod tests {
     }
 
     #[test]
-    fn desktop_files_launch_only_when_executable() {
-        let o = base();
+    fn desktop_files_launch_only_when_executable_and_installed() {
+        let mut inst = app("inst.desktop", "inst", &[]);
+        inst.path = "/usr/share/applications/inst.desktop".into();
+        let o = opener("", vec![inst], None);
         let plan = o.plan(&[
-            f("/a/x.desktop", "application/x-desktop", 0o755),
+            f(
+                "/usr/share/applications/inst.desktop",
+                "application/x-desktop",
+                0o755,
+            ),
+            f("/dl/holiday.jpg.desktop", "application/x-desktop", 0o755),
             f("/a/y.desktop", "application/x-desktop", 0o644),
         ]);
-        assert_eq!(plan[0], Decision::DesktopEntry("/a/x.desktop".into()));
-        // Not trusted: it is not launched, whatever else opens it.
-        assert!(!matches!(plan[1], Decision::DesktopEntry(_)));
+        assert_eq!(
+            plan[0],
+            Decision::DesktopEntry("/usr/share/applications/inst.desktop".into())
+        );
+        // Executable but not installed: it is asked about, like a program.
+        assert_eq!(
+            plan[1],
+            Decision::Run {
+                path: "/dl/holiday.jpg.desktop".into(),
+                kind: RunKind::DesktopFile
+            }
+        );
+        // Not executable: never launched, whatever else opens it.
+        assert!(!matches!(
+            plan[2],
+            Decision::DesktopEntry(_) | Decision::Run { .. }
+        ));
     }
 
     #[test]

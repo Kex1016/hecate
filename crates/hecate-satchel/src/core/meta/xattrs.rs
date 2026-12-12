@@ -106,6 +106,9 @@ fn parse_tags(raw: &[u8]) -> Vec<String> {
 
 /// What `path` carries (symlinks are followed). Never fails for want of xattr support.
 pub fn read(path: &Path) -> io::Result<Meta> {
+    // A missing file is an error everywhere: some sandboxes refuse the xattr calls before they
+    // look at the path, which would make it read as a file with nothing on it.
+    std::fs::metadata(path)?;
     let tags = get(path, TAGS)?.map(|v| parse_tags(&v)).unwrap_or_default();
     let comment = get(path, COMMENT)?
         .map(|v| String::from_utf8_lossy(&v).into_owned())
