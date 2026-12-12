@@ -12,9 +12,13 @@
 //! | `org.freedesktop.impl.portal.Notification` | [`notification`] | its notification server |
 //! | `org.freedesktop.impl.portal.AppChooser` | [`app_chooser`] | yes (`portal.ask`) |
 //! | `org.freedesktop.impl.portal.Access` | [`access`] | yes (`portal.ask`) |
+//! | `org.freedesktop.impl.portal.ScreenCast` | [`screencast`] | yes, unless a restore token says what to share |
+//! | `org.freedesktop.impl.portal.Screenshot` | [`screenshot`] | interactive only; `PickColor` is hecate's |
 //!
 //! Besides the portal interfaces it serves `moe.haiiro.hecate.Crossroads1` ([`control`]):
-//! the inhibitor list and the session-end steps the shell's session menu drives.
+//! the inhibitor list and the session-end steps the shell's session menu drives; and
+//! `moe.haiiro.hecate.ScreenCasts1` ([`screencast::Control`]) on the same object: the running
+//! casts and the remembered choices, for the bar and Lens.
 //!
 //! Later tasks hang their interfaces on the same pieces: [`request`] (the per-call `Request`
 //! objects), [`session`] (per-session `Session` objects), [`shell`] (asking the shell) and
@@ -31,6 +35,9 @@ pub mod mimeapps;
 pub mod notification;
 pub mod refuse;
 pub mod request;
+pub mod restore;
+pub mod screencast;
+pub mod screenshot;
 pub mod session;
 pub mod settings;
 pub mod shell;
@@ -135,6 +142,35 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         .at(control::PATH, control::Interface(inhibits.clone()))
         .await
         .context("Crossroads1")?;
+    let casts = screencast::ScreenCasts::new(
+        conn.clone(),
+        sessions.clone(),
+        inhibits.clone(),
+        restore::Store::load(restore::default_path()),
+    );
+    server
+        .at(
+            PORTAL_PATH,
+            screencast::Interface {
+                casts: casts.clone(),
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("ScreenCast")?;
+    server
+        .at(control::PATH, screencast::Control(casts.clone()))
+        .await
+        .context("ScreenCasts1")?;
+    server
+        .at(
+            PORTAL_PATH,
+            screenshot::Interface {
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("Screenshot")?;
 
     settings.clone().watch(conn.clone());
     inhibits.clone().watch_lock();
@@ -145,6 +181,7 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         .with_context(|| format!("owning {BUS_NAME}"))?;
     Ok(Services {
         settings,
+        casts,
         inhibits,
         notifications,
         requests,
@@ -156,6 +193,7 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
 #[derive(Clone)]
 pub struct Services {
     pub settings: Arc<settings::Settings>,
+    pub casts: Arc<screencast::ScreenCasts>,
     pub inhibits: Arc<inhibit::Inhibits>,
     pub notifications: Arc<notification::Notifications>,
     pub requests: request::Registry,
