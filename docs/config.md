@@ -80,6 +80,8 @@ transform = "90"
 [outputs."HDMI-A-1"]
 mode = "1920x1080@60"
 position = [0, 0]
+# mirror = "DP-1"              # show DP-1's picture instead of a desktop of its own (false: don't)
+# mirror_scaling = "fit"       # "fit" (whole, black bars) | "stretch"
 
 [output_state]
 enable = true                  # profiles per set of connected monitors, kept at runtime (the settings
@@ -467,6 +469,11 @@ works unchanged once action names are mapped, because binds have the same
   are capped at 32 (validation error above that). Switching `kind` or
   `scope` on reload migrates windows to the nearest workspace by index.
 - Output `mode` accepts `WxH`, `WxH@Hz` (closest match) or exact decimals.
+- **Mirroring** (`mirror = "<output>"`): the output shows that output's picture, scaled to fit
+  (`mirror_scaling = "fit"`, black bars) or stretched, and is not part of the layout (no
+  workspaces, windows, bar or wl_output). `mirror = false` says it mirrors nothing, over a
+  profile that says otherwise. An output can't mirror itself and mirrors can't loop (validation
+  errors). Details in [ipc.md](ipc.md#mirroring).
 - **Output profiles** (`output_state`): `[outputs]` here are defaults. What the settings app's
   displays page keeps is written to `$XDG_STATE_HOME/hecate/outputs.toml` as a profile for the
   set of monitors connected then (by make, model and serial, not connector) and laid over

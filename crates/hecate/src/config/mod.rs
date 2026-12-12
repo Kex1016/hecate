@@ -466,6 +466,42 @@ pub struct OutputConfig {
     pub transform: Option<Transform>,
     pub adaptive_sync: Option<Vrr>,
     pub focus_at_startup: bool,
+    /// Show another output's picture instead of a desktop of its own: `"DP-1"` (a connector
+    /// here, a monitor `make model serial` in the output state file), or `false` to say it
+    /// mirrors nothing over a profile or config that says it does. A mirror holds no
+    /// workspaces, windows or layer surfaces and isn't a wl_output to clients: it is a copy
+    /// of the source's frame. A mirror of a mirror shows the first one's source.
+    pub mirror: Option<MirrorOf>,
+    /// How a mirror fits the source's picture: `fit` (whole, with black bars where the shapes
+    /// differ; the default) or `stretch` (to every edge).
+    pub mirror_scaling: Option<MirrorScaling>,
+}
+
+/// `mirror` of an output: the source's name, or `false` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MirrorOf {
+    Output(String),
+    /// Only `false` is valid.
+    Off(bool),
+}
+
+impl MirrorOf {
+    /// The source's name, if this names one.
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            MirrorOf::Output(name) if !name.is_empty() => Some(name),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorScaling {
+    #[default]
+    Fit,
+    Stretch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]

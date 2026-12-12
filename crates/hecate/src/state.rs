@@ -176,6 +176,8 @@ pub struct Hecate {
     pub output_heads_dirty: bool,
     /// The output state file's profiles (`config::output_state`).
     pub output_profiles: crate::config::output_state::OutputProfiles,
+    /// Outputs that show another output's picture (`outputs.<name>.mirror`).
+    pub mirrors: crate::backend::mirror::Mirrors,
     pub satellite: Option<crate::xwayland::Satellite>,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
@@ -305,6 +307,7 @@ impl State {
             self.hecate.identify_until = None;
             self.hecate.queue_redraw_all();
         }
+        self.refresh_mirrors();
         self.redraw_queued_outputs();
         crate::protocols::foreign_toplevel::refresh(self);
         crate::protocols::ext_workspace::refresh(self);
@@ -609,6 +612,7 @@ impl Hecate {
             satellite: None,
             wake_outputs_on_input: false,
             output_profiles: Default::default(),
+            mirrors: Default::default(),
             blobs: Default::default(),
             splash: Default::default(),
             splash_done: false,
@@ -688,6 +692,12 @@ impl Hecate {
         }
         if self.screencopy_state.has_pending_for(output) {
             backend.with_renderer(|r| self.render_for_screencopy_with_damage(r, output));
+        }
+        if submitted {
+            // A new frame of a source is a new frame for its mirrors.
+            for mirror in self.mirrors_of(output) {
+                self.queue_redraw(&mirror);
+            }
         }
         if let Some(state) = self.output_state.get_mut(output) {
             if submitted {

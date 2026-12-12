@@ -42,6 +42,7 @@ render_elements! {
     Scaled = RescaleRenderElement<WindowElement>,
     Blur = blur::BlurElement,
     Blobs = blobs::BlobsElement,
+    Mirror = crate::backend::mirror::MirrorElement,
 }
 
 /// A layer surface that wants blur behind it, found while building the element list.
@@ -247,6 +248,10 @@ impl Hecate {
         include_cursor: bool,
         desktop_only: bool,
     ) -> Vec<HecateElement> {
+        // A mirror shows its source's picture and nothing of its own.
+        if let Some(elements) = self.mirror_elements(renderer, output) {
+            return elements;
+        }
         let mut out: Vec<HecateElement> = Vec::new();
         let scale = Scale::from(output.current_scale().fractional_scale());
         let output_geo = Wm::output_geometry(output);
