@@ -1,0 +1,7 @@
+# /share/dbus-1/system-services/: the bus starts the helper's unit on the first call.
+# `@bin@` is the helper's store path in the NixOS package.
+[D-BUS Service]
+Name=org.hecate.WispHelper
+Exec=@bin@/hecate-wisp-helper
+User=root
+SystemdService=hecate-wisp-helper.service

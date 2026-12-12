@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Wisp's privileged helper (crates/hecate-wisp/helper): one action per verb. Nothing here is
+     open to an unprivileged user; the shell's polkit agent asks for an admin's password. -->
+<policyconfig>
+  <vendor>hecate</vendor>
+  <vendor_url>https://github.com/Kex1016/hecate</vendor_url>
+
+  <action id="org.hecate.wisp.signal">
+    <description>Send a signal to processes of other users</description>
+    <message>Authentication is required to send a signal to a process that is not yours</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.wisp.renice">
+    <description>Change the priority of processes of other users</description>
+    <message>Authentication is required to change the priority of a process that is not yours</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.wisp.ioprio">
+    <description>Change the disk priority of processes of other users</description>
+    <message>Authentication is required to change the disk priority of a process that is not yours</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.wisp.unit-stop">
+    <description>Stop a system service</description>
+    <message>Authentication is required to stop a system service</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.wisp.unit-kill">
+    <description>Send a signal to every process of a system service</description>
+    <message>Authentication is required to send a signal to a system service</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.wisp.unit-weight">
+    <description>Change the CPU and disk weight of a system service</description>
+    <message>Authentication is required to change the resource weights of a system service</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

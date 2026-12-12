@@ -2111,6 +2111,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-wisp-helper"
+version = "1.0.0"
+dependencies = [
+ "hecate-sysinfo",
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
