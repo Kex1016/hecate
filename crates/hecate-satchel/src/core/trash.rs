@@ -115,7 +115,13 @@ fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
         .mount_for(path)
         .map(|m| m.point.clone())
         .ok_or_else(|| Error::unsupported(path, "no mount found for it"))?;
-    // $top/.Trash/$uid, only when .Trash is a real sticky folder
+    let dir = topdir_trash(&top, path)?;
+    Ok((dir, Some(top)))
+}
+
+/// The trash folder on the drive whose top folder is `top`: `$top/.Trash/$uid` when `.Trash` is a
+/// real sticky folder (never a symlink), else `$top/.Trash-$uid`. Made if needed.
+fn topdir_trash(top: &Path, path: &Path) -> Result<PathBuf> {
     let admin = top.join(".Trash");
     if let Ok(m) = fs::symlink_metadata(&admin)
         && m.is_dir()
@@ -124,7 +130,7 @@ fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     {
         let dir = admin.join(uid().to_string());
         if ensure_trash_dir(&dir).is_ok() {
-            return Ok((dir, Some(top)));
+            return Ok(dir);
         }
     }
     let dir = top.join(format!(".Trash-{}", uid()));
@@ -134,7 +140,7 @@ fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
         }
         _ => e,
     })?;
-    Ok((dir, Some(top)))
+    Ok(dir)
 }
 
 /// `YYYY-MM-DDThh:mm:ss` in local time.
@@ -199,10 +205,16 @@ pub fn trash(ctx: &Ctx, path: &Path) -> Result<Trashed> {
     } else {
         std::env::current_dir().ctx(Op::Trash, path)?.join(path)
     };
+    let (dir, top) = trash_for(&path)?;
+    trash_into(ctx, path, dir, top)
+}
+
+/// Moves the absolute `path` into the trash folder `dir`; `top` is the drive's top folder the
+/// info file's Path is written against (`None`: absolute).
+fn trash_into(ctx: &Ctx, path: PathBuf, dir: PathBuf, top: Option<PathBuf>) -> Result<Trashed> {
     let base = path
         .file_name()
         .ok_or_else(|| Error::unsupported(&path, "can't trash a root"))?;
-    let (dir, top) = trash_for(&path)?;
     let written = match &top {
         Some(top) => path.strip_prefix(top).unwrap_or(&path).to_path_buf(),
         None => path.clone(),
@@ -320,8 +332,12 @@ pub fn trash_dirs() -> Vec<(PathBuf, Option<PathBuf>)> {
 
 /// Everything in every trash.
 pub fn list() -> Vec<TrashEntry> {
+    list_in(trash_dirs())
+}
+
+fn list_in(dirs: Vec<(PathBuf, Option<PathBuf>)>) -> Vec<TrashEntry> {
     let mut out = Vec::new();
-    for (dir, top) in trash_dirs() {
+    for (dir, top) in dirs {
         let Ok(rd) = fs::read_dir(dir.join("info")) else {
             continue;
         };
@@ -624,6 +640,69 @@ pub(crate) mod tests {
             assert!(f.exists());
             assert_eq!(fs::read_dir(data.join("Trash/info")).unwrap().count(), 0);
         });
+    }
+
+    #[test]
+    fn drive_trash_sticky_fallback_symlink_and_relative_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = Ctx::new();
+        let me = uid().to_string();
+        let trash_one = |top: &Path, rel: &str| {
+            let p = top.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, rel).unwrap();
+            let dir = topdir_trash(top, &p).unwrap();
+            let t = trash_into(&ctx, p.clone(), dir.clone(), Some(top.to_path_buf())).unwrap();
+            assert!(!p.exists());
+            let info = fs::read_to_string(t.info()).unwrap();
+            assert!(
+                info.contains(&format!("Path={}\n", rel.replace(' ', "%20"))),
+                "{info}"
+            );
+            (dir, t)
+        };
+
+        // a sticky .Trash: the per-user folder inside it
+        let top = tempfile::tempdir().unwrap();
+        fs::create_dir(top.path().join(".Trash")).unwrap();
+        fs::set_permissions(top.path().join(".Trash"), fs::Permissions::from_mode(0o1777)).unwrap();
+        let (dir, t) = trash_one(top.path(), "sub dir/a file");
+        assert_eq!(dir, top.path().join(".Trash").join(&me));
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        let listed = list_in(vec![(dir.clone(), Some(top.path().to_path_buf()))]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].item.original, top.path().join("sub dir/a file"));
+        let back = restore(&ctx, &listed[0].item, None).unwrap();
+        assert_eq!(back, top.path().join("sub dir/a file"));
+        assert_eq!(fs::read(&back).unwrap(), b"sub dir/a file");
+        assert!(!t.info().exists());
+
+        // .Trash without the sticky bit: $top/.Trash-$uid
+        let top = tempfile::tempdir().unwrap();
+        fs::create_dir(top.path().join(".Trash")).unwrap();
+        fs::set_permissions(top.path().join(".Trash"), fs::Permissions::from_mode(0o777)).unwrap();
+        let (dir, _) = trash_one(top.path(), "b");
+        assert_eq!(dir, top.path().join(format!(".Trash-{me}")));
+        assert!(!top.path().join(".Trash").join(&me).exists());
+
+        // a symlinked .Trash, even to a sticky folder, is never followed
+        let top = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::set_permissions(elsewhere.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), top.path().join(".Trash")).unwrap();
+        let (dir, _) = trash_one(top.path(), "c");
+        assert_eq!(dir, top.path().join(format!(".Trash-{me}")));
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+
+        // a .Trash-$uid that is a symlink is refused, not written through
+        let top = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), top.path().join(format!(".Trash-{me}"))).unwrap();
+        let p = top.path().join("d");
+        fs::write(&p, b"d").unwrap();
+        assert!(topdir_trash(top.path(), &p).is_err());
+        assert!(p.exists());
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
     #[test]
