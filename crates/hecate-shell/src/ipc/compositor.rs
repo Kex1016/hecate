@@ -36,6 +36,9 @@ pub struct State {
     pub overview_open: bool,
     /// The session is locked, by this shell or any other locker (hecate's `LockChanged`).
     pub session_locked: bool,
+    /// Live screen and window captures (hecate's `CaptureSessionsChanged`), for the bar's
+    /// capture dot.
+    pub captures: Vec<hecate_ipc::CaptureSession>,
 }
 
 impl State {
@@ -93,12 +96,11 @@ impl State {
             }
             Event::OverviewChanged { open } => self.overview_open = *open,
             Event::LockChanged { locked } => self.session_locked = *locked,
+            Event::CaptureSessionsChanged { sessions } => self.captures = sessions.clone(),
             Event::KeyboardLayoutsChanged { .. }
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }
             | Event::Signal { .. }
-            // The bar's capture dot reads these once P3 adds it.
-            | Event::CaptureSessionsChanged { .. }
             // Only on `input_activity_stream` connections (the gamepad service's own).
             | Event::InputActivity { .. }
             // Only on the connection that registered the shortcut (the portal's).

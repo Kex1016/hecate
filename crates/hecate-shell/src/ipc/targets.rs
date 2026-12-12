@@ -1,6 +1,6 @@
 //! The shell's IPC targets, with every function's arguments and return type. The names and
-//! signatures are the ones `qs ipc show` listed on the QML shell (the binds, `hecate-share-picker`
-//! and hecate-greetd call them), every one of them: the eight N15 dropped (`airpods`, `cider`,
+//! signatures are the ones `qs ipc show` listed on the QML shell (the binds and hecate-greetd
+//! call them), every one of them: the eight N15 dropped (`airpods`, `cider`,
 //! `cliphistService`, `icloudDrive`, `icloudPhotos`, `screenTranslator`, `wallpaperSelector`,
 //! `wallpapers`) came back with their ports (N22).
 //!
@@ -212,14 +212,6 @@ pub const TARGETS: &[Target] = &[
         name: "settings",
         panel: Some("settings"),
         functions: &[f("toggle"), f("open"), f("close"), fa("page", &[("id", Str)])],
-    },
-    Target {
-        name: "sharePicker",
-        panel: Some("share"),
-        functions: &[
-            fa("pick", &[("answerPath", Str)]),
-            fa("pickFor", &[("answerPath", Str), ("requester", Str)]),
-        ],
     },
     Target {
         name: "shortcut",

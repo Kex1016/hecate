@@ -24,6 +24,8 @@ hecate-sysinfo = { path = "../hecate-sysinfo" }
 haiiro-iced = { path = "../haiiro-iced" }
 # the thumbnail cache (services/images/thumbs.rs), shared with Satchel and Scry (V1)
 hecate-preview = { path = "../hecate-preview", default-features = false, features = ["thumbs"] }
+# the share picker's live previews (P3); Crossroads casts through the same library
+hecate-lens = { path = "../hecate-lens" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,31 +1,34 @@
-//! `share`: the screen sharing picker, the QML shell's `SharePicker`. xdg-desktop-portal-wlr
-//! runs `hecate-share-picker`, which calls `sharePicker.pick(<fifo>)` (or `pickFor(<fifo>,
-//! <app>)`) and prints what is written into the fifo: `Monitor: <output>`, `Window: <the
-//! window's ext-foreign-toplevel-list identifier>`, or nothing to decline.
+//! `share`: the screen sharing picker (D0's SharePicker board). It answers Crossroads'
+//! `screencast` questions (`portal ask`, routed here by the core; the contract is in
+//! `crates/hecate-crossroads/src/screencast.rs`): an app wants a screen or a window, the person
+//! picks one (or several, when the app takes several), may hide the pointer the app asked for,
+//! and may let the app share the same thing next time without asking.
 //!
-//! Screens and windows sit on one sheet under a pair of tabs. Arrow keys move the choice, Tab
-//! switches between screens and windows, Enter shares, Esc or a click on the veil cancels, a
-//! double click shares at once.
+//! Screens and windows are small live captures through Lens (`hecate_lens::Preview`), windows
+//! on other workspaces included; until a source's first frame comes it shows the dither. The
+//! frame is gold, because another program is asking. When a remembered choice couldn't be
+//! found the picker first says so ("asks again") and opens on Enter.
 //!
-//! The previews are `grim` stills taken when the picker opens, before its own surface maps
-//! (there is no screencopy client in the native shell yet): screens, and the windows on a
-//! shown workspace. Other windows keep the dithered placeholder.
+//! Keys: arrows or h j k l move, Tab switches between screens and windows, Space adds or drops
+//! the selected one (several only), Enter shares, Esc or a click on the veil cancels; a double
+//! click shares that one at once.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::hash::Hash;
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::BAR_HEIGHT;
-use haiiro_iced::{Dith, Frame, Ink, InkButton, Pixelate, checker, dith, hint};
+use haiiro_iced::{
+    Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, dith, hint, hr, rich, seg, segmented,
+};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, scrollable, stack};
 use iced::{Border, Color, Element, Length, Subscription, Task, event};
+use serde_json::{Value, json};
 
-use crate::core::panel::{Answer, Ctx, Event, Panel};
+use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
-use crate::ipc::Checked;
 use crate::panels::common;
-use crate::panels::launcher::apps;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Category {
@@ -37,16 +40,54 @@ pub enum Category {
 /// One screen or window to offer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
-    /// What goes into the fifo.
-    pub answer: String,
-    /// For the share button.
+    /// `o:<output>` or `w:<window id>`: unique among the offered.
+    pub key: String,
+    /// For the share button and the remember line.
     pub short: String,
     pub label: String,
     pub screen: bool,
-    /// Where `grim -g` finds it, when it is on screen.
-    pub geometry: Option<String>,
-    /// The output name for `grim -o`.
-    pub output: Option<String>,
+    /// What goes into the answer's `sources`.
+    pub source: Value,
+}
+
+/// What the app asked (the question's fields).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ask {
+    pub id: String,
+    pub app_name: String,
+    pub monitors: bool,
+    pub windows: bool,
+    pub multiple: bool,
+    /// `hidden`, `embedded` or `metadata`.
+    pub cursor: String,
+    /// 0 never, 1 while the app runs, 2 until revoked.
+    pub persist: u64,
+    /// A remembered choice that is gone, in words.
+    pub again: String,
+}
+
+impl Ask {
+    pub fn from_question(id: &str, q: &Value) -> Ask {
+        let s = |k: &str| q.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let b = |k: &str, d: bool| q.get(k).and_then(Value::as_bool).unwrap_or(d);
+        Ask {
+            id: id.to_owned(),
+            app_name: match s("app_name") {
+                n if n.is_empty() => "a program".into(),
+                n => n,
+            },
+            monitors: b("monitors", true),
+            windows: b("windows", false),
+            multiple: b("multiple", false),
+            cursor: s("cursor"),
+            persist: q.get("persist").and_then(Value::as_u64).unwrap_or(0),
+            again: s("again"),
+        }
+    }
+
+    fn pointer_asked(&self) -> bool {
+        matches!(self.cursor.as_str(), "embedded" | "metadata")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -56,83 +97,94 @@ pub enum Message {
     Select(String),
     Share(String),
     Cancel,
-    Previews(HashMap<String, image::Handle>),
+    PickAgain,
+    Pointer(usize),
+    Remember(usize),
+    Frame(String, image::Handle),
     Closed,
 }
 
 #[derive(Default)]
 pub struct Share {
-    pub answer_path: String,
-    pub requester: String,
+    /// The question being answered.
+    pub ask: Option<Ask>,
+    /// The "asks again" step is showing, before the picker.
+    pub again: bool,
     pub mapped: bool,
     pub category: Category,
     pub selected: String,
+    /// What is chosen, when the app takes several (in the order chosen).
+    pub chosen: Vec<String>,
+    pub pointer_shown: bool,
+    pub remember: bool,
     previews: HashMap<String, image::Handle>,
+    /// Bumped each time the picker opens, so its previews start fresh.
+    generation: u64,
     /// What was offered when the picker opened.
     pub screens: Vec<Choice>,
     pub windows: Vec<Choice>,
 }
 
-/// hecate's ext-foreign-toplevel-list identifier for a window id.
-pub fn window_identifier(id: u64) -> String {
-    format!("hecate-{id:016x}")
-}
-
 pub fn screen_choices(ctx: &Ctx) -> Vec<Choice> {
     let focused = ctx.compositor.focused_output.as_deref();
-    ctx.compositor
+    let mut screens: Vec<(bool, Choice)> = ctx
+        .compositor
         .outputs
         .values()
         .filter_map(|o| {
             let l = o.logical.as_ref()?;
-            let main = if focused == Some(o.name.as_str()) {
-                " · main"
-            } else {
-                ""
-            };
-            Some(Choice {
-                answer: format!("Monitor: {}", o.name),
-                short: o.name.clone(),
-                label: format!("{} · {}×{}{main}", o.name, l.width, l.height),
-                screen: true,
-                geometry: None,
-                output: Some(o.name.clone()),
-            })
+            let main = focused == Some(o.name.as_str());
+            let px = o
+                .current_mode
+                .and_then(|i| o.modes.get(i))
+                .map(|m| (u32::from(m.width), u32::from(m.height)))
+                .unwrap_or((l.width, l.height));
+            Some((
+                main,
+                Choice {
+                    key: format!("o:{}", o.name),
+                    short: o.name.clone(),
+                    label: format!(
+                        "{} · {}×{}{}",
+                        o.name,
+                        px.0,
+                        px.1,
+                        if main { " · main" } else { "" }
+                    ),
+                    screen: true,
+                    source: json!({ "output": o.name }),
+                },
+            ))
         })
-        .collect()
+        .collect();
+    // The main screen first, then by name.
+    screens.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.short.cmp(&b.1.short)));
+    screens.into_iter().map(|(_, c)| c).collect()
 }
 
 pub fn window_choices(ctx: &Ctx) -> Vec<Choice> {
-    let shown = |ws: Option<u64>| {
-        ctx.compositor
-            .workspaces
-            .iter()
-            .any(|w| Some(w.id) == ws && w.is_active)
-    };
-    ctx.compositor
-        .windows
-        .iter()
+    let mut windows: Vec<&hecate_ipc::Window> = ctx.compositor.windows.iter().collect();
+    // Most recently used first.
+    windows.sort_by_key(|w| std::cmp::Reverse(w.focus_serial));
+    windows
+        .into_iter()
         .map(|w| {
             let app = w.app_id.clone().unwrap_or_default();
             let title = w.title.clone().unwrap_or_default();
-            let g = &w.geometry;
-            let visible =
-                (shown(w.workspace_id) || w.omnipresent) && !w.is_minimized && g.width > 0 && g.height > 0;
             Choice {
-                answer: format!("Window: {}", window_identifier(w.id)),
+                key: format!("w:{}", w.id),
                 short: if title.is_empty() {
                     app.clone()
                 } else {
                     title.clone()
                 },
-                label: if title.is_empty() {
-                    app
-                } else {
-                    format!("{app}: {title}")
+                label: match (app.is_empty(), title.is_empty()) {
+                    (false, false) => format!("{app}: {title}"),
+                    (false, true) => app,
+                    _ => title,
                 },
                 screen: false,
-                geometry: visible.then(|| format!("{},{} {}x{}", g.x, g.y, g.width, g.height)),
-                output: None,
+                source: json!({ "window": w.id }),
             }
         })
         .collect()
@@ -140,7 +192,7 @@ pub fn window_choices(ctx: &Ctx) -> Vec<Choice> {
 
 impl Share {
     pub fn open(&self) -> bool {
-        !self.answer_path.is_empty()
+        self.ask.is_some()
     }
 
     fn current(&self) -> &[Choice] {
@@ -150,70 +202,100 @@ impl Share {
         }
     }
 
-    fn chosen(&self) -> Option<&Choice> {
-        self.screens
-            .iter()
-            .chain(&self.windows)
-            .find(|c| c.answer == self.selected)
+    fn find(&self, key: &str) -> Option<&Choice> {
+        self.screens.iter().chain(&self.windows).find(|c| c.key == key)
     }
 
-    /// Answer the request (`""` declines) and close.
-    fn finish(&mut self, answer: &str) -> Task<Message> {
-        if !self.open() {
-            return Task::none();
+    fn multiple(&self) -> bool {
+        self.ask.as_ref().is_some_and(|a| a.multiple)
+    }
+
+    /// What Enter shares: the chosen ones (several), else the selected one.
+    pub fn sharing(&self) -> Vec<&Choice> {
+        if self.multiple() && !self.chosen.is_empty() {
+            return self.chosen.iter().filter_map(|k| self.find(k)).collect();
         }
-        // The picker script may already have given up (timeout): don't block on its fifo.
-        apps::spawn(&[
-            "timeout".into(),
-            "5".into(),
-            "sh".into(),
-            "-c".into(),
-            "printf \"%s\" \"$1\" > \"$2\"".into(),
-            "sh".into(),
-            answer.into(),
-            std::mem::take(&mut self.answer_path),
-        ]);
-        self.selected.clear();
-        Task::none()
+        self.find(&self.selected).into_iter().collect()
     }
 
-    pub fn begin(&mut self, answer_path: &str, requester: &str, ctx: &Ctx) -> Task<Message> {
-        // A request still open is declined.
-        let _ = self.finish("");
-        self.requester = requester.to_owned();
-        self.category = Category::Screens;
-        self.screens = screen_choices(ctx);
-        self.windows = window_choices(ctx);
-        self.selected = self.screens.first().map(|c| c.answer.clone()).unwrap_or_default();
-        self.answer_path = answer_path.to_owned();
+    /// Open on a question.
+    pub fn begin(&mut self, ask: Ask, ctx: &Ctx) {
+        self.screens = if ask.monitors {
+            screen_choices(ctx)
+        } else {
+            Vec::new()
+        };
+        self.windows = if ask.windows {
+            window_choices(ctx)
+        } else {
+            Vec::new()
+        };
+        self.category = if self.screens.is_empty() {
+            Category::Windows
+        } else {
+            Category::Screens
+        };
+        self.selected = self.current().first().map(|c| c.key.clone()).unwrap_or_default();
+        self.chosen = if ask.multiple && !self.selected.is_empty() {
+            vec![self.selected.clone()]
+        } else {
+            Vec::new()
+        };
+        self.pointer_shown = ask.pointer_asked();
+        self.remember = false;
+        self.again = !ask.again.is_empty();
         self.previews.clear();
-        let wanted: Vec<(String, Vec<String>)> = self
-            .screens
-            .iter()
-            .chain(&self.windows)
-            .filter_map(|c| {
-                let args = match (&c.output, &c.geometry) {
-                    (Some(o), _) => vec!["-o".into(), o.clone(), "-s".into(), "0.25".into()],
-                    (None, Some(g)) => vec!["-g".into(), g.clone(), "-s".into(), "0.4".into()],
-                    _ => return None,
-                };
-                Some((c.answer.clone(), args))
-            })
-            .collect();
-        // The surface maps once the stills are taken, so they don't show the picker itself.
-        Task::perform(previews(wanted), Message::Previews)
+        self.generation += 1;
+        self.ask = Some(ask);
+        self.mapped = true;
+    }
+
+    /// Answer and close.
+    fn finish(&mut self, answer: Value) {
+        if let Some(ask) = self.ask.take() {
+            crate::core::portal::answer(&ask.id, answer);
+        }
+        self.selected.clear();
+        self.chosen.clear();
+    }
+
+    fn share(&mut self, only: Option<&str>) {
+        let sources: Vec<Value> = match only {
+            Some(key) => self.find(key).map(|c| c.source.clone()).into_iter().collect(),
+            None => self.sharing().iter().map(|c| c.source.clone()).collect(),
+        };
+        if sources.is_empty() {
+            return;
+        }
+        let answer = json!({
+            "response": 0,
+            "sources": sources,
+            "cursor": if self.pointer_shown { "shown" } else { "hidden" },
+            "remember": self.remember,
+        });
+        self.finish(answer);
+    }
+
+    fn cancel(&mut self) {
+        self.finish(json!({ "response": 1 }));
     }
 
     fn switch_to(&mut self, category: Category) {
         if self.category == category {
             return;
         }
-        self.category = category;
-        self.selected = self
-            .current()
-            .first()
-            .map(|c| c.answer.clone())
-            .unwrap_or_default();
+        let list = match category {
+            Category::Screens => &self.screens,
+            Category::Windows => &self.windows,
+        };
+        if let Some(first) = list.first() {
+            self.category = category;
+            self.selected = first.key.clone();
+        }
+    }
+
+    fn columns(&self) -> isize {
+        if self.category == Category::Screens { 2 } else { 4 }
     }
 
     fn step(&mut self, step: isize) {
@@ -221,118 +303,67 @@ impl Share {
         if list.is_empty() {
             return;
         }
-        let at = list.iter().position(|c| c.answer == self.selected);
+        let at = list.iter().position(|c| c.key == self.selected);
         let i = match at {
             None => 0,
             Some(at) => (at as isize + step).clamp(0, list.len() as isize - 1) as usize,
         };
-        self.selected = list[i].answer.clone();
+        self.selected = list[i].key.clone();
     }
 
-    fn key(&mut self, key: Key) -> Task<Message> {
-        let columns = if self.category == Category::Screens { 2 } else { 3 };
+    fn toggle_chosen(&mut self) {
+        if !self.multiple() || self.selected.is_empty() {
+            return;
+        }
+        match self.chosen.iter().position(|k| *k == self.selected) {
+            Some(i) => {
+                self.chosen.remove(i);
+            }
+            None => self.chosen.push(self.selected.clone()),
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        if self.again {
+            match key.as_ref() {
+                Key::Named(Named::Escape) => self.cancel(),
+                Key::Named(Named::Enter) => self.again = false,
+                _ => {}
+            }
+            return;
+        }
+        let columns = self.columns();
         match key.as_ref() {
-            Key::Named(Named::Escape) => self.finish(""),
-            Key::Named(Named::Enter) => {
-                if self.selected.is_empty() {
-                    return Task::none();
-                }
-                let s = self.selected.clone();
-                self.finish(&s)
-            }
-            Key::Named(Named::ArrowLeft) => {
-                self.step(-1);
-                Task::none()
-            }
-            Key::Named(Named::ArrowRight) => {
-                self.step(1);
-                Task::none()
-            }
-            Key::Named(Named::ArrowUp) => {
-                self.step(-columns);
-                Task::none()
-            }
-            Key::Named(Named::ArrowDown) => {
-                self.step(columns);
-                Task::none()
-            }
-            Key::Named(Named::Tab) => {
-                self.switch_to(match self.category {
-                    Category::Screens => Category::Windows,
-                    Category::Windows => Category::Screens,
-                });
-                Task::none()
-            }
-            _ => Task::none(),
+            Key::Named(Named::Escape) => self.cancel(),
+            Key::Named(Named::Enter) => self.share(None),
+            Key::Named(Named::Space) => self.toggle_chosen(),
+            Key::Named(Named::ArrowLeft) | Key::Character("h") => self.step(-1),
+            Key::Named(Named::ArrowRight) | Key::Character("l") => self.step(1),
+            Key::Named(Named::ArrowUp) | Key::Character("k") => self.step(-columns),
+            Key::Named(Named::ArrowDown) | Key::Character("j") => self.step(columns),
+            Key::Named(Named::Tab) => self.switch_to(match self.category {
+                Category::Screens => Category::Windows,
+                Category::Windows => Category::Screens,
+            }),
+            _ => {}
         }
     }
-}
 
-/// `grim` stills, at most 400 ms in all.
-async fn previews(wanted: Vec<(String, Vec<String>)>) -> HashMap<String, image::Handle> {
-    let fut = async move {
-        let mut out = HashMap::new();
-        for (answer, args) in wanted {
-            let got = tokio::process::Command::new("grim")
-                .args(&args)
-                .args(["-t", "ppm", "-"])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .await;
-            if let Ok(o) = got
-                && o.status.success()
-                && let Some(handle) = ppm(&o.stdout)
-            {
-                out.insert(answer, handle);
-            }
-        }
-        out
-    };
-    let rt = crate::services::hub::runtime();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    rt.spawn(async move {
-        let mut partial = HashMap::new();
-        if let Ok(all) = tokio::time::timeout(Duration::from_millis(400), fut).await {
-            partial = all;
-        }
-        let _ = tx.send(partial);
-    });
-    rx.await.unwrap_or_default()
-}
-
-/// A binary PPM (grim's fastest format) as RGBA pixels.
-pub fn ppm(data: &[u8]) -> Option<image::Handle> {
-    let mut fields = Vec::new();
-    let mut i = 0;
-    while fields.len() < 4 {
-        while i < data.len() && data[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if data.get(i) == Some(&b'#') {
-            while i < data.len() && data[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        let start = i;
-        while i < data.len() && !data[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if start == i {
-            return None;
-        }
-        fields.push(std::str::from_utf8(&data[start..i]).ok()?.to_owned());
+    /// The sources to preview while the picker shows: (key, what Lens captures).
+    fn preview_list(&self) -> Vec<(String, String)> {
+        self.screens
+            .iter()
+            .chain(&self.windows)
+            .map(|c| {
+                let spec = match (&c.source["output"], &c.source["window"]) {
+                    (Value::String(o), _) => format!("o:{o}"),
+                    (_, Value::Number(n)) => format!("w:{n}"),
+                    _ => String::new(),
+                };
+                (c.key.clone(), spec)
+            })
+            .collect()
     }
-    if fields[0] != "P6" || fields[3] != "255" {
-        return None;
-    }
-    let (w, h): (u32, u32) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
-    let pixels = data.get(i + 1..i + 1 + (w * h * 3) as usize)?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for [r, g, b] in pixels.as_chunks::<3>().0 {
-        rgba.extend_from_slice(&[*r, *g, *b, 255]);
-    }
-    Some(image::Handle::from_rgba(w, h, rgba))
 }
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
@@ -344,6 +375,71 @@ fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Optio
         }
         _ => None,
     }
+}
+
+/// What the preview subscription is keyed on: a new opening restarts every preview.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Previews {
+    generation: u64,
+    sources: Vec<(String, String)>,
+}
+
+/// Live previews of every offered source, for as long as the subscription lives. Each runs
+/// on Lens's own thread with its own Wayland connection; frames that come faster than the
+/// picker takes them are dropped.
+fn previews(p: &Previews) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let sources = p.sources.clone();
+    iced::stream::channel(
+        16,
+        async move |mut out: iced::futures::channel::mpsc::Sender<Message>| {
+            use iced::futures::SinkExt;
+            let (tx, mut rx) =
+                tokio::sync::mpsc::channel::<(String, hecate_lens::Image)>(2 * sources.len().max(1));
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+            // Preview::start blocks for a few round trips: start them all on one thread, which
+            // holds them until this stream is dropped (`stop_tx` with it).
+            std::thread::Builder::new()
+                .name("share previews".into())
+                .spawn(move || {
+                    let mut running = Vec::new();
+                    for (key, spec) in sources {
+                        let (source, fps, size) = match spec.split_once(':') {
+                            Some(("o", name)) => (hecate_lens::Source::Output(name.into()), 5, (480, 270)),
+                            Some(("w", id)) => match id.parse::<u64>() {
+                                Ok(id) => (hecate_lens::Source::window(id), 4, (320, 180)),
+                                Err(_) => continue,
+                            },
+                            _ => continue,
+                        };
+                        let mut opts = hecate_lens::PreviewOptions::new(source);
+                        opts.fps = fps;
+                        opts.max_size = Some(size);
+                        let tx = tx.clone();
+                        let k = key.clone();
+                        match hecate_lens::Preview::start(opts, move |e| {
+                            if let hecate_lens::PreviewEvent::Frame(image) = e {
+                                let _ = tx.try_send((k.clone(), image));
+                            }
+                        }) {
+                            Ok(p) => running.push(p),
+                            Err(e) => tracing::debug!("share: no preview of {key}: {e}"),
+                        }
+                    }
+                    drop(tx);
+                    let _ = stop_rx.recv();
+                    drop(running);
+                })
+                .ok();
+            while let Some((key, image)) = rx.recv().await {
+                let handle = image::Handle::from_rgba(image.width, image.height, image.rgba);
+                if out.send(Message::Frame(key, handle)).await.is_err() {
+                    break;
+                }
+            }
+            drop(stop_tx);
+            std::future::pending::<()>().await;
+        },
+    )
 }
 
 impl Panel for Share {
@@ -370,10 +466,15 @@ impl Panel for Share {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        let window = if self.again {
+            again_window(self)
+        } else {
+            window(self)
+        };
         stack([
             common::veil(true, self.open().then_some(Message::Cancel)),
             container(
-                Pixelate::new(window(self), self.open())
+                Pixelate::new(window, self.open())
                     .reduced_motion(common::reduced_motion(ctx))
                     .on_closed(Message::Closed),
             )
@@ -384,46 +485,57 @@ impl Panel for Share {
     }
 
     fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        if !self.open() && !matches!(message, Message::Closed) {
+            return Task::none();
+        }
         match message {
             Message::Key(key) => self.key(key),
-            Message::Tab(c) => {
-                self.switch_to(c);
-                Task::none()
-            }
-            Message::Select(a) => {
-                self.category = if a.starts_with("Monitor: ") {
+            Message::Tab(c) => self.switch_to(c),
+            Message::Select(key) => {
+                self.category = if key.starts_with("o:") {
                     Category::Screens
                 } else {
                     Category::Windows
                 };
-                self.selected = a;
-                Task::none()
+                self.selected = key;
             }
-            Message::Share(a) => self.finish(&a),
-            Message::Cancel => self.finish(""),
-            Message::Previews(p) => {
-                self.previews = p;
-                if self.open() {
-                    self.mapped = true;
-                }
-                Task::none()
+            Message::Share(key) => self.share(Some(&key)),
+            Message::Cancel => self.cancel(),
+            Message::PickAgain => self.again = false,
+            Message::Pointer(i) => self.pointer_shown = i == 1,
+            Message::Remember(i) => self.remember = i == 1,
+            Message::Frame(key, handle) => {
+                self.previews.insert(key, handle);
             }
             Message::Closed => {
                 if !self.open() {
                     self.mapped = false;
                     self.previews.clear();
                 }
-                Task::none()
             }
         }
+        Task::none()
     }
 
     fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
         if let Event::Enabled(false) = event {
-            let _ = self.finish("");
+            // The core ends the question itself when a panel goes off.
+            self.ask = None;
             self.mapped = false;
+            self.previews.clear();
         }
         Task::none()
+    }
+
+    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
+        if !self.open() {
+            return Subscription::none();
+        }
+        let key = Previews {
+            generation: self.generation,
+            sources: self.preview_list(),
+        };
+        Subscription::run_with(key, previews)
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
@@ -434,16 +546,22 @@ impl Panel for Share {
         }
     }
 
-    fn targets(&self) -> &'static [&'static str] {
-        &["sharePicker"]
+    fn portal_kinds(&self) -> &'static [&'static str] {
+        &["screencast"]
     }
 
-    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
-        match call.function() {
-            "pick" => Answer::ok(self.begin(call.str_arg(0), "", ctx)),
-            "pickFor" => Answer::ok(self.begin(call.str_arg(0), call.str_arg(1), ctx)),
-            _ => Answer::Pass,
+    fn portal_ask(&mut self, id: &str, question: &Value, ctx: &Ctx) -> Task<Message> {
+        self.begin(Ask::from_question(id, question), ctx);
+        Task::none()
+    }
+
+    fn portal_close(&mut self, id: &str, _: &Ctx) -> Task<Message> {
+        if self.ask.as_ref().is_some_and(|a| a.id == id) {
+            self.ask = None;
+            self.selected.clear();
+            self.chosen.clear();
         }
+        Task::none()
     }
 }
 
@@ -458,16 +576,18 @@ fn border(width: f32, color: Color) -> impl Fn(&iced::Theme) -> container::Style
     }
 }
 
-/// One screen or window: its still in a frame, and what it is.
-fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32, quiet: bool) -> Element<'a, Message> {
-    let on = s.selected == c.answer;
+/// One screen or window: its live picture in a frame, the live tag, the check when chosen,
+/// and what it is.
+fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32) -> Element<'a, Message> {
+    let on = s.selected == c.key;
+    let chosen = s.multiple() && s.chosen.contains(&c.key);
     let mut picture: Vec<Element<'a, Message>> = vec![
         dith(if on { Dith::Pine } else { Dith::Muted })
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
     ];
-    if let Some(h) = s.previews.get(&c.answer) {
+    if let Some(h) = s.previews.get(&c.key) {
         picture.push(
             image(h.clone())
                 .width(Length::Fill)
@@ -475,66 +595,60 @@ fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32, quiet: bool) -> 
                 .content_fit(iced::ContentFit::Cover)
                 .into(),
         );
-        // the veil's checker over the capture, as images
         picture.push(
-            checker(Ink::Base, Color::TRANSPARENT)
+            container(badge("live", Ink::Love))
+                .padding(6.)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
         );
     }
+    if chosen {
+        picture.push(
+            container(haiiro_iced::ink_block("✓", Ink::Gold))
+                .padding(6.)
+                .align_right(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        );
+    }
     let picture = stack(picture).width(Length::Fill).height(Length::Fill);
-    let pine: Color = Ink::Pine.into();
-    let framed: Element<'a, Message> = if on {
-        // the 5px double pine frame
-        container(
-            container(container(picture).padding(1.))
-                .style(border(2., pine))
-                .padding(2.),
-        )
-        .style(border(2., pine))
-        .padding(1.)
+    let rose: Color = Ink::Rose.into();
+    let framed: Element<'a, Message> = container(picture)
+        .style(border(2., if on { rose } else { Color::TRANSPARENT }))
+        .padding(2.)
         .width(Length::Fill)
         .height(preview_height)
-        .into()
-    } else {
-        container(picture)
-            .style(border(2., Ink::HighlightHigh.into()))
-            .padding(2.)
-            .width(Length::Fill)
-            .height(preview_height)
-            .into()
-    };
+        .into();
     let label = haiiro_iced::label(c.label.as_str())
-        .ink(if quiet && !on { Ink::Muted } else { Ink::Text })
+        .ink(if on || chosen { Ink::Text } else { Ink::Muted })
         .truncate()
         .width(Length::Fill);
     let body = container(column![framed, label].spacing(6.))
-        .padding(6.)
+        .padding(2.)
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: on.then(|| Ink::Overlay.into()),
+            border: Border {
+                width: if on { 2. } else { 0. },
+                color: rose,
+                radius: 0.0.into(),
+            },
             ..container::Style::default()
         });
     mouse_area(body)
-        .on_press(Message::Select(c.answer.clone()))
-        .on_double_click(Message::Share(c.answer.clone()))
+        .on_press(Message::Select(c.key.clone()))
+        .on_double_click(Message::Share(c.key.clone()))
         .interaction(iced::mouse::Interaction::Pointer)
         .into()
 }
 
-fn grid<'a>(
-    s: &'a Share,
-    list: &'a [Choice],
-    columns: usize,
-    preview_height: f32,
-    quiet: bool,
-) -> Element<'a, Message> {
+fn grid<'a>(s: &'a Share, list: &'a [Choice], columns: usize, preview_height: f32) -> Element<'a, Message> {
     let mut rows = Column::new().spacing(12.).width(Length::Fill);
     for chunk in list.chunks(columns) {
         let mut r = Row::new().spacing(12.).width(Length::Fill);
         for c in chunk {
-            r = r.push(container(source(s, c, preview_height, quiet)).width(Length::FillPortion(1)));
+            r = r.push(container(source(s, c, preview_height)).width(Length::FillPortion(1)));
         }
         for _ in chunk.len()..columns {
             r = r.push(Space::new().width(Length::FillPortion(1)));
@@ -544,7 +658,7 @@ fn grid<'a>(
     rows.into()
 }
 
-fn tab<'a>(s: &Share, text: &'static str, c: Category) -> Element<'a, Message> {
+fn tab<'a>(s: &Share, text: String, c: Category) -> Element<'a, Message> {
     let b = InkButton::new(text)
         .pine()
         .on(s.category == c)
@@ -556,121 +670,184 @@ fn tab<'a>(s: &Share, text: &'static str, c: Category) -> Element<'a, Message> {
     }
 }
 
-fn window(s: &Share) -> Element<'_, Message> {
-    let label = if s.requester.is_empty() {
-        "share: your screen".to_owned()
-    } else {
-        format!("share: {} wants your screen", s.requester)
-    };
-    let mut sections = column![grid(s, &s.screens, 2, 110., true), haiiro_iced::label("windows"),]
-        .spacing(12.)
-        .width(Length::Fill);
-    if s.windows.is_empty() {
-        sections = sections.push(haiiro_iced::body("No windows to share.").ink(Ink::Muted));
-    } else {
-        sections = sections.push(grid(s, &s.windows, 3, 80., false));
+/// What the app may take, in words: "one or more screens or windows", "a screen".
+fn wants(ask: &Ask) -> (&'static str, &'static str) {
+    match (ask.multiple, ask.monitors, ask.windows) {
+        (true, true, true) => ("one or more", " screens or windows."),
+        (true, true, false) => ("one or more", " screens."),
+        (true, false, _) => ("one or more", " windows."),
+        (false, true, true) => ("one", " screen or window."),
+        (false, true, false) => ("one", " screen."),
+        (false, false, _) => ("one", " window."),
     }
-    let share_text = s
-        .chosen()
-        .map_or("share".to_owned(), |c| format!("share {}", c.short));
-    let buttons = row![
-        Space::new().width(Length::Fill),
-        InkButton::new("cancel").muted().on_press(Message::Cancel),
-        InkButton::new(share_text)
-            .gold()
-            .disabled(s.chosen().is_none())
-            .on_press(Message::Share(s.selected.clone())),
-    ]
-    .spacing(8.);
-    Frame::new()
-        .label(label)
-        .width(680.)
+}
+
+fn window(s: &Share) -> Element<'_, Message> {
+    let Some(ask) = &s.ask else {
+        return Space::new().into();
+    };
+    let app = ask.app_name.as_str();
+    let (how_many, what) = wants(ask);
+    let mut body = Column::new().spacing(12.).width(Length::Fill);
+    body = body.push(rich([seg(
+        "Another program wants to see your screen.",
+        Ink::Rose,
+    )]));
+    body = body.push(rich([
+        seg(app, Ink::Iris),
+        seg(" wants to share ", Ink::Text),
+        seg(how_many, Ink::Gold),
+        seg(what, Ink::Text),
+    ]));
+    let mut tabs = Row::new().spacing(4.).align_y(iced::Alignment::Center);
+    if !s.screens.is_empty() {
+        tabs = tabs.push(tab(s, format!("screens {}", s.screens.len()), Category::Screens));
+    }
+    if !s.windows.is_empty() {
+        tabs = tabs.push(tab(s, format!("windows {}", s.windows.len()), Category::Windows));
+    }
+    tabs = tabs
+        .push(Space::new().width(Length::Fill))
+        .push(haiiro_iced::caption("the pictures are live").ink(Ink::Muted));
+    body = body.push(tabs);
+
+    let mut sections = Column::new().spacing(12.).width(Length::Fill);
+    if !s.screens.is_empty() {
+        sections = sections.push(grid(s, &s.screens, 2, 240.));
+    }
+    if ask.windows {
+        if !s.screens.is_empty() {
+            sections = sections.push(haiiro_iced::label("WINDOWS").ink(Ink::Muted));
+        }
+        if s.windows.is_empty() {
+            sections = sections.push(haiiro_iced::body("No windows to share.").ink(Ink::Muted));
+        } else {
+            sections = sections.push(grid(s, &s.windows, 4, 120.));
+        }
+    }
+    body = body.push(scrollable(sections).height(Length::Shrink).width(Length::Fill));
+
+    if ask.pointer_asked() {
+        body = body.push(hr());
+        body = body.push(
+            SettingRow::new("pointer")
+                .description(format!("{app} asked for it to be part of the picture"))
+                .control(segmented(
+                    ["hidden", "shown"],
+                    usize::from(s.pointer_shown),
+                    Message::Pointer,
+                ))
+                .first(),
+        );
+    }
+    let sharing = s.sharing();
+    let short = match sharing.as_slice() {
+        [one] => one.short.clone(),
+        many => format!("{} sources", many.len()),
+    };
+    if ask.persist > 0 {
+        body = body.push(hr());
+        let (name, line) = if ask.persist >= 2 {
+            (
+                format!("remember for {app}"),
+                format!("next time it shares {short} without asking; undo in Lens"),
+            )
+        } else {
+            (
+                format!("remember while {app} runs"),
+                format!("until it quits it shares {short} again without asking"),
+            )
+        };
+        body = body.push(
+            SettingRow::new(name)
+                .description(line)
+                .control(segmented(
+                    ["off", "on"],
+                    usize::from(s.remember),
+                    Message::Remember,
+                ))
+                .first(),
+        );
+    }
+    let mut buttons = Row::new().spacing(8.).align_y(iced::Alignment::Center);
+    if ask.multiple {
+        buttons = buttons.push(
+            haiiro_iced::caption(format!("{} chosen · space adds another", sharing.len())).ink(Ink::Muted),
+        );
+    }
+    buttons = buttons
+        .push(Space::new().width(Length::Fill))
+        .push(InkButton::new("cancel esc").muted().on_press(Message::Cancel));
+    let share = InkButton::new(format!("share {short} enter")).gold();
+    buttons = buttons.push(match sharing.first() {
+        Some(_) if sharing.len() == 1 => share.on_press(Message::Share(sharing[0].key.clone())),
+        Some(_) => share.on_press(Message::Key(Key::Named(Named::Enter))),
+        None => share.disabled(true),
+    });
+    body = body.push(buttons);
+
+    let mut frame = Frame::new()
+        .gold()
+        .label(format!("share: {app} wants your screen"))
+        .width(1080.)
         .gap(12.)
-        .push(row![
-            tab(s, "screens", Category::Screens),
-            tab(s, "windows", Category::Windows)
-        ])
-        .push(scrollable(sections).height(Length::Shrink).width(Length::Fill))
-        .push(buttons)
-        .foot(hint("←↑↓→", "move"))
-        .foot(hint("tab", "screens / windows"))
-        .foot(hint("enter", "share"))
-        .foot(hint("esc", "cancel"))
+        .push(body);
+    if !s.screens.is_empty() && !s.windows.is_empty() {
+        frame = frame.foot(hint("tab", "screens / windows"));
+    }
+    frame = frame.foot(hint("h j k l", "move"));
+    if ask.multiple {
+        frame = frame.foot(hint("space", "choose"));
+    }
+    frame.foot(hint("enter", "share")).into()
+}
+
+/// A remembered choice is gone: say so before the picker.
+fn again_window(s: &Share) -> Element<'_, Message> {
+    let Some(ask) = &s.ask else {
+        return Space::new().into();
+    };
+    let app = ask.app_name.as_str();
+    let what = if ask.again.contains(':') {
+        "window"
+    } else {
+        "screen"
+    };
+    Frame::new()
+        .gold()
+        .label(format!("share: {app} asks again"))
+        .width(640.)
+        .gap(12.)
+        .push(rich([
+            seg(app, Ink::Iris),
+            seg(" shared ", Ink::Text),
+            seg(ask.again.as_str(), Ink::Foam),
+            seg(format!(" before. That {what} is gone."), Ink::Text),
+        ]))
+        .push(
+            haiiro_iced::caption(
+                "A remembered choice is this screen by make and serial, or this window by app and title. \
+                 When it can't be found the picker opens again.",
+            )
+            .ink(Ink::Muted),
+        )
+        .push(
+            row![
+                InkButton::new("pick again enter")
+                    .gold()
+                    .on_press(Message::PickAgain),
+                InkButton::new("cancel esc").muted().on_press(Message::Cancel),
+            ]
+            .spacing(8.),
+        )
         .into()
 }
 
+/// The previews running, for tests.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Config;
-    use std::sync::Arc;
-
-    fn ctx() -> Ctx {
-        Ctx::new(Arc::new(Config::default()))
-    }
-
-    fn share() -> Share {
-        let screen = |n: &str| Choice {
-            answer: format!("Monitor: {n}"),
-            short: n.into(),
-            label: n.into(),
-            screen: true,
-            geometry: None,
-            output: Some(n.into()),
-        };
-        let win = |id: u64| Choice {
-            answer: format!("Window: {}", window_identifier(id)),
-            short: format!("w{id}"),
-            label: format!("w{id}"),
-            screen: false,
-            geometry: None,
-            output: None,
-        };
-        Share {
-            answer_path: "/nonexistent/fifo".into(),
-            mapped: true,
-            screens: vec![screen("DP-1"), screen("DP-2"), screen("HDMI-A-1")],
-            windows: (1..=7).map(win).collect(),
-            selected: "Monitor: DP-1".into(),
-            ..Share::default()
-        }
-    }
-
-    #[test]
-    fn identifiers() {
-        assert_eq!(window_identifier(42), "hecate-000000000000002a");
-    }
-
-    #[test]
-    fn arrows_move_within_the_grid_and_tab_switches() {
-        let mut s = share();
-        let _ = s.update(Message::Key(Key::Named(Named::ArrowDown)), &ctx());
-        assert_eq!(s.selected, "Monitor: HDMI-A-1");
-        let _ = s.update(Message::Key(Key::Named(Named::ArrowRight)), &ctx());
-        assert_eq!(s.selected, "Monitor: HDMI-A-1");
-        let _ = s.update(Message::Key(Key::Named(Named::Tab)), &ctx());
-        assert_eq!(s.category, Category::Windows);
-        assert_eq!(s.selected, format!("Window: {}", window_identifier(1)));
-        let _ = s.update(Message::Key(Key::Named(Named::ArrowDown)), &ctx());
-        assert_eq!(s.selected, format!("Window: {}", window_identifier(4)));
-        let _ = s.update(Message::Select("Monitor: DP-2".into()), &ctx());
-        assert_eq!(s.category, Category::Screens);
-    }
-
-    #[test]
-    fn enter_answers_and_closes() {
-        let mut s = share();
-        let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
-        assert!(!s.open() && s.mapped);
-        let _ = s.update(Message::Closed, &ctx());
-        assert!(s.surfaces(&ctx()).is_empty());
-    }
-
-    #[test]
-    fn reads_ppm() {
-        let mut data = b"P6\n# grim\n2 1\n255\n".to_vec();
-        data.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
-        assert!(ppm(&data).is_some());
-        assert!(ppm(b"P6\n2 1\n255\n\x01").is_none());
-    }
+fn preview_keys(s: &Share) -> std::collections::BTreeSet<String> {
+    s.preview_list().into_iter().map(|(k, _)| k).collect()
 }
+
+#[cfg(test)]
+mod tests;
