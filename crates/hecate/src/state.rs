@@ -150,6 +150,8 @@ pub struct Hecate {
     pub output_capture_source_state: smithay::wayland::image_capture_source::OutputCaptureSourceState,
     pub image_copy_capture_state: smithay::wayland::image_copy_capture::ImageCopyCaptureState,
     pub image_copy_sessions: Vec<crate::handlers::image_copy_capture::ImageCopySession>,
+    /// Cursor sessions, capture ids and the frame clock of captured hidden windows.
+    pub capture: crate::handlers::image_copy_capture::Capture,
     pub cursor_shape_state: CursorShapeManagerState,
     pub single_pixel_buffer_state: SinglePixelBufferState,
     pub idle_notifier_state: IdleNotifierState<State>,
@@ -578,6 +580,7 @@ impl Hecate {
             output_capture_source_state,
             image_copy_capture_state,
             image_copy_sessions: Vec::new(),
+            capture: Default::default(),
             cursor_shape_state,
             single_pixel_buffer_state,
             idle_notifier_state,

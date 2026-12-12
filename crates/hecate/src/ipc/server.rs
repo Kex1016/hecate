@@ -34,6 +34,7 @@ struct Snapshot {
     focused_output: Option<String>,
     layouts: String,
     locked: bool,
+    captures: String,
 }
 
 struct IpcClient {
@@ -403,6 +404,14 @@ impl State {
                 }
                 Reply::unit()
             }
+            Request::CaptureSessions => Reply::ok(Payload::CaptureSessions(self.capture_sessions())),
+            Request::StopCapture { id } => {
+                if self.stop_capture(id) {
+                    Reply::unit()
+                } else {
+                    Reply::error(format!("no capture session {id}"))
+                }
+            }
             Request::HidePointer => {
                 self.hide_pointer();
                 Reply::unit()
@@ -457,6 +466,9 @@ impl State {
             Event::LockChanged {
                 locked: self.hecate.wm.is_locked(),
             },
+            Event::CaptureSessionsChanged {
+                sessions: self.capture_sessions(),
+            },
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -477,6 +489,7 @@ impl State {
         let workspaces = self.ipc_workspaces();
         let outputs = self.ipc_outputs();
         let layouts = self.ipc_keyboard_layouts();
+        let captures = self.capture_sessions();
         let now = Snapshot {
             windows: serde_json::to_string(&windows).unwrap_or_default(),
             workspaces: serde_json::to_string(&workspaces).unwrap_or_default(),
@@ -485,6 +498,7 @@ impl State {
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
             locked: self.hecate.wm.is_locked(),
+            captures: serde_json::to_string(&captures).unwrap_or_default(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();
         if now == server.last {
@@ -517,6 +531,9 @@ impl State {
         }
         if now.locked != server.last.locked {
             events.push(Event::LockChanged { locked: now.locked });
+        }
+        if now.captures != server.last.captures {
+            events.push(Event::CaptureSessionsChanged { sessions: captures });
         }
         server.last = now;
         let ids: Vec<u64> = server

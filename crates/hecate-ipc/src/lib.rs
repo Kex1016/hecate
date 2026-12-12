@@ -74,6 +74,13 @@ pub enum Request {
     /// Hide the pointer until it next moves (8 px), clicks, scrolls or a touch lands.
     /// The shell sends it on entering gamepad mode.
     HidePointer,
+    /// Who is capturing the screen or a window now (`Payload::CaptureSessions`).
+    CaptureSessions,
+    /// End a capture: an ext-image-copy-capture session gets `stopped`, a wlr-screencopy
+    /// client gets no more frames on that manager. An error for an unknown id.
+    StopCapture {
+        id: u64,
+    },
 }
 
 fn default_identify_ms() -> u32 {
@@ -137,6 +144,7 @@ pub enum Payload {
     Strings(Vec<String>),
     Gaming(Gaming),
     Frames(Vec<FrameStats>),
+    CaptureSessions(Vec<CaptureSession>),
     Value(serde_json::Value),
     Unit(Ack),
 }
@@ -398,6 +406,46 @@ pub struct ClientInfo {
     pub sandbox_engine: Option<String>,
 }
 
+/// A live screen or window capture (`capture_sessions`), for the bar's capture dot and Lens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureSession {
+    /// Stable for the session's life; `stop_capture` takes it.
+    pub id: u64,
+    pub protocol: CaptureProtocol,
+    pub target: CaptureTarget,
+    /// A cursor session: the pointer's position and image only, beside a frame session.
+    #[serde(default)]
+    pub cursor: bool,
+    /// The client capturing (pid and executable; the shell filters itself out by pid).
+    pub client: ClientInfo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureProtocol {
+    /// A session: lives until the client or `stop_capture` ends it.
+    ExtImageCopyCapture,
+    /// Frame by frame: listed while its client copied a frame in the last two seconds.
+    WlrScreencopy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureTarget {
+    Output {
+        name: String,
+    },
+    /// Part of an output (wlr-screencopy's capture_output_region).
+    Region {
+        output: String,
+    },
+    Window {
+        id: u64,
+    },
+    /// The window or output is gone; the session is about to stop.
+    Gone,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gaming {
     pub outputs: Vec<GamingOutput>,
@@ -578,6 +626,11 @@ pub enum Event {
     /// of device and nothing else: no key codes, symbols, positions or targets.
     InputActivity {
         source: InputSource,
+    },
+    /// The capture sessions changed (one started, stopped, or changed target). Part of the
+    /// full state a stream starts with.
+    CaptureSessionsChanged {
+        sessions: Vec<CaptureSession>,
     },
 }
 

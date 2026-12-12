@@ -97,6 +97,8 @@ impl State {
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }
             | Event::Signal { .. }
+            // The bar's capture dot reads these once P3 adds it.
+            | Event::CaptureSessionsChanged { .. }
             // Only on `input_activity_stream` connections (the gamepad service's own).
             | Event::InputActivity { .. } => {}
         }

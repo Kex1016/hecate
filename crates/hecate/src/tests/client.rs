@@ -64,6 +64,7 @@ use crate::protocols::focus_grab::client::hyprland_focus_grab_v1::{self, Hyprlan
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_cursor_session_v1::{self, ExtImageCopyCaptureCursorSessionV1};
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1};
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1};
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1};
@@ -162,6 +163,7 @@ pub struct State {
     pub copy_capture_manager: Option<ExtImageCopyCaptureManagerV1>,
     pub capture_sessions: Vec<(ExtImageCopyCaptureSessionV1, CaptureSession)>,
     pub capture_frames: Vec<(ExtImageCopyCaptureFrameV1, CopyFrame)>,
+    pub cursor_sessions: Vec<(ExtImageCopyCaptureCursorSessionV1, CursorSessionEvents)>,
     pub screencopy_frames: Vec<(ZwlrScreencopyFrameV1, CopyFrame)>,
     /// Per power control: modes received in order, and whether it failed.
     pub power_controls: Vec<(ZwlrOutputPowerV1, Vec<zwlr_output_power_v1::Mode>, bool)>,
@@ -289,6 +291,15 @@ pub struct CaptureSession {
     pub stopped: bool,
 }
 
+/// Events received on an ext-image-copy-capture cursor session.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CursorSessionEvents {
+    pub entered: usize,
+    pub left: usize,
+    pub position: Option<(i32, i32)>,
+    pub hotspot: Option<(i32, i32)>,
+}
+
 /// A client-side shm buffer we can read back.
 pub struct CaptureBuffer {
     pub buffer: WlBuffer,
@@ -301,6 +312,10 @@ pub struct CaptureBuffer {
 impl CaptureBuffer {
     /// RGB at (x, y) of an XRGB8888 buffer.
     pub fn new(shm: &WlShm, qh: &QueueHandle<State>, w: i32, h: i32) -> Self {
+        Self::with_format(shm, qh, w, h, wl_shm::Format::Xrgb8888)
+    }
+
+    pub fn with_format(shm: &WlShm, qh: &QueueHandle<State>, w: i32, h: i32, format: wl_shm::Format) -> Self {
         use std::os::fd::{AsFd, FromRawFd, OwnedFd};
         let stride = w * 4;
         let size = stride * h;
@@ -311,7 +326,7 @@ impl CaptureBuffer {
         let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         file.set_len(size as u64).unwrap();
         let pool: WlShmPool = shm.create_pool(file.as_fd(), size, qh, ());
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Xrgb8888, qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, format, qh, ());
         pool.destroy();
         CaptureBuffer {
             buffer,
@@ -330,6 +345,28 @@ impl CaptureBuffer {
             .unwrap();
         // Little-endian B, G, R, X.
         [px[2], px[1], px[0]]
+    }
+
+    /// Paint a rectangle of an XRGB8888 buffer, as a client reusing it would.
+    pub fn fill(&self, x: i32, y: i32, w: i32, h: i32, rgb: [u8; 3]) {
+        use std::os::unix::fs::FileExt;
+        let px = [rgb[2], rgb[1], rgb[0], 255];
+        let row: Vec<u8> = px.iter().copied().cycle().take(w as usize * 4).collect();
+        for yy in y..y + h {
+            self.file
+                .write_all_at(&row, (yy * self.stride + x * 4) as u64)
+                .unwrap();
+        }
+    }
+
+    /// RGBA at (x, y) of an ARGB8888 buffer.
+    pub fn rgba(&self, x: i32, y: i32) -> [u8; 4] {
+        use std::os::unix::fs::FileExt;
+        let mut px = [0u8; 4];
+        self.file
+            .read_exact_at(&mut px, (y * self.stride + x * 4) as u64)
+            .unwrap();
+        [px[2], px[1], px[0], px[3]]
     }
 }
 
@@ -564,6 +601,14 @@ impl Client {
         self.connection.flush().unwrap();
     }
 
+    /// Unlock: the lock client says the person is back.
+    pub fn unlock_session(&mut self) {
+        if let Some(lock) = self.state.session_lock.take() {
+            lock.unlock_and_destroy();
+        }
+        self.connection.flush().unwrap();
+    }
+
     /// Give every lock surface a buffer of `w`×`h` (a viewported single pixel), so it maps.
     pub fn draw_lock_surfaces(&mut self, w: i32, h: i32, rgba: [u8; 4]) {
         let state = &mut self.state;
@@ -639,6 +684,7 @@ impl Client {
             copy_capture_manager: None,
             capture_sessions: Vec::new(),
             capture_frames: Vec::new(),
+            cursor_sessions: Vec::new(),
             screencopy_frames: Vec::new(),
             power_controls: Vec::new(),
             output_serial: None,
@@ -2377,6 +2423,60 @@ impl State {
         frame
     }
 
+    /// A cursor session on `source` for this client's pointer, and its capture session.
+    pub fn capture_cursor(
+        &mut self,
+        source: &ExtImageCaptureSourceV1,
+    ) -> (ExtImageCopyCaptureCursorSessionV1, ExtImageCopyCaptureSessionV1) {
+        let pointer = self
+            .seats
+            .values()
+            .find_map(|s| s.pointer.clone())
+            .expect("a wl_pointer");
+        let cursor = self
+            .copy_capture_manager
+            .as_ref()
+            .unwrap()
+            .create_pointer_cursor_session(source, &pointer, &self.qh, ());
+        let session = cursor.get_capture_session(&self.qh, ());
+        self.cursor_sessions
+            .push((cursor.clone(), CursorSessionEvents::default()));
+        self.capture_sessions
+            .push((session.clone(), CaptureSession::default()));
+        (cursor, session)
+    }
+
+    pub fn output_capture_source(&self, output: &WlOutput) -> ExtImageCaptureSourceV1 {
+        self.output_source_manager
+            .as_ref()
+            .unwrap()
+            .create_source(output, &self.qh, ())
+    }
+
+    pub fn toplevel_capture_source(&self, handle: &ExtForeignToplevelHandleV1) -> ExtImageCaptureSourceV1 {
+        self.toplevel_source_manager
+            .as_ref()
+            .unwrap()
+            .create_source(handle, &self.qh, ())
+    }
+
+    pub fn cursor_events(&self, c: &ExtImageCopyCaptureCursorSessionV1) -> CursorSessionEvents {
+        self.cursor_sessions
+            .iter()
+            .find(|(x, _)| x == c)
+            .unwrap()
+            .1
+            .clone()
+    }
+
+    /// Ask for a frame callback on `surface` and commit.
+    pub fn frame_callback(&self, surface: &WlSurface) -> Arc<SyncData> {
+        let data = Arc::new(SyncData::default());
+        surface.frame(&self.qh, data.clone());
+        surface.commit();
+        data
+    }
+
     pub fn capture_frame_state(&self, f: &ExtImageCopyCaptureFrameV1) -> CopyFrame {
         self.capture_frames
             .iter()
@@ -2413,6 +2513,31 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             }
             ext_image_copy_capture_session_v1::Event::Done => s.done += 1,
             ext_image_copy_capture_session_v1::Event::Stopped => s.stopped = true,
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtImageCopyCaptureCursorSessionV1,
+        event: ext_image_copy_capture_cursor_session_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let Some((_, c)) = state.cursor_sessions.iter_mut().find(|(p, _)| p == proxy) else {
+            return;
+        };
+        match event {
+            ext_image_copy_capture_cursor_session_v1::Event::Enter => c.entered += 1,
+            ext_image_copy_capture_cursor_session_v1::Event::Leave => {
+                c.left += 1;
+                c.position = None;
+            }
+            ext_image_copy_capture_cursor_session_v1::Event::Position { x, y } => c.position = Some((x, y)),
+            ext_image_copy_capture_cursor_session_v1::Event::Hotspot { x, y } => c.hotspot = Some((x, y)),
             _ => (),
         }
     }

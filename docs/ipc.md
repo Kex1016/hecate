@@ -65,6 +65,8 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"event_stream"`          | switches the connection to an event stream (below) |
 | `"input_activity_stream"` | switches the connection to a stream of `InputActivity` events (below) |
 | `"hide_pointer"`          | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands (the shell sends it on entering gamepad mode) |
+| `"capture_sessions"`      | who is capturing the screen or a window now (below) |
+| `{"stop_capture": {"id": 7}}` | ends that capture: an ext-image-copy-capture session gets `stopped`, a wlr-screencopy client gets no more frames on that manager; an error for an unknown id |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
 `{"pid": 1234}`, `"focused"`, or `"pick"`, optionally with `workspace` /
@@ -123,6 +125,25 @@ whoever holds it: `{"LockChanged": {"locked": true}}`. It is part of the full
 state a stream starts with. A lock whose client died keeps the session
 locked, and so `locked` stays true until a new locker unlocks it. Shells hide
 what must not show through the lock screen on it.
+
+### Capture sessions
+
+`CaptureSessionsChanged` lists every live screen or window capture, so the
+bar can show a capture dot and Lens can stop one:
+`{"CaptureSessionsChanged": {"sessions": [{"id": 7, "protocol":
+"ext_image_copy_capture", "target": {"output": {"name": "DP-1"}}, "cursor":
+false, "client": {"pid": 4242, "executable": "/nix/store/…/obs", ...}}]}}`.
+It is part of the full state. `target` is `{"output": {"name"}}`,
+`{"region": {"output"}}` (part of an output), `{"window": {"id"}}`, or
+`"gone"`. `cursor` marks a cursor session (the pointer's position and image,
+beside a frame session of the same client). An ext-image-copy-capture
+session is listed from its start to its end; a wlr-screencopy client, which
+copies frame by frame, while it copied a frame in the last two seconds. The
+list includes the shell's own captures (its screenshots and previews): filter
+them by `client.pid`. `"capture_sessions"` answers with the same list once.
+
+While the session is locked, window captures get no new frames and output
+captures show the lock screen, as the output does.
 
 ### Input activity
 
