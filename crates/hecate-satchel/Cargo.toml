@@ -1,0 +1,25 @@
+[package]
+name = "hecate-satchel"
+description = "Satchel, hecate's file manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Fault points in the engine's file operations, for tests of other crates (the engine's own
+# tests always have them).
+fault-injection = []
+
+[dependencies]
+hecate-preview = { path = "../hecate-preview", default-features = false, features = ["mime"] }
+libc = "0.2"
+notify = { version = "8", default-features = false }
+percent-encoding = "2"
+rustix = { version = "1", features = ["fs", "process", "system"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

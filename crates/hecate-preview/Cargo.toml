@@ -1,0 +1,55 @@
+[package]
+name = "hecate-preview"
+description = "Previews shared by Scry, Satchel, Scribe and the shell: mime, thumbnails, still decoding, EXIF, syntax sets, galleries and the still-image widget"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Each part is a feature so a user takes only what it needs: Satchel's engine only `mime`, the
+# shell only `thumbs`. The defaults are what the viewer and the file manager's previews use.
+[features]
+default = ["mime", "thumbs", "decode", "exif", "syntax", "gallery", "jxl", "svg", "heif", "widget"]
+# shared-mime-info in process: globs, magic, subclasses, aliases, icons, comments. No dependencies.
+mime = []
+# the freedesktop thumbnail cache
+thumbs = ["decode", "dep:png", "dep:md5"]
+# the native still decoder (the `image` crate's formats), EXIF orientation applied
+decode = ["dep:image", "dep:png", "exif"]
+exif = ["dep:kamadak-exif"]
+# JPEG XL, pure Rust
+jxl = ["decode", "dep:jxl-oxide"]
+# SVG, pure Rust
+svg = ["decode", "dep:resvg"]
+# HEIC, HEIF and AVIF through libheif (links the system's libheif)
+heif = ["decode", "dep:libheif-rs"]
+# syntect grammars and themes (bat's set, through two-face) and a haiiro theme
+syntax = ["dep:syntect", "dep:two-face"]
+# a folder's viewable files in natural order, for galleries
+gallery = ["mime"]
+# the iced still-image widget (zoom, pan, rotate, flip) and the decode-ahead cache
+widget = ["decode", "gallery", "dep:haiiro-iced"]
+
+[dependencies]
+tracing.workspace = true
+thiserror.workspace = true
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "tga", "pnm", "qoi", "hdr", "exr"] }
+png = { version = "0.17", optional = true }
+md5 = { version = "0.7", optional = true }
+kamadak-exif = { version = "0.6", optional = true }
+jxl-oxide = { version = "0.12", optional = true, default-features = false }
+# 0.45 shares tiny-skia 0.11 with iced
+resvg = { version = "0.45", optional = true, default-features = false, features = ["text", "system-fonts", "raster-images"] }
+libheif-rs = { version = "3", optional = true, default-features = false, features = ["v1_18"] }
+syntect = { version = "5", optional = true, default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", optional = true, default-features = false, features = ["syntect-fancy"] }
+haiiro-iced = { path = "../haiiro-iced", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[example]]
+name = "still-viewer"
+required-features = ["widget"]
