@@ -23,6 +23,7 @@ iced_wgpu = "0.14"
 libc = "0.2"
 
 [dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 
 [[example]]

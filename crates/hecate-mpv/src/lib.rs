@@ -10,6 +10,11 @@
 //!
 //! libmpv is opened at run time ([`ffi`]); [`Player::new`] says so when it is missing.
 //!
+//! The subsurface sits *below* the window, so the window must be transparent
+//! (`window::Settings::transparent` and a transparent application background) and nothing
+//! opaque may be drawn under a [`video`] view: draw backgrounds on the containers around it.
+//! Chrome drawn over the view (controls, a scrim) shows on top of the video.
+//!
 //! ```ignore
 //! // Get the window's Wayland handles on iced's thread, then make the player:
 //! iced::window::run(id, |w| hecate_mpv::wl::raw_handles(w)).map(Message::Handles)

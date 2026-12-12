@@ -499,7 +499,7 @@ impl Renderer {
         sink: Arc<dyn Fn(Event) + Send + Sync>,
         stats: Arc<Stats>,
     ) -> Result<Self, crate::Error> {
-        let ctx = Context::new(display)?;
+        let ctx = unsafe { Context::new(display) }?;
         let egl_window = unsafe { wl_egl_window_create(child, 1, 1) };
         if egl_window.is_null() {
             return Err(crate::Error::Egl("wl_egl_window_create failed".into()));

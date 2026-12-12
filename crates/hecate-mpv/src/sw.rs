@@ -300,7 +300,7 @@ impl primitive::Primitive for SwPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let scale = viewport.scale_factor() as f32;
+        let scale = viewport.scale_factor();
         let w = (bounds.width * scale).round().max(1.0) as u32;
         let h = (bounds.height * scale).round().max(1.0) as u32;
         let Some(frame) = self.sw.frame_for(w, h) else {
@@ -377,5 +377,62 @@ impl primitive::Primitive for SwPrimitive {
             pass.draw(0..4, 0..1);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Plays lavfi's test pattern through the software route and checks a frame arrives at the
+    /// asked size with something drawn. Skipped where libmpv can't be opened.
+    #[test]
+    fn renders_frames_at_the_asked_size() {
+        if let Err(e) = ffi::api() {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        let mpv =
+            Arc::new(Mpv::new(&[("hwdec", "no"), ("audio", "no"), ("loop-file", "inf")]).expect("mpv core"));
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        mpv.start_events(|_| {});
+        let sw = Sw::new(
+            mpv.clone(),
+            Arc::new(move |e| {
+                if matches!(e, Event::Frame) {
+                    let _ = tx.lock().unwrap().send(());
+                }
+            }),
+        )
+        .expect("software render context");
+        assert!(sw.frame_for(160, 90).is_none());
+        mpv.command(&["loadfile", "av://lavfi:testsrc=size=320x240:rate=30"])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let frame = loop {
+            let _ = rx.recv_timeout(Duration::from_millis(200));
+            // The first render can come before the first decoded frame (black).
+            if let Some(f) = sw.frame_for(160, 90)
+                && f.data.iter().any(|&b| b > 32)
+            {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "no drawn frame within 20 s");
+        };
+        assert_eq!((frame.w, frame.h), (160, 90));
+        // A new size is rendered without waiting on iced.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = rx.recv_timeout(Duration::from_millis(200));
+            if sw.frame_for(320, 180).is_some_and(|f| f.w == 320) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no frame at the new size within 20 s");
+        }
+        assert!(sw.stats.snapshot().geometry_changes >= 2);
+        sw.quit();
+        mpv.stop_events();
     }
 }

@@ -224,7 +224,7 @@ impl primitive::Primitive for HolePrimitive {
             width: c.width,
             height: c.height,
         };
-        self.sub.place(*bounds, visible, viewport.scale_factor() as f32);
+        self.sub.place(*bounds, visible, viewport.scale_factor());
     }
 
     fn draw(&self, _: &NoPipeline, _: &mut wgpu::RenderPass<'_>) -> bool {

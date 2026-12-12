@@ -25,7 +25,9 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(native_display: *mut c_void) -> Result<Self, crate::Error> {
+    /// # Safety
+    /// `native_display` must be a live `wl_display` that outlives the context.
+    pub unsafe fn new(native_display: *mut c_void) -> Result<Self, crate::Error> {
         let e = |x: egl::Error| crate::Error::Egl(x.to_string());
         let egl = egl();
         let display =
@@ -134,6 +136,9 @@ pub fn is_software(renderer: &str) -> bool {
 }
 
 /// mpv's `get_proc_address` callback.
+///
+/// # Safety
+/// `name` must be a NUL-terminated string (mpv passes GL function names).
 pub unsafe extern "C" fn get_proc_address(_ctx: *mut c_void, name: *const c_char) -> *mut c_void {
     let name = unsafe { CStr::from_ptr(name) };
     let Ok(name) = name.to_str() else {
