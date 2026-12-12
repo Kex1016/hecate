@@ -7,6 +7,26 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
+/// A small shared-mime-info for the tests (the Nix build sandbox has none): names only.
+pub(crate) fn db() -> (tempfile::TempDir, Arc<MimeDb>) {
+    let dir = tempfile::tempdir().unwrap();
+    let m = dir.path().join("mime");
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::write(
+        m.join("globs2"),
+        "50:image/png:*.png\n50:image/gif:*.gif\n50:video/x-matroska:*.mkv\n\
+         50:audio/mpeg:*.mp3\n50:audio/x-wav:*.wav\n50:text/plain:*.txt\n",
+    )
+    .unwrap();
+    let db = Arc::new(MimeDb::from_dirs(&[m]));
+    (dir, db)
+}
+
+fn scry(opts: Options) -> (tempfile::TempDir, Scry) {
+    let (d, db) = db();
+    (d, Scry::with_mime_db(opts, db))
+}
+
 fn png(path: &Path, w: u32, h: u32) {
     image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([x as u8, y as u8, 90, 255]))
         .save(path)
@@ -57,7 +77,7 @@ fn a_still_is_drawn_natively_in_both_modes() {
     let f = dir.path().join("tarn.png");
     png(&f, 64, 40);
     for opts in [Options::full(), Options::preview()] {
-        let mut s = Scry::new(opts);
+        let (_db, mut s) = scry(opts);
         open(&mut s, &f);
         decoded(&mut s, &f);
         assert_eq!(s.draw(), Some(Draw::Native));
@@ -80,7 +100,7 @@ fn the_preview_never_starts_mpv_until_asked() {
     gif(&anim);
     let song = dir.path().join("rain.mp3");
     std::fs::write(&song, b"ID3\x04\x00\x00\x00\x00\x00\x00").unwrap();
-    let mut s = Scry::new(Options {
+    let (_db, mut s) = scry(Options {
         poster: None,
         ..Options::preview()
     });
@@ -127,7 +147,7 @@ fn stale_results_are_dropped() {
     let b = dir.path().join("b.png");
     png(&a, 4, 4);
     png(&b, 6, 6);
-    let mut s = Scry::new(Options::full());
+    let (_db, mut s) = scry(Options::full());
     let _ = s.open(&a);
     let old = s.generation;
     let _ = s.open(&b);
@@ -152,7 +172,7 @@ fn keys_drive_the_still_view() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("a.png");
     png(&f, 20, 10);
-    let mut s = Scry::new(Options::full());
+    let (_db, mut s) = scry(Options::full());
     open(&mut s, &f);
     decoded(&mut s, &f);
     s.actual_size();
@@ -176,7 +196,7 @@ fn flips_and_the_dither_make_a_new_still() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("a.png");
     png(&f, 9, 5);
-    let mut s = Scry::new(Options::full());
+    let (_db, mut s) = scry(Options::full());
     open(&mut s, &f);
     decoded(&mut s, &f);
     let still = s.cur.as_ref().unwrap().still.clone().unwrap();
@@ -208,7 +228,7 @@ fn a_load_waits_for_the_window_handles() {
     let dir = tempfile::tempdir().unwrap();
     let video = dir.path().join("v.mkv");
     std::fs::write(&video, [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]).unwrap();
-    let mut s = Scry::new(Options::full());
+    let (_db, mut s) = scry(Options::full());
     // What `attach` does before its task answers.
     s.attaching = true;
     open(&mut s, &video);

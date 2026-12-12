@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn real_files_are_picked_by_content() {
         let dir = tempfile::tempdir().unwrap();
-        let db = MimeDb::load();
+        let (_d, db) = crate::widget::tests::db();
         let png = dir.path().join("a.png");
         image::RgbaImage::new(3, 2).save(&png).unwrap();
         let p = pick(&png, &db);
