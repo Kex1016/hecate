@@ -1,0 +1,22 @@
+[package]
+name = "satchel-b"
+description = "F0 route (b): a Satchel window on stock iced 0.14 with its own wl_data_device beside winit"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the same iced as haiiro-iced and hecate-shell
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "crisp", "tokio", "advanced", "image", "highlighter"] }
+# winit's own Wayland connection, shared through its raw display handle
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
+rustix = { version = "1", features = ["pipe", "fs"] }
+futures = "0.3"
+tokio = { version = "1", features = ["sync"] }
+percent-encoding = "2"
+notify = { version = "8", default-features = false }
+natord = "1"
+anyhow = "1"

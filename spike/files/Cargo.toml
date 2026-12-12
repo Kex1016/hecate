@@ -1,0 +1,9 @@
+# F0 (hecate portal plan): Satchel spike. Its own workspace, never built by hecate's; deleted after F0.
+[workspace]
+resolver = "3"
+members = ["bench", "satchel-b"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
