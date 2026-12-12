@@ -1,0 +1,984 @@
+//! The task scheduler (yazi's idea, ported): every file operation is a task on a worker thread,
+//! with progress, speed and ETA, pause, resume and cancel, and conflict questions that wait for
+//! an answer without blocking anything else.
+//!
+//! The UI submits a [`Job`] and gets [`TaskEvent`]s through the callback it gave
+//! [`Scheduler::new`] (from worker threads: forward them into the UI's own channel). A finished
+//! task that changed something pushes its [`Record`] onto the undo log.
+//!
+//! The archive explorer (F1c) adds extract, compress and in-place changes as [`CustomJob`]s.
+
+use std::collections::{BinaryHeap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::core::ops::{
+    self, Choice, Conflict, CopyOpts, Ctx, Mode, ModeSpec, PauseGate, Progress, Resolution, Transfer, measure,
+};
+use crate::core::trash::{self, Trashed};
+use crate::core::undo::{self, Record, UndoLog};
+use crate::core::vfs::mounts::Mounts;
+use crate::core::vfs::{Cancel, Entry, Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// `-`: a symlink with the absolute path.
+    Absolute,
+    /// `_`: a symlink with a path relative to the link's folder.
+    Relative,
+    /// `Ctrl+-`: a hard link.
+    Hard,
+}
+
+/// Something a task can do that the engine doesn't know about (extract, compress, change an
+/// archive in place: F1c).
+pub trait CustomJob: Send {
+    fn title(&self) -> String;
+    /// Paths it reads or writes (eject waits for tasks touching a drive).
+    fn paths(&self) -> Vec<PathBuf>;
+    fn run(&mut self, task: &TaskCtx) -> Outcome;
+}
+
+pub enum Job {
+    /// `p`: copy each source into `dest`.
+    Copy {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        opts: CopyOpts,
+    },
+    /// `p` after `x`: move each source into `dest`.
+    Move {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        opts: CopyOpts,
+    },
+    /// Copy or move to exact destinations.
+    Pairs {
+        mode: Mode,
+        pairs: Vec<(PathBuf, PathBuf)>,
+        opts: CopyOpts,
+    },
+    /// A link in `dest` for each source.
+    Link {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        kind: LinkKind,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Mkdir {
+        path: PathBuf,
+    },
+    /// A new file with these bytes (`a`, paste as file, a template's content).
+    CreateFile {
+        path: PathBuf,
+        data: Vec<u8>,
+    },
+    Trash {
+        paths: Vec<PathBuf>,
+    },
+    /// For good: no undo.
+    Delete {
+        paths: Vec<PathBuf>,
+    },
+    Chmod {
+        paths: Vec<PathBuf>,
+        spec: ModeSpec,
+        recursive: bool,
+    },
+    Chown {
+        paths: Vec<PathBuf>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        recursive: bool,
+    },
+    /// Restore from the trash (to the original places).
+    Restore {
+        items: Vec<Trashed>,
+    },
+    /// Delete these trashed items for good.
+    DeleteFromTrash {
+        items: Vec<Trashed>,
+    },
+    EmptyTrash,
+    Undo,
+    Redo,
+    Custom(Box<dyn CustomJob>),
+}
+
+impl Job {
+    pub fn title(&self) -> String {
+        fn name(p: &Path) -> String {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        }
+        fn items(v: &[PathBuf]) -> String {
+            match v {
+                [one] => name(one),
+                _ => format!("{} items", v.len()),
+            }
+        }
+        match self {
+            Job::Copy { sources, dest, .. } => format!("copy {} to {}", items(sources), name(dest)),
+            Job::Move { sources, dest, .. } => format!("move {} to {}", items(sources), name(dest)),
+            Job::Pairs { mode, pairs, .. } => {
+                let verb = if *mode == Mode::Copy { "copy" } else { "move" };
+                format!("{verb} {} items", pairs.len())
+            }
+            Job::Link { sources, .. } => format!("link {}", items(sources)),
+            Job::Rename { from, to } => format!("rename {} to {}", name(from), name(to)),
+            Job::Mkdir { path } => format!("create {}", name(path)),
+            Job::CreateFile { path, .. } => format!("create {}", name(path)),
+            Job::Trash { paths } => format!("trash {}", items(paths)),
+            Job::Delete { paths } => format!("delete {}", items(paths)),
+            Job::Chmod { paths, .. } => format!("change the permissions of {}", items(paths)),
+            Job::Chown { paths, .. } => format!("change the owner of {}", items(paths)),
+            Job::Restore { items: i } => format!("restore {} items", i.len()),
+            Job::DeleteFromTrash { items: i } => format!("delete {} items from the trash", i.len()),
+            Job::EmptyTrash => "empty the trash".into(),
+            Job::Undo => "undo".into(),
+            Job::Redo => "redo".into(),
+            Job::Custom(c) => c.title(),
+        }
+    }
+
+    /// The paths a job reads or writes.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        match self {
+            Job::Copy { sources, dest, .. }
+            | Job::Move { sources, dest, .. }
+            | Job::Link { sources, dest, .. } => sources.iter().cloned().chain([dest.clone()]).collect(),
+            Job::Pairs { pairs, .. } => pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect(),
+            Job::Rename { from, to } => vec![from.clone(), to.clone()],
+            Job::Mkdir { path } | Job::CreateFile { path, .. } => vec![path.clone()],
+            Job::Trash { paths }
+            | Job::Delete { paths }
+            | Job::Chmod { paths, .. }
+            | Job::Chown { paths, .. } => paths.clone(),
+            Job::Restore { items } | Job::DeleteFromTrash { items } => items
+                .iter()
+                .flat_map(|t| [t.file(), t.original.clone()])
+                .collect(),
+            Job::EmptyTrash | Job::Undo | Job::Redo => Vec::new(),
+            Job::Custom(c) => c.paths(),
+        }
+    }
+
+    /// Quick metadata jobs jump the queue.
+    fn priority(&self) -> Priority {
+        match self {
+            Job::Rename { .. } | Job::Mkdir { .. } | Job::CreateFile { .. } | Job::Undo | Job::Redo => {
+                Priority::High
+            }
+            Job::Chmod { recursive: false, .. } | Job::Chown { recursive: false, .. } => Priority::High,
+            _ => Priority::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Low,
+    Normal,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskState {
+    Queued,
+    /// Walking the sources for the totals.
+    Counting,
+    Running,
+    Paused,
+    /// Waiting for a conflict answer.
+    Asking,
+    /// Flushing a removable drive before saying "done".
+    Syncing,
+    Done,
+    /// Ended with an error (see the report: some of it may be done).
+    Failed,
+    Cancelled,
+}
+
+/// A snapshot of a task, for the task list (`w`) and the status line.
+#[derive(Debug, Clone)]
+pub struct TaskInfo {
+    pub id: u64,
+    pub title: String,
+    pub state: TaskState,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: u64,
+    pub files_total: u64,
+    pub current: PathBuf,
+    /// Bytes per second, smoothed.
+    pub speed: f64,
+    pub eta: Option<Duration>,
+    /// Running as root through the admin helper.
+    pub as_root: bool,
+}
+
+/// What a task ended with.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// What it did, for undo.
+    pub record: Option<Record>,
+    /// Files that failed while the rest went on.
+    pub failed: Vec<Error>,
+    /// The error that ended it early.
+    pub fatal: Option<Error>,
+    pub skipped: usize,
+}
+
+impl Outcome {
+    fn from_result(r: Result<Option<Record>>) -> Self {
+        match r {
+            Ok(record) => Self {
+                record,
+                ..Self::default()
+            },
+            Err(e) => Self {
+                fatal: Some(e),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+/// The end of a task, as the UI sees it.
+#[derive(Debug)]
+pub struct Finished {
+    pub info: TaskInfo,
+    pub failed: Vec<Error>,
+    pub fatal: Option<Error>,
+    pub skipped: usize,
+    /// The undo step it added.
+    pub undo_step: Option<u64>,
+}
+
+/// Where a conflict answer goes.
+pub struct Reply(mpsc::SyncSender<Resolution>);
+
+impl Reply {
+    pub fn send(self, r: Resolution) {
+        let _ = self.0.send(r);
+    }
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reply")
+    }
+}
+
+#[derive(Debug)]
+pub enum TaskEvent {
+    Added(TaskInfo),
+    /// About four times a second while a task runs, and on every state change.
+    Progress(TaskInfo),
+    /// A name exists at the destination: answer through `reply` (dropping it cancels the task).
+    Ask {
+        id: u64,
+        conflict: Box<Conflict>,
+        reply: Reply,
+    },
+    Finished(Box<Finished>),
+}
+
+type Callback = Arc<dyn Fn(TaskEvent) + Send + Sync>;
+
+struct Handle {
+    title: String,
+    state: TaskState,
+    cancel: Cancel,
+    pause: Arc<PauseGate>,
+    progress: Arc<Progress>,
+    paths: Vec<PathBuf>,
+    speed: f64,
+    last: (u64, Instant),
+}
+
+impl Handle {
+    fn info(&self, id: u64) -> TaskInfo {
+        let p = &self.progress;
+        let bytes_done = p.bytes_done.load(Ordering::Relaxed);
+        let bytes_total = p.bytes_total.load(Ordering::Relaxed);
+        let eta = (self.speed > 1.0 && bytes_total > bytes_done)
+            .then(|| Duration::from_secs_f64((bytes_total - bytes_done) as f64 / self.speed));
+        TaskInfo {
+            id,
+            title: self.title.clone(),
+            state: self.state,
+            bytes_done,
+            bytes_total,
+            files_done: p.files_done.load(Ordering::Relaxed),
+            files_total: p.files_total.load(Ordering::Relaxed),
+            current: p.current(),
+            speed: self.speed,
+            eta,
+            as_root: false,
+        }
+    }
+}
+
+struct Queued {
+    prio: Priority,
+    seq: u64,
+    id: u64,
+    job: Job,
+}
+
+impl PartialEq for Queued {
+    fn eq(&self, o: &Self) -> bool {
+        (self.prio, self.seq) == (o.prio, o.seq)
+    }
+}
+impl Eq for Queued {}
+impl PartialOrd for Queued {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Queued {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        // higher priority first, then oldest first
+        self.prio.cmp(&o.prio).then(o.seq.cmp(&self.seq))
+    }
+}
+
+struct Inner {
+    queue: Mutex<(BinaryHeap<Queued>, bool)>,
+    cv: Condvar,
+    tasks: Mutex<HashMap<u64, Handle>>,
+    undo: Mutex<UndoLog>,
+    on_event: Callback,
+    next: AtomicU64,
+    /// Undo and redo run one at a time, in order.
+    undo_lock: Mutex<()>,
+}
+
+/// What a running task gets.
+pub struct TaskCtx {
+    pub id: u64,
+    pub ctx: Ctx,
+    inner: Arc<Inner>,
+}
+
+impl TaskCtx {
+    fn set_state(&self, state: TaskState) {
+        let info = {
+            let mut tasks = self.inner.tasks.lock().unwrap();
+            let Some(h) = tasks.get_mut(&self.id) else { return };
+            h.state = state;
+            h.info(self.id)
+        };
+        (self.inner.on_event)(TaskEvent::Progress(info));
+    }
+
+    /// Asks the UI about a conflict and waits for the answer (or a cancel).
+    pub fn ask(&self, conflict: &Conflict) -> Resolution {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.set_state(TaskState::Asking);
+        (self.inner.on_event)(TaskEvent::Ask {
+            id: self.id,
+            conflict: Box::new(conflict.clone()),
+            reply: Reply(tx),
+        });
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(r) => break r,
+                Err(mpsc::RecvTimeoutError::Timeout) if !self.ctx.cancel.is_cancelled() => continue,
+                _ => break Resolution::once(Choice::Cancel),
+            }
+        };
+        self.set_state(TaskState::Running);
+        answer
+    }
+
+    pub fn progress(&self) -> &Progress {
+        &self.ctx.progress
+    }
+}
+
+/// Runs jobs on worker threads.
+#[derive(Clone)]
+pub struct Scheduler {
+    inner: Arc<Inner>,
+}
+
+impl Scheduler {
+    /// `workers` jobs run at once (2 or 3 is right for one disk).
+    pub fn new(workers: usize, on_event: impl Fn(TaskEvent) + Send + Sync + 'static) -> Self {
+        let inner = Arc::new(Inner {
+            queue: Mutex::new((BinaryHeap::new(), false)),
+            cv: Condvar::new(),
+            tasks: Mutex::new(HashMap::new()),
+            undo: Mutex::new(UndoLog::new()),
+            on_event: Arc::new(on_event),
+            next: AtomicU64::new(1),
+            undo_lock: Mutex::new(()),
+        });
+        for i in 0..workers.max(1) {
+            let inner = inner.clone();
+            thread::Builder::new()
+                .name(format!("satchel-task-{i}"))
+                .spawn(move || worker(inner))
+                .expect("spawn worker");
+        }
+        {
+            let inner = Arc::downgrade(&inner);
+            thread::Builder::new()
+                .name("satchel-task-tick".into())
+                .spawn(move || {
+                    while let Some(inner) = inner.upgrade() {
+                        if inner.queue.lock().unwrap().1 {
+                            return;
+                        }
+                        tick(&inner);
+                        drop(inner);
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                })
+                .expect("spawn ticker");
+        }
+        Self { inner }
+    }
+
+    pub fn submit(&self, job: Job) -> u64 {
+        let prio = job.priority();
+        self.submit_with(job, prio)
+    }
+
+    pub fn submit_with(&self, job: Job, prio: Priority) -> u64 {
+        let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+        let handle = Handle {
+            title: job.title(),
+            state: TaskState::Queued,
+            cancel: Cancel::new(),
+            pause: Arc::default(),
+            progress: Arc::default(),
+            paths: job.paths(),
+            speed: 0.0,
+            last: (0, Instant::now()),
+        };
+        let info = handle.info(id);
+        self.inner.tasks.lock().unwrap().insert(id, handle);
+        (self.inner.on_event)(TaskEvent::Added(info));
+        self.inner.queue.lock().unwrap().0.push(Queued {
+            prio,
+            seq: id,
+            id,
+            job,
+        });
+        self.inner.cv.notify_one();
+        id
+    }
+
+    fn with_handle(&self, id: u64, f: impl FnOnce(&mut Handle)) {
+        if let Some(h) = self.inner.tasks.lock().unwrap().get_mut(&id) {
+            f(h);
+        }
+    }
+
+    pub fn pause(&self, id: u64) {
+        self.with_handle(id, |h| {
+            h.pause.set(true);
+            if h.state == TaskState::Running {
+                h.state = TaskState::Paused;
+            }
+        });
+    }
+
+    pub fn resume(&self, id: u64) {
+        self.with_handle(id, |h| {
+            h.pause.set(false);
+            if h.state == TaskState::Paused {
+                h.state = TaskState::Running;
+            }
+        });
+    }
+
+    /// Cancels a task: a queued one never starts, a running one stops at its next checkpoint
+    /// and removes its partial file.
+    pub fn cancel(&self, id: u64) {
+        self.with_handle(id, |h| h.cancel.cancel());
+    }
+
+    pub fn cancel_all(&self) {
+        for h in self.inner.tasks.lock().unwrap().values() {
+            h.cancel.cancel();
+        }
+    }
+
+    /// Snapshots of every task not finished yet.
+    pub fn tasks(&self) -> Vec<TaskInfo> {
+        let tasks = self.inner.tasks.lock().unwrap();
+        let mut v: Vec<TaskInfo> = tasks.iter().map(|(id, h)| h.info(*id)).collect();
+        v.sort_by_key(|t| t.id);
+        v
+    }
+
+    /// Whether a queued or running task touches anything under `path` (eject waits).
+    pub fn busy_under(&self, path: &Path) -> bool {
+        self.inner
+            .tasks
+            .lock()
+            .unwrap()
+            .values()
+            .any(|h| h.paths.iter().any(|p| p.starts_with(path)))
+    }
+
+    /// Waits until nothing touches `path`, up to `timeout`. True when idle.
+    pub fn wait_idle_under(&self, path: &Path, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        while self.busy_under(path) {
+            if Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    /// What `u` would undo, described.
+    pub fn undo_hint(&self) -> Option<String> {
+        self.inner
+            .undo
+            .lock()
+            .unwrap()
+            .peek_undo()
+            .map(|s| s.record.describe())
+    }
+
+    pub fn redo_hint(&self) -> Option<String> {
+        self.inner
+            .undo
+            .lock()
+            .unwrap()
+            .peek_redo()
+            .map(|s| s.record.describe())
+    }
+
+    /// Stops the workers once the queue is empty (the app is closing; running tasks finish).
+    pub fn shutdown(&self) {
+        self.inner.queue.lock().unwrap().1 = true;
+        self.inner.cv.notify_all();
+    }
+
+    /// Adds a record for something done outside a task (the admin helper's operations).
+    pub fn record(&self, record: Record) -> Option<u64> {
+        self.inner.undo.lock().unwrap().push(record)
+    }
+}
+
+fn tick(inner: &Inner) {
+    let infos: Vec<TaskInfo> = {
+        let mut tasks = inner.tasks.lock().unwrap();
+        tasks
+            .iter_mut()
+            .filter(|(_, h)| matches!(h.state, TaskState::Running | TaskState::Counting))
+            .map(|(id, h)| {
+                let now = Instant::now();
+                let done = h.progress.bytes_done.load(Ordering::Relaxed);
+                let dt = now.duration_since(h.last.1).as_secs_f64();
+                if dt > 0.05 {
+                    let inst = done.saturating_sub(h.last.0) as f64 / dt;
+                    h.speed = if h.speed == 0.0 {
+                        inst
+                    } else {
+                        0.3 * inst + 0.7 * h.speed
+                    };
+                    h.last = (done, now);
+                }
+                h.info(*id)
+            })
+            .collect()
+    };
+    for info in infos {
+        (inner.on_event)(TaskEvent::Progress(info));
+    }
+}
+
+fn worker(inner: Arc<Inner>) {
+    loop {
+        let next = {
+            let mut q = inner.queue.lock().unwrap();
+            loop {
+                if let Some(item) = q.0.pop() {
+                    break Some(item);
+                }
+                if q.1 {
+                    break None;
+                }
+                q = inner.cv.wait(q).unwrap();
+            }
+        };
+        let Some(Queued { id, job, .. }) = next else {
+            return;
+        };
+        let ctx = {
+            let tasks = inner.tasks.lock().unwrap();
+            let Some(h) = tasks.get(&id) else { continue };
+            Ctx::with(h.cancel.clone(), h.pause.clone(), h.progress.clone())
+        };
+        let task = TaskCtx {
+            id,
+            ctx,
+            inner: inner.clone(),
+        };
+        let outcome = if task.ctx.cancel.is_cancelled() {
+            Outcome {
+                fatal: Some(Error::Cancelled),
+                ..Outcome::default()
+            }
+        } else {
+            task.set_state(TaskState::Running);
+            let dest_for_sync = sync_target(&job);
+            let mut out = run(&task, job);
+            if let Some(dest) = dest_for_sync
+                && out.fatal.is_none()
+            {
+                task.set_state(TaskState::Syncing);
+                if let Err(e) = sync_fs(&dest) {
+                    out.failed.push(e);
+                }
+            }
+            out
+        };
+        finish(&inner, id, outcome);
+    }
+}
+
+fn finish(inner: &Inner, id: u64, outcome: Outcome) {
+    let Some(handle) = inner.tasks.lock().unwrap().remove(&id) else {
+        return;
+    };
+    let undo_step = outcome.record.and_then(|r| inner.undo.lock().unwrap().push(r));
+    let mut info = handle.info(id);
+    info.state = match &outcome.fatal {
+        Some(e) if e.is_cancelled() => TaskState::Cancelled,
+        Some(_) => TaskState::Failed,
+        None if !outcome.failed.is_empty() => TaskState::Failed,
+        None => TaskState::Done,
+    };
+    (inner.on_event)(TaskEvent::Finished(Box::new(Finished {
+        info,
+        failed: outcome.failed,
+        fatal: outcome.fatal,
+        skipped: outcome.skipped,
+        undo_step,
+    })));
+}
+
+/// The destination folder of a job that writes, when it's on a removable drive.
+fn sync_target(job: &Job) -> Option<PathBuf> {
+    let dest = match job {
+        Job::Copy { dest, .. } | Job::Move { dest, .. } => dest.clone(),
+        Job::Pairs { pairs, .. } => pairs.first()?.1.parent()?.to_path_buf(),
+        Job::CreateFile { path, .. } => path.parent()?.to_path_buf(),
+        _ => return None,
+    };
+    let mounts = Mounts::current();
+    mounts.mount_for(&dest).filter(|m| m.is_removable()).map(|_| dest)
+}
+
+fn sync_fs(dir: &Path) -> Result<()> {
+    let f = std::fs::File::open(dir).map_err(|e| Error::io(crate::core::vfs::Op::Sync, dir, e))?;
+    rustix::fs::syncfs(&f).map_err(|e| Error::errno(crate::core::vfs::Op::Sync, dir, e))
+}
+
+fn transfer_outcome(report: ops::TransferReport) -> Outcome {
+    Outcome {
+        record: Record::from_transfer(&report),
+        skipped: report.skipped.len(),
+        failed: report.failed,
+        fatal: report.fatal,
+    }
+}
+
+fn set_totals(task: &TaskCtx, files: u64, bytes: u64) {
+    task.ctx.progress.files_total.store(files, Ordering::Relaxed);
+    task.ctx.progress.bytes_total.store(bytes, Ordering::Relaxed);
+}
+
+/// Counts the sources unless every one is a rename away (same filesystem, a move).
+fn count(task: &TaskCtx, mode: Mode, sources: &[PathBuf], dest: &Path) -> Result<()> {
+    let mounts = Mounts::current();
+    if mode == Mode::Move && sources.iter().all(|s| mounts.same_mount(s, dest)) {
+        set_totals(task, sources.len() as u64, 0);
+        return Ok(());
+    }
+    task.set_state(TaskState::Counting);
+    let (files, bytes) = measure(&task.ctx, sources)?;
+    set_totals(task, files, bytes);
+    task.set_state(TaskState::Running);
+    Ok(())
+}
+
+/// Each path, then (when `recursive`) everything below it, symlinks not followed.
+fn walk_all(
+    ctx: &Ctx,
+    paths: &[PathBuf],
+    recursive: bool,
+    f: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    for p in paths {
+        ctx.checkpoint()?;
+        f(p)?;
+        if recursive && p.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            let children: Vec<PathBuf> = std::fs::read_dir(p)
+                .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                .unwrap_or_default();
+            walk_all(ctx, &children, true, f)?;
+        }
+    }
+    Ok(())
+}
+
+fn run(task: &TaskCtx, job: Job) -> Outcome {
+    let ctx = &task.ctx;
+    let mut ask = |c: &Conflict| task.ask(c);
+    match job {
+        Job::Copy { sources, dest, opts } | Job::Move { sources, dest, opts }
+            if sources.is_empty() || dest.as_os_str().is_empty() =>
+        {
+            let _ = (sources, dest, opts);
+            Outcome::default()
+        }
+        Job::Copy { sources, dest, opts } => {
+            if let Err(e) = count(task, Mode::Copy, &sources, &dest) {
+                return Outcome {
+                    fatal: Some(e),
+                    ..Outcome::default()
+                };
+            }
+            transfer_outcome(Transfer::new(ctx, Mode::Copy, opts, &mut ask).into_dir(&sources, &dest))
+        }
+        Job::Move { sources, dest, opts } => {
+            if let Err(e) = count(task, Mode::Move, &sources, &dest) {
+                return Outcome {
+                    fatal: Some(e),
+                    ..Outcome::default()
+                };
+            }
+            transfer_outcome(Transfer::new(ctx, Mode::Move, opts, &mut ask).into_dir(&sources, &dest))
+        }
+        Job::Pairs { mode, pairs, opts } => {
+            let sources: Vec<PathBuf> = pairs.iter().map(|(s, _)| s.clone()).collect();
+            if let Some((_, d)) = pairs.first()
+                && let Err(e) = count(task, mode, &sources, d.parent().unwrap_or(Path::new("/")))
+            {
+                return Outcome {
+                    fatal: Some(e),
+                    ..Outcome::default()
+                };
+            }
+            transfer_outcome(Transfer::new(ctx, mode, opts, &mut ask).pairs(&pairs))
+        }
+        Job::Link { sources, dest, kind } => link(task, &sources, &dest, kind),
+        Job::Rename { from, to } => match ops::rename(ctx, &from, &to) {
+            Ok(()) => Outcome {
+                record: Some(Record::Rename { from, to }),
+                ..Outcome::default()
+            },
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                let report =
+                    Transfer::new(ctx, Mode::Move, CopyOpts::default(), &mut ask).pairs(&[(from, to)]);
+                transfer_outcome(report)
+            }
+            Err(e) => Outcome {
+                fatal: Some(e),
+                ..Outcome::default()
+            },
+        },
+        Job::Mkdir { path } => {
+            Outcome::from_result(ops::mkdir(ctx, &path, 0o777).map(|()| Some(Record::Create { path })))
+        }
+        Job::CreateFile { path, data } => Outcome::from_result(
+            ops::write_new_file(ctx, &path, &data).map(|()| Some(Record::Create { path })),
+        ),
+        Job::Trash { paths } => {
+            set_totals(task, paths.len() as u64, 0);
+            let mut out = Outcome::default();
+            let mut items = Vec::new();
+            for p in &paths {
+                match trash::trash(ctx, p) {
+                    Ok(t) => items.push(t),
+                    Err(e) if e.is_cancelled() => {
+                        out.fatal = Some(e);
+                        break;
+                    }
+                    Err(e) => out.failed.push(e),
+                }
+            }
+            out.record = (!items.is_empty()).then_some(Record::Trash { items });
+            out
+        }
+        Job::Delete { paths } => {
+            if let Ok((files, _)) = measure(ctx, &paths) {
+                set_totals(task, files, 0);
+            }
+            let mut out = Outcome::default();
+            for p in &paths {
+                if let Err(e) = ops::remove_tree(ctx, p) {
+                    if ops::is_fatal(&e) {
+                        out.fatal = Some(e);
+                        break;
+                    }
+                    out.failed.push(e);
+                }
+            }
+            out
+        }
+        Job::Chmod {
+            paths,
+            spec,
+            recursive,
+        } => {
+            let mut items = Vec::new();
+            let mut failed = Vec::new();
+            let r = walk_all(ctx, &paths, recursive, &mut |p| {
+                match ops::chmod(ctx, p, spec) {
+                    Ok(Some((old, new))) => items.push((p.to_path_buf(), old, new)),
+                    Ok(None) => {}
+                    Err(e) => failed.push(e),
+                }
+                Ok(())
+            });
+            Outcome {
+                record: (!items.is_empty()).then_some(Record::Chmod { items }),
+                failed,
+                fatal: r.err(),
+                skipped: 0,
+            }
+        }
+        Job::Chown {
+            paths,
+            uid,
+            gid,
+            recursive,
+        } => {
+            let mut items = Vec::new();
+            let mut failed = Vec::new();
+            let r = walk_all(ctx, &paths, recursive, &mut |p| {
+                match ops::chown(ctx, p, uid, gid) {
+                    Ok(old) => {
+                        let new = (uid.unwrap_or(old.0), gid.unwrap_or(old.1));
+                        if new != old {
+                            items.push((p.to_path_buf(), old, new));
+                        }
+                    }
+                    Err(e) => failed.push(e),
+                }
+                Ok(())
+            });
+            Outcome {
+                record: (!items.is_empty()).then_some(Record::Chown { items }),
+                failed,
+                fatal: r.err(),
+                skipped: 0,
+            }
+        }
+        Job::Restore { items } => {
+            let report = undo::undo(ctx, &Record::Trash { items }, &mut ask);
+            split_failed(report.inverse, report.failed)
+        }
+        Job::DeleteFromTrash { items } => {
+            let mut out = Outcome::default();
+            for item in &items {
+                if let Err(e) = trash::delete(ctx, item) {
+                    out.failed.push(e);
+                }
+            }
+            out
+        }
+        Job::EmptyTrash => Outcome::from_result(trash::empty(ctx).map(|()| None)),
+        Job::Undo | Job::Redo => {
+            let redo = matches!(job, Job::Redo);
+            let _serial = task.inner.undo_lock.lock().unwrap();
+            let step = {
+                let mut log = task.inner.undo.lock().unwrap();
+                if redo { log.take_redo() } else { log.take_undo() }
+            };
+            let Some(step) = step else {
+                return Outcome::default();
+            };
+            let report = undo::undo(ctx, &step.record, &mut ask);
+            {
+                let mut log = task.inner.undo.lock().unwrap();
+                if redo {
+                    log.redone(report.inverse);
+                } else {
+                    log.undone(report.inverse);
+                }
+            }
+            // the log already has it: nothing more to push
+            split_failed(None, report.failed)
+        }
+        Job::Custom(mut c) => c.run(task),
+    }
+}
+
+fn split_failed(record: Option<Record>, failed: Vec<Error>) -> Outcome {
+    let (cancelled, failed): (Vec<Error>, Vec<Error>) = failed.into_iter().partition(Error::is_cancelled);
+    Outcome {
+        record,
+        failed,
+        fatal: cancelled.into_iter().next(),
+        skipped: 0,
+    }
+}
+
+fn link(task: &TaskCtx, sources: &[PathBuf], dest: &Path, kind: LinkKind) -> Outcome {
+    let ctx = &task.ctx;
+    let mut out = Outcome::default();
+    let mut records = Vec::new();
+    for src in sources {
+        let Some(name) = src.file_name() else { continue };
+        let mut link = dest.join(name);
+        if let Ok(existing) = Entry::from_path(&link) {
+            let Ok(src_entry) = Entry::from_path(src) else {
+                continue;
+            };
+            let conflict = Conflict {
+                src: src.clone(),
+                dst: link.clone(),
+                src_entry,
+                dst_entry: existing,
+            };
+            match task.ask(&conflict).choice {
+                Choice::Skip => {
+                    out.skipped += 1;
+                    continue;
+                }
+                Choice::Cancel => {
+                    out.fatal = Some(Error::Cancelled);
+                    break;
+                }
+                // a link never replaces anything
+                _ => link = ops::names::keep_both_on_disk(dest, name, false),
+            }
+        }
+        let made = match kind {
+            LinkKind::Absolute => ops::symlink(ctx, src, &link),
+            LinkKind::Relative => ops::symlink(ctx, &ops::names::relative(dest, src), &link),
+            LinkKind::Hard => ops::hardlink(ctx, src, &link),
+        };
+        match made {
+            Ok(()) => records.push(Record::Link { path: link }),
+            Err(e) => out.failed.push(e),
+        }
+    }
+    out.record = match records.len() {
+        0 => None,
+        1 => records.pop(),
+        _ => Some(Record::Batch(records)),
+    };
+    out
+}

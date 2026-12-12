@@ -2208,6 +2208,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-satchel"
+version = "1.0.0"
+dependencies = [
+ "hecate-preview",
+ "libc",
+ "notify",
+ "percent-encoding",
+ "rustix 1.1.5",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "hecate-shell"
 version = "1.0.0"
 dependencies = [
