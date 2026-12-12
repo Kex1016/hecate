@@ -1,0 +1,23 @@
+[package]
+name = "mpv-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of hecate's workspace: a throwaway spike (V0), deleted after the route is picked.
+[workspace]
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "image", "advanced", "tokio", "thread-pool", "x11", "wayland"] }
+wayland-client = { version = "0.31", features = ["log"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client"] }
+khronos-egl = { version = "6", features = ["static"] }
+glow = "0.16"
+wgpu = { version = "27", default-features = false, features = ["wgsl", "vulkan"] }
+raw-window-handle = "0.6"
+libc = "0.2"
+anyhow = "1"
+
+[profile.release]
+debug = "line-tables-only"
