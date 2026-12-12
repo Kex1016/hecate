@@ -274,6 +274,13 @@ fn small_parts() {
     );
     assert_eq!(inhibit::flag_names(0), "nothing");
     assert_eq!(refuse::escape("<a & b>"), "&lt;a &amp; b&gt;");
+    assert_eq!(
+        refuse::text("a program", "a permission", "the shell isn't running"),
+        (
+            "A program asked for a permission".to_owned(),
+            "Nobody could answer, so Crossroads said no: the shell isn't running.".to_owned()
+        )
+    );
     let dir = tempfile::tempdir().unwrap();
     for (name, age) in [
         ("hecate.wayland-1.10.sock", 2),
@@ -1031,6 +1038,10 @@ async fn portal_walk() {
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].app_name, "Crossroads");
     assert_eq!(told[0].summary, "Zen asked for an app to open something with");
+    assert_eq!(
+        told[0].body,
+        "Nobody could answer, so Crossroads said no: the shell isn&apos;t running.".replace("&apos;", "'")
+    );
     // Only the two inhibitions still held are open.
     let held = [
         "/org/freedesktop/portal/desktop/request/1_9/inhibit2",

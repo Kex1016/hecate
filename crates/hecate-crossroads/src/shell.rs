@@ -107,7 +107,7 @@ pub async fn call(target: &str, function: &str, args: Vec<String>) -> Result<Ans
     serde_json::from_str(&reply).map_err(|e| format!("bad answer from the shell: {e}"))
 }
 
-/// Why a question got no person to answer it.
+/// Why a question got no person to answer it, in words for the person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);
 
@@ -130,12 +130,16 @@ pub async fn ask(request: &Request, mut question: Value) -> Outcome {
         map.insert("id".into(), Value::String(id.clone()));
     }
     let asked = call(TARGET, "ask", vec![question.to_string()]);
+    let refused = |shown: &str, logged: String| {
+        tracing::info!("portal: {id}: {logged}");
+        Outcome::Refused(Refused(shown.to_owned()))
+    };
     tokio::select! {
         answer = asked => match answer {
-            Err(e) => Outcome::Refused(Refused(e)),
-            Ok(Answer::NotMine) => Outcome::Refused(Refused("the shell has no portal dialogs".into())),
-            Ok(Answer::Error(e)) => Outcome::Refused(Refused(format!("the shell: {e}"))),
-            Ok(Answer::Targets(_)) => Outcome::Refused(Refused("unexpected answer from the shell".into())),
+            Err(e) => refused("the shell isn't running", e),
+            Ok(Answer::NotMine) => refused("the shell can't ask this yet", "not_mine".into()),
+            Ok(Answer::Error(e)) => refused("the shell can't ask this yet", e),
+            Ok(Answer::Targets(_)) => refused("the shell couldn't ask", "unexpected answer".into()),
             Ok(Answer::Ok(None)) => Outcome::Answered(serde_json::json!({ "response": 2 })),
             Ok(Answer::Ok(Some(text))) => match serde_json::from_str::<Value>(&text) {
                 Ok(v @ Value::Object(_)) => Outcome::Answered(v),

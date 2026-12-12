@@ -15,9 +15,14 @@ pub fn escape(text: &str) -> String {
 
 /// The notification's summary and body.
 pub fn text(app_name: &str, what: &str, why: &str) -> (String, String) {
+    let mut chars = app_name.chars();
+    let app_name: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    };
     (
         format!("{app_name} asked for {what}"),
-        format!("Nobody could answer, so Crossroads said no ({why})."),
+        format!("Nobody could answer, so Crossroads said no: {why}."),
     )
 }
 
