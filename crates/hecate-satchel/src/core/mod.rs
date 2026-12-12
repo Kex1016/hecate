@@ -2,6 +2,7 @@
 
 // F1b, the model.
 pub mod config;
+pub mod git;
 pub mod keys;
 pub mod meta;
 pub mod open;
