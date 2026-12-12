@@ -70,8 +70,10 @@ pub struct Limits {
     pub ratio_floor: u64,
     /// Stop past this many entries...
     pub entries_floor: u64,
-    /// ...or one entry per this many bytes of archive, whichever allows more.
+    /// ...or one entry per this many bytes of archive, whichever allows more...
     pub bytes_per_entry: u64,
+    /// ...but never more than this many (the index of each costs memory).
+    pub entries_ceiling: u64,
 }
 
 impl Default for Limits {
@@ -81,6 +83,7 @@ impl Default for Limits {
             ratio_floor: 2 << 30,
             entries_floor: 200_000,
             bytes_per_entry: 16,
+            entries_ceiling: 5_000_000,
         }
     }
 }
@@ -93,6 +96,7 @@ impl Limits {
             ratio_floor: u64::MAX,
             entries_floor: u64::MAX,
             bytes_per_entry: 1,
+            entries_ceiling: u64::MAX,
         }
     }
 
@@ -101,7 +105,9 @@ impl Limits {
     }
 
     pub fn max_entries(&self, archive_size: u64) -> u64 {
-        (archive_size / self.bytes_per_entry.max(1)).max(self.entries_floor)
+        (archive_size / self.bytes_per_entry.max(1))
+            .min(self.entries_ceiling)
+            .max(self.entries_floor)
     }
 }
 

@@ -50,18 +50,24 @@ pub fn safe_path(raw: &OsStr) -> Result<PathBuf, Refusal> {
 }
 
 /// Whether a symlink at `link` (relative to the target folder) pointing at `target` stays
-/// inside the folder at every step of its path, as written. Absolute targets never do.
+/// inside the folder at every step of its path, as written. Absolute targets never do, and
+/// `..` may only lead: `d/..` climbs from wherever `d` points, so with `d -> .` next to it,
+/// `x -> d/..` would leave a folder it looks like it stays in.
 pub fn link_stays_inside(link: &Path, target: &OsStr) -> bool {
     if target.is_empty() || target.as_bytes().first() == Some(&b'/') {
         return false;
     }
     let mut depth: usize = link.parent().map(|p| p.components().count()).unwrap_or(0);
+    let mut descended = false;
     for c in Path::new(target).components() {
         match c {
-            Component::Normal(_) => depth += 1,
+            Component::Normal(_) => {
+                depth += 1;
+                descended = true;
+            }
             Component::CurDir => {}
             Component::ParentDir => {
-                if depth == 0 {
+                if depth == 0 || descended {
                     return false;
                 }
                 depth -= 1;
@@ -139,6 +145,9 @@ mod tests {
         // up and back down still went outside on the way
         assert!(!l("a", "../dir/x"));
         assert!(l("d/a", "./../e/./f"));
+        // `..` after a name climbs from wherever that name points
+        assert!(!l("x", "d/.."));
+        assert!(!l("a/b/c", "d/../e"));
         assert_eq!(
             resolve_inside(Path::new("a/b"), OsStr::new("../c/d")),
             Some(PathBuf::from("c/d"))

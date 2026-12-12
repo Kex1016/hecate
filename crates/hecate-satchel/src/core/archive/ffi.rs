@@ -67,8 +67,26 @@ pub mod filter {
 #[link(name = "archive")]
 unsafe extern "C" {
     fn archive_read_new() -> *mut archive;
-    fn archive_read_support_filter_all(a: *mut archive) -> c_int;
-    fn archive_read_support_format_all(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_gzip(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_bzip2(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_compress(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_lzma(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_xz(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_lzip(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_zstd(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_lz4(a: *mut archive) -> c_int;
+    fn archive_read_support_filter_rpm(a: *mut archive) -> c_int;
+    fn archive_read_support_format_7zip(a: *mut archive) -> c_int;
+    fn archive_read_support_format_ar(a: *mut archive) -> c_int;
+    fn archive_read_support_format_cab(a: *mut archive) -> c_int;
+    fn archive_read_support_format_cpio(a: *mut archive) -> c_int;
+    fn archive_read_support_format_iso9660(a: *mut archive) -> c_int;
+    fn archive_read_support_format_lha(a: *mut archive) -> c_int;
+    fn archive_read_support_format_rar(a: *mut archive) -> c_int;
+    fn archive_read_support_format_rar5(a: *mut archive) -> c_int;
+    fn archive_read_support_format_tar(a: *mut archive) -> c_int;
+    fn archive_read_support_format_xar(a: *mut archive) -> c_int;
+    fn archive_read_support_format_zip(a: *mut archive) -> c_int;
     fn archive_read_add_passphrase(a: *mut archive, p: *const c_char) -> c_int;
     fn archive_read_open_fd(a: *mut archive, fd: c_int, block_size: usize) -> c_int;
     fn archive_read_next_header(a: *mut archive, e: *mut *mut archive_entry) -> c_int;
@@ -294,8 +312,33 @@ impl Reader {
             _file: file,
         };
         unsafe {
-            archive_read_support_filter_all(a.as_ptr());
-            archive_read_support_format_all(a.as_ptr());
+            // Named one by one, not `_all`: `_all` brings mtree, whose entries can name files on
+            // this disk as their contents, and filters that run external programs.
+            let p = a.as_ptr();
+            for f in [
+                archive_read_support_filter_gzip,
+                archive_read_support_filter_bzip2,
+                archive_read_support_filter_compress,
+                archive_read_support_filter_lzma,
+                archive_read_support_filter_xz,
+                archive_read_support_filter_lzip,
+                archive_read_support_filter_zstd,
+                archive_read_support_filter_lz4,
+                archive_read_support_filter_rpm,
+                archive_read_support_format_7zip,
+                archive_read_support_format_ar,
+                archive_read_support_format_cab,
+                archive_read_support_format_cpio,
+                archive_read_support_format_iso9660,
+                archive_read_support_format_lha,
+                archive_read_support_format_rar,
+                archive_read_support_format_rar5,
+                archive_read_support_format_tar,
+                archive_read_support_format_xar,
+                archive_read_support_format_zip,
+            ] {
+                f(p);
+            }
             for p in passwords {
                 let p = cstring(p.as_bytes())?;
                 archive_read_add_passphrase(a.as_ptr(), p.as_ptr());

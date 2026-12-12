@@ -744,6 +744,8 @@ fn hostile_entries_are_refused() {
             link("inside", "ok"),
             file("inside/through-a-link.txt", b"pwned"),
             link("ok/rel", "fine.txt"),
+            link("self", "."),
+            link("esc", "self/.."),
             setuid,
         ];
         if fmt == WriteFormat::Tar {
@@ -786,6 +788,7 @@ fn hostile_entries_are_refused() {
             Problem::ParentDir,
             Problem::Absolute,
             Problem::ParentDir,
+            Problem::LinkOutside,
             Problem::LinkOutside,
             Problem::LinkOutside,
             Problem::InTheWay,
@@ -1273,6 +1276,8 @@ fn fuzzed_archives_never_escape() {
         dir("d/"),
         file("d/e/f.txt", &[7u8; 3000]),
         hard("h", "a/b.txt"),
+        link("self", "."),
+        link("esc", "self/.."),
     ];
     for (name, fmt, filt) in [
         ("s.zip", WriteFormat::Zip, filter::NONE),
@@ -1305,6 +1310,7 @@ fn fuzzed_archives_never_escape() {
         ratio_floor: 4 << 20,
         entries_floor: 2000,
         bytes_per_entry: 1,
+        entries_ceiling: 5000,
     };
     let outside = tmp.path().join("outside");
     fs::create_dir(&outside).unwrap();
