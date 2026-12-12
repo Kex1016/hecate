@@ -5,8 +5,8 @@ use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, get_parent,
-    is_sync_subsurface, with_states,
+    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+    get_parent, is_sync_subsurface, with_states,
 };
 
 use crate::state::{ClientState, State};
@@ -34,6 +34,13 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // Before the buffer handler takes it: a window's frame rate counts new buffers.
+        let new_buffer = with_states(surface, |states| {
+            matches!(
+                states.cached_state.get::<SurfaceAttributes>().current().buffer,
+                Some(BufferAssignment::NewBuffer(_))
+            )
+        });
         on_commit_buffer_handler::<Self>(surface);
         self.backend.early_import(surface);
 
@@ -83,6 +90,9 @@ impl CompositorHandler for State {
                     return;
                 }
                 window.on_commit();
+                if new_buffer {
+                    crate::ipc::frame_rate::note(&window);
+                }
                 self.on_window_commit(&window);
                 if let Some(o) = self.hecate.wm.output_for_window(&window).cloned() {
                     self.hecate.queue_redraw(&o);

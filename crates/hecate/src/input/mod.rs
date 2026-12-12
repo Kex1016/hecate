@@ -3,6 +3,7 @@
 pub mod gestures;
 pub mod grabs;
 pub mod pointer_lock;
+pub mod shortcuts;
 pub mod tablet;
 pub mod touch;
 
@@ -44,6 +45,10 @@ enum KeyResult {
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
     /// A press that drives the open Alt+Tab switcher.
     AltTab(crate::alttab::Key),
+    /// A press of a client's shortcut (index into the registered list).
+    ShortcutDown(usize),
+    /// The release of a key whose press was a client's shortcut.
+    ShortcutUp,
 }
 
 impl State {
@@ -167,9 +172,19 @@ impl State {
         // prompt is that prompt's alone, even before the overview has closed for it.
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
         let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
+        // Client shortcuts: only while nothing private, modal or inhibiting has the keys.
+        let shortcuts = self.hecate.ipc.as_ref().map(|s| &s.shortcuts);
+        let shortcut_held = !pressed && shortcuts.is_some_and(|s| s.is_held(raw_code));
+        let shortcuts_live = pressed
+            && !private
+            && !overview
+            && !alt_tab
+            && keybinds_enabled
+            && !inhibited
+            && shortcuts.is_some_and(|s| !s.is_empty());
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
-        let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |_, mods, handle| {
+        let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |st, mods, handle| {
             let modifiers = Modifiers::from_xkb(mods);
             {
                 let sym = handle
@@ -193,6 +208,11 @@ impl State {
                     bind: combo.to_string(),
                     fired: None,
                 });
+            }
+            if shortcut_held {
+                // Its press went to a client's shortcut: so does its release, whatever the
+                // modifiers are now.
+                return FilterResult::Intercept(KeyResult::ShortcutUp);
             }
             if picking {
                 if pressed && handle.modified_sym() == smithay::input::keyboard::Keysym::Escape {
@@ -298,6 +318,15 @@ impl State {
                 }
                 return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), true));
             }
+            if shortcuts_live
+                && let Some(idx) = st
+                    .hecate
+                    .ipc
+                    .as_ref()
+                    .and_then(|s| s.shortcuts.find(sym, modifiers, mod_key))
+            {
+                return FilterResult::Intercept(KeyResult::ShortcutDown(idx));
+            }
             if overview {
                 let modified = handle.modified_sym();
                 return FilterResult::Intercept(KeyResult::Overview(
@@ -389,6 +418,29 @@ impl State {
                 // Its release is swallowed too.
                 self.hecate.suppressed_keys.push(raw_code);
                 self.alt_tab_key(k);
+            }
+            Some(KeyResult::ShortcutDown(idx)) => {
+                self.hecate.pending_mod_tap = None;
+                let time = time.micros() / 1000;
+                let sent = self
+                    .hecate
+                    .ipc
+                    .as_mut()
+                    .and_then(|s| s.shortcuts.press(idx, raw_code, time));
+                if let Some((to, event)) = sent {
+                    self.ipc_send_to(to, &event);
+                }
+            }
+            Some(KeyResult::ShortcutUp) => {
+                let time = time.micros() / 1000;
+                let sent = self
+                    .hecate
+                    .ipc
+                    .as_mut()
+                    .and_then(|s| s.shortcuts.release_key(raw_code, time));
+                if let Some((to, event)) = sent {
+                    self.ipc_send_to(to, &event);
+                }
             }
             Some(KeyResult::CancelPick) => {
                 self.hecate.suppressed_keys.push(raw_code);

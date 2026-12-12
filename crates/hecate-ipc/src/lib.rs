@@ -81,6 +81,122 @@ pub enum Request {
     StopCapture {
         id: u64,
     },
+    /// Shortcuts a client registers (the GlobalShortcuts portal): see [`Shortcuts`].
+    Shortcuts(Shortcuts),
+    /// The output state file (`$XDG_STATE_HOME/hecate/outputs.toml`) and its per-monitor-set
+    /// profiles: see [`OutputProfiles`].
+    OutputProfiles(OutputProfiles),
+}
+
+/// A request about client shortcuts.
+///
+/// A connection registers shortcuts under an `owner` (the portal uses its session handle),
+/// each with an `id` and a key combo. While they are registered, that connection, and only
+/// that one, gets a [`Event::Shortcut`] line when one is pressed and when it is released,
+/// between its replies (a reply is always `{"ok": ...}` or `{"error": ...}`, any other line is
+/// an event). Nothing else about the keyboard reaches it: not other keys, not what is typed,
+/// and nothing at all while the session is locked or a dialog has the keyboard to itself.
+/// The shortcuts go when the connection closes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shortcuts {
+    /// Replace this connection's shortcuts for `owner` with these. Replies with a
+    /// `ShortcutResult` per entry, in order: each is either bound or says why not; the
+    /// others still bind.
+    Register {
+        owner: String,
+        shortcuts: Vec<ShortcutRequest>,
+    },
+    /// Drop this connection's shortcuts for `owner`, or all of them.
+    Unregister {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
+    },
+    /// Every registered shortcut, of every connection: a list of `ClientShortcut`.
+    List,
+}
+
+/// A shortcut a client asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutRequest {
+    /// The client's name for it, sent back in `Shortcut` events.
+    pub id: String,
+    /// A key combo in the config's syntax: `Ctrl+Alt+P`, `Mod+F5`, `XF86AudioPlay`.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// What became of one `ShortcutRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutResult {
+    pub id: String,
+    /// The combo as hecate writes it, when it is bound.
+    pub key: Option<String>,
+    /// Why it isn't bound.
+    pub error: Option<String>,
+}
+
+/// A registered shortcut, as `shortcuts list` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientShortcut {
+    pub owner: String,
+    pub id: String,
+    pub key: String,
+    pub description: Option<String>,
+    /// The process that registered it, when known.
+    pub pid: Option<i32>,
+    /// A bind in the config took the combo after it was registered: the bind wins.
+    #[serde(default)]
+    pub shadowed: bool,
+}
+
+/// A request about the output state file.
+///
+/// The file keeps one **profile** per set of connected monitors (enabled or not), each monitor
+/// named by `make model serial`, never by connector. When a set appears its profile is laid
+/// over the config's `[outputs]` (which are only the defaults), and runtime overrides (`set`,
+/// wlr-output-management) go over both.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputProfiles {
+    /// The file, the monitors connected now and every profile: an `OutputProfilesStatus`.
+    Status,
+    /// Keep the outputs as they are now (mode, position, scale, transform, VRR, enabled,
+    /// focus at startup) as the profile of the monitors connected now, and drop the runtime
+    /// `outputs.<name>` overrides of those monitors, which the profile now holds.
+    Save,
+    /// Forget a profile (the one of the monitors connected now by default) and drop the
+    /// runtime overrides of those monitors: they go back to the config's values.
+    Reset {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        monitors: Option<Vec<String>>,
+    },
+    /// Read the file again.
+    Reload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputProfilesStatus {
+    /// Where the profiles are kept; None when the file is turned off (`output_state.enable`).
+    pub path: Option<String>,
+    /// The monitors connected now, sorted: the key of their profile.
+    pub monitors: Vec<String>,
+    /// Connector name per monitor connected now.
+    pub connectors: BTreeMap<String, String>,
+    /// Whether the monitors connected now have a profile, and it is applied.
+    pub active: bool,
+    pub profiles: Vec<OutputProfile>,
+    /// Why the file couldn't be read or written, if it couldn't.
+    pub error: Option<String>,
+}
+
+/// One profile: the settings of each monitor of a set, by monitor (not connector).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputProfile {
+    pub monitors: Vec<String>,
+    /// Per monitor, the same table as `[outputs."<name>"]` in the config.
+    pub outputs: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_identify_ms() -> u32 {
@@ -145,6 +261,9 @@ pub enum Payload {
     Gaming(Gaming),
     Frames(Vec<FrameStats>),
     CaptureSessions(Vec<CaptureSession>),
+    ShortcutResults(Vec<ShortcutResult>),
+    Shortcuts(Vec<ClientShortcut>),
+    OutputProfiles(OutputProfilesStatus),
     Value(serde_json::Value),
     Unit(Ack),
 }
@@ -332,6 +451,10 @@ pub struct WindowDetails {
     /// Its pointer lock was released (`release_pointer_lock`) until the next click in it.
     #[serde(default)]
     pub pointer_lock_released: bool,
+    /// Buffers it committed over the last second: its frame rate (a game's, or gamescope's
+    /// own). None before a second has passed since it was mapped.
+    #[serde(default)]
+    pub frame_rate: Option<f64>,
     /// Matched window rules: (index, the rule as JSON).
     pub matched_rules: Vec<(usize, serde_json::Value)>,
     /// A rule that would match this window, as TOML.
@@ -366,7 +489,8 @@ pub struct CursorPosition {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bind {
     pub key: String,
-    /// "base", "shell" or "config".
+    /// "base", "shell", "config", or "client" for a shortcut a client registered (its action
+    /// is `{"shortcut": {"owner": ..., "id": ...}}`).
     pub source: String,
     pub action: serde_json::Value,
     #[serde(default)]
@@ -481,6 +605,9 @@ pub struct GamingWindow {
     #[serde(default)]
     pub pointer_lock_released: bool,
     pub fullscreen: bool,
+    /// Buffers committed over the last second (see `WindowDetails::frame_rate`).
+    #[serde(default)]
+    pub frame_rate: Option<f64>,
 }
 
 /// Frame timing of an output over the last few seconds of rendering.
@@ -631,6 +758,13 @@ pub enum Event {
     /// full state a stream starts with.
     CaptureSessionsChanged {
         sessions: Vec<CaptureSession>,
+    /// A registered shortcut went down (`pressed`) or up, on the connection that registered
+    /// it only. `time` is the key event's time in milliseconds (CLOCK_MONOTONIC).
+    Shortcut {
+        owner: String,
+        id: String,
+        pressed: bool,
+        time: u64,
     },
 }
 
@@ -696,6 +830,46 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"InputActivity":{"source":"keyboard"}}"#
+        );
+    }
+
+    #[test]
+    fn portal_glue_shapes() {
+        let r: Request = serde_json::from_str(
+            r#"{"shortcuts":{"register":{"owner":"s","shortcuts":[{"id":"ptt","key":"F13"}]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            Request::Shortcuts(Shortcuts::Register {
+                owner: "s".into(),
+                shortcuts: vec![ShortcutRequest {
+                    id: "ptt".into(),
+                    key: "F13".into(),
+                    description: None,
+                }],
+            })
+        );
+        let r: Request = serde_json::from_str(r#"{"shortcuts":{"unregister":{}}}"#).unwrap();
+        assert_eq!(r, Request::Shortcuts(Shortcuts::Unregister { owner: None }));
+        let r: Request = serde_json::from_str(r#"{"shortcuts":"list"}"#).unwrap();
+        assert_eq!(r, Request::Shortcuts(Shortcuts::List));
+        let r: Request = serde_json::from_str(r#"{"output_profiles":"save"}"#).unwrap();
+        assert_eq!(r, Request::OutputProfiles(OutputProfiles::Save));
+        let r: Request = serde_json::from_str(r#"{"output_profiles":{"reset":{}}}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::OutputProfiles(OutputProfiles::Reset { monitors: None })
+        );
+        let e = Event::Shortcut {
+            owner: "s".into(),
+            id: "ptt".into(),
+            pressed: true,
+            time: 12,
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"Shortcut":{"owner":"s","id":"ptt","pressed":true,"time":12}}"#
         );
     }
 

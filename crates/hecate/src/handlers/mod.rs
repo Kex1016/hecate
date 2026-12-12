@@ -471,6 +471,8 @@ impl SessionLockHandler for State {
         // The desktop as it is now becomes the next login's splash.
         self.backend.with_renderer(|r| self.hecate.save_snapshots(r));
         self.hecate.wm.lock = crate::wm::LockState::Locked;
+        // A client shortcut held into the lock (push-to-talk) lets go now.
+        self.release_shortcuts();
         self.overview_locked();
         // We render nothing but lock surfaces (or black) from now on, so confirm right away.
         confirmation.lock();

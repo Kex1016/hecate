@@ -24,6 +24,11 @@ pub enum Action {
     ToggleKeybinds,
     PowerOffOutputs,
     PowerOnOutputs,
+    /// Count as user activity, as a key press would: idle timers start over and outputs
+    /// turned off by `power_off_outputs` come back on. For input hecate doesn't see (the
+    /// shell's pad service sends it at most once a second while a pad is used). It never
+    /// unlocks anything.
+    NotifyActivity,
 
     // Windows
     Close,

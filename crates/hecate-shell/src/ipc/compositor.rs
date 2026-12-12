@@ -100,7 +100,9 @@ impl State {
             // The bar's capture dot reads these once P3 adds it.
             | Event::CaptureSessionsChanged { .. }
             // Only on `input_activity_stream` connections (the gamepad service's own).
-            | Event::InputActivity { .. } => {}
+            | Event::InputActivity { .. }
+            // Only on the connection that registered the shortcut (the portal's).
+            | Event::Shortcut { .. } => {}
         }
     }
 
