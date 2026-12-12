@@ -758,6 +758,7 @@ pub enum Event {
     /// full state a stream starts with.
     CaptureSessionsChanged {
         sessions: Vec<CaptureSession>,
+    },
     /// A registered shortcut went down (`pressed`) or up, on the connection that registered
     /// it only. `time` is the key event's time in milliseconds (CLOCK_MONOTONIC).
     Shortcut {
