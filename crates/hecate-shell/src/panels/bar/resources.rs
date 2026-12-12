@@ -1,44 +1,14 @@
-//! What the ☼ window shows (`ResourceUsage.qml` as far as the bar needs it): CPU use since the
-//! last sample, memory and swap. Read from `/proc` only while that window is open.
+//! What the ☼ window shows (`ResourceUsage.qml` as far as the bar needs it): CPU use, memory and
+//! swap. Read only while that window is open, through `hecate-sysinfo`'s shared sampler, which
+//! the system widgets read from too, so the two don't each go through `/proc`.
 
-/// The CPU counters of `/proc/stat`'s first line: (busy, total) jiffies.
-pub fn cpu_counters(stat: &str) -> Option<(u64, u64)> {
-    let line = stat.lines().find(|l| l.starts_with("cpu "))?;
-    let v: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|n| n.parse().ok())
-        .collect();
-    if v.len() < 4 {
-        return None;
-    }
-    let total: u64 = v.iter().sum();
-    // idle + iowait
-    let idle = v[3] + v.get(4).copied().unwrap_or(0);
-    Some((total - idle, total))
-}
+use std::time::Duration;
 
-/// Memory from `/proc/meminfo`, kB: (used, total, swap used, swap total).
-pub fn memory(meminfo: &str) -> (u64, u64, u64, u64) {
-    let get = |key: &str| {
-        meminfo
-            .lines()
-            .find(|l| l.starts_with(key) && l[key.len()..].starts_with(':'))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|n| n.parse::<u64>().ok())
-            .unwrap_or(0)
-    };
-    let total = get("MemTotal");
-    let available = get("MemAvailable");
-    let swap_total = get("SwapTotal");
-    let swap_free = get("SwapFree");
-    (
-        total.saturating_sub(available),
-        total,
-        swap_total.saturating_sub(swap_free),
-        swap_total,
-    )
-}
+use hecate_sysinfo::{Snapshot, Want, shared};
+
+pub use hecate_sysinfo::cpu::cpu_counters;
+pub use hecate_sysinfo::gib;
+pub use hecate_sysinfo::mem::memory;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Usage {
@@ -52,38 +22,32 @@ pub struct Usage {
     pub counters: (u64, u64),
 }
 
-/// One sample, measured against `last`.
-pub async fn sample(last: (u64, u64)) -> Usage {
-    let stat = tokio::fs::read_to_string("/proc/stat").await.unwrap_or_default();
-    let meminfo = tokio::fs::read_to_string("/proc/meminfo")
-        .await
-        .unwrap_or_default();
-    let counters = cpu_counters(&stat).unwrap_or(last);
-    let (busy, total) = (
-        counters.0.saturating_sub(last.0),
-        counters.1.saturating_sub(last.1),
-    );
-    let cpu = if total > 0 {
-        busy as f64 / total as f64
-    } else {
-        0.0
-    };
-    let (mem_used, mem_total, swap_used, swap_total) = memory(&meminfo);
+/// How old a sample the window accepts instead of reading a new one: the widgets read once a
+/// second or so, and this is the half it shares with them.
+const MAX_AGE: Duration = Duration::from_millis(1000);
+
+/// The usage a snapshot holds.
+pub fn usage(s: &Snapshot) -> Usage {
+    let cpu = s.cpu.clone().unwrap_or_default();
+    let mem = s.memory.clone().unwrap_or_default();
     Usage {
-        cpu,
-        mem_used,
-        mem_total,
-        swap_used,
-        swap_total,
-        counters,
+        cpu: cpu.load,
+        mem_used: mem.used,
+        mem_total: mem.total,
+        swap_used: mem.swap_used,
+        swap_total: mem.swap_total,
+        counters: (cpu.counters.busy, cpu.counters.total),
     }
 }
 
-/// kB as GiB with one decimal (`3.2`).
-pub fn gib(kb: u64) -> String {
-    let g = kb as f64 / 1024.0 / 1024.0;
-    let s = format!("{g:.1}");
-    s.strip_suffix(".0").map(str::to_owned).unwrap_or(s)
+/// One sample, measured against what the shared sampler read last (`last` is only where that
+/// starts from: the bar's own counters from before).
+pub async fn sample(last: (u64, u64)) -> Usage {
+    let read = move || usage(&shared().sample_seeded(Want::usage(), MAX_AGE, Some(last)));
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) => h.spawn_blocking(read).await.unwrap_or_default(),
+        Err(_) => read(),
+    }
 }
 
 #[cfg(test)]
@@ -98,5 +62,41 @@ mod tests {
         assert_eq!(memory(mem), (10_000_000, 16_000_000, 3000, 4000));
         assert_eq!(gib(16_777_216), "16");
         assert_eq!(gib(3_355_443), "3.2");
+    }
+
+    #[test]
+    fn a_snapshot_is_a_usage() {
+        let mut snap = Snapshot::default();
+        assert_eq!(usage(&snap), Usage::default());
+        snap.cpu = Some(hecate_sysinfo::Cpu {
+            load: 0.25,
+            counters: hecate_sysinfo::CpuTimes { busy: 5, total: 20 },
+            ..Default::default()
+        });
+        snap.memory = Some(hecate_sysinfo::Memory {
+            total: 100,
+            used: 40,
+            swap_total: 10,
+            swap_used: 1,
+            ..Default::default()
+        });
+        assert_eq!(
+            usage(&snap),
+            Usage {
+                cpu: 0.25,
+                mem_used: 40,
+                mem_total: 100,
+                swap_used: 1,
+                swap_total: 10,
+                counters: (5, 20)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn samples_this_machine() {
+        let u = sample((0, 0)).await;
+        assert!(u.mem_total > 0);
+        assert!((0.0..=1.0).contains(&u.cpu));
     }
 }

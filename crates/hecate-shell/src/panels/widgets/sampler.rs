@@ -1,11 +1,11 @@
-//! The system widgets' sampling (meters, network, disks). It runs as its own stream and sends a
+//! The system widgets' sampling (meters, network, disks), read from `hecate-sysinfo`. It runs as its own stream and sends a
 //! reading only when it changes what those widgets draw: every message redraws the whole desk,
 //! so an idle machine should not wake it every few seconds.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use haiiro_iced::iced;
+use hecate_sysinfo::{Snapshot, Want, shared};
 
 use super::sources::{self, Disk, Sample};
 use super::time::Ms;
@@ -139,24 +139,60 @@ fn look(r: &Reading, probe: &Probe) -> Look {
     Look { meters, net, disks }
 }
 
-/// Samples every `probe.ms`, `df` every tenth time (and the first), and sends what changed.
+/// The widgets' numbers out of a snapshot of the shared sampler.
+fn sample_of(snap: &Snapshot, disks: bool) -> Sample {
+    Sample {
+        usage: crate::panels::bar::resources::usage(snap),
+        // the first GPU that says how busy it is: an iGPU that doesn't doesn't hide a dGPU that does
+        gpu: snap.gpus.iter().find_map(|g| g.busy),
+        net: snap
+            .main_iface()
+            .map(|i| (i.name.clone(), i.rx_total, i.tx_total)),
+        at: snap.at_ms as Ms,
+        disks: disks.then(|| {
+            snap.mounts
+                .iter()
+                .map(|m| Disk {
+                    mount: m.path.clone(),
+                    total: m.total,
+                    used: m.used,
+                    fraction: m.fraction(),
+                })
+                .collect()
+        }),
+    }
+}
+
+/// One reading from the shared sampler, which the bar's resources window reads from too: a
+/// snapshot younger than half the interval is the one the bar just took, and is used again.
+async fn read(last: (u64, u64), disks: bool, ms: u64) -> Sample {
+    let want = Want {
+        mounts: disks,
+        ..Want::meters()
+    };
+    let max_age = Duration::from_millis(ms / 2);
+    let job = move || sample_of(&shared().sample_seeded(want, max_age, Some(last)), disks);
+    tokio::task::spawn_blocking(job).await.unwrap_or_default()
+}
+
+/// Samples every `probe.ms`, the file systems every tenth time (and the first), and sends what
+/// changed.
 pub fn run(probe: &Probe) -> impl futures::Stream<Item = Reading> + use<> {
     let probe = *probe;
     iced::stream::channel(
         1,
         async move |mut out: futures::channel::mpsc::Sender<Reading>| {
             use futures::SinkExt;
-            let gpu: Option<PathBuf> = tokio::task::spawn_blocking(sources::gpu_file)
-                .await
-                .ok()
-                .flatten();
             let mut sampler = Sampler::default();
             let mut n = 0u64;
+            let mut seen: Option<Ms> = None;
             loop {
                 let disks = probe.disks && n.is_multiple_of(10);
                 n += 1;
-                let s = sources::sample(sampler.counters, disks, gpu.clone()).await;
-                if let Some(r) = sampler.take(s, &probe)
+                let s = read(sampler.counters, disks, probe.ms).await;
+                // the same snapshot twice (the bar read none between) would show a rate of zero
+                if seen.replace(s.at) != Some(s.at)
+                    && let Some(r) = sampler.take(s, &probe)
                     && out.send(r).await.is_err()
                 {
                     return;

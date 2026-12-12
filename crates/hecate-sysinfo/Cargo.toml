@@ -1,0 +1,15 @@
+[package]
+name = "hecate-sysinfo"
+description = "One sampler for the bar's resources window, the meters widgets and the Wisp process monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc = "0.2"
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

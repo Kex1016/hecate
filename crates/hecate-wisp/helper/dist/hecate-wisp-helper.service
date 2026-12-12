@@ -1,0 +1,26 @@
+# The unit the bus service file names. `@bin@` is the helper's store path.
+[Unit]
+Description=Wisp's privileged helper
+Documentation=https://github.com/Kex1016/hecate
+
+[Service]
+Type=dbus
+BusName=org.hecate.WispHelper
+ExecStart=@bin@/hecate-wisp-helper
+# It signals and renices processes, and asks systemd to stop units: nothing else.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# CAP_KILL for signals, CAP_SYS_NICE for nice and I/O priority
+CapabilityBoundingSet=CAP_KILL CAP_SYS_NICE
+AmbientCapabilities=CAP_KILL CAP_SYS_NICE

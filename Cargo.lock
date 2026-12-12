@@ -3456,6 +3456,7 @@ dependencies = [
  "haiiro-iced",
  "hecate-ipc",
  "hecate-preview",
+ "hecate-sysinfo",
  "iced",
  "iced_exwlshell",
  "image",
@@ -3477,6 +3478,28 @@ dependencies = [
  "wayland-protocols",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "hecate-sysinfo"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "hecate-wisp-helper"
+version = "1.0.0"
+dependencies = [
+ "hecate-sysinfo",
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
