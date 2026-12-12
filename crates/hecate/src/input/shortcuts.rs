@@ -64,6 +64,20 @@ fn stands_alone(sym: Keysym) -> bool {
         || smithay::input::keyboard::xkb::keysym_get_name(sym).starts_with("XF86")
 }
 
+/// Keys that lock, sleep or power off the machine: kept for the session whether or not the
+/// config binds them, so an app can never take the person's "lock now" key (X1 #7).
+const RESERVED: &[u32] = &[
+    keysyms::KEY_XF86ScreenSaver,
+    keysyms::KEY_XF86Sleep,
+    keysyms::KEY_XF86Suspend,
+    keysyms::KEY_XF86Hibernate,
+    keysyms::KEY_XF86PowerOff,
+    keysyms::KEY_XF86PowerDown,
+    keysyms::KEY_XF86Standby,
+    keysyms::KEY_XF86LogOff,
+    keysyms::KEY_XF86WakeUp,
+];
+
 /// Parse a combo a client asks for and check it may be a shortcut at all.
 pub fn check_combo(key: &str) -> Result<KeyCombo, String> {
     let combo: KeyCombo = key.parse().map_err(|e| format!("{e}"))?;
@@ -71,6 +85,12 @@ pub fn check_combo(key: &str) -> Result<KeyCombo, String> {
         Trigger::Keysym(sym) => sym,
         _ => return Err("only keyboard keys can be shortcuts".into()),
     };
+    if RESERVED.contains(&sym.raw()) {
+        return Err(format!(
+            "{} is kept for the session: lock, sleep and power keys can't be shortcuts",
+            smithay::input::keyboard::xkb::keysym_get_name(sym)
+        ));
+    }
     if sym.is_modifier_key() {
         return Err("a modifier key can't be a shortcut on its own".into());
     }
@@ -434,6 +454,15 @@ mod tests {
                 .contains("keyboard")
         );
         assert!(check_combo("Super").unwrap_err().contains("keyboard"));
+        for key in [
+            "XF86ScreenSaver",
+            "Ctrl+XF86Sleep",
+            "XF86PowerOff",
+            "Super+XF86Suspend",
+        ] {
+            let err = check_combo(key).unwrap_err();
+            assert!(err.contains("kept for the session"), "{key}: {err}");
+        }
         assert!(check_combo("Ctrl+Shift_L").unwrap_err().contains("modifier"));
         assert!(check_combo("Ctrl+nope").is_err());
     }
