@@ -153,6 +153,20 @@ pub const TARGETS: &[Target] = &[
         panel: Some("osd"),
         functions: &[f("trigger"), f("hide"), f("toggle")],
     },
+    // Crossroads' questions: the core routes them to panels by kind (`core::portal`).
+    Target {
+        name: "portal",
+        panel: None,
+        functions: &[
+            Function {
+                name: "ask",
+                args: &[("question", Str)],
+                returns: Some(Str),
+            },
+            fa("update", &[("id", Str), ("changes", Str)]),
+            fa("close", &[("id", Str)]),
+        ],
+    },
     Target {
         name: "quickPanel",
         panel: Some("quick"),

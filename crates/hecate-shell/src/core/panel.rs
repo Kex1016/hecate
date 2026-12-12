@@ -169,6 +169,30 @@ pub trait Panel: 'static {
     fn shortcut(&mut self, _name: &str, _pressed: bool, _ctx: &Ctx) -> Task<Self::Message> {
         Task::none()
     }
+
+    /// The kinds of portal question it draws (`portal ask`, see [`super::portal`]).
+    fn portal_kinds(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// A portal question to show now: its JSON (with `id` and `kind`). Answer it later with
+    /// [`super::portal::answer`]. The core hands a panel one question at a time, never while
+    /// the session is locked.
+    fn portal_ask(&mut self, _id: &str, _question: &serde_json::Value, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    /// The asker changed the question it holds (`portal update`): `changes` are the fields
+    /// that changed.
+    fn portal_update(&mut self, _id: &str, _changes: &serde_json::Value, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    /// The question it holds is over without the person (the asker closed it, or left): drop
+    /// the dialog, don't answer.
+    fn portal_close(&mut self, _id: &str, _ctx: &Ctx) -> Task<Self::Message> {
+        Task::none()
+    }
 }
 
 /// A panel message with its type erased, so every panel shares the app's message type.
@@ -232,6 +256,10 @@ pub trait Erased {
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<AnyMessage>;
     fn shortcuts(&self) -> &'static [&'static str];
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<AnyMessage>;
+    fn portal_kinds(&self) -> &'static [&'static str];
+    fn portal_ask(&mut self, id: &str, question: &serde_json::Value, ctx: &Ctx) -> Task<AnyMessage>;
+    fn portal_update(&mut self, id: &str, changes: &serde_json::Value, ctx: &Ctx) -> Task<AnyMessage>;
+    fn portal_close(&mut self, id: &str, ctx: &Ctx) -> Task<AnyMessage>;
 }
 
 impl<P: Panel> Erased for P {
@@ -301,6 +329,25 @@ impl<P: Panel> Erased for P {
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<AnyMessage> {
         crate::panels::common::as_panel(Panel::name(self), || Panel::shortcut(self, name, pressed, ctx))
+            .map(AnyMessage::new)
+    }
+
+    fn portal_kinds(&self) -> &'static [&'static str] {
+        Panel::portal_kinds(self)
+    }
+
+    fn portal_ask(&mut self, id: &str, question: &serde_json::Value, ctx: &Ctx) -> Task<AnyMessage> {
+        crate::panels::common::as_panel(Panel::name(self), || Panel::portal_ask(self, id, question, ctx))
+            .map(AnyMessage::new)
+    }
+
+    fn portal_update(&mut self, id: &str, changes: &serde_json::Value, ctx: &Ctx) -> Task<AnyMessage> {
+        crate::panels::common::as_panel(Panel::name(self), || Panel::portal_update(self, id, changes, ctx))
+            .map(AnyMessage::new)
+    }
+
+    fn portal_close(&mut self, id: &str, ctx: &Ctx) -> Task<AnyMessage> {
+        crate::panels::common::as_panel(Panel::name(self), || Panel::portal_close(self, id, ctx))
             .map(AnyMessage::new)
     }
 }
