@@ -197,6 +197,9 @@
           hecate-crossroads = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads;
           hecate-memento = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-memento;
           hecate-scribe = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scribe;
+          hecate-satchel = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-satchel;
+          hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
+          hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
