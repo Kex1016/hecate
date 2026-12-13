@@ -22,7 +22,7 @@ mod view;
 use std::path::{Path, PathBuf};
 
 use haiiro_iced::iced;
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{container, stack};
 use iced::{Element, Length, Subscription, Task, event};
 use serde_json::Value;
@@ -44,7 +44,10 @@ pub enum Message {
     No,
     /// Esc: closed without deciding.
     Cancel,
-    Key(Key, Modifiers, bool),
+    /// A key went down: key, modifiers, captured, physical key, repeat.
+    Key(Key, Modifiers, bool, Physical, bool),
+    /// A key went up.
+    KeyUp(Physical),
     /// access: a choice's new value.
     Choice(usize, String),
     /// app chooser: the cursor, `always`.
@@ -73,6 +76,8 @@ pub struct Portal {
     mapped: bool,
     /// Setting the wallpaper: the buttons wait.
     busy: bool,
+    /// Answers wait until the person can have read the dialog (X2 #1).
+    pub arm: crate::core::arm::Arm,
     /// Answers given, for the tests (the core's list is shared by every test).
     #[cfg(test)]
     pub sent: Vec<(String, Value)>,
@@ -94,6 +99,10 @@ impl Portal {
 
     fn decide(&mut self, yes: Option<bool>, ctx: &Ctx) -> Task<Message> {
         if !self.active || self.busy {
+            return Task::none();
+        }
+        // only a yes waits for the arm: cancelling or refusing is always safe
+        if yes == Some(true) && !self.arm.ready() {
             return Task::none();
         }
         let Some(q) = &self.shown else { return Task::none() };
@@ -120,7 +129,15 @@ impl Portal {
             Message::Yes => self.decide(Some(true), ctx),
             Message::No => self.decide(Some(false), ctx),
             Message::Cancel => self.decide(None, ctx),
-            Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::Key(key, mods, captured, physical, repeat) => {
+                // every key goes through the arm, so keys held from before are known
+                let armed = self.active && self.arm.press(&physical, repeat);
+                self.key(key, mods, captured, armed, ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.arm.release(&physical);
+                Task::none()
+            }
             Message::Closed => {
                 if !self.active {
                     self.mapped = false;
@@ -217,7 +234,8 @@ impl Portal {
         }
     }
 
-    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
+    /// `armed`: this press may answer (the dialog has been up long enough and the key is new).
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, armed: bool, ctx: &Ctx) -> Task<Message> {
         if !self.active || captured {
             return Task::none();
         }
@@ -273,7 +291,11 @@ impl Portal {
                     let i = s.cursor;
                     self.edit(Message::Unbind(i));
                 } else if ch == "y" {
-                    return self.decide(Some(true), ctx);
+                    return if armed {
+                        self.decide(Some(true), ctx)
+                    } else {
+                        Task::none()
+                    };
                 } else if ch == "n" || esc {
                     return self.decide(Some(false), ctx);
                 }
@@ -291,7 +313,11 @@ impl Portal {
                 } else if ch == "a" {
                     c.always = !c.always;
                 } else if enter || ch == "y" {
-                    return self.decide(Some(true), ctx);
+                    return if armed {
+                        self.decide(Some(true), ctx)
+                    } else {
+                        Task::none()
+                    };
                 } else if esc || ch == "n" {
                     return self.decide(None, ctx);
                 }
@@ -315,7 +341,11 @@ impl Portal {
             return Task::none();
         }
         if ch == "y" {
-            self.decide(Some(true), ctx)
+            if armed {
+                self.decide(Some(true), ctx)
+            } else {
+                Task::none()
+            }
         } else if ch == "n" {
             self.decide(Some(false), ctx)
         } else if esc {
@@ -349,6 +379,8 @@ impl Portal {
         self.active = true;
         self.mapped = true;
         self.busy = false;
+        // the router calls this when the dialog is shown, also for a question held behind the lock
+        self.arm.start();
         task
     }
 }
@@ -446,8 +478,21 @@ async fn set_wallpaper(w: question::Wallpaper, source: String) -> Result<(), Str
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
