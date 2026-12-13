@@ -10,6 +10,8 @@
 //! | `shortcuts` | global shortcuts an app wants | j k row, Enter then the chord, Del leave unbound, y bind, n none |
 //! | `background` | an app that keeps running with no window | y let it run, n close it, r remember, Esc |
 //! | `wallpaper` | an app that sets the wallpaper | y set it, n keep mine, d dither, s screen, Esc |
+//! | `remote_desktop` | a program that wants to drive this computer ([`remote`]) | j k row, space tick, s screen, r remember, y allow, n deny, Esc |
+//! | `input_capture` | a program that takes the input at a screen edge ([`remote`]) | y allow, n deny, Esc |
 //!
 //! Every dialog says who asks and for what, and never answers for the person: a click on the
 //! veil does nothing. The wallpaper is set here (copied into the wallpaper folder, then the
@@ -17,6 +19,7 @@
 
 pub mod chord;
 pub mod question;
+pub mod remote;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -64,6 +67,8 @@ pub enum Message {
     Dither(bool),
     Dithered(String, Result<String, String>),
     Applied(String, Result<(), String>),
+    /// remote: tick or untick a row (and put the cursor on it).
+    Tick(usize),
     Closed,
 }
 
@@ -111,6 +116,14 @@ impl Portal {
             Kind::Chooser(c) => question::chooser_answer(c, yes == Some(true)),
             Kind::Shortcuts(s) => question::shortcuts_answer(s, yes == Some(true)),
             Kind::Background(b) => question::background_answer(b, yes),
+            Kind::Remote(r) => {
+                // allowing nothing isn't an answer: tick something or deny
+                if yes == Some(true) && r.nothing() {
+                    return Task::none();
+                }
+                r.answer(yes == Some(true))
+            }
+            Kind::Capture(c) => c.answer(yes == Some(true)),
             Kind::Wallpaper(w) => {
                 if yes == Some(true) {
                     self.busy = true;
@@ -230,6 +243,8 @@ impl Portal {
                 }
             }
             (Kind::Wallpaper(w), Message::Dither(on)) => w.dither = on,
+            (Kind::Remote(r), Message::Tick(i)) => r.tick(i),
+            (Kind::Remote(r), Message::Remember(on)) => r.remember = on,
             _ => {}
         }
     }
@@ -333,6 +348,23 @@ impl Portal {
             }
             Kind::Wallpaper(w) if plain && ch == "s" => {
                 w.place = (w.place + 1) % (w.outputs.len() + 1);
+                return Task::none();
+            }
+            Kind::Remote(r) if plain && (down || up) => {
+                r.step(down);
+                return Task::none();
+            }
+            Kind::Remote(r) if plain && key == Key::Named(Named::Space) => {
+                let i = r.cursor;
+                r.tick(i);
+                return Task::none();
+            }
+            Kind::Remote(r) if plain && ch == "s" => {
+                r.next_screen();
+                return Task::none();
+            }
+            Kind::Remote(r) if plain && ch == "r" && r.persist > 0 => {
+                r.remember = !r.remember;
                 return Task::none();
             }
             _ => {}

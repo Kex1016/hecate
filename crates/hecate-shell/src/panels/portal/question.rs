@@ -126,6 +126,8 @@ pub enum Kind {
     Shortcuts(Shortcuts),
     Background(Background),
     Wallpaper(Wallpaper),
+    Remote(super::remote::Remote),
+    Capture(super::remote::Capture),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,7 +138,15 @@ pub struct Question {
 }
 
 /// The kinds this panel draws.
-pub const KINDS: &[&str] = &["access", "app_chooser", "shortcuts", "background", "wallpaper"];
+pub const KINDS: &[&str] = &[
+    "access",
+    "app_chooser",
+    "shortcuts",
+    "background",
+    "wallpaper",
+    "remote_desktop",
+    "input_capture",
+];
 
 fn apps(v: &Value) -> Vec<OpenApp> {
     v.as_array()
@@ -262,6 +272,8 @@ impl Question {
                 dithered: None,
                 error: String::new(),
             }),
+            "remote_desktop" => Kind::Remote(super::remote::Remote::read(q)),
+            "input_capture" => Kind::Capture(super::remote::Capture::read(q)),
             _ => return None,
         };
         Some(Question {
@@ -303,6 +315,8 @@ impl Question {
             Kind::Shortcuts(_) => format!("shortcuts: {} asks", self.app.name),
             Kind::Background(_) => format!("background: {}", self.app.name),
             Kind::Wallpaper(_) => format!("wallpaper: {} asks", self.app.name),
+            Kind::Remote(_) => format!("remote: {} asks", self.app.name),
+            Kind::Capture(_) => format!("input: {} asks", self.app.name),
         }
     }
 }

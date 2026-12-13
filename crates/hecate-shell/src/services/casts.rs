@@ -24,6 +24,53 @@ pub struct Cast {
     pub app_id: String,
     pub app_name: String,
     pub sources: Vec<Source>,
+    /// A RemoteDesktop or InputCapture session: what it controls (the gold dot).
+    pub control: Option<Control>,
+}
+
+/// What a remote session may drive (`control` in `List`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Control {
+    /// It takes the input at a screen edge (InputCapture), rather than driving this desktop.
+    pub capture: bool,
+    pub keyboard: bool,
+    pub pointer: bool,
+    pub touch: bool,
+    pub clipboard: bool,
+    /// InputCapture: it has the input right now.
+    pub active: bool,
+}
+
+impl Control {
+    fn read(v: &Value) -> Option<Control> {
+        let kind = v.get("kind")?.as_str()?;
+        let b = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+        Some(Control {
+            capture: kind == "capture",
+            keyboard: b("keyboard"),
+            pointer: b("pointer"),
+            touch: b("touch"),
+            clipboard: b("clipboard"),
+            active: b("active"),
+        })
+    }
+
+    /// "keyboard and pointer", "keyboard, pointer and touch".
+    pub fn devices(&self) -> String {
+        let all: Vec<&str> = [
+            (self.keyboard, "keyboard"),
+            (self.pointer, "pointer"),
+            (self.touch, "touch"),
+        ]
+        .into_iter()
+        .filter_map(|(on, w)| on.then_some(w))
+        .collect();
+        match all.as_slice() {
+            [] => "nothing".into(),
+            [one] => (*one).into(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -73,6 +120,7 @@ pub fn parse(json: &str) -> Vec<Cast> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            control: c.get("control").and_then(Control::read),
         })
         .filter(|c| !c.session.is_empty())
         .collect()
