@@ -40,6 +40,8 @@ pub enum Action {
     Session,
     Lock,
     Settings,
+    /// The on-screen keyboard, typing into the focused program (W2).
+    Keyboard,
     /// Steam (gamescope).
     Steam,
     /// `shell:<target> <function> [args]`.
@@ -70,6 +72,7 @@ pub const NAMES: &[&str] = &[
     "session",
     "lock",
     "settings",
+    "keyboard",
     "steam",
 ];
 
@@ -111,6 +114,7 @@ pub fn parse(s: &str) -> Option<Action> {
         "session" => Action::Session,
         "lock" => Action::Lock,
         "settings" => Action::Settings,
+        "keyboard" | "osk" => Action::Keyboard,
         "steam" => Action::Steam,
         _ => return None,
     })
@@ -137,6 +141,7 @@ pub fn label(a: &Action) -> String {
         Action::Session => "session".into(),
         Action::Lock => "lock".into(),
         Action::Settings => "settings".into(),
+        Action::Keyboard => "keyboard".into(),
         Action::Steam => "steam (gamescope)".into(),
         Action::Shell(c) => format!("{} {}", c.target, c.function),
         Action::Hecate(a) => a.clone(),
@@ -255,6 +260,7 @@ pub fn run(action: &Action, config: &Config, output: Option<&str>) {
         Action::Session => shell_call(Call::new("session", "open", &[])),
         Action::Lock => shell_call(Call::new("lock", "activate", &[])),
         Action::Settings => shell_call(Call::new("settings", "open", &[])),
+        Action::Keyboard => shell_call(Call::new("osk", "toggle", &[])),
         Action::Steam => apps::spawn(&["hecate-steam".into()]),
         Action::Shell(call) => shell_call(call.clone()),
         Action::Hecate(a) => {

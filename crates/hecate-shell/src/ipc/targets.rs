@@ -179,6 +179,12 @@ pub const TARGETS: &[Target] = &[
         functions: &[f("trigger"), f("hide"), f("toggle")],
     },
     // Crossroads' questions: the core routes them to panels by kind (`core::portal`).
+    // the pad's on-screen keyboard for other programs (W2)
+    Target {
+        name: "osk",
+        panel: Some("osk"),
+        functions: OPEN_CLOSE,
+    },
     Target {
         name: "portal",
         panel: None,

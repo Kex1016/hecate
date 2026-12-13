@@ -5,6 +5,7 @@ pub mod bar;
 pub mod claude;
 pub mod notify;
 pub mod osd;
+pub mod osk;
 pub mod pad;
 pub mod quick;
 
@@ -73,5 +74,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(gamepad::home::PadHome::default()),
         Box::new(gamepad::square::PadSquare::default()),
         Box::new(gamepad::menu::ShellMenu::default()),
+        Box::new(osk::Osk::default()),
     ]
 }

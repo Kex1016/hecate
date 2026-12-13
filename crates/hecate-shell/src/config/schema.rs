@@ -658,6 +658,7 @@ section! {
             ("View+Menu+Up", "volume +5"),
             ("View+Menu+Down", "volume -5"),
             ("View+Menu+Y", "mic-mute"),
+            ("View+Menu+X", "keyboard"),
         ]
         .into_iter()
         .map(|(k, v)| (s(k), s(v)))

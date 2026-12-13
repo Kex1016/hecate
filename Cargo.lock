@@ -3630,6 +3630,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "x25519-dalek",
  "zbus",
  "zeroize",
