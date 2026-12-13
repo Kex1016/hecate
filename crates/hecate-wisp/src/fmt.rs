@@ -42,7 +42,11 @@ pub fn size(bytes: f64) -> String {
     if i == 0 {
         return format!("{v:.0} B");
     }
-    let s = if v < 9.95 { format!("{v:.1}") } else { format!("{v:.0}") };
+    let s = if v < 9.95 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.0}")
+    };
     format!("{} {}", s.strip_suffix(".0").unwrap_or(&s), UNITS[i])
 }
 
@@ -53,7 +57,11 @@ pub fn kib(kib: u64) -> String {
 
 /// A disk rate in a table: `210 M/s`, or `0`.
 pub fn rate_short(bps: f64) -> String {
-    if bps < 512. { "0".into() } else { format!("{}/s", size(bps)) }
+    if bps < 512. {
+        "0".into()
+    } else {
+        format!("{}/s", size(bps))
+    }
 }
 
 /// A network rate: `4.2 MiB/s`, `310 KiB/s`.
@@ -64,7 +72,11 @@ pub fn rate_long(bps: f64) -> String {
         v /= 1024.;
         i += 1;
     }
-    let s = if i == 0 || v >= 9.95 { format!("{v:.0}") } else { format!("{v:.1}") };
+    let s = if i == 0 || v >= 9.95 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    };
     format!("{} {}/s", s.strip_suffix(".0").unwrap_or(&s), UNITS[i])
 }
 
@@ -87,7 +99,11 @@ pub fn ghz(mhz: u32) -> String {
 pub fn uptime(seconds: f64) -> String {
     let s = seconds.max(0.) as u64;
     let (d, h, m) = (s / 86_400, s / 3600 % 24, s / 60 % 60);
-    if d > 0 { format!("{d} d {h:02}:{m:02}") } else { format!("{h:02}:{m:02}") }
+    if d > 0 {
+        format!("{d} d {h:02}:{m:02}")
+    } else {
+        format!("{h:02}:{m:02}")
+    }
 }
 
 /// How long ago: `1 h 32 min`, `5 min`, `12 s`.

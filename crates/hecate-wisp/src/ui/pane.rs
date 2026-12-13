@@ -32,7 +32,10 @@ fn heading<'a>(words: &str) -> Element<'a, Message> {
 fn kv<'a>(key: &str, value: Vec<Seg>, cap: Option<&str>) -> Element<'a, Message> {
     let mut segs = vec![seg(fmt::pad(key, 12), Ink::Muted)];
     segs.extend(value);
-    let mut r = IRow::new().spacing(6.).align_y(Alignment::Center).push(code(segs));
+    let mut r = IRow::new()
+        .spacing(6.)
+        .align_y(Alignment::Center)
+        .push(code(segs));
     if let Some(c) = cap {
         r = r.push(keycap(c.to_owned()));
     }
@@ -51,7 +54,10 @@ fn start_unix(start_time: u64) -> Option<f64> {
         .next()?
         .parse()
         .ok()?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
     // SAFETY: sysconf is a plain query.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
     Some(now - up + start_time as f64 / hz)
@@ -63,7 +69,11 @@ fn clock(unix: f64) -> String {
     // SAFETY: localtime_r writes into the struct we give it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ok = !unsafe { libc::localtime_r(&t, &mut tm) }.is_null();
-    if ok { format!("{:02}:{:02}", tm.tm_hour, tm.tm_min) } else { String::new() }
+    if ok {
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    } else {
+        String::new()
+    }
 }
 
 impl App {
@@ -71,10 +81,15 @@ impl App {
         let body: Element<'_, Message> = match self.current() {
             Some(Line::Proc(r)) => self.proc_pane(&self.procs()[r.index]),
             Some(Line::Group(g)) => self.unit_pane(g),
-            None => container(text(Role::Code, "nothing selected").ink(Ink::Muted)).padding(PAD).into(),
+            None => container(text(Role::Code, "nothing selected").ink(Ink::Muted))
+                .padding(PAD)
+                .into(),
         };
         fill(
-            container(body).padding(Padding::from([PAD, PAD])).width(PANE).height(Length::Fill),
+            container(body)
+                .padding(Padding::from([PAD, PAD]))
+                .width(PANE)
+                .height(Length::Fill),
             Ink::Base,
         )
         .width(PANE)
@@ -111,7 +126,10 @@ impl App {
         c = c.push(kv(
             "parent",
             match parent {
-                Some(q) => vec![seg(q.name.clone(), Ink::Text), seg(format!(" {}", q.pid), Ink::Subtle)],
+                Some(q) => vec![
+                    seg(q.name.clone(), Ink::Text),
+                    seg(format!(" {}", q.pid), Ink::Subtle),
+                ],
                 None => val(p.ppid.to_string(), Ink::Subtle),
             },
             None,
@@ -131,7 +149,10 @@ impl App {
             "cpu",
             vec![
                 seg(format!("{}%", fmt::share(p.cpu)), fmt::tone(p.cpu)),
-                seg(format!(" · {} threads · {cpu_time} of cpu", p.threads), Ink::Muted),
+                seg(
+                    format!(" · {} threads · {cpu_time} of cpu", p.threads),
+                    Ink::Muted,
+                ),
             ],
             None,
         ));
@@ -164,7 +185,10 @@ impl App {
         let files = fetched.map(|f| f.details.files.len());
         let mut disk = vec![];
         match io {
-            Some((r, w)) => disk.push(seg(format!("r {} · w {}", fmt::rate_short(r), fmt::rate_short(w)), Ink::Text)),
+            Some((r, w)) => disk.push(seg(
+                format!("r {} · w {}", fmt::rate_short(r), fmt::rate_short(w)),
+                Ink::Text,
+            )),
             None => disk.push(seg("not readable", Ink::Muted)),
         }
         if let Some(n) = files {
@@ -175,7 +199,10 @@ impl App {
         c = c.push(heading("priority"));
         c = c.push(kv(
             "nice",
-            vec![seg(p.nice.to_string(), if p.nice < 0 { Ink::Gold } else { Ink::Text })],
+            vec![seg(
+                p.nice.to_string(),
+                if p.nice < 0 { Ink::Gold } else { Ink::Text },
+            )],
             Some("n"),
         ));
         c = c.push(kv(
@@ -187,7 +214,13 @@ impl App {
             Some("i"),
         ));
         let limits = fetched
-            .map(|f| f.details.limits.iter().filter(|(_, v)| v != "max" && v != "100").collect::<Vec<_>>())
+            .map(|f| {
+                f.details
+                    .limits
+                    .iter()
+                    .filter(|(_, v)| v != "max" && v != "100")
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         c = c.push(kv(
             "limits",
@@ -288,15 +321,30 @@ impl App {
         .spacing(2);
         c = c.push(heading("what it takes"));
         c = c.push(kv("processes", val(g.procs.to_string(), Ink::Text), None));
-        c = c.push(kv("cpu", val(format!("{}%", fmt::share(g.cpu)), fmt::tone(g.cpu)), None));
+        c = c.push(kv(
+            "cpu",
+            val(format!("{}%", fmt::share(g.cpu)), fmt::tone(g.cpu)),
+            None,
+        ));
         c = c.push(kv("memory", val(fmt::kib(g.rss), Ink::Text), None));
         if g.gpu > 0. {
-            c = c.push(kv("gpu", val(format!("{:.0}% · {} vram", g.gpu * 100., fmt::kib(g.vram)), Ink::Text), None));
+            c = c.push(kv(
+                "gpu",
+                val(
+                    format!("{:.0}% · {} vram", g.gpu * 100., fmt::kib(g.vram)),
+                    Ink::Text,
+                ),
+                None,
+            ));
         }
         c = c.push(kv("disk", val(fmt::rate_short(g.io), Ink::Text), None));
         if let Some(u) = &g.unit {
             c = c.push(heading("where it runs"));
-            c = c.push(kv("cgroup", val(fmt::fit(&u.cgroup, room() - 10), Ink::Foam), None));
+            c = c.push(kv(
+                "cgroup",
+                val(fmt::fit(&u.cgroup, room() - 10), Ink::Foam),
+                None,
+            ));
         }
         c = c.push(heading("act on it"));
         c = c.push(kv("signal", val("every process of it", Ink::Muted), Some("K")));

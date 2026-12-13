@@ -53,7 +53,9 @@ pub enum Command {
     Priority,
     StopUnit,
     /// Opens the unit (`--toggle` closes it when open).
-    Open { toggle: bool },
+    Open {
+        toggle: bool,
+    },
     Close,
     Mark,
     Boxes,
@@ -89,7 +91,11 @@ impl Command {
         Ok(match a.name.as_str() {
             "quit" => Command::Quit,
             "escape" => Command::Escape,
-            "arrow" => Command::Arrow(a.arg(0).and_then(step).ok_or_else(|| bad("arrow takes rows, a percentage, top or bottom"))?),
+            "arrow" => Command::Arrow(
+                a.arg(0)
+                    .and_then(step)
+                    .ok_or_else(|| bad("arrow takes rows, a percentage, top or bottom"))?,
+            ),
             "tab" => {
                 if a.flag("next") {
                     Command::Tab(None)
@@ -125,7 +131,9 @@ impl Command {
             }
             "signal" => match a.arg(0) {
                 None => Command::Signal(None),
-                Some(s) => Command::Signal(Some(Signal::parse(s).ok_or_else(|| bad("not a signal Wisp offers"))?)),
+                Some(s) => Command::Signal(Some(
+                    Signal::parse(s).ok_or_else(|| bad("not a signal Wisp offers"))?,
+                )),
             },
             "nice" => Command::Nice,
             "io" => Command::Io,

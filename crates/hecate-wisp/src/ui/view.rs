@@ -130,8 +130,14 @@ impl App {
             Page::Overview => (
                 "NOR".into(),
                 vec![
-                    seg(format!("every {} s", self.config.interval.clamp(0.5, 10.)), Ink::Text),
-                    seg("  gold from 70%, love from 90%, as in the bar's meters", Ink::Muted),
+                    seg(
+                        format!("every {} s", self.config.interval.clamp(0.5, 10.)),
+                        Ink::Text,
+                    ),
+                    seg(
+                        "  gold from 70%, love from 90%, as in the bar's meters",
+                        Ink::Muted,
+                    ),
                 ],
             ),
             Page::Processes => {
@@ -166,7 +172,11 @@ impl App {
             left = vec![seg(fmt::fit(d, 90), Ink::Gold)];
         }
         let hints: Vec<Element<'_, Message>> = match self.page {
-            Page::Overview => vec![hint("b", "hide a box"), hint("g", "game overlay"), hint("~", "keys")],
+            Page::Overview => vec![
+                hint("b", "hide a box"),
+                hint("g", "game overlay"),
+                hint("~", "keys"),
+            ],
             Page::Processes => vec![
                 hint("t", "list / tree / by unit"),
                 hint("/", "filter"),
@@ -195,10 +205,13 @@ impl App {
         if let Some(p) = position {
             r = r.push(text(Role::Code, p).ink(Ink::Subtle));
         }
-        fill(container(r).padding(Padding::from([0., PAD])).center_y(STATUS), Ink::Surface)
-            .width(Length::Fill)
-            .height(STATUS)
-            .into()
+        fill(
+            container(r).padding(Padding::from([0., PAD])).center_y(STATUS),
+            Ink::Surface,
+        )
+        .width(Length::Fill)
+        .height(STATUS)
+        .into()
     }
 
     fn prompt_view<'a>(&'a self, p: &'a Prompt) -> Element<'a, Message> {
@@ -230,7 +243,10 @@ impl App {
                 ];
                 if *privileged {
                     v.push(seg("  as root", Ink::Gold));
-                    v.push(seg("  raising priority and other users' processes ask for your password", Ink::Muted));
+                    v.push(seg(
+                        "  raising priority and other users' processes ask for your password",
+                        Ink::Muted,
+                    ));
                 } else {
                     v.push(seg("  -20 to 19, lower runs first", Ink::Muted));
                 }
@@ -285,9 +301,12 @@ impl App {
             rule(tone),
             fill(
                 container(
-                    row![container(rich_role::<Message>(Role::Code, segs)).width(Length::Fill), hints]
-                        .align_y(Alignment::Center)
-                        .spacing(12.),
+                    row![
+                        container(rich_role::<Message>(Role::Code, segs)).width(Length::Fill),
+                        hints
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(12.),
                 )
                 .padding(Padding::from([0., PAD]))
                 .center_y(STATUS),
@@ -312,7 +331,8 @@ impl App {
         let total = (room / ch()).floor().max(40.) as usize;
         let by_unit = self.layout.mode == Mode::Unit;
         let unit = if by_unit { 0 } else { 22 };
-        let fixed = 2 + 7 + 1 + 1 + 9 + 1 + 6 + 1 + 7 + 1 + 5 + 1 + 9 + 1 + 4 + if unit > 0 { unit + 1 } else { 0 };
+        let fixed =
+            2 + 7 + 1 + 1 + 9 + 1 + 6 + 1 + 7 + 1 + 5 + 1 + 9 + 1 + 4 + if unit > 0 { unit + 1 } else { 0 };
         Widths {
             name: total.saturating_sub(fixed).max(12),
             unit,
@@ -322,9 +342,17 @@ impl App {
     fn head_row(&self, w: &Widths) -> Element<'_, Message> {
         let col = |c: Column, n: usize, right: bool| {
             let on = self.layout.sort == c;
-            let arrow = if on { if self.layout.desc { " ↓" } else { " ↑" } } else { "" };
+            let arrow = if on {
+                if self.layout.desc { " ↓" } else { " ↑" }
+            } else {
+                ""
+            };
             let label = format!("{}{arrow}", c.word().to_uppercase());
-            let s = if right { fmt::pad_left(&label, n) } else { fmt::pad(&label, n) };
+            let s = if right {
+                fmt::pad_left(&label, n)
+            } else {
+                fmt::pad(&label, n)
+            };
             seg(s, if on { Ink::Text } else { Ink::InkMuted })
         };
         let mut segs = vec![
@@ -351,7 +379,9 @@ impl App {
             segs.push(col(c, n, right));
         }
         column![
-            container(code(segs)).padding(Padding::from([3., PAD])).height(HEAD_ROW),
+            container(code(segs))
+                .padding(Padding::from([3., PAD]))
+                .height(HEAD_ROW),
             rule(Ink::InkHairline),
         ]
         .into()
@@ -402,14 +432,22 @@ impl App {
         let arrow = if g.open { "▼ " } else { "▶ " };
         let mut name = vec![seg(arrow, Ink::Gold)];
         let unit_ink = if root { Ink::Gold } else { Ink::Foam };
-        let count = if g.open { String::new() } else { format!(" {}", g.procs) };
+        let count = if g.open {
+            String::new()
+        } else {
+            format!(" {}", g.procs)
+        };
         let room = w.name + if w.unit > 0 { 1 + w.unit } else { 0 };
         let shown = fmt::fit(&g.name, room.saturating_sub(2 + count.len()));
         let used = 2 + haiiro_iced::text::cells(&shown) + count.len();
         name.push(seg(shown, unit_ink));
         name.push(seg(count, Ink::Muted));
         name.push(seg(" ".repeat(room.saturating_sub(used)), Ink::Muted));
-        let mut segs = vec![seg("  ", Ink::Muted), seg(fmt::pad_left("", 7), Ink::Subtle), seg(" ", Ink::Muted)];
+        let mut segs = vec![
+            seg("  ", Ink::Muted),
+            seg(fmt::pad_left("", 7), Ink::Subtle),
+            seg(" ", Ink::Muted),
+        ];
         segs.extend(name);
         segs.extend(self.number_segs(
             &user,
@@ -434,7 +472,10 @@ impl App {
         io: Option<f64>,
         nice: Option<i32>,
     ) -> Vec<Seg> {
-        let gpu_text = gpu.filter(|g| *g >= 0.005).map(|g| format!("{:.0}", g * 100.)).unwrap_or_default();
+        let gpu_text = gpu
+            .filter(|g| *g >= 0.005)
+            .map(|g| format!("{:.0}", g * 100.))
+            .unwrap_or_default();
         let gpu_ink = fmt::tone(gpu.unwrap_or(0.));
         let io_text = io.map(fmt::rate_short).filter(|t| t != "0").unwrap_or_default();
         let nice_text = nice.map(|n| n.to_string()).unwrap_or_default();
@@ -452,7 +493,11 @@ impl App {
             seg(" ", Ink::Muted),
             seg(
                 fmt::pad_left(&nice_text, 4),
-                if nice.is_some_and(|n| n < 0) { Ink::Gold } else { Ink::Subtle },
+                if nice.is_some_and(|n| n < 0) {
+                    Ink::Gold
+                } else {
+                    Ink::Subtle
+                },
             ),
         ]
     }
@@ -468,7 +513,9 @@ impl App {
             };
             let on = i == self.cursor.index;
             let el = fill(
-                container(code(segs)).padding(Padding::from([1., PAD])).height(ROW),
+                container(code(segs))
+                    .padding(Padding::from([1., PAD]))
+                    .height(ROW),
                 if on { Ink::Overlay } else { Ink::Base },
             )
             .width(Length::Fill);
@@ -476,21 +523,27 @@ impl App {
         }
         if self.lines.is_empty() {
             list = list.push(
-                container(text(Role::Code, "nothing matches").ink(Ink::Muted)).padding(Padding::from([8., PAD])),
+                container(text(Role::Code, "nothing matches").ink(Ink::Muted))
+                    .padding(Padding::from([8., PAD])),
             );
         }
         let table = column![self.head_row(&w), list].width(Length::Fill);
-        let mut body = IRow::new().push(container(table).width(Length::Fill).height(Length::Fill).padding(Padding {
-            top: 0.,
-            ..Padding::ZERO
-        }));
+        let mut body = IRow::new().push(container(table).width(Length::Fill).height(Length::Fill).padding(
+            Padding {
+                top: 0.,
+                ..Padding::ZERO
+            },
+        ));
         if self.pane_width() > 0. {
             body = body.push(vrule()).push(self.pane_view());
         }
         let body: Element<'_, Message> = body.height(Length::Fill).into();
         match &self.menu {
             Some(m) => {
-                let y = HEADER + HEAD_ROW + 8. + (self.cursor.index.saturating_sub(self.cursor.top) as f32 + 1.) * ROW;
+                let y = HEADER
+                    + HEAD_ROW
+                    + 8.
+                    + (self.cursor.index.saturating_sub(self.cursor.top) as f32 + 1.) * ROW;
                 let y = y.min((self.size.height - 320.).max(HEADER));
                 let x = 12. * ch() + 2. * PAD;
                 stack![
@@ -520,10 +573,7 @@ impl App {
             } else {
                 label.push(seg(if on { "» " } else { "  " }, Ink::Rose));
             }
-            label.push(seg(
-                it.label.clone(),
-                if it.love { Ink::Love } else { Ink::Text },
-            ));
+            label.push(seg(it.label.clone(), if it.love { Ink::Love } else { Ink::Text }));
             if !it.meta.is_empty() {
                 label.push(seg(format!(" {}", it.meta), Ink::Muted));
             }
@@ -531,24 +581,28 @@ impl App {
             for (k, _) in &it.keys {
                 caps = caps.push(keycap(k.to_string()));
             }
-            let line = row![container(rich_role::<Message>(Role::Code, label)).width(Length::Fill), caps]
-                .align_y(Alignment::Center)
-                .spacing(24.);
+            let line = row![
+                container(rich_role::<Message>(Role::Code, label)).width(Length::Fill),
+                caps
+            ]
+            .align_y(Alignment::Center)
+            .spacing(24.);
             items = items.push(
                 fill(
-                    container(line).padding(Padding::from([3., 8.])).width(Length::Fill),
+                    container(line)
+                        .padding(Padding::from([3., 8.]))
+                        .width(Length::Fill),
                     if on { Ink::Overlay } else { Ink::Surface },
                 )
                 .width(Length::Fill),
             );
         }
         let width = 640.;
-        container(
-            column![
-                container(text(Role::Label, m.title.to_uppercase()).ink(Ink::InkMuted)).padding(Padding::from([6., 8.])),
-                items
-            ],
-        )
+        container(column![
+            container(text(Role::Label, m.title.to_uppercase()).ink(Ink::InkMuted))
+                .padding(Padding::from([6., 8.])),
+            items
+        ])
         .width(width)
         .style(|_| container::Style {
             background: Some(Background::Color(Ink::Surface.color())),
@@ -578,7 +632,11 @@ impl App {
         let frame = haiiro_iced::frame::<Message>("wisp: keys")
             .padding(Padding::from([16., 20.]))
             .gap(10.)
-            .push(row![col(&entries[..half]), Space::new().width(40.), col(&entries[half..])])
+            .push(row![
+                col(&entries[..half]),
+                Space::new().width(40.),
+                col(&entries[half..])
+            ])
             .foot(hint("~", "close"));
         container(frame).center(Length::Fill).into()
     }

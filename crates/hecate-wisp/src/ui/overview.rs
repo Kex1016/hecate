@@ -29,10 +29,25 @@ pub fn cpu_sensors(s: &Snapshot) -> (Option<f32>, Option<u32>, Option<f32>) {
         .iter()
         .filter(cpu_chip)
         .flat_map(|h| h.temps.iter())
-        .find(|t| ["Tctl", "Package", "CPU", "Tdie"].iter().any(|k| t.label.contains(k)))
-        .or_else(|| s.sensors.iter().filter(cpu_chip).flat_map(|h| h.temps.iter()).next())
+        .find(|t| {
+            ["Tctl", "Package", "CPU", "Tdie"]
+                .iter()
+                .any(|k| t.label.contains(k))
+        })
+        .or_else(|| {
+            s.sensors
+                .iter()
+                .filter(cpu_chip)
+                .flat_map(|h| h.temps.iter())
+                .next()
+        })
         .map(|t| t.celsius);
-    let fan = s.sensors.iter().flat_map(|h| h.fans.iter()).map(|f| f.rpm).find(|r| *r > 0);
+    let fan = s
+        .sensors
+        .iter()
+        .flat_map(|h| h.fans.iter())
+        .map(|f| f.rpm)
+        .find(|r| *r > 0);
     let power = s
         .sensors
         .iter()
@@ -49,10 +64,7 @@ fn gpu_temp(g: &Gpu) -> Option<f32> {
 }
 
 fn box_<'a>(title: &str, meta: Vec<Seg>, body: El<'a>) -> haiiro_iced::Frame<'a, Message> {
-    let head = row![
-        Space::new().width(Length::Fill),
-        container(code(meta)),
-    ];
+    let head = row![Space::new().width(Length::Fill), container(code(meta)),];
     frame(title)
         .padding(Padding::from([8., 10.]))
         .gap(6.)
@@ -70,7 +82,9 @@ fn labelled_w<'a>(name: &str, cells: usize, bar_el: El<'a>, value: Vec<Seg>, bar
     row![
         code(vec![seg(fmt::pad(name, cells), Ink::Muted)]),
         container(bar_el).width(bar_width),
-        container(code(value)).width(Length::Fill).align_right(Length::Fill),
+        container(code(value))
+            .width(Length::Fill)
+            .align_right(Length::Fill),
     ]
     .spacing(8.)
     .align_y(Alignment::Center)
@@ -80,36 +94,58 @@ fn labelled_w<'a>(name: &str, cells: usize, bar_el: El<'a>, value: Vec<Seg>, bar
 impl App {
     pub fn overview_view(&self) -> El<'_> {
         let l = &self.layout;
-        let mut page = column![].spacing(10.).padding(PAD).height(Length::Fill).width(Length::Fill);
+        let mut page = column![]
+            .spacing(10.)
+            .padding(PAD)
+            .height(Length::Fill)
+            .width(Length::Fill);
         let mut any = false;
         if l.shown("cpu") {
             any = true;
             page = page.push(self.cpu_box().height(Length::FillPortion(5)));
         }
         let mid: Vec<El<'_>> = [
-            l.shown("memory").then(|| self.memory_box().height(Length::Fill).into()),
+            l.shown("memory")
+                .then(|| self.memory_box().height(Length::Fill).into()),
             l.shown("gpu").then(|| self.gpu_box().height(Length::Fill).into()),
-            l.shown("network").then(|| self.network_box().height(Length::Fill).into()),
+            l.shown("network")
+                .then(|| self.network_box().height(Length::Fill).into()),
         ]
         .into_iter()
         .flatten()
         .collect();
         if !mid.is_empty() {
             any = true;
-            page = page.push(IRow::with_children(mid).spacing(10.).height(Length::FillPortion(5)));
+            page = page.push(
+                IRow::with_children(mid)
+                    .spacing(10.)
+                    .height(Length::FillPortion(5)),
+            );
         }
         let low: Vec<El<'_>> = [
-            l.shown("disks")
-                .then(|| self.disks_box().height(Length::Fill).width(Length::FillPortion(2)).into()),
-            l.shown("processes")
-                .then(|| self.top_box().height(Length::Fill).width(Length::FillPortion(3)).into()),
+            l.shown("disks").then(|| {
+                self.disks_box()
+                    .height(Length::Fill)
+                    .width(Length::FillPortion(2))
+                    .into()
+            }),
+            l.shown("processes").then(|| {
+                self.top_box()
+                    .height(Length::Fill)
+                    .width(Length::FillPortion(3))
+                    .into()
+            }),
         ]
         .into_iter()
         .flatten()
         .collect();
         if !low.is_empty() {
             any = true;
-            page = page.push(IRow::with_children(low).spacing(10.).height(Length::FillPortion(5)));
+            page = page.push(
+                IRow::with_children(low)
+                    .spacing(10.)
+                    .height(Length::FillPortion(5)),
+            );
         }
         if !any {
             page = page.push(text(Role::Body, "every box is hidden: b brings them back").ink(Ink::Muted));
@@ -151,7 +187,9 @@ impl App {
         ]
         .align_y(Alignment::Start);
         let values: Vec<f32> = self.history.cpu.iter().copied().collect();
-        let left = column![big, graph(values, 96., fmt::tone)].spacing(6.).width(Length::FillPortion(3));
+        let left = column![big, graph(values, 96., fmt::tone)]
+            .spacing(6.)
+            .width(Length::FillPortion(3));
         let per_row = if cpu.cores.len() > 16 { 4 } else { 2 };
         let mut grid = column![].spacing(6.);
         for chunk in cpu.cores.chunks(per_row) {
@@ -161,7 +199,10 @@ impl App {
                     row![
                         code(vec![seg(fmt::pad_left(&c.index.to_string(), 2), Ink::Subtle)]),
                         bar(c.load),
-                        code(vec![seg(fmt::pad_left(&fmt::percent(c.load), 4), fmt::tone(c.load))]),
+                        code(vec![seg(
+                            fmt::pad_left(&fmt::percent(c.load), 4),
+                            fmt::tone(c.load)
+                        )]),
                     ]
                     .spacing(8.)
                     .align_y(Alignment::Center)
@@ -173,7 +214,13 @@ impl App {
             }
             grid = grid.push(r);
         }
-        box_("cpu", meta, row![left, container(grid).width(Length::FillPortion(2))].spacing(24.).into())
+        box_(
+            "cpu",
+            meta,
+            row![left, container(grid).width(Length::FillPortion(2))]
+                .spacing(24.)
+                .into(),
+        )
     }
 
     fn memory_box(&self) -> haiiro_iced::Frame<'_, Message> {
@@ -189,7 +236,12 @@ impl App {
                 vec![seg(fmt::kib(m.used), fmt::tone(used))],
                 140.,
             ),
-            labelled("cache", bar_in(cache, Ink::Iris), vec![seg(fmt::kib(m.cached + m.buffers), Ink::Text)], 140.),
+            labelled(
+                "cache",
+                bar_in(cache, Ink::Iris),
+                vec![seg(fmt::kib(m.cached + m.buffers), Ink::Text)],
+                140.
+            ),
             labelled(
                 "swap",
                 bar(swap),
@@ -205,13 +257,22 @@ impl App {
             body = body.push(labelled(
                 "zram",
                 bar_in(z.original as f32 / z.disksize.max(1) as f32, Ink::Foam),
-                vec![seg(format!("{} → {}", fmt::kib(z.original), fmt::kib(z.compressed)), Ink::Text)],
+                vec![seg(
+                    format!("{} → {}", fmt::kib(z.original), fmt::kib(z.compressed)),
+                    Ink::Text,
+                )],
                 140.,
             ));
         }
         let values: Vec<f32> = self.history.mem.iter().copied().collect();
-        body = body.push(Space::new().height(Length::Fill)).push(graph_in(values, 44., Ink::Iris));
-        box_("memory", vec![seg(format!("{} total", fmt::kib(m.total)), Ink::Muted)], body.into())
+        body = body
+            .push(Space::new().height(Length::Fill))
+            .push(graph_in(values, 44., Ink::Iris));
+        box_(
+            "memory",
+            vec![seg(format!("{} total", fmt::kib(m.total)), Ink::Muted)],
+            body.into(),
+        )
     }
 
     fn gpu_box(&self) -> haiiro_iced::Frame<'_, Message> {
@@ -219,13 +280,22 @@ impl App {
             return box_("gpu", vec![], code(vec![seg("no gpu found", Ink::Muted)]));
         };
         let busy = g.busy.unwrap_or(0.);
-        let mut body = column![labelled("busy", bar(busy), vec![seg(fmt::percent(busy), fmt::tone(busy))], 140.)].spacing(6.);
+        let mut body = column![labelled(
+            "busy",
+            bar(busy),
+            vec![seg(fmt::percent(busy), fmt::tone(busy))],
+            140.
+        )]
+        .spacing(6.);
         if let (Some(u), Some(t)) = (g.vram_used, g.vram_total) {
             let f = u as f32 / t.max(1) as f32;
             body = body.push(labelled(
                 "vram",
                 bar(f),
-                vec![seg(format!("{} / {}", fmt::size(u as f64), fmt::size(t as f64)), Ink::Text)],
+                vec![seg(
+                    format!("{} / {}", fmt::size(u as f64), fmt::size(t as f64)),
+                    Ink::Text,
+                )],
                 140.,
             ));
         }
@@ -245,10 +315,16 @@ impl App {
         if !line.is_empty() {
             body = body.push(code(line));
         }
-        let mut by_gpu: Vec<&hecate_sysinfo::Process> =
-            self.procs().iter().filter(|p| p.gpu.as_ref().is_some_and(|g| g.busy > 0.005)).collect();
+        let mut by_gpu: Vec<&hecate_sysinfo::Process> = self
+            .procs()
+            .iter()
+            .filter(|p| p.gpu.as_ref().is_some_and(|g| g.busy > 0.005))
+            .collect();
         by_gpu.sort_by(|a, b| {
-            let (x, y) = (a.gpu.as_ref().map_or(0., |g| g.busy), b.gpu.as_ref().map_or(0., |g| g.busy));
+            let (x, y) = (
+                a.gpu.as_ref().map_or(0., |g| g.busy),
+                b.gpu.as_ref().map_or(0., |g| g.busy),
+            );
             y.total_cmp(&x)
         });
         if !by_gpu.is_empty() {
@@ -261,10 +337,15 @@ impl App {
             body = body.push(code(top));
         }
         let values: Vec<f32> = self.history.gpu.iter().copied().collect();
-        body = body.push(Space::new().height(Length::Fill)).push(graph(values, 44., fmt::tone));
+        body = body
+            .push(Space::new().height(Length::Fill))
+            .push(graph(values, 44., fmt::tone));
         box_(
             "gpu",
-            vec![seg(format!("{} · {}", g.info.vendor_name(), g.info.driver), Ink::Muted)],
+            vec![seg(
+                format!("{} · {}", g.info.vendor_name(), g.info.driver),
+                Ink::Muted,
+            )],
             body.into(),
         )
     }
@@ -301,10 +382,19 @@ impl App {
             graph_in(tx, 40., Ink::Iris),
         ]
         .spacing(4.);
-        for other in self.snap.net.iter().filter(|o| o.name != i.name && o.name != "lo" && (o.rx_bps + o.tx_bps) > 1.).take(1) {
+        for other in self
+            .snap
+            .net
+            .iter()
+            .filter(|o| o.name != i.name && o.name != "lo" && (o.rx_bps + o.tx_bps) > 1.)
+            .take(1)
+        {
             body = body.push(code(vec![
                 seg(format!("{}  ", other.name), Ink::Subtle),
-                seg(format!("↓ {}  ↑ {}", fmt::size(other.rx_bps), fmt::size(other.tx_bps)), Ink::Muted),
+                seg(
+                    format!("↓ {}  ↑ {}", fmt::size(other.rx_bps), fmt::size(other.tx_bps)),
+                    Ink::Muted,
+                ),
             ]));
         }
         box_("network", vec![seg(i.name.clone(), Ink::Muted)], body.into())
@@ -312,7 +402,15 @@ impl App {
 
     fn disks_box(&self) -> haiiro_iced::Frame<'_, Message> {
         let s = &self.snap;
-        let skip = ["tmpfs", "devtmpfs", "overlay", "squashfs", "efivarfs", "ramfs", "fuse.portal"];
+        let skip = [
+            "tmpfs",
+            "devtmpfs",
+            "overlay",
+            "squashfs",
+            "efivarfs",
+            "ramfs",
+            "fuse.portal",
+        ];
         let mounts: Vec<&hecate_sysinfo::Mount> = s
             .mounts
             .iter()
@@ -323,7 +421,10 @@ impl App {
         for m in &mounts {
             let f = m.fraction();
             let dev = m.source.rsplit('/').next().unwrap_or(&m.source).to_owned();
-            let io = s.disks.iter().find(|d| !d.name.is_empty() && dev.starts_with(&d.name));
+            let io = s
+                .disks
+                .iter()
+                .find(|d| !d.name.is_empty() && dev.starts_with(&d.name));
             body = body.push(labelled_w(
                 &m.path,
                 DISK_LABEL,
@@ -337,7 +438,11 @@ impl App {
             let mut line = vec![seg(format!("{dev} · {}", m.fstype), Ink::Subtle)];
             if let Some(d) = io {
                 line.push(seg(
-                    format!(" · r {} · w {}", fmt::rate_short(d.read_bps), fmt::rate_short(d.write_bps)),
+                    format!(
+                        " · r {} · w {}",
+                        fmt::rate_short(d.read_bps),
+                        fmt::rate_short(d.write_bps)
+                    ),
                     Ink::Subtle,
                 ));
             }
@@ -388,19 +493,28 @@ impl App {
                 seg(fmt::pad_left(&p.pid.to_string(), 7), Ink::Subtle),
                 seg("  ", Ink::Text),
                 seg(fmt::pad(&p.name, 24), Ink::Text),
-                seg(fmt::pad(&user, 10), if p.uid == 0 { Ink::Gold } else { Ink::Muted }),
+                seg(
+                    fmt::pad(&user, 10),
+                    if p.uid == 0 { Ink::Gold } else { Ink::Muted },
+                ),
                 seg(fmt::pad_left(&fmt::share(p.cpu), 6), fmt::tone(p.cpu)),
                 seg(fmt::pad_left(&fmt::kib(p.rss), 8), Ink::Text),
                 seg(fmt::pad_left(&gpu, 5), Ink::Text),
                 seg(
-                    format!(" {}", p.unit.as_ref().map(|u| fmt::fit(&u.name, 22)).unwrap_or_default()),
+                    format!(
+                        " {}",
+                        p.unit.as_ref().map(|u| fmt::fit(&u.name, 22)).unwrap_or_default()
+                    ),
                     Ink::Foam,
                 ),
             ]));
         }
         box_(
             "processes",
-            vec![seg(format!("{} · {running} running", self.procs().len()), Ink::Muted)],
+            vec![seg(
+                format!("{} · {running} running", self.procs().len()),
+                Ink::Muted,
+            )],
             body.into(),
         )
     }

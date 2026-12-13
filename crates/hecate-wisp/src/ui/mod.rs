@@ -277,7 +277,12 @@ impl App {
         self.lines = table::lines(&self.snap.processes, &self.users, &q);
         let rows = self.rows();
         self.cursor.reconcile(&self.lines, &self.snap.processes, rows);
-        let live: HashSet<(u32, u64)> = self.snap.processes.iter().map(|p| (p.pid, p.start_time)).collect();
+        let live: HashSet<(u32, u64)> = self
+            .snap
+            .processes
+            .iter()
+            .map(|p| (p.pid, p.start_time))
+            .collect();
         self.marks.retain(|m| live.contains(m));
         self.want_details()
     }
@@ -299,10 +304,9 @@ impl App {
             self.fetched = None;
             return Task::none();
         };
-        let fresh = self
-            .fetched
-            .as_ref()
-            .is_some_and(|f| (f.pid, f.start_time) == (pid, start) && f.at.elapsed() < Duration::from_secs(4));
+        let fresh = self.fetched.as_ref().is_some_and(|f| {
+            (f.pid, f.start_time) == (pid, start) && f.at.elapsed() < Duration::from_secs(4)
+        });
         if fresh || self.fetching == Some((pid, start)) {
             return Task::none();
         }
@@ -338,7 +342,11 @@ impl App {
         match message {
             Message::Tick => {
                 self.ticks += 1;
-                if self.notice.as_ref().is_some_and(|n| n.at.elapsed() > Duration::from_secs(6)) {
+                if self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|n| n.at.elapsed() > Duration::from_secs(6))
+                {
                     self.notice = None;
                 }
                 if self.sampling {
@@ -401,7 +409,8 @@ impl App {
             }
             Message::Wheel(y) => {
                 let rows = self.rows();
-                self.cursor.scroll((-y * 3.).round() as isize, self.lines.len(), rows);
+                self.cursor
+                    .scroll((-y * 3.).round() as isize, self.lines.len(), rows);
                 Task::none()
             }
             Message::Page(p) => self.set_page(p),
@@ -546,7 +555,11 @@ impl App {
             }
             Command::Follow if self.processes_page() => {
                 self.cursor.follow = !self.cursor.follow;
-                let text = if self.cursor.follow { "following it" } else { "not following" };
+                let text = if self.cursor.follow {
+                    "following it"
+                } else {
+                    "not following"
+                };
                 self.say(text, true);
                 Task::none()
             }
@@ -610,10 +623,14 @@ impl App {
                 // a group closes; a process closes its group and the cursor goes to it
                 let name = match self.current() {
                     Some(Line::Group(g)) => Some(g.name.clone()),
-                    Some(Line::Proc(r)) if self.layout.mode == Mode::Unit => self
-                        .procs()
-                        .get(r.index)
-                        .map(|p| p.unit.as_ref().map(|u| u.name.clone()).unwrap_or(table::NO_UNIT.into())),
+                    Some(Line::Proc(r)) if self.layout.mode == Mode::Unit => {
+                        self.procs().get(r.index).map(|p| {
+                            p.unit
+                                .as_ref()
+                                .map(|u| u.name.clone())
+                                .unwrap_or(table::NO_UNIT.into())
+                        })
+                    }
                     _ => None,
                 };
                 if let Some(n) = name {
@@ -732,11 +749,16 @@ impl App {
         if who.is_empty() {
             return Task::none();
         }
-        let request = Request::Signal { who: who.clone(), signal };
+        let request = Request::Signal {
+            who: who.clone(),
+            signal,
+        };
         let what = format!("{} {label}", signal.name());
         // a signal that stops what runs the desktop is asked again
-        if matches!(signal, Signal::Term | Signal::Kill | Signal::Stop | Signal::Hup | Signal::Int)
-            && let Some((name, why)) = self.danger_in(&who)
+        if matches!(
+            signal,
+            Signal::Term | Signal::Kill | Signal::Stop | Signal::Hup | Signal::Int
+        ) && let Some((name, why)) = self.danger_in(&who)
         {
             self.prompt = Some(Prompt::Confirm {
                 text: format!("{} {name}?", signal.name().to_lowercase()),
@@ -856,8 +878,15 @@ impl App {
         }
     }
 
-    fn menu_key(&mut self, key: &keyboard::Key, mods: keyboard::Modifiers, text: Option<String>) -> Task<Message> {
-        let Some(menu) = &mut self.menu else { return Task::none() };
+    fn menu_key(
+        &mut self,
+        key: &keyboard::Key,
+        mods: keyboard::Modifiers,
+        text: Option<String>,
+    ) -> Task<Message> {
+        let Some(menu) = &mut self.menu else {
+            return Task::none();
+        };
         match key.as_ref() {
             keyboard::Key::Named(Named::Escape) => {
                 self.menu = None;
@@ -903,7 +932,12 @@ impl App {
         }
     }
 
-    fn prompt_key(&mut self, key: &keyboard::Key, mods: keyboard::Modifiers, text: Option<String>) -> Task<Message> {
+    fn prompt_key(
+        &mut self,
+        key: &keyboard::Key,
+        mods: keyboard::Modifiers,
+        text: Option<String>,
+    ) -> Task<Message> {
         let named = |n: Named| matches!(key.as_ref(), keyboard::Key::Named(k) if k == n);
         if named(Named::Escape) {
             if matches!(self.prompt, Some(Prompt::Filter)) {
@@ -1008,25 +1042,29 @@ impl App {
 
 /// Runs the window.
 pub fn run(start: Start) -> iced::Result {
-    haiiro_iced::app(iced::application(move || App::new(start.clone()), App::update, App::view))
-        .subscription(App::subscription)
-        .title(App::title)
-        .theme(|_: &App| haiiro_iced::theme())
-        .style(|_, _| iced::theme::Style {
-            background_color: iced::Color::TRANSPARENT,
-            text_color: haiiro_iced::Ink::Text.color(),
-        })
-        .window(window::Settings {
-            size: Size::new(1280., 800.),
-            min_size: Some(Size::new(640., 360.)),
-            transparent: true,
-            decorations: false,
-            exit_on_close_request: false,
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: "hecate-wisp".into(),
-                ..Default::default()
-            },
+    haiiro_iced::app(iced::application(
+        move || App::new(start.clone()),
+        App::update,
+        App::view,
+    ))
+    .subscription(App::subscription)
+    .title(App::title)
+    .theme(|_: &App| haiiro_iced::theme())
+    .style(|_, _| iced::theme::Style {
+        background_color: iced::Color::TRANSPARENT,
+        text_color: haiiro_iced::Ink::Text.color(),
+    })
+    .window(window::Settings {
+        size: Size::new(1280., 800.),
+        min_size: Some(Size::new(640., 360.)),
+        transparent: true,
+        decorations: false,
+        exit_on_close_request: false,
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "hecate-wisp".into(),
             ..Default::default()
-        })
-        .run()
+        },
+        ..Default::default()
+    })
+    .run()
 }

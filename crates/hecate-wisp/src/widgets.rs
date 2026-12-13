@@ -37,11 +37,7 @@ pub fn columns_in(width: f32) -> usize {
 
 /// A graph filling the width it is given: one column per value, the newest on the right, the
 /// older ones cut off the left. `values` are 0..1. `tone_of` picks each column's ink.
-pub fn graph<'a, M: 'a>(
-    values: Vec<f32>,
-    height: f32,
-    tone_of: impl Fn(f32) -> Ink + 'a,
-) -> Element<'a, M> {
+pub fn graph<'a, M: 'a>(values: Vec<f32>, height: f32, tone_of: impl Fn(f32) -> Ink + 'a) -> Element<'a, M> {
     deco(Space::new())
         .width(Length::Fill)
         .height(height)

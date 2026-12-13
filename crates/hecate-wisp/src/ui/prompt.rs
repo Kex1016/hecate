@@ -46,7 +46,10 @@ impl Prompt {
 
 /// `-5` to nice -5, within -20 to 19.
 pub fn parse_nice(s: &str) -> Result<i32, String> {
-    let n: i32 = s.trim().parse().map_err(|_| "a number from -20 to 19".to_string())?;
+    let n: i32 = s
+        .trim()
+        .parse()
+        .map_err(|_| "a number from -20 to 19".to_string())?;
     if (-20..=19).contains(&n) {
         Ok(n)
     } else {
@@ -148,7 +151,11 @@ impl Menu {
             item(
                 "interrupt",
                 "INT · USR1 · USR2",
-                &[('i', S(Signal::Int)), ('1', S(Signal::Usr1)), ('2', S(Signal::Usr2))],
+                &[
+                    ('i', S(Signal::Int)),
+                    ('1', S(Signal::Usr1)),
+                    ('2', S(Signal::Usr2)),
+                ],
             ),
         ];
         if let Some((name, n)) = unit {
@@ -180,7 +187,11 @@ impl Menu {
             item("io", "class and level", &[('i', Act::Io)]),
         ];
         if unit {
-            items.push(item("unit weight", "CPUWeight and IOWeight", &[('w', Act::Weights)]));
+            items.push(item(
+                "unit weight",
+                "CPUWeight and IOWeight",
+                &[('w', Act::Weights)],
+            ));
         }
         Menu {
             title: format!("priority {target}"),
@@ -225,7 +236,10 @@ impl Menu {
 
     /// What Enter chooses.
     pub fn current(&self) -> Option<Act> {
-        self.items.get(self.cursor).and_then(|i| i.keys.first()).map(|(_, a)| *a)
+        self.items
+            .get(self.cursor)
+            .and_then(|i| i.keys.first())
+            .map(|(_, a)| *a)
     }
 }
 

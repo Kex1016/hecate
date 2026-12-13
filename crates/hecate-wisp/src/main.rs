@@ -18,7 +18,8 @@ Settings: ~/.config/hecate-wisp/config.toml, keys: ~/.config/hecate-wisp/keymap.
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "hecate_wisp=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "hecate_wisp=info".into()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -69,7 +70,10 @@ fn usage(why: &str) -> ExitCode {
 
 /// The Game Mode view is a panel of the shell (the shell owns the pad); this asks it.
 fn overlay() -> ExitCode {
-    match std::process::Command::new("hecate-shell").args(["msg", "wisp", "toggle"]).status() {
+    match std::process::Command::new("hecate-shell")
+        .args(["msg", "wisp", "toggle"])
+        .status()
+    {
         Ok(s) if s.success() => ExitCode::SUCCESS,
         Ok(s) => {
             eprintln!("hecate-wisp: hecate-shell answered {s}");

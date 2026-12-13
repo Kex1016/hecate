@@ -141,7 +141,9 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn from_env() -> Dirs {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/".into());
         let var = |k: &str, fallback: &str| {
             std::env::var_os(k)
                 .map(PathBuf::from)
@@ -172,10 +174,7 @@ fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> (T, Option<Strin
     match std::fs::read_to_string(path) {
         Ok(text) => match toml::from_str(&text) {
             Ok(v) => (v, None),
-            Err(e) => (
-                T::default(),
-                Some(format!("{}: {}", path.display(), e.message())),
-            ),
+            Err(e) => (T::default(), Some(format!("{}: {}", path.display(), e.message()))),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (T::default(), None),
         Err(e) => (T::default(), Some(format!("{}: {e}", path.display()))),

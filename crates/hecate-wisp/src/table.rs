@@ -233,7 +233,13 @@ fn order(c: Column, desc: bool, users: &Users, a: &Process, b: &Process) -> Orde
 
 /// Which processes the filter keeps, and which of them it matches itself (the rest are kept
 /// only as the parents of one that does).
-fn filter(procs: &[Process], users: &Users, text: &str, tree: bool, same_unit: bool) -> (Vec<bool>, Vec<bool>) {
+fn filter(
+    procs: &[Process],
+    users: &Users,
+    text: &str,
+    tree: bool,
+    same_unit: bool,
+) -> (Vec<bool>, Vec<bool>) {
     let f = text.trim().to_lowercase();
     if f.is_empty() {
         return (vec![true; procs.len()], vec![true; procs.len()]);
@@ -432,7 +438,9 @@ pub fn lines(procs: &[Process], users: &Users, q: &Query) -> Vec<Line> {
 
 /// The processes of a group of lines: every process of the unit, open or not.
 pub fn members(procs: &[Process], unit: &str) -> Vec<usize> {
-    (0..procs.len()).filter(|&i| unit_name(&procs[i]) == unit).collect()
+    (0..procs.len())
+        .filter(|&i| unit_name(&procs[i]) == unit)
+        .collect()
 }
 
 /// The cursor: a row, what it is on, and the window of rows shown.
@@ -590,7 +598,11 @@ mod tests {
     fn a_tree_by_parent_draws_branches() {
         let ps = fixture();
         let open = HashSet::new();
-        let l = lines(&ps, &Users::parse(""), &query(Mode::Parent, Column::Pid, "", &open));
+        let l = lines(
+            &ps,
+            &Users::parse(""),
+            &query(Mode::Parent, Column::Pid, "", &open),
+        );
         let n = names(&ps, &l);
         assert_eq!(n[0], "systemd");
         assert_eq!(n[1], "├─ steam");
@@ -610,7 +622,12 @@ mod tests {
         // busiest group first, every group closed
         assert_eq!(
             names(&ps, &l),
-            ["[app-steam.scope +]", "[app-zen.scope +]", "[hecate-shell.service +]", "[(no unit) +]"]
+            [
+                "[app-steam.scope +]",
+                "[app-zen.scope +]",
+                "[hecate-shell.service +]",
+                "[(no unit) +]"
+            ]
         );
         let Line::Group(g) = &l[0] else { panic!() };
         assert_eq!(g.procs, 4);
@@ -629,19 +646,39 @@ mod tests {
     fn the_filter_keeps_parents_dim_and_opens_groups() {
         let ps = fixture();
         let open = HashSet::new();
-        let l = lines(&ps, &Users::parse(""), &query(Mode::Unit, Column::Cpu, "deepw", &open));
+        let l = lines(
+            &ps,
+            &Users::parse(""),
+            &query(Mode::Unit, Column::Cpu, "deepw", &open),
+        );
         let n = names(&ps, &l);
-        assert_eq!(n, ["[app-steam.scope]", "└─ steam", "   └─ reaper", "      └─ deepwell"]);
+        assert_eq!(
+            n,
+            [
+                "[app-steam.scope]",
+                "└─ steam",
+                "   └─ reaper",
+                "      └─ deepwell"
+            ]
+        );
         let dim: Vec<bool> = l
             .iter()
             .filter_map(|l| if let Line::Proc(r) = l { Some(r.dim) } else { None })
             .collect();
         assert_eq!(dim, [true, true, false]);
         // a list keeps only the matches
-        let l = lines(&ps, &Users::parse(""), &query(Mode::List, Column::Cpu, "ZEN", &open));
+        let l = lines(
+            &ps,
+            &Users::parse(""),
+            &query(Mode::List, Column::Cpu, "ZEN", &open),
+        );
         assert_eq!(names(&ps, &l), ["zen", "zen web"]);
         // and so does a pid
-        let l = lines(&ps, &Users::parse(""), &query(Mode::List, Column::Cpu, "300", &open));
+        let l = lines(
+            &ps,
+            &Users::parse(""),
+            &query(Mode::List, Column::Cpu, "300", &open),
+        );
         assert_eq!(names(&ps, &l), ["hecate-shell"]);
     }
 

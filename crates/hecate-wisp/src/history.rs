@@ -53,7 +53,12 @@ impl History {
 pub fn tail(values: &VecDeque<f64>, n: usize, max: f64) -> Vec<f32> {
     let skip = values.len().saturating_sub(n);
     let mut out = vec![0.; n.saturating_sub(values.len())];
-    out.extend(values.iter().skip(skip).map(|v| (*v / max.max(1.)).clamp(0., 1.) as f32));
+    out.extend(
+        values
+            .iter()
+            .skip(skip)
+            .map(|v| (*v / max.max(1.)).clamp(0., 1.) as f32),
+    );
     out
 }
 

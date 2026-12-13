@@ -139,12 +139,25 @@ impl Who {
 /// One thing to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    Signal { who: Vec<Who>, signal: Signal },
-    Nice { who: Vec<Who>, nice: i32 },
-    Io { who: Vec<Who>, class: IoClass, level: u32 },
+    Signal {
+        who: Vec<Who>,
+        signal: Signal,
+    },
+    Nice {
+        who: Vec<Who>,
+        nice: i32,
+    },
+    Io {
+        who: Vec<Who>,
+        class: IoClass,
+        level: u32,
+    },
     /// Stop a whole unit: `systemctl --user stop` for the caller's own user units, the helper
     /// for system units.
-    StopUnit { unit: String, user: Option<u32> },
+    StopUnit {
+        unit: String,
+        user: Option<u32>,
+    },
     /// A unit's `CPUWeight` and `IOWeight` (1 to 10000).
     UnitWeights {
         unit: String,
@@ -284,7 +297,11 @@ async fn through_helper(who: &[Who], verb: Verb, report: &mut Report) {
                     client::Status::Ok => report.done += 1,
                     client::Status::Gone => report.notes.push(format!("{pid} ended already")),
                     _ => {
-                        let who = who.iter().find(|w| w.pid == pid).map(Who::label).unwrap_or(pid.to_string());
+                        let who = who
+                            .iter()
+                            .find(|w| w.pid == pid)
+                            .map(Who::label)
+                            .unwrap_or(pid.to_string());
                         report.notes.push(format!("{who}: {message}"));
                     }
                 }
@@ -321,7 +338,9 @@ async fn stop_unit(unit: &str, user: Option<u32>, me: u32) -> Report {
     }
     if user.is_some() {
         // another user's manager: only the helper's per-pid verbs reach it
-        report.notes.push("another user's unit: end its processes instead".into());
+        report
+            .notes
+            .push("another user's unit: end its processes instead".into());
         return report;
     }
     match system_proxy().await {
@@ -364,7 +383,9 @@ async fn system_proxy() -> Result<HelperProxy<'static>, String> {
     let conn = zbus::Connection::system()
         .await
         .map_err(|e| format!("the system bus: {e}"))?;
-    HelperProxy::new(&conn).await.map_err(|e| format!("the helper: {e}"))
+    HelperProxy::new(&conn)
+        .await
+        .map_err(|e| format!("the helper: {e}"))
 }
 
 /// The I/O priority a process has now: its class and level. A process that never set one is
@@ -430,8 +451,10 @@ pub fn danger(p: &Process, own_pid: u32) -> Option<&'static str> {
             return Some("the desktop depends on this");
         }
     }
-    if matches!(p.name.as_str(), "systemd" | "(sd-pam)" | "dbus-broker" | "dbus-broker-lau" | "pipewire" | "wireplumber")
-    {
+    if matches!(
+        p.name.as_str(),
+        "systemd" | "(sd-pam)" | "dbus-broker" | "dbus-broker-lau" | "pipewire" | "wireplumber"
+    ) {
         return Some("the desktop depends on this");
     }
     None
@@ -469,7 +492,10 @@ mod tests {
     #[test]
     fn this_process_has_an_io_priority() {
         let (class, level) = ioprio_of(std::process::id(), 0).unwrap();
-        assert!(matches!(class, IoClass::BestEffort | IoClass::Realtime | IoClass::Idle));
+        assert!(matches!(
+            class,
+            IoClass::BestEffort | IoClass::Realtime | IoClass::Idle
+        ));
         assert!(level <= 7);
         assert_eq!(state_word('R'), "running");
     }
