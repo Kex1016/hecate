@@ -5,13 +5,24 @@
   lib,
   craneLib,
   common,
+  pkg-config,
+  rustPlatform,
+  pipewire,
+  libgbm,
 }:
 let
   args = common.withoutRev common.commonArgs // {
     pname = "hecate-crossroads";
-    # Pure Rust: zbus, and wayland-client's own protocol code (no libwayland).
-    nativeBuildInputs = [ ];
-    buildInputs = [ ];
+    # zbus and wayland-client's own protocol code are pure Rust; the ScreenCast and
+    # Screenshot portals capture through Lens (hecate-lens): PipeWire (bindgen) and GBM.
+    nativeBuildInputs = [
+      pkg-config
+      rustPlatform.bindgenHook
+    ];
+    buildInputs = [
+      pipewire
+      libgbm
+    ];
     cargoExtraArgs = "--locked -p hecate-crossroads";
   };
   cargoArtifacts = craneLib.buildDepsOnly args;

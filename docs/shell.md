@@ -79,10 +79,16 @@ newline-delimited JSON, one request line and one response line:
 - `not_mine` means no running panel or service answers that target (its panel is switched off
   with `$HECATE_SHELL_PANELS`). `hecate-shell msg` then says "nothing answers" and exits 1.
 - The targets are the old QML shell's names (`ipc/targets.rs`, with each function's arguments
-  and return type). The binds (`nix/shell-binds.nix`), `hecate-share-picker` and hecate-greetd
+  and return type). The binds (`nix/shell-binds.nix`) and hecate-greetd
   call `hecate-shell msg` with those names, so renaming nothing was needed.
 - Shortcuts go through the `shortcut` target (`shortcut <name>`), which runs whichever panel
   registered that name.
+- Crossroads (the portal backend) asks the person through the `portal` target: `ask <json>`
+  (answered when the person answers), `update <id> <json>`, `close <id>`. The core hands each
+  question to the panel that lists its `kind` (`Panel::portal_kinds`), one at a time and never
+  while the session is locked (`core/portal.rs`; the contract is
+  `crates/hecate-crossroads/src/shell.rs`). `hecate-shell msg portal ask '<json>'` waits for
+  the answer, so the dialogs can be tried from a terminal.
 
 hecate's own socket and event stream are described in [ipc.md](ipc.md).
 
@@ -120,8 +126,9 @@ Switch name in brackets where it differs from the panel's module.
 - **session** (`session`): the session menu (log out, reboot, shut down, firmware settings).
 - **polkit** (`polkit`): the polkit agent's dialog. While it is on, the native agent is the
   session's agent.
-- **share** (`sharePicker`): the screen sharing picker for xdg-desktop-portal-wlr
-  (`hecate-share-picker`).
+- **share** (portal kind `screencast`): the screen sharing picker for Crossroads' ScreenCast
+  portal, with live previews through Lens (`hecate-lens`), several sources when the app takes
+  several, the pointer and "remember" switches.
 - **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate,
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
   removed once used.

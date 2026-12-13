@@ -155,7 +155,38 @@ fn tag<'a>(segs: Vec<(String, Ink)>) -> Element<'a, Message> {
     .into()
 }
 
+/// The bar while an app's screenshot request holds the board: what it gets, no modes.
+fn portal_bar<'a>(r: &'a Region, app: &'a str) -> Element<'a, Message> {
+    let at = [Target::Region, Target::Screen, Target::Free]
+        .iter()
+        .position(|t| *t == r.target)
+        .unwrap_or(0);
+    let targets = segmented(["region", "screen", "free"], at, |i| {
+        Message::Target([Target::Region, Target::Screen, Target::Free][i])
+    });
+    Frame::new()
+        .label(format!("screenshot: {app} asks"))
+        .gold()
+        .width(BAR_WIDTH)
+        .push(
+            row![
+                text(Role::Body, app).ink(Ink::Iris),
+                text(Role::Body, " gets the part you take, nothing else.").ink(Ink::Text),
+                Space::new().width(16.),
+                targets,
+            ]
+            .align_y(Alignment::Center),
+        )
+        .foot(text(Role::Caption, description(Action::Copy, r.target)).ink(Ink::InkMuted))
+        .foot(hint("enter", "give"))
+        .foot(hint("esc", "refuse"))
+        .into()
+}
+
 fn mode_bar<'a>(r: &'a Region, ctx: &'a Ctx) -> Element<'a, Message> {
+    if let Some(p) = &r.portal {
+        return portal_bar(r, &p.app);
+    }
     let mode = r.action.mode();
     let mut buttons = row![].spacing(8.).align_y(Alignment::Center);
     for (name, action) in MODES {

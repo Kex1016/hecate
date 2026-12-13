@@ -1,0 +1,198 @@
+use super::*;
+use crate::config::Config;
+use std::sync::Arc;
+
+fn ctx() -> Ctx {
+    Ctx::new(Arc::new(Config::default()))
+}
+
+fn screen(n: &str) -> Choice {
+    Choice {
+        key: format!("o:{n}"),
+        short: n.into(),
+        label: n.into(),
+        screen: true,
+        source: json!({ "output": n }),
+    }
+}
+
+fn win(id: u64) -> Choice {
+    Choice {
+        key: format!("w:{id}"),
+        short: format!("w{id}"),
+        label: format!("w{id}"),
+        screen: false,
+        source: json!({ "window": id }),
+    }
+}
+
+fn ask(multiple: bool) -> Ask {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = format!(
+        "/share/test/{}",
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    Ask::from_question(
+        &id,
+        &json!({ "app_name": "discord", "monitors": true, "windows": true, "multiple": multiple,
+                 "cursor": "embedded", "persist": 2, "again": "" }),
+    )
+}
+
+/// A picker open on three screens and seven windows, the first screen selected.
+fn share(multiple: bool) -> Share {
+    let mut s = Share::default();
+    s.begin(ask(multiple), &ctx());
+    s.arm.backdate();
+    s.screens = vec![screen("DP-1"), screen("DP-2"), screen("HDMI-A-1")];
+    s.windows = (1..=7).map(win).collect();
+    s.category = Category::Screens;
+    s.selected = "o:DP-1".into();
+    s.chosen = if multiple {
+        vec!["o:DP-1".into()]
+    } else {
+        Vec::new()
+    };
+    s
+}
+
+/// The answer the picker gave.
+fn answered(s: &mut Share, m: Message) -> Value {
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.update(m, &ctx());
+    crate::core::portal::take_answer(&id).expect("an answer")
+}
+
+#[test]
+fn reads_the_question() {
+    let a = ask(true);
+    assert_eq!(a.app_name, "discord");
+    assert!(a.monitors && a.windows && a.multiple && a.pointer_asked());
+    assert_eq!(a.persist, 2);
+    let a = Ask::from_question("/x", &json!({}));
+    assert_eq!(a.app_name, "a program");
+    assert!(a.monitors && !a.windows && !a.pointer_asked());
+}
+
+#[test]
+fn arrows_and_hjkl_move_within_the_grid_and_tab_switches() {
+    let mut s = share(false);
+    let _ = s.update(Message::Key(Key::Named(Named::ArrowDown)), &ctx());
+    assert_eq!(s.selected, "o:HDMI-A-1");
+    let _ = s.update(Message::Key(Key::Character("l".into())), &ctx());
+    assert_eq!(s.selected, "o:HDMI-A-1");
+    let _ = s.update(Message::Key(Key::Named(Named::Tab)), &ctx());
+    assert_eq!(s.category, Category::Windows);
+    assert_eq!(s.selected, "w:1");
+    let _ = s.update(Message::Key(Key::Character("j".into())), &ctx());
+    assert_eq!(s.selected, "w:5");
+    let _ = s.update(Message::Select("o:DP-2".into()), &ctx());
+    assert_eq!(s.category, Category::Screens);
+    assert_eq!(preview_keys(&s).len(), 10, "every source is previewed");
+}
+
+#[test]
+fn enter_shares_the_selected_one_with_the_settings() {
+    let mut s = share(false);
+    let _ = s.update(Message::Pointer(0), &ctx());
+    let _ = s.update(Message::Remember(1), &ctx());
+    let a = answered(&mut s, Message::Key(Key::Named(Named::Enter)));
+    assert_eq!(
+        a,
+        json!({ "response": 0, "sources": [{"output": "DP-1"}], "cursor": "hidden", "remember": true })
+    );
+    assert!(!s.open() && s.mapped, "closes through the pixelate");
+    let _ = s.update(Message::Closed, &ctx());
+    assert!(s.surfaces(&ctx()).is_empty());
+}
+
+#[test]
+fn no_share_in_the_first_moments_nor_from_a_held_key() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let enter = Physical::Code(Code::Enter);
+    let press = |repeat| Message::Press(Key::Named(Named::Enter), enter, repeat);
+    let mut s = share(false);
+    s.arm.start();
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.update(press(false), &ctx());
+    let _ = s.update(Message::Share("o:DP-1".into()), &ctx());
+    assert!(s.open(), "Enter and the button do nothing at once");
+    s.arm.backdate();
+    let _ = s.update(press(true), &ctx());
+    assert!(
+        s.open(),
+        "the Enter held since the picker opened still does nothing"
+    );
+    let _ = s.update(Message::KeyUp(enter), &ctx());
+    let _ = s.update(press(false), &ctx());
+    assert!(!s.open());
+    assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 0);
+    // Esc refuses at once.
+    let mut s = share(false);
+    s.arm.start();
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.update(
+        Message::Press(Key::Named(Named::Escape), Physical::Code(Code::Escape), false),
+        &ctx(),
+    );
+    assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 1);
+}
+
+#[test]
+fn p_and_r_flip_the_pointer_and_remember() {
+    let mut s = share(false);
+    let shown = s.pointer_shown;
+    let _ = s.update(Message::Key(Key::Character("p".into())), &ctx());
+    let _ = s.update(Message::Key(Key::Character("r".into())), &ctx());
+    assert_eq!(s.pointer_shown, !shown);
+    assert!(s.remember);
+    let _ = s.update(Message::Key(Key::Character("r".into())), &ctx());
+    assert!(!s.remember);
+}
+
+#[test]
+fn space_chooses_several_when_the_app_takes_several() {
+    let mut s = share(true);
+    let _ = s.update(Message::Key(Key::Named(Named::Tab)), &ctx());
+    let _ = s.update(Message::Key(Key::Named(Named::Space)), &ctx());
+    let _ = s.update(Message::Key(Key::Character("l".into())), &ctx());
+    let _ = s.update(Message::Key(Key::Named(Named::Space)), &ctx());
+    assert_eq!(s.chosen, ["o:DP-1", "w:1", "w:2"]);
+    let _ = s.update(Message::Key(Key::Named(Named::Space)), &ctx());
+    assert_eq!(s.chosen, ["o:DP-1", "w:1"], "space again drops it");
+    let a = answered(&mut s, Message::Key(Key::Named(Named::Enter)));
+    assert_eq!(a["sources"], json!([{"output": "DP-1"}, {"window": 1}]));
+    assert_eq!(a["cursor"], "shown");
+    // One at a time: space does nothing.
+    let mut s = share(false);
+    let _ = s.update(Message::Key(Key::Named(Named::Space)), &ctx());
+    assert!(s.chosen.is_empty());
+}
+
+#[test]
+fn escape_cancels_and_asks_again_first() {
+    let mut s = share(false);
+    let a = answered(&mut s, Message::Key(Key::Named(Named::Escape)));
+    assert_eq!(a, json!({ "response": 1 }));
+
+    let mut s = Share::default();
+    let mut q = ask(false);
+    q.again = "kitty: ~/src/hecate".into();
+    s.begin(q, &ctx());
+    assert!(s.again);
+    let _ = s.update(Message::Key(Key::Character("j".into())), &ctx());
+    assert!(s.again, "the picker waits for enter");
+    let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
+    assert!(!s.again && s.open());
+}
+
+#[test]
+fn the_asker_closing_drops_the_picker_without_an_answer() {
+    let mut s = share(false);
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.portal_close("/r/other", &ctx());
+    assert!(s.open());
+    let _ = s.portal_close(&id, &ctx());
+    assert!(!s.open());
+    assert!(crate::core::portal::take_answer(&id).is_none());
+}

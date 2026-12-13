@@ -137,3 +137,100 @@ fn descriptions() {
     assert_eq!(description(Action::Copy, Target::Free), "draw around it");
     assert_eq!(Action::RecordWithSound.note(), "stop it from the rec window");
 }
+
+fn portal(r: &mut Region, id: &str, path: &str) {
+    open(r, Action::Copy);
+    r.portal = PortalShot::from_question(id, &serde_json::json!({ "path": path, "app_name": "zen" }));
+    r.arm.start();
+}
+
+#[test]
+fn a_portal_board_hands_nothing_over_at_once() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let mut r = Region::default();
+    let c = ctx();
+    portal(&mut r, "region-portal-arm", "/tmp/never.png");
+    r.shots = vec![shot("headless-1")];
+    let enter = Physical::Code(Code::Enter);
+    let _ = r.update(
+        Message::KeyDown(Key::Named(Named::Enter), Default::default(), enter, false),
+        &c,
+    );
+    assert!(r.open && r.portal.is_some(), "Enter at once does nothing");
+    let s = r.shots[0].clone();
+    let _ = r.snip(&s, Rect::new(0., 0., 10., 10.), false, &c);
+    assert!(r.open && r.portal.is_some(), "nor a drag");
+    r.arm.backdate();
+    let _ = r.update(
+        Message::KeyDown(Key::Named(Named::Enter), Default::default(), enter, true),
+        &c,
+    );
+    assert!(r.portal.is_some(), "the Enter held since it opened neither");
+    let _ = r.update(Message::Key(Key::Named(Named::Escape), Default::default()), &c);
+    assert_eq!(
+        crate::core::portal::take_answer("region-portal-arm"),
+        Some(serde_json::json!({ "response": 1 }))
+    );
+}
+
+#[test]
+fn a_portal_screenshot_needs_a_path() {
+    assert!(PortalShot::from_question("x", &serde_json::json!({ "app_name": "zen" })).is_none());
+    let p = PortalShot::from_question("x", &serde_json::json!({ "path": "/tmp/a.png" })).unwrap();
+    assert_eq!(p.app, "an app");
+}
+
+#[test]
+fn escape_refuses_a_portal_screenshot_and_modes_stay_put() {
+    let mut r = Region::default();
+    let c = ctx();
+    portal(&mut r, "region-portal-esc", "/tmp/never.png");
+    r.step_mode(1);
+    let _ = r.update(Message::Mode(Action::Ocr), &c);
+    let _ = r.update(Message::Edit, &c);
+    assert_eq!(r.action, Action::Copy);
+    let _ = r.update(Message::Key(Key::Named(Named::Escape), Default::default()), &c);
+    assert!(!r.open);
+    assert_eq!(
+        crate::core::portal::take_answer("region-portal-esc"),
+        Some(serde_json::json!({ "response": 1 }))
+    );
+}
+
+#[test]
+fn a_closed_portal_question_gets_no_answer() {
+    let mut r = Region::default();
+    let c = ctx();
+    portal(&mut r, "region-portal-close", "/tmp/never.png");
+    let _ = r.portal_close("region-portal-close", &c);
+    assert!(!r.open && r.portal.is_none());
+    assert_eq!(crate::core::portal::take_answer("region-portal-close"), None);
+}
+
+#[test]
+fn crop_to_writes_the_region() {
+    let dir = std::env::temp_dir().join(format!("region-crop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = dir.join("cap.png");
+    ::image::RgbaImage::from_pixel(40, 30, ::image::Rgba([1, 2, 3, 255]))
+        .save(&from)
+        .unwrap();
+    let to = dir.join("out.png");
+    crop_to(
+        from.to_str().unwrap(),
+        &Rect::new(10., 5., 100., 10.),
+        to.to_str().unwrap(),
+    )
+    .unwrap();
+    let out = ::image::open(&to).unwrap();
+    assert_eq!((out.width(), out.height()), (30, 10));
+    assert!(
+        crop_to(
+            from.to_str().unwrap(),
+            &Rect::new(50., 5., 10., 10.),
+            to.to_str().unwrap()
+        )
+        .is_err()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -169,6 +169,9 @@ pub enum Message {
     Press(String, bool),
     Release(String, bool),
     Key(Key, keyboard::Modifiers),
+    /// A key went down on the board (with what the arm needs).
+    KeyDown(Key, keyboard::Modifiers, keyboard::key::Physical, bool),
+    KeyUp(keyboard::key::Physical),
     Mode(Action),
     Target(Target),
     Copy,
@@ -183,6 +186,8 @@ pub enum Message {
     ToastClosed,
     Tick,
     Stop,
+    /// The portal's region is written (or not).
+    PortalShot(String, Result<(), String>),
 }
 
 #[derive(Default)]
@@ -208,6 +213,62 @@ pub struct Region {
     shots_hidden: bool,
     /// An action uses the capture file (and removes it).
     keep_capture: bool,
+    /// Crossroads asked for this screenshot (an app's interactive Screenshot portal call): the
+    /// board takes a region and writes it to the file the question names, nothing else.
+    pub portal: Option<PortalShot>,
+    /// In portal mode nothing is handed over in the board's first moments, nor by a key held
+    /// when it opened (X2 #1).
+    pub arm: crate::core::arm::Arm,
+}
+
+/// The portal question the board answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortalShot {
+    pub id: String,
+    /// Where the picture goes (Crossroads makes it and hands its URI to the app).
+    pub path: String,
+    /// The asking app's name, for the bar.
+    pub app: String,
+}
+
+impl PortalShot {
+    fn from_question(id: &str, q: &Value) -> Option<Self> {
+        let path = q.get("path")?.as_str()?.to_owned();
+        if path.is_empty() {
+            return None;
+        }
+        let app = q
+            .get("app_name")
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty())
+            .unwrap_or("an app")
+            .to_owned();
+        Some(Self {
+            id: id.into(),
+            path,
+            app,
+        })
+    }
+}
+
+/// Cut `px` (pixels) out of the capture at `from` and write it as a PNG to `to`.
+pub fn crop_to(from: &str, px: &Rect, to: &str) -> Result<(), String> {
+    let img = ::image::open(from).map_err(|e| e.to_string())?;
+    let x = px.x.round().max(0.) as u32;
+    let y = px.y.round().max(0.) as u32;
+    let w = (px.w.round() as u32).min(img.width().saturating_sub(x));
+    let h = (px.h.round() as u32).min(img.height().saturating_sub(y));
+    if w == 0 || h == 0 {
+        return Err("the region is empty".into());
+    }
+    let part = format!("{to}.part");
+    img.crop_imm(x, y, w, h)
+        .save_with_format(&part, ::image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&part, to).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        e.to_string()
+    })
 }
 
 /// The state file the record script writes (`Persistent.states.record.enable`).
@@ -304,6 +365,9 @@ impl Region {
 
     /// Close the boards (the QML shell unloads them at once).
     fn dismiss(&mut self) {
+        if let Some(p) = self.portal.take() {
+            crate::core::portal::answer(&p.id, serde_json::json!({ "response": 1 }));
+        }
         self.open = false;
         self.drag = None;
         self.pointer = None;
@@ -421,12 +485,18 @@ impl Region {
     }
 
     fn step_mode(&mut self, step: isize) {
+        if self.portal.is_some() {
+            return;
+        }
         let n = MODES.len() as isize;
         let i = (self.action.index() as isize + step).rem_euclid(n) as usize;
         self.set_mode(MODES[i].1);
     }
 
     fn set_mode(&mut self, action: Action) {
+        if self.portal.is_some() {
+            return;
+        }
         self.action = action;
         if action.recording() && self.target == Target::Free {
             self.target = Target::Region;
@@ -519,6 +589,25 @@ impl Region {
         let rect = rect.clamp_to(shot.width, shot.height);
         let px = rect.scaled(shot.scale);
         let path = shot.path.clone();
+        if self.portal.is_some() && !self.arm.ready() {
+            return Task::none();
+        }
+        if let Some(p) = self.portal.take() {
+            self.keep_capture = true;
+            self.dismiss();
+            return Task::perform(
+                async move {
+                    let (from, to) = (path.clone(), p.path.clone());
+                    let done = tokio::task::spawn_blocking(move || crop_to(&from, &px, &to))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    let _ = tokio::fs::remove_file(&path).await;
+                    (p.id, done)
+                },
+                |(id, done)| Message::PortalShot(id, done),
+            );
+        }
         let mut action = self.action;
         if action == Action::Copy && right {
             action = Action::Edit;
@@ -711,10 +800,17 @@ async fn translate(argv: Vec<String>) -> Result<String, String> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-            if status == event::Status::Ignored =>
-        {
-            Some(Message::Key(key, modifiers))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) if status == event::Status::Ignored => {
+            Some(Message::KeyDown(key, modifiers, physical_key, repeat))
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -808,6 +904,14 @@ impl Panel for Region {
                     self.shots_hidden = true;
                     return Task::none();
                 }
+                if captures.is_empty()
+                    && let Some(p) = self.portal.take()
+                {
+                    // nothing to pick from: tell the app it failed rather than leave it waiting
+                    crate::core::portal::answer(&p.id, serde_json::json!({ "response": 2 }));
+                    self.dismiss();
+                    return Task::none();
+                }
                 self.captured(captures, layers, ctx);
                 Task::none()
             }
@@ -854,6 +958,17 @@ impl Panel for Region {
                 }
                 self.release(&output, right, ctx)
             }
+            Message::KeyDown(key, modifiers, physical, repeat) => {
+                let may = self.arm.press(&physical, repeat);
+                if self.portal.is_some() && !may && matches!(key.as_ref(), Key::Named(Named::Enter)) {
+                    return Task::none();
+                }
+                self.update(Message::Key(key, modifiers), ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.arm.release(&physical);
+                Task::none()
+            }
             Message::Key(key, modifiers) => {
                 if !self.open {
                     return Task::none();
@@ -892,6 +1007,7 @@ impl Panel for Region {
                 }
                 Task::none()
             }
+            Message::Edit if self.portal.is_some() => Task::none(),
             Message::Edit => {
                 self.action = if self.action == Action::Edit {
                     Action::Copy
@@ -986,6 +1102,17 @@ impl Panel for Region {
                 apps::spawn(&[actions::record_script()]);
                 Task::none()
             }
+            Message::PortalShot(id, done) => {
+                let response = match done {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        tracing::warn!("region: the portal screenshot failed: {e}");
+                        2
+                    }
+                };
+                crate::core::portal::answer(&id, serde_json::json!({ "response": response }));
+                Task::none()
+            }
         }
     }
 
@@ -1015,6 +1142,32 @@ impl Panel for Region {
 
     fn targets(&self) -> &'static [&'static str] {
         &["region"]
+    }
+
+    fn portal_kinds(&self) -> &'static [&'static str] {
+        &["screenshot"]
+    }
+
+    fn portal_ask(&mut self, id: &str, question: &Value, ctx: &Ctx) -> Task<Message> {
+        let Some(shot) = PortalShot::from_question(id, question) else {
+            crate::core::portal::answer(id, serde_json::json!({ "response": 2 }));
+            return Task::none();
+        };
+        // a selector already open for the person's own shot gives way
+        self.dismiss();
+        let task = self.start(Action::Copy, Target::Region, ctx);
+        self.portal = Some(shot);
+        self.arm.start();
+        task
+    }
+
+    fn portal_close(&mut self, id: &str, _: &Ctx) -> Task<Message> {
+        if self.portal.as_ref().is_some_and(|p| p.id == id) {
+            // Crossroads gave up on it: no answer is owed
+            self.portal = None;
+            self.dismiss();
+        }
+        Task::none()
     }
 
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {

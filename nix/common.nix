@@ -116,6 +116,9 @@ rec {
   # The native shell. It does not use the commit, so nothing here carries it.
   shellArgs = withoutRev commonArgs // {
     pname = "hecate-shell";
+    # The share picker's live previews come from Lens (hecate-lens), whose crate links
+    # PipeWire (bindgen) and GBM.
+    nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ rustPlatform.bindgenHook ];
     # What the shell links or dlopens; none of the compositor's input, DRM or seat libraries.
     buildInputs = [
       wayland
@@ -125,6 +128,8 @@ rec {
       linux-pam
       # gilrs (gamepads) links libudev
       udev
+      pipewire
+      libgbm
     ];
     cargoExtraArgs = "--locked -p hecate-shell";
   };

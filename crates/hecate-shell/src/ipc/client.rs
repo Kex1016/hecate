@@ -16,8 +16,10 @@ pub fn request(request: &Request) -> Option<Result<Response, String>> {
 }
 
 fn exchange(mut stream: UnixStream, request: &Request) -> Result<Response, String> {
-    // A panel answers at once; the timeout only guards against a hung shell.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    // A panel answers at once; the timeout only guards against a hung shell. `portal ask`
+    // waits for the person (tests and debugging ask the dialogs from here too).
+    let held = matches!(request, Request::Call(c) if c.target == "portal" && c.function == "ask");
+    let _ = stream.set_read_timeout((!held).then(|| Duration::from_secs(10)));
     let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
     line.push('\n');
     stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;

@@ -122,11 +122,15 @@
             foot
             xwayland-satellite
           ];
-          # The shell's lock links libpam; Satchel's archive explorer links libarchive.
-          buildInputs = [
-            pkgs.linux-pam
+          # The shell's lock links libpam; Lens (in Crossroads and the shell) links PipeWire and
+          # GBM, and pipewire-sys runs bindgen; Satchel's archive explorer links libarchive.
+          buildInputs = with pkgs; [
+            linux-pam
+            pipewire
+            libgbm
             (common pkgs).libarchiveLz4
           ];
+          nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
           LD_LIBRARY_PATH = lib.makeLibraryPath (
             with pkgs;
             [

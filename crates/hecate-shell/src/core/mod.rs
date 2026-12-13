@@ -11,8 +11,10 @@
 //! output (and on outputs plugged in while locked); the core routes those to the panel. It
 //! unlocks only when that panel lets go.
 
+pub mod arm;
 pub mod panel;
 pub mod panels;
+pub mod portal;
 pub mod probe;
 pub mod surfaces;
 
@@ -234,6 +236,8 @@ pub struct Shell {
     /// The panel the lock is for, from the request until it is unlocked.
     lock_owner: Option<usize>,
     lock_windows: BTreeMap<Id, LockWindow>,
+    /// Crossroads' questions: the one shown and the ones waiting (`portal` target).
+    portal: portal::Queue,
 }
 
 impl Shell {
@@ -269,6 +273,7 @@ impl Shell {
             lock: LockPhase::Idle,
             lock_owner: None,
             lock_windows: BTreeMap::new(),
+            portal: portal::Queue::default(),
         };
         let task = shell.apply_enabled();
         (shell, task)
@@ -396,8 +401,9 @@ impl Shell {
         // The pad drives nothing under the lock (N18 #2); idempotent, so it also covers a
         // shell that starts locked.
         crate::services::gamepad::block("lock", locking);
+        let portal = self.pump_portal();
         let redraw = self.redraw();
-        Task::batch([task, reconcile, lock, redraw])
+        Task::batch([task, reconcile, lock, portal, redraw])
     }
 
     /// A session-lock surface came (or Wayland named its output): it is the lock owner's.
@@ -606,6 +612,9 @@ impl Shell {
                         if !p.shortcuts().is_empty() {
                             names.insert("shortcut");
                         }
+                        if !p.portal_kinds().is_empty() {
+                            names.insert("portal");
+                        }
                     }
                 }
                 responder.send(Response::Targets(names.into_iter().map(str::to_owned).collect()));
@@ -615,6 +624,9 @@ impl Shell {
         };
         if call.target == "shortcut" {
             return self.shortcut_call(&call, &responder);
+        }
+        if call.target == "portal" {
+            return self.portal_call(&call, responder);
         }
         let Some(i) = (0..self.panels.len())
             .find(|&i| self.enabled[i] && self.panels[i].targets().contains(&call.target.as_str()))
@@ -643,6 +655,68 @@ impl Shell {
                 task.map(move |m| Message::Panel(i, m))
             }
         }
+    }
+
+    /// `portal ask|update|close` (see [`portal`]). `ask` is answered when the person answers.
+    fn portal_call(&mut self, call: &crate::ipc::Call, responder: server::Responder) -> Task<Message> {
+        let checked = match call.check() {
+            Ok(c) => c,
+            Err(e) => {
+                responder.send(Response::Error(e));
+                return Task::none();
+            }
+        };
+        let step = match checked.function() {
+            "ask" => {
+                let panels = &self.panels;
+                let enabled = &self.enabled;
+                let panel_for = |kind: &str| {
+                    (0..panels.len()).find(|&i| enabled[i] && panels[i].portal_kinds().contains(&kind))
+                };
+                if let Err((e, responder)) = self.portal.ask(checked.str_arg(0), responder, panel_for) {
+                    responder.send(Response::Error(e));
+                }
+                // Handed on (or not) by the pump after this update.
+                return Task::none();
+            }
+            "update" => {
+                let changes = serde_json::from_str(checked.str_arg(1)).unwrap_or_default();
+                self.portal.update(checked.str_arg(0), changes)
+            }
+            _ => self.portal.close(checked.str_arg(0)),
+        };
+        responder.send(Response::Ok(None));
+        match step {
+            Some(step) => self.portal_step(step),
+            None => Task::none(),
+        }
+    }
+
+    /// Pass the panels' answers on and show the next question when nothing is shown and the
+    /// session isn't locked. After every message.
+    fn pump_portal(&mut self) -> Task<Message> {
+        let enabled = self.enabled.clone();
+        let steps = self
+            .portal
+            .pump(self.ctx.locking, |i| enabled.get(i).copied().unwrap_or(false));
+        Task::batch(steps.into_iter().map(|s| self.portal_step(s)))
+    }
+
+    fn portal_step(&mut self, step: portal::Step) -> Task<Message> {
+        let (i, task) = match step {
+            portal::Step::Ask { panel, id } => {
+                let Some(question) = self.portal.open().map(|h| h.question.clone()) else {
+                    return Task::none();
+                };
+                (panel, self.panels[panel].portal_ask(&id, &question, &self.ctx))
+            }
+            portal::Step::Update { panel, id, changes } => {
+                (panel, self.panels[panel].portal_update(&id, &changes, &self.ctx))
+            }
+            portal::Step::Close { panel, id } => (panel, self.panels[panel].portal_close(&id, &self.ctx)),
+        };
+        self.touched.panel(i);
+        task.map(move |m| Message::Panel(i, m))
     }
 
     /// `shortcut press|release|trigger|list`, answered for the shortcuts native panels own.

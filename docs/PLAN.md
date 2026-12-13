@@ -429,8 +429,9 @@ Full Nix detail in [nix.md](nix.md). Summary:
   `hecate-session.target` bound to `graphical-session.target`.
 - Portals: your niri config uses `xdg-desktop-portal-gnome` for ScreenCast.
   That relies on Mutter's D-Bus API, which niri emulates and we won't.
-  hecate uses `xdg-desktop-portal-wlr` for ScreenCast/Screenshot (it
-  supports ext-image-copy-capture, including window capture) and keeps gtk
+  hecate answers ScreenCast/Screenshot with its own portal backend,
+  Crossroads (`hecate-crossroads`, over ext-image-copy-capture, window
+  capture included; it replaced `xdg-desktop-portal-wlr`) and keeps gtk
   for FileChooser and gnome-keyring for Secret.
 - `packages.hecate-shell` + `wayland.windowManager.hecate.shell.enable`:
   the bundled shell with its Qt modules, CLI tools, fonts, Python env and

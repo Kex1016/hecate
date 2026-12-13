@@ -79,6 +79,11 @@ pub struct Inhibits {
 }
 
 impl Inhibits {
+    /// hecate says the session is locked (its `LockChanged`, as Crossroads last heard it).
+    pub fn locked(&self) -> bool {
+        self.state.lock().unwrap().locked
+    }
+
     pub fn new(conn: Connection, idle: IdleHold) -> Arc<Inhibits> {
         Arc::new(Inhibits {
             conn,
