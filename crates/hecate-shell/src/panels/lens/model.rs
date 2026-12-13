@@ -187,6 +187,8 @@ pub struct Folders {
     pub recordings: PathBuf,
     pub clips: PathBuf,
     pub shots: PathBuf,
+    /// Files that are being written right now: they aren't in the library yet.
+    pub busy: Vec<PathBuf>,
 }
 
 /// How many items the library keeps.
@@ -231,7 +233,7 @@ pub fn scan(folders: &Folders) -> Vec<Item> {
                 continue;
             }
             let path = e.path();
-            if !seen.insert(path.clone()) {
+            if folders.busy.contains(&path) || !seen.insert(path.clone()) {
                 continue;
             }
             let modified = meta

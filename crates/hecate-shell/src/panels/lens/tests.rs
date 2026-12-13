@@ -175,6 +175,7 @@ fn folders(root: &Path) -> Folders {
         recordings: root.join("recordings"),
         clips: root.join("clips"),
         shots: root.join("shots"),
+        busy: Vec::new(),
     };
     for d in [&f.recordings, &f.clips, &f.shots] {
         std::fs::create_dir_all(d).unwrap();
@@ -208,6 +209,19 @@ fn the_library_lists_only_what_the_recorder_and_the_screenshot_tools_made() {
     );
     assert_eq!(items[0].kind, model::Kind::Clip);
     assert_eq!(items[1].kind, model::Kind::Shot);
+}
+
+#[test]
+fn a_file_that_is_being_written_is_not_in_the_library_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = folders(dir.path());
+    touch(&f.recordings, "rec-2026-12-13_20-41-07.mp4", 300);
+    touch(&f.recordings, "rec-2026-12-13_20-50-00.mp4", 100);
+    f.busy = vec![f.recordings.join("rec-2026-12-13_20-50-00.mp4")];
+    let names: Vec<String> = model::scan(&f).iter().map(model::Item::name).collect();
+    assert_eq!(names, ["rec-2026-12-13_20-41-07.mp4"]);
+    f.busy.clear();
+    assert_eq!(model::scan(&f).len(), 2, "it joins once it is finished");
 }
 
 #[test]

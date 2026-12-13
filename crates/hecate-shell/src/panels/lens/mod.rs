@@ -264,6 +264,7 @@ impl Lens {
             recordings: recorder::options::recordings_dir(&ctx.config.screen_record),
             clips: recorder::options::clips_dir(&ctx.config.screen_record),
             shots: crate::panels::gamepad::menu::actions::screenshot_dir(&ctx.config),
+            busy: Vec::new(),
         }
     }
 
@@ -365,7 +366,13 @@ impl Lens {
 
     /// Read the three folders off the UI's thread.
     fn rescan(&mut self, ctx: &Ctx) -> Task<Message> {
-        let folders = Self::folders(ctx);
+        let mut folders = Self::folders(ctx);
+        folders.busy = self
+            .recorder
+            .recording
+            .iter()
+            .filter_map(|r| r.path.as_ref().map(PathBuf::from))
+            .collect();
         Task::perform(
             async move {
                 crate::services::hub::runtime()

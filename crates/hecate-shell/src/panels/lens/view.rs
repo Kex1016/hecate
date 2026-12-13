@@ -87,6 +87,15 @@ fn cap<'a>(text: impl Into<String>) -> Element<'a, Message> {
     haiiro_iced::caption(text).ink(Ink::InkMuted).into()
 }
 
+/// A caption that fills the width it is given and wraps in it.
+fn wrapped<'a>(text: impl Into<String>) -> Element<'a, Message> {
+    haiiro_iced::caption(text)
+        .ink(Ink::InkMuted)
+        .wrap()
+        .width(Length::Fill)
+        .into()
+}
+
 // ---- record ------------------------------------------------------------------------------------
 
 fn border(width: f32, color: iced::Color) -> container::Style {
@@ -160,7 +169,7 @@ fn setrow<'a>(label: &str, control: Element<'a, Message>, note: Option<String>) 
         .push(haiiro_iced::body(label.to_owned()).width(160.))
         .push(control);
     if let Some(n) = note {
-        r = r.push(cap(n));
+        r = r.push(wrapped(n));
     }
     r.into()
 }
@@ -440,7 +449,7 @@ fn who<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32, max_height: f32) -> Element<'a
                 .on_scroll(|v| Message::Scrolled(Section::Who, v.absolute_offset().y, v.bounds().height)),
         );
     }
-    frame = frame.push(hr()).push(cap(model::WHO_NOTE));
+    frame = frame.push(hr()).push(wrapped(model::WHO_NOTE));
     frame
         .foot(hint("j k", "row"))
         .foot(hint("x", "stop"))
