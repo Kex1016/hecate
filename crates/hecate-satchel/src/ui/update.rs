@@ -69,6 +69,7 @@ impl App {
             }
             Message::Opened(None) => Task::none(),
             Message::Handles(Some(h)) => {
+                self.chooser_attach(h);
                 if self.wl.is_none() {
                     // SAFETY: the handles are this window's, taken on iced's thread; `wl` is
                     // dropped in `quit` before the window closes.
@@ -97,7 +98,13 @@ impl App {
             } => {
                 self.mods = mods;
                 match hecate_scribe::widget::keys::from_iced(&key, &modified, mods) {
-                    Some(k) if self.key_reaches_prompt(&k, repeat) => self.on_key(k, text),
+                    Some(k) if self.key_reaches_prompt(&k, repeat) => {
+                        // The file chooser's own keys first (Enter chooses, Esc cancels...).
+                        match self.chooser_key(&k, text.as_deref()) {
+                            Some(t) => t,
+                            None => self.on_key(k, text),
+                        }
+                    }
                     _ => Task::none(),
                 }
             }
@@ -134,7 +141,10 @@ impl App {
                 self.tick();
                 Task::none()
             }
+            Message::CloseRequested if self.is_chooser() => self.chooser_cancel(),
             Message::CloseRequested => self.quit(false),
+            Message::Portal(m) => self.chooser_msg(m),
+            Message::PasteText(Some(t)) if self.chooser_paste(&t) => Task::none(),
             Message::PasteText(t) => {
                 if let (Some(t), Some(Prompt::Input { line, .. })) = (t, &mut self.prompt) {
                     line.insert(t.lines().next().unwrap_or(""));
@@ -1524,6 +1534,7 @@ impl App {
                     self.cancel_search();
                 }
             }
+            C::Quit { .. } if self.is_chooser() => return self.chooser_cancel(),
             C::Quit { .. } => return self.quit(false),
             C::Close { .. } | C::CloseTab => return self.close_tab(),
             C::Arrow(m) => self.move_cursor(m),

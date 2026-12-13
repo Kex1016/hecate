@@ -560,6 +560,11 @@ async fn portal_walk() {
         std::env::set_var("XDG_DATA_HOME", home.join("data"));
         std::env::set_var("XDG_DATA_DIRS", home.join("none"));
         std::env::set_var("XDG_RUNTIME_DIR", home.join("run"));
+        std::env::set_var("XDG_STATE_HOME", home.join("state"));
+        std::env::set_var(
+            crate::file_chooser::satchel::PROGRAM_ENV,
+            home.join("satchel/satchel.sh"),
+        );
         std::env::set_var("HECATE_SHELL_SOCKET", &shell_socket);
         std::env::remove_var("HECATE_SHELL_CONFIG");
         std::env::remove_var("HECATE_SOCKET");
@@ -1225,8 +1230,282 @@ async fn portal_walk() {
         }
     }
     assert!(services.settings.values().gamepad_mode);
+
+    file_chooser_walk(&frontend, &home, &bus.address, &notified).await;
+
     assert_eq!(services.requests.paths(), held);
     drop(notifier);
+}
+
+/// GTK's FileChooser backend, for the fallback.
+struct FakeGtk {
+    titles: Arc<Mutex<Vec<String>>>,
+}
+
+#[interface(name = "org.freedesktop.impl.portal.FileChooser")]
+impl FakeGtk {
+    async fn open_file(
+        &self,
+        _handle: OwnedObjectPath,
+        _app_id: String,
+        _parent_window: String,
+        title: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        self.titles.lock().unwrap().push(title);
+        let uris = OwnedValue::try_from(Value::from(vec!["file:///from/gtk".to_owned()])).unwrap();
+        (0, HashMap::from([("uris".to_owned(), uris)]))
+    }
+}
+
+/// A stand-in for `hecate-satchel --portal`: keeps the question, then does what `mode` says.
+const FAKE_SATCHEL: &str = r#"#!/bin/sh
+D=${0%/*}
+cat > "$D/ask.json"
+case $(cat "$D/mode") in
+  answer) cat "$D/answer.json" ;;
+  sleep) echo $$ > "$D/pid"; trap 'echo term > "$D/term"; exit 0' TERM; sleep 30 & wait $! ;;
+  *) exit 3 ;;
+esac
+"#;
+
+async fn file_chooser_walk(
+    frontend: &Connection,
+    home: &Path,
+    address: &str,
+    notified: &Arc<Mutex<Vec<NotifyCall>>>,
+) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let fc = format!("{IMPL}FileChooser");
+    let d = home.join("satchel");
+    std::fs::create_dir_all(&d).unwrap();
+    let script = d.join("satchel.sh");
+    std::fs::write(&script, FAKE_SATCHEL).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = home.join("pictures");
+    std::fs::create_dir_all(&start).unwrap();
+    std::fs::write(start.join("a.txt"), "").unwrap();
+    let start_uri = crate::file_chooser::uri::from_path(&start).unwrap();
+    let set = |mode: &str, answer: Json| {
+        std::fs::write(d.join("mode"), mode).unwrap();
+        std::fs::write(d.join("answer.json"), format!("{answer}\n")).unwrap();
+    };
+    let ask = || -> Json { serde_json::from_slice(&std::fs::read(d.join("ask.json")).unwrap()).unwrap() };
+    type Filter = (String, Vec<(u32, String)>);
+    let images: Filter = (
+        "Images".into(),
+        vec![(0, "*.png".into()), (1, "image/jpeg".into())],
+    );
+    let all: Filter = ("All files".into(), vec![(0, "*".into())]);
+    let switch: Vec<crate::access::Choice> = vec![("ro".into(), "Read only".into(), vec![], "false".into())];
+    let mut folder = start.as_os_str().as_bytes().to_vec();
+    folder.push(0);
+
+    // OpenFile, answered: the question Satchel gets, and the results from its answer.
+    set(
+        "answer",
+        json!({"response": 0, "uris": ["file:///tmp/a.png", "file:///tmp/b%20c.png", "https://no"],
+               "choices": [["ro", "true"]], "current_filter": 1, "folder": start_uri}),
+    );
+    let opts: HashMap<&str, Value<'_>> = HashMap::from([
+        ("filters", Value::from(vec![images.clone(), all.clone()])),
+        ("current_filter", Value::from(all.clone())),
+        ("choices", Value::from(switch.clone())),
+        ("multiple", Value::from(true)),
+        ("accept_label", Value::from("_Attach")),
+        ("current_folder", Value::from(folder.clone())),
+    ]);
+    let handle = |n: &str| {
+        OwnedObjectPath::try_from(format!("/org/freedesktop/portal/desktop/request/1_9/fc{n}")).unwrap()
+    };
+    let (r, res): (u32, HashMap<String, OwnedValue>) = call(
+        frontend,
+        &fc,
+        "OpenFile",
+        &(handle("1"), "app.zen", "wayland:abc", "Attach files", opts),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_eq!(r, 0);
+    assert_eq!(
+        Vec::<String>::try_from(res["uris"].clone()).unwrap(),
+        ["file:///tmp/a.png", "file:///tmp/b%20c.png"]
+    );
+    assert_eq!(Filter::try_from(res["current_filter"].clone()).unwrap(), all);
+    assert_eq!(
+        Vec::<(String, String)>::try_from(res["choices"].clone()).unwrap(),
+        [("ro".to_owned(), "true".to_owned())]
+    );
+    let q = ask();
+    assert_eq!(q["kind"], "open");
+    assert_eq!(q["multiple"], true);
+    assert_eq!(q["accept_label"], "Attach");
+    assert_eq!(q["parent_window"], "wayland:abc");
+    assert_eq!(q["current_filter"], 1);
+    assert_eq!(q["filters"][0]["rules"][1]["kind"], "mime");
+    assert_eq!(q["choices"][0]["value"], "false");
+    assert_eq!(q["folder"], json!(start_uri));
+
+    // SaveFiles: no folder given, so the one Zen ended in last time; names numbered.
+    set("answer", json!({"response": 0, "folder": start_uri}));
+    let opts: HashMap<&str, Value<'_>> = HashMap::from([(
+        "files",
+        Value::from(vec![b"a.txt\0".to_vec(), b"a.txt\0".to_vec()]),
+    )]);
+    let (r, res): (u32, HashMap<String, OwnedValue>) = call(
+        frontend,
+        &fc,
+        "SaveFiles",
+        &(handle("2"), "app.zen", "", "", opts),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_eq!(r, 0);
+    assert_eq!(ask()["folder"], json!(start_uri), "the last folder of the app");
+    assert_eq!(ask()["directory"], true);
+    let uris = Vec::<String>::try_from(res["uris"].clone()).unwrap();
+    assert!(uris[0].ends_with("/pictures/a%20%282%29.txt"), "{uris:?}");
+    assert!(uris[1].ends_with("/pictures/a%20%283%29.txt"), "{uris:?}");
+
+    // Cancelled.
+    set("answer", json!({"response": 1}));
+    let (r, _): (u32, HashMap<String, OwnedValue>) = call(
+        frontend,
+        &fc,
+        "SaveFile",
+        &(
+            handle("3"),
+            "",
+            "",
+            "Save",
+            HashMap::from([("current_name", Value::from("x.pdf"))]),
+        ),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_eq!(r, 1);
+    assert_eq!(ask()["name"], "x.pdf");
+
+    // Closed by the frontend: Satchel gets SIGTERM.
+    set("sleep", json!({}));
+    let _ = std::fs::remove_file(d.join("term"));
+    let _ = std::fs::remove_file(d.join("pid"));
+    let pending = tokio::spawn({
+        let frontend = frontend.clone();
+        let fc = fc.clone();
+        async move {
+            let m = call(
+                &frontend,
+                &fc,
+                "OpenFile",
+                &(handle("4"), "", "", "", HashMap::<&str, Value<'_>>::new()),
+            )
+            .await
+            .unwrap();
+            m.body()
+                .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                .unwrap()
+                .0
+        }
+    });
+    eventually("the stand-in to start", || d.join("pid").exists()).await;
+    frontend
+        .call_method(
+            Some(BUS_NAME),
+            handle("4").as_str(),
+            Some("org.freedesktop.impl.portal.Request"),
+            "Close",
+            &(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), pending)
+            .await
+            .unwrap()
+            .unwrap(),
+        2
+    );
+    eventually("SIGTERM", || d.join("term").exists()).await;
+
+    // Satchel can't open and there is no GTK: refused, and the person is told.
+    set("fail", json!({}));
+    let before = notified.lock().unwrap().len();
+    let (r, _): (u32, HashMap<String, OwnedValue>) = call(
+        frontend,
+        &fc,
+        "OpenFile",
+        &(handle("5"), "app.zen", "", "", HashMap::<&str, Value<'_>>::new()),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_eq!(r, 2);
+    eventually("a refusal notification", || {
+        notified.lock().unwrap().len() > before
+    })
+    .await;
+    assert!(
+        notified
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .summary
+            .contains("a file to open")
+    );
+
+    // With GTK there, it answers instead.
+    let titles = Arc::new(Mutex::new(Vec::new()));
+    let _gtk = zbus::connection::Builder::address(address)
+        .unwrap()
+        .serve_at(
+            PORTAL_PATH,
+            FakeGtk {
+                titles: titles.clone(),
+            },
+        )
+        .unwrap()
+        .name(crate::file_chooser::gtk::BUS_NAME)
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let (r, res): (u32, HashMap<String, OwnedValue>) = call(
+        frontend,
+        &fc,
+        "OpenFile",
+        &(
+            handle("6"),
+            "app.zen",
+            "",
+            "From GTK",
+            HashMap::<&str, Value<'_>>::new(),
+        ),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_eq!(r, 0);
+    assert_eq!(
+        Vec::<String>::try_from(res["uris"].clone()).unwrap(),
+        ["file:///from/gtk"]
+    );
+    assert_eq!(*titles.lock().unwrap(), ["From GTK"]);
 }
 
 fn iconed_id(notified: &Arc<Mutex<Vec<NotifyCall>>>) -> u32 {

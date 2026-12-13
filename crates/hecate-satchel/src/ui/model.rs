@@ -99,6 +99,9 @@ pub enum Listing {
     Failed(String),
 }
 
+/// Which files the file chooser shows under the app's filter (`--portal`); folders always show.
+pub type Pick = std::sync::Arc<dyn Fn(&Row) -> bool + Send + Sync>;
+
 /// A folder on screen (or recently on screen): its rows and how it is shown.
 pub struct Folder {
     pub loc: Loc,
@@ -118,6 +121,8 @@ pub struct Folder {
     pub used: SystemTime,
     /// A git repository's root, when the folder is inside one.
     pub repo: Option<std::path::PathBuf>,
+    /// The file chooser's filter.
+    pub pick: Option<Pick>,
     by_name: HashMap<OsString, u32>,
 }
 
@@ -135,6 +140,7 @@ impl Folder {
             incoming: None,
             used: SystemTime::now(),
             repo: None,
+            pick: None,
             by_name: HashMap::new(),
         }
     }
@@ -275,15 +281,23 @@ impl Folder {
         self.refilter();
     }
 
+    /// Set the file chooser's filter.
+    pub fn set_pick(&mut self, pick: Option<Pick>) {
+        self.pick = pick;
+        self.refilter();
+    }
+
     fn refilter(&mut self) {
         let hidden = self.view.show_hidden;
         let filter = self.filter.as_ref();
+        let pick = self.pick.as_ref();
         self.order = self
             .rows
             .iter()
             .enumerate()
             .filter(|(_, r)| hidden || !r.entry.is_hidden())
             .filter(|(_, r)| filter.is_none_or(|f| f.is_match(&r.entry.name)))
+            .filter(|(_, r)| r.is_dir() || pick.is_none_or(|p| p(r)))
             .map(|(i, _)| i as u32)
             .collect();
     }

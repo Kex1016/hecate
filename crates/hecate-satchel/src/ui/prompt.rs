@@ -279,6 +279,8 @@ pub enum ConfirmFor {
     Quit,
     /// Run an executable `.desktop` file that is not an installed app.
     DesktopFile(PathBuf),
+    /// The file chooser saves over this file.
+    Replace(PathBuf),
 }
 
 /// What a pick list picks for.

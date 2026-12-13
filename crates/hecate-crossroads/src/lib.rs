@@ -17,6 +17,7 @@
 //! | `org.freedesktop.impl.portal.GlobalShortcuts` | [`global_shortcuts`] | yes (`portal.ask`), and hecate |
 //! | `org.freedesktop.impl.portal.Background` | [`background`] | `NotifyBackground` (`portal.ask`); app states from hecate |
 //! | `org.freedesktop.impl.portal.Wallpaper` | [`wallpaper`] | yes (`portal.ask`) |
+//! | `org.freedesktop.impl.portal.FileChooser` | [`file_chooser`] | no: `hecate-satchel --portal` asks (GTK's chooser when it can't) |
 //!
 //! Besides the portal interfaces it serves `moe.haiiro.hecate.Crossroads1` ([`control`]):
 //! the inhibitor list and the session-end steps the shell's session menu drives;
@@ -34,6 +35,7 @@ pub mod background;
 pub mod compositor;
 pub mod control;
 pub mod desktop;
+pub mod file_chooser;
 pub mod global_shortcuts;
 pub mod idle;
 pub mod inhibit;
@@ -176,6 +178,15 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         )
         .await
         .context("Wallpaper")?;
+    server
+        .at(
+            PORTAL_PATH,
+            file_chooser::Interface {
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("FileChooser")?;
     server
         .at(control::PATH, control::Interface(inhibits.clone()))
         .await
