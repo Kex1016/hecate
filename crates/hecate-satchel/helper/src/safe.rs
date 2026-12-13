@@ -482,7 +482,11 @@ mod tests {
     fn src(dir: &Path, text: &str, mode: u32) -> OwnedFd {
         let p = dir.join("source");
         std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        if let Err(e) = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)) {
+            // the Nix build sandbox refuses setuid/setgid bits with EPERM
+            assert_eq!(e.raw_os_error(), Some(libc::EPERM), "{e}");
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode & 0o777)).unwrap();
+        }
         File::open(&p).unwrap().into()
     }
 
