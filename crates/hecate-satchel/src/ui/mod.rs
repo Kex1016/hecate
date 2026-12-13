@@ -138,6 +138,8 @@ pub enum Message {
         modified: keyboard::Key,
         mods: keyboard::Modifiers,
         text: Option<String>,
+        /// The key's auto-repeat, not a new press.
+        repeat: bool,
     },
     Modifiers(keyboard::Modifiers),
     Resized(Size),
@@ -248,6 +250,11 @@ pub struct App {
     pub force_tasks: HashSet<u64>,
     /// Where the cursor was when find opened (find moves from there as you type).
     pub find_origin: usize,
+    /// Which answering prompt is up (confirm, pick, conflict), to notice a new one.
+    pub prompt_tag: Option<String>,
+    /// Until then the answering prompt takes no answer, only Esc: the Enter that opened a file
+    /// (held or pressed twice) must not run it unread.
+    pub armed_until: Option<Instant>,
 }
 
 const CONFIG_FILE: &str = "hecate-satchel.toml";
@@ -379,6 +386,8 @@ impl App {
             after_password: None,
             force_tasks: HashSet::new(),
             find_origin: 0,
+            prompt_tag: None,
+            armed_until: None,
         };
         if let Some(w) = app.warnings.first().cloned() {
             let more = app.warnings.len() - 1;
@@ -427,12 +436,14 @@ impl App {
                     modified_key,
                     modifiers,
                     text,
+                    repeat,
                     ..
                 }) if status == event::Status::Ignored => Some(Message::Key {
                     key,
                     modified: modified_key,
                     mods: modifiers,
                     text: text.map(|t| t.to_string()),
+                    repeat,
                 }),
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
                 iced::Event::Window(window::Event::Resized(s)) => Some(Message::Resized(s)),

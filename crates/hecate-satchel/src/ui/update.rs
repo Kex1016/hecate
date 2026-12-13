@@ -29,11 +29,31 @@ use crate::preview::Shown;
 /// How long a drag rests on a folder before it opens.
 const SPRING: Duration = Duration::from_millis(700);
 
+/// How long an answering prompt ignores answers after it opens.
+const ARM: Duration = Duration::from_millis(400);
+
 impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         let task = self.handle(msg);
+        let tag = self.prompt.as_ref().and_then(Prompt::answer_tag);
+        if tag != self.prompt_tag {
+            self.armed_until = tag.as_ref().map(|_| Instant::now() + ARM);
+            self.prompt_tag = tag;
+        }
         let settled = self.settle();
         Task::batch([task, settled])
+    }
+
+    /// Whether a key may reach the open prompt: an answering prompt drops auto-repeats, and
+    /// right after it opens takes nothing but Esc.
+    fn key_reaches_prompt(&self, k: &Key, repeat: bool) -> bool {
+        if self.prompt_tag.is_none() {
+            return true;
+        }
+        if repeat {
+            return false;
+        }
+        k.code == KeyCode::Esc || self.armed_until.is_none_or(|t| Instant::now() >= t)
     }
 
     fn handle(&mut self, msg: Message) -> Task<Message> {
@@ -73,11 +93,12 @@ impl App {
                 modified,
                 mods,
                 text,
+                repeat,
             } => {
                 self.mods = mods;
                 match hecate_scribe::widget::keys::from_iced(&key, &modified, mods) {
-                    Some(k) => self.on_key(k, text),
-                    None => Task::none(),
+                    Some(k) if self.key_reaches_prompt(&k, repeat) => self.on_key(k, text),
+                    _ => Task::none(),
                 }
             }
             Message::Modifiers(m) => {
