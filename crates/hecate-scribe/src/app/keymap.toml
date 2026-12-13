@@ -1,0 +1,32 @@
+# The app's own keys, read between the widget's defaults and the user's keymap.toml, so a user
+# file can still change any of them. Same format and sections as the widget's (yazi's).
+
+[editor]
+prepend_keymap = [
+    { on = "t", run = "tab-create", desc = "New tab: an empty draft" },
+    { on = "1", run = "tab-switch 0", desc = "Switch to the first tab" },
+    { on = "2", run = "tab-switch 1", desc = "Switch to the second tab" },
+    { on = "3", run = "tab-switch 2", desc = "Switch to the third tab" },
+    { on = "4", run = "tab-switch 3", desc = "Switch to the fourth tab" },
+    { on = "5", run = "tab-switch 4", desc = "Switch to the fifth tab" },
+    { on = "6", run = "tab-switch 5", desc = "Switch to the sixth tab" },
+    { on = "7", run = "tab-switch 6", desc = "Switch to the seventh tab" },
+    { on = "8", run = "tab-switch 7", desc = "Switch to the eighth tab" },
+    { on = "9", run = "tab-switch 8", desc = "Switch to the ninth tab" },
+    { on = "[", run = "tab-switch -1 --relative", desc = "Switch to the previous tab" },
+    { on = "]", run = "tab-switch 1 --relative", desc = "Switch to the next tab" },
+    { on = "<C-w>", run = "tab-close", desc = "Close the tab" },
+    { on = "<C-q>", run = "quit --all", desc = "Quit" },
+    { on = "<C-o>", run = "edit", desc = "Open a file" },
+    { on = [ "g", "e" ], run = "goto-error", desc = "Go to the line the last check marked" },
+    { on = [ "g", "s" ], run = "nix-source", desc = "Open the CakeOS source that writes this file" },
+    { on = [ "g", "d" ], run = "draft", desc = "Copy this text to a draft tab" },
+    { on = "<F1>", run = "help", desc = "Keys" },
+]
+
+[editor-insert]
+prepend_keymap = [
+    { on = "<C-q>", run = "quit --all", desc = "Quit" },
+    { on = "<C-o>", run = "edit", desc = "Open a file" },
+    { on = "<F1>", run = "help", desc = "Keys" },
+]

@@ -1,0 +1,244 @@
+//! Saving as the user: what is on disk ([`OnDisk`]), whether it changed since it was opened, and
+//! the write itself. A file you own is replaced atomically (a temporary file beside it, synced,
+//! renamed over it, the mode kept); a file someone else owns that you may write, or one with
+//! other hard links, is written in place so its owner and links stay. A link is saved through:
+//! its target changes, the link stays.
+//!
+//! Saving as root is the helper's (`crate::helper`); this module only says when it is needed.
+
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::helper::write::{Expect, FileId};
+
+/// What a file was on disk when it was read or saved: enough to notice another program
+/// changing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnDisk {
+    pub id: FileId,
+    pub mtime: (i64, i64),
+    pub size: u64,
+    pub uid: u32,
+    pub mode: u32,
+}
+
+impl OnDisk {
+    pub fn of(m: &std::fs::Metadata) -> OnDisk {
+        OnDisk {
+            id: FileId {
+                dev: m.dev(),
+                ino: m.ino(),
+            },
+            mtime: (m.mtime(), m.mtime_nsec()),
+            size: m.size(),
+            uid: m.uid(),
+            mode: m.mode() & 0o7777,
+        }
+    }
+
+    /// The file at `path` now (links followed).
+    pub fn read(path: &Path) -> Option<OnDisk> {
+        std::fs::metadata(path).ok().map(|m| OnDisk::of(&m))
+    }
+
+    /// What the helper should expect there.
+    pub fn expect(this: Option<OnDisk>) -> Expect {
+        match this {
+            Some(d) => Expect::Existing(d.id),
+            None => Expect::New,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// The file changed on disk since it was read (or appeared, for a new one).
+    Changed,
+    /// Permission denied: offer the save as root.
+    NeedsRoot(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::Changed => f.write_str("the file changed on disk since it was opened"),
+            SaveError::NeedsRoot(m) | SaveError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+fn io(e: std::io::Error, path: &Path) -> SaveError {
+    match e.raw_os_error() {
+        Some(libc::EACCES) | Some(libc::EPERM) => {
+            SaveError::NeedsRoot(format!("{}: you can't write it", path.display()))
+        }
+        Some(libc::EROFS) => SaveError::Failed(format!("{}: a read-only file system", path.display())),
+        _ => SaveError::Failed(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Whether the file (or, for a new one, its folder) can be written by this user.
+pub fn writable(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let probe = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into())
+    };
+    let Ok(c) = CString::new(probe.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a valid C string.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Where a save really goes: a link's final target, else the path itself.
+pub fn resolve(path: &Path) -> PathBuf {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The real path for the helper: the folder through its real path, the link's target.
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    let target = resolve(path);
+    let parent = std::fs::canonicalize(target.parent()?).ok()?;
+    Some(parent.join(target.file_name()?))
+}
+
+/// Saves `bytes` to `path` as the user. `was` is what was on disk when the text was read
+/// (`None` for a new file); unless `force`, a file that changed since is not overwritten.
+pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Result<OnDisk, SaveError> {
+    let target = resolve(path);
+    let now = std::fs::metadata(&target).ok();
+    if !force {
+        let changed = match (&was, &now) {
+            (Some(w), Some(n)) => *w != OnDisk::of(n),
+            (None, Some(_)) => true,
+            (Some(_), None) => false, // deleted meanwhile: saving makes it again
+            (None, None) => false,
+        };
+        if changed {
+            return Err(SaveError::Changed);
+        }
+    }
+    // SAFETY: no preconditions.
+    let me = unsafe { libc::geteuid() };
+    let in_place = now
+        .as_ref()
+        .is_some_and(|m| m.uid() != me || m.nlink() > 1 || !m.file_type().is_file());
+    if in_place {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&target)
+            .map_err(|e| io(e, &target))?;
+        f.write_all(bytes).map_err(|e| io(e, &target))?;
+        f.sync_all().map_err(|e| io(e, &target))?;
+    } else {
+        let dir = target.parent().unwrap_or(Path::new("/"));
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mode = now.as_ref().map_or(0o644, |m| m.mode() & 0o7777);
+        let mut tmp = None;
+        for n in 0..32 {
+            let p = dir.join(format!(".{name}.scribe-{}-{n}", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&p)
+            {
+                Ok(f) => {
+                    tmp = Some((p, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io(e, &target)),
+            }
+        }
+        let Some((tmp_path, mut f)) = tmp else {
+            return Err(SaveError::Failed("no free temporary name beside the file".into()));
+        };
+        let result = (|| {
+            f.write_all(bytes)?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            f.sync_all()?;
+            std::fs::rename(&tmp_path, &target)?;
+            if let Ok(d) = std::fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
+            Ok::<_, std::io::Error>(())
+        })();
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(io(e, &target));
+        }
+    }
+    OnDisk::read(&target).ok_or_else(|| SaveError::Failed(format!("{}: gone after saving", target.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn saves_atomically_and_keeps_the_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.toml");
+        std::fs::write(&f, "a = 1\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let was = OnDisk::read(&f);
+        let now = save(&f, b"a = 2\n", was, false).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"a = 2\n");
+        assert_eq!(now.mode, 0o600);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary file left");
+    }
+
+    #[test]
+    fn refuses_a_file_changed_on_disk_unless_forced() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a");
+        std::fs::write(&f, "1").unwrap();
+        let was = OnDisk::read(&f);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&f, "22").unwrap();
+        assert_eq!(save(&f, b"3", was, false), Err(SaveError::Changed));
+        save(&f, b"3", was, true).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"3");
+        // a new file that appeared meanwhile
+        let g = d.path().join("new");
+        std::fs::write(&g, "x").unwrap();
+        assert_eq!(save(&g, b"y", None, false), Err(SaveError::Changed));
+    }
+
+    #[test]
+    fn saves_through_a_link_and_keeps_hard_links() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real.conf");
+        std::fs::write(&real, "old").unwrap();
+        let link = d.path().join("link.conf");
+        symlink(&real, &link).unwrap();
+        save(&link, b"new", OnDisk::read(&link), false).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        let hard = d.path().join("hard.conf");
+        std::fs::hard_link(&real, &hard).unwrap();
+        save(&real, b"both", OnDisk::read(&real), false).unwrap();
+        assert_eq!(std::fs::read(&hard).unwrap(), b"both");
+    }
+
+    #[test]
+    fn real_path_goes_through_links() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("real")).unwrap();
+        symlink(d.path().join("real"), d.path().join("via")).unwrap();
+        let p = real_path(&d.path().join("via/x.conf")).unwrap();
+        assert_eq!(p, std::fs::canonicalize(d.path()).unwrap().join("real/x.conf"));
+    }
+}

@@ -26,6 +26,10 @@ pub const APP_COMMANDS: &[&str] = &[
     "tab-close",
     "tab-switch",
     "edit",
+    // Scribe's bars (E2): the line a check marked, the CakeOS source of a store file, a draft.
+    "goto-error",
+    "nix-source",
+    "draft",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
