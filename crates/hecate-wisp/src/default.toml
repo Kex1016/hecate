@@ -1,0 +1,64 @@
+# Wisp's default keys, in yazi's keymap.toml format (https://yazi-rs.github.io/docs/configuration/keymap).
+#
+# Put your own in ~/.config/hecate-wisp/keymap.toml with prepend_keymap / append_keymap, or
+# `keymap = [...]` to replace the whole section. Menus and prompts keep their own keys: the
+# letter beside a menu entry, Enter, Esc, and j / k or the arrows to move.
+
+[wisp]
+keymap = [
+    { on = "q", run = "quit", desc = "Quit" },
+    { on = "<Esc>", run = "escape", desc = "Clear the marks and the filter, or leave" },
+    { on = "<C-q>", run = "quit", desc = "Quit" },
+
+    # Pages
+    { on = "1", run = "tab 1", desc = "Overview" },
+    { on = "2", run = "tab 2", desc = "Processes" },
+    { on = "<Tab>", run = "tab --next", desc = "The other page" },
+
+    # Moving
+    { on = "k", run = "arrow -1", desc = "Move up" },
+    { on = "j", run = "arrow 1", desc = "Move down" },
+    { on = "<Up>", run = "arrow -1", desc = "Move up" },
+    { on = "<Down>", run = "arrow 1", desc = "Move down" },
+    { on = "<C-u>", run = "arrow -50%", desc = "Move up half a page" },
+    { on = "<C-d>", run = "arrow 50%", desc = "Move down half a page" },
+    { on = "<PageUp>", run = "arrow -100%", desc = "Move up a page" },
+    { on = "<PageDown>", run = "arrow 100%", desc = "Move down a page" },
+    { on = "<Home>", run = "arrow top", desc = "To the first row" },
+    { on = "<End>", run = "arrow bottom", desc = "To the last row" },
+    { on = "G", run = "arrow bottom", desc = "To the last row" },
+    { on = "l", run = "open", desc = "Open the unit" },
+    { on = "<Right>", run = "open", desc = "Open the unit" },
+    { on = "h", run = "close", desc = "Close the unit" },
+    { on = "<Left>", run = "close", desc = "Close the unit" },
+    { on = "<Enter>", run = "open --toggle", desc = "Open or close the unit" },
+    { on = "<Space>", run = "mark", desc = "Mark the process and move down" },
+
+    # The list
+    { on = "t", run = "mode", desc = "List, tree, or tree by unit" },
+    { on = "/", run = "filter", desc = "Filter by name, user, unit or pid" },
+    { on = "f", run = "filter", desc = "Filter by name, user, unit or pid" },
+    { on = "F", run = "follow", desc = "Follow the process when the list moves" },
+    { on = "P", run = "sort cpu", desc = "Sort by CPU" },
+    { on = "M", run = "sort mem", desc = "Sort by memory" },
+    { on = "N", run = "sort pid", desc = "Sort by pid" },
+    { on = "U", run = "sort user", desc = "Sort by user" },
+    { on = ">", run = "sort --next", desc = "Sort by the next column" },
+    { on = "<", run = "sort --prev", desc = "Sort by the previous column" },
+    { on = "I", run = "sort --reverse", desc = "Reverse the order" },
+
+    # Acting
+    { on = "K", run = "signal", desc = "Send a signal" },
+    { on = "<Delete>", run = "signal TERM", desc = "End the process (TERM)" },
+    { on = "n", run = "nice", desc = "Set the nice value" },
+    { on = "i", run = "io", desc = "Set the I/O priority" },
+    { on = "p", run = "priority", desc = "Priority: nice, I/O, unit weight" },
+    { on = "u", run = "stop-unit", desc = "Stop the whole unit" },
+
+    # The overview and the game overlay
+    { on = "b", run = "boxes", desc = "Hide or show a box" },
+    { on = "g", run = "overlay", desc = "Show the game overlay" },
+
+    { on = "~", run = "help", desc = "Open the help" },
+    { on = "<F1>", run = "help", desc = "Open the help" },
+]
