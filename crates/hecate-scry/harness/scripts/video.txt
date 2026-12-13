@@ -1,0 +1,34 @@
+# ScryVideo: paused at 1:48 in "the lake", an a-b loop 1:28-2:06, the pointer over 2:34.
+wait 4500
+key <Space>
+key <Up>
+key l l l l l
+wait 600
+key A
+key l l l l l l l l
+wait 600
+key B
+key h h h h
+wait 1500
+hover 0.61
+wait 3000
+mark video
+hover off
+key s
+wait 1200
+mark subtitles
+key a
+key ]
+wait 1200
+mark commentary
+key S
+wait 1200
+mark screenshot
+key f
+wait 2000
+mark fullscreen
+key <Esc>
+key g
+wait 2500
+mark grid-video
+quit

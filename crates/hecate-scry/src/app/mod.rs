@@ -181,6 +181,7 @@ impl App {
         let mut opts = Options::full();
         opts.background = cfg.background;
         opts.mpv.hwdec = cfg.hwdec.clone();
+        opts.mpv.mpv.extend(cfg.mpv.iter().cloned());
         let scry = Scry::with_mime_db(opts, db.clone());
         let bus = Bus::get();
         let thumbs = Thumbs::new(

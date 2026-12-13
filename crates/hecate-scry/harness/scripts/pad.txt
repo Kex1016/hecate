@@ -1,0 +1,24 @@
+# ScryPad: the picture is the screen, the hints come with pad input and go after 3 s.
+wait 3500
+pad RB
+wait 1500
+mark pad
+axis RT 1.0
+wait 250
+axis RT 0.0
+wait 600
+mark pad-zoom
+axis RightX 0.8
+wait 400
+axis RightX 0.0
+wait 600
+mark pad-pan
+wait 3500
+mark pad-hidden
+pad Y
+wait 2500
+mark pad-grid
+pad RB
+wait 600
+mark pad-grid-page
+quit

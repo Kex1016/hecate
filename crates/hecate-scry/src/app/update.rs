@@ -179,6 +179,12 @@ impl App {
         let Some(cur) = self.scry.path().map(Path::to_path_buf) else {
             return Task::none();
         };
+        // A file that ends the moment it starts (no stream mpv can play, no sound device)
+        // must not run through the whole folder.
+        if self.scry.playback().duration.is_none_or(|d| d <= 0.5) {
+            self.say("mpv found nothing to play in this file", true);
+            return Task::none();
+        }
         if self.is_audio() {
             let list = self.audio_list();
             match self.media.next_audio(&list, &cur, 1, true) {
@@ -947,6 +953,9 @@ impl App {
     // ---- pad ----
 
     fn on_pad(&mut self, input: haiiro_iced::pad::Input) -> Task<Message> {
+        if !self.cfg.pad {
+            return Task::none();
+        }
         self.pad_mode = true;
         let cmds = self.pad.input(input, Instant::now());
         Task::batch(cmds.iter().map(|c| self.pad_cmd(c)).collect::<Vec<_>>())

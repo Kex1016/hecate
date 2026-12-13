@@ -453,7 +453,7 @@ pub fn playlist<'a>(entries: Vec<Entry>, m: &Media) -> Element<'a, Message> {
                 .interaction(mouse::Interaction::Pointer),
         );
     }
-    let mut state = vec![seg(format!("repeat {}", m.repeat.words()), Ink::Subtle)];
+    let mut state = vec![seg(m.repeat.words(), Ink::Subtle)];
     if m.shuffle {
         state.push(seg("  ·  shuffled", Ink::Gold));
     }

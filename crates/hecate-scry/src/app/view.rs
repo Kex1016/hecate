@@ -116,10 +116,13 @@ impl App {
             self.stage()
         } else {
             let body = match self.screen {
-                Screen::Grid => fill(gview::grid(&self.gallery, &self.thumbs, &self.layout), Ink::Base)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
+                Screen::Grid => fill(
+                    gview::grid(&self.gallery, &self.thumbs, &self.media.durations, &self.layout),
+                    Ink::Base,
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
                 Screen::Single if self.is_audio() => self.audio_view(),
                 Screen::Single if self.is_media() => self.video_view(),
                 Screen::Single => self.single_view(),
@@ -441,8 +444,15 @@ impl App {
             let p: Vec<String> = self.pending.iter().map(|k| cap_text(&k.to_string())).collect();
             right = right.push(text(Role::Body, format!("  {} …", p.join(" "))).ink(Ink::Gold));
         }
+        let audio = self.audio_list();
         let pos = if self.gallery.is_empty() {
             "0/0".to_string()
+        } else if self.screen == Screen::Single
+            && self.is_audio()
+            && let Some(i) = self.scry.path().and_then(|p| audio.iter().position(|a| a == p))
+        {
+            // Audio counts the playlist, as the board does.
+            format!("{}/{}", i + 1, audio.len())
         } else {
             format!("{}/{}", self.gallery.cursor() + 1, self.gallery.len())
         };
@@ -450,18 +460,8 @@ impl App {
         fill(
             Row::new()
                 .push(chip)
-                .push(
-                    container(rich::<Message>(self.file_words()))
-                        .padding(Padding::from([0., 12.]))
-                        .width(Length::FillPortion(2))
-                        .clip(true),
-                )
-                .push(
-                    container(right)
-                        .width(Length::FillPortion(5))
-                        .align_right(Length::FillPortion(5))
-                        .clip(true),
-                )
+                .push(container(rich::<Message>(self.file_words())).padding(Padding::from([0., 12.])))
+                .push(container(right).align_right(Length::Fill).clip(true))
                 .align_y(Alignment::Center)
                 .padding(Padding::from([0., 16.])),
             Ink::Base,

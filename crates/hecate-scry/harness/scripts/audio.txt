@@ -1,0 +1,15 @@
+# ScryAudio: the folder as a playlist, then shuffle, repeat and the next track.
+wait 5000
+mark audio
+key <Space>
+wait 600
+mark paused
+key z
+key R
+wait 600
+mark shuffle-repeat
+key <Space>
+key j
+wait 3000
+mark next
+quit

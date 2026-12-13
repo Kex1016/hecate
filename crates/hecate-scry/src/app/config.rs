@@ -9,8 +9,11 @@
 //! hwdec = "vaapi"         # mpv's hwdec; "no" decodes on the CPU
 //! volume = 100
 //! screenshots = "~/Pictures/Screenshots"
-//! pad = true              # read game pads while the window has focus
+//! pad = true              # the pad layout when pad input comes (no route brings it yet)
 //! gallery_size = "medium" # small, medium or large
+//!
+//! [mpv]                   # more of mpv's options, as its config file spells them
+//! audio-device = "pipewire/alsa_output.usb-dac"
 //! ```
 //!
 //! A file that doesn't parse, or a key with a bad value, leaves the defaults and a warning.
@@ -68,6 +71,8 @@ pub struct Config {
     /// 0 small, 1 medium, 2 large.
     pub gallery_size: usize,
     pub sort: Sort,
+    /// `[mpv]`: options passed to mpv as they are.
+    pub mpv: Vec<(String, String)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -81,6 +86,7 @@ struct File {
     screenshots: Option<String>,
     pad: Option<bool>,
     gallery_size: Option<String>,
+    mpv: Option<toml::Table>,
 }
 
 #[derive(Deserialize, Default)]
@@ -166,6 +172,7 @@ impl Config {
             pad: true,
             gallery_size: 1,
             sort: Sort::default(),
+            mpv: Vec::new(),
         }
     }
 
@@ -221,6 +228,19 @@ impl Config {
         }
         if let Some(p) = f.pad {
             self.pad = p;
+        }
+        for (k, v) in f.mpv.unwrap_or_default() {
+            let v = match v {
+                toml::Value::String(s) => s,
+                toml::Value::Boolean(b) => (if b { "yes" } else { "no" }).into(),
+                toml::Value::Integer(i) => i.to_string(),
+                toml::Value::Float(x) => x.to_string(),
+                o => {
+                    warnings.push(format!("mpv.{k}: a string, number or true/false, not {o}"));
+                    continue;
+                }
+            };
+            self.mpv.push((k, v));
         }
         if let Some(s) = f.gallery_size {
             match s.as_str() {
@@ -284,6 +304,29 @@ mod tests {
             }
         );
         assert_eq!(pictures_dir(&ds), d.path().join("home/Bilder"));
+    }
+
+    #[test]
+    fn mpv_options_pass_through() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs(d.path());
+        std::fs::create_dir_all(dirs.file().parent().unwrap()).unwrap();
+        std::fs::write(
+            dirs.file(),
+            "[mpv]\nao = \"null\"\nvolume-max = 150\nloop-file = true\n",
+        )
+        .unwrap();
+        let (c, w) = Config::load(&dirs);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(
+            c.mpv,
+            vec![
+                // In name order (a TOML table keeps no order).
+                ("ao".to_string(), "null".to_string()),
+                ("loop-file".to_string(), "yes".to_string()),
+                ("volume-max".to_string(), "150".to_string()),
+            ]
+        );
     }
 
     #[test]

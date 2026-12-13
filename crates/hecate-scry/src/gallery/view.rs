@@ -2,6 +2,11 @@
 //! view (ScrySingle). Both draw only what is on screen; thumbnails come from [`Thumbs`].
 
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// Lengths of the videos and tracks played this session (a video's poster has none).
+pub type Lengths = HashMap<PathBuf, f64>;
 
 use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, responsive, space, stack};
 use haiiro_iced::iced::{Alignment, Background, Border, ContentFit, Element, Length, Padding, mouse};
@@ -88,7 +93,14 @@ fn card<'a>(it: &Item, pending: bool, w: f32, h: f32) -> Element<'a, Message> {
 }
 
 /// One tile's picture: the thumbnail on base, or the card; a video's length over it.
-fn picture<'a>(it: &Item, thumbs: &Thumbs, w: f32, h: f32, cover: bool) -> Element<'a, Message> {
+fn picture<'a>(
+    it: &Item,
+    thumbs: &Thumbs,
+    lengths: Option<&Lengths>,
+    w: f32,
+    h: f32,
+    cover: bool,
+) -> Element<'a, Message> {
     let base: Element<'a, Message> = match thumbs.get(&it.path).filter(|t| t.width > 0 && t.height > 0) {
         Some(t) => fill(
             image(t.handle.clone())
@@ -111,7 +123,10 @@ fn picture<'a>(it: &Item, thumbs: &Thumbs, w: f32, h: f32, cover: bool) -> Eleme
             h,
         ),
     };
-    let length = thumbs.get(&it.path).and_then(|t| t.duration);
+    let length = thumbs
+        .get(&it.path)
+        .and_then(|t| t.duration)
+        .or_else(|| lengths?.get(&it.path).copied());
     match (it.kind, length) {
         (Kind::Video, Some(d)) if w > 120. => stack![
             base,
@@ -132,7 +147,14 @@ fn picture<'a>(it: &Item, thumbs: &Thumbs, w: f32, h: f32, cover: bool) -> Eleme
 }
 
 /// One grid tile: picture, name, the cursor's rose frame and the mark's gold corner.
-fn tile<'a>(g: &Gallery, i: usize, it: &Item, thumbs: &Thumbs, w: f32) -> Element<'a, Message> {
+fn tile<'a>(
+    g: &Gallery,
+    i: usize,
+    it: &Item,
+    thumbs: &Thumbs,
+    lengths: &Lengths,
+    w: f32,
+) -> Element<'a, Message> {
     let ph = picture_height(w);
     let on = i == g.cursor();
     let marked = g.marks.contains(&it.path);
@@ -147,7 +169,9 @@ fn tile<'a>(g: &Gallery, i: usize, it: &Item, thumbs: &Thumbs, w: f32) -> Elemen
         .padding(Padding::from([4., 4.]))
         .height(NAME_H)
         .align_y(Alignment::Center);
-    let body = Column::new().push(picture(it, thumbs, w, ph, true)).push(name);
+    let body = Column::new()
+        .push(picture(it, thumbs, Some(lengths), w, ph, true))
+        .push(name);
     let framed = container(body).padding(2).style(move |_| container::Style {
         border: Border {
             color: if on {
@@ -181,6 +205,7 @@ fn tile<'a>(g: &Gallery, i: usize, it: &Item, thumbs: &Thumbs, w: f32) -> Elemen
 pub fn grid<'a>(
     g: &'a Gallery,
     thumbs: &'a Thumbs,
+    lengths: &'a Lengths,
     layout: &'a Cell<(usize, usize)>,
 ) -> Element<'a, Message> {
     responsive(move |size| {
@@ -206,7 +231,7 @@ pub fn grid<'a>(
             for c in 0..cols {
                 let i = r * cols + c;
                 if let Some(it) = g.get(i) {
-                    row = row.push(tile(g, i, it, thumbs, w));
+                    row = row.push(tile(g, i, it, thumbs, lengths, w));
                     any = true;
                 }
             }
@@ -238,14 +263,15 @@ pub fn strip_window(len: usize, cursor: usize, width: f32, words: f32) -> (usize
 /// The strip under the single view: the files around the one on show, and how many of how
 /// many it shows.
 pub fn strip<'a>(g: &'a Gallery, thumbs: &'a Thumbs, sorted_like_satchel: bool) -> Element<'a, Message> {
-    responsive(move |size| {
+    // `responsive` fills what it is given: the container keeps it to the strip's height.
+    container(responsive(move |size| {
         let words_w = 240.;
         let (first, n) = strip_window(g.len(), g.cursor(), size.width, words_w);
         let mut row = Row::new().spacing(8).align_y(Alignment::Center);
         for i in first..first + n {
             let Some(it) = g.get(i) else { break };
             let on = i == g.cursor();
-            let pic = container(picture(it, thumbs, STRIP_W, STRIP_H, true))
+            let pic = container(picture(it, thumbs, None, STRIP_W, STRIP_H, true))
                 .padding(2)
                 .style(move |_| container::Style {
                     border: Border {
@@ -294,7 +320,9 @@ pub fn strip<'a>(g: &'a Gallery, thumbs: &'a Thumbs, sorted_like_satchel: bool) 
         .width(Length::Fill)
         .height(STRIP)
         .into()
-    })
+    }))
+    .width(Length::Fill)
+    .height(STRIP)
     .into()
 }
 
