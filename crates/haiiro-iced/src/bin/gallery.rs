@@ -3,7 +3,9 @@
 //! `haiiro-gallery [--page <name>]`, `haiiro-gallery --list-pages`. Tab walks the focus,
 //! F1..F11 switch pages, `p` replays the pixelate on the pixelate page. On the `padfocus` page
 //! the keyboard stands in for a pad: arrows are the D-pad, Enter A, Escape B, `x` X, `y` Y,
-//! `q`/`e` LB/RB, `z`/`c` LT/RT, `m` Menu, `k`/`j` the right stick down/up.
+//! `q`/`e` LB/RB, `z`/`c` LT/RT, `m` Menu, `k`/`j` the right stick down/up. On `padkeyboard`
+//! (F12) the same keys go to the on-screen keyboard, plus `v` View; `w`/`a`/`s`/`d` push the
+//! left stick and `i`/`l` the right stick sideways.
 
 use haiiro_iced::iced::keyboard::{self, Key, key::Named};
 use haiiro_iced::iced::widget::{Column, Row, Space, column, container, row, stack};
@@ -13,8 +15,19 @@ use haiiro_iced::shell::{self, Day, Osd, Ws};
 use haiiro_iced::*;
 use std::time::Instant;
 
-const PAGES: [&str; 11] = [
-    "type", "controls", "fields", "lists", "table", "overlays", "bar", "free", "pixelate", "pad", "padfocus",
+const PAGES: [&str; 12] = [
+    "type",
+    "controls",
+    "fields",
+    "lists",
+    "table",
+    "overlays",
+    "bar",
+    "free",
+    "pixelate",
+    "pad",
+    "padfocus",
+    "padkeyboard",
 ];
 
 struct Gallery {
@@ -36,6 +49,9 @@ struct Gallery {
     shown: bool,
     pad: pad::Pad,
     said: String,
+    keyboard: pad::Keyboard,
+    typed: String,
+    caret: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +105,17 @@ impl Gallery {
                 p
             },
             said: "nothing yet".into(),
+            keyboard: {
+                // as on D0's board: left stick on e, right stick on l
+                let mut k = pad::Keyboard::new();
+                k.open();
+                for (a, v) in [(pad::Axis::LeftY, -0.8), (pad::Axis::RightX, 0.5)] {
+                    k.input(pad::Input::Axis(a, v));
+                }
+                k
+            },
+            typed: "moonlake-21".into(),
+            caret: 11,
         }
     }
 
@@ -114,6 +141,19 @@ impl Gallery {
                 self.shown = !self.shown;
             }
             Message::Noop => {}
+            Message::PadInput(input) if PAGES[self.page] == "padkeyboard" => {
+                if !self.keyboard.is_open() {
+                    if input == pad::Input::Pressed(pad::Button::A) {
+                        self.keyboard.open();
+                    }
+                    return Task::none();
+                }
+                for key in self.keyboard.input(input) {
+                    let done = pad::keyboard::apply(&key, &mut self.typed, &mut self.caret);
+                    self.said = format!("{key:?}: {done:?}");
+                }
+                return pad::keyboard::caret_task("osk-field", self.caret);
+            }
             Message::PadInput(input) => {
                 let cmds = self.pad.input(input, Instant::now());
                 return self.pad_cmds(cmds);
@@ -154,6 +194,7 @@ impl Gallery {
             "free" => return self.free_page(),
             "pad" => self.pad_page(),
             "padfocus" => self.pad_focus_page(),
+            "padkeyboard" => return self.pad_keyboard_page(),
             _ => self.pixelate_page(),
         };
         on_base(page)
@@ -167,7 +208,7 @@ impl Gallery {
                     key: Key::Named(n), ..
                 } => {
                     use Named::*;
-                    let i = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11]
+                    let i = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12]
                         .iter()
                         .position(|k| *k == n)?;
                     Some(Message::Page(i))
@@ -178,7 +219,9 @@ impl Gallery {
                 } if c == "p" => Some(Message::Replay),
                 _ => None,
             }),
-            if PAGES[self.page] == "padfocus" {
+            if PAGES[self.page] == "padkeyboard" {
+                keyboard::listen().filter_map(key_to_osk).map(Message::PadInput)
+            } else if PAGES[self.page] == "padfocus" {
                 Subscription::batch([
                     keyboard::listen().filter_map(key_to_pad).map(Message::PadInput),
                     self.pad.subscription().map(Message::PadTick),
@@ -187,6 +230,39 @@ impl Gallery {
                 Subscription::none()
             },
         ])
+    }
+
+    /// The on-screen keyboard under a password field, as on D0's PadKeyboard board.
+    fn pad_keyboard_page(&self) -> Element<'_, Message> {
+        let field = row![
+            text(Role::Nav, "password").ink(Ink::Gold),
+            TextInput::new(&self.typed)
+                .id("osk-field")
+                .boxed()
+                .show_focus(true)
+                .on_input(Message::Secret)
+                .width(Length::Fixed(520.)),
+        ]
+        .spacing(24)
+        .align_y(haiiro_iced::iced::Alignment::Center);
+        let window = Frame::new()
+            .label("settings: ~/network/wi-fi")
+            .width(Length::Fill)
+            .push(field)
+            .push(caption(format!(
+                "{} typed · the lit key on each side is where that stick points · {}",
+                self.typed.chars().count(),
+                self.said
+            )));
+        let top = container(window)
+            .padding(32)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        container(column![top, pad::keyboard::view(&self.keyboard, pad::Kind::One)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style::default().background(Ink::Base.color()))
+            .into()
     }
 
     fn type_page(&self) -> Element<'_, Message> {
@@ -1255,6 +1331,34 @@ fn key_to_pad(event: keyboard::Event) -> Option<pad::Input> {
     } else {
         Input::Released(button)
     })
+}
+
+/// The keyboard standing in for a pad on the `padkeyboard` page: [`key_to_pad`]'s keys, `v` View,
+/// `w` `a` `s` `d` the left stick and `i` `l` the right stick (held: full travel).
+fn key_to_osk(event: keyboard::Event) -> Option<pad::Input> {
+    use pad::{Axis, Button, Input};
+    let (key, down) = match &event {
+        keyboard::Event::KeyPressed {
+            key, repeat: false, ..
+        } => (key.clone(), true),
+        keyboard::Event::KeyReleased { key, .. } => (key.clone(), false),
+        _ => return None,
+    };
+    let v = |x: f32| if down { x } else { 0. };
+    match key.as_ref() {
+        Key::Character("v") => Some(if down {
+            Input::Pressed(Button::View)
+        } else {
+            Input::Released(Button::View)
+        }),
+        Key::Character("w") => Some(Input::Axis(Axis::LeftY, v(-1.))),
+        Key::Character("s") => Some(Input::Axis(Axis::LeftY, v(1.))),
+        Key::Character("a") => Some(Input::Axis(Axis::LeftX, v(-1.))),
+        Key::Character("d") => Some(Input::Axis(Axis::LeftX, v(1.))),
+        Key::Character("i") => Some(Input::Axis(Axis::RightX, v(-1.))),
+        Key::Character("l") => Some(Input::Axis(Axis::RightX, v(1.))),
+        _ => key_to_pad(event),
+    }
 }
 
 fn on_base<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
