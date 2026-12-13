@@ -47,6 +47,7 @@ use crate::services::casts::{self, Casts};
 use crate::services::cava;
 use crate::services::claude::{Bridge, bridge};
 use crate::services::gamepad;
+use crate::services::recorder;
 use crate::services::updates::{self, Updates};
 use crate::services::{self, Handle, audio, mpris, network, notifications, tray as tray_svc, upower};
 
@@ -81,6 +82,8 @@ pub enum Seg {
     Notify,
     /// Who sees the screen (board CaptureMarks).
     Capture,
+    /// Memento: your recording, or the replay buffer armed (board CaptureMarks).
+    Memento,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,8 +107,11 @@ pub enum Message {
     Bridge(Arc<bridge::State>),
     Pods(Arc<airpods::State>),
     Casts(Arc<casts::State>),
+    Recorder(Arc<recorder::State>),
     /// A capture mark's stop button.
     StopCapture(captures::Stop),
+    /// Memento's mark: stop, pause or save.
+    Memento(MementoAct),
     /// An AirPods noise mode chip.
     Noise(String),
     /// power-profiles-daemon's state, read when the battery window opens and after a set.
@@ -157,6 +163,7 @@ pub struct Bar {
     bridge: Arc<bridge::State>,
     pods: Arc<airpods::State>,
     casts: Arc<casts::State>,
+    recorder: Arc<recorder::State>,
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
@@ -206,6 +213,7 @@ impl Default for Bar {
             bridge: Default::default(),
             pods: Default::default(),
             casts: Default::default(),
+            recorder: Default::default(),
             icons: Default::default(),
             layouts: None,
             usage: None,
@@ -234,6 +242,95 @@ fn later(ms: u64, m: Message) -> Task<Message> {
 }
 
 /// Call a target the way a bind does (`hecate-shell msg`: the native shell first, then QML).
+/// What Memento's mark does when pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MementoAct {
+    Stop,
+    Save,
+}
+
+impl MementoAct {
+    fn command(self) -> recorder::Command {
+        match self {
+            MementoAct::Stop => recorder::Command::Stop,
+            MementoAct::Save => recorder::Command::SaveClip,
+        }
+    }
+}
+
+/// Memento's mark in the bar (board CaptureMarks): the dot, the words and their ink. A love dot
+/// and the time while recording; hollow and muted while paused; a hollow foam dot and the
+/// length while only the replay buffer is armed.
+pub fn memento_mark(s: &recorder::State, now: std::time::Instant) -> Option<(&'static str, String, Ink)> {
+    if let Some(r) = &s.recording {
+        let t = hecate_memento_model::clock(r.elapsed(now).as_secs());
+        return Some(match (r.phase, r.paused()) {
+            (recorder::Phase::Starting, _) => ("■", "rec".into(), Ink::Love),
+            (_, true) => ("□", format!("{t} paused"), Ink::Muted),
+            (recorder::Phase::Stopping, _) => ("■", format!("{t} saving"), Ink::Love),
+            _ => ("■", t, Ink::Love),
+        });
+    }
+    if s.replay.armed() {
+        let words = if s.replay.saving {
+            "saving".to_owned()
+        } else {
+            hecate_memento_model::human_seconds(s.replay.seconds)
+        };
+        return Some(("□", words, Ink::Foam));
+    }
+    None
+}
+
+/// Memento's hover window: its title, lines and the button.
+pub fn memento_popup(
+    s: &recorder::State,
+    now: std::time::Instant,
+) -> (String, Vec<String>, Option<(&'static str, MementoAct)>) {
+    if let Some(r) = &s.recording {
+        let mut lines = vec![format!(
+            "{} {}",
+            if r.paused() { "paused:" } else { "recording" },
+            r.request.label
+        )];
+        lines.push(format!(
+            "{} · {}",
+            hecate_memento_model::clock(r.elapsed(now).as_secs()),
+            match (r.system_audio, r.microphone) {
+                (true, true) => "what you hear and the microphone",
+                (true, false) => "what you hear, no microphone",
+                (false, true) => "the microphone only",
+                (false, false) => "no sound",
+            }
+        ));
+        if !r.encoder.is_empty() {
+            let codec = r.codec.map_or("", |c| c.label());
+            lines.push(format!("{codec} · {}", r.encoder));
+        }
+        if let Some(p) = &r.path {
+            lines.push(p.clone());
+        }
+        return ("memento: rec".into(), lines, Some(("stop", MementoAct::Stop)));
+    }
+    let lines = vec![
+        format!(
+            "keeping the last {} of {}",
+            hecate_memento_model::human_seconds(s.replay.seconds),
+            s.replay.output.as_deref().unwrap_or("the screen")
+        ),
+        format!(
+            "{} in memory now",
+            hecate_memento_model::human_bytes(s.replay.held_bytes)
+        ),
+        "the record key or View + Menu + LB saves it".into(),
+    ];
+    (
+        "memento: replay".into(),
+        lines,
+        Some(("save the clip", MementoAct::Save)),
+    )
+}
+
 fn call_shell(target: &str, function: &str) -> Task<Message> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
     let (t, f) = (target.to_owned(), function.to_owned());
@@ -457,7 +554,15 @@ impl Bar {
             Seg::Clock,
             Row::with_children(kit::bar_clock(time, date)).spacing(16),
         )];
-        // right of the clock: who sees the screen
+        // right of the clock: your recording first, then whoever else sees the screen
+        if let Some((dot, words, ink)) = memento_mark(&self.recorder, std::time::Instant::now()) {
+            let r = Row::new()
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .push(text(Role::Body, dot).ink(if dot == "■" { Ink::Love } else { ink }))
+                .push(text(Role::Body, words).ink(ink));
+            centre.push(self.segment(output, Seg::Memento, r));
+        }
         let marks = self.capture_marks(ctx);
         self.capture_count.set(marks.len());
         if let Some((name, more)) = captures::words(&marks) {
@@ -638,6 +743,7 @@ impl Bar {
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
             Seg::Capture => (380., self.capture_count.get().clamp(1, 6) as f32 * 30. + line),
+            Seg::Memento => (380., lines(4) + 30.),
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
@@ -933,6 +1039,26 @@ impl Bar {
                     Ink::Pine
                 };
                 ("claude: ~/sessions".into(), tone, c.into())
+            }
+            Seg::Memento => {
+                let (label, lines, button) = memento_popup(&self.recorder, std::time::Instant::now());
+                let mut c = Column::new().spacing(6);
+                for (i, l) in lines.into_iter().enumerate() {
+                    c = c.push(
+                        text(Role::Body, l)
+                            .ink(if i == 0 { Ink::Text } else { Ink::Muted })
+                            .truncate()
+                            .width(Length::Fill),
+                    );
+                }
+                if let Some((word, command)) = button {
+                    c = c.push(
+                        haiiro_iced::InkButton::new(word)
+                            .love()
+                            .on_press(Message::Memento(command)),
+                    );
+                }
+                (label, Ink::Love, c.into())
             }
             Seg::Capture => {
                 let marks = self.capture_marks(ctx);
@@ -1397,6 +1523,10 @@ impl Panel for Bar {
             }
             Message::Bridge(s) => self.bridge = s,
             Message::Casts(s) => self.casts = s,
+            Message::Recorder(s) => self.recorder = s,
+            Message::Memento(c) => {
+                Handle::<recorder::Recorder>::get().send(c.command());
+            }
             Message::StopCapture(stop) => {
                 return match stop {
                     captures::Stop::Portal(session) => {
@@ -1637,6 +1767,17 @@ impl Panel for Bar {
             subs.push(services::watch::<AirPods>(ctx).map(Message::Pods));
         }
         subs.push(services::watch::<Casts>(ctx).map(Message::Casts));
+        subs.push(services::watch::<recorder::Recorder>(ctx).map(Message::Recorder));
+        if !ctx.config.time.second_precision
+            && self
+                .recorder
+                .recording
+                .as_ref()
+                .is_some_and(|r| r.started.is_some() && !r.paused())
+        {
+            // the recording's clock
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+        }
         if self.cava_on(ctx) {
             subs.push(cava::frames(HOVER_BARS).map(Message::Bars));
         }
@@ -1706,6 +1847,23 @@ impl Bar {
             (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle"),
             (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => call_shell("cakeosUpdater", "open"),
             (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle"),
+            // board CaptureMarks: a click stops your recording, a right click pauses it; on
+            // the armed replay buffer a click saves the last moments
+            (Seg::Memento, mouse::Button::Left) => {
+                let act = if self.recorder.recording.is_some() {
+                    MementoAct::Stop
+                } else {
+                    MementoAct::Save
+                };
+                Handle::<recorder::Recorder>::get().send(act.command());
+                Task::none()
+            }
+            (Seg::Memento, mouse::Button::Right) => {
+                if self.recorder.recording.is_some() {
+                    Handle::<recorder::Recorder>::get().send(recorder::Command::TogglePause);
+                }
+                Task::none()
+            }
             // Lens (C3) takes this over: its row for the app
             (Seg::Capture, mouse::Button::Left) => {
                 let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::calendars as cal;
 use super::model::{self, Act, Body, Fb, Info, Item, Kind, Num, Page, Row, Src, Values, When};
 use super::{Form, FormKind, Settings};
+use crate::config::schema::ScreenRecord;
+use crate::services::recorder;
 
 /// What a row writes when it changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -310,6 +312,10 @@ impl Settings {
                     } else {
                         own
                     }
+                } else if row.src == Src::Config("screenRecord.savePath") {
+                    tilde(&hecate_memento_model::default_recordings_dir())
+                } else if row.src == Src::Config("screenRecord.clipsPath") {
+                    tilde(&hecate_memento_model::default_clips_dir())
                 } else {
                     placeholder.to_owned()
                 };
@@ -361,6 +367,9 @@ impl Settings {
             }
         };
         s.desc = row.desc.to_owned();
+        if row.src == Src::Config("screenRecord.quality") {
+            s.desc = self.recording_rate();
+        }
         if matches!(
             row.kind,
             Kind::Buttons {
@@ -418,7 +427,81 @@ impl Settings {
             Info::Installed => i.install_age.clone(),
             Info::Branch => s("branch"),
             Info::Revision => s("installed").chars().take(7).collect(),
+            Info::ReplayMemory => {
+                let cfg = self.screen_record();
+                let (w, h) = self.largest_screen();
+                let now = recorder::options::replay_estimate(&cfg, w, h);
+                let mut longest = cfg.clone();
+                longest.replay.seconds = i64::from(hecate_memento_model::REPLAY_MAX);
+                let most = recorder::options::replay_estimate(&longest, w, h);
+                format!(
+                    "about {} at this length, codec and quality · 10 min would be {}",
+                    hecate_memento_model::human_bytes(now),
+                    hecate_memento_model::human_bytes(most)
+                )
+            }
         }
+    }
+
+    /// Settings › recording as the page has it now, edits included.
+    pub fn screen_record(&self) -> ScreenRecord {
+        let mut v = self.get("screenRecord");
+        for key in [
+            "container",
+            "codec",
+            "quality",
+            "frameRate",
+            "pointer",
+            "systemAudio",
+            "microphone",
+            "replay.enable",
+            "replay.seconds",
+        ] {
+            let full = format!("screenRecord.{key}");
+            let now = self.get(&full);
+            if now.is_null() {
+                continue;
+            }
+            let mut at = &mut v;
+            let parts: Vec<&str> = key.split('.').collect();
+            for part in &parts[..parts.len() - 1] {
+                at = &mut at[*part];
+            }
+            at[parts[parts.len() - 1]] = now;
+        }
+        serde_json::from_value(v).unwrap_or_default()
+    }
+
+    /// The biggest screen in pixels, which the estimate assumes (1920×1080 before hecate answers).
+    fn largest_screen(&self) -> (u32, u32) {
+        self.displays
+            .iter()
+            .filter_map(|d| {
+                let mode = d.current.as_deref()?;
+                let (w, rest) = mode.split_once('x')?;
+                let h = rest.split('@').next()?;
+                Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+            })
+            .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
+            .unwrap_or((1920, 1080))
+    }
+
+    /// "about 18 Mbit/s at 2560×1440 @ 60", for the quality row.
+    fn recording_rate(&self) -> String {
+        let cfg = self.screen_record();
+        let (w, h) = self.largest_screen();
+        let o = recorder::options::options(
+            &cfg,
+            hecate_memento_model::Mode::Record,
+            &recorder::Request::output(""),
+        );
+        let kbps = hecate_memento_model::video_kbps(o.codec, o.quality, w, h, o.fps);
+        let rate = if kbps >= 1000 {
+            format!("{} Mbit/s", (f64::from(kbps) / 1000.0).round())
+        } else {
+            format!("{kbps} kbit/s")
+        };
+        format!("About {rate} at {w}×{h} @ {}.", o.fps)
     }
 
     fn column(&self, items: &[Item]) -> Column {
@@ -942,4 +1025,14 @@ pub fn walk(columns: &[Column]) -> Vec<&Setting> {
 #[allow(dead_code)]
 pub fn describe(page: &Page) -> usize {
     model::rows_of(page).len()
+}
+
+/// A path with the home folder written as `~`.
+fn tilde(path: &std::path::Path) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let text = path.display().to_string();
+    match text.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => text,
+    }
 }

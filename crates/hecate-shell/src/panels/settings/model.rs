@@ -144,6 +144,8 @@ pub enum Info {
     Installed,
     Branch,
     Revision,
+    /// What the replay buffer would hold in memory at the page's settings.
+    ReplayMemory,
 }
 
 /// What a button row does.
@@ -561,10 +563,60 @@ const PANELS: [&[Item]; 2] = [
             .desc("Empty: only copy them to the clipboard."),
         toggle("annotate with satty", "regionSelector.annotation.useSatty"),
         toggle("snap to windows", "regionSelector.targetRegions.windows"),
-        section("recording"),
-        text("save recordings to", "screenRecord.savePath", "", 30),
-        toggle("system audio", "screenRecord.systemAudio"),
-        toggle("microphone", "screenRecord.microphone"),
+    ],
+];
+
+/// Settings › recording: Memento's settings (board `Recording`).
+const RECORDING: [&[Item]; 2] = [
+    &[
+        text("save to", "screenRecord.savePath", "~/videos/recordings", 30)
+            .desc("Clips from the replay buffer go to the clips folder beside it."),
+        text("clips to", "screenRecord.clipsPath", "~/videos/clips", 30),
+        choice("container", "screenRecord.container", &["mp4", "mkv"])
+            .desc("mp4 plays everywhere; mkv survives a crash mid-recording."),
+        choice_l(
+            "codec",
+            "screenRecord.codec",
+            &["h264", "h265", "av1"],
+            &["h.264", "h.265", "av1"],
+        )
+        .desc("Encoded by the GPU through VA-API; h.264 with x264 on the CPU if the GPU can't."),
+        choice(
+            "quality",
+            "screenRecord.quality",
+            &["small", "balanced", "high", "lossless"],
+        ),
+        number(
+            "frame rate",
+            "screenRecord.frameRate",
+            Num::new(10.0, 240.0).step(5.0),
+        )
+        .desc("The screen's own rate, capped here."),
+        row(
+            "pointer",
+            Src::Config("screenRecord.pointer"),
+            Kind::Toggle {
+                on: "shown",
+                off: "hidden",
+                inverted: false,
+            },
+        ),
+    ],
+    &[
+        section("sound"),
+        toggle("what you hear", "screenRecord.systemAudio").desc("The default output."),
+        toggle("microphone", "screenRecord.microphone")
+            .desc("The default input. Recorded as its own track in mkv."),
+        section("replay buffer"),
+        toggle("keep the last moments", "screenRecord.replay.enable")
+            .desc("Always recording into memory; the record key saves it as a clip."),
+        number(
+            "length",
+            "screenRecord.replay.seconds",
+            Num::new(5.0, 600.0).step(5.0).unit(" s"),
+        )
+        .desc("From 5 s to 10 min."),
+        info("memory", Info::ReplayMemory),
     ],
 ];
 
@@ -863,7 +915,7 @@ pub const PAGES: &[Page] = &[
     page(
         "panels",
         Group::Shell,
-        "launcher alias search translate osd screenshot recording",
+        "launcher alias search translate osd screenshot",
         Body::Columns(PANELS),
     ),
     Page {
@@ -873,6 +925,15 @@ pub const PAGES: &[Page] = &[
             Group::Shell,
             "icloud caldav ics webcal reminders events",
             Body::Calendars,
+        )
+    },
+    Page {
+        note: "Memento's settings, saved to ~/.config/illogical-impulse/config.json",
+        ..page(
+            "recording",
+            Group::Shell,
+            "memento record video screen capture replay buffer clip codec h264 h265 av1 mp4 mkv",
+            Body::Columns(RECORDING),
         )
     },
     page(

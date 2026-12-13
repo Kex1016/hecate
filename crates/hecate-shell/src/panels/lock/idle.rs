@@ -55,10 +55,13 @@ pub fn actions(before: Idled, now: Idled, lock_first: bool) -> Actions {
 
 /// Whether captures hold the screen on: any frame session (cursor-only sessions ride along
 /// with one) of a client other than this shell (its own previews and screenshots don't).
-pub fn capturing(sessions: &[hecate_ipc::CaptureSession], own_pid: i32) -> bool {
-    sessions
-        .iter()
-        .any(|s| !s.cursor && s.client.pid != Some(own_pid))
+///
+/// `others` are left out too: Memento's replay buffer (`recorder::replay_pid`), which is armed
+/// for hours and would otherwise keep the screen from ever locking. A recording is not left out.
+pub fn capturing(sessions: &[hecate_ipc::CaptureSession], own_pid: i32, others: &[i32]) -> bool {
+    sessions.iter().any(|s| {
+        !s.cursor && s.client.pid != Some(own_pid) && !s.client.pid.is_some_and(|p| others.contains(&p))
+    })
 }
 
 #[derive(Default)]
@@ -124,7 +127,11 @@ impl Panel for IdlePanel {
                     idle::set_locked(ctx.compositor.session_locked);
                 }
                 hecate_ipc::Event::CaptureSessionsChanged { sessions } => {
-                    idle::hold(Source::Capture, capturing(sessions, std::process::id() as i32));
+                    let replay: Vec<i32> = crate::services::recorder::replay_pid().into_iter().collect();
+                    idle::hold(
+                        Source::Capture,
+                        capturing(sessions, std::process::id() as i32, &replay),
+                    );
                 }
                 _ => {}
             },

@@ -522,12 +522,36 @@ section! {
 }
 
 section! {
+    /// Memento, the screen recorder (Settings › recording).
     pub struct ScreenRecord {
-        /// Config.qml writes the XDG videos directory here on first start; empty means that
-        /// directory too.
+        /// Where recordings go; empty is `<XDG videos>/recordings`.
         save_path: String = String::new(),
+        /// Where replay-buffer clips go; empty is `<XDG videos>/clips`.
+        clips_path: String = String::new(),
+        /// What you hear: the default output's monitor.
         system_audio: bool = false,
+        /// The default input (its own track in MKV).
         microphone: bool = false,
+        /// `mp4` or `mkv`.
+        container: String = s("mp4"),
+        /// `h264`, `h265` or `av1`.
+        codec: String = s("h264"),
+        /// `small`, `balanced`, `high` or `lossless`.
+        quality: String = s("high"),
+        /// Frames a second at most.
+        frame_rate: i64 = 60,
+        /// The pointer painted into the picture.
+        pointer: bool = true,
+        replay: ScreenRecordReplay = ScreenRecordReplay::default(),
+    }
+}
+
+section! {
+    /// The replay buffer: the last moments kept in memory, saved as a clip on the record key.
+    pub struct ScreenRecordReplay {
+        enable: bool = false,
+        /// Seconds kept, 5 to 600.
+        seconds: i64 = 30,
     }
 }
 

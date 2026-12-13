@@ -183,6 +183,18 @@ pub const TARGETS: &[Target] = &[
         functions: &[fa("list", &[("name", Str)]), fa("tab", &[("name", Str)])],
     },
     Target {
+        name: "recorder",
+        panel: Some("recorder"),
+        functions: &[
+            fr("status", Str),
+            f("toggle"),
+            f("start"),
+            f("stop"),
+            f("pause"),
+            f("save"),
+        ],
+    },
+    Target {
         name: "region",
         panel: Some("region"),
         functions: &[

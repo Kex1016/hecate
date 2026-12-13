@@ -75,6 +75,10 @@ pub const OTHER: &[PanelName] = &[
         "the `brightness` IPC target and shortcuts, a service",
     ),
     p(
+        "recorder",
+        "the `recorder` IPC target and shortcuts: Memento, recordings and the replay buffer, a service",
+    ),
+    p(
         "apple",
         "the `airpods`, `icloudDrive` and `cider` IPC targets, a service",
     ),

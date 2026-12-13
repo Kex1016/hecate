@@ -197,7 +197,7 @@ Cider and its library, iCloud Photos, the calendars and their contacts through
 bridge's Python stays Python), `images` (thumbnails, region detection, text colour, in Rust with
 the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custom order),
 `greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
-check` on CakeOS, `checkupdates` on Arch).
+check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
 
@@ -205,11 +205,32 @@ D-Bus daemon for the test binary.
 
 The shell runs a few scripts from `crates/hecate-shell/scripts/`: the Claude hook and bridge
 (`claude/`), the calendars (`apple/dav.py`) and the iCloud Drive sign-in, the keyring unlock,
-the equalizer backend and the recorder. They are looked up in `$HECATE_SHELL_SCRIPTS`, then the
+and the equalizer backend. They are looked up in `$HECATE_SHELL_SCRIPTS`, then the
 directory the Nix build baked in (the package links the same one as
 `share/hecate-shell/scripts`), then the checkout the binary was built from. The package's
 `passthru.scripts` is that directory, for other modules that need a script (cakeos's Claude hook
 takes `hook.py` from it).
+
+## Recording
+
+`services/recorder/` runs Memento (`crates/hecate-memento`, `hecate-memento` on PATH or
+`$HECATE_MEMENTO`): one process per recording and one for the replay buffer, each started with
+its options as arguments, told `stop`, `pause`, `resume` or `save` on stdin, and answering with
+one JSON event a line (`started`, `paused`, `resumed`, `buffered`, `saved`, `stopped`, `error`;
+`hecate-memento-model` is the contract). Frames come from Lens, sound straight from PipeWire
+(the default output's monitor, the default input); GStreamer encodes with VA-API and falls
+back to x264 on the CPU. Stopped, nothing of it runs.
+
+- The record key (`regionRecord`, the pad chord, the pad menu's "record a clip") stops a
+  recording, else saves a clip when the replay buffer is on, else starts one (the region
+  selector from the keyboard, the focused screen from the pad).
+- IPC `recorder`: `status` (JSON), `toggle`, `start`, `stop`, `pause`, `save`; shortcuts
+  `recorderToggle`, `recorderPause`, `recorderSave`.
+- The bar's centre shows a running recording (red dot and time; click stops, right-click
+  pauses) and an armed replay buffer (click saves). Toasts carry "Open" and "Show in folder".
+- Settings › recording: folders, container, codec, quality, frame rate, pointer, sound, the
+  replay buffer's length and the memory it would take.
+- A recording holds idle off like any capture (S3's rule); the replay buffer does not.
 
 ## Lock screen
 

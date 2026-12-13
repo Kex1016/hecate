@@ -339,6 +339,13 @@ impl Settings {
                     kinds.join(" · ")
                 }
             }
+            "recording" => {
+                let codec = self.get("screenRecord.codec");
+                hecate_memento_model::Codec::from_id(codec.as_str().unwrap_or_default())
+                    .unwrap_or(hecate_memento_model::Codec::H264)
+                    .label()
+                    .to_owned()
+            }
             "displays" => {
                 let n = self.displays.len();
                 if n == 1 {
@@ -486,7 +493,7 @@ impl Settings {
                 tasks.push(self.fetch_info());
                 tasks.push(self.fetch_cakeos());
             }
-            "displays" => tasks.push(self.fetch_hecate()),
+            "displays" | "recording" => tasks.push(self.fetch_hecate()),
             "calendars" => {
                 self.accounts = calendars::load();
                 self.cal_status = calendars::load_status();
