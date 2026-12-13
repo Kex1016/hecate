@@ -155,10 +155,12 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
                 out.insert(rel, "dir".into());
                 walk(root, &path, out);
             } else if m.is_file() {
-                out.insert(
-                    rel,
-                    String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned(),
-                );
+                // a fuzzed mode can leave a file unreadable for anyone but root
+                let what = match fs::read(&path) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(e) => format!("unreadable: {e}"),
+                };
+                out.insert(rel, what);
             } else {
                 out.insert(rel, "special".into());
             }
