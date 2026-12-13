@@ -351,14 +351,19 @@ async fn serve(io: &mut Io<Tailscale>) -> Result<(), String> {
             note = notes.recv() => {
                 let Some(note) = note else { return Err("tailscaled went away".into()) };
                 io.state.modify(|st| {
+                    if let Some(n) = note.get("State").and_then(Json::as_i64) {
+                        st.backend = Backend::from_number(n);
+                    }
                     if let Some(url) = note.get("BrowseToURL").and_then(Json::as_str) {
                         st.auth_url = Some(url.to_owned());
                     }
+                    // As in `read`: no login link while running. A login's note can arrive
+                    // after the status that already says Running.
+                    if st.backend == Backend::Running {
+                        st.auth_url = None;
+                    }
                     if let Some(e) = note.get("ErrMessage").and_then(Json::as_str) {
                         st.error = Some(e.to_owned());
-                    }
-                    if let Some(n) = note.get("State").and_then(Json::as_i64) {
-                        st.backend = Backend::from_number(n);
                     }
                 });
                 // A burst of notes reads the status once.

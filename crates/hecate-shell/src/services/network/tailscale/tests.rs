@@ -136,7 +136,20 @@ fn serve(listener: UnixListener, d: Arc<Mutex<Daemon>>, notes: broadcast::Sender
                     let _ = w
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")
                         .await;
-                    let first = "{\"State\":6}\n".to_string();
+                    // The daemon's own state, as tailscaled's first note is. A fixed Running
+                    // here showed a logged-out daemon as Running to a test that looked before
+                    // the service re-read the status.
+                    let first = {
+                        let d = d.lock().unwrap();
+                        let n = if !d.logged_in {
+                            2
+                        } else if d.running {
+                            6
+                        } else {
+                            4
+                        };
+                        format!("{{\"State\":{n}}}\n")
+                    };
                     let _ = w
                         .write_all(format!("{:x}\r\n{first}\r\n", first.len()).as_bytes())
                         .await;
