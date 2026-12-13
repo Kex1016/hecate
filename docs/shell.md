@@ -130,6 +130,15 @@ Switch name in brackets where it differs from the panel's module.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.
   Settings: `clipboard.max` (200), `clipboard.days` (7), `clipboard.ignore` (app ids whose
   copies are skipped), `clipboard.paste` (false).
+- **wisp** (`wisp`, IPC `wisp`): Wisp's Game Mode overlay (the process monitor's compact view).
+  `wisp toggle` puts it in a corner of the focused output: CPU and GPU load and temperature,
+  RAM and VRAM, the focused window's frame rate (the compositor counts commits on demand,
+  `gaming` in IPC) and the busiest apps (a unit is one app). Click-through, no keyboard, off by
+  default. The one you use is a page of the pad menu (`wisp` in `gamepad.menu`, the
+  `padWisp` shortcut, or `gamepad.binds` action `wisp`): up/down pick an app, X held ends it
+  (asks first; what ends the desktop asks twice), Y changes its priority, LB/RB move the
+  corner, B goes back to the game with the overlay at rest. Settings: `~/.config/hecate-wisp/
+  config.toml` (`[overlay] corner`, `processes`), shared with the `hecate-wisp` app.
 - **devices** (`devices`, IPC `devices`): removable drives. A toast when one is mounted
   ("open", "eject") or fails; the list (`devices open`) with open, eject, unlock and "never
   auto-mount" (`mounts.never`, drive UUIDs); the passphrase dialog for an encrypted drive,

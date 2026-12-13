@@ -292,6 +292,11 @@ pub const TARGETS: &[Target] = &[
             fa("moveWallpaper", &[("fromIndex", Int), ("toIndex", Int)]),
         ],
     },
+    Target {
+        name: "wisp",
+        panel: Some("wisp"),
+        functions: OPEN_CLOSE,
+    },
 ];
 
 pub fn target(name: &str) -> Option<&'static Target> {

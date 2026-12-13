@@ -113,6 +113,13 @@
           common = common pkgs;
           inherit haiiro-fonts;
         };
+        # Wisp, the process monitor (crates/hecate-wisp): the window and its desktop entry.
+        hecate-wisp = pkgs.callPackage ./nix/wisp.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-wisp-deps = hecate-wisp.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.

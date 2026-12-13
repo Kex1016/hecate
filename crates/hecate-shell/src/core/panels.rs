@@ -59,6 +59,10 @@ pub const PANELS: &[PanelName] = &[
         "wallpapers",
         "the wallpaper picker, and the iCloud Photos album as wallpaper",
     ),
+    p(
+        "wisp",
+        "Wisp's Game Mode overlay at rest: a corner of the screen, off until `wisp toggle`",
+    ),
     p("padHome", "gamepad mode's controller home and games page"),
     p("padSquare", "gamepad mode's square menu (hold View + Menu)"),
     p(

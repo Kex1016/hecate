@@ -3810,6 +3810,7 @@ dependencies = [
  "hecate-memento-model",
  "hecate-preview",
  "hecate-sysinfo",
+ "hecate-wisp",
  "iced",
  "iced_exwlshell",
  "image",
@@ -3844,6 +3845,25 @@ dependencies = [
  "libc",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "hecate-wisp"
+version = "1.0.0"
+dependencies = [
+ "haiiro-iced",
+ "hecate-keys",
+ "hecate-sysinfo",
+ "hecate-wisp-helper",
+ "libc",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

@@ -51,6 +51,7 @@ use crate::core::surfaces::{
 use crate::panels::common;
 use crate::panels::gamepad::square;
 use crate::panels::session;
+use crate::panels::wisp;
 use crate::services::{self, audio, gamepad, hub::Handle, notifications};
 
 /// Held this long, A does what can't be undone.
@@ -106,6 +107,8 @@ pub enum Page {
     Main,
     Session,
     Notifications,
+    /// Wisp's overlay: pick an app, end it, change its priority.
+    Wisp,
 }
 
 /// The session page's choices (boot windows and firmware need a keyboard, so not here).
@@ -139,6 +142,11 @@ pub enum Message {
     Notes(Arc<notifications::State>),
     /// G1's pad service: owner, mode, pads, holders.
     Gamepad(Arc<gamepad::State>),
+    /// The Wisp page's sampling clock.
+    WispSample,
+    WispSampled(Arc<hecate_sysinfo::Snapshot>, Option<f64>),
+    /// What ending an app or changing its priority came to.
+    WispDone(String),
 }
 
 /// The chord toast.
@@ -179,6 +187,10 @@ pub struct ShellMenu {
     pub service: Arc<gamepad::State>,
     /// What the last action said, shown under the rows ("nothing to quit", ...).
     pub note: Option<String>,
+    /// The Wisp page's model and last sample, while that page is up.
+    pub wisp: Option<Box<wisp::State>>,
+    /// When the Wisp page was last ticked (a held X fills its ring by the time between).
+    wisp_tick: Option<Instant>,
 }
 
 impl ShellMenu {
@@ -222,6 +234,7 @@ impl ShellMenu {
             Page::Main => Self::items(ctx).len(),
             Page::Session => SESSION.len(),
             Page::Notifications => self.notes.list.len().min(6),
+            Page::Wisp => 0,
         }
     }
 
@@ -272,10 +285,88 @@ impl ShellMenu {
             self.last_input = None;
             self.grab_renewed = None;
             self.grab_wait = false;
+            self.leave_wisp();
         }
         Task::none()
     }
 
+    /// The Wisp page goes away: its corner stays, the resting overlay may show again.
+    fn leave_wisp(&mut self) {
+        if let Some(w) = self.wisp.take() {
+            wisp::set_corner(w.overlay.corner);
+        }
+        self.wisp_tick = None;
+        wisp::INTERACTIVE.store(false, Ordering::Relaxed);
+    }
+
+    /// Show the Wisp page (the menu is open).
+    fn enter_wisp(&mut self, ctx: &Ctx) -> Task<Message> {
+        let mut state = wisp::State::new();
+        state.overlay.open();
+        self.wisp = Some(Box::new(state));
+        self.wisp_tick = Some(Instant::now());
+        self.page = Page::Wisp;
+        self.current = 0;
+        self.hold = None;
+        wisp::INTERACTIVE.store(true, Ordering::Relaxed);
+        let focused = ctx.compositor.focused_window;
+        Task::perform(wisp::gather(focused), |(s, f)| Message::WispSampled(s, f))
+    }
+
+    /// A button on the Wisp page.
+    fn wisp_nav(&mut self, ev: PadEvent, ctx: &Ctx) -> Task<Message> {
+        use hecate_wisp::overlay::Key;
+        let key = match ev.button {
+            Button::Up => Key::Up,
+            Button::Down => Key::Down,
+            Button::Left => Key::Left,
+            Button::Right => Key::Right,
+            Button::A => Key::A,
+            Button::B => Key::B,
+            Button::X => Key::X,
+            Button::Y => Key::Y,
+            Button::LB => Key::Prev,
+            Button::RB => Key::Next,
+            _ => return Task::none(),
+        };
+        let Some(w) = self.wisp.as_mut() else {
+            return Task::none();
+        };
+        if !ev.pressed {
+            w.overlay.release(key);
+            return Task::none();
+        }
+        let effect = w.overlay.press(key);
+        self.wisp_effect(effect, ctx)
+    }
+
+    fn wisp_effect(&mut self, effect: hecate_wisp::overlay::Effect, ctx: &Ctx) -> Task<Message> {
+        use hecate_wisp::overlay::Effect;
+        match effect {
+            Effect::None => Task::none(),
+            // back to the game: the overlay stays in its corner, at rest
+            Effect::Rest => {
+                actions::shell_call(crate::ipc::Call::new("wisp", "open", &[]));
+                self.set_open(false, ctx)
+            }
+            Effect::Corner(c) => {
+                wisp::set_corner(c);
+                Task::none()
+            }
+            Effect::Run(request, ok) => {
+                if ctx.config.gamepad.rumble && Handle::<gamepad::Gamepad>::is_running() {
+                    Handle::<gamepad::Gamepad>::get().send(gamepad::Command::Rumble { pad: None, ms: 120 });
+                }
+                Task::perform(wisp::run(request), move |report| {
+                    Message::WispDone(if report.ok() {
+                        ok.clone()
+                    } else {
+                        report.summary("not done")
+                    })
+                })
+            }
+        }
+    }
     /// Take the grab the open menu waits for, once no pad button is down.
     fn try_grab(&mut self, now: Instant) {
         if !self.open || !self.grab_wait || self.button.any_down() {
@@ -321,6 +412,12 @@ impl ShellMenu {
                 } else {
                     self.set_open(true, ctx)
                 }
+            }
+            Action::Wisp => {
+                if !self.open {
+                    let _ = self.set_open(true, ctx);
+                }
+                self.enter_wisp(ctx)
             }
             Action::QuitGame => {
                 self.note = quit_game(self.game.clone().or_else(|| self.game_now(ctx)), ctx).err();
@@ -415,6 +512,9 @@ impl ShellMenu {
 
     /// A button inside the open menu.
     fn nav(&mut self, ev: PadEvent, ctx: &Ctx) -> Task<Message> {
+        if self.page == Page::Wisp {
+            return self.wisp_nav(ev, ctx);
+        }
         let n = self.rows(ctx);
         if !ev.pressed {
             if ev.button == Button::A && self.hold.take().is_some() {
@@ -482,7 +582,7 @@ impl ShellMenu {
         match self.page {
             Page::Main => Self::items(ctx).get(i) == Some(&Action::QuitGame),
             Page::Session => SESSION.get(i).is_some_and(|c| needs_hold(*c)),
-            Page::Notifications => false,
+            Page::Notifications | Page::Wisp => false,
         }
     }
 
@@ -511,13 +611,20 @@ impl ShellMenu {
                 }
                 Task::none()
             }
-            Page::Notifications => Task::none(),
+            Page::Notifications | Page::Wisp => Task::none(),
         }
     }
 
     fn tick(&mut self, ctx: &Ctx) -> Task<Message> {
         let now = Instant::now();
         let mut task = Task::none();
+        if let (Some(w), Some(last)) = (self.wisp.as_mut(), self.wisp_tick)
+            && w.overlay.ticking()
+        {
+            let effect = w.overlay.tick(now.saturating_duration_since(last).as_secs_f32());
+            task = self.wisp_effect(effect, ctx);
+        }
+        self.wisp_tick = Some(now);
         for out in self.button.tick(now) {
             task = Task::batch([task, self.out(out, ctx)]);
         }
@@ -797,6 +904,25 @@ impl Panel for ShellMenu {
                 self.service = g;
                 Task::none()
             }
+            Message::WispSample => {
+                if self.wisp.is_none() {
+                    return Task::none();
+                }
+                let focused = ctx.compositor.focused_window;
+                Task::perform(wisp::gather(focused), |(s, f)| Message::WispSampled(s, f))
+            }
+            Message::WispSampled(snap, fps) => {
+                if let Some(w) = self.wisp.as_mut() {
+                    w.feed(snap, fps);
+                }
+                Task::none()
+            }
+            Message::WispDone(note) => {
+                if let Some(w) = self.wisp.as_mut() {
+                    w.overlay.notice = Some(note);
+                }
+                Task::none()
+            }
             Message::Notes(n) => {
                 self.notes = n;
                 let rows = self.rows(ctx);
@@ -856,10 +982,14 @@ impl Panel for ShellMenu {
             Subscription::run(pads).map(Message::Pad),
             services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
         ];
-        if self.button.deadline().is_some() || self.hold.is_some() {
+        let wisp_ticking = self.wisp.as_ref().is_some_and(|w| w.overlay.ticking());
+        if self.button.deadline().is_some() || self.hold.is_some() || wisp_ticking {
             subs.push(iced::time::every(Duration::from_millis(20)).map(|_| Message::Tick));
         } else if self.open || self.toast.is_some() {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick));
+        }
+        if self.open && self.wisp.is_some() {
+            subs.push(iced::time::every(wisp::EVERY).map(|_| Message::WispSample));
         }
         if self.open {
             subs.push(services::watch::<audio::Audio>(ctx).map(Message::Audio));
@@ -871,7 +1001,7 @@ impl Panel for ShellMenu {
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
-        &["padMenu", "padMenuOpen", "padMenuClose", "padCapture"]
+        &["padMenu", "padMenuOpen", "padMenuClose", "padWisp", "padCapture"]
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
@@ -882,6 +1012,8 @@ impl Panel for ShellMenu {
             "padMenu" => self.set_open(!self.open, ctx),
             "padMenuOpen" => self.set_open(true, ctx),
             "padMenuClose" => self.set_open(false, ctx),
+            // the page that is Wisp's overlay, from a bind, a chord or the IPC
+            "padWisp" => self.act(Action::Wisp, ctx),
             // A pad's Capture button that its dongle sends as Super+Print (GameSir's, in
             // XInput mode): a whole-output screenshot, like Capture on a Switch.
             "padCapture" => {
@@ -1045,6 +1177,8 @@ fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
                 rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
             }
         }
+        // drawn by `wisp_page`, never here
+        Page::Wisp => label = "shell menu: wisp",
         Page::Notifications => {
             label = "shell menu: notifications";
             if s.notes.list.is_empty() {
@@ -1091,7 +1225,41 @@ fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
     f.into()
 }
 
+/// Wisp's page: the overlay itself, in its corner, rather than a list in the menu's frame.
+fn wisp_page<'a>(s: &'a ShellMenu, w: &'a wisp::State, ctx: &'a Ctx) -> Element<'a, Message> {
+    use hecate_wisp::config::Corner;
+    let reduced = common::reduced_motion(ctx);
+    let body = Pixelate::new(
+        hecate_wisp::overlay::view(
+            &w.overlay,
+            &w.snap,
+            &w.history,
+            w.fps,
+            crate::panels::pad::kind(ctx),
+        ),
+        s.open,
+    )
+    .reduced_motion(reduced)
+    .on_closed(Message::Closed);
+    let (x, y) = match w.overlay.corner {
+        Corner::TopLeft => (Alignment::Start, Alignment::Start),
+        Corner::TopRight => (Alignment::End, Alignment::Start),
+        Corner::BottomLeft => (Alignment::Start, Alignment::End),
+        Corner::BottomRight => (Alignment::End, Alignment::End),
+    };
+    container(body)
+        .padding(24.)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(x)
+        .align_y(y)
+        .into()
+}
+
 fn view<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
+    if let (Page::Wisp, Some(w)) = (s.page, s.wisp.as_deref()) {
+        return wisp_page(s, w, ctx);
+    }
     let reduced = common::reduced_motion(ctx);
     let body = Pixelate::new(menu(s, ctx), s.open)
         .reduced_motion(reduced)
