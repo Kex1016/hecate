@@ -106,6 +106,18 @@ fn enter_shares_the_selected_one_with_the_settings() {
 }
 
 #[test]
+fn p_and_r_flip_the_pointer_and_remember() {
+    let mut s = share(false);
+    let shown = s.pointer_shown;
+    let _ = s.update(Message::Key(Key::Character("p".into())), &ctx());
+    let _ = s.update(Message::Key(Key::Character("r".into())), &ctx());
+    assert_eq!(s.pointer_shown, !shown);
+    assert!(s.remember);
+    let _ = s.update(Message::Key(Key::Character("r".into())), &ctx());
+    assert!(!s.remember);
+}
+
+#[test]
 fn space_chooses_several_when_the_app_takes_several() {
     let mut s = share(true);
     let _ = s.update(Message::Key(Key::Named(Named::Tab)), &ctx());

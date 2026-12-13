@@ -337,6 +337,13 @@ impl Share {
             Key::Named(Named::Escape) => self.cancel(),
             Key::Named(Named::Enter) => self.share(None),
             Key::Named(Named::Space) => self.toggle_chosen(),
+            // the two switches, for keyboard-only sharing
+            Key::Character("p") if self.ask.as_ref().is_some_and(Ask::pointer_asked) => {
+                self.pointer_shown = !self.pointer_shown
+            }
+            Key::Character("r") if self.ask.as_ref().is_some_and(|a| a.persist > 0) => {
+                self.remember = !self.remember
+            }
             Key::Named(Named::ArrowLeft) | Key::Character("h") => self.step(-1),
             Key::Named(Named::ArrowRight) | Key::Character("l") => self.step(1),
             Key::Named(Named::ArrowUp) | Key::Character("k") => self.step(-columns),
@@ -799,6 +806,12 @@ fn window(s: &Share) -> Element<'_, Message> {
     if ask.multiple {
         frame = frame.foot(hint("space", "choose"));
     }
+    if ask.pointer_asked() {
+        frame = frame.foot(hint("p", "pointer"));
+    }
+    if ask.persist > 0 {
+        frame = frame.foot(hint("r", "remember"));
+    }
     frame.foot(hint("enter", "share")).into()
 }
 
@@ -829,7 +842,8 @@ fn again_window(s: &Share) -> Element<'_, Message> {
                 "A remembered choice is this screen by make and serial, or this window by app and title. \
                  When it can't be found the picker opens again.",
             )
-            .ink(Ink::Muted),
+            .ink(Ink::Muted)
+            .wrap(),
         )
         .push(
             row![
