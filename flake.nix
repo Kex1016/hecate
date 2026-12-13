@@ -225,6 +225,8 @@
           vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
           # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
+          # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
+          vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
         }
       );
 

@@ -14,6 +14,8 @@ in
   imports = [
     (import ./steam-session/nixos.nix self)
     ./decky/module.nix
+    # Scribe and its save-as-root helper (programs.hecate.scribe).
+    (import ./scribe-module.nix self)
   ];
 
   options.programs.hecate = {
@@ -55,12 +57,6 @@ in
         bottom left on the login screen. Unset, the shell shows only hecate's own mark.
       '';
     };
-
-    scribe.enable = lib.mkEnableOption ''
-      Scribe, the text editor (`hecate-scribe`), with its save-as-root helper: a D-Bus system
-      service that writes a file you can't write after polkit asks for an admin's password.
-      nvim stays the default editor; this only installs Scribe
-    '';
 
     shell.enable = lib.mkEnableOption ''
       the system services the bundled shell relies on (lock screen PAM, geoclue, upower,
@@ -107,19 +103,6 @@ in
         fonts.packages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.haiiro-fonts ];
         fonts.fontconfig.confPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.haiiro-fonts ];
       })
-
-      (lib.mkIf cfg.scribe.enable (
-        let
-          scribe = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scribe;
-        in
-        {
-          # The app, its desktop entry and icon, and the helper's polkit action.
-          environment.systemPackages = [ scribe ];
-          # The helper: its bus policy and bus-activation file, and the unit those start.
-          services.dbus.packages = [ scribe ];
-          systemd.packages = [ scribe ];
-        }
-      ))
 
       (lib.mkIf cfg.shell.enable {
         # The lock screen (hecate-shell's `lock` panel): passwords here, fingerprints in
