@@ -59,6 +59,7 @@ pub fn to_json(s: &State) -> Value {
         "owner": owner,
         "pads": pads,
         "text_field": s.text_field,
+        "route": { "apps": s.route_apps, "to": s.routed_to },
         "last_check_us": LAST_CHECK_US.load(Ordering::Relaxed),
     })
 }
