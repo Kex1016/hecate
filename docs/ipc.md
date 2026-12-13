@@ -33,7 +33,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | ------------------------- | -------------------------------------------- |
 | `"version"`               | compositor version, IPC version              |
 | `{"action": <Action>}`    | ok / error. Same `Action` enum and syntax as binds |
-| `"outputs"`               | name, make/model, mode, scale, transform, position, VRR, focused |
+| `"outputs"`               | name, make/model, mode, scale, transform, position, VRR, focused; a mirror has `"mirror": {"source", "scaling"}` and no `logical` (see [Mirroring](#mirroring)) |
 | `"focused_output"`        | output or null                               |
 | `"workspaces"`            | id, name, output (per_output mode), active, urgent, window ids |
 | `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `border_tint` (see below) |
@@ -71,6 +71,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `{"shortcuts": {"unregister": {"owner": ...}}}` | drops this connection's shortcuts for `owner` (all without it) |
 | `{"shortcuts": "list"}`   | every registered shortcut: owner, id, key, description, pid, `shadowed` |
 | `{"output_profiles": "status" \| "save" \| {"reset": {"monitors": [...]}} \| "reload"}` | the output state file's per-monitor-set profiles. See [Output profiles](#output-profiles) |
+| `{"mirror": {"output": "HDMI-A-1", "source": "DP-1", "scaling": "fit" \| "stretch"}}` | makes `output` show `source`'s picture; without `source` it is a desktop again. See [Mirroring](#mirroring) |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
 `{"pid": 1234}`, `"focused"`, or `"pick"`, optionally with `workspace` /
@@ -174,6 +175,35 @@ config's values when it has none. The profile in use is remembered with its
 connectors, so the next start lays it over the config before the first
 output is lit and the first modeset is already right. `hecate msg
 output-profiles [status|save|reset|reload]` wraps these.
+
+### Mirroring
+
+An output can show another output's picture instead of a desktop of its own
+(`outputs.<name>.mirror` in [config.md](config.md)). The mirror is a copy of
+the source's frame, not a second layout: it holds no workspaces, windows or
+layer surfaces, is not a wl_output to clients (no bar, no lock surface: it
+shows the source's lock screen), and the pointer never enters it. The picture
+is the source as it looks (its rotation applied), scaled to `fit` with black
+bars where the shapes differ, or to `stretch` to every edge. A mirror of a
+mirror shows the first one's source; a loop is an error. A mirror whose
+source goes (unplugged, disabled) is a desktop again until it comes back.
+The mirror is powered and gamma-ramped (night light) with its source.
+
+- `{"mirror": {"output": "HDMI-A-1", "source": "DP-1"}}` sets the runtime
+  overrides `outputs.HDMI-A-1.mirror = "DP-1"` (and `mirror_scaling` when
+  `scaling` is given). Without `source` it sets `mirror = false`, which wins
+  over a profile or config that says otherwise; `unset
+  outputs.HDMI-A-1.mirror` gives their value back. Errors: an unknown
+  output or source, an output mirroring itself, a loop.
+- `output_profiles save` keeps it like any other output setting; in the
+  state file the source is named by monitor (`make model serial`), so the
+  mirror survives a change of ports.
+- `"outputs"` and `outputs_changed` list a mirror with `"mirror": {"source":
+  "DP-1", "scaling": "fit"}` and `"logical": null`. wlr-output-management
+  still lists it as an enabled head.
+
+`hecate msg mirror HDMI-A-1 DP-1 [--stretch|--fit]` and `hecate msg mirror
+HDMI-A-1 --off` wrap the request.
 
 ### Border tints
 

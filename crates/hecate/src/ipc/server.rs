@@ -435,6 +435,11 @@ impl State {
             }
             Request::Shortcuts(request) => self.ipc_shortcuts(id, request),
             Request::OutputProfiles(request) => self.ipc_output_profiles(request),
+            Request::Mirror {
+                output,
+                source,
+                scaling,
+            } => self.ipc_mirror(output, source, scaling),
         })
     }
 

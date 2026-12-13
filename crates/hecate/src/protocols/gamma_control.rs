@@ -151,12 +151,12 @@ impl Dispatch2<ZwlrGammaControlV1, State> for GammaControlState {
                     return;
                 };
                 let res = read_ramp(fd, self.gamma_size)
-                    .and_then(|ramp| state.backend.set_gamma(&output, Some(ramp)));
+                    .and_then(|ramp| state.set_output_gamma(&output, Some(ramp)));
                 if let Err(err) = res {
                     tracing::warn!("gamma control on {} failed: {err:?}", output.name());
                     resource.failed();
                     state.hecate.gamma_control_state.gamma_controls.remove(&output);
-                    let _ = state.backend.set_gamma(&output, None);
+                    let _ = state.set_output_gamma(&output, None);
                 }
             }
             zwlr_gamma_control_v1::Request::Destroy => (),
@@ -175,6 +175,6 @@ impl Dispatch2<ZwlrGammaControlV1, State> for GammaControlState {
         };
         controls.remove(&output);
         // Gamma goes back to normal when the client lets go.
-        let _ = state.backend.set_gamma(&output, None);
+        let _ = state.set_output_gamma(&output, None);
     }
 }

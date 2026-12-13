@@ -2,6 +2,7 @@
 
 pub mod gamma;
 pub mod headless;
+pub mod mirror;
 pub mod tty;
 pub mod winit;
 
@@ -190,14 +191,18 @@ impl Backend {
     }
 
     pub fn set_outputs_powered(&mut self, hecate: &mut Hecate, on: bool) {
-        let outputs: Vec<Output> = hecate.wm.outputs().cloned().collect();
+        // Mirrors too: they are lit outputs, only not in the layout.
+        let outputs: Vec<Output> = hecate.output_state.keys().cloned().collect();
         for o in outputs {
             self.set_output_powered(hecate, &o, on);
         }
     }
 
-    /// Power an output off (DPMS) or on, and tell output-power clients.
+    /// Power an output off (DPMS) or on, and tell output-power clients. Its mirrors follow.
     pub fn set_output_powered(&mut self, hecate: &mut Hecate, output: &Output, on: bool) {
+        for mirror in hecate.mirrors_of(output) {
+            self.set_output_powered(hecate, &mirror, on);
+        }
         let Some(st) = hecate.output_state.get_mut(output) else {
             return;
         };
@@ -216,6 +221,8 @@ impl Backend {
 
     pub fn apply_output_config(&mut self, hecate: &mut Hecate) {
         hecate.output_heads_dirty = true;
+        // `mirror` may have changed: `State::refresh_mirrors` sorts it out.
+        hecate.mirrors.dirty = true;
         match self {
             Backend::Tty(b) => b.apply_output_config(hecate),
             Backend::Headless(b) => b.apply_output_config(hecate),
@@ -327,22 +334,39 @@ impl Backend {
 }
 
 impl Hecate {
-    /// Register a new output: global, layout position, workspaces, render state.
+    /// Register a new output: render state, then a mirror (when the config makes it one) or a
+    /// part of the layout (global, position, workspaces).
     pub fn add_output(&mut self, output: Output) {
-        let global = output.create_global::<crate::state::State>(&self.display_handle);
         let (background, lock_background) = crate::render::new_output_buffers();
         self.output_state.insert(
             output.clone(),
             OutputState {
                 background,
                 lock_background,
-                global: Some(global),
+                global: None,
                 ..Default::default()
             },
         );
         self.output_heads_dirty = true;
+        self.mirrors.dirty = true;
         self.apply_output_props(&output);
-        self.load_splash(&output);
+        if let Some((source, scaling)) = self.mirror_plan(&output) {
+            // Never a wl_output: clients put nothing on it, so nothing has to be closed.
+            self.start_mirror(&output, source, scaling);
+            return;
+        }
+        self.attach_output(&output);
+    }
+
+    /// Put a registered output in the layout: its wl_output, a position, workspaces.
+    pub fn attach_output(&mut self, output: &Output) {
+        if let Some(st) = self.output_state.get_mut(output)
+            && st.global.is_none()
+        {
+            st.global = Some(output.create_global::<crate::state::State>(&self.display_handle));
+        }
+        self.output_heads_dirty = true;
+        self.load_splash(output);
         if output.current_location() == (0, 0).into()
             && self
                 .config
@@ -373,20 +397,33 @@ impl Hecate {
         {
             self.wm.focused_output = Some(output.clone());
         }
-        self.update_output_buffers(&output);
+        self.update_output_buffers(output);
         if self.wm.outputs().count() == 1 {
-            let center = crate::wm::geometry::center(crate::wm::Wm::output_geometry(&output));
+            let center = crate::wm::geometry::center(crate::wm::Wm::output_geometry(output));
             self.pointer_location = center.to_f64();
         }
-        self.queue_redraw(&output);
+        self.queue_redraw(output);
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        if self.mirrors.targets.remove(output).is_none() {
+            self.detach_output(output);
+        }
+        self.mirrors.gamma.remove(&output.name());
+        self.mirrors.dirty = true;
+        self.output_state.remove(output);
+        self.output_heads_dirty = true;
+        self.queue_redraw_all();
+    }
+
+    /// Take an output out of the layout (it goes, or it becomes a mirror): its wl_output,
+    /// windows, workspaces and layer surfaces. Its render state stays.
+    pub fn detach_output(&mut self, output: &Output) {
         self.gamma_control_state.output_removed(output);
         self.output_power_state.output_removed(output);
         self.screencopy_state.remove_output(output);
         self.wm.remove_output(output);
-        if let Some(global) = self.output_state.remove(output).and_then(|s| s.global) {
+        if let Some(global) = self.output_state.get_mut(output).and_then(|s| s.global.take()) {
             // Disable first so clients stop binding, remove once they had time to notice.
             self.display_handle
                 .disable_global::<crate::state::State>(global.clone());

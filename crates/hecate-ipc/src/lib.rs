@@ -86,6 +86,17 @@ pub enum Request {
     /// The output state file (`$XDG_STATE_HOME/hecate/outputs.toml`) and its per-monitor-set
     /// profiles: see [`OutputProfiles`].
     OutputProfiles(OutputProfiles),
+    /// Make `output` mirror `source` (show its picture instead of a desktop of its own), or
+    /// with no `source` stop mirroring. A runtime override of `outputs.<output>.mirror` and
+    /// `mirror_scaling`: `output_profiles save` keeps it, `unset` drops it. An error for an
+    /// unknown output, an output mirroring itself or a loop of mirrors.
+    Mirror {
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scaling: Option<MirrorScaling>,
+    },
 }
 
 /// A request about client shortcuts.
@@ -312,6 +323,29 @@ pub struct Output {
     // hecate additions
     pub is_focused: bool,
     pub usable_area: Option<Rect>,
+    /// Set when the output mirrors another: it shows that output's picture, has no
+    /// `logical` area of its own and isn't a wl_output to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<OutputMirror>,
+}
+
+/// What a mirror output shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputMirror {
+    /// The output whose picture it shows.
+    pub source: String,
+    pub scaling: MirrorScaling,
+}
+
+/// How a mirror fits its source's picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorScaling {
+    /// The whole picture, as large as it goes, with black bars where the shapes differ.
+    #[default]
+    Fit,
+    /// The picture stretched to every edge.
+    Stretch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -831,6 +865,38 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"InputActivity":{"source":"keyboard"}}"#
+        );
+    }
+
+    #[test]
+    fn mirror_shapes() {
+        let r: Request =
+            serde_json::from_str(r#"{"mirror":{"output":"HDMI-A-1","source":"DP-1","scaling":"stretch"}}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::Mirror {
+                output: "HDMI-A-1".into(),
+                source: Some("DP-1".into()),
+                scaling: Some(MirrorScaling::Stretch),
+            }
+        );
+        let r: Request = serde_json::from_str(r#"{"mirror":{"output":"HDMI-A-1"}}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::Mirror {
+                output: "HDMI-A-1".into(),
+                source: None,
+                scaling: None,
+            }
+        );
+        let m = OutputMirror {
+            source: "DP-1".into(),
+            scaling: MirrorScaling::Fit,
+        };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"source":"DP-1","scaling":"fit"}"#
         );
     }
 

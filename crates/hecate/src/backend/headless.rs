@@ -133,8 +133,8 @@ impl Headless {
     pub fn heads(&self, hecate: &Hecate) -> Vec<super::HeadInfo> {
         self.known
             .iter()
-            .map(|(name, size)| match hecate.wm.output_by_name(name) {
-                Some(o) => super::HeadInfo::from_output(o, &hecate.config, true),
+            .map(|(name, size)| match hecate.output_named(name) {
+                Some(o) => super::HeadInfo::from_output(&o, &hecate.config, true),
                 None => {
                     let mut head =
                         super::HeadInfo::from_output(&Self::make_output(name, *size), &hecate.config, true);
@@ -148,7 +148,7 @@ impl Headless {
     /// Unplug a monitor (tests): it is no longer connected at all.
     pub fn unplug(&mut self, hecate: &mut Hecate, name: &str) {
         self.known.retain(|(n, _)| n != name);
-        if let Some(o) = hecate.wm.output_by_name(name).cloned() {
+        if let Some(o) = hecate.output_named(name) {
             hecate.remove_output(&o);
             self.targets.remove(name);
             self.frames.remove(name);
@@ -160,7 +160,8 @@ impl Headless {
     pub fn apply_output_config(&mut self, hecate: &mut Hecate) {
         for (name, size) in self.known.clone() {
             let cfg = hecate.config.outputs.get(&name).cloned().unwrap_or_default();
-            let existing = hecate.wm.output_by_name(&name).cloned();
+            // Mirrors too: lit, only not in the layout.
+            let existing = hecate.output_named(&name);
             match (existing, cfg.enable != Some(false)) {
                 (Some(o), false) => {
                     hecate.remove_output(&o);
@@ -181,7 +182,7 @@ impl Headless {
                 (None, false) => (),
             }
         }
-        let outputs: Vec<Output> = hecate.wm.outputs().cloned().collect();
+        let outputs: Vec<Output> = hecate.output_state.keys().cloned().collect();
         for o in outputs {
             hecate.apply_output_props(&o);
         }

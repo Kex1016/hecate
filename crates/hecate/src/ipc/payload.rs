@@ -167,7 +167,24 @@ impl State {
             }),
             is_focused: self.hecate.wm.focused_output.as_ref() == Some(o),
             usable_area: Some(rect(Wm::usable_area(o, &self.hecate.config))),
+            mirror: None,
         }
+    }
+
+    /// A mirror: no area in the layout, the output it shows instead.
+    fn ipc_mirror_output(&self, o: &Output, target: &crate::backend::mirror::Target) -> ipc::Output {
+        let mut out = self.ipc_output(o);
+        out.logical = None;
+        out.usable_area = None;
+        out.is_focused = false;
+        out.mirror = Some(ipc::OutputMirror {
+            source: target.source.name(),
+            scaling: match target.scaling {
+                crate::config::MirrorScaling::Fit => ipc::MirrorScaling::Fit,
+                crate::config::MirrorScaling::Stretch => ipc::MirrorScaling::Stretch,
+            },
+        });
+        out
     }
 
     pub fn ipc_outputs(&self) -> BTreeMap<String, ipc::Output> {
@@ -175,6 +192,13 @@ impl State {
             .wm
             .outputs()
             .map(|o| (o.name(), self.ipc_output(o)))
+            .chain(
+                self.hecate
+                    .mirrors
+                    .targets
+                    .iter()
+                    .map(|(o, t)| (o.name(), self.ipc_mirror_output(o, t))),
+            )
             .collect()
     }
 

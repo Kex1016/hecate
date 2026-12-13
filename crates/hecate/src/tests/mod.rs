@@ -20,6 +20,7 @@ mod input;
 mod ipc;
 mod layers;
 mod lock;
+mod mirror;
 mod output_management;
 mod output_power;
 mod output_profiles;

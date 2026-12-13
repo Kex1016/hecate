@@ -143,6 +143,24 @@ pub enum MsgCommand {
         #[command(subcommand)]
         command: Option<OutputProfilesCommand>,
     },
+    /// Make an output show another one's picture (`mirror HDMI-A-1 DP-1`), or its own desktop
+    /// again (`mirror HDMI-A-1 --off`). A runtime override: `output-profiles save` keeps it
+    Mirror {
+        /// The output that shows the picture
+        output: String,
+        /// The output whose picture it shows
+        #[arg(required_unless_present = "off", conflicts_with = "off")]
+        source: Option<String>,
+        /// Stop mirroring
+        #[arg(long)]
+        off: bool,
+        /// Stretch the picture to every edge instead of fitting it with black bars
+        #[arg(long, conflicts_with = "fit")]
+        stretch: bool,
+        /// Fit the whole picture with black bars where the shapes differ (the default)
+        #[arg(long)]
+        fit: bool,
+    },
     /// Reload the config file
     Reload,
     /// Validate a config file using the running compositor's parser
@@ -672,6 +690,16 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                         )
                     })
                     .unwrap_or_else(|| "-".into());
+                if let Some(m) = o.get("mirror").filter(|m| !m.is_null()) {
+                    println!(
+                        "{name}: {} {} | {mode} | mirrors {} ({})",
+                        s(o, "make"),
+                        s(o, "model"),
+                        s(m, "source"),
+                        s(m, "scaling")
+                    );
+                    continue;
+                }
                 println!(
                     "{name}{}: {} {} | {mode} | scale {} | {} | at {},{}",
                     if o["is_focused"].as_bool() == Some(true) {
@@ -848,6 +876,27 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 OutputProfilesCommand::Reload => ipc::OutputProfiles::Reload,
             };
             out(request(Request::OutputProfiles(req))?, &print_output_profiles)
+        }
+        MsgCommand::Mirror {
+            output,
+            source,
+            off,
+            stretch,
+            fit,
+        } => {
+            let scaling = if stretch {
+                Some(ipc::MirrorScaling::Stretch)
+            } else if fit {
+                Some(ipc::MirrorScaling::Fit)
+            } else {
+                None
+            };
+            let source = if off { None } else { source };
+            request(Request::Mirror {
+                output,
+                source,
+                scaling,
+            })?;
         }
         MsgCommand::Reload => {
             request(Request::Reload)?;

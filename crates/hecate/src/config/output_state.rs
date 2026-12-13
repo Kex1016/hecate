@@ -24,7 +24,7 @@ use hecate_ipc::{self as ipc, Payload, Reply};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Config, OutputConfig, Transform};
+use super::{Config, MirrorOf, OutputConfig, Transform};
 use crate::state::State;
 
 /// `[output_state]` in the config.
@@ -174,13 +174,26 @@ pub fn merge_output(base: &mut OutputConfig, over: &OutputConfig) {
         base.adaptive_sync = over.adaptive_sync;
     }
     base.focus_at_startup = over.focus_at_startup;
+    if over.mirror.is_some() {
+        base.mirror = over.mirror.clone();
+    }
+    if over.mirror_scaling.is_some() {
+        base.mirror_scaling = over.mirror_scaling;
+    }
 }
 
 /// Lay a profile over a config's `[outputs]`, by the connectors its monitors are on.
 pub fn lay_over(config: &mut Config, profile: &Profile, connectors: &BTreeMap<String, String>) {
     for (id, out) in &profile.outputs {
         if let Some(name) = connectors.get(id) {
-            merge_output(config.outputs.entry(name.clone()).or_default(), out);
+            let mut out = out.clone();
+            // A profile names the source by monitor; the config by connector.
+            if let Some(MirrorOf::Output(source)) = &mut out.mirror
+                && let Some(connector) = connectors.get(source.as_str())
+            {
+                *source = connector.clone();
+            }
+            merge_output(config.outputs.entry(name.clone()).or_default(), &out);
         }
     }
 }
@@ -418,7 +431,13 @@ impl State {
                 };
                 for (id, name) in &now {
                     let head = heads.iter().find(|h| &h.name == name).unwrap();
-                    let out = snapshot(head, self.hecate.config.outputs.get(name));
+                    let mut out = snapshot(head, self.hecate.config.outputs.get(name));
+                    // The source by monitor, so the mirror survives a change of ports.
+                    if let Some(MirrorOf::Output(source)) = &mut out.mirror
+                        && let Some((source_id, _)) = now.iter().find(|(_, c)| c == source)
+                    {
+                        *source = source_id.clone();
+                    }
                     profile.outputs.insert(id.clone(), out);
                 }
                 let p = &mut self.hecate.output_profiles;
