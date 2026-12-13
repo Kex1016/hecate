@@ -65,7 +65,8 @@ Does:
 - `xdg.portal`: enable, `extraPortals = [ hecate-crossroads xdg-desktop-portal-gtk ]`,
   `configPackages = [ cfg.package ]`. The shipped `hecate-portals.conf`:
   `default=hecate;gtk` (Crossroads first: Settings, Inhibit, Notification, AppChooser, Access,
-  GlobalShortcuts, Background, Wallpaper, and `ScreenCast` and `Screenshot` through Lens),
+  GlobalShortcuts, Background, Wallpaper, `ScreenCast` and `Screenshot` through Lens, and
+  `RemoteDesktop`, `InputCapture` and `Clipboard` through hecate's EIS server),
   `Secret=gnome-keyring`, `Print` and `Email` from GTK.
   (`xdg-desktop-portal-gnome` won't work: it needs Mutter's D-Bus
   screencast API, which niri emulates and we don't.)

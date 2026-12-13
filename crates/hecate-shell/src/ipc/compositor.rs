@@ -111,7 +111,9 @@ impl State {
             // Only on `input_activity_stream` connections (the gamepad service's own).
             | Event::InputActivity { .. }
             // Only on the connection that registered the shortcut (the portal's).
-            | Event::Shortcut { .. } => {}
+            | Event::Shortcut { .. }
+            // Only on the connection that opened the remote session (the portal's).
+            | Event::Remote { .. } => {}
         }
     }
 

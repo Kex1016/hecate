@@ -97,6 +97,9 @@ release_pointer_lock = "Mod+Escape"   # frees the pointer from a game's mouse-lo
                                # pointer lock or confinement) until you click in that window again;
                                # taken only while a lock is active, so the same keys keep their bind
                                # (the shell's settings) the rest of the time; "" turns it off
+                               # (the pointer lock only: the same keys also take the keyboard
+                               # and pointer back from a remote program, and that stays Mod+Escape
+                               # when this is "")
 
 [splash]
 enable = false                 # login splash: the desktop as it was, until the shell runs `splash_done`

@@ -1,6 +1,9 @@
 //! The bar's capture dot (board CaptureMarks): who sees the screen right now. hecate lists every
 //! capture session by client; Crossroads names the app behind each portal cast. The shell's own
 //! captures (the share picker's previews, the region selector's grim) are left out.
+//!
+//! A RemoteDesktop or InputCapture session is a gold mark (ds `.dot.gold`: something controls
+//! this PC), listed first: "rustdesk controls keyboard and pointer, sees DP-1".
 
 use hecate_ipc::{CaptureSession, CaptureTarget, Window};
 
@@ -22,6 +25,8 @@ pub struct Mark {
     /// What it sees ("DP-1", "kitty: ~/src").
     pub what: String,
     pub stop: Stop,
+    /// It controls this PC (gold), rather than only seeing the screen (love).
+    pub control: bool,
 }
 
 /// The executable's file name.
@@ -59,21 +64,46 @@ pub fn marks(
     let mut out: Vec<Mark> = casts
         .casts
         .iter()
-        .map(|c| Mark {
-            name: if c.app_name.is_empty() {
-                "an app".into()
-            } else {
-                c.app_name.clone()
-            },
-            what: c
+        .map(|c| {
+            let sees = c
                 .sources
                 .iter()
                 .map(|s| s.label.as_str())
                 .collect::<Vec<_>>()
-                .join(", "),
-            stop: Stop::Portal(c.session.clone()),
+                .join(", ");
+            let what = match &c.control {
+                None => sees,
+                Some(ctl) => {
+                    let mut w = if ctl.capture && ctl.active {
+                        format!("has your {}", ctl.devices())
+                    } else if ctl.capture {
+                        format!("takes {} at a screen edge", ctl.devices())
+                    } else {
+                        format!("controls {}", ctl.devices())
+                    };
+                    if !sees.is_empty() {
+                        w = format!("{w}, sees {sees}");
+                    }
+                    if ctl.clipboard {
+                        w.push_str(", the clipboard");
+                    }
+                    w
+                }
+            };
+            Mark {
+                name: if c.app_name.is_empty() {
+                    "an app".into()
+                } else {
+                    c.app_name.clone()
+                },
+                what,
+                stop: Stop::Portal(c.session.clone()),
+                control: c.control.is_some(),
+            }
         })
         .collect();
+    // what controls this PC first: it is the bar's word
+    out.sort_by_key(|m| !m.control);
     let named = casts.status.is_ready();
     // (pid or executable, mark)
     let mut clients: Vec<(String, Mark)> = Vec::new();
@@ -114,6 +144,7 @@ pub fn marks(
                 name,
                 what,
                 stop: Stop::Compositor(vec![s.id]),
+                control: false,
             },
         ));
     }
@@ -126,6 +157,11 @@ pub fn parent_pid(pid: i32) -> Option<i32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // the name is in parentheses and may hold spaces: the fields start after the last ')'
     stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Something controls this PC: the dot is gold.
+pub fn gold(marks: &[Mark]) -> bool {
+    marks.iter().any(|m| m.control)
 }
 
 /// The bar's words: the first app and how many more.
@@ -171,6 +207,7 @@ mod tests {
                     output: Some("DP-1".into()),
                     window: None,
                 }],
+                control: None,
             }],
             pid: Some(50),
         };
@@ -201,6 +238,69 @@ mod tests {
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].name, "portal");
         assert!(words(&[]).is_none());
+    }
+
+    #[test]
+    fn remote_control_is_gold_and_first() {
+        let cast = |session: &str, name: &str, control: Option<casts::Control>, sees: &[&str]| casts::Cast {
+            session: session.into(),
+            app_id: String::new(),
+            app_name: name.into(),
+            sources: sees
+                .iter()
+                .map(|s| casts::Source {
+                    label: (*s).into(),
+                    output: Some((*s).into()),
+                    window: None,
+                })
+                .collect(),
+            control,
+        };
+        let state = casts::State {
+            status: crate::services::Status::Ready,
+            casts: vec![
+                cast("/s/1", "discord", None, &["DP-1"]),
+                cast(
+                    "/s/2",
+                    "rustdesk",
+                    Some(casts::Control {
+                        keyboard: true,
+                        pointer: true,
+                        ..Default::default()
+                    }),
+                    &["DP-1"],
+                ),
+                cast(
+                    "/s/3",
+                    "deskflow",
+                    Some(casts::Control {
+                        capture: true,
+                        keyboard: true,
+                        pointer: true,
+                        active: true,
+                        ..Default::default()
+                    }),
+                    &[],
+                ),
+            ],
+            pid: Some(50),
+        };
+        let m = marks(&[], &state, &[], 10, |_| None);
+        assert_eq!(m[0].name, "rustdesk");
+        assert_eq!(m[0].what, "controls keyboard and pointer, sees DP-1");
+        assert!(m[0].control);
+        assert_eq!(m[1].what, "has your keyboard and pointer");
+        assert_eq!(m[2].name, "discord");
+        assert!(!m[2].control);
+        assert!(gold(&m));
+        assert!(!gold(&m[2..]));
+        let parsed = casts::parse(
+            r#"[{"session": "/s/2", "app_name": "rustdesk", "sources": [],
+                "control": {"kind": "desktop", "keyboard": true, "pointer": false, "touch": true}}]"#,
+        );
+        let c = parsed[0].control.clone().unwrap();
+        assert_eq!(c.devices(), "keyboard and touch");
+        assert!(!c.capture);
     }
 
     #[test]

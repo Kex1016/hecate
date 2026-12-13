@@ -109,6 +109,8 @@ pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool) -> Element<'a, Mess
                 .into()
         }
         Kind::Wallpaper(w) => wallpaper(q, w, ctx, frame, busy),
+        Kind::Remote(r) => super::remote::remote(q, r, frame),
+        Kind::Capture(c) => super::remote::capture(q, c, frame),
     }
 }
 

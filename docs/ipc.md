@@ -72,6 +72,10 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `{"shortcuts": "list"}`   | every registered shortcut: owner, id, key, description, pid, `shadowed` |
 | `{"output_profiles": "status" \| "save" \| {"reset": {"monitors": [...]}} \| "reload"}` | the output state file's per-monitor-set profiles. See [Output profiles](#output-profiles) |
 | `{"mirror": {"output": "HDMI-A-1", "source": "DP-1", "scaling": "fit" \| "stretch"}}` | makes `output` show `source`'s picture; without `source` it is a desktop again. See [Mirroring](#mirroring) |
+| `{"remote": {"open": {"app": ..., "kind": {"desktop": {...}} \| {"capture": {...}}}}}` | opens this connection's remote session (RemoteDesktop or InputCapture, for Crossroads): `{"session": <id>}`. See [Remote sessions](#remote-sessions) |
+| `{"remote": {"eis": {"session": <id>}}}` | on a new connection: `{"ok": {}}`, then the connection is an EI (libei) connection for that session |
+| `{"remote": {"input": ...}}`, `{"remote": {"barriers": {"barriers": [...]}}}`, `"enable"`, `"disable"`, `{"release": {...}}` | RemoteDesktop's `Notify*` input (no reply); InputCapture's barriers (`{"failed": [ids]}`), enable, disable and release |
+| `{"remote": "list"}`      | every remote session: id, app, kind, live EI connections, barriers, enabled, the active capture |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
 `{"pid": 1234}`, `"focused"`, or `"pick"`, optionally with `workspace` /
@@ -147,6 +151,49 @@ What keeps it from being a key logger:
 At most 64 per owner and 512 in all. `"binds"` lists them with source
 `"client"`. `hecate msg shortcuts` lists them, and `hecate msg shortcuts
 listen Ctrl+Alt+P F13` registers some and prints their presses.
+
+### Remote sessions
+
+Crossroads opens one per RemoteDesktop or InputCapture portal session, after the person
+allowed it, and the session lives as long as that connection. Its news comes on that
+connection only, between the replies:
+
+```json
+{"Remote": {"session": 3, "event": {"activated": {"activation_id": 16, "barrier_id": 1, "x": 0.0, "y": 500.0}}}}
+{"Remote": {"session": 3, "event": {"deactivated": {"activation_id": 16, "x": 0.0, "y": 500.0}}}}
+{"Remote": {"session": 3, "event": "zones_changed"}}
+{"Remote": {"session": 2, "event": {"closed": {"reason": "taken back"}}}}
+```
+
+The input goes through hecate's EIS server (`reis`): `remote eis` turns a new connection
+into an EI connection for the session (read the `{"ok": {}}` byte by byte: what follows its
+newline is EI), only for a connection of the same process that opened the session, and
+Crossroads hands it to the app (`ConnectToEIS`). A RemoteDesktop session is an EI sender
+with the devices granted (keyboard with the current keymap, relative pointer with buttons
+and scroll, an absolute pointer and touch with a region per output, `mapping_id` the output
+name); an InputCapture session is an EI receiver that gets keyboard and pointer events while
+a capture is active.
+
+- **Barriers** sit on the outer edge of the outputs' union, inside one output (the portal's
+  rule); setting them disables the session. When the pointer crosses an enabled barrier the
+  capture starts: the pointer stays where it crossed, every key and pointer event goes to
+  the app, none to the desktop, until `release`, the release chord, the lock or an output
+  change.
+- **The release chord** is `gaming.release_pointer_lock` (Mod+Escape; Mod+Escape even when
+  that is turned off): during a capture it ends the capture, and while a RemoteDesktop
+  session is open it ends every one of them (`closed`, reason `taken back`).
+- **Locked**: emulated input is dropped and the EI devices are paused; a capture ends and
+  barriers don't fire; `open` and `eis` are refused.
+- **Consent dialogs** take no emulated presses: a key press while one has the keyboard, and
+  a click or touch that lands on one, are dropped (their releases too), so a remote app can't
+  answer an ask for the person at the desk. They are the shell layers `hecate-shell:portal`,
+  `:share`, `:pairing` and `:devices` (the LUKS passphrase) and Satchel's chooser window
+  (`hecate-satchel-chooser`); the list is `crates/hecate/src/eis/consent.rs`. Pointer motion
+  and scrolling still go through, and so do keys into polkit prompts. What a session still
+  holds down when the last RemoteDesktop session ends is let go.
+- Remote input counts as activity for idle but never wakes the outputs (virtual input).
+
+`hecate msg remote` lists the sessions.
 
 ### Output profiles
 
@@ -287,6 +334,8 @@ through.
 
 `Shortcut` events go only to the connection that registered the shortcut
 (see [Client shortcuts](#client-shortcuts)).
+`Remote` events go only to the connection that opened the session (see
+[Remote sessions](#remote-sessions)).
 
 ## CLI
 

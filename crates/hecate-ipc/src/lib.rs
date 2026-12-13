@@ -97,6 +97,171 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scaling: Option<MirrorScaling>,
     },
+    /// Remote control for the RemoteDesktop and InputCapture portals (Crossroads): see
+    /// [`Remote`].
+    Remote(Remote),
+}
+
+/// A request about remote control: someone else's keyboard and pointer driving this desktop
+/// (RemoteDesktop), or this desktop's keyboard and pointer handed to a program at a screen
+/// edge (InputCapture).
+///
+/// A connection opens at most one **session** with `open`, after the person allowed it; the
+/// session lives as long as that connection (Crossroads keeps one per portal session). Its
+/// news comes on that connection only, as [`Event::Remote`] lines between the replies. The
+/// input itself goes through hecate's EIS server (libei): `eis` on a **new** connection turns
+/// that connection into an EI connection for the session once `{"ok": {}}` has been read, and
+/// Crossroads hands it to the app (`ConnectToEIS`). Read that reply byte by byte: anything
+/// read past its newline belongs to the EI protocol.
+///
+/// Nothing remote happens while the session is locked: emulated input is dropped and the EIS
+/// devices are paused, an active capture ends and barriers don't fire. EIS input counts as
+/// virtual input: it is activity for idle, but never wakes the outputs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remote {
+    /// Open this connection's session. `app` is who asked (shown in logs and `list`).
+    /// Replies `{"session": <id>}`.
+    Open { app: String, kind: RemoteKind },
+    /// RemoteDesktop's `Notify*` methods, for apps that don't use EIS. No reply.
+    Input(RemoteInput),
+    /// Hand this connection to the EIS server for `session`: `{"ok": {}}`, then EI.
+    Eis { session: u64 },
+    /// InputCapture: replace the session's barriers. Each is checked against the outputs now:
+    /// it must lie on the outer edge of the union of the outputs, inside one output.
+    /// Setting barriers disables the session (the app calls `enable` again). Replies
+    /// `{"failed": [barrier ids]}`.
+    Barriers { barriers: Vec<Barrier> },
+    /// InputCapture: let the barriers fire.
+    Enable,
+    /// InputCapture: barriers stop firing; an active capture ends (no `deactivated`).
+    Disable,
+    /// InputCapture: end the capture `activation_id` (any, when absent), the pointer put at
+    /// `cursor` (global logical coordinates) when that is on an output.
+    Release {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activation_id: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<(f64, f64)>,
+    },
+    /// Every session: a list of [`RemoteSession`].
+    List,
+}
+
+/// What a remote session may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteKind {
+    /// RemoteDesktop: the app sends input (an EI sender), with these devices.
+    Desktop {
+        keyboard: bool,
+        pointer: bool,
+        touch: bool,
+    },
+    /// InputCapture: the app gets this desktop's input past a barrier (an EI receiver).
+    Capture { keyboard: bool, pointer: bool },
+}
+
+/// An InputCapture pointer barrier, in global logical coordinates, as the portal gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Barrier {
+    pub id: u32,
+    pub x1: i32,
+    pub y1: i32,
+    pub x2: i32,
+    pub y2: i32,
+}
+
+/// RemoteDesktop's `Notify*` input. Keys are evdev codes; positions are in the named output's
+/// logical coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteInput {
+    PointerMotion {
+        dx: f64,
+        dy: f64,
+    },
+    PointerAbsolute {
+        output: String,
+        x: f64,
+        y: f64,
+    },
+    Button {
+        button: u32,
+        pressed: bool,
+    },
+    /// Smooth scrolling; `finish` ends the scroll (a zero `axis_stop`).
+    Axis {
+        dx: f64,
+        dy: f64,
+        finish: bool,
+    },
+    /// Wheel clicks: axis 0 vertical, 1 horizontal.
+    AxisDiscrete {
+        axis: u32,
+        steps: i32,
+    },
+    Key {
+        key: u32,
+        pressed: bool,
+    },
+    /// A keysym: pressed through the key that types it in the current layout (Shift added
+    /// when it is on the second level). Unknown keysyms are dropped.
+    Keysym {
+        keysym: u32,
+        pressed: bool,
+    },
+    TouchDown {
+        output: String,
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchMotion {
+        output: String,
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchUp {
+        slot: u32,
+    },
+}
+
+/// A session, as `remote list` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteSession {
+    pub id: u64,
+    pub app: String,
+    pub kind: RemoteKind,
+    /// Live EI connections.
+    pub eis: usize,
+    /// InputCapture: barriers set, enabled, the active capture.
+    pub barriers: Vec<Barrier>,
+    pub enabled: bool,
+    pub active: Option<u32>,
+}
+
+/// What a remote session hears (on its own connection, as [`Event::Remote`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteEvent {
+    /// InputCapture: the pointer crossed `barrier_id` at `(x, y)`; input goes to the app.
+    Activated {
+        activation_id: u32,
+        barrier_id: u32,
+        x: f64,
+        y: f64,
+    },
+    /// InputCapture: the capture ended here (the release chord, the lock), pointer at `(x, y)`.
+    Deactivated { activation_id: u32, x: f64, y: f64 },
+    /// InputCapture: the barriers stopped firing. Not sent today: the lock only pauses them
+    /// with the devices, and Crossroads sends the portal's `Disabled` with `ZonesChanged`.
+    Disabled,
+    /// The outputs changed: the zones the barriers were set against are gone.
+    ZonesChanged,
+    /// hecate ended the session: the person took the keyboard and pointer back.
+    Closed { reason: String },
 }
 
 /// A request about client shortcuts.
@@ -800,6 +965,11 @@ pub enum Event {
         id: String,
         pressed: bool,
         time: u64,
+    },
+    /// News of a remote session, on the connection that opened it only.
+    Remote {
+        session: u64,
+        event: RemoteEvent,
     },
 }
 

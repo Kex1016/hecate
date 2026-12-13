@@ -566,10 +566,15 @@ impl Bar {
         let marks = self.capture_marks(ctx);
         self.capture_count.set(marks.len());
         if let Some((name, more)) = captures::words(&marks) {
+            let dot = if captures::gold(&marks) {
+                Ink::Gold
+            } else {
+                Ink::Love
+            };
             let mut r = Row::new()
                 .spacing(8)
                 .align_y(iced::Alignment::Center)
-                .push(text(Role::Body, "■").ink(Ink::Love))
+                .push(text(Role::Body, "■").ink(dot))
                 .push(text(Role::Body, name).ink(Ink::Text));
             if more > 0 {
                 r = r.push(text(Role::Body, format!("+{more}")).ink(Ink::Muted));
@@ -1063,6 +1068,7 @@ impl Bar {
             Seg::Capture => {
                 let marks = self.capture_marks(ctx);
                 self.capture_count.set(marks.len());
+                let control = captures::gold(&marks);
                 let mut c = Column::new().spacing(6);
                 if marks.is_empty() {
                     c = c.push(text(Role::Body, "nothing sees the screen").ink(Ink::Muted));
@@ -1070,7 +1076,7 @@ impl Bar {
                 for m in marks.into_iter().take(6) {
                     c = c.push(
                         row![
-                            text(Role::Body, "■").ink(Ink::Love),
+                            text(Role::Body, "■").ink(if m.control { Ink::Gold } else { Ink::Love }),
                             text(Role::Body, m.name).ink(Ink::Text),
                             text(Role::Body, fmt::elide_left(&m.what, 24))
                                 .ink(Ink::Muted)
@@ -1084,8 +1090,22 @@ impl Bar {
                         .align_y(iced::Alignment::Center),
                     );
                 }
-                c = c.push(text(Role::Caption, "these apps see your screen now").ink(Ink::Muted));
-                ("capture: ~/now".into(), Ink::Love, c.into())
+                if control {
+                    c = c.push(
+                        text(
+                            Role::Caption,
+                            "these apps see your screen or control this pc now · mod esc takes the keyboard and pointer back",
+                        )
+                        .ink(Ink::Muted),
+                    );
+                } else {
+                    c = c.push(text(Role::Caption, "these apps see your screen now").ink(Ink::Muted));
+                }
+                (
+                    "capture: ~/now".into(),
+                    if control { Ink::Gold } else { Ink::Love },
+                    c.into(),
+                )
             }
             Seg::Pods => {
                 let p = &self.pods;

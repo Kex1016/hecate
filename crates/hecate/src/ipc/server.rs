@@ -51,6 +51,8 @@ struct IpcClient {
     /// Waiting for a pick; the reply goes out when the user clicks.
     pending_pick: Option<ipc::PickKind>,
     closed: bool,
+    /// `remote eis`: after the reply, the connection belongs to this session's EIS server.
+    handover: Option<u64>,
 }
 
 impl IpcServer {
@@ -166,6 +168,7 @@ impl State {
             activity_stream: false,
             pending_pick: None,
             closed: false,
+            handover: None,
         });
     }
 
@@ -200,7 +203,8 @@ impl State {
                 }
             }
         }
-        for line in lines {
+        let mut lines = lines.into_iter();
+        while let Some(line) = lines.next() {
             let text = String::from_utf8_lossy(&line);
             let text = text.trim();
             if text.is_empty() {
@@ -212,6 +216,11 @@ impl State {
             };
             if let Some(reply) = reply {
                 self.ipc_send(id, &reply);
+            }
+            if let Some(session) = self.ipc_client(id).and_then(|c| c.handover) {
+                // nothing may follow the request before its reply was read
+                let clean = lines.next().is_none() && self.ipc_client(id).is_some_and(|c| c.inbuf.is_empty());
+                return self.ipc_hand_over(id, session, clean);
             }
         }
         if eof {
@@ -273,9 +282,92 @@ impl State {
             server.shortcuts.connection_closed(*id);
         }
         server.clients.retain(|c| !c.closed);
+        let ids: Vec<u64> = closed.iter().map(|(id, _)| *id).collect();
         for t in closed.into_iter().filter_map(|(_, t)| t) {
             self.hecate.event_loop.remove(t);
         }
+        for id in ids {
+            self.remote_connection_closed(id);
+        }
+    }
+
+    /// `remote eis` was answered: write the reply now, then the socket is the EIS server's.
+    /// `clean`: nothing came after the request (anything that did would be the app's EI bytes
+    /// read as IPC, so the connection is dropped instead).
+    fn ipc_hand_over(&mut self, id: u64, session: u64, clean: bool) -> PostAction {
+        let Some(server) = self.hecate.ipc.as_mut() else {
+            return PostAction::Remove;
+        };
+        let Some(pos) = server.clients.iter().position(|c| c.id == id) else {
+            return PostAction::Remove;
+        };
+        // the read source is this one: returning Remove takes it away
+        let mut client = server.clients.remove(pos);
+        if !clean {
+            tracing::warn!("remote: connection {id} sent more after `remote eis`; dropped");
+            return PostAction::Remove;
+        }
+        let _ = client.stream.set_nonblocking(false);
+        let _ = client
+            .stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(500)));
+        if client.stream.write_all(&client.outbuf).is_err() {
+            return PostAction::Remove;
+        }
+        let _ = client.stream.set_nonblocking(true);
+        self.remote_eis_attach(session, client.stream);
+        PostAction::Remove
+    }
+
+    fn ipc_remote(&mut self, id: u64, request: ipc::Remote) -> Option<Reply> {
+        use ipc::Remote as R;
+        Some(match request {
+            R::Open { app, kind } => match self.remote_open(id, app, kind) {
+                Ok(session) => Reply::ok(Payload::Value(serde_json::json!({ "session": session }))),
+                Err(e) => Reply::error(e),
+            },
+            R::Input(input) => {
+                self.remote_input(id, input);
+                return None;
+            }
+            R::Eis { session } => {
+                let Some(owner) = self.hecate.remote.session(session).map(|s| s.id) else {
+                    return Some(Reply::error(format!("no remote session {session}")));
+                };
+                if self.hecate.wm.is_locked() {
+                    return Some(Reply::error("the session is locked"));
+                }
+                // only the process that opened the session hands out its EI connections
+                let server = self.hecate.ipc.as_ref()?;
+                let (a, b) = (server.peer_pid(owner), server.peer_pid(id));
+                if a.is_none() || a != b {
+                    return Some(Reply::error("not this connection's remote session"));
+                }
+                if let Some(c) = self.ipc_client(id) {
+                    c.handover = Some(session);
+                }
+                Reply::unit()
+            }
+            R::Barriers { barriers } => match self.remote_barriers(id, barriers) {
+                Ok(failed) => Reply::ok(Payload::Value(serde_json::json!({ "failed": failed }))),
+                Err(e) => Reply::error(e),
+            },
+            R::Enable | R::Disable => match self.remote_enable(id, matches!(request, R::Enable)) {
+                Ok(()) => Reply::unit(),
+                Err(e) => Reply::error(e),
+            },
+            R::Release {
+                activation_id,
+                cursor,
+            } => match self.remote_release(id, activation_id, cursor) {
+                Ok(()) => Reply::unit(),
+                Err(e) => Reply::error(e),
+            },
+            R::List => match serde_json::to_value(self.hecate.remote.list()) {
+                Ok(v) => Reply::ok(Payload::Value(v)),
+                Err(e) => Reply::error(e.to_string()),
+            },
+        })
     }
 
     /// Handle a request without a socket (tests, internal callers).
@@ -434,6 +526,7 @@ impl State {
                 Reply::unit()
             }
             Request::Shortcuts(request) => self.ipc_shortcuts(id, request),
+            Request::Remote(request) => return self.ipc_remote(id, request),
             Request::OutputProfiles(request) => self.ipc_output_profiles(request),
             Request::Mirror {
                 output,

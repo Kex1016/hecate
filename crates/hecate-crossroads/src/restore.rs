@@ -91,9 +91,28 @@ pub enum Found {
     Window(u64),
 }
 
+/// What a remembered RemoteDesktop or InputCapture grant allows besides its sources. A
+/// ScreenCast token has none, and only answers ScreenCast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Grant {
+    Desktop {
+        keyboard: bool,
+        pointer: bool,
+        touch: bool,
+        clipboard: bool,
+    },
+    Capture {
+        keyboard: bool,
+        pointer: bool,
+    },
+}
+
 /// What a token stands for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
     pub app_id: String,
     pub sources: Vec<Remembered>,
     pub cursor: CursorMode,
@@ -250,6 +269,19 @@ impl Store {
         persist_mode: u32,
         reuse: Option<&str>,
     ) -> String {
+        self.remember_grant(app_id, sources, cursor, persist_mode, reuse, None)
+    }
+
+    /// [`remember`](Store::remember) for a RemoteDesktop or InputCapture grant.
+    pub fn remember_grant(
+        &mut self,
+        app_id: &str,
+        sources: Vec<Remembered>,
+        cursor: CursorMode,
+        persist_mode: u32,
+        reuse: Option<&str>,
+        grant: Option<Grant>,
+    ) -> String {
         let token = reuse
             .filter(|t| self.lookup(t, app_id).is_some())
             .map(str::to_owned)
@@ -258,6 +290,7 @@ impl Store {
         self.transient.remove(&token);
         let created = now();
         let entry = Entry {
+            grant,
             app_id: app_id.to_owned(),
             sources,
             cursor,
@@ -277,6 +310,23 @@ impl Store {
     }
 
     /// Mark `token` used now.
+    /// A remembered grant of `app_id` that `wanted` accepts (InputCapture asks once per app,
+    /// whatever token the app brings).
+    /// The latest grant `app_id` was given that `wanted` accepts. Never for app id `""`: every
+    /// host app the frontend can't name shares it, so one "allow" would answer for all of them
+    /// (X3 #4).
+    pub fn grant_of(&self, app_id: &str, wanted: impl Fn(&Grant) -> bool) -> Option<(String, Entry)> {
+        if app_id.is_empty() {
+            return None;
+        }
+        self.persistent
+            .iter()
+            .chain(&self.transient)
+            .filter(|(_, e)| e.app_id == app_id && e.grant.as_ref().is_some_and(&wanted))
+            .max_by_key(|(_, e)| e.last_used)
+            .map(|(t, e)| (t.clone(), e.clone()))
+    }
+
     pub fn touch(&mut self, token: &str) {
         if let Some(e) = self.persistent.get_mut(token) {
             e.last_used = now();
@@ -478,6 +528,31 @@ mod tests {
             Store::load(Some(path))
                 .lookup(&t2, "com.obsproject.Studio")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn an_unnamed_app_never_gets_a_grant_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(Some(dir.path().join("restore.json")));
+        let capture = Grant::Capture {
+            keyboard: true,
+            pointer: true,
+        };
+        let any = |g: &Grant| matches!(g, Grant::Capture { .. });
+        store.remember_grant(
+            "org.deskflow.Deskflow",
+            Vec::new(),
+            CursorMode::Hidden,
+            2,
+            None,
+            Some(capture),
+        );
+        store.remember_grant("", Vec::new(), CursorMode::Hidden, 1, None, Some(capture));
+        assert!(store.grant_of("org.deskflow.Deskflow", any).is_some());
+        assert!(
+            store.grant_of("", any).is_none(),
+            "app id \"\" is every unnamed host app: one allow mustn't answer for the rest"
         );
     }
 

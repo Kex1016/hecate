@@ -308,3 +308,53 @@ fn answers_wait_for_the_arm() {
     let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
     assert_eq!(take(&mut p, "/k/2"), vec![json!({"response": 1})]);
 }
+
+#[test]
+fn remote_desktop_gives_less_by_key_and_waits_for_the_arm() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "remote_desktop", "app_name": "RustDesk", "keyboard": true, "pointer": true,
+        "touch": false, "clipboard": true, "screen": true, "outputs": ["DP-1", "HDMI-A-1"], "persist": 2});
+    // the instant it maps, y answers nothing (X2 #1)
+    let _ = p.portal_ask("/rd/1", &q, &c);
+    let _ = p.update(ch("y"), &c);
+    assert!(take(&mut p, "/rd/1").is_empty(), "too soon to allow");
+    assert_eq!(p.shown.as_ref().unwrap().title(), "remote: rustdesk asks");
+    let _ = p.update(Message::KeyUp(ANY), &c);
+    p.arm.backdate();
+    // j to the pointer, space unticks it; s picks the other screen; r remembers
+    let _ = p.update(ch("j"), &c);
+    let _ = p.update(named(Named::Space, Modifiers::empty()), &c);
+    let _ = p.update(ch("s"), &c);
+    let _ = p.update(ch("r"), &c);
+    let _ = p.update(ch("y"), &c);
+    assert_eq!(
+        take(&mut p, "/rd/1"),
+        vec![
+            json!({"response": 0, "keyboard": true, "pointer": false, "touch": false,
+                    "clipboard": false, "output": "HDMI-A-1", "remember": true})
+        ]
+    );
+
+    let _ = p.update(Message::Closed, &c);
+    let _ = ask(&mut p, "/rd/2", &q, &c);
+    let _ = p.update(ch("n"), &c);
+    assert_eq!(take(&mut p, "/rd/2"), vec![json!({"response": 1})]);
+}
+
+#[test]
+fn input_capture_allows_once_armed() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "input_capture", "app_name": "Deskflow", "keyboard": true, "pointer": true,
+        "outputs": [{"name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080}]});
+    let _ = p.portal_ask("/ic/1", &q, &c);
+    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    let _ = p.update(ch("y"), &c);
+    assert!(take(&mut p, "/ic/1").is_empty(), "too soon");
+    let _ = p.update(Message::KeyUp(ANY), &c);
+    p.arm.backdate();
+    let _ = p.update(ch("y"), &c);
+    assert_eq!(take(&mut p, "/ic/1"), vec![json!({"response": 0})]);
+    assert_eq!(p.shown.as_ref().unwrap().title(), "input: deskflow asks");
+}
