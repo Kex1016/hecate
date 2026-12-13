@@ -2099,7 +2099,25 @@ fn copy_secret(text: &str) {
     if Handle::<Clipboard>::is_running() {
         Handle::<Clipboard>::get().send(Command::CopySecret(text.to_owned()));
     } else {
-        crate::panels::common::copy_text(text);
+        // wl-copy's `--sensitive` offers the same password-manager hint; the text goes on its
+        // stdin, never on a command line
+        let mut text = text.to_owned();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let child = std::process::Command::new("wl-copy")
+                .arg("--sensitive")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(mut child) = child {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+            text.zeroize();
+        });
     }
 }
 
