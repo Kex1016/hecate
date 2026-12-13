@@ -740,7 +740,7 @@ impl App {
                     return self.pad_action(a);
                 }
             }
-            Routed::Cmd(_) => {}
+            Routed::Cmd(_) | Routed::Stick(..) | Routed::View => {}
         }
         Task::none()
     }
