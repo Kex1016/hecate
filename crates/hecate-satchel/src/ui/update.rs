@@ -97,16 +97,21 @@ impl App {
                 repeat,
             } => {
                 self.mods = mods;
-                match hecate_scribe::widget::keys::from_iced(&key, &modified, mods) {
-                    Some(k) if self.key_reaches_prompt(&k, repeat) => {
-                        // The file chooser's own keys first (Enter chooses, Esc cancels...).
-                        match self.chooser_key(&k, text.as_deref()) {
-                            Some(t) => t,
-                            None => self.on_key(k, text),
-                        }
+                let Some(k) = hecate_scribe::widget::keys::from_iced(&key, &modified, mods) else {
+                    return Task::none();
+                };
+                self.chooser_key_down(&k, repeat);
+                let t = if self.key_reaches_prompt(&k, repeat) {
+                    // The file chooser's own keys first (Enter chooses, Esc cancels...).
+                    match self.chooser_key(&k, text.as_deref()) {
+                        Some(t) => t,
+                        None => self.on_key(k, text),
                     }
-                    _ => Task::none(),
-                }
+                } else {
+                    Task::none()
+                };
+                self.chooser_key_done();
+                t
             }
             Message::Modifiers(m) => {
                 self.mods = m;

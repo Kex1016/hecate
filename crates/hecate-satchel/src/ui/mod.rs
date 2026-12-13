@@ -453,6 +453,16 @@ impl App {
                     text: text.map(|t| t.to_string()),
                     repeat,
                 }),
+                iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                    key,
+                    modified_key,
+                    modifiers,
+                    ..
+                }) => hecate_scribe::widget::keys::from_iced(&key, &modified_key, modifiers)
+                    .map(|k| Message::Portal(crate::portal::update::Msg::KeyUp(k.code))),
+                iced::Event::Window(window::Event::Focused) => {
+                    Some(Message::Portal(crate::portal::update::Msg::Focused))
+                }
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
                 iced::Event::Window(window::Event::Resized(s)) => Some(Message::Resized(s)),
                 iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),

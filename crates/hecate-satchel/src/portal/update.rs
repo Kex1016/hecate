@@ -32,6 +32,10 @@ pub enum Msg {
     Cancel,
     Place(usize),
     FocusName,
+    /// A key went up (for the arm's held keys).
+    KeyUp(KeyCode),
+    /// The window got the keyboard: arm again.
+    Focused,
 }
 
 /// Whether `path` may be written into (a save's folder).
@@ -81,6 +85,8 @@ impl App {
     /// The window is up: become the app's window's child.
     pub fn chooser_attach(&mut self, h: RawHandles) {
         let Some(c) = &mut self.chooser else { return };
+        // The window is up now: the arm counts from here (and again on every focus).
+        c.arm.start();
         if c.parent.is_some() {
             return;
         }
@@ -109,6 +115,8 @@ impl App {
             Msg::Accept => return self.chooser_accept(false),
             Msg::Here => return self.chooser_accept(true),
             Msg::Cancel => return self.chooser_cancel(),
+            Msg::KeyUp(code) => c.arm.release(code),
+            Msg::Focused => c.arm.start(),
             Msg::FocusName => {
                 if c.ask.kind == Kind::Save {
                     c.focus = Focus::Name;
@@ -264,11 +272,29 @@ impl App {
         self.tab().cwd.as_local().map(Path::to_path_buf)
     }
 
+    /// Every key down, before it is handled: note whether it may answer (the arm).
+    pub fn chooser_key_down(&mut self, k: &Key, repeat: bool) {
+        if let Some(c) = &mut self.chooser {
+            c.key_may_answer = Some(c.arm.press(k.code, repeat));
+        }
+    }
+
+    /// The key is handled.
+    pub fn chooser_key_done(&mut self) {
+        if let Some(c) = &mut self.chooser {
+            c.key_may_answer = None;
+        }
+    }
+
     /// Enter: choose what the mode picks (`here`: folder mode's "the folder you are in").
     pub fn chooser_accept(&mut self, here: bool) -> Task<Message> {
         let Some(c) = &self.chooser else {
             return Task::none();
         };
+        // Enter, Ctrl+Enter, `l`, a double click or the button: none answer before the arm.
+        if !c.key_may_answer.unwrap_or_else(|| c.arm.ready()) {
+            return Task::none();
+        }
         let Some(cwd) = self.cwd_local() else {
             self.say(
                 "pick something on disk: files inside an archive or the trash can't be handed to an app",
@@ -503,7 +529,13 @@ impl App {
             }
         }
         c.parent = None;
-        self.quit(true)
+        // Not `quit`: it keeps the person's folder settings, session and cwd file, and the
+        // chooser is no browsing of theirs (X3 #2). Only the cleanup.
+        self.sched.cancel_all();
+        crate::preview::clean_spool();
+        self.scry.stop();
+        self.wl = None;
+        haiiro_iced::iced::exit()
     }
 
     fn chooser_who(&self) -> String {

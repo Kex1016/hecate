@@ -20,6 +20,7 @@
 //! A save over a file asks in the prompt line first. The window is parented to the app's
 //! (xdg-foreign, [`parent`]) and Crossroads tints its border gold.
 
+pub mod arm;
 pub mod filter;
 pub mod parent;
 pub mod places;
@@ -199,6 +200,10 @@ pub struct Chooser {
     pub parent: Option<parent::Parent>,
     /// Answered already (the window is on its way out).
     pub done: bool,
+    /// No answer until the person can have seen the chooser.
+    pub arm: arm::Arm,
+    /// While a key is handled: whether that key may answer (`None`: a click).
+    pub key_may_answer: Option<bool>,
 }
 
 impl Chooser {
@@ -229,6 +234,8 @@ impl Chooser {
             places,
             parent: None,
             done: false,
+            arm: arm::Arm::default(),
+            key_may_answer: None,
         }
     }
 
