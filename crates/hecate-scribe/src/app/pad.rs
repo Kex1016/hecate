@@ -5,9 +5,9 @@
 //!
 //! The board's find button is Menu here: the kit's pad layer hands View to the shell.
 //!
-//! Pure: pad commands in, [`Action`]s out. Nothing feeds it pad input yet: no route takes pad
-//! events from the shell to an app window (asked of David with E2's hand-back), so the app keeps
-//! the mapping and the hint strip ready and draws them only when [`PadView::on`].
+//! Pure: pad commands in, [`Action`]s out. The commands come from the shell over the pad route
+//! (`haiiro_iced::pad::route`, portal plan J1): it says when gamepad mode reaches this window
+//! ([`PadView::on`], with the pad's glyphs) and forwards the commands while it does.
 
 use haiiro_iced::pad::{Actions, Cmd, Dir};
 
@@ -63,6 +63,8 @@ pub fn hints() -> Actions {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PadView {
     pub on: bool,
+    /// The pad in use (its glyphs).
+    pub kind: haiiro_iced::pad::Kind,
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use std::process::Command;
 use haiiro_iced::iced::{Task, keyboard};
 use hecate_keys::{KeyCode, parse_sequence};
 use hecate_scribe::app::tab::Access;
-use hecate_scribe::app::{App, Message, Start, check, pad, run_with};
+use hecate_scribe::app::{App, Message, Start, check, run_with};
 use hecate_scribe::widget::Input;
 
 const PAGES: [&str; 8] = [
@@ -277,15 +277,17 @@ fn scene(page: &str) -> (App, Task<Message>) {
             let _ = app.update(Message::CloseRequested);
         }
         "pad" => {
-            app.pad.on = true;
+            // as the shell's pad route sends it
+            use haiiro_iced::pad::{Cmd, Kind, route::Routed};
+            let _ = app.update(Message::Route(Routed::On(Kind::One)));
             app.active = 2;
             app.tabs.remove(1);
             app.active = 1;
-            let _ = app.pad_action(pad::Action::Find);
+            let _ = app.update(Message::Route(Routed::Cmd(Cmd::Menu)));
             line_text(&mut app, "lock");
             line_named(&mut app, keyboard::key::Named::Enter);
             press(&mut app, "gg");
-            let _ = app.pad_action(pad::Action::NextMatch);
+            let _ = app.update(Message::Route(Routed::Cmd(Cmd::X)));
         }
         "keys" => {
             press(&mut app, "<F1>");

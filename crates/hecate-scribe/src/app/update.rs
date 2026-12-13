@@ -63,6 +63,7 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Route(r) => self.route(r),
             Message::Tick => {
                 if self.notice.as_ref().is_some_and(|n| Instant::now() >= n.until) {
                     self.notice = None;
@@ -726,6 +727,24 @@ impl App {
         t.editor.set_settings(s);
     }
 
+    /// What the shell's pad route says.
+    pub fn route(&mut self, r: haiiro_iced::pad::route::Routed) -> Task<Message> {
+        use haiiro_iced::pad::{Cmd, route::Routed};
+        match r {
+            Routed::On(kind) => self.pad = pad::PadView { on: true, kind },
+            Routed::Off => self.pad.on = false,
+            // B leaves an open prompt (find) before it closes the tab
+            Routed::Cmd(Cmd::B) if self.prompt.is_some() => self.prompt = None,
+            Routed::Cmd(cmd) if self.pad.on => {
+                if let Some(a) = pad::action(&cmd) {
+                    return self.pad_action(a);
+                }
+            }
+            Routed::Cmd(_) => {}
+        }
+        Task::none()
+    }
+
     /// A pad command, through the reading layout.
     pub fn pad_action(&mut self, a: pad::Action) -> Task<Message> {
         match a {
@@ -846,5 +865,32 @@ mod tests {
             Some("e modules/")
         );
         assert_eq!(complete("set w", d.path(), d.path()), None);
+    }
+
+    #[test]
+    fn pad_route_commands_only_while_on() {
+        use haiiro_iced::pad::{Cmd, Kind, route::Routed};
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let (mut app, _) = App::new(crate::app::Start {
+            files: vec![(a, None), (b, None)],
+        });
+        let tabs = app.tabs.len();
+        // not in gamepad mode: the shell sends no commands, and a stray one does nothing
+        let _ = app.update(Message::Route(Routed::Cmd(Cmd::B)));
+        assert_eq!(app.tabs.len(), tabs);
+        let _ = app.update(Message::Route(Routed::On(Kind::X360)));
+        assert!(app.pad.on);
+        assert_eq!(app.pad.kind, Kind::X360);
+        // Menu opens find, B leaves it before it closes anything
+        let _ = app.update(Message::Route(Routed::Cmd(Cmd::Menu)));
+        assert!(app.prompt.is_some());
+        let _ = app.update(Message::Route(Routed::Cmd(Cmd::B)));
+        assert!(app.prompt.is_none());
+        assert_eq!(app.tabs.len(), tabs);
+        let _ = app.update(Message::Route(Routed::Off));
+        assert!(!app.pad.on);
     }
 }

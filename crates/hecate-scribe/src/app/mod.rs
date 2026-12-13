@@ -111,6 +111,8 @@ pub enum Message {
         found: Option<Found>,
     },
     PasteText(Option<String>),
+    /// The shell's pad route: gamepad mode reached the window (or left), or a pad command.
+    Route(haiiro_iced::pad::route::Routed),
     Tick,
     CloseRequested,
     Opened(Option<window::Id>),
@@ -280,6 +282,7 @@ impl App {
         if self.notice.is_some() || arming {
             subs.push(iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick));
         }
+        subs.push(haiiro_iced::pad::route::subscription().map(Message::Route));
         Subscription::batch(subs)
     }
 }

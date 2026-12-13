@@ -288,7 +288,7 @@ impl App {
     }
 
     fn pad_kind(&self) -> kpad::Kind {
-        kpad::Kind::default()
+        self.pad.kind
     }
 
     fn store_bar(&self, t: &Tab) -> Option<Element<'_, Message>> {
