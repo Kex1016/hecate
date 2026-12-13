@@ -20,6 +20,7 @@ mod home;
 mod items;
 pub mod model;
 pub mod network;
+pub(crate) mod orrery;
 mod search;
 mod shortcuts;
 mod view;
@@ -38,7 +39,9 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
-use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
+use crate::core::surfaces::{
+    Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
+};
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::pad as pp;
@@ -125,6 +128,8 @@ pub enum Message {
     ShortcutSet(Result<String, String>),
     /// Ley: Settings › network and bluetooth (and the pad, on every page).
     Ley(LeyMsg),
+    /// Settings › displays (Orrery).
+    Orrery(orrery::Msg),
     Nothing,
 }
 
@@ -168,6 +173,8 @@ pub struct Settings {
     pub clients: shortcuts::Clients,
     /// Ley: Settings › network and bluetooth.
     pub ley: network::Ley,
+    /// Settings › displays.
+    pub orrery: orrery::Orrery,
 }
 
 impl Default for Settings {
@@ -212,6 +219,7 @@ impl Settings {
             pads: gamepad::Pads::default(),
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
+            orrery: orrery::Orrery::default(),
         }
     }
 
@@ -349,7 +357,11 @@ impl Settings {
                 }
             }
             "displays" => {
-                let n = self.displays.len();
+                let n = if self.orrery.loaded {
+                    self.orrery.screens.len()
+                } else {
+                    self.displays.len()
+                };
                 if n == 1 {
                     "1 screen".into()
                 } else {
@@ -404,7 +416,12 @@ impl Settings {
         self.cal_status = calendars::load_status();
         self.load_profile();
         self.cakeos_installed = about::cakeos_updater().is_some();
-        Task::batch([self.fetch_hecate(), self.fetch_info(), self.fetch_cakeos()])
+        let mut tasks = vec![self.fetch_hecate(), self.fetch_info(), self.fetch_cakeos()];
+        // an apply the shell died before anyone answered goes back now
+        if crate::ipc::compositor::socket().is_some() {
+            tasks.push(orrery::recover_task().map(Message::Orrery));
+        }
+        Task::batch(tasks)
     }
 
     fn fetch_hecate(&self) -> Task<Message> {
@@ -458,7 +475,18 @@ impl Settings {
         self.cal_status = calendars::load_status();
         self.load_profile();
         self.clients.listen = None;
-        Task::batch([start, self.fetch_hecate(), self.fetch_info(), shortcuts::fetch()])
+        let displays = if self.page == "displays" && crate::ipc::compositor::socket().is_some() {
+            self.orrery.load().map(Message::Orrery)
+        } else {
+            Task::none()
+        };
+        Task::batch([
+            start,
+            self.fetch_hecate(),
+            self.fetch_info(),
+            shortcuts::fetch(),
+            displays,
+        ])
     }
 
     fn open_page(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
@@ -596,7 +624,12 @@ impl Settings {
                 tasks.push(self.fetch_info());
                 tasks.push(self.fetch_cakeos());
             }
-            "displays" => tasks.push(self.fetch_hecate()),
+            "displays" => {
+                tasks.push(self.fetch_hecate());
+                if crate::ipc::compositor::socket().is_some() {
+                    tasks.push(self.orrery.load().map(Message::Orrery));
+                }
+            }
             "calendars" => {
                 self.accounts = calendars::load();
                 self.cal_status = calendars::load_status();
@@ -825,6 +858,10 @@ impl Settings {
             return Task::none();
         }
         let tail = self.focus_row(id, ctx);
+        if let Op::Orrery(f) = s.op {
+            self.orrery.toggle(f);
+            return tail;
+        }
         match &s.ctl {
             Control::Toggle { on, .. } => {
                 // the model's `inverted` flag flips both sides, so the written value is simply
@@ -858,6 +895,10 @@ impl Settings {
             return Task::none();
         }
         let tail = self.focus_row(id, ctx);
+        if let Op::Orrery(f) = s.op {
+            self.orrery.pick(f, index);
+            return tail;
+        }
         match s.values.get(index).cloned() {
             Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
             None => tail,
@@ -865,7 +906,7 @@ impl Settings {
     }
 
     /// ← → on a spin, or a click on its arrow.
-    fn step(&mut self, id: &str, sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
+    fn step(&mut self, id: &str, _sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
         let Some(s) = self.setting(id) else {
             return Task::none();
         };
@@ -873,25 +914,15 @@ impl Settings {
             return Task::none();
         }
         let tail = self.focus_row(id, ctx);
-        let Some((from, to, step)) = s.range else {
+        if let Op::Orrery(f) = s.op {
+            self.orrery.step(f, dir);
+            return tail;
+        }
+        let Some((from, to, _)) = s.range else {
             return tail;
         };
         let d = f64::from(dir);
         match &s.op {
-            Op::Mode(name) => {
-                let Some(display) = self.displays.iter().find(|d| d.name == *name).cloned() else {
-                    return tail;
-                };
-                let at = s.fallback.as_u64().unwrap_or(0) as f64;
-                let next = (at + d).clamp(from, to) as usize;
-                if let Some(m) = display.modes.get(next) {
-                    let path = format!("outputs.{name}.mode");
-                    if self.hecate.set(&path, json!(m.value)) {
-                        return Task::batch([tail, self.schedule_reload()]);
-                    }
-                }
-                tail
-            }
             Op::Monitor => {
                 let names = self.monitor_names();
                 let at = s.fallback.as_u64().unwrap_or(0) as f64;
@@ -909,24 +940,6 @@ impl Settings {
                     Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
                     None => tail,
                 }
-            }
-            Op::Position(name) => {
-                let path = format!("outputs.{name}.position");
-                let cur = s.fallback.clone();
-                let (mut x, mut y) = (
-                    cur.get(0).and_then(Value::as_f64).unwrap_or(0.0),
-                    cur.get(1).and_then(Value::as_f64).unwrap_or(0.0),
-                );
-                if sub == 0 {
-                    x = (x + d * step).clamp(from, to);
-                } else {
-                    y = (y + d * step).clamp(from, to);
-                }
-                let v = json!([x as i64, y as i64]);
-                if self.hecate.set(&path, v) {
-                    return Task::batch([tail, self.schedule_reload()]);
-                }
-                tail
             }
             Op::PadBind(_) | Op::PadList(..) => {
                 self.pad_step(&s, dir);
@@ -1170,6 +1183,14 @@ impl Settings {
             return Task::none();
         }
         self.sync(ctx);
+        // "keep these settings?" has every key until it is answered
+        if self.orrery.pending.is_some() {
+            return match key.as_ref() {
+                Key::Named(Named::Enter) => self.orrery.keep().map(Message::Orrery),
+                Key::Named(Named::Escape) => self.orrery.back().map(Message::Orrery),
+                _ => Task::none(),
+            };
+        }
         let esc = matches!(key, Key::Named(Named::Escape));
         let tab = matches!(key, Key::Named(Named::Tab));
         if esc && !captured_esc_is_ours(self.zone, captured) {
@@ -1244,6 +1265,47 @@ impl Settings {
         }
     }
 
+    /// Settings › displays: h j k l pick a screen, with Shift they move it, `m` mirrors, `i`
+    /// identifies, Enter applies. None when the key is the page's usual business.
+    fn orrery_key(&mut self, key: &Key, mods: keyboard::Modifiers) -> Option<Task<Message>> {
+        if mods.control() || mods.alt() || mods.logo() {
+            return None;
+        }
+        let o = &mut self.orrery;
+        match key.as_ref() {
+            Key::Named(Named::Enter) => Some(o.apply().map(Message::Orrery)),
+            Key::Character(c) => {
+                let lower = c.to_lowercase();
+                let shift = mods.shift() || c != lower;
+                let dir = match lower.as_str() {
+                    "h" => (-1, 0),
+                    "j" => (0, 1),
+                    "k" => (0, -1),
+                    "l" => (1, 0),
+                    "m" if !shift => {
+                        o.cycle_mirror();
+                        return Some(Task::none());
+                    }
+                    "i" if !shift => return Some(o.identify().map(Message::Orrery)),
+                    _ => return None,
+                };
+                if shift {
+                    o.hop(dir);
+                } else {
+                    o.pick_dir(dir);
+                }
+                // the rows are the newly picked screen's: start at the top
+                if let Some(first) = self.walk_ids().first().cloned()
+                    && self.setting(&self.cursor).is_none()
+                {
+                    self.cursor = first;
+                }
+                Some(Task::none())
+            }
+            _ => None,
+        }
+    }
+
     fn page_key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
         let on_text = self.edit.is_some();
         match key.as_ref() {
@@ -1260,6 +1322,11 @@ impl Settings {
         }
         if matches!(key.as_ref(), Key::Character("/")) {
             return self.start_search("", ctx);
+        }
+        if self.current_page().id == "displays"
+            && let Some(t) = self.orrery_key(&key, mods)
+        {
+            return t;
         }
         if matches!(key.as_ref(), Key::Character("r"))
             && !mods.control()
@@ -1384,22 +1451,50 @@ impl Panel for Settings {
     }
 
     fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        let mut out = Vec::new();
+        // Orrery's identify: a label on every screen
+        if self.orrery.identify.is_some() {
+            out.push(Surface::layer(
+                "identify",
+                On::Each,
+                LayerSpec {
+                    layer: Layer::Overlay,
+                    anchor: Anchor::Top | Anchor::Left,
+                    size: LayerSize::px(460, 150),
+                    margin: Some(Margin {
+                        top: 48,
+                        left: 48,
+                        ..Margin::default()
+                    }),
+                    events_transparent: true,
+                    ..LayerSpec::default()
+                },
+            ));
+        }
         if !self.mapped {
-            return vec![];
+            return out;
         }
         let keyboard = if self.open {
             KeyboardInteractivity::Exclusive
         } else {
             KeyboardInteractivity::None
         };
-        vec![Surface::layer(
-            "main",
-            On::Focused,
-            common::fullscreen(Layer::Overlay, keyboard, 0),
-        )]
+        // the main surface first: the identify labels go over it
+        out.insert(
+            0,
+            Surface::layer(
+                "main",
+                On::Focused,
+                common::fullscreen(Layer::Overlay, keyboard, 0),
+            ),
+        );
+        out
     }
 
-    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+    fn view<'a>(&'a self, key: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if key.key == "identify" {
+            return orrery::view::identify(&self.orrery, key.output.as_deref());
+        }
         view::view(self, ctx)
     }
 
@@ -1417,19 +1512,39 @@ impl Panel for Settings {
                 self.mapped = false;
                 Task::none()
             }
-            Event::Config | Event::Outputs => {
+            Event::Config => {
                 self.sync(ctx);
                 Task::none()
+            }
+            Event::Outputs => {
+                self.sync(ctx);
+                // a monitor came or went, or someone else changed the layout
+                if self.open
+                    && self.page == "displays"
+                    && self.orrery.loaded
+                    && self.orrery.pending.is_none()
+                    && self.orrery.drag.is_none()
+                {
+                    self.orrery.load().map(Message::Orrery)
+                } else {
+                    Task::none()
+                }
             }
             Event::Compositor(_) => Task::none(),
         }
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        // the countdown on "keep these settings?" runs whether the dashboard is open or not
+        let countdown = if self.orrery.pending.is_some() {
+            iced::time::every(Duration::from_millis(250)).map(|_| Message::Orrery(orrery::Msg::Tick))
+        } else {
+            Subscription::none()
+        };
         if !self.open {
-            return Subscription::none();
+            return countdown;
         }
-        let mut subs = vec![];
+        let mut subs = vec![countdown];
         if self.pad_page_open() {
             subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
             subs.push(
@@ -1544,6 +1659,18 @@ impl Settings {
                 Task::none()
             }
             Message::ShortcutSet(r) => self.shortcut_set(r),
+            Message::Orrery(msg) => {
+                if matches!(msg, orrery::Msg::Press | orrery::Msg::Select(_)) {
+                    self.zone = Zone::Page;
+                    self.finish_edit(ctx);
+                }
+                let t = self.orrery.update(msg, &mut self.hecate).map(Message::Orrery);
+                // a row the new screen doesn't have isn't under the cursor any more
+                if self.zone == Zone::Page && self.setting(&self.cursor).is_none() {
+                    self.cursor = self.walk_ids().first().cloned().unwrap_or_default();
+                }
+                t
+            }
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
             Message::Close => self.set_open(false, ctx),
             Message::Closed => {

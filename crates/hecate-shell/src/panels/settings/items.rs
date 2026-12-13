@@ -6,7 +6,7 @@ use haiiro_iced::Ink;
 use serde_json::{Value, json};
 
 use super::calendars as cal;
-use super::model::{self, Act, Body, Fb, Info, Item, Kind, Num, Page, Row, Src, Values, When};
+use super::model::{self, Act, Body, Info, Item, Kind, Num, Page, Row, Src, When};
 use super::{Form, FormKind, Settings};
 
 /// What a row writes when it changes.
@@ -22,10 +22,8 @@ pub enum Op {
     /// `race` (false) or `class` (true).
     Profile(bool),
     Monitor,
-    /// The mode of a display.
-    Mode(String),
-    /// The position of a display.
-    Position(String),
+    /// Settings › displays: a row of the selected screen.
+    Orrery(super::orrery::Field),
     Act(Act),
     CalEdit(String),
     CalRemove(String),
@@ -528,118 +526,7 @@ impl Settings {
     }
 
     fn display_columns(&self) -> Vec<Column> {
-        if self.displays.is_empty() {
-            return vec![vec![
-                Entry::Section("displays".into()),
-                Entry::Note {
-                    text: "No displays reported by hecate.".into(),
-                    ink: Ink::Text,
-                    code: true,
-                },
-            ]];
-        }
-        self.displays
-            .iter()
-            .map(|d| {
-                let base = format!("outputs.{}", d.name);
-                let mut col = vec![Entry::Section(d.title())];
-                // mode: the first is the largest and fastest, so → goes down the list
-                let edited = self
-                    .hecate
-                    .edits
-                    .get(&format!("{base}.mode"))
-                    .and_then(Value::as_str);
-                let current = edited.map(str::to_owned).or_else(|| d.current.clone());
-                let index = d
-                    .modes
-                    .iter()
-                    .position(|m| Some(&m.value) == current.as_ref())
-                    .unwrap_or(0);
-                let mut mode = Setting::new(
-                    format!("mode:{}", d.name),
-                    "mode",
-                    Control::Spin {
-                        text: d.modes.get(index).map_or("default".into(), |m| m.label.clone()),
-                    },
-                    Op::Mode(d.name.clone()),
-                );
-                mode.range = Some((0.0, d.modes.len().saturating_sub(1) as f64, 1.0));
-                mode.fallback = json!(index);
-                col.push(Entry::Setting(Box::new(mode)));
-
-                let scale_row = Row {
-                    name: "scale",
-                    desc: "",
-                    src: Src::Hecate("", Fb::Float(d.scale)),
-                    kind: Kind::Number(Num::new(0.5, 3.0).step(0.25).unit("×")),
-                    when: &[],
-                };
-                let path = format!("{base}.scale");
-                let cur = self.hecate.value(&path, &json!(d.scale));
-                let mut s = self.num_setting(
-                    format!("hecate:{path}"),
-                    &scale_row,
-                    Num::new(0.5, 3.0).step(0.25).unit("×"),
-                    &cur,
-                    Op::Hecate(path),
-                    json!(d.scale),
-                );
-                s.desc = String::new();
-                col.push(Entry::Setting(Box::new(s)));
-
-                let path = format!("{base}.transform");
-                let cur = self.hecate.value(&path, &json!(d.transform));
-                let vals = Values::Str(&["normal", "90", "180", "270"]);
-                let mut rot = Setting::new(
-                    format!("hecate:{path}"),
-                    "rotation",
-                    Control::Segments {
-                        labels: ["0°", "90°", "180°", "270°"].map(str::to_owned).to_vec(),
-                        selected: vals.index(&cur),
-                    },
-                    Op::Hecate(path),
-                );
-                rot.values = (0..4).filter_map(|i| vals.get(i)).collect();
-                col.push(Entry::Setting(Box::new(rot)));
-
-                let path = format!("{base}.adaptive_sync");
-                let cur = self.hecate.value(&path, &json!("off"));
-                let vals = Values::Str(&["off", "on", "fullscreen"]);
-                let mut vrr = Setting::new(
-                    format!("hecate:{path}"),
-                    "variable refresh",
-                    Control::Segments {
-                        labels: ["off", "on", "fullscreen"].map(str::to_owned).to_vec(),
-                        selected: vals.index(&cur),
-                    },
-                    Op::Hecate(path),
-                );
-                vrr.desc = "fullscreen: only while a fullscreen window is up.".into();
-                vrr.values = (0..3).filter_map(|i| vals.get(i)).collect();
-                col.push(Entry::Setting(Box::new(vrr)));
-
-                let path = format!("{base}.position");
-                let cur = self.hecate.value(&path, &json!([d.x, d.y]));
-                let (x, y) = (
-                    cur.get(0).and_then(Value::as_i64).unwrap_or(0),
-                    cur.get(1).and_then(Value::as_i64).unwrap_or(0),
-                );
-                let mut pos = Setting::new(
-                    format!("pos:{}", d.name),
-                    "position",
-                    Control::Pair {
-                        a: format!("x {x}"),
-                        b: format!("y {y}"),
-                    },
-                    Op::Position(d.name.clone()),
-                );
-                pos.desc = "Logical pixels, top left of the screen.".into();
-                pos.range = Some((-16384.0, 16384.0, 10.0));
-                pos.fallback = json!([x, y]);
-                col.push(Entry::Setting(Box::new(pos)));
-                col
-            })
-            .collect()
+        vec![super::orrery::rows(&self.orrery)]
     }
 
     fn calendar_status_line(&self, a: &cal::Account) -> (String, Ink) {

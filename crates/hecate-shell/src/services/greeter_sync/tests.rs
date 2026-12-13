@@ -157,4 +157,5 @@ fn watches_what_hecate_greetd_sync_reads() {
     assert!(names.iter().any(|n| n.ends_with("/.face")));
     assert!(names.contains(&"hecate/shell.toml".to_owned()));
     assert!(names.contains(&"hecate/config.toml".to_owned()));
+    assert!(names.contains(&"hecate/outputs.toml".to_owned()));
 }

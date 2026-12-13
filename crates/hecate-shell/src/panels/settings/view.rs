@@ -211,7 +211,9 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
             .foot_right(caption(format!("{} found", results.len())).ink(Ink::InkMuted));
         f = f.push(results_list(s, &results));
     } else {
-        let hints: &[(&str, &str)] = if page.id == "calendars" {
+        let hints: &[(&str, &str)] = if page.id == "displays" {
+            super::orrery::view::hints(&s.orrery)
+        } else if page.id == "calendars" {
             &[
                 ("enter", "edit account"),
                 ("space", "show/hide"),
@@ -259,6 +261,9 @@ fn results_list<'a>(s: &'a Settings, results: &[search::Hit]) -> Element<'a, Mes
 }
 
 fn page_body<'a>(s: &'a Settings, page: &'static Page) -> Element<'a, Message> {
+    if page.id == "displays" && s.is_hecate {
+        return super::orrery::view::body(s);
+    }
     let columns = s.columns();
     let mut cols = Row::new().spacing(40.).width(Length::Fill);
     for col in columns {
@@ -352,7 +357,7 @@ fn actions<'a>(buttons: Vec<(Btn, super::items::Op)>) -> Element<'a, Message> {
 
 /// One row: the name and description left, the control right, a hairline above, the band and
 /// the rose `»` while the cursor is on it.
-fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element<'a, Message> {
+pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element<'a, Message> {
     let selected = s.zone == Zone::Page && s.cursor == set.id;
     let dim = if set.enabled { 1.0 } else { 0.55 };
     let name: Element<'a, Message> = if set.name_segs.is_empty() {

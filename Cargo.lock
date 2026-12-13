@@ -3631,6 +3631,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
+ "wayland-protocols-wlr",
  "x25519-dalek",
  "zbus",
  "zeroize",

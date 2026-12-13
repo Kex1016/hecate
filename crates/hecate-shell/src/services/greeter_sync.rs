@@ -4,7 +4,8 @@
 //! It reads the shell's `greeter.share`, `greeter.displays` and `greeter.input` itself: with
 //! sharing off it writes a manifest that says so and nothing else. This service runs it at
 //! start and two seconds after any of the files it reads changes (the shell's config, where
-//! those switches live, `~/.face`, hecate's `config.toml` and `shell.toml`), once at a time; a
+//! those switches live, `~/.face`, hecate's `config.toml` and `shell.toml`, and the output
+//! profiles Settings › displays keeps in `$XDG_STATE_HOME/hecate/outputs.toml`), once at a time; a
 //! change while one runs means one more run after it. Settings: login screen.
 //!
 //! The command is `$HECATE_GREETD_BIN` when set (tests), else `hecate-greetd` from PATH (the
@@ -70,7 +71,20 @@ pub fn watched() -> Vec<PathBuf> {
         home.join(".face.icon"),
         config.join("hecate/shell.toml"),
         config.join("hecate/config.toml"),
+        // Orrery's profiles (hecate's output state file): the login screen lays them over the
+        // same monitors
+        state_home().join("hecate/outputs.toml"),
     ]
+}
+
+/// `$XDG_STATE_HOME`, else `~/.local/state`.
+fn state_home() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".local/state")
+        })
 }
 
 /// Whether `bin` runs: an existing path, or a name on PATH.
