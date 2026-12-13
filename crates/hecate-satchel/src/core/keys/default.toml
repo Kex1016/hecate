@@ -161,7 +161,7 @@ keymap = [
     { on = [ "g", "e" ], run = "cd /etc", desc = "Go to /etc" },
     { on = [ "g", "t" ], run = "cd trash:///", desc = "Go to the trash" },
     { on = [ "g", "r" ], run = "cd recent:///", desc = "Go to the recent files" },
-    { on = [ "g", "s" ], run = "connect", desc = "Connect to a server (sftp, smb, davs, ...)" },
+    { on = [ "g", "n" ], run = "connect", desc = "Connect to a server (sftp, smb, davs, ...)" },
     { on = [ "g", "<Space>" ], run = "cd --interactive", desc = "Go to a typed path" },
 
     # Desktop chords: they clash with nothing above except yazi's Ctrl+C and Ctrl+Z.

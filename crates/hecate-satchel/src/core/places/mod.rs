@@ -147,6 +147,14 @@ impl Places {
         self.gtk.add(&uri, title);
     }
 
+    /// Adds a remote address (`sftp://host/path`) to both files, as "remember" on the connect
+    /// prompt does: Dolphin and GTK dialogs list it too.
+    pub fn add_remote(&mut self, uri: &str, title: Option<&str>, now_secs: u64) {
+        let label = label_of(uri, title);
+        self.xbel.add(uri, &label, "folder-network", now_secs);
+        self.gtk.add(uri, title);
+    }
+
     pub fn remove_bookmark(&mut self, uri: &str) {
         self.xbel.remove(uri);
         self.gtk.remove(uri);

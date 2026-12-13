@@ -237,6 +237,17 @@ pub enum InputFor {
     ExtractTo(Loc),
     /// The bulk rename editor's `:` line.
     BulkCommand,
+    /// Connect to a server: the address. `remember` keeps it in the bookmarks (Alt+R).
+    Connect {
+        remember: bool,
+    },
+    /// The server asked for a password.
+    ConnectPassword {
+        uri: String,
+        remember: bool,
+    },
+    /// A locked drive's passphrase.
+    Unlock(crate::dbus::udisks::Drive),
 }
 
 impl InputFor {
@@ -261,12 +272,19 @@ impl InputFor {
             InputFor::Compress(_) => "compress to",
             InputFor::ExtractTo(_) => "extract to",
             InputFor::BulkCommand => ":",
+            InputFor::Connect { remember: true } => "connect ✓ remember",
+            InputFor::Connect { remember: false } => "connect",
+            InputFor::ConnectPassword { .. } => "password",
+            InputFor::Unlock(_) => "passphrase",
         }
     }
 
     /// Hidden text (dots instead of the password).
     pub fn secret(&self) -> bool {
-        matches!(self, InputFor::Password { .. })
+        matches!(
+            self,
+            InputFor::Password { .. } | InputFor::ConnectPassword { .. } | InputFor::Unlock(_)
+        )
     }
 }
 

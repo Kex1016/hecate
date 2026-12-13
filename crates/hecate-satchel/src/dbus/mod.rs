@@ -11,6 +11,9 @@
 //! Requests reach the window as [`crate::ui::Event::Show`]. The connection lives on its own
 //! thread; dropping [`Service`] closes it.
 
+pub mod keyring;
+pub mod udisks;
+
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 

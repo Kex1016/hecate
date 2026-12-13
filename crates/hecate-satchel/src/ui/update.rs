@@ -273,6 +273,14 @@ impl App {
             Event::Wl(e) => return self.on_wl(e),
             Event::Notice(t, err) => self.say(t, err),
             Event::TrashSize(b) => self.trash_size = Some(b),
+            Event::Drives(d) => self.drives = d,
+            Event::DriveOpened(p) => self.cd(Loc::Local(p)),
+            Event::Connected {
+                uri,
+                remember,
+                password,
+                result,
+            } => self.connected(uri, remember, password, result),
             Event::Show { how, paths, token } => return self.show(how, paths, token),
         }
         Task::none()
@@ -815,16 +823,24 @@ impl App {
             }
             _ => {}
         }
+        // Alt+R on the connect prompt: remember the address, or not
+        if k.mods.alt
+            && k.code == KeyCode::Char('r')
+            && let Some(Prompt::Input {
+                purpose: InputFor::Connect { remember } | InputFor::ConnectPassword { remember, .. },
+                ..
+            }) = &mut self.prompt
+        {
+            *remember = !*remember;
+            return Task::none();
+        }
         let section = self.section();
         self.pending.push(k);
         let outcome = match self.keymap.step(section, &self.pending) {
             Outcome::Run(c) => Ok(c.run.clone()),
             Outcome::Pending(c) => Err(Some(
                 c.iter()
-                    .map(|c| Hint {
-                        key: c.next.to_string(),
-                        desc: c.desc.to_string(),
-                    })
+                    .map(|c| Hint::new(c.next.to_string(), c.desc.to_string()))
                     .collect::<Vec<_>>(),
             )),
             Outcome::None => Err(None),
@@ -843,12 +859,25 @@ impl App {
                 Task::batch(tasks)
             }
             Err(Some(hints)) => {
-                self.hints = hints;
+                self.hints =
+                    if section == "mgr" && self.pending.len() == 1 && self.pending[0].to_string() == "g" {
+                        self.goto_hints(hints)
+                    } else {
+                        hints
+                    };
                 Task::none()
             }
             Err(None) => {
                 let was = std::mem::take(&mut self.pending);
                 self.hints.clear();
+                if section == "mgr"
+                    && was.len() == 2
+                    && was[0].to_string() == "g"
+                    && self.goto_key(&was[1].to_string())
+                {
+                    return Task::none();
+                }
+                self.goto_keys.clear();
                 if was.len() == 1
                     && section == "input"
                     && !(k.mods.ctrl || k.mods.alt || k.mods.logo)
@@ -1095,6 +1124,23 @@ impl App {
             Command::InputUndo => line.undo(),
             Command::InputRedo => line.redo(),
             Command::PasteText => return clipboard::read().map(Message::PasteText),
+            Command::Complete if matches!(purpose, InputFor::Connect { .. }) => {
+                if completions.is_empty() {
+                    *completions = self
+                        .connect_saved
+                        .iter()
+                        .filter(|u| u.starts_with(line.text.trim()))
+                        .cloned()
+                        .collect();
+                    *comp = None;
+                }
+                if !completions.is_empty() {
+                    let i = comp.map_or(0, |i| (i + 1) % completions.len());
+                    *comp = Some(i);
+                    line.set(completions[i].clone());
+                }
+                return Task::none();
+            }
             Command::Complete => {
                 edited = false;
                 if let InputFor::Create { template, .. } = purpose {
@@ -1290,6 +1336,19 @@ impl App {
                 self.next_ask();
                 return t;
             }
+            InputFor::Connect { remember } => {
+                self.connect(text.clone(), remember, None);
+                Ok(())
+            }
+            InputFor::ConnectPassword { uri, remember } => {
+                self.connect(uri, remember, Some(text.clone()));
+                Ok(())
+            }
+            InputFor::Unlock(d) => {
+                self.say(format!("unlocking {}…", d.label), false);
+                crate::dbus::udisks::run(crate::dbus::udisks::Op::Unlock(d, text.clone()));
+                Ok(())
+            }
         };
         if let Err(e) = r {
             // Keep what was typed and say what's wrong under it.
@@ -1320,7 +1379,8 @@ impl App {
                 return Ok(());
             }
             t if t.starts_with("recent:") => {
-                return Err("the recent files list isn't in this window yet".into());
+                self.open_recent();
+                return Ok(());
             }
             _ => {}
         }
@@ -1846,7 +1906,7 @@ impl App {
             }
             C::TasksShow => self.open_tasks(),
             C::Connect => {
-                self.say("connecting to servers isn't in this window yet", false);
+                self.open_connect();
             }
             C::Mark { op: MarkOp::Set, .. } => self.prompt = Some(Prompt::MarkSet),
             C::Mark {

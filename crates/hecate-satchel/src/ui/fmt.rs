@@ -207,6 +207,11 @@ pub fn cells(s: &str) -> usize {
 }
 
 /// `s` cut to `max` cells, ending in `...` when it was cut (the boards' `originals.ta...`).
+/// `s` with spaces after it to `width` cells.
+pub fn pad(s: &str, width: usize) -> String {
+    format!("{s}{}", " ".repeat(width.saturating_sub(cells(s))))
+}
+
 pub fn fit(s: &str, max: usize) -> String {
     if cells(s) <= max {
         return s.to_string();

@@ -299,6 +299,21 @@ impl App {
                 .into(),
             );
         }
+        if matches!(
+            &self.prompt,
+            Some(prompt::Prompt::Input {
+                purpose: prompt::InputFor::Connect { .. },
+                ..
+            })
+        ) {
+            layers.push(
+                column![
+                    Space::new().height(Length::Fill),
+                    hints::which_key("", &self.connect_hints, self.size.width)
+                ]
+                .into(),
+            );
+        }
         if !self.hints.is_empty() {
             let pending = self
                 .pending

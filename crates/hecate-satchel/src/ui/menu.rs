@@ -23,6 +23,8 @@ pub enum Act {
     NewTab,
     /// The drop menu's answers.
     Drop(DropAct),
+    /// Go to this file's folder, the cursor on it (the recent files).
+    Reveal(std::path::PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

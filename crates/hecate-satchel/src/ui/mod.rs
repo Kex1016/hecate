@@ -8,7 +8,9 @@
 
 pub mod bulk;
 pub mod bus;
+pub mod connect;
 pub mod fmt;
+pub mod goto;
 pub mod hints;
 pub mod icons;
 pub mod list;
@@ -130,6 +132,17 @@ pub enum Event {
     Notice(String, bool),
     /// Bytes in every trash.
     TrashSize(u64),
+    /// The drives udisks has, read again.
+    Drives(Vec<crate::dbus::udisks::Drive>),
+    /// A drive was mounted (or unlocked and mounted) for goto: go there.
+    DriveOpened(PathBuf),
+    /// How a connect to a server went.
+    Connected {
+        uri: String,
+        remember: bool,
+        password: Option<String>,
+        result: Result<PathBuf, String>,
+    },
     /// Another program asks to show these (a second `hecate-satchel`, FileManager1).
     Show {
         how: Show,
@@ -319,6 +332,13 @@ pub struct App {
     pub session: hecate_satchel::core::state::Session,
     /// The session bus names, when this is the single instance.
     pub service: Option<crate::dbus::Service>,
+    /// The drives goto lists (udisks).
+    pub drives: Vec<crate::dbus::udisks::Drive>,
+    /// What the places in the `g` panel answer to, while it is up.
+    pub goto_keys: Vec<(String, goto::Jump)>,
+    /// The connect prompt's saved addresses and its panel.
+    pub connect_saved: Vec<String>,
+    pub connect_hints: Vec<hints::Hint>,
     /// Open the spot once the current folder is listed (`ShowItemProperties`).
     pub pending_spot: bool,
 }
@@ -478,7 +498,12 @@ impl App {
             session,
             service: None,
             pending_spot: false,
+            drives: Vec::new(),
+            goto_keys: Vec::new(),
+            connect_saved: Vec::new(),
+            connect_hints: Vec::new(),
         };
+        crate::dbus::udisks::run(crate::dbus::udisks::Op::List);
         if start.single_instance {
             match crate::dbus::serve() {
                 Ok(s) => {
