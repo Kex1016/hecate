@@ -51,7 +51,7 @@ pub fn scan(dir: &Path, display: &str) -> Vec<PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-async fn connect() -> Result<UnixStream, String> {
+pub async fn connect() -> Result<UnixStream, String> {
     let candidates = sockets();
     if candidates.is_empty() {
         return Err(format!("{} is not set", hecate_ipc::SOCKET_ENV));

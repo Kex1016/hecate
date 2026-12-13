@@ -23,6 +23,10 @@ pub const PANELS: &[PanelName] = &[
     p("osd", "volume and brightness on-screen display"),
     p("idle", "idle lock and sleep"),
     p("polkit", "the polkit agent's dialog"),
+    p(
+        "portal",
+        "the portal's dialogs (access, open with, shortcuts, ...)",
+    ),
     p("pairing", "the Bluetooth pairing agent's dialog"),
     p("session", "the session menu"),
     p("altTab", "the Alt+Tab switcher"),

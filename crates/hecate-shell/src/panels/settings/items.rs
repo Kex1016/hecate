@@ -48,6 +48,10 @@ pub enum Op {
     PadLearn(String),
     /// Forget the pad's own button map.
     PadMapReset,
+    /// Settings › shortcuts: a program's (app id, shortcut id): change, unbind.
+    Shortcut(String, String),
+    /// Settings › shortcuts: forget what a program was given.
+    ShortcutForget(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,6 +521,7 @@ impl Settings {
             Body::Displays => self.display_columns(),
             Body::Calendars => self.calendar_columns(),
             Body::Gamepad => self.gamepad_columns(),
+            Body::Shortcuts => self.shortcut_columns(),
         }
     }
 

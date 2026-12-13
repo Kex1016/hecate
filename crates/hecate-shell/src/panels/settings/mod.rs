@@ -19,6 +19,7 @@ mod home;
 mod items;
 pub mod model;
 mod search;
+mod shortcuts;
 mod view;
 
 #[cfg(test)]
@@ -115,6 +116,9 @@ pub enum Message {
     /// Settings › gamepad: the pads read live, and G1's service.
     Pad(crate::panels::gamepad::menu::evdev::Input),
     PadService(Arc<crate::services::gamepad::State>),
+    /// Settings › shortcuts: Crossroads' list, and the answer to a change.
+    Shortcuts(Result<Vec<shortcuts::App>, String>),
+    ShortcutSet(Result<String, String>),
     Nothing,
 }
 
@@ -154,6 +158,8 @@ pub struct Settings {
     pub home_data: home::Data,
     /// Settings › gamepad's live state.
     pub pads: gamepad::Pads,
+    /// Settings › shortcuts.
+    pub clients: shortcuts::Clients,
 }
 
 impl Default for Settings {
@@ -196,6 +202,7 @@ impl Settings {
             scroll: (0.0, 600.0),
             home_data: home::Data::default(),
             pads: gamepad::Pads::default(),
+            clients: shortcuts::Clients::default(),
         }
     }
 
@@ -440,7 +447,8 @@ impl Settings {
         self.accounts = calendars::load();
         self.cal_status = calendars::load_status();
         self.load_profile();
-        Task::batch([start, self.fetch_hecate(), self.fetch_info()])
+        self.clients.listen = None;
+        Task::batch([start, self.fetch_hecate(), self.fetch_info(), shortcuts::fetch()])
     }
 
     fn open_page(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
@@ -856,6 +864,9 @@ impl Settings {
                 self.pad_press(&s.op);
                 tail
             }
+            Op::Shortcut(..) | Op::ShortcutForget(_) => {
+                Task::batch([tail, self.shortcut_press(&s.op, button)])
+            }
             Op::CalEdit(account) => {
                 if self.account_has_edit(&account) && button == 0 {
                     self.start_form(None, Some(&account), ctx)
@@ -1049,6 +1060,10 @@ impl Settings {
         let tab = matches!(key, Key::Named(Named::Tab));
         if esc && !captured_esc_is_ours(self.zone, captured) {
             return Task::none();
+        }
+        // Settings › shortcuts: the chord for the key being changed
+        if self.clients.listen.is_some() {
+            return self.shortcut_key(&key, mods);
         }
         if esc && (self.pads.listen.is_some() || self.pads.learn.is_some()) {
             self.pad_cancel();
@@ -1277,6 +1292,11 @@ impl Panel for Settings {
                 self.pads.service = s;
                 Task::none()
             }
+            Message::Shortcuts(r) => {
+                self.shortcuts_listed(r);
+                Task::none()
+            }
+            Message::ShortcutSet(r) => self.shortcut_set(r),
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
             Message::Close => self.set_open(false, ctx),
             Message::Closed => {

@@ -128,6 +128,10 @@ What keeps it from being a key logger:
   (F1 to F35, `XF86*` media keys, Pause, Scroll_Lock, Print, Cancel);
   `Shift+a` or a bare `a` is refused. Keyboard keys only, never a modifier on
   its own;
+- the lock, sleep and power keys (`XF86ScreenSaver`, `XF86Sleep`,
+  `XF86Suspend`, `XF86Hibernate`, `XF86PowerOff`, `XF86PowerDown`,
+  `XF86Standby`, `XF86LogOff`, `XF86WakeUp`) are kept for the session, with or
+  without modifiers, whether or not the config binds them;
 - a combo a config, shell or base bind holds, the pointer-lock release
   (`gaming.release_pointer_lock`) or another client's shortcut is refused.
   Binds are matched first, so one added to the config later wins (the

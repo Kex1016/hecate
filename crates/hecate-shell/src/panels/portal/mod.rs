@@ -1,0 +1,597 @@
+//! `portal`: the dialogs Crossroads (the portal backend) asks the person through the shell,
+//! drawn after the D0 boards PortalDialogs and PortalControl: one gold window over the heavy
+//! veil on the focused output, one at a time (the core queues them and holds them while the
+//! session is locked, see [`crate::core::portal`]).
+//!
+//! | Kind | Asked for | Keys |
+//! | --- | --- | --- |
+//! | `access` | a permission (camera, location, ...) | y allow, n deny, Esc |
+//! | `app_chooser` | which program opens a file or link | j k row, 1-9 pick, a always, Enter open, Esc |
+//! | `shortcuts` | global shortcuts an app wants | j k row, Enter then the chord, Del leave unbound, y bind, n none |
+//! | `background` | an app that keeps running with no window | y let it run, n close it, r remember, Esc |
+//! | `wallpaper` | an app that sets the wallpaper | y set it, n keep mine, d dither, s screen, Esc |
+//!
+//! Every dialog says who asks and for what, and never answers for the person: a click on the
+//! veil does nothing. The wallpaper is set here (copied into the wallpaper folder, then the
+//! same config keys the picker writes) before the answer goes back.
+
+pub mod chord;
+pub mod question;
+mod view;
+
+use std::path::{Path, PathBuf};
+
+use haiiro_iced::iced;
+use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
+use iced::widget::{container, stack};
+use iced::{Element, Length, Subscription, Task, event};
+use serde_json::Value;
+
+use crate::core::panel::{Ctx, Event, Panel};
+use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
+use crate::panels::common;
+use haiiro_iced::tokens::BAR_HEIGHT;
+use question::{Kind, Question};
+
+/// The preview's size in the wallpaper dialog, in logical pixels.
+pub const PREVIEW: (f32, f32) = (240., 150.);
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// y, or the gold button.
+    Yes,
+    /// n, or the love button.
+    No,
+    /// Esc: closed without deciding.
+    Cancel,
+    /// A key went down: key, modifiers, captured, physical key, repeat.
+    Key(Key, Modifiers, bool, Physical, bool),
+    /// A key went up.
+    KeyUp(Physical),
+    /// access: a choice's new value.
+    Choice(usize, String),
+    /// app chooser: the cursor, `always`.
+    Pick(usize),
+    Always(bool),
+    /// shortcuts: the cursor, listen for a row's chord, leave a row unbound.
+    Row(usize),
+    Listen(usize),
+    Unbind(usize),
+    /// background: remember the answer.
+    Remember(bool),
+    /// wallpaper: where (0 every screen, then the outputs), dither, the dithered preview, set.
+    Place(usize),
+    Dither(bool),
+    Dithered(String, Result<String, String>),
+    Applied(String, Result<(), String>),
+    Closed,
+}
+
+#[derive(Default)]
+pub struct Portal {
+    /// The question being asked; kept while the window pixelates out.
+    pub shown: Option<Question>,
+    /// It still waits for the person (false while pixelating out).
+    pub active: bool,
+    mapped: bool,
+    /// Setting the wallpaper: the buttons wait.
+    busy: bool,
+    /// Answers wait until the person can have read the dialog (X2 #1).
+    pub arm: crate::core::arm::Arm,
+    /// Answers given, for the tests (the core's list is shared by every test).
+    #[cfg(test)]
+    pub sent: Vec<(String, Value)>,
+}
+
+impl Portal {
+    /// Send the answer and let the window go.
+    fn answer(&mut self, answer: Value) -> Task<Message> {
+        if let Some(q) = &self.shown
+            && self.active
+        {
+            #[cfg(test)]
+            self.sent.push((q.id.clone(), answer.clone()));
+            crate::core::portal::answer(&q.id, answer);
+            self.active = false;
+        }
+        Task::none()
+    }
+
+    fn decide(&mut self, yes: Option<bool>, ctx: &Ctx) -> Task<Message> {
+        if !self.active || self.busy {
+            return Task::none();
+        }
+        // only a yes waits for the arm: cancelling or refusing is always safe
+        if yes == Some(true) && !self.arm.ready() {
+            return Task::none();
+        }
+        let Some(q) = &self.shown else { return Task::none() };
+        let answer = match &q.kind {
+            Kind::Access(a) => question::access_answer(a, yes == Some(true)),
+            Kind::Chooser(c) => question::chooser_answer(c, yes == Some(true)),
+            Kind::Shortcuts(s) => question::shortcuts_answer(s, yes == Some(true)),
+            Kind::Background(b) => question::background_answer(b, yes),
+            Kind::Wallpaper(w) => {
+                if yes == Some(true) {
+                    self.busy = true;
+                    let id = q.id.clone();
+                    let job = set_wallpaper(w.clone(), ctx.config.background.source.clone());
+                    return Task::perform(job, move |r| Message::Applied(id.clone(), r));
+                }
+                question::wallpaper_answer(w, false)
+            }
+        };
+        self.answer(answer)
+    }
+
+    fn handle(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Yes => self.decide(Some(true), ctx),
+            Message::No => self.decide(Some(false), ctx),
+            Message::Cancel => self.decide(None, ctx),
+            Message::Key(key, mods, captured, physical, repeat) => {
+                // every key goes through the arm, so keys held from before are known
+                let armed = self.active && self.arm.press(&physical, repeat);
+                self.key(key, mods, captured, armed, ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.arm.release(&physical);
+                Task::none()
+            }
+            Message::Closed => {
+                if !self.active {
+                    self.mapped = false;
+                    self.shown = None;
+                }
+                Task::none()
+            }
+            Message::Applied(id, r) => {
+                self.busy = false;
+                let Some(q) = &mut self.shown else {
+                    return Task::none();
+                };
+                if q.id != id {
+                    return Task::none();
+                }
+                let Kind::Wallpaper(w) = &mut q.kind else {
+                    return Task::none();
+                };
+                match r {
+                    Ok(()) => {
+                        let a = question::wallpaper_answer(w, true);
+                        self.answer(a)
+                    }
+                    Err(e) => {
+                        w.error = e;
+                        Task::none()
+                    }
+                }
+            }
+            Message::Dithered(path, r) => {
+                if let Some(Question {
+                    kind: Kind::Wallpaper(w),
+                    ..
+                }) = &mut self.shown
+                    && w.path == path
+                {
+                    match r {
+                        Ok(file) => w.dithered = Some(file),
+                        Err(e) => tracing::debug!("portal: dither {path}: {e}"),
+                    }
+                }
+                Task::none()
+            }
+            other => {
+                self.edit(other);
+                Task::none()
+            }
+        }
+    }
+
+    /// The controls inside a dialog.
+    fn edit(&mut self, message: Message) {
+        let Some(q) = &mut self.shown else { return };
+        match (&mut q.kind, message) {
+            (Kind::Access(a), Message::Choice(i, v)) => {
+                if let Some(c) = a.choices.get_mut(i) {
+                    c.value = v;
+                }
+            }
+            (Kind::Chooser(c), Message::Pick(i)) => {
+                if i < c.apps.len() {
+                    c.cursor = i;
+                }
+            }
+            (Kind::Chooser(c), Message::Always(on)) => c.always = on,
+            (Kind::Shortcuts(s), Message::Row(i)) => {
+                if i < s.rows.len() {
+                    s.cursor = i;
+                    s.listening = false;
+                }
+            }
+            (Kind::Shortcuts(s), Message::Listen(i)) => {
+                if i < s.rows.len() {
+                    s.cursor = i;
+                    s.listening = true;
+                }
+            }
+            (Kind::Shortcuts(s), Message::Unbind(i)) => {
+                if let Some(r) = s.rows.get_mut(i) {
+                    r.key.clear();
+                    r.error.clear();
+                    r.changed = true;
+                }
+                s.listening = false;
+            }
+            (Kind::Background(b), Message::Remember(on)) => b.remember = on,
+            (Kind::Wallpaper(w), Message::Place(i)) => {
+                if i <= w.outputs.len() {
+                    w.place = i;
+                }
+            }
+            (Kind::Wallpaper(w), Message::Dither(on)) => w.dither = on,
+            _ => {}
+        }
+    }
+
+    /// `armed`: this press may answer (the dialog has been up long enough and the key is new).
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, armed: bool, ctx: &Ctx) -> Task<Message> {
+        if !self.active || captured {
+            return Task::none();
+        }
+        let Some(q) = &mut self.shown else {
+            return Task::none();
+        };
+        let ch = match &key {
+            Key::Character(c) => c.as_str().to_ascii_lowercase(),
+            _ => String::new(),
+        };
+        let plain = !(mods.control() || mods.alt() || mods.logo());
+        let esc = key == Key::Named(Named::Escape);
+        let enter = key == Key::Named(Named::Enter);
+        let down = ch == "j" || key == Key::Named(Named::ArrowDown);
+        let up = ch == "k" || key == Key::Named(Named::ArrowUp);
+        match &mut q.kind {
+            Kind::Shortcuts(s) if s.listening => {
+                if esc && mods.is_empty() {
+                    s.listening = false;
+                    return Task::none();
+                }
+                if is_modifier(&key) {
+                    return Task::none();
+                }
+                let row = &mut s.rows[s.cursor];
+                match chord::chord(&key, mods) {
+                    Ok(k) => {
+                        row.key = k;
+                        row.error.clear();
+                        row.changed = true;
+                    }
+                    Err(e) => row.error = e,
+                }
+                s.listening = false;
+                // another row with the same keys loses them: one key, one shortcut
+                let (cursor, key) = (s.cursor, s.rows[s.cursor].key.clone());
+                for (i, r) in s.rows.iter_mut().enumerate() {
+                    if i != cursor && !key.is_empty() && r.key == key {
+                        r.key.clear();
+                        r.changed = true;
+                    }
+                }
+                return Task::none();
+            }
+            Kind::Shortcuts(s) if plain => {
+                if down {
+                    s.cursor = (s.cursor + 1).min(s.rows.len().saturating_sub(1));
+                } else if up {
+                    s.cursor = s.cursor.saturating_sub(1);
+                } else if enter && !s.rows.is_empty() {
+                    s.listening = true;
+                } else if matches!(key, Key::Named(Named::Delete | Named::Backspace)) {
+                    let i = s.cursor;
+                    self.edit(Message::Unbind(i));
+                } else if ch == "y" {
+                    return if armed {
+                        self.decide(Some(true), ctx)
+                    } else {
+                        Task::none()
+                    };
+                } else if ch == "n" || esc {
+                    return self.decide(Some(false), ctx);
+                }
+                return Task::none();
+            }
+            Kind::Chooser(c) if plain => {
+                if down {
+                    c.cursor = (c.cursor + 1).min(c.apps.len().saturating_sub(1));
+                } else if up {
+                    c.cursor = c.cursor.saturating_sub(1);
+                } else if let Some(n) = ch.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) {
+                    if n <= c.apps.len() {
+                        c.cursor = n - 1;
+                    }
+                } else if ch == "a" {
+                    c.always = !c.always;
+                } else if enter || ch == "y" {
+                    return if armed {
+                        self.decide(Some(true), ctx)
+                    } else {
+                        Task::none()
+                    };
+                } else if esc || ch == "n" {
+                    return self.decide(None, ctx);
+                }
+                return Task::none();
+            }
+            Kind::Background(b) if plain && ch == "r" => {
+                b.remember = !b.remember;
+                return Task::none();
+            }
+            Kind::Wallpaper(w) if plain && ch == "d" => {
+                w.dither = !w.dither;
+                return Task::none();
+            }
+            Kind::Wallpaper(w) if plain && ch == "s" => {
+                w.place = (w.place + 1) % (w.outputs.len() + 1);
+                return Task::none();
+            }
+            _ => {}
+        }
+        if !plain {
+            return Task::none();
+        }
+        if ch == "y" {
+            if armed {
+                self.decide(Some(true), ctx)
+            } else {
+                Task::none()
+            }
+        } else if ch == "n" {
+            self.decide(Some(false), ctx)
+        } else if esc {
+            self.decide(None, ctx)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn ask(&mut self, id: &str, q: &Value, ctx: &Ctx) -> Task<Message> {
+        let outputs: Vec<String> = ctx.outputs.iter().cloned().collect();
+        let Some(mut question) = Question::read(id, q, &outputs) else {
+            tracing::warn!("portal: a question this panel can't read: {q}");
+            #[cfg(test)]
+            self.sent
+                .push((id.to_owned(), serde_json::json!({ "response": 2 })));
+            crate::core::portal::answer(id, serde_json::json!({ "response": 2 }));
+            return Task::none();
+        };
+        let mut task = Task::none();
+        if let Kind::Wallpaper(w) = &mut question.kind {
+            w.dither = ctx.config.background.dither;
+            let path = w.path.clone();
+            let (pw, ph) = (PREVIEW.0 as u32 * 2, PREVIEW.1 as u32 * 2);
+            let p = path.clone();
+            task = Task::perform(crate::panels::widgets::wallpaper::dither(p, pw, ph), move |r| {
+                Message::Dithered(path.clone(), r)
+            });
+        }
+        self.shown = Some(question);
+        self.active = true;
+        self.mapped = true;
+        self.busy = false;
+        // the router calls this when the dialog is shown, also for a question held behind the lock
+        self.arm.start();
+        task
+    }
+}
+
+fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            Named::Shift
+                | Named::Control
+                | Named::Alt
+                | Named::Super
+                | Named::Meta
+                | Named::Hyper
+                | Named::AltGraph
+                | Named::CapsLock
+                | Named::NumLock
+        )
+    )
+}
+
+/// Where a picture from an app goes: the wallpaper folder, under its own name, or with `-2`,
+/// `-3`... when another picture has it. The same picture again is used as it is.
+pub fn destination(dir: &Path, src: &Path) -> PathBuf {
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wallpaper".into());
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+        _ => (name.clone(), String::new()),
+    };
+    let same = |p: &Path| match (std::fs::metadata(p), std::fs::metadata(src)) {
+        (Ok(a), Ok(b)) if a.len() == b.len() => std::fs::read(p).ok() == std::fs::read(src).ok(),
+        _ => false,
+    };
+    for n in 1.. {
+        let candidate = if n == 1 {
+            dir.join(&name)
+        } else {
+            dir.join(format!("{stem}-{n}{ext}"))
+        };
+        if !candidate.exists() || same(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Copy the picture into the wallpaper folder and set it, as the picker does.
+async fn set_wallpaper(w: question::Wallpaper, source: String) -> Result<(), String> {
+    use crate::services::wallpapers as wp;
+    use serde_json::json;
+    let src = PathBuf::from(&w.path);
+    let dir = wp::folder();
+    let dest = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dest = destination(&dir, &src);
+        if !dest.exists() {
+            let tmp = dest.with_extension("part");
+            std::fs::copy(&src, &tmp).map_err(|e| format!("copying {}: {e}", src.display()))?;
+            std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        }
+        Ok(dest)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let path = dest.to_string_lossy().into_owned();
+    common::set_config("background.mode", json!("wallpaper"));
+    common::set_config("background.dither", json!(w.dither));
+    if source != "folder" {
+        common::set_config("background.source", json!("folder"));
+    }
+    match w.place {
+        0 => {
+            common::set_config("background.perMonitor", json!(false));
+            wp::apply(&path);
+        }
+        n => {
+            let Some(output) = w.outputs.get(n - 1) else {
+                return Err("that screen is gone".into());
+            };
+            let config = crate::config::Store::load(&crate::config::path())
+                .map(|s| s.config().clone())
+                .map_err(|e| e.to_string())?;
+            if config.background.wallpaper_path.is_empty() {
+                wp::apply(&path);
+            }
+            common::set_config("background.perMonitor", json!(true));
+            wp::apply_to_monitor(&config, output, &path);
+        }
+    }
+    Ok(())
+}
+
+fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
+        }
+        _ => None,
+    }
+}
+
+impl Panel for Portal {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "portal"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        if !self.mapped {
+            return vec![];
+        }
+        let keyboard = if self.active {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
+        vec![Surface::layer(
+            "main",
+            On::Focused,
+            common::fullscreen(Layer::Overlay, keyboard, BAR_HEIGHT as i32),
+        )]
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        let Some(q) = &self.shown else {
+            return iced::widget::Space::new().into();
+        };
+        let window = view::dialog(q, ctx, self.busy);
+        stack([
+            common::veil(true, None),
+            container(
+                haiiro_iced::Pixelate::new(window, self.active)
+                    .reduced_motion(common::reduced_motion(ctx))
+                    .on_closed(Message::Closed),
+            )
+            .center(Length::Fill)
+            .into(),
+        ])
+        .into()
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        let task = self.handle(message, ctx);
+        // the pad drives nothing behind the dialog
+        crate::services::gamepad::block("portal", self.active);
+        task
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(false) = event {
+            self.mapped = false;
+            self.shown = None;
+            self.active = false;
+            crate::services::gamepad::block("portal", false);
+        }
+        Task::none()
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.active {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn portal_kinds(&self) -> &'static [&'static str] {
+        question::KINDS
+    }
+
+    fn portal_ask(&mut self, id: &str, q: &Value, ctx: &Ctx) -> Task<Message> {
+        let task = self.ask(id, q, ctx);
+        crate::services::gamepad::block("portal", self.active);
+        task
+    }
+
+    fn portal_update(&mut self, id: &str, changes: &Value, _: &Ctx) -> Task<Message> {
+        if let Some(q) = &mut self.shown
+            && q.id == id
+        {
+            q.update(changes);
+        }
+        Task::none()
+    }
+
+    fn portal_close(&mut self, id: &str, _: &Ctx) -> Task<Message> {
+        if self.shown.as_ref().is_some_and(|q| q.id == id) {
+            self.active = false;
+            self.busy = false;
+            crate::services::gamepad::block("portal", false);
+        }
+        Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests;

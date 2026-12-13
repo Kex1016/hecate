@@ -159,6 +159,14 @@ impl Request {
         let _ = rx.wait_for(|c| *c).await;
     }
 
+    /// [`Request::closed`] as a future that owns what it needs.
+    pub fn closed_owned(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut rx = self.closed.clone();
+        async move {
+            let _ = rx.wait_for(|c| *c).await;
+        }
+    }
+
     /// Run `f` when the request is closed, instead of waiting for it (Inhibit: the
     /// inhibition lives as long as the object). Runs at once if it is closed already.
     pub fn on_close(&self, f: impl FnOnce() + Send + Sync + 'static) {
