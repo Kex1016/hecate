@@ -17,11 +17,15 @@
 //! | `org.freedesktop.impl.portal.GlobalShortcuts` | [`global_shortcuts`] | yes (`portal.ask`), and hecate |
 //! | `org.freedesktop.impl.portal.Background` | [`background`] | `NotifyBackground` (`portal.ask`); app states from hecate |
 //! | `org.freedesktop.impl.portal.Wallpaper` | [`wallpaper`] | yes (`portal.ask`) |
+//! | `org.freedesktop.impl.portal.RemoteDesktop` | [`remote_desktop`] | yes, unless a restore token says what; and hecate |
+//! | `org.freedesktop.impl.portal.InputCapture` | [`input_capture`] | once per app (`portal.ask`); and hecate |
+//! | `org.freedesktop.impl.portal.Clipboard` | [`clipboard`] | no (the remote dialog enables it) |
 //!
 //! Besides the portal interfaces it serves `moe.haiiro.hecate.Crossroads1` ([`control`]):
 //! the inhibitor list and the session-end steps the shell's session menu drives;
 //! `moe.haiiro.hecate.ScreenCasts1` ([`screencast::Control`]) on the same object: the running
-//! casts and the remembered choices, for the bar and Lens; and
+//! casts and the remembered choices (RemoteDesktop and InputCapture sessions among them, with
+//! `control` set), for the bar and Lens; and
 //! `moe.haiiro.hecate.Shortcuts1` ([`global_shortcuts::Control`]) for Settings › shortcuts.
 //!
 //! Later tasks hang their interfaces on the same pieces: [`request`] (the per-call `Request`
@@ -31,16 +35,20 @@
 pub mod access;
 pub mod app_chooser;
 pub mod background;
+pub mod clipboard;
 pub mod compositor;
 pub mod control;
 pub mod desktop;
 pub mod global_shortcuts;
 pub mod idle;
 pub mod inhibit;
+pub mod input_capture;
 pub mod keys;
 pub mod mimeapps;
 pub mod notification;
 pub mod refuse;
+pub mod remote;
+pub mod remote_desktop;
 pub mod request;
 pub mod restore;
 pub mod screencast;
@@ -200,6 +208,33 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         .at(control::PATH, screencast::Control(casts.clone()))
         .await
         .context("ScreenCasts1")?;
+    let clipboard = clipboard::Clipboard::new(conn.clone(), inhibits.clone());
+    server
+        .at(PORTAL_PATH, clipboard::Interface(clipboard.clone()))
+        .await
+        .context("Clipboard")?;
+    let desktops = remote_desktop::RemoteDesktops::new(conn.clone(), casts.clone(), clipboard.clone());
+    server
+        .at(
+            PORTAL_PATH,
+            remote_desktop::Interface {
+                desktops: desktops.clone(),
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("RemoteDesktop")?;
+    let captures = input_capture::Captures::new(conn.clone(), casts.clone());
+    server
+        .at(
+            PORTAL_PATH,
+            input_capture::Interface {
+                captures: captures.clone(),
+                requests: requests.clone(),
+            },
+        )
+        .await
+        .context("InputCapture")?;
     server
         .at(
             PORTAL_PATH,
@@ -225,6 +260,9 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
     Ok(Services {
         settings,
         casts,
+        desktops,
+        captures,
+        clipboard,
         inhibits,
         notifications,
         shortcuts,
@@ -238,6 +276,9 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
 pub struct Services {
     pub settings: Arc<settings::Settings>,
     pub casts: Arc<screencast::ScreenCasts>,
+    pub desktops: Arc<remote_desktop::RemoteDesktops>,
+    pub captures: Arc<input_capture::Captures>,
+    pub clipboard: Arc<clipboard::Clipboard>,
     pub inhibits: Arc<inhibit::Inhibits>,
     pub notifications: Arc<notification::Notifications>,
     pub shortcuts: Arc<global_shortcuts::Shortcuts>,

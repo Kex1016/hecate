@@ -298,25 +298,37 @@ struct Running {
 }
 
 #[derive(Default)]
-struct CastSession {
-    app_id: String,
-    selection: Option<Selection>,
+pub(crate) struct CastSession {
+    pub(crate) app_id: String,
+    pub(crate) selection: Option<Selection>,
     running: Vec<Running>,
-    started: u64,
+    pub(crate) started: u64,
+    /// A RemoteDesktop or InputCapture session: what it controls, for `List` (the bar's gold
+    /// dot). Listed even with no screen shared.
+    pub(crate) control: Option<Json>,
+}
+
+impl CastSession {
+    pub(crate) fn new(app_id: &str) -> CastSession {
+        CastSession {
+            app_id: app_id.to_owned(),
+            ..CastSession::default()
+        }
+    }
 }
 
 /// Every ScreenCast session.
 pub struct ScreenCasts {
-    conn: Connection,
-    sessions: crate::session::Registry,
-    inhibits: Arc<crate::inhibit::Inhibits>,
-    state: Mutex<HashMap<OwnedObjectPath, CastSession>>,
+    pub(crate) conn: Connection,
+    pub(crate) sessions: crate::session::Registry,
+    pub(crate) inhibits: Arc<crate::inhibit::Inhibits>,
+    pub(crate) state: Mutex<HashMap<OwnedObjectPath, CastSession>>,
     pub store: Mutex<restore::Store>,
     /// Casts that ended by themselves: (session, index).
     ended: tokio::sync::mpsc::UnboundedSender<(OwnedObjectPath, usize)>,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -324,7 +336,7 @@ fn now() -> u64 {
 }
 
 /// hecate's outputs and windows now.
-async fn layout() -> Result<(BTreeMap<String, Output>, Vec<Window>), String> {
+pub(crate) async fn layout() -> Result<(BTreeMap<String, Output>, Vec<Window>), String> {
     let outputs = match crate::compositor::request(Request::Outputs).await? {
         Payload::Outputs(o) => o,
         other => return Err(format!("unexpected answer {other:?}")),
@@ -381,14 +393,14 @@ impl ScreenCasts {
         }
     }
 
-    async fn changed(&self) {
+    pub(crate) async fn changed(&self) {
         if let Ok(emitter) = SignalEmitter::new(&self.conn, crate::control::PATH) {
             let _ = Control::changed(&emitter).await;
         }
     }
 
     /// Stop a session's casts (off the runtime: stopping joins Lens's threads).
-    fn stop_casts(&self, path: &OwnedObjectPath) {
+    pub(crate) fn stop_casts(&self, path: &OwnedObjectPath) {
         let session = self.state.lock().unwrap().remove(path);
         let Some(session) = session else { return };
         let casts: Vec<Cast> = session
@@ -411,13 +423,14 @@ impl ScreenCasts {
         Json::Array(
             state
                 .iter()
-                .filter(|(_, s)| s.running.iter().any(|r| !r.stopped))
+                .filter(|(_, s)| s.control.is_some() || s.running.iter().any(|r| !r.stopped))
                 .map(|(path, s)| {
                     json!({
                         "session": path.as_str(),
                         "app_id": s.app_id,
                         "app_name": crate::desktop::display_name(&s.app_id),
                         "started": s.started,
+                        "control": s.control,
                         "sources": s.running.iter().filter(|r| !r.stopped).map(|r| json!({
                             "kind": if r.target.source_type == MONITOR { "output" } else { "window" },
                             "label": r.target.label,
@@ -431,7 +444,7 @@ impl ScreenCasts {
     }
 
     /// Start a cast per target, in order. On a failure the ones started are stopped.
-    async fn start_casts(
+    pub(crate) async fn start_casts(
         &self,
         app_id: &str,
         targets: &[Target],
@@ -464,7 +477,7 @@ impl ScreenCasts {
     }
 
     /// Hold the casts in the session and watch them end.
-    fn keep(&self, path: &OwnedObjectPath, casts: Vec<Cast>, targets: Vec<Target>) -> bool {
+    pub(crate) fn keep(&self, path: &OwnedObjectPath, casts: Vec<Cast>, targets: Vec<Target>) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.get_mut(path) else {
             // Closed while we started them.
@@ -530,7 +543,14 @@ impl ScreenCasts {
         let mut again: Option<String> = None;
         let mut restored: Option<(String, Vec<Target>, CursorMode)> = None;
         if let Some(token) = &selection.restore_token {
-            let entry = self.store.lock().unwrap().lookup(token, app_id).cloned();
+            // a RemoteDesktop or InputCapture token doesn't answer ScreenCast
+            let entry = self
+                .store
+                .lock()
+                .unwrap()
+                .lookup(token, app_id)
+                .filter(|e| e.grant.is_none())
+                .cloned();
             match entry {
                 None => {}
                 Some(_) if self.inhibits.locked() => {
@@ -663,13 +683,11 @@ impl Interface {
             }
         };
         let path = session.path().clone();
-        self.casts.state.lock().unwrap().insert(
-            path.clone(),
-            CastSession {
-                app_id: app_id.to_owned(),
-                ..CastSession::default()
-            },
-        );
+        self.casts
+            .state
+            .lock()
+            .unwrap()
+            .insert(path.clone(), CastSession::new(app_id));
         let casts = Arc::downgrade(&self.casts);
         session.on_close(move || {
             if let Some(casts) = casts.upgrade() {
@@ -790,6 +808,7 @@ impl Control {
                         "sources": e.sources.iter().map(Remembered::label).collect::<Vec<_>>(),
                         "persist_mode": e.persist_mode,
                         "last_used": e.last_used,
+                        "grant": e.grant,
                     })
                 })
                 .collect(),
