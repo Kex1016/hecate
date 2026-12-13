@@ -84,6 +84,7 @@ impl App {
                 Task::none()
             }
             Message::Scry(m) => self.scry.update(m).map(Message::Scry),
+            Message::Bulk(i) => self.bulk_input(i),
             Message::Scribe(i) => match &mut self.preview.shown {
                 Shown::Text(ed) => ed.update(i).task.map(Message::Scribe),
                 _ => Task::none(),
@@ -269,6 +270,7 @@ impl App {
             }
             Event::Wl(e) => return self.on_wl(e),
             Event::Notice(t, err) => self.say(t, err),
+            Event::TrashSize(b) => self.trash_size = Some(b),
         }
         Task::none()
     }
@@ -304,7 +306,20 @@ impl App {
             } => {
                 self.tasks.remove(&info.id);
                 self.force_tasks.remove(&info.id);
+                super::tasks::remember(
+                    &mut self.ended,
+                    super::tasks::Ended {
+                        info: info.clone(),
+                        error: fatal.clone().or_else(|| failed.first().cloned()),
+                        failed: failed.len(),
+                        skipped,
+                        at: Instant::now(),
+                    },
+                );
                 self.refresh_free();
+                if self.tabs.iter().any(|t| super::trash::is_trash(&t.cwd)) {
+                    self.refresh_trash_size();
+                }
                 let retry = self.retry.remove(&info.id);
                 use hecate_satchel::core::archive::Problem;
                 if let (Some(p @ (Problem::NeedsPassword | Problem::WrongPassword)), Some((archive, make))) =
@@ -754,6 +769,8 @@ impl App {
             "help"
         } else if let Some(p) = &self.prompt {
             p.section()
+        } else if self.task_list.is_some() {
+            "tasks"
         } else if self.spot.is_some() {
             "spot"
         } else {
@@ -762,6 +779,10 @@ impl App {
     }
 
     fn on_key(&mut self, k: Key, text: Option<String>) -> Task<Message> {
+        // the bulk rename editor takes the keys it knows; the rest stop here
+        if self.bulk.is_some() && self.prompt.is_none() {
+            return Task::none();
+        }
         if self.menu.is_some() {
             return self.menu_key(k);
         }
@@ -974,6 +995,10 @@ impl App {
                 Task::none()
             }
             "spot" => self.spot_command(c),
+            "tasks" => {
+                self.tasks_command(c);
+                Task::none()
+            }
             _ => self.mgr_command(c),
         }
     }
@@ -1010,7 +1035,7 @@ impl App {
         }
     }
 
-    fn open_help(&mut self, section: &str) {
+    pub fn open_help(&mut self, section: &str) {
         self.help = Some(Help {
             section: section.to_string(),
             entries: self.keymap.help(section),
@@ -1224,6 +1249,11 @@ impl App {
             InputFor::Zoxide => self.zoxide(&text),
             InputFor::Compress(paths) => self.compress(paths, &text),
             InputFor::ExtractTo(archive) => self.extract_to(archive, &text),
+            InputFor::BulkCommand => {
+                let t = self.bulk_command(&text);
+                self.next_ask();
+                return t;
+            }
         };
         if let Err(e) = r {
             // Keep what was typed and say what's wrong under it.
@@ -1586,10 +1616,12 @@ impl App {
                     self.prompt = Some(Prompt::input(InputFor::Create { force }, ""));
                 }
             }
+            C::Rename { .. } if self.in_trash() => self.restore(),
+            C::EmptyTrash => self.empty_trash(),
             C::Rename { cursor, force } => {
                 let targets = self.targets();
                 if targets.len() > 1 {
-                    self.say("renaming many files at once isn't in this window yet", false);
+                    self.open_bulk(targets);
                 } else if let Some(l @ Loc::Local(_)) = targets.into_iter().next() {
                     let name = l.name().map(super::fmt::name).unwrap_or_default();
                     let mut p = Prompt::input(InputFor::Rename { from: l, force }, name);
@@ -1761,14 +1793,9 @@ impl App {
                 self.active = j;
                 self.refresh_free();
             }
-            C::TasksShow | C::Connect => {
-                self.say(
-                    match c {
-                        C::Connect => "connecting to servers isn't in this window yet",
-                        _ => "the task list isn't in this window yet; running tasks show on the status line",
-                    },
-                    false,
-                );
+            C::TasksShow => self.open_tasks(),
+            C::Connect => {
+                self.say("connecting to servers isn't in this window yet", false);
             }
             C::Mark { op: MarkOp::Set, .. } => self.prompt = Some(Prompt::MarkSet),
             C::Mark {

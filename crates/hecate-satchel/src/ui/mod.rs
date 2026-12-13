@@ -6,6 +6,7 @@
 //! - `ops.rs`: what turns into tasks (paste, trash, rename, archives, open);
 //! - `view.rs`: the header, the columns, the status and prompt lines, overlays.
 
+pub mod bulk;
 pub mod bus;
 pub mod fmt;
 pub mod hints;
@@ -16,13 +17,15 @@ pub mod model;
 pub mod prompt;
 pub mod spot;
 pub mod tab;
+pub mod tasks;
+pub mod trash;
 
 mod nav;
 mod ops;
 mod update;
 mod view;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,6 +127,8 @@ pub enum Event {
     },
     Wl(WlEvent),
     Notice(String, bool),
+    /// Bytes in every trash.
+    TrashSize(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +138,8 @@ pub enum Message {
     Handles(Option<RawHandles>),
     Scry(hecate_scry::Message),
     Scribe(hecate_scribe::Input),
+    /// The bulk rename editor.
+    Bulk(hecate_scribe::Input),
     Key {
         key: keyboard::Key,
         modified: keyboard::Key,
@@ -255,6 +262,16 @@ pub struct App {
     /// Until then the answering prompt takes no answer, only Esc: the Enter that opened a file
     /// (held or pressed twice) must not run it unread.
     pub armed_until: Option<Instant>,
+    /// Bytes in every trash, measured when the trash place opens.
+    pub trash_size: Option<u64>,
+    /// Tasks that ended, newest first, for the task list.
+    pub ended: VecDeque<tasks::Ended>,
+    /// The task list (`w`) while it is open.
+    pub task_list: Option<tasks::TaskList>,
+    /// The folder each task works in ("show the folder").
+    pub task_dirs: HashMap<u64, PathBuf>,
+    /// The bulk rename editor while it is open.
+    pub bulk: Option<bulk::Bulk>,
 }
 
 const CONFIG_FILE: &str = "hecate-satchel.toml";
@@ -388,6 +405,11 @@ impl App {
             find_origin: 0,
             prompt_tag: None,
             armed_until: None,
+            trash_size: None,
+            ended: VecDeque::new(),
+            task_list: None,
+            task_dirs: HashMap::new(),
+            bulk: None,
         };
         if let Some(w) = app.warnings.first().cloned() {
             let more = app.warnings.len() - 1;

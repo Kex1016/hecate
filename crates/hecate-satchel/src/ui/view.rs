@@ -286,6 +286,19 @@ impl App {
                     .into(),
             );
         }
+        if let Some(b) = self.bulk_view() {
+            layers.push(container(b).padding(Padding::from([12., 24.])).into());
+        }
+        if self.task_list.is_some() {
+            let left = cols.first().map_or(0., |(_, r)| r.width) * 0.5;
+            layers.push(
+                column![
+                    Space::new().height(48.),
+                    container(self.tasks_view()).padding(Padding::from([0., 24.]).left(left)),
+                ]
+                .into(),
+            );
+        }
         if !self.hints.is_empty() {
             let pending = self
                 .pending
@@ -310,6 +323,8 @@ impl App {
             ("UNS", Ink::Love)
         } else if t.visual.is_some() {
             ("VIS", Ink::Iris)
+        } else if self.task_list.is_some() {
+            ("TASK", Ink::Foam)
         } else if self.spot.is_some() {
             ("SPOT", Ink::Foam)
         } else if t.search.is_some() {
@@ -325,6 +340,20 @@ impl App {
         let mut left = vec![seg("  ", Ink::Muted)];
         if let Some(n) = &self.notice {
             left.push(seg(n.text.clone(), if n.error { Ink::Love } else { Ink::Foam }));
+        } else if let Loc::Trash(p) = &t.cwd
+            && p.as_os_str().is_empty()
+        {
+            let n = self.current().map_or(0, |f| f.len());
+            left.push(seg(format!("trash {}", fmt::items(n)), Ink::Text));
+            if let Some(b) = self.trash_size {
+                left.push(seg(format!(" · {}", fmt::size(b)), Ink::Subtle));
+            }
+            left.push(seg("    r ", Ink::Gold));
+            left.push(seg("restore  ", Ink::Muted));
+            left.push(seg("D ", Ink::Gold));
+            left.push(seg("delete for good  ", Ink::Muted));
+            left.push(seg("E ", Ink::Gold));
+            left.push(seg("empty the trash", Ink::Muted));
         } else if let Loc::Archive { archive: a, .. } = &t.cwd {
             let name = a.name().map(fmt::name).unwrap_or_default();
             let fmt_name = a

@@ -82,6 +82,7 @@ keymap = [
     { on = "T", run = "terminal", desc = "Open a terminal here" },
     { on = ".", run = "hidden toggle", desc = "Toggle the visibility of hidden files" },
     { on = "w", run = "tasks_show", desc = "Show the task list" },
+    { on = "E", run = "empty_trash", desc = "Empty the trash" },
     { on = "<F1>", run = "help", desc = "Open the help" },
     { on = "~", run = "help", desc = "Open the help" },
     { on = "<F5>", run = "reload", desc = "Reload the folders" },

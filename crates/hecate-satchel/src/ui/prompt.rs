@@ -233,6 +233,8 @@ pub enum InputFor {
     Compress(Vec<PathBuf>),
     /// Extract an archive into a folder with this path.
     ExtractTo(Loc),
+    /// The bulk rename editor's `:` line.
+    BulkCommand,
 }
 
 impl InputFor {
@@ -256,6 +258,7 @@ impl InputFor {
             InputFor::Zoxide => "jump",
             InputFor::Compress(_) => "compress to",
             InputFor::ExtractTo(_) => "extract to",
+            InputFor::BulkCommand => ":",
         }
     }
 
@@ -279,6 +282,9 @@ pub enum ConfirmFor {
     Quit,
     /// Run an executable `.desktop` file that is not an installed app.
     DesktopFile(PathBuf),
+    /// Items in the trash, for good.
+    DeleteFromTrash(Vec<hecate_satchel::core::trash::Trashed>),
+    EmptyTrash,
 }
 
 /// What a pick list picks for.

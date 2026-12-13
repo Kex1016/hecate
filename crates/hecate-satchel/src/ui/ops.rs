@@ -97,7 +97,12 @@ impl App {
     }
 
     pub fn submit(&mut self, job: Job) -> u64 {
-        self.sched.submit(job)
+        let dir = super::tasks::job_dir(&job);
+        let id = self.sched.submit(job);
+        if let Some(d) = dir {
+            self.task_dirs.insert(id, d);
+        }
+        id
     }
 
     /// `y` / `x`: remember the files and put them on the clipboard.
@@ -310,11 +315,11 @@ impl App {
             });
             return;
         }
+        if locs.iter().any(super::trash::is_trash) {
+            self.delete_from_trash();
+            return;
+        }
         let Some(paths) = locals(&locs) else {
-            self.say(
-                "restoring and deleting in the trash aren't in this window yet",
-                true,
-            );
             return;
         };
         let detail: Vec<String> = paths.iter().take(6).map(|p| super::fmt::tilde(p)).collect();
@@ -359,6 +364,13 @@ impl App {
             ConfirmFor::ArchiveDelete { archive, paths } => {
                 self.change_archive(archive, Edit::Delete { paths });
                 self.tab_mut().selected.clear();
+            }
+            ConfirmFor::DeleteFromTrash(items) => {
+                self.submit(Job::DeleteFromTrash { items });
+                self.tab_mut().selected.clear();
+            }
+            ConfirmFor::EmptyTrash => {
+                self.submit(Job::EmptyTrash);
             }
             ConfirmFor::Quit => return self.quit(true),
             ConfirmFor::DesktopFile(p) => {

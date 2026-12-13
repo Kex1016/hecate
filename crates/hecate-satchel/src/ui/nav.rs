@@ -340,6 +340,9 @@ impl App {
                 f.set_filter(None);
             }
         }
+        if loc == Loc::trash_root() {
+            self.refresh_trash_size();
+        }
         self.ensure(&loc);
         self.refresh_free();
     }

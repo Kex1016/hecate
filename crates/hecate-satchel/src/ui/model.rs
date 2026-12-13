@@ -71,6 +71,25 @@ impl Row {
     /// The text a linemode puts on the right.
     pub fn linemode(&self, mode: Linemode) -> String {
         let e = &self.entry;
+        // the trash place: where it was, when it went, its size
+        if let (
+            hecate_satchel::core::vfs::Extra::Trash {
+                original, deleted, ..
+            },
+            false,
+        ) = (&e.extra, mode == Linemode::None)
+        {
+            let size = if self.is_dir() {
+                self.items.map(|n| fmt::items(n as usize)).unwrap_or_default()
+            } else {
+                fmt::size(e.size)
+            };
+            return format!(
+                "{}   {}   {size:>9}",
+                fmt::fit_left(&super::trash::origin(original), 28),
+                super::trash::deletion_date(deleted, fmt::civil(SystemTime::now())),
+            );
+        }
         match mode {
             Linemode::None => String::new(),
             Linemode::Size => {
