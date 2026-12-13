@@ -507,6 +507,8 @@ impl Settings {
     /// After every change: Ley knows the pad mode and which of its pages is up.
     fn ley_follow(&mut self, ctx: &Ctx) {
         self.ley.pad_mode = pp::on(ctx);
+        // a Ley field with the keyboard: typed keys don't leave pad mode (part 9)
+        pp::set_typing("settings", self.open && self.ley.typing.is_some());
         let shown = self.ley_shown();
         self.ley.shown(shown);
     }
