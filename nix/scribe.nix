@@ -41,6 +41,7 @@ craneLib.buildPackage (
       install -Dm644 $dist/moe.haiiro.scribe.svg -t $out/share/icons/hicolor/scalable/apps
       install -Dm644 $dist/org.hecate.ScribeHelper.conf -t $out/share/dbus-1/system.d
       install -Dm644 $dist/org.hecate.scribe.policy -t $out/share/polkit-1/actions
+      mkdir -p $out/share/dbus-1/system-services $out/lib/systemd/system
       substitute $dist/org.hecate.ScribeHelper.service \
         $out/share/dbus-1/system-services/org.hecate.ScribeHelper.service --replace-fail @bin@ $out/bin
       substitute $dist/hecate-scribe-helper.service \
