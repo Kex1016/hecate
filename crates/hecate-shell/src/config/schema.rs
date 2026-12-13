@@ -664,7 +664,7 @@ section! {
         .collect(),
         /// The shell menu over a game.
         menu: Vec<String> = strings(&[
-            "screenshot", "record", "volume", "mic-mute", "gamemode", "notifications", "quit-game", "session",
+            "screenshot", "record", "volume", "mic-mute", "gamemode", "wisp", "notifications", "quit-game", "session",
         ]),
         /// The square menu's eight cells, clockwise from up (up, up-right, right, ...).
         square: Vec<String> = strings(&[

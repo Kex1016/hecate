@@ -31,6 +31,7 @@ pub mod translator;
 pub mod updater;
 pub mod wallpapers;
 pub mod widgets;
+pub mod wisp;
 
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
@@ -73,5 +74,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(gamepad::home::PadHome::default()),
         Box::new(gamepad::square::PadSquare::default()),
         Box::new(gamepad::menu::ShellMenu::default()),
+        Box::new(wisp::Wisp::default()),
     ]
 }

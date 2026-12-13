@@ -34,6 +34,10 @@ pub enum Action {
     VolumeBy(i32),
     MicMute,
     GameMode,
+    /// Wisp's overlay, the one you use with the pad (a page of the shell menu).
+    Wisp,
+    /// Wisp's overlay at rest in a corner: on or off.
+    WispToggle,
     /// Close the focused game (held A in the menu).
     QuitGame,
     /// The session choices (lock, sleep, log out, reboot, shut down).
@@ -66,6 +70,8 @@ pub const NAMES: &[&str] = &[
     "volume -5",
     "mic-mute",
     "gamemode",
+    "wisp",
+    "wisp-toggle",
     "quit-game",
     "session",
     "lock",
@@ -107,6 +113,8 @@ pub fn parse(s: &str) -> Option<Action> {
         "record" => Action::Record,
         "mic-mute" | "mic" => Action::MicMute,
         "gamemode" | "game-mode" => Action::GameMode,
+        "wisp" | "game-overlay" => Action::Wisp,
+        "wisp-toggle" => Action::WispToggle,
         "quit-game" => Action::QuitGame,
         "session" => Action::Session,
         "lock" => Action::Lock,
@@ -133,6 +141,8 @@ pub fn label(a: &Action) -> String {
         Action::VolumeBy(n) => format!("volume {n}"),
         Action::MicMute => "mute mic".into(),
         Action::GameMode => "game mode".into(),
+        Action::Wisp => "wisp".into(),
+        Action::WispToggle => "wisp overlay".into(),
         Action::QuitGame => "quit game".into(),
         Action::Session => "session".into(),
         Action::Lock => "lock".into(),
@@ -252,6 +262,9 @@ pub fn run(action: &Action, config: &Config, output: Option<&str>) {
         }
         Action::MicMute => apps::sh("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),
         Action::GameMode => shell_call(Call::new("gameMode", "toggle", &[])),
+        // the page is the menu's own; from a bind or the square menu it is asked for
+        Action::Wisp => shortcut("padWisp"),
+        Action::WispToggle => shell_call(Call::new("wisp", "toggle", &[])),
         Action::Session => shell_call(Call::new("session", "open", &[])),
         Action::Lock => shell_call(Call::new("lock", "activate", &[])),
         Action::Settings => shell_call(Call::new("settings", "open", &[])),

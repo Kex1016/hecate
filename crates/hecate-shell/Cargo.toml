@@ -26,6 +26,8 @@ haiiro-iced = { path = "../haiiro-iced" }
 hecate-preview = { path = "../hecate-preview", default-features = false, features = ["thumbs"] }
 # the share picker's live previews (P3); Crossroads casts through the same library
 hecate-lens = { path = "../hecate-lens" }
+# Wisp's Game Mode overlay: its model and view (M2); the pad menu's page and the resting panel run them
+hecate-wisp = { path = "../hecate-wisp" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

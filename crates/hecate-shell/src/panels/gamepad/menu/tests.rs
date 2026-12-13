@@ -975,3 +975,68 @@ fn the_hold_points_the_square_menu() {
         assert_ne!(i, square::Input::Point(square::Dir::Left), "pointing over a game");
     }
 }
+
+#[test]
+fn wisp_is_a_page_the_pad_drives_and_gives_the_pads_back() {
+    use hecate_sysinfo::{Process, Snapshot};
+    let _t = crate::panels::wisp::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ctx = ctx_with(true);
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    let _ = m.update(Message::Pad(Input::Pads(vec![pad_node()])), &ctx);
+
+    // the shortcut (a bind, the menu's row, `shell:shortcut trigger padWisp`) opens the menu on it
+    let _ = m.shortcut("padWisp", true, &ctx);
+    assert!(m.open);
+    assert_eq!(m.page, Page::Wisp);
+    assert!(
+        crate::panels::wisp::INTERACTIVE.load(Ordering::Relaxed),
+        "the resting overlay steps aside"
+    );
+    let mut snap = Snapshot::default();
+    for (pid, name, cpu) in [(10, "deepwell", 0.4), (11, "zen", 0.1)] {
+        snap.processes.push(Process {
+            pid,
+            name: name.into(),
+            cpu,
+            uid: 1000,
+            ..Default::default()
+        });
+    }
+    m.wisp.as_mut().unwrap().feed(Arc::new(snap), Some(144.));
+    feed(&mut m, Button::View, false, &ctx);
+
+    // down picks the next app; X starts the hold and letting go stops it
+    feed(&mut m, Button::Down, true, &ctx);
+    feed(&mut m, Button::Down, false, &ctx);
+    assert_eq!(m.wisp.as_ref().unwrap().overlay.selected().unwrap().name, "zen");
+    feed(&mut m, Button::X, true, &ctx);
+    assert!(m.wisp.as_ref().unwrap().overlay.ticking(), "X held asks to end");
+    feed(&mut m, Button::X, false, &ctx);
+    assert!(!m.wisp.as_ref().unwrap().overlay.ticking());
+    // B answers no, B again goes back to the game and the pads go back too
+    feed(&mut m, Button::B, true, &ctx);
+    feed(&mut m, Button::B, false, &ctx);
+    assert_eq!(m.page, Page::Wisp);
+    assert!(m.open);
+    feed(&mut m, Button::B, true, &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None);
+    assert!(m.wisp.is_none());
+    assert!(!crate::panels::wisp::INTERACTIVE.load(Ordering::Relaxed));
+}
+
+#[test]
+fn the_wisp_names_parse_and_have_labels() {
+    for (name, want) in [
+        ("wisp", Action::Wisp),
+        ("game-overlay", Action::Wisp),
+        ("wisp-toggle", Action::WispToggle),
+    ] {
+        assert_eq!(actions::parse(name), Some(want));
+    }
+    assert!(actions::NAMES.contains(&"wisp") && actions::NAMES.contains(&"wisp-toggle"));
+    assert_eq!(actions::label(&Action::Wisp), "wisp");
+}

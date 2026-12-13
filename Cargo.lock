@@ -3610,6 +3610,7 @@ dependencies = [
  "hecate-lens",
  "hecate-preview",
  "hecate-sysinfo",
+ "hecate-wisp",
  "iced",
  "iced_exwlshell",
  "image",
