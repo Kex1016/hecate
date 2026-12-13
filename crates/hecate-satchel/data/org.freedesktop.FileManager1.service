@@ -1,0 +1,7 @@
+# Starts Satchel when an app asks org.freedesktop.FileManager1 to show a file and no file
+# manager is running. Not active by itself: the package keeps it under
+# share/hecate-satchel/dbus-1/services, and the system links it once Satchel is the default
+# file manager (Dolphin ships its own, and two services for one name clash).
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=@out@/bin/hecate-satchel

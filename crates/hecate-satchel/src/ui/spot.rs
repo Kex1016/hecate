@@ -91,7 +91,14 @@ impl Spot {
         } = &e.extra
         {
             out.push(("was at", fmt::tilde(original), Ink::Text));
-            out.push(("trashed", deleted.clone(), Ink::Text));
+            out.push((
+                "trashed",
+                super::trash::deletion_date(deleted, fmt::civil(std::time::SystemTime::now())),
+                Ink::Text,
+            ));
+            if let Extra::Trash { trash_dir, .. } = &e.extra {
+                out.push(("trash of", fmt::tilde(trash_dir), Ink::Subtle));
+            }
         }
         if let Some(m) = &self.meta {
             out.push((

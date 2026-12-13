@@ -58,6 +58,24 @@ in
       '';
     };
 
+    satchel = {
+      enable = lib.mkEnableOption ''
+        Satchel, the file manager, with its admin helper (copy into, rename, delete, chmod and
+        chown root's files after a polkit password prompt)
+      '';
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-satchel;
+        defaultText = lib.literalExpression "inputs.hecate.packages.\${system}.hecate-satchel";
+        description = "The Satchel package.";
+      };
+      fileManager1 = lib.mkEnableOption ''
+        Satchel as the session's org.freedesktop.FileManager1 when no file manager runs ("show
+        in folder" in browsers, Steam's "browse local files"). Leave off while another file
+        manager that ships its own activation file (Dolphin) is installed: two clash
+      '';
+    };
+
     shell.enable = lib.mkEnableOption ''
       the system services the bundled shell relies on (lock screen PAM, geoclue, upower,
       NetworkManager, i2c for ddcutil, ydotool, bluetooth). Turn the shell itself on with the
@@ -94,6 +112,23 @@ in
           configPackages = [ cfg.package ];
         };
       }
+
+      (lib.mkIf cfg.satchel.enable {
+        environment.systemPackages = [ cfg.satchel.package ];
+        # the helper's system bus service and policy, its unit, and (through the system
+        # profile) its polkit actions
+        services.dbus.packages = [
+          cfg.satchel.package
+        ]
+        ++ lib.optional cfg.satchel.fileManager1 (
+          pkgs.runCommand "hecate-satchel-filemanager1" { } ''
+            mkdir -p $out/share/dbus-1/services
+            ln -s ${cfg.satchel.package}/share/hecate-satchel/dbus-1/services/org.freedesktop.FileManager1.service \
+              $out/share/dbus-1/services/
+          ''
+        );
+        systemd.packages = [ cfg.satchel.package ];
+      })
 
       (lib.mkIf (cfg.distroLogo != null) {
         environment.etc."hecate/distro-logo.png".source = cfg.distroLogo;

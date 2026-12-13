@@ -96,8 +96,45 @@ impl App {
         sel
     }
 
+    /// Queues `job`. One that needs root asks first (and is queued, if the answer is yes, as an
+    /// admin job): then 0, which no task has.
     pub fn submit(&mut self, job: Job) -> u64 {
-        self.sched.submit(job)
+        match crate::dbus::admin::needs_root(&job) {
+            Ok(None) => {}
+            Ok(Some(op)) => {
+                let undo = if matches!(op, crate::dbus::admin::AdminOp::Delete { .. }) {
+                    "for good, no trash"
+                } else {
+                    "it can't be undone"
+                };
+                self.prompt = Some(Prompt::Confirm {
+                    title: format!("{} as root? it asks for your password; {undo}", op.title()),
+                    detail: op
+                        .touched()
+                        .iter()
+                        .take(6)
+                        .map(|p| super::fmt::tilde(p))
+                        .collect(),
+                    danger: true,
+                    purpose: ConfirmFor::AsRoot(Box::new(op)),
+                });
+                return 0;
+            }
+            Err(why) => {
+                self.say(why, true);
+                return 0;
+            }
+        }
+        self.submit_now(job)
+    }
+
+    fn submit_now(&mut self, job: Job) -> u64 {
+        let dir = super::tasks::job_dir(&job);
+        let id = self.sched.submit(job);
+        if let Some(d) = dir {
+            self.task_dirs.insert(id, d);
+        }
+        id
     }
 
     /// `y` / `x`: remember the files and put them on the clipboard.
@@ -310,11 +347,11 @@ impl App {
             });
             return;
         }
+        if locs.iter().any(super::trash::is_trash) {
+            self.delete_from_trash();
+            return;
+        }
         let Some(paths) = locals(&locs) else {
-            self.say(
-                "restoring and deleting in the trash aren't in this window yet",
-                true,
-            );
             return;
         };
         let detail: Vec<String> = paths.iter().take(6).map(|p| super::fmt::tilde(p)).collect();
@@ -342,7 +379,9 @@ impl App {
 
     fn trash(&mut self, paths: Vec<PathBuf>) {
         let n = paths.len();
-        self.submit(Job::Trash { paths });
+        if self.submit(Job::Trash { paths }) == 0 {
+            return;
+        }
         let t = self.tab_mut();
         t.selected.clear();
         t.visual = None;
@@ -360,6 +399,17 @@ impl App {
                 self.change_archive(archive, Edit::Delete { paths });
                 self.tab_mut().selected.clear();
             }
+            ConfirmFor::DeleteFromTrash(items) => {
+                self.submit(Job::DeleteFromTrash { items });
+                self.tab_mut().selected.clear();
+            }
+            ConfirmFor::EmptyTrash => {
+                self.submit(Job::EmptyTrash);
+            }
+            ConfirmFor::AsRoot(op) => {
+                self.submit_now(Job::Custom(Box::new(crate::dbus::admin::AdminJob { op: *op })));
+                self.tab_mut().selected.clear();
+            }
             ConfirmFor::Quit => return self.quit(true),
             ConfirmFor::DesktopFile(p) => {
                 if let Some(o) = self.opener.clone() {
@@ -374,7 +424,27 @@ impl App {
     }
 
     /// `a`: a new file, or a folder when the name ends with `/`.
-    pub fn create(&mut self, name: &str, force: bool) -> Result<(), String> {
+    /// The files of `~/Templates` (`XDG_TEMPLATES_DIR`), by name, for `a`.
+    pub fn templates(&self) -> Vec<PathBuf> {
+        let u = hecate_satchel::core::places::UserDirs::load(&self.dirs);
+        let Some(dir) = u.templates else {
+            return Vec::new();
+        };
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v.truncate(100);
+        v
+    }
+
+    pub fn create(&mut self, name: &str, force: bool, template: Option<&Path>) -> Result<(), String> {
         let Loc::Local(dir) = self.tab().cwd.clone() else {
             return Err("new files go in folders on disk".into());
         };
@@ -392,13 +462,22 @@ impl App {
                 .cursors
                 .insert(Loc::Local(dir.clone()), n.to_os_string());
         }
+        let data = match template {
+            Some(t) if !folder => {
+                use std::io::Read;
+                // a template is a small file of the user's own; read it whole (up to 16 MiB)
+                let mut buf = Vec::new();
+                std::fs::File::open(t)
+                    .and_then(|f| f.take(16 << 20).read_to_end(&mut buf))
+                    .map_err(|e| format!("the template {}: {e}", super::fmt::tilde(t)))?;
+                buf
+            }
+            _ => Vec::new(),
+        };
         self.submit(if folder {
             Job::Mkdir { path }
         } else {
-            Job::CreateFile {
-                path,
-                data: Vec::new(),
-            }
+            Job::CreateFile { path, data }
         });
         Ok(())
     }
@@ -451,6 +530,15 @@ impl App {
         }
         let f = self.folders.get(&loc.parent()?)?;
         let n = loc.name()?.to_os_string();
+        if let Loc::Trash(_) = loc {
+            // the trash's own rows go by their ids
+            let by_id = f.rows.iter().find(
+                |r| matches!(&r.entry.extra, hecate_satchel::core::vfs::Extra::Trash { id, .. } if *id == n),
+            );
+            if by_id.is_some() {
+                return by_id;
+            }
+        }
         f.row(f.index_of(&n)?)
     }
 
@@ -476,6 +564,9 @@ impl App {
         if matches!(first, Loc::Trash(_)) {
             self.say("files in the trash open once they are restored", false);
             return Task::none();
+        }
+        if !interactive && self.chooser_file.is_some() {
+            return self.choose(&locs);
         }
         if let Some((_, _)) = in_archive(&first) {
             self.open_from_archive(first);
@@ -1030,6 +1121,8 @@ impl App {
 
     pub fn menu_act(&mut self, act: Act) -> Task<Message> {
         match act {
+            Act::Reveal(p) => self.reveal(&p),
+            Act::Keys(k) => self.press_keys(&k),
             Act::Cmd(c) => self.run_command("mgr", c),
             Act::NewTab => {
                 let loc = match self.menu_targets.first() {

@@ -209,6 +209,8 @@ pub enum Command {
     },
     /// Connect to a server (`sftp://`, `smb://`, `davs://`...).
     Connect,
+    /// Empty every trash (asks first).
+    EmptyTrash,
 
     // tasks
     Inspect,
@@ -609,6 +611,7 @@ impl Command {
                 Mark { op, letter }
             }
             "connect" => no_args(a, Connect)?,
+            "empty_trash" => no_args(a, EmptyTrash)?,
             _ => return Err(CommandError::Unknown),
         };
         Ok(c)

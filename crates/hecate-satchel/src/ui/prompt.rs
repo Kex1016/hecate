@@ -199,9 +199,11 @@ impl Line {
 #[derive(Clone, Debug)]
 pub enum InputFor {
     Cd,
-    /// `a`: a trailing `/` makes a folder.
+    /// `a`: a trailing `/` makes a folder. `template`: Tab picked a file of `~/Templates`, and
+    /// the new file starts as a copy of it.
     Create {
         force: bool,
+        template: Option<PathBuf>,
     },
     Rename {
         from: Loc,
@@ -233,6 +235,19 @@ pub enum InputFor {
     Compress(Vec<PathBuf>),
     /// Extract an archive into a folder with this path.
     ExtractTo(Loc),
+    /// The bulk rename editor's `:` line.
+    BulkCommand,
+    /// Connect to a server: the address. `remember` keeps it in the bookmarks (Alt+R).
+    Connect {
+        remember: bool,
+    },
+    /// The server asked for a password.
+    ConnectPassword {
+        uri: String,
+        remember: bool,
+    },
+    /// A locked drive's passphrase.
+    Unlock(crate::dbus::udisks::Drive),
 }
 
 impl InputFor {
@@ -256,12 +271,20 @@ impl InputFor {
             InputFor::Zoxide => "jump",
             InputFor::Compress(_) => "compress to",
             InputFor::ExtractTo(_) => "extract to",
+            InputFor::BulkCommand => ":",
+            InputFor::Connect { remember: true } => "connect ✓ remember",
+            InputFor::Connect { remember: false } => "connect",
+            InputFor::ConnectPassword { .. } => "password",
+            InputFor::Unlock(_) => "passphrase",
         }
     }
 
     /// Hidden text (dots instead of the password).
     pub fn secret(&self) -> bool {
-        matches!(self, InputFor::Password { .. })
+        matches!(
+            self,
+            InputFor::Password { .. } | InputFor::ConnectPassword { .. } | InputFor::Unlock(_)
+        )
     }
 }
 
@@ -279,6 +302,11 @@ pub enum ConfirmFor {
     Quit,
     /// Run an executable `.desktop` file that is not an installed app.
     DesktopFile(PathBuf),
+    /// Items in the trash, for good.
+    DeleteFromTrash(Vec<hecate_satchel::core::trash::Trashed>),
+    EmptyTrash,
+    /// A job the user can't do: through the admin helper, after a password.
+    AsRoot(Box<crate::dbus::admin::AdminOp>),
 }
 
 /// What a pick list picks for.

@@ -82,6 +82,7 @@ keymap = [
     { on = "T", run = "terminal", desc = "Open a terminal here" },
     { on = ".", run = "hidden toggle", desc = "Toggle the visibility of hidden files" },
     { on = "w", run = "tasks_show", desc = "Show the task list" },
+    { on = "E", run = "empty_trash", desc = "Empty the trash" },
     { on = "<F1>", run = "help", desc = "Open the help" },
     { on = "~", run = "help", desc = "Open the help" },
     { on = "<F5>", run = "reload", desc = "Reload the folders" },
@@ -160,7 +161,7 @@ keymap = [
     { on = [ "g", "e" ], run = "cd /etc", desc = "Go to /etc" },
     { on = [ "g", "t" ], run = "cd trash:///", desc = "Go to the trash" },
     { on = [ "g", "r" ], run = "cd recent:///", desc = "Go to the recent files" },
-    { on = [ "g", "s" ], run = "connect", desc = "Connect to a server (sftp, smb, davs, ...)" },
+    { on = [ "g", "n" ], run = "connect", desc = "Connect to a server (sftp, smb, davs, ...)" },
     { on = [ "g", "<Space>" ], run = "cd --interactive", desc = "Go to a typed path" },
 
     # Desktop chords: they clash with nothing above except yazi's Ctrl+C and Ctrl+Z.

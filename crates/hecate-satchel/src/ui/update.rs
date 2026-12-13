@@ -84,6 +84,7 @@ impl App {
                 Task::none()
             }
             Message::Scry(m) => self.scry.update(m).map(Message::Scry),
+            Message::Bulk(i) => self.bulk_input(i),
             Message::Scribe(i) => match &mut self.preview.shown {
                 Shown::Text(ed) => ed.update(i).task.map(Message::Scribe),
                 _ => Task::none(),
@@ -130,6 +131,7 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Route(r) => self.on_route(r),
             Message::Tick => {
                 self.tick();
                 Task::none()
@@ -178,6 +180,8 @@ impl App {
         if let Err(e) = self.folder_state.save() {
             tracing::warn!("saving folder settings: {e}");
         }
+        self.save_session();
+        self.write_cwd_file();
         crate::preview::clean_spool();
         self.scry.stop();
         self.wl = None;
@@ -269,6 +273,16 @@ impl App {
             }
             Event::Wl(e) => return self.on_wl(e),
             Event::Notice(t, err) => self.say(t, err),
+            Event::TrashSize(b) => self.trash_size = Some(b),
+            Event::Drives(d) => self.drives = d,
+            Event::DriveOpened(p) => self.cd(Loc::Local(p)),
+            Event::Connected {
+                uri,
+                remember,
+                password,
+                result,
+            } => self.connected(uri, remember, password, result),
+            Event::Show { how, paths, token } => return self.show(how, paths, token),
         }
         Task::none()
     }
@@ -304,7 +318,25 @@ impl App {
             } => {
                 self.tasks.remove(&info.id);
                 self.force_tasks.remove(&info.id);
+                super::tasks::remember(
+                    &mut self.ended,
+                    super::tasks::Ended {
+                        info: info.clone(),
+                        error: fatal.clone().or_else(|| failed.first().cloned()),
+                        failed: failed.len(),
+                        skipped,
+                        at: Instant::now(),
+                    },
+                );
                 self.refresh_free();
+                if self.tabs.iter().any(|t| super::trash::is_trash(&t.cwd)) {
+                    self.refresh_trash_size();
+                    // the trash's watch is on every trash's info/: list it again anyway, a
+                    // restore or delete there must not leave the row behind
+                    if self.folders.contains_key(&Loc::trash_root()) {
+                        self.reload(&Loc::trash_root());
+                    }
+                }
                 let retry = self.retry.remove(&info.id);
                 use hecate_satchel::core::archive::Problem;
                 if let (Some(p @ (Problem::NeedsPassword | Problem::WrongPassword)), Some((archive, make))) =
@@ -754,6 +786,8 @@ impl App {
             "help"
         } else if let Some(p) = &self.prompt {
             p.section()
+        } else if self.task_list.is_some() {
+            "tasks"
         } else if self.spot.is_some() {
             "spot"
         } else {
@@ -761,7 +795,11 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, k: Key, text: Option<String>) -> Task<Message> {
+    pub(super) fn on_key(&mut self, k: Key, text: Option<String>) -> Task<Message> {
+        // the bulk rename editor takes the keys it knows; the rest stop here
+        if self.bulk.is_some() && self.prompt.is_none() {
+            return Task::none();
+        }
         if self.menu.is_some() {
             return self.menu_key(k);
         }
@@ -791,16 +829,24 @@ impl App {
             }
             _ => {}
         }
+        // Alt+R on the connect prompt: remember the address, or not
+        if k.mods.alt
+            && k.code == KeyCode::Char('r')
+            && let Some(Prompt::Input {
+                purpose: InputFor::Connect { remember } | InputFor::ConnectPassword { remember, .. },
+                ..
+            }) = &mut self.prompt
+        {
+            *remember = !*remember;
+            return Task::none();
+        }
         let section = self.section();
         self.pending.push(k);
         let outcome = match self.keymap.step(section, &self.pending) {
             Outcome::Run(c) => Ok(c.run.clone()),
             Outcome::Pending(c) => Err(Some(
                 c.iter()
-                    .map(|c| Hint {
-                        key: c.next.to_string(),
-                        desc: c.desc.to_string(),
-                    })
+                    .map(|c| Hint::new(c.next.to_string(), c.desc.to_string()))
                     .collect::<Vec<_>>(),
             )),
             Outcome::None => Err(None),
@@ -819,12 +865,25 @@ impl App {
                 Task::batch(tasks)
             }
             Err(Some(hints)) => {
-                self.hints = hints;
+                self.hints =
+                    if section == "mgr" && self.pending.len() == 1 && self.pending[0].to_string() == "g" {
+                        self.goto_hints(hints)
+                    } else {
+                        hints
+                    };
                 Task::none()
             }
             Err(None) => {
                 let was = std::mem::take(&mut self.pending);
                 self.hints.clear();
+                if section == "mgr"
+                    && was.len() == 2
+                    && was[0].to_string() == "g"
+                    && self.goto_key(&was[1].to_string())
+                {
+                    return Task::none();
+                }
+                self.goto_keys.clear();
                 if was.len() == 1
                     && section == "input"
                     && !(k.mods.ctrl || k.mods.alt || k.mods.logo)
@@ -974,6 +1033,10 @@ impl App {
                 Task::none()
             }
             "spot" => self.spot_command(c),
+            "tasks" => {
+                self.tasks_command(c);
+                Task::none()
+            }
             _ => self.mgr_command(c),
         }
     }
@@ -1010,7 +1073,7 @@ impl App {
         }
     }
 
-    fn open_help(&mut self, section: &str) {
+    pub fn open_help(&mut self, section: &str) {
         self.help = Some(Help {
             section: section.to_string(),
             entries: self.keymap.help(section),
@@ -1020,6 +1083,13 @@ impl App {
     }
 
     fn input_command(&mut self, c: Command) -> Task<Message> {
+        let templates = match &self.prompt {
+            Some(Prompt::Input {
+                purpose: InputFor::Create { .. },
+                ..
+            }) if c == Command::Complete => self.templates(),
+            _ => Vec::new(),
+        };
         let Some(Prompt::Input {
             line,
             completions,
@@ -1060,8 +1130,51 @@ impl App {
             Command::InputUndo => line.undo(),
             Command::InputRedo => line.redo(),
             Command::PasteText => return clipboard::read().map(Message::PasteText),
+            Command::Complete if matches!(purpose, InputFor::Connect { .. }) => {
+                if completions.is_empty() {
+                    *completions = self
+                        .connect_saved
+                        .iter()
+                        .filter(|u| u.starts_with(line.text.trim()))
+                        .cloned()
+                        .collect();
+                    *comp = None;
+                }
+                if !completions.is_empty() {
+                    let i = comp.map_or(0, |i| (i + 1) % completions.len());
+                    *comp = Some(i);
+                    line.set(completions[i].clone());
+                }
+                return Task::none();
+            }
             Command::Complete => {
                 edited = false;
+                if let InputFor::Create { template, .. } = purpose {
+                    // the templates, by name: the new file starts as a copy of the one shown
+                    if completions.is_empty() {
+                        *completions = templates
+                            .iter()
+                            .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+                            .filter(|n| n.starts_with(line.text.as_str()) || template.is_some())
+                            .collect();
+                        *comp = None;
+                    }
+                    if !completions.is_empty() {
+                        let i = comp.map_or(0, |i| (i + 1) % completions.len());
+                        *comp = Some(i);
+                        let name = completions[i].clone();
+                        *template = templates
+                            .iter()
+                            .find(|p| p.file_name().is_some_and(|n| *n == *name))
+                            .cloned();
+                        line.set(name.clone());
+                        line.place(hecate_satchel::core::keys::RenameCursor::BeforeExt);
+                        *note = Some(format!(
+                            "from the template {name}: type the new file's name, Tab for the next template"
+                        ));
+                    }
+                    return Task::none();
+                }
                 if completions.is_empty() {
                     *completions = complete(&line.text, cwd.as_deref(), &home, purpose);
                     *comp = None;
@@ -1166,7 +1279,7 @@ impl App {
         self.prompt = None;
         let r: Result<(), String> = match purpose.clone() {
             InputFor::Cd => self.cd_typed(&text),
-            InputFor::Create { force } => self.create(&text, force),
+            InputFor::Create { force, template } => self.create(&text, force, template.as_deref()),
             InputFor::Rename { from, force } => self.rename(&from, &text, force),
             InputFor::Find { .. } | InputFor::Filter { .. } => Ok(()),
             InputFor::Search(via) => self.start_search(via, &text),
@@ -1224,6 +1337,24 @@ impl App {
             InputFor::Zoxide => self.zoxide(&text),
             InputFor::Compress(paths) => self.compress(paths, &text),
             InputFor::ExtractTo(archive) => self.extract_to(archive, &text),
+            InputFor::BulkCommand => {
+                let t = self.bulk_command(&text);
+                self.next_ask();
+                return t;
+            }
+            InputFor::Connect { remember } => {
+                self.connect(text.clone(), remember, None);
+                Ok(())
+            }
+            InputFor::ConnectPassword { uri, remember } => {
+                self.connect(uri, remember, Some(text.clone()));
+                Ok(())
+            }
+            InputFor::Unlock(d) => {
+                self.say(format!("unlocking {}…", d.label), false);
+                crate::dbus::udisks::run(crate::dbus::udisks::Op::Unlock(d, text.clone()));
+                Ok(())
+            }
         };
         if let Err(e) = r {
             // Keep what was typed and say what's wrong under it.
@@ -1254,7 +1385,8 @@ impl App {
                 return Ok(());
             }
             t if t.starts_with("recent:") => {
-                return Err("the recent files list isn't in this window yet".into());
+                self.open_recent();
+                return Ok(());
             }
             _ => {}
         }
@@ -1481,7 +1613,7 @@ impl App {
         Task::none()
     }
 
-    fn open_spot(&mut self) {
+    pub fn open_spot(&mut self) {
         match (self.cursor_loc(), self.cursor_row().cloned()) {
             (Some(l), Some(r)) => self.spot = Some(Spot::new(l, r)),
             _ => self.spot = None,
@@ -1524,7 +1656,10 @@ impl App {
                     self.cancel_search();
                 }
             }
-            C::Quit { .. } => return self.quit(false),
+            C::Quit { no_cwd_file } => {
+                self.skip_cwd_file = no_cwd_file;
+                return self.quit(false);
+            }
             C::Close { .. } | C::CloseTab => return self.close_tab(),
             C::Arrow(m) => self.move_cursor(m),
             C::Leave => self.leave(),
@@ -1583,13 +1718,27 @@ impl App {
                 if self.tab().cwd.as_local().is_none() {
                     self.say("new files go in folders on disk", false);
                 } else {
-                    self.prompt = Some(Prompt::input(InputFor::Create { force }, ""));
+                    let mut p = Prompt::input(
+                        InputFor::Create {
+                            force,
+                            template: None,
+                        },
+                        "",
+                    );
+                    if let Prompt::Input { note, .. } = &mut p
+                        && !self.templates().is_empty()
+                    {
+                        *note = Some("Tab picks a file of ~/Templates to start from".into());
+                    }
+                    self.prompt = Some(p);
                 }
             }
+            C::Rename { .. } if self.in_trash() => self.restore(),
+            C::EmptyTrash => self.empty_trash(),
             C::Rename { cursor, force } => {
                 let targets = self.targets();
                 if targets.len() > 1 {
-                    self.say("renaming many files at once isn't in this window yet", false);
+                    self.open_bulk(targets);
                 } else if let Some(l @ Loc::Local(_)) = targets.into_iter().next() {
                     let name = l.name().map(super::fmt::name).unwrap_or_default();
                     let mut p = Prompt::input(InputFor::Rename { from: l, force }, name);
@@ -1761,14 +1910,9 @@ impl App {
                 self.active = j;
                 self.refresh_free();
             }
-            C::TasksShow | C::Connect => {
-                self.say(
-                    match c {
-                        C::Connect => "connecting to servers isn't in this window yet",
-                        _ => "the task list isn't in this window yet; running tasks show on the status line",
-                    },
-                    false,
-                );
+            C::TasksShow => self.open_tasks(),
+            C::Connect => {
+                self.open_connect();
             }
             C::Mark { op: MarkOp::Set, .. } => self.prompt = Some(Prompt::MarkSet),
             C::Mark {
@@ -1999,6 +2143,17 @@ mod tests {
             ]
         );
         assert_eq!(complete("~/.h", None, d.path(), &InputFor::Cd), ["~/.hidden/"]);
-        assert!(complete("x", None, d.path(), &InputFor::Create { force: false }).is_empty());
+        assert!(
+            complete(
+                "x",
+                None,
+                d.path(),
+                &InputFor::Create {
+                    force: false,
+                    template: None
+                }
+            )
+            .is_empty()
+        );
     }
 }

@@ -3729,6 +3729,7 @@ dependencies = [
  "hecate-keys",
  "hecate-mpv",
  "hecate-preview",
+ "hecate-satchel-helper",
  "hecate-scribe",
  "hecate-scry",
  "ignore",
@@ -3751,6 +3752,21 @@ dependencies = [
  "unicode-width",
  "wayland-client",
  "xattr",
+ "zbus",
+]
+
+[[package]]
+name = "hecate-satchel-helper"
+version = "1.0.0"
+dependencies = [
+ "hecate-satchel-helper",
+ "libc",
+ "rustix 1.1.5",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

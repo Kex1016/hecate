@@ -48,7 +48,7 @@ pub fn items(n: usize) -> String {
     }
 }
 
-const MONTHS: [&str; 12] = [
+pub const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -207,6 +207,11 @@ pub fn cells(s: &str) -> usize {
 }
 
 /// `s` cut to `max` cells, ending in `...` when it was cut (the boards' `originals.ta...`).
+/// `s` with spaces after it to `width` cells.
+pub fn pad(s: &str, width: usize) -> String {
+    format!("{s}{}", " ".repeat(width.saturating_sub(cells(s))))
+}
+
 pub fn fit(s: &str, max: usize) -> String {
     if cells(s) <= max {
         return s.to_string();

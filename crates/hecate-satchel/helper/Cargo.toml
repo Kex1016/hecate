@@ -1,0 +1,33 @@
+[package]
+name = "hecate-satchel-helper"
+description = "Satchel's admin helper: copy, move, delete, chmod and chown where only root may, behind polkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "hecate_satchel_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hecate-satchel-helper"
+path = "src/main.rs"
+
+[features]
+# `testing`: a private bus with a fake polkit and the helper on it (Satchel's tests use it).
+testing = ["dep:tempfile"]
+
+[dependencies]
+zbus = "5"
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+hecate-satchel-helper = { path = ".", features = ["testing"] }

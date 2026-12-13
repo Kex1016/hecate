@@ -6,23 +6,30 @@
 //! - `ops.rs`: what turns into tasks (paste, trash, rename, archives, open);
 //! - `view.rs`: the header, the columns, the status and prompt lines, overlays.
 
+pub mod bulk;
 pub mod bus;
+pub mod connect;
 pub mod fmt;
+pub mod goto;
 pub mod hints;
 pub mod icons;
 pub mod list;
 pub mod menu;
 pub mod model;
 pub mod prompt;
+pub mod session;
 pub mod spot;
 pub mod tab;
+pub mod tasks;
+pub mod trash;
 
 mod nav;
 mod ops;
+mod pad_route;
 mod update;
 mod view;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,6 +131,38 @@ pub enum Event {
     },
     Wl(WlEvent),
     Notice(String, bool),
+    /// Bytes in every trash.
+    TrashSize(u64),
+    /// The drives udisks has, read again.
+    Drives(Vec<crate::dbus::udisks::Drive>),
+    /// A drive was mounted (or unlocked and mounted) for goto: go there.
+    DriveOpened(PathBuf),
+    /// How a connect to a server went.
+    Connected {
+        uri: String,
+        remember: bool,
+        password: Option<String>,
+        result: Result<PathBuf, String>,
+    },
+    /// Another program asks to show these (a second `hecate-satchel`, FileManager1).
+    Show {
+        how: Show,
+        paths: Vec<PathBuf>,
+        token: Option<String>,
+    },
+}
+
+/// How [`Event::Show`] shows its paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// A folder opens in a tab; a file opens its folder with the cursor on it.
+    Open,
+    /// `ShowFolders`: each folder in a tab.
+    Folders,
+    /// `ShowItems`: each item's folder, the cursor on it.
+    Items,
+    /// `ShowItemProperties`: as `Items`, with the spot open.
+    Properties,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +172,8 @@ pub enum Message {
     Handles(Option<RawHandles>),
     Scry(hecate_scry::Message),
     Scribe(hecate_scribe::Input),
+    /// The bulk rename editor.
+    Bulk(hecate_scribe::Input),
     Key {
         key: keyboard::Key,
         modified: keyboard::Key,
@@ -152,6 +193,8 @@ pub enum Message {
     CloseRequested,
     /// Text read from the clipboard for the prompt.
     PasteText(Option<String>),
+    /// The shell's pad route: gamepad mode reached the window (or left), a pad command, View.
+    Route(haiiro_iced::pad::route::Routed),
 }
 
 /// A short line on the status bar that fades after a while.
@@ -183,11 +226,29 @@ pub struct PendingDrop {
     pub offer: Option<dnd::Dropped>,
 }
 
-/// Where Satchel starts.
-#[derive(Clone, Debug)]
+/// Where Satchel starts, and how.
+#[derive(Clone, Debug, Default)]
 pub struct Start {
     pub dir: PathBuf,
     pub select: Option<OsString>,
+    /// Bring back the last session's tabs (no PATH was given).
+    pub restore: bool,
+    /// `--chooser-file`: opening files writes their paths here and quits.
+    pub chooser_file: Option<PathBuf>,
+    /// `--cwd-file`: the last folder is written here on quit.
+    pub cwd_file: Option<PathBuf>,
+    /// Own the D-Bus names (single instance, FileManager1).
+    pub single_instance: bool,
+}
+
+impl Start {
+    pub fn at(dir: PathBuf, select: Option<OsString>) -> Start {
+        Start {
+            dir,
+            select,
+            ..Start::default()
+        }
+    }
 }
 
 pub struct App {
@@ -214,6 +275,8 @@ pub struct App {
     pub yank: Option<Yank>,
     pub pending: Vec<Key>,
     pub hints: Vec<hints::Hint>,
+    /// Gamepad mode reached the window, with this pad's glyphs: the pad's hints are drawn.
+    pub pad: Option<haiiro_iced::pad::Kind>,
     pub prompt: Option<Prompt>,
     /// Conflicts waiting behind the one on screen.
     pub asks: Vec<Ask>,
@@ -255,6 +318,34 @@ pub struct App {
     /// Until then the answering prompt takes no answer, only Esc: the Enter that opened a file
     /// (held or pressed twice) must not run it unread.
     pub armed_until: Option<Instant>,
+    /// Bytes in every trash, measured when the trash place opens.
+    pub trash_size: Option<u64>,
+    /// Tasks that ended, newest first, for the task list.
+    pub ended: VecDeque<tasks::Ended>,
+    /// The task list (`w`) while it is open.
+    pub task_list: Option<tasks::TaskList>,
+    /// The folder each task works in ("show the folder").
+    pub task_dirs: HashMap<u64, PathBuf>,
+    /// The bulk rename editor while it is open.
+    pub bulk: Option<bulk::Bulk>,
+    /// `--chooser-file`, `--cwd-file` (see [`Start`]).
+    pub chooser_file: Option<PathBuf>,
+    pub cwd_file: Option<PathBuf>,
+    /// `Q`: quit without writing the cwd file.
+    pub skip_cwd_file: bool,
+    /// The open tabs, kept for the next start.
+    pub session: hecate_satchel::core::state::Session,
+    /// The session bus names, when this is the single instance.
+    pub service: Option<crate::dbus::Service>,
+    /// The drives goto lists (udisks).
+    pub drives: Vec<crate::dbus::udisks::Drive>,
+    /// What the places in the `g` panel answer to, while it is up.
+    pub goto_keys: Vec<(String, goto::Jump)>,
+    /// The connect prompt's saved addresses and its panel.
+    pub connect_saved: Vec<String>,
+    pub connect_hints: Vec<hints::Hint>,
+    /// Open the spot once the current folder is listed (`ShowItemProperties`).
+    pub pending_spot: bool,
 }
 
 const CONFIG_FILE: &str = "hecate-satchel.toml";
@@ -331,9 +422,22 @@ impl App {
         let (marks_file, warn) = Marks::load(&dirs);
         warnings.extend(warn);
 
-        let mut tab = Tab::new(Loc::Local(start.dir.clone()));
-        if let Some(name) = start.select {
-            tab.cursors.insert(tab.cwd.clone(), name);
+        let (session, warn) = hecate_satchel::core::state::Session::load(&dirs);
+        warnings.extend(warn);
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        if start.restore && cfg.session.restore {
+            let (dirs_back, a) = session.restore(|p| p.is_dir());
+            tabs = dirs_back.into_iter().map(|d| Tab::new(Loc::Local(d))).collect();
+            active = a;
+        }
+        if tabs.is_empty() {
+            let mut tab = Tab::new(Loc::Local(start.dir.clone()));
+            if let Some(name) = start.select.clone() {
+                tab.cursors.insert(tab.cwd.clone(), name);
+            }
+            tabs.push(tab);
+            active = 0;
         }
 
         let mut app = App {
@@ -355,8 +459,8 @@ impl App {
             folders: HashMap::new(),
             folder_state,
             marks_file,
-            tabs: vec![tab],
-            active: 0,
+            tabs,
+            active,
             yank: None,
             pending: Vec::new(),
             hints: Vec::new(),
@@ -366,6 +470,7 @@ impl App {
             help_typing: false,
             spot: None,
             menu: None,
+            pad: None,
             menu_targets: Vec::new(),
             tasks: BTreeMap::new(),
             notice: None,
@@ -388,7 +493,36 @@ impl App {
             find_origin: 0,
             prompt_tag: None,
             armed_until: None,
+            trash_size: None,
+            ended: VecDeque::new(),
+            task_list: None,
+            task_dirs: HashMap::new(),
+            bulk: None,
+            chooser_file: start.chooser_file.clone(),
+            cwd_file: start.cwd_file.clone(),
+            skip_cwd_file: false,
+            session,
+            service: None,
+            pending_spot: false,
+            drives: Vec::new(),
+            goto_keys: Vec::new(),
+            connect_saved: Vec::new(),
+            connect_hints: Vec::new(),
         };
+        crate::dbus::udisks::run(crate::dbus::udisks::Op::List);
+        if start.single_instance {
+            match crate::dbus::serve() {
+                Ok(s) => {
+                    if let Some(s) = &s
+                        && !s.file_manager
+                    {
+                        tracing::info!("another file manager answers org.freedesktop.FileManager1");
+                    }
+                    app.service = s;
+                }
+                Err(e) => tracing::info!("no session bus: one window per process ({e})"),
+            }
+        }
         if let Some(w) = app.warnings.first().cloned() {
             let more = app.warnings.len() - 1;
             let text = if more > 0 {
@@ -451,6 +585,7 @@ impl App {
                 _ => None,
             }),
             self.scry.subscription().map(Message::Scry),
+            haiiro_iced::pad::route::subscription().map(Message::Route),
         ];
         let timed = self.notice.is_some() || self.drag_in.as_ref().is_some_and(|d| d.over.is_some());
         if timed {
