@@ -7,8 +7,19 @@
 # or point WISP at a built binary. Headless sway has no input devices, and every wtype run adds a
 # keyboard and takes it away again, so one that sleeps for the whole run keeps a keyboard on the seat.
 # The shots show whatever the machine runs: two stand-in processes (deepwell.x86_64, zen) are
-# started for the steps to act on. WISP_SIZE sets the output size (default 1600x1000).
+# started for the steps to act on (never filter on a name a real process has: a step that ends
+# the selection would end it; hecate-shell is a stand-in the "ends the desktop" question asks about).
+# WISP_SIZE sets the output size (default 1600x1000).
 set -u
+# The steps end processes, so the run lives in its own PID namespace (and shows only its own
+# processes): a step that lands on the wrong row ends a stand-in, never the machine's.
+if [ -z "${WISP_NS:-}" ]; then
+  if unshare -pf --mount-proc true 2>/dev/null; then
+    WISP_NS=1 exec unshare -pf --mount-proc "$0" "$@"
+  fi
+  echo "no PID namespace here (unshare -pf --mount-proc): refusing to run steps that end processes" >&2
+  exit 1
+fi
 OUT=$(realpath -m ${1:?out dir}); FILTER=${2:-.}
 HERE=$(dirname $(realpath $0)); BIN=${WISP:-$HERE/../../../target/${PROFILE:-debug}/hecate-wisp}
 mkdir -p $OUT; rm -f $OUT/*.png $OUT/steps.txt
@@ -28,17 +39,18 @@ KPID=$!
 H=$OUT/home; rm -rf $H; mkdir -p $H
 export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state XDG_CACHE_HOME=$H/.cache
 # a few processes to act on: they are this run's, so the shots can end them
-for n in deepwell.x86_64 zen; do
+for n in deepwell.x86_64 zen hecate-shell; do
   printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > $H/$n; chmod +x $H/$n
 done
 mkdir -p $H/.config/hecate-wisp; printf 'interval = 0.5\n' > $H/.config/hecate-wisp/config.toml
 $H/deepwell.x86_64 & P1=$!
 $H/zen & P2=$!
+$H/hecate-shell & P3=$!
 RUST_LOG=${RUST_LOG:-hecate_wisp=debug} $BIN ${ARGS:-} > $OUT/wisp.log 2>&1 &
 APID=$!
 sleep ${START_S:-40}
 
-# A step is "name|keys": t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x, w:<s> waits.
+# A step is "name|keys": t:<text> types, k:<key> presses (wtype names), d:<key> holds it for 1.5 s, c:<x> is Ctrl+x, w:<s> waits.
 send() {
   local tok
   IFS=';' read -ra toks <<<"$1"
@@ -47,11 +59,23 @@ send() {
       t:*) wtype -d 30 -- "${tok#t:}" ;;
       k:*) wtype -k "${tok#k:}" ;;
       c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
+      d:*) (wtype -P "${tok#d:}" -s 1500 -p "${tok#d:}" &) ;;
       w:*) sleep "${tok#w:}" ;;
     esac
     sleep 0.25
   done
 }
+if [ "${MODE:-window}" = overlay ]; then
+  steps=(
+    "overlay-open|"
+    "overlay-ask|k:Down;k:Down;t:a"
+    "overlay-holding|d:x;w:0.55"
+    "overlay-no|w:1.2;t:b"
+    "overlay-priority|t:y;k:Right;k:Right;k:Right"
+    "overlay-set|t:a"
+    "overlay-corner|t:e"
+  )
+else
 steps=(
   "overview|"
   "overview-boxes|t:b"
@@ -69,12 +93,13 @@ steps=(
   "filter|k:Escape;k:Escape;t:/;t:sleep"
   "filter-done|k:Return"
   "marks|k:Escape;k:Escape;k:Escape;t:/;t:deepwell;k:Return;t:j;k:space"
-  "kill-asked|k:Escape;k:Escape;k:Escape;t:/;t:hecate;k:Return;t:j;t:K;t:t"
+  "kill-asked|k:Escape;k:Escape;k:Escape;t:/;t:hecate-shell;k:Return;t:j;t:K;t:t"
   "sort-mem|k:Escape;k:Escape;k:Escape;t:M"
   "follow|t:F;t:j;t:j"
   "files|t:o"
   "help|t:~"
 )
+fi
 for s in "${steps[@]}"; do
   IFS='|' read -r name keys <<<"$s"
   if [[ $name =~ $FILTER ]]; then
@@ -85,4 +110,4 @@ for s in "${steps[@]}"; do
   kill -0 $APID 2>/dev/null || { echo "wisp exited after $name" | tee -a $OUT/steps.txt; break; }
 done
 grep -E "panicked|Protocol error|ERROR" $OUT/wisp.log $OUT/compositor.log | tail -5
-kill $APID $KPID $P1 $P2 2>/dev/null; sleep 0.5; kill $CPID
+kill $APID $KPID $P1 $P2 $P3 2>/dev/null; sleep 0.5; kill $CPID

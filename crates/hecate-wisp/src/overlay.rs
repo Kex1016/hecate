@@ -536,7 +536,10 @@ fn entry_row<'a, M: 'a>(e: &Entry, on: bool) -> Element<'a, M> {
     let line = row![
         code(name),
         Space::new().width(Length::Fill),
-        code(vec![seg(fmt::pad_left(&fmt::share(e.cpu), 6), fmt::tone(e.cpu))]),
+        code(vec![seg(
+            fmt::pad_left(&format!("{:.0}%", e.cpu * 100.), 6),
+            fmt::tone(e.cpu)
+        )]),
         code(vec![seg(fmt::pad_left(&fmt::kib(e.rss), 8), Ink::Text)]),
     ]
     .spacing(16.)
@@ -607,10 +610,7 @@ pub fn view<'a, M: 'a>(
     let open = o.is_open();
     let mut head = Row::new().align_y(Alignment::Center);
     head = head.push(code(if open {
-        vec![
-            seg("wisp", Ink::Text),
-            seg(" · the game keeps running", Ink::Muted),
-        ]
+        vec![seg("the game keeps running", Ink::Muted)]
     } else {
         vec![seg("wisp", Ink::Muted)]
     }));
