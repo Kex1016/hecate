@@ -215,6 +215,12 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.hecate.window_for_surface(surface.wl_surface()) {
+            self.recentre_on_parent(&window);
+        }
+    }
+
     fn title_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.hecate.window_for_surface(surface.wl_surface()) {
             self.apply_window_rules(&window, false);

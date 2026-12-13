@@ -195,6 +195,8 @@ pub enum Message {
     PasteText(Option<String>),
     /// The shell's pad route: gamepad mode reached the window (or left), a pad command, View.
     Route(haiiro_iced::pad::route::Routed),
+    /// The file chooser's buttons and rows (`--portal`).
+    Portal(crate::portal::update::Msg),
 }
 
 /// A short line on the status bar that fades after a while.
@@ -346,12 +348,14 @@ pub struct App {
     pub connect_hints: Vec<hints::Hint>,
     /// Open the spot once the current folder is listed (`ShowItemProperties`).
     pub pending_spot: bool,
+    /// Satchel as the portal's file chooser (`--portal`, F3).
+    pub chooser: Option<crate::portal::Chooser>,
 }
 
 const CONFIG_FILE: &str = "hecate-satchel.toml";
 
 impl App {
-    pub fn new(start: Start) -> (App, Task<Message>) {
+    pub fn new(start: Start, chooser: Option<crate::portal::Chooser>) -> (App, Task<Message>) {
         let dirs = Dirs::from_env();
         let loaded = Config::load(&dirs.satchel_config().join(CONFIG_FILE));
         let cfg = loaded.config;
@@ -508,6 +512,7 @@ impl App {
             goto_keys: Vec::new(),
             connect_saved: Vec::new(),
             connect_hints: Vec::new(),
+            chooser,
         };
         crate::dbus::udisks::run(crate::dbus::udisks::Op::List);
         if start.single_instance {
@@ -538,6 +543,9 @@ impl App {
     }
 
     pub fn title(&self) -> String {
+        if let Some(c) = &self.chooser {
+            return c.ask.window_title();
+        }
         format!("satchel: {}", fmt::tilde(&archive::display(&self.tab().cwd)))
     }
 
@@ -579,6 +587,16 @@ impl App {
                     text: text.map(|t| t.to_string()),
                     repeat,
                 }),
+                iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                    key,
+                    modified_key,
+                    modifiers,
+                    ..
+                }) => hecate_scribe::widget::keys::from_iced(&key, &modified_key, modifiers)
+                    .map(|k| Message::Portal(crate::portal::update::Msg::KeyUp(k.code))),
+                iced::Event::Window(window::Event::Focused) => {
+                    Some(Message::Portal(crate::portal::update::Msg::Focused))
+                }
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
                 iced::Event::Window(window::Event::Resized(s)) => Some(Message::Resized(s)),
                 iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
@@ -624,10 +642,17 @@ fn task_note(ev: TaskEvent) -> TaskNote {
     }
 }
 
-/// Runs the window.
-pub fn run(start: Start) -> iced::Result {
+/// Runs the window (`chooser`: as the portal's file chooser, a smaller dialog).
+pub fn run(start: Start, chooser: Option<crate::portal::Chooser>) -> iced::Result {
+    let dialog = chooser.is_some();
+    let size = if dialog {
+        Size::new(1100., 640.)
+    } else {
+        Size::new(1280., 800.)
+    };
+    let chooser = std::sync::Mutex::new(chooser);
     haiiro_iced::app(iced::application(
-        move || App::new(start.clone()),
+        move || App::new(start.clone(), chooser.lock().ok().and_then(|mut c| c.take())),
         App::update,
         App::view,
     ))
@@ -639,13 +664,18 @@ pub fn run(start: Start) -> iced::Result {
         text_color: haiiro_iced::Ink::Text.color(),
     })
     .window(window::Settings {
-        size: Size::new(1280., 800.),
+        size,
         min_size: Some(Size::new(480., 240.)),
         transparent: true,
         decorations: false,
         exit_on_close_request: false,
         platform_specific: window::settings::PlatformSpecific {
-            application_id: "hecate-satchel".into(),
+            application_id: if dialog {
+                "hecate-satchel-chooser"
+            } else {
+                "hecate-satchel"
+            }
+            .into(),
             ..Default::default()
         },
         ..Default::default()

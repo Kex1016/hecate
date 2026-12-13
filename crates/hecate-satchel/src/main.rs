@@ -6,6 +6,7 @@
 mod dbus;
 mod dnd;
 mod pad;
+mod portal;
 mod preview;
 mod ui;
 
@@ -18,6 +19,8 @@ session left its tabs, else at home. A running Satchel opens PATH in a new tab i
 
   --chooser-file FILE  opening files writes their paths to FILE, one per line, and quits
   --cwd-file FILE      the last folder is written to FILE on quit (Q quits without it)
+  --portal             the file chooser Crossroads starts (FileChooser portal): the question
+                       on stdin, the answer on stdout; nothing else on the line
   --new-window         a window of its own, not a tab of the running Satchel
   -h, --help           this text
   -V, --version        the version
@@ -115,6 +118,10 @@ fn main() -> std::process::ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // the chooser is a whole command line of its own: no single instance, no session
+    if args.len() == 1 && args[0] == "--portal" {
+        return portal_main();
+    }
     let args = match Args::parse(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -146,13 +153,48 @@ fn main() -> std::process::ExitCode {
         }
     }
     start.single_instance = !args.own_process();
-    match ui::run(start) {
+    match ui::run(start, None) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hecate-satchel: {e}");
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// `--portal`: the question on stdin, one answer line on stdout (`portal`). Nothing is
+/// printed when the window can't open, so Crossroads hands the call to GTK.
+fn portal_main() -> std::process::ExitCode {
+    let ask = match portal::Ask::read(std::io::stdin().lock()) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("hecate-satchel --portal: {e}");
+            portal::send(&portal::refusal(2));
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let dirs = hecate_satchel::core::config::Dirs::from_env();
+    let start = portal_start(&ask, &dirs.home);
+    let places = portal::places::load(&dirs);
+    match ui::run(start, Some(portal::Chooser::new(ask, places))) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hecate-satchel --portal: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Where the chooser starts: the file being saved again (the cursor on it), the folder
+/// Crossroads chose, else home.
+fn portal_start(ask: &portal::Ask, home: &Path) -> ui::Start {
+    if ask.kind == portal::Kind::Save
+        && let Some(file) = hecate_satchel::core::open::uri::uri_to_path(&ask.file)
+        && let Some(dir) = file.parent().filter(|d| d.is_dir())
+    {
+        return ui::Start::at(dir.to_path_buf(), file.file_name().map(|n| n.to_os_string()));
+    }
+    ui::Start::at(ask.start_folder().unwrap_or_else(|| home.to_path_buf()), None)
 }
 
 #[cfg(test)]

@@ -97,6 +97,8 @@ pub struct Marks {
     pub yanked: bool,
     pub cut: bool,
     pub visual: bool,
+    /// Greyed out: a file in the file chooser's folder mode.
+    pub dimmed: bool,
 }
 
 /// The list widget. Build it with [`list`].
@@ -509,7 +511,7 @@ impl<'a, M> List<'a, M> {
             }
             x += 22.;
         }
-        let dim = marks.cut;
+        let dim = marks.cut || marks.dimmed;
         icons::paint(
             r,
             row.icon,

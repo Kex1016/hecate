@@ -411,6 +411,7 @@ impl App {
                 self.tab_mut().selected.clear();
             }
             ConfirmFor::Quit => return self.quit(true),
+            ConfirmFor::Replace(p) => return self.chooser_replace(p),
             ConfirmFor::DesktopFile(p) => {
                 if let Some(o) = self.opener.clone() {
                     match o.launch_desktop_file(&p) {
@@ -544,6 +545,9 @@ impl App {
 
     /// `o` / Enter (`interactive`: `O`, pick the app).
     pub fn open(&mut self, interactive: bool) -> Task<Message> {
+        if !interactive && let Some(t) = self.chooser_open() {
+            return t;
+        }
         let locs = self.targets();
         let Some(first) = locs.first().cloned() else {
             return Task::none();

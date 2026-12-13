@@ -37,9 +37,11 @@ fn rule<'a>(vertical: bool) -> Element<'a, Message> {
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let body = self.body_view();
-        let bottom: Element<'_, Message> = match &self.prompt {
-            Some(p) => column![prompt::rule(), prompt::view(p)].into(),
-            None => self.status_view(),
+        let bottom: Element<'_, Message> = match (&self.prompt, self.chooser_view()) {
+            (Some(p), Some(c)) => column![prompt::rule(), prompt::view(p), c].into(),
+            (Some(p), None) => column![prompt::rule(), prompt::view(p)].into(),
+            (None, Some(c)) => c,
+            (None, None) => self.status_view(),
         };
         let root: Element<'_, Message> = column![self.header_view(), body, bottom].into();
         let root = match &self.menu {
@@ -130,14 +132,22 @@ impl App {
         let cut = self.yank.as_ref().is_some_and(|y| y.cut);
         let any = !t.selected.is_empty() || !visual.is_empty();
         let sel = &t.selected;
+        // The file chooser's folder mode greys files out.
+        let folders_only = self.chooser.as_ref().is_some_and(|c| c.ask.folders());
+        let current = self.current();
         (
             move |l: &Loc| {
                 let in_visual = visual.contains(l);
+                let dimmed = folders_only
+                    && l.name()
+                        .and_then(|n| current.and_then(|f| f.row(f.index_of(&n.to_os_string())?)))
+                        .is_some_and(|r| !r.is_dir());
                 Marks {
                     selected: (sel.contains(l) && !(unset && in_visual)) || (in_visual && !unset),
                     yanked: yanked.contains(l) && !cut,
                     cut: yanked.contains(l) && cut,
                     visual: in_visual,
+                    dimmed,
                 }
             },
             any,
@@ -168,6 +178,7 @@ impl App {
         let t = self.tab();
         let on = move |m| Message::List(col, m);
         match col {
+            Col::Parent if self.chooser.is_some() => self.places_view(),
             Col::Parent => {
                 let parent = self.parent_loc();
                 let f = parent.as_ref().and_then(|p| self.folders.get(p));

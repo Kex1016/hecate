@@ -24,6 +24,7 @@ hecate-scribe = { path = "../hecate-scribe" }
 hecate-scry = { path = "../hecate-scry" }
 hecate-mpv = { path = "../hecate-mpv" }
 wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 futures = "0.3"
 unicode-width = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

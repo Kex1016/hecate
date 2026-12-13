@@ -307,6 +307,8 @@ pub enum ConfirmFor {
     EmptyTrash,
     /// A job the user can't do: through the admin helper, after a password.
     AsRoot(Box<crate::dbus::admin::AdminOp>),
+    /// The file chooser saves over this file.
+    Replace(PathBuf),
 }
 
 /// What a pick list picks for.

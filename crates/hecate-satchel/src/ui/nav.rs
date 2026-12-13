@@ -29,9 +29,11 @@ const KEEP: usize = 48;
 impl App {
     /// The area of the columns.
     pub fn body(&self) -> Rectangle {
-        let bottom = match &self.prompt {
-            Some(p) => p.lines() as f32 * 24. + 1.,
-            None => STATUS,
+        let bottom = match (&self.prompt, &self.chooser) {
+            (Some(p), Some(c)) => p.lines() as f32 * 24. + 1. + c.height(),
+            (Some(p), None) => p.lines() as f32 * 24. + 1.,
+            (None, Some(c)) => c.height(),
+            (None, None) => STATUS,
         };
         Rectangle::new(
             haiiro_iced::iced::Point::new(0., HEADER),
@@ -47,6 +49,9 @@ impl App {
     /// The columns' rectangles, by the ratio (a zero hides a column), 1px rules between them.
     pub fn columns(&self) -> Vec<(Col, Rectangle)> {
         let b = self.body();
+        if self.chooser.is_some() {
+            return self.chooser_columns(b);
+        }
         let r = self.cfg.mgr.ratio;
         let cols = [
             (Col::Parent, r[0]),
@@ -129,6 +134,7 @@ impl App {
                 remote: false,
             });
         let mut f = Folder::new(loc.clone(), self.view_for(loc), caps);
+        f.pick = self.chooser_pick();
         f.handle = Some(self.list(loc));
         self.folders.insert(loc.clone(), f);
     }
