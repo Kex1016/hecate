@@ -4,13 +4,13 @@
 # Run it inside the dev shell. Needs on PATH or as variables: SWAY (sway-unwrapped's sway),
 # grim, wtype, magick; VK_ICD_FILENAMES for lavapipe and vulkan-loader on LD_LIBRARY_PATH;
 # HAIIRO_FONTS_DIR; PY, a python with pywayland, and VPGEN for vpointer.py (see there).
-# Build first: cargo build -p hecate-satchel.
+# Build first: cargo build -p hecate-satchel, or point SATCHEL at a built binary.
 # Headless sway has no input devices. Every wtype run adds a keyboard and takes it away again,
 # and a client only binds the keyboard once the seat says it has one, so the first keys of a run
 # are lost: a wtype that sleeps for the whole run keeps a keyboard on the seat.
 set -u
 OUT=$(realpath -m ${1:?out dir}); FILTER=${2:-.}
-HERE=$(dirname $(realpath $0)); BIN=$HERE/../../../target/${PROFILE:-debug}/hecate-satchel
+HERE=$(dirname $(realpath $0)); BIN=${SATCHEL:-$HERE/../../../target/${PROFILE:-debug}/hecate-satchel}
 mkdir -p $OUT; rm -f $OUT/*.png $OUT/steps.txt
 RT=$(mktemp -d /tmp/satchel-rt.XXXX); chmod 700 $RT
 export XDG_RUNTIME_DIR=$RT
