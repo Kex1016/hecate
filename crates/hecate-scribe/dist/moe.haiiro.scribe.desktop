@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Scribe
+GenericName=Text Editor
+Comment=Edit text and config files, with the file manager's keys
+Icon=moe.haiiro.scribe
+Exec=hecate-scribe %F
+Terminal=false
+StartupWMClass=moe.haiiro.scribe
+Categories=Utility;TextEditor;
+Keywords=text;editor;config;toml;nix;
+MimeType=text/plain;text/x-log;text/markdown;text/x-csrc;text/x-chdr;text/x-c++src;text/x-python;text/x-shellscript;application/x-shellscript;text/x-rust;text/x-nix;text/x-lua;text/css;text/csv;text/x-ini;application/toml;application/json;application/x-yaml;application/yaml;application/xml;text/xml;application/x-desktop;text/x-systemd-unit;text/x-patch;text/x-diff;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New draft
+Exec=hecate-scribe

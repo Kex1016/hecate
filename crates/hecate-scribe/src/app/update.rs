@@ -132,7 +132,9 @@ impl App {
                 }
             }
             "goto-line" => {
-                self.prompt = Some(Prompt::Goto { line: Line::default() });
+                self.prompt = Some(Prompt::Goto {
+                    line: Line::default(),
+                });
                 Task::none()
             }
             "help" => {
@@ -197,7 +199,9 @@ impl App {
                 self.goto_error();
                 Task::none()
             }
-            Bar::LeaveSave | Bar::LeaveDiscard | Bar::Overwrite | Bar::Reload | Bar::Stay => self.answer(b, true),
+            Bar::LeaveSave | Bar::LeaveDiscard | Bar::Overwrite | Bar::Reload | Bar::Stay => {
+                self.answer(b, true)
+            }
             Bar::ReplaceOne | Bar::ReplaceAll | Bar::Skip => {
                 let k = match b {
                     Bar::ReplaceOne => Key::new(KeyCode::Enter, Default::default()),
@@ -296,7 +300,11 @@ impl App {
             self.preview = None;
         } else {
             e.set_find(query);
-            self.preview = if replacing { e.replace_preview(&template) } else { None };
+            self.preview = if replacing {
+                e.replace_preview(&template)
+            } else {
+                None
+            };
         }
         Task::none()
     }
@@ -339,7 +347,9 @@ impl App {
             KeyCode::PageDown | KeyCode::Char('d') if k.code == KeyCode::PageDown || k.mods.ctrl => {
                 *h = (*h + 15).min(n.saturating_sub(1))
             }
-            KeyCode::PageUp | KeyCode::Char('u') if k.code == KeyCode::PageUp || k.mods.ctrl => *h = h.saturating_sub(15),
+            KeyCode::PageUp | KeyCode::Char('u') if k.code == KeyCode::PageUp || k.mods.ctrl => {
+                *h = h.saturating_sub(15)
+            }
             _ => {}
         }
         Task::none()
@@ -601,11 +611,17 @@ impl App {
             }
             Cmd::Close { force } => self.close(i, force),
             Cmd::QuitAll { force } => self.quit(force),
-            Cmd::Edit { path: None, force: true } => {
+            Cmd::Edit {
+                path: None,
+                force: true,
+            } => {
                 self.reload(i);
                 Task::none()
             }
-            Cmd::Edit { path: None, force: false } => {
+            Cmd::Edit {
+                path: None,
+                force: false,
+            } => {
                 self.prompt = Some(Prompt::command("e "));
                 Task::none()
             }
@@ -688,14 +704,20 @@ impl App {
             SetOpt::ReadOnly(on) => {
                 if on {
                     if !t.editor.document().is_read_only() {
-                        t.editor.set_read_only(Some("read-only (:set noro lifts it)".into()));
+                        t.editor
+                            .set_read_only(Some("read-only (:set noro lifts it)".into()));
                         t.held = true;
                     }
                 } else if t.held {
                     t.editor.set_read_only(None);
                     t.held = false;
                 } else if t.editor.document().is_read_only() {
-                    let why = t.editor.document().read_only().map(|r| r.to_string()).unwrap_or_default();
+                    let why = t
+                        .editor
+                        .document()
+                        .read_only()
+                        .map(|r| r.to_string())
+                        .unwrap_or_default();
                     self.say(format!("stays read-only: {why}"), true);
                 }
                 return;
@@ -711,18 +733,32 @@ impl App {
                 self.tab_mut().editor.scroll_by(rows);
                 Task::none()
             }
-            pad::Action::NextMatch => self.tab_mut().editor.run_text("find-next").task.map(Message::Scribe),
+            pad::Action::NextMatch => self
+                .tab_mut()
+                .editor
+                .run_text("find-next")
+                .task
+                .map(Message::Scribe),
             pad::Action::Find => {
                 self.prompt = Some(Prompt::Find(Find::new(false)));
                 Task::none()
             }
-            pad::Action::CopyLine => self.tab_mut().editor.run_text("yank --line").task.map(Message::Scribe),
+            pad::Action::CopyLine => self
+                .tab_mut()
+                .editor
+                .run_text("yank --line")
+                .task
+                .map(Message::Scribe),
             pad::Action::EditHere => {
                 if self.tab().editor.document().is_read_only() {
                     self.say("read-only here", false);
                     return Task::none();
                 }
-                self.tab_mut().editor.run_text("insert --eol").task.map(Message::Scribe)
+                self.tab_mut()
+                    .editor
+                    .run_text("insert --eol")
+                    .task
+                    .map(Message::Scribe)
             }
             pad::Action::Tab(d) => {
                 self.switch(d as i64, true);
@@ -742,13 +778,9 @@ pub fn complete(text: &str, cwd: &std::path::Path, home: &std::path::Path) -> Op
             .map(|(n, _)| *n)
             .filter(|n| n.starts_with(text))
             .collect();
-        return common(&hits).filter(|c| c.len() > text.len()).map(|c| {
-            if hits.len() == 1 {
-                format!("{c} ")
-            } else {
-                c
-            }
-        });
+        return common(&hits)
+            .filter(|c| c.len() > text.len())
+            .map(|c| if hits.len() == 1 { format!("{c} ") } else { c });
     };
     if !["e", "edit", "w", "write", "tabe", "tabnew", "tabedit", "w!"].contains(&cmd) {
         return None;
@@ -809,7 +841,10 @@ mod tests {
         std::fs::write(d.path().join("flake.lock"), "").unwrap();
         assert_eq!(complete("tabn", d.path(), d.path()).as_deref(), Some("tabnew "));
         assert_eq!(complete("e fl", d.path(), d.path()).as_deref(), Some("e flake."));
-        assert_eq!(complete("e mo", d.path(), d.path()).as_deref(), Some("e modules/"));
+        assert_eq!(
+            complete("e mo", d.path(), d.path()).as_deref(),
+            Some("e modules/")
+        );
         assert_eq!(complete("set w", d.path(), d.path()), None);
     }
 }

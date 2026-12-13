@@ -93,7 +93,10 @@ impl App {
                     self.tabs.push(t);
                     self.active = self.tabs.len() - 1;
                     if !path.exists() {
-                        self.say(format!("{}: a new file, made when you save", self.tab().shown(&self.home)), false);
+                        self.say(
+                            format!("{}: a new file, made when you save", self.tab().shown(&self.home)),
+                            false,
+                        );
                     } else if let Some(n) = note
                         && self.tab().store.is_none()
                     {
@@ -112,7 +115,9 @@ impl App {
             }
         }
         if let Some((line, col)) = at {
-            self.tab_mut().editor.goto(line.saturating_sub(1), col.saturating_sub(1));
+            self.tab_mut()
+                .editor
+                .goto(line.saturating_sub(1), col.saturating_sub(1));
         }
     }
 
@@ -174,7 +179,10 @@ impl App {
             }
             return match save::save(&target, &bytes, None, false) {
                 Ok(_) => {
-                    self.say(format!("saved a copy as {}", super::tab::tilde(&target, &self.home)), false);
+                    self.say(
+                        format!("saved a copy as {}", super::tab::tilde(&target, &self.home)),
+                        false,
+                    );
                     Task::none()
                 }
                 Err(e) => {
@@ -296,7 +304,10 @@ impl App {
         }
         self.saving.push(id);
         let rev = tab.editor.document().rev();
-        self.say(format!("saving {} as root: answer the password prompt", tab.label()), false);
+        self.say(
+            format!("saving {} as root: answer the password prompt", tab.label()),
+            false,
+        );
         background(
             move || helper::client::save_as_root(&real_str, &bytes, expect),
             move |result| Message::RootSaved {
@@ -413,7 +424,11 @@ impl App {
     /// `g e`: to the line the last check marked.
     pub fn goto_error(&mut self) {
         let t = self.tab_mut();
-        match t.check.as_ref().and_then(|r| r.line.map(|l| (l, r.col.unwrap_or(0)))) {
+        match t
+            .check
+            .as_ref()
+            .and_then(|r| r.line.map(|l| (l, r.col.unwrap_or(0))))
+        {
             Some((l, c)) => {
                 let len = t.editor.document().line_len(l);
                 t.editor.goto(l, c.min(len));
@@ -449,13 +464,10 @@ impl App {
             return Task::none();
         }
         self.say(format!("looking for {option} in {}", root.display()), false);
-        background(
-            move || origin::find_option(&root, &option),
-            {
-                let option = w.option().to_string();
-                move |found| Message::Found { option, found }
-            },
-        )
+        background(move || origin::find_option(&root, &option), {
+            let option = w.option().to_string();
+            move |found| Message::Found { option, found }
+        })
     }
 
     pub fn found(&mut self, option: String, found: Option<origin::Found>) {
@@ -515,7 +527,10 @@ impl App {
                 self.active = i;
                 self.then = None;
                 self.prompt = Some(Prompt::command("w "));
-                self.say(format!("{} needs a name first: :w <path>", self.tabs[i].label()), true);
+                self.say(
+                    format!("{} needs a name first: :w <path>", self.tabs[i].label()),
+                    true,
+                );
                 return Task::batch(tasks);
             }
             let root = matches!(self.tabs[i].access, Access::RootOnly { .. });
@@ -590,8 +605,14 @@ mod tests {
         assert_eq!(expand("~/a/../b", cwd, home), PathBuf::from("/home/u/b"));
         assert_eq!(expand("./x", cwd, home), PathBuf::from("/w/x"));
         assert_eq!(expand("/etc/hosts", cwd, home), PathBuf::from("/etc/hosts"));
-        assert_eq!(split_line("/no/such/file.rs:12"), ("/no/such/file.rs".into(), Some((12, 1))));
-        assert_eq!(split_line("/no/such/file.rs:12:5"), ("/no/such/file.rs".into(), Some((12, 5))));
+        assert_eq!(
+            split_line("/no/such/file.rs:12"),
+            ("/no/such/file.rs".into(), Some((12, 1)))
+        );
+        assert_eq!(
+            split_line("/no/such/file.rs:12:5"),
+            ("/no/such/file.rs".into(), Some((12, 5)))
+        );
         assert_eq!(split_line("/no/such/file.rs"), ("/no/such/file.rs".into(), None));
         assert_eq!(split_line("a:b:3"), ("a:b".into(), Some((3, 1))));
     }

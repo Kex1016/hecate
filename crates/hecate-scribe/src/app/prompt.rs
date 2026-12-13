@@ -37,7 +37,10 @@ impl Line {
     }
 
     fn next(&self, at: usize) -> usize {
-        self.text[at..].chars().next().map_or(self.text.len(), |c| at + c.len_utf8())
+        self.text[at..]
+            .chars()
+            .next()
+            .map_or(self.text.len(), |c| at + c.len_utf8())
     }
 
     pub fn left(&mut self) {
@@ -165,9 +168,14 @@ pub enum After {
 #[derive(Clone, Debug)]
 pub enum Prompt {
     /// `:`.
-    Command { line: Line, history: Option<usize> },
+    Command {
+        line: Line,
+        history: Option<usize>,
+    },
     /// `g l`, Ctrl+G.
-    Goto { line: Line },
+    Goto {
+        line: Line,
+    },
     Find(Find),
     /// Tabs with changes would be lost: `s` saves them, `d` leaves them, Esc stays.
     Leave {
@@ -178,7 +186,11 @@ pub enum Prompt {
     },
     /// The file changed on disk since it was opened: `y` saves over it, `r` reads it again,
     /// Esc keeps the text unsaved.
-    Changed { tab: usize, root: bool, armed: Instant },
+    Changed {
+        tab: usize,
+        root: bool,
+        armed: Instant,
+    },
 }
 
 impl Prompt {

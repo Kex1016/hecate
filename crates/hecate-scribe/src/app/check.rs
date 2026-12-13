@@ -189,9 +189,17 @@ pub fn parse_nix_error(stderr: &str) -> Report {
             // Newer Nix puts the words on the next line.
             let mut lines = s.lines().map(str::trim).skip_while(|l| !l.starts_with("error:"));
             lines.next();
-            lines.find(|l| !l.is_empty() && !l.starts_with("at ")).map(str::to_string)
+            lines
+                .find(|l| !l.is_empty() && !l.starts_with("at "))
+                .map(str::to_string)
         })
-        .unwrap_or_else(|| s.lines().next().unwrap_or("nix could not parse it").trim().to_string());
+        .unwrap_or_else(|| {
+            s.lines()
+                .next()
+                .unwrap_or("nix could not parse it")
+                .trim()
+                .to_string()
+        });
     let re = regex::Regex::new(r"«stdin»:(\d+):(\d+)").expect("valid");
     let (line, col) = re
         .captures(&s)
@@ -252,7 +260,10 @@ pub fn parse_hecate_error(stderr: &str, file: &str) -> Report {
 
 fn hecate(text: &str) -> Option<Report> {
     if let Some(r) = toml(text) {
-        return Some(Report { kind: Kind::Hecate, ..r });
+        return Some(Report {
+            kind: Kind::Hecate,
+            ..r
+        });
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
@@ -310,7 +321,10 @@ mod tests {
             Some(Kind::Hecate)
         );
         assert_eq!(kind_for(Some(Path::new("/a/b.yml")), "", cfg), Some(Kind::Yaml));
-        assert_eq!(kind_for(Some(Path::new("/a/flake.lock")), "", cfg), Some(Kind::Json));
+        assert_eq!(
+            kind_for(Some(Path::new("/a/flake.lock")), "", cfg),
+            Some(Kind::Json)
+        );
         assert_eq!(kind_for(Some(Path::new("/a/x")), "Nix", cfg), Some(Kind::Nix));
         assert_eq!(kind_for(None, "Rust", cfg), None);
     }

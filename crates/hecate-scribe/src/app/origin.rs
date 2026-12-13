@@ -57,9 +57,7 @@ impl Store {
 }
 
 /// Files whose writer is known by name: the option that sets them, not the raw link.
-const KNOWN: &[(&str, &str)] = &[
-    ("hecate/config.toml", "wayland.windowManager.hecate.settings"),
-];
+const KNOWN: &[(&str, &str)] = &[("hecate/config.toml", "wayland.windowManager.hecate.settings")];
 
 /// Whether `path` resolves into the store, and who put it there. `home` and `config` are
 /// `$HOME` and `$XDG_CONFIG_HOME`.
@@ -170,7 +168,10 @@ pub fn find_option(root: &Path, option: &str) -> Option<Found> {
         .collect();
     for needle in needles(option) {
         for (f, t) in &texts {
-            if let Some(line) = t.lines().position(|l| l.contains(&needle) && !l.trim_start().starts_with('#')) {
+            if let Some(line) = t
+                .lines()
+                .position(|l| l.contains(&needle) && !l.trim_start().starts_with('#'))
+            {
                 return Some(Found {
                     file: f.clone(),
                     line,
@@ -264,6 +265,9 @@ mod tests {
         );
         symlink(&any, config.join("other.conf")).unwrap();
         let s = store(&config.join("other.conf"), home, &config).unwrap();
-        assert_eq!(s.writer, None, "a link straight into the store says nothing about who");
+        assert_eq!(
+            s.writer, None,
+            "a link straight into the store says nothing about who"
+        );
     }
 }

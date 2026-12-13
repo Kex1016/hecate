@@ -146,7 +146,9 @@ pub struct App {
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The user's keymap files, read like Satchel's (`$XDG_CONFIG_HOME/hecate-satchel/keymap.toml`,
@@ -245,7 +247,11 @@ impl App {
 
     pub fn title(&self) -> String {
         let t = self.tab();
-        let changed = if t.unsaved() && t.path.is_some() { " [+]" } else { "" };
+        let changed = if t.unsaved() && t.path.is_some() {
+            " [+]"
+        } else {
+            ""
+        };
         format!("scribe: {}{changed}", t.shown(&self.home))
     }
 
@@ -269,11 +275,9 @@ impl App {
             iced::Event::Window(window::Event::Resized(s)) => Some(Message::Resized(s)),
             _ => None,
         })];
-        let questions = matches!(
-            self.prompt,
-            Some(Prompt::Leave { .. }) | Some(Prompt::Changed { .. })
-        );
-        if self.notice.is_some() || questions {
+        // A question redraws until it is armed (its buttons light up then), not after.
+        let arming = self.prompt.as_ref().is_some_and(|p| !p.armed(Instant::now()));
+        if self.notice.is_some() || arming {
             subs.push(iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick));
         }
         Subscription::batch(subs)
@@ -282,29 +286,30 @@ impl App {
 
 /// Runs the window.
 pub fn run(start: Start) -> iced::Result {
-    haiiro_iced::app(iced::application(
-        move || App::new(start.clone()),
-        App::update,
-        App::view,
-    ))
-    .subscription(App::subscription)
-    .title(App::title)
-    .theme(|_: &App| haiiro_iced::theme())
-    .style(|_, _| iced::theme::Style {
-        background_color: iced::Color::TRANSPARENT,
-        text_color: haiiro_iced::Ink::Text.color(),
-    })
-    .window(window::Settings {
-        size: Size::new(1280., 800.),
-        min_size: Some(Size::new(480., 240.)),
-        transparent: true,
-        decorations: false,
-        exit_on_close_request: false,
-        platform_specific: window::settings::PlatformSpecific {
-            application_id: "moe.haiiro.scribe".into(),
+    run_with(move || App::new(start.clone()))
+}
+
+/// Runs the window on an app built by `boot` (the screenshot scenes build theirs).
+pub fn run_with(boot: impl Fn() -> (App, Task<Message>) + 'static) -> iced::Result {
+    haiiro_iced::app(iced::application(boot, App::update, App::view))
+        .subscription(App::subscription)
+        .title(App::title)
+        .theme(|_: &App| haiiro_iced::theme())
+        .style(|_, _| iced::theme::Style {
+            background_color: iced::Color::TRANSPARENT,
+            text_color: haiiro_iced::Ink::Text.color(),
+        })
+        .window(window::Settings {
+            size: Size::new(1280., 800.),
+            min_size: Some(Size::new(480., 240.)),
+            transparent: true,
+            decorations: false,
+            exit_on_close_request: false,
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "moe.haiiro.scribe".into(),
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    })
-    .run()
+        })
+        .run()
 }

@@ -89,6 +89,13 @@
           inherit haiiro-fonts;
         };
         hecate-satchel-deps = hecate-satchel.cargoArtifacts;
+        # Scribe, the text editor, and its save-as-root helper (crates/hecate-scribe).
+        hecate-scribe = pkgs.callPackage ./nix/scribe.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-scribe-deps = hecate-scribe.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
@@ -161,6 +168,7 @@
           hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
           hecate-ocr = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-ocr;
           hecate-crossroads = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads;
+          hecate-scribe = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scribe;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).

@@ -2,10 +2,14 @@
 //! tabs at its right, the Nix store bar, the text, the root and check bars, the questions, the
 //! find prompt, and the status line (or the `:` line in its place).
 
-use haiiro_iced::iced::widget::{Column, Row as IRow, Space, column, container, mouse_area, row, stack, text};
+use haiiro_iced::iced::widget::{
+    Column, Row as IRow, Space, column, container, mouse_area, row, stack, text,
+};
 use haiiro_iced::iced::{self, Alignment, Background, Border, Element, Length, Padding};
+use haiiro_iced::text::Seg;
 use haiiro_iced::tokens::Ink;
-use haiiro_iced::{fonts, keycap, pad as kpad, rich, seg};
+use haiiro_iced::tokens::Role;
+use haiiro_iced::{fonts, keycap, pad as kpad, seg};
 
 use crate::widget::{self, Mode};
 
@@ -27,8 +31,32 @@ fn fill<'a>(content: impl Into<Element<'a, Message>>, ink: Ink) -> container::Co
     })
 }
 
+/// The kit's `rich` on one line: a bar or a status line never wraps (a long option name or path
+/// runs under the buttons and is clipped there).
+fn rich<'a, M: 'a>(segs: impl IntoIterator<Item = impl Into<Seg>>) -> Element<'a, M> {
+    use haiiro_iced::iced::advanced::text as core_text;
+    use haiiro_iced::iced::widget::{rich_text, span};
+    let role = Role::Body;
+    let spans: Vec<_> = segs
+        .into_iter()
+        .map(|s| {
+            let s: Seg = s.into();
+            span::<(), iced::Font>(s.text).color_maybe(s.ink.map(Ink::color))
+        })
+        .collect();
+    rich_text(spans)
+        .font(fonts::MONO)
+        .size(role.size())
+        .line_height(core_text::LineHeight::Absolute(iced::Pixels(role.line_box())))
+        .wrapping(core_text::Wrapping::None)
+        .into()
+}
+
 fn rule<'a>() -> Element<'a, Message> {
-    fill(Space::new(), Ink::InkHairline).width(Length::Fill).height(1.).into()
+    fill(Space::new(), Ink::InkHairline)
+        .width(Length::Fill)
+        .height(1.)
+        .into()
 }
 
 /// A bar's button: words and their key on a filled block.
@@ -49,7 +77,11 @@ fn button<'a>(label: &str, key: &str, ink: Ink, on: Bar) -> Element<'a, Message>
 }
 
 /// A bar under (or over) the text: a stripe in its ink, the words, buttons at the right.
-fn bar<'a>(stripe: Ink, words: Element<'a, Message>, buttons: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+fn bar<'a>(
+    stripe: Ink,
+    words: Element<'a, Message>,
+    buttons: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
     let mut right = IRow::new().spacing(8).align_y(Alignment::Center);
     for b in buttons {
         right = right.push(b);
@@ -63,7 +95,10 @@ fn bar<'a>(stripe: Ink, words: Element<'a, Message>, buttons: Vec<Element<'a, Me
                 .height(Length::Fill)
                 .align_y(Alignment::Center)
                 .clip(true),
-            container(right).padding(Padding::from([0., 8.])).height(Length::Fill).align_y(Alignment::Center),
+            container(right)
+                .padding(Padding::from([0., 8.]))
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
         ],
         Ink::HighlightLow,
     )
@@ -115,7 +150,11 @@ fn switch<'a>(name: &str, on: bool, b: Bar) -> Element<'a, Message> {
         .padding(Padding::from([1., 6.]))
         .style(move |_| container::Style {
             border: Border {
-                color: if on { Ink::Text.color() } else { Ink::InkMuted.color() },
+                color: if on {
+                    Ink::Text.color()
+                } else {
+                    Ink::InkMuted.color()
+                },
                 width: 1.,
                 radius: 0.0.into(),
             },
@@ -177,9 +216,16 @@ impl App {
             (None, Some(h)) => stack![editor, h].into(),
             (None, None) => editor,
         };
-        col = col.push(container(body).padding(Padding::from([4., 0.])).height(Length::Fill));
+        col = col.push(
+            container(body)
+                .padding(Padding::from([4., 0.]))
+                .height(Length::Fill),
+        );
         col = col.push(rule());
-        if let (Access::RootOnly { owner, mode }, None) = (&t.access, &t.store) {
+        // The find prompt takes the bottom (ScribeFind board: the status line still says who
+        // owns the file).
+        let finding = matches!(self.prompt, Some(Prompt::Find(_)));
+        if let (Access::RootOnly { owner, mode }, None, false) = (&t.access, &t.store, finding) {
             col = col.push(self.root_bar(owner, *mode));
         }
         if let Some(r) = &t.check {
@@ -248,9 +294,9 @@ impl App {
     fn store_bar(&self, t: &Tab) -> Option<Element<'_, Message>> {
         let store = t.store.as_ref()?;
         let what = if store.linked {
-            "this file is a link into the Nix store"
+            "a link into the Nix store"
         } else {
-            "this file is in the Nix store"
+            "in the Nix store"
         };
         let mut segs = vec![seg("read-only ", Ink::Gold), seg(format!("{what}  "), Ink::Text)];
         let mut buttons = Vec::new();
@@ -276,7 +322,7 @@ impl App {
                 if saving {
                     "waiting for the password prompt"
                 } else {
-                    "saving asks for your password; owner and mode stay as they are"
+                    "saving asks for your password once; owner and mode stay as they are"
                 },
                 Ink::Subtle,
             ),
@@ -358,7 +404,10 @@ impl App {
         };
         let status = self.tab().editor.status();
         let count = match (&status.find, self.tab().editor.find_error()) {
-            (_, Some(e)) => seg(format!("bad pattern: {}", e.lines().last().unwrap_or(e)), Ink::Love),
+            (_, Some(e)) => seg(
+                format!("bad pattern: {}", e.lines().last().unwrap_or(e)),
+                Ink::Love,
+            ),
             (Some((at, n)), None) if !f.find.text.is_empty() => seg(
                 format!("{} of {n}", at.map_or("-".to_string(), |i| i.to_string())),
                 Ink::Gold,
@@ -496,8 +545,13 @@ impl App {
             let pos = format!("line {} of {}", s.line, s.lines);
             left = vec![seg(format!("{}  ", s.syntax), Ink::Text), seg(pos, Ink::Subtle)];
             if let Some((at, n)) = &s.find {
+                let what = t
+                    .editor
+                    .find()
+                    .map(|f| format!("“{}” ", f.query().pattern))
+                    .unwrap_or_default();
                 left.push(seg(
-                    format!(" · {} of {n}", at.map_or("-".into(), |i| i.to_string())),
+                    format!(" · {what}{} of {n}", at.map_or("-".into(), |i| i.to_string())),
                     Ink::Subtle,
                 ));
             }
@@ -530,7 +584,10 @@ impl App {
         let mut c = Column::new().spacing(2);
         for (k, desc, active) in hints.into_iter().take(16) {
             let ink = if active { Ink::Text } else { Ink::Muted };
-            c = c.push(rich::<Message>([seg(format!("{k:>6}  "), Ink::Gold), seg(desc, ink)]));
+            c = c.push(rich::<Message>([
+                seg(format!("{k:>6}  "), Ink::Gold),
+                seg(desc, ink),
+            ]));
         }
         let boxed = fill(c, Ink::Overlay).padding(10).style(|_| container::Style {
             background: Some(Background::Color(Ink::Overlay.color())),
@@ -560,7 +617,10 @@ impl App {
         let mut c = Column::new().spacing(2);
         c = c.push(rich::<Message>([
             seg("keys ", Ink::Gold),
-            seg(format!("{} mode · j k scroll · esc closes", e.mode().short()), Ink::Muted),
+            seg(
+                format!("{} mode · j k scroll · esc closes", e.mode().short()),
+                Ink::Muted,
+            ),
         ]));
         for h in entries.iter().skip(at).take(rows) {
             let (ink, extra) = match &h.state {
@@ -573,15 +633,18 @@ impl App {
                 seg(extra, Ink::Muted),
             ]));
         }
-        let boxed = container(c).padding(12).width(Length::Fixed(640.)).style(|_| container::Style {
-            background: Some(Background::Color(Ink::Overlay.color())),
-            border: Border {
-                color: Ink::Pine.color(),
-                width: 1.,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        });
+        let boxed = container(c)
+            .padding(12)
+            .width(Length::Fixed(640.))
+            .style(|_| container::Style {
+                background: Some(Background::Color(Ink::Overlay.color())),
+                border: Border {
+                    color: Ink::Pine.color(),
+                    width: 1.,
+                    radius: 0.0.into(),
+                },
+                ..container::Style::default()
+            });
         container(boxed)
             .width(Length::Fill)
             .height(Length::Fill)

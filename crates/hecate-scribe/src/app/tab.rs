@@ -16,7 +16,10 @@ use super::save::{self, OnDisk};
 pub enum Access {
     Writable,
     /// The user can't write it (or its folder, for a new file): the "save as root" bar.
-    RootOnly { owner: String, mode: Option<u32> },
+    RootOnly {
+        owner: String,
+        mode: Option<u32>,
+    },
 }
 
 pub struct Tab {
@@ -39,7 +42,10 @@ pub struct Tab {
 #[derive(Debug)]
 pub enum Refusal {
     /// Shown instead as a read-only tab with the hex dump.
-    Binary { size: u64, hex: String },
+    Binary {
+        size: u64,
+        hex: String,
+    },
     Other(String),
 }
 
@@ -53,7 +59,9 @@ fn owner_name(uid: u32) -> String {
         if pw.is_null() || (*pw).pw_name.is_null() {
             return uid.to_string();
         }
-        std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned()
+        std::ffi::CStr::from_ptr((*pw).pw_name)
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -154,7 +162,9 @@ impl Tab {
                 .or_else(|| path.parent().and_then(|p| std::fs::metadata(p).ok()));
             use std::os::unix::fs::MetadataExt;
             Access::RootOnly {
-                owner: meta.as_ref().map_or_else(|| "root".into(), |m| owner_name(m.uid())),
+                owner: meta
+                    .as_ref()
+                    .map_or_else(|| "root".into(), |m| owner_name(m.uid())),
                 mode: self.disk.map(|d| d.mode),
             }
         };

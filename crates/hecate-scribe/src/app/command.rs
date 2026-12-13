@@ -9,19 +9,29 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cmd {
     /// `w [path]`: save, or save a copy at `path`. `root`: `w!`, through the helper.
-    Write { path: Option<String>, root: bool },
+    Write {
+        path: Option<String>,
+        root: bool,
+    },
     /// `wq`, `x`: save, then close the tab.
     WriteQuit,
     /// `wa`: save every changed tab.
     WriteAll,
     /// `q`, `tabc`: close the tab (asks when it has changes, unless `force`).
-    Close { force: bool },
+    Close {
+        force: bool,
+    },
     /// `qa`: quit (asks about changed tabs, unless `force`).
-    QuitAll { force: bool },
+    QuitAll {
+        force: bool,
+    },
     /// `wqa`, `xa`: save every changed tab and quit.
     WriteQuitAll,
     /// `e <file>`: open a file in a new tab (or go to its tab). `e!`: read this one again.
-    Edit { path: Option<String>, force: bool },
+    Edit {
+        path: Option<String>,
+        force: bool,
+    },
     /// `tabnew [file]`, `tabe [file]`: a new tab, empty or with a file.
     TabNew(Option<String>),
     TabNext,
@@ -274,7 +284,10 @@ mod tests {
             }
         );
         assert_eq!(parse("tabnew").unwrap(), Cmd::TabNew(None));
-        assert_eq!(parse("tabe a b.txt").unwrap(), Cmd::TabNew(Some("a b.txt".into())));
+        assert_eq!(
+            parse("tabe a b.txt").unwrap(),
+            Cmd::TabNew(Some("a b.txt".into()))
+        );
         assert_eq!(parse("tabn").unwrap(), Cmd::TabNext);
     }
 

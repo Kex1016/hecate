@@ -48,7 +48,7 @@ pub fn action(cmd: &Cmd) -> Option<Action> {
     })
 }
 
-/// The hint strip under the text.
+/// The hint strip under the text (the header draws LB/RB beside the tabs).
 pub fn hints() -> Actions {
     Actions::new()
         .moves("scroll")
@@ -57,7 +57,6 @@ pub fn hints() -> Actions {
         .a("edit here")
         .menu("find")
         .b("close")
-        .tabs("tabs")
 }
 
 /// Whether the pad layout is drawn.

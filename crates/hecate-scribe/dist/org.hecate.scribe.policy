@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Scribe's save-as-root helper (crates/hecate-scribe/src/helper): one action, an admin's
+     password. An active session keeps the answer a few minutes (the ScribeNix board: "saving
+     asks for your password once"); the path is in the prompt's details. -->
+<policyconfig>
+  <vendor>hecate</vendor>
+  <vendor_url>https://github.com/Kex1016/hecate</vendor_url>
+
+  <action id="org.hecate.scribe.save">
+    <description>Save a file you can't write</description>
+    <message>Authentication is required to save a file as root</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -59,7 +59,8 @@ fn memfd(bytes: &[u8]) -> std::io::Result<OwnedFd> {
 
 /// Saves `bytes` to `path` (absolute, through real folders) as root. Returns the new file.
 pub fn save_as_root(path: &str, bytes: &[u8], expect: Expect) -> Result<FileId, SaveError> {
-    let fd = memfd(bytes).map_err(|e| SaveError::new("Failed", format!("could not hand over the text: {e}")))?;
+    let fd =
+        memfd(bytes).map_err(|e| SaveError::new("Failed", format!("could not hand over the text: {e}")))?;
     let conn = connection::Builder::system()
         .and_then(|b| b.method_timeout(TIMEOUT).build())
         .map_err(|e| SaveError::new("Unavailable", format!("no system bus: {e}")))?;

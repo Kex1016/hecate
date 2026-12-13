@@ -98,7 +98,9 @@ pub fn writable(path: &Path) -> bool {
 /// Where a save really goes: a link's final target, else the path itself.
 pub fn resolve(path: &Path) -> PathBuf {
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        Ok(m) if m.file_type().is_symlink() => {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
         _ => path.to_path_buf(),
     }
 }
@@ -141,7 +143,10 @@ pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Resu
         f.sync_all().map_err(|e| io(e, &target))?;
     } else {
         let dir = target.parent().unwrap_or(Path::new("/"));
-        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let mode = now.as_ref().map_or(0o644, |m| m.mode() & 0o7777);
         let mut tmp = None;
         for n in 0..32 {
@@ -197,7 +202,11 @@ mod tests {
         let now = save(&f, b"a = 2\n", was, false).unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"a = 2\n");
         assert_eq!(now.mode, 0o600);
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary file left");
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
     }
 
     #[test]

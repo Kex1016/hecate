@@ -99,7 +99,9 @@ pub fn split(path: &str) -> Result<Parts, WriteError> {
     };
     for never in NEVER {
         if path == *never || path.starts_with(&format!("{never}/")) {
-            return Err(WriteError::Refused(format!("{path}: nothing under {never} is saved as root")));
+            return Err(WriteError::Refused(format!(
+                "{path}: nothing under {never} is saved as root"
+            )));
         }
     }
     let mut parts: Vec<&str> = rest.split('/').collect();
@@ -194,7 +196,8 @@ impl Fs {
 
     /// Paths from `dir`, folders owned by `trust.owner` (the tests' own user).
     pub fn at(dir: &Path, trust: Trust) -> Result<Fs, WriteError> {
-        let c = CString::new(dir.as_os_str().as_bytes()).map_err(|_| WriteError::Invalid("NUL in root".into()))?;
+        let c = CString::new(dir.as_os_str().as_bytes())
+            .map_err(|_| WriteError::Invalid("NUL in root".into()))?;
         let root = open_at(
             libc::AT_FDCWD,
             &c,
@@ -261,7 +264,9 @@ impl Fs {
             }
             cur = next;
         }
-        let name_shown = OsStr::from_bytes(parts.name.as_bytes()).to_string_lossy().into_owned();
+        let name_shown = OsStr::from_bytes(parts.name.as_bytes())
+            .to_string_lossy()
+            .into_owned();
         let old = match stat_at(cur.as_raw_fd(), &parts.name) {
             Ok(st) => Some(st),
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => None,
@@ -371,7 +376,9 @@ impl Fs {
             _ => false,
         };
         if !same {
-            return Err(unlink(WriteError::Stale("the file changed during the save".into())));
+            return Err(unlink(WriteError::Stale(
+                "the file changed during the save".into(),
+            )));
         }
         // SAFETY: valid fds and C strings.
         if unsafe { libc::renameat(dir, tmp.as_ptr(), dir, target.name.as_ptr()) } != 0 {
@@ -388,11 +395,15 @@ impl Fs {
 pub fn read_text(fd: BorrowedFd<'_>, max: u64) -> Result<Vec<u8>, WriteError> {
     let st = fstat(fd.as_raw_fd()).map_err(|e| failed("stat the text", e))?;
     if kind(st.st_mode) != libc::S_IFREG {
-        return Err(WriteError::Invalid("the text must come as a memfd or regular file".into()));
+        return Err(WriteError::Invalid(
+            "the text must come as a memfd or regular file".into(),
+        ));
     }
     let size = st.st_size as u64;
     if size > max {
-        return Err(WriteError::Invalid(format!("the text is larger than {max} bytes")));
+        return Err(WriteError::Invalid(format!(
+            "the text is larger than {max} bytes"
+        )));
     }
     let mut out = vec![0u8; size as usize];
     let mut at = 0usize;
@@ -461,7 +472,10 @@ mod tests {
         assert!(matches!(split("/etc/"), Err(WriteError::Invalid(_))));
         assert!(matches!(split("/nix/store/abc-x/y"), Err(WriteError::Refused(_))));
         assert!(matches!(split("/proc/sys/kernel/x"), Err(WriteError::Refused(_))));
-        assert!(matches!(split(&format!("/{}", "a".repeat(300))), Err(WriteError::Invalid(_))));
+        assert!(matches!(
+            split(&format!("/{}", "a".repeat(300))),
+            Err(WriteError::Invalid(_))
+        ));
         let p = split("/etc/nixos/configuration.nix").unwrap();
         assert_eq!(p.dirs.len(), 2);
         assert_eq!(p.name.as_bytes(), b"configuration.nix");
@@ -482,12 +496,19 @@ mod tests {
         let m = std::fs::metadata(&f).unwrap();
         assert_eq!(m.mode() & 0o7777, 0o640);
         assert_eq!(m.ino(), new.ino);
-        assert_ne!(Expect::Existing(new), before, "a new inode: the old one was replaced");
+        assert_ne!(
+            Expect::Existing(new),
+            before,
+            "a new inode: the old one was replaced"
+        );
         // no temporary file left
         let left: Vec<_> = std::fs::read_dir(d.path().join("etc")).unwrap().collect();
         assert_eq!(left.len(), 1);
         // the old id is stale now
-        assert!(matches!(fs.save("/etc/hosts", b"x", before), Err(WriteError::Stale(_))));
+        assert!(matches!(
+            fs.save("/etc/hosts", b"x", before),
+            Err(WriteError::Stale(_))
+        ));
     }
 
     #[test]
@@ -509,10 +530,14 @@ mod tests {
         std::fs::create_dir(d.path().join("real")).unwrap();
         std::fs::write(d.path().join("real/f"), "x").unwrap();
         symlink(d.path().join("real"), d.path().join("link")).unwrap();
-        let e = fs.save("/link/f", b"y", id(&d.path().join("real/f"))).unwrap_err();
+        let e = fs
+            .save("/link/f", b"y", id(&d.path().join("real/f")))
+            .unwrap_err();
         assert!(matches!(e, WriteError::Refused(_)), "{e}");
         symlink("f", d.path().join("real/l")).unwrap();
-        let e = fs.save("/real/l", b"y", id(&d.path().join("real/l"))).unwrap_err();
+        let e = fs
+            .save("/real/l", b"y", id(&d.path().join("real/l")))
+            .unwrap_err();
         assert!(matches!(e, WriteError::Refused(_)), "{e}");
         assert_eq!(std::fs::read(d.path().join("real/f")).unwrap(), b"x");
     }
