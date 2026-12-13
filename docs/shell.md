@@ -122,7 +122,19 @@ Switch name in brackets where it differs from the panel's module.
 - **notify** (`notify`): notification popups top right. Critical and permission requests stay
   until answered.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
-  calculator, translate and file-search sources.
+  calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
+  the clipboard service keeps; Enter copies the entry back, and pastes it too only with
+  `clipboard.paste`.
+- **reliquary** (`reliquary`, IPC `clipboard`): the clipboard history (Mod+V): search, pinned
+  entries first, thumbnails of pictures, the whole entry on Tab, "what it never keeps" on F1.
+  It shows nothing while the screen is locked, and the service behind it keeps nothing then.
+  Settings: `clipboard.max` (200), `clipboard.days` (7), `clipboard.ignore` (app ids whose
+  copies are skipped), `clipboard.paste` (false).
+- **devices** (`devices`, IPC `devices`): removable drives. A toast when one is mounted
+  ("open", "eject") or fails; the list (`devices open`) with open, eject, unlock and "never
+  auto-mount" (`mounts.never`, drive UUIDs); the passphrase dialog for an encrypted drive,
+  with a "remember in the keyring" switch. Needs `services.udisks2`. Nothing mounts, and
+  nothing is asked, while the screen is locked.
 - **session** (`session`): the session menu (log out, reboot, shut down, firmware settings).
 - **polkit** (`polkit`): the polkit agent's dialog. While it is on, the native agent is the
   session's agent.

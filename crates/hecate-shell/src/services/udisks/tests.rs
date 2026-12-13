@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
 use zbus::interface;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -220,11 +219,10 @@ fn sizes_read_like_a_box() {
 }
 
 #[test]
-fn never_comes_from_the_mounts_object() {
+fn never_comes_from_the_mounts_section() {
     let mut c = Config::default();
     assert!(never_from_config(&c).is_empty());
-    c.extra
-        .insert("mounts".into(), json!({ "never": ["ABCD-1234", " ", 5, "ef"] }));
+    c.mounts.never = vec!["ABCD-1234".into(), " ".into(), "ef".into()];
     assert_eq!(
         never_from_config(&c),
         vec!["abcd-1234".to_string(), "ef".to_string()]
@@ -737,9 +735,7 @@ async fn mounts_ejects_and_unlocks() {
     conn.request_name(DEST).await.unwrap();
 
     let mut config = Config::default();
-    config
-        .extra
-        .insert("mounts".into(), json!({ "never": ["bbbb-2222"] }));
+    config.mounts.never = vec!["bbbb-2222".into()];
     configure(&Arc::new(config));
 
     // 1. The stick that was there when the service started is mounted, without a prompt.

@@ -9,9 +9,9 @@ use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::window;
 
 use super::panel::{Ctx, Erased, Event, Panel};
-use super::{LockPhase, Message, hears_keys, key_subscriptions, locking_now};
+use super::{LockPhase, Message, hears_keys, key_subscriptions, locking_now, services_may_start};
 use crate::config::Config;
-use crate::panels::{claude, launcher, lock, polkit, updater};
+use crate::panels::{claude, devices, launcher, lock, polkit, reliquary, updater};
 use crate::services::polkit::{Prompt, Request, State, User};
 
 /// What every listener in `subscription` makes of `event` typed into `window`, as iced would
@@ -85,17 +85,23 @@ fn polkit_request() -> polkit::Polkit {
     panel
 }
 
-/// The Claude ask (an answer on screen), the launcher in clipboard mode, a polkit request and
+/// The Claude ask (an answer on screen), the launcher, a polkit request and
 /// the updater, all open, and the lock last.
 fn open_panels(ctx: &Ctx) -> Vec<Box<dyn Erased>> {
     let mut launcher = launcher::Launcher::default();
     let _ = Panel::event(&mut launcher, &Event::Enabled(true), ctx);
-    let _ = Panel::shortcut(&mut launcher, "overviewClipboardToggle", true, ctx);
+    let _ = Panel::shortcut(&mut launcher, "searchToggle", true, ctx);
+    let mut history = reliquary::Reliquary::default();
+    let _ = Panel::shortcut(&mut history, "overviewClipboardToggle", true, ctx);
+    let mut drives = devices::Devices::default();
+    let _ = Panel::shortcut(&mut drives, "devicesToggle", true, ctx);
     vec![
         Box::new(claude::ClaudeAsk::opened()),
         Box::new(launcher),
         Box::new(polkit_request()),
         Box::new(updater::Updater::opened()),
+        Box::new(history),
+        Box::new(drives),
         Box::new(lock::Lock::default()),
     ]
 }
@@ -283,4 +289,27 @@ fn the_desktop_hides_while_anyone_holds_the_session_lock() {
     let event = hecate_ipc::Event::LockChanged { locked: false };
     hecate.apply(&compositor::Update::Event(Box::new(event)));
     assert!(!locking_now(LockPhase::Idle, &hecate), "unlocked");
+}
+
+/// X1 #3: the services that must not run under the lock start only once hecate has said
+/// whether the session is locked, and the lock flags are set by then.
+#[test]
+fn clipboard_and_drives_wait_for_the_lock_state() {
+    use crate::ipc::compositor;
+    // The socket variable is the process's, so the "no hecate" half only holds without it.
+    if compositor::socket().is_some() {
+        let mut hecate = compositor::State::default();
+        assert!(!services_may_start(&hecate), "before the first LockChanged");
+        let event = hecate_ipc::Event::LockChanged { locked: false };
+        assert!(hecate.apply(&compositor::Update::Event(Box::new(event))));
+        assert!(services_may_start(&hecate), "the state is known, unlocked");
+        let event = hecate_ipc::Event::LockChanged { locked: true };
+        hecate.apply(&compositor::Update::Event(Box::new(event)));
+        assert!(services_may_start(&hecate), "known, locked: they start paused");
+    } else {
+        assert!(
+            services_may_start(&compositor::State::default()),
+            "no hecate, nothing to wait for"
+        );
+    }
 }

@@ -16,8 +16,7 @@
 //!   the entry's own types (text also as `UTF8_STRING` and the other aliases). Sending Ctrl+V
 //!   afterwards (`clipboard.paste`) is the panel's job.
 //!
-//! The settings are read from the shell config's `clipboard` object (`max`, `days`, `ignore`),
-//! which the typed config doesn't name yet: it arrives through [`crate::config::Config::extra`].
+//! The settings are the shell config's `clipboard` object (`max`, `days`, `ignore`, `paste`).
 //!
 //! The shell must keep the service running for the history to grow: the first
 //! [`Handle`](super::hub::Handle) starts it, and the shell holds one for the session.
@@ -76,23 +75,13 @@ pub fn default_ignore() -> Vec<String> {
 
 impl Settings {
     pub fn from_config(config: &Config) -> Settings {
-        let obj = config.extra.get("clipboard").and_then(|v| v.as_object());
-        let num = |key: &str, default: u64, lo: u64, hi: u64| {
-            obj.and_then(|o| o.get(key))
-                .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
-                .map_or(default, |n| n.clamp(lo, hi))
-        };
-        let ignore = obj
-            .and_then(|o| o.get("ignore"))
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-            .unwrap_or_else(default_ignore);
+        let c = &config.clipboard;
         Settings {
             limits: Limits {
-                max: num("max", 200, 1, 10_000) as usize,
-                days: num("days", 7, 1, 3650),
+                max: c.max.clamp(1, 10_000) as usize,
+                days: u64::from(c.days).clamp(1, 3650),
             },
-            ignore,
+            ignore: c.ignore.clone(),
         }
     }
 }
@@ -147,6 +136,11 @@ pub fn set_locked(on: bool) {
     if before != on && Handle::<Clipboard>::is_running() {
         Handle::<Clipboard>::get().send(Command::Locked(on));
     }
+}
+
+/// Whether the session is locked as far as the service knows.
+pub fn is_locked() -> bool {
+    LOCKED.load(Ordering::SeqCst)
 }
 
 pub struct Clipboard;

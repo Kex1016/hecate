@@ -39,6 +39,10 @@ pub struct State {
     /// Live screen and window captures (hecate's `CaptureSessionsChanged`), for the bar's
     /// capture dot.
     pub captures: Vec<hecate_ipc::CaptureSession>,
+    /// hecate has said whether the session is locked (its first `LockChanged`, which opens
+    /// every event stream). Until then `session_locked` is a guess: a service that must not run
+    /// under the lock waits for it (the clipboard history, auto-mounting).
+    pub lock_known: bool,
 }
 
 impl State {
@@ -95,8 +99,11 @@ impl State {
                 }
             }
             Event::OverviewChanged { open } => self.overview_open = *open,
-            Event::LockChanged { locked } => self.session_locked = *locked,
             Event::CaptureSessionsChanged { sessions } => self.captures = sessions.clone(),
+            Event::LockChanged { locked } => {
+                self.session_locked = *locked;
+                self.lock_known = true;
+            }
             Event::KeyboardLayoutsChanged { .. }
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }

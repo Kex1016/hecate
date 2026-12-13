@@ -12,6 +12,7 @@ use crate::core::panel::Erased;
 
 pub mod alt_tab;
 pub mod common;
+pub mod devices;
 pub mod distro_logo;
 pub mod eq;
 pub mod gamepad;
@@ -22,6 +23,7 @@ pub mod pairing;
 pub mod polkit;
 pub mod portal;
 pub mod region;
+pub mod reliquary;
 pub mod session;
 pub mod settings;
 pub mod share;
@@ -44,6 +46,8 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(osd::OsdPanel::default()),
         Box::new(notify::Notify::default()),
         Box::new(launcher::Launcher::default()),
+        Box::new(reliquary::Reliquary::default()),
+        Box::new(devices::Devices::default()),
         Box::new(session::Session::default()),
         Box::new(polkit::Polkit::default()),
         Box::new(portal::Portal::default()),

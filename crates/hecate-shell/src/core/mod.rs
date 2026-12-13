@@ -402,6 +402,11 @@ impl Shell {
         // shell that starts locked.
         crate::services::gamepad::block("lock", locking);
         let portal = self.pump_portal();
+        // Clipboard history and auto-mounting pause under the lock (X1 #3). Set on every update
+        // and before either service has a handle: a panel takes one only once
+        // [`services_may_start`] says the lock state is known.
+        crate::services::clipboard::set_locked(locking);
+        crate::services::udisks::set_locked(locking);
         let redraw = self.redraw();
         Task::batch([task, reconcile, lock, portal, redraw])
     }
@@ -1079,6 +1084,13 @@ impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
 /// session is locked by anyone, another locker or a lock whose owner died (R4 #16).
 fn locking_now(lock: LockPhase, compositor: &compositor::State) -> bool {
     lock != LockPhase::Idle || compositor.session_locked
+}
+
+/// Whether a service that must not run under the lock may start: hecate has said whether the
+/// session is locked (so a shell restarted under the lock doesn't record one copy or mount one
+/// stick first), or there is no hecate to ask.
+pub fn services_may_start(compositor: &compositor::State) -> bool {
+    compositor.lock_known || crate::ipc::compositor::socket().is_none()
 }
 
 fn hears_keys(lock: LockPhase, owner: Option<usize>, i: usize) -> bool {
