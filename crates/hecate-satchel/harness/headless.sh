@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# F2a's run on headless sway (pixman, lavapipe for wgpu): one screenshot per scripted step.
+#   crates/hecate-satchel/harness/headless.sh <out dir> [filter regex]
+# Run it inside the dev shell. Needs on PATH or as variables: SWAY (sway-unwrapped's sway),
+# grim, wtype, magick; VK_ICD_FILENAMES for lavapipe and vulkan-loader on LD_LIBRARY_PATH;
+# HAIIRO_FONTS_DIR; PY, a python with pywayland, and VPGEN for vpointer.py (see there).
+# Build first: cargo build -p hecate-satchel, or point SATCHEL at a built binary.
+# Headless sway has no input devices. Every wtype run adds a keyboard and takes it away again,
+# and a client only binds the keyboard once the seat says it has one, so the first keys of a run
+# are lost: a wtype that sleeps for the whole run keeps a keyboard on the seat.
+set -u
+OUT=$(realpath -m ${1:?out dir}); FILTER=${2:-.}
+HERE=$(dirname $(realpath $0)); BIN=${SATCHEL:-$HERE/../../../target/${PROFILE:-debug}/hecate-satchel}
+mkdir -p $OUT; rm -f $OUT/*.png $OUT/steps.txt
+RT=$(mktemp -d /tmp/satchel-rt.XXXX); chmod 700 $RT
+export XDG_RUNTIME_DIR=$RT
+printf 'output HEADLESS-1 resolution 1600x1000\ndefault_border none\nseat seat0 hide_cursor 0\n' > $OUT/sway.conf
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+  setsid ${SWAY:-sway} -c $OUT/sway.conf > $OUT/compositor.log 2>&1 </dev/null &
+CPID=$!
+for _ in $(seq 1 100); do ls $RT/wayland-? >/dev/null 2>&1 && break; sleep 0.1; done
+export WAYLAND_DISPLAY=$(basename $(ls $RT/wayland-? | head -1))
+export SWAYSOCK=$(ls $RT/sway-ipc.* | head -1)
+export ICED_BACKEND=${ICED_BACKEND:-wgpu}
+setsid wtype -s 3600000 x >/dev/null 2>&1 </dev/null &
+KPID=$!
+
+H=$OUT/home; bash $HERE/make-fixture.sh $H
+export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state XDG_CACHE_HOME=$H/.cache
+RUST_LOG=${RUST_LOG:-hecate_satchel=debug} $BIN $H/project > $OUT/satchel.log 2>&1 &
+APID=$!
+sleep ${START_S:-4}
+
+# A step is "name|keys": t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x,
+# m:<x>,<y>,<left|right|middle|move> clicks there, w:<s> waits, and
+# d:<x>,<y>,<x2>,<y2>,<hold s> drags in the background (the shot lands while it hovers).
+send() {
+  local tok
+  IFS=';' read -ra toks <<<"$1"
+  for tok in "${toks[@]}"; do
+    case $tok in
+      t:*) wtype -d 30 -- "${tok#t:}" ;;
+      k:*) wtype -k "${tok#k:}" ;;
+      c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
+      w:*) sleep "${tok#w:}" ;;
+      m:*) IFS=, read -r x y b <<<"${tok#m:}"; $PY $HERE/vpointer.py $x $y $b ;;
+      d:*) IFS=, read -r x y x2 y2 hold <<<"${tok#d:}"
+           VP_HOLD=$hold setsid $PY $HERE/vpointer.py $x $y left $x2 $y2 </dev/null &
+           sleep $(echo "$hold" | awk '{print $1 / 2 + 1.5}') ;;
+    esac
+    sleep 0.25
+  done
+}
+steps=(
+  "start|"
+  "text|t:/;t:READ;k:Return"
+  "code|t:/;t:src;k:Return;t:l"
+  "back-up|t:h;t:/;t:tarn;k:Return;w:2"
+  "spot|k:Tab"
+  "which-key-goto|k:Escape;t:g"
+  "sort-hints|k:Escape;t:,"
+  "create-prompt|k:Escape;t:a;t:new-folder/"
+  "help|k:Escape;t:~"
+  "help-filter|t:/;t:sort"
+  "archive|k:Escape;k:Escape;t:/;t:bundle;k:Return;t:l;w:1"
+  "archive-deeper|t:j;t:l"
+  "zip|t:h;t:h;t:/;t:spells;k:Return;t:l;w:1"
+  "select|t:h;t:gg;k:space;k:space;t:v;t:j;t:j"
+  "trash|k:Escape;k:Escape;t:/;t:blob;k:Return;t:d;w:1"
+  "undo|t:u;w:1"
+  "delete-confirm|t:/;t:blob;k:Return;t:D"
+  "linemode-perms|t:n;t:mp"
+  "linemode-size|t:,s"
+  "context-menu|m:500,180,right"
+  "open-with|k:Escape;t:/;t:notes;k:Return;t:O"
+  "conflict|k:Escape;t:y;t:/;t:docs;k:Return;t:l;t:p;w:1"
+  "conflict-done|t:b;w:1"
+  "tabs|t:h;t:t;t:/;t:src;k:Return;t:l"
+  "search|t:1;t:s;t:chapter;k:Return;w:2"
+  "filter|k:Escape;t:f;t:.md"
+  "hidden|k:Escape;k:Escape;t:."
+  "typed-cd|c:l;t:~/proj"
+  "drag-spring|k:Escape;k:Escape;c:l;t:~/project;k:Return;w:1;t:gg;d:290,251,290,37,2.5"
+  "drop-menu|w:2"
+  "dropped-copy|t:c;w:1.5"
+  "rubber-band|d:700,700,600,40,2"
+  "quit-check|k:Escape;t:q"
+)
+for s in "${steps[@]}"; do
+  IFS='|' read -r name keys <<<"$s"
+  if [[ $name =~ $FILTER ]]; then
+    send "$keys"; sleep ${STEP_S:-1.2}
+    n=$(printf %02d $(( $(ls $OUT/*.png 2>/dev/null | wc -l) + 1 )))
+    grim $OUT/$n-$name.png 2>>$OUT/grim.log && echo "$n $name" >> $OUT/steps.txt
+  fi
+  kill -0 $APID 2>/dev/null || { echo "satchel exited after $name" | tee -a $OUT/steps.txt; break; }
+done
+grep -E "panicked|Protocol error|ERROR" $OUT/satchel.log $OUT/compositor.log | tail -5
+kill $APID $KPID 2>/dev/null; sleep 0.5; kill $CPID

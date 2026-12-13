@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex};
 pub use change::{Change, Edit};
 pub use create::{Compress, CompressOpts};
 pub use extract::{Extract, Layout, Selection};
-pub use format::{MIME_TYPES, is_archive_mime, is_archive_name, stem};
+pub use format::{MIME_TYPES, NameFormat, from_name, is_archive_mime, is_archive_name, stem};
 
 use self::engine::Source;
 use self::ffi::LibError;

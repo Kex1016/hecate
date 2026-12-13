@@ -55,7 +55,7 @@ let
   ];
 in
 rec {
-  # For Satchel's package (F2a) and the dev shell.
+  # For the dev shell.
   inherit libarchiveLz4;
 
   # The scripts the shell runs (crates/hecate-shell/scripts): the Claude hook and bridge, the
@@ -169,6 +169,24 @@ rec {
     cargoExtraArgs = "--locked -p hecate-lens";
   };
   lensArtifacts = craneLib.buildDepsOnly lensArgs;
+
+  # Satchel, the file manager (crates/hecate-satchel), with the editor and viewer widgets it
+  # previews with: iced and wgpu, libarchive, libheif. Its own dependency build, so the shell's
+  # never waits for the preview stack.
+  satchelArgs = withoutRev commonArgs // {
+    pname = "hecate-satchel";
+    nativeBuildInputs = [ pkg-config ];
+    buildInputs = [
+      wayland
+      libxkbcommon
+      libGL
+      vulkan-loader
+      libheif
+      libarchiveLz4
+    ];
+    cargoExtraArgs = "--locked -p hecate-satchel";
+  };
+  satchelArtifacts = craneLib.buildDepsOnly satchelArgs;
 
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's

@@ -12,7 +12,21 @@ rust-version.workspace = true
 # tests always have them).
 fault-injection = []
 
+[[bin]]
+name = "hecate-satchel"
+path = "src/main.rs"
+
 [dependencies]
+# The app (src/main.rs, ui/, preview/, dnd/): the kit, the embedded editor and viewer, and the
+# data device beside winit (route (b), decided 2026-12-12).
+haiiro-iced = { path = "../haiiro-iced" }
+hecate-scribe = { path = "../hecate-scribe" }
+hecate-scry = { path = "../hecate-scry" }
+hecate-mpv = { path = "../hecate-mpv" }
+wayland-client = "0.31"
+futures = "0.3"
+unicode-width = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hecate-preview = { path = "../hecate-preview", default-features = false, features = ["mime"] }
 libc = "0.2"
 notify = { version = "8", default-features = false }

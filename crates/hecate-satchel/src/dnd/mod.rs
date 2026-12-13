@@ -1,0 +1,776 @@
+//! Drag and drop and the file clipboard, by route (b) (decided 2026-12-12): a second Wayland
+//! client on winit's own connection, with `hecate_mpv::wl::ForeignWindow` (the glue shared
+//! with the video subsurface, X0 finding 4), an event queue on its own thread, our own
+//! `wl_seat` pointer and keyboard for the serials, and the data device.
+//!
+//! The rules X0 found, kept here:
+//!
+//! 1. Satchel never deletes anything because of a drag it started: a target that takes a
+//!    move moves the files itself, and a GTK3 "ask" drop reports `cancelled` even when the
+//!    copy happened. The source only refreshes its folder.
+//! 2. A drop's offer is finished only with copy or move: an "ask" drop keeps its offer until
+//!    the drop menu is answered, then `set_actions(chosen, chosen)` + `finish`; a cancelled
+//!    menu destroys it unfinished. Every offer is destroyed once it is done with.
+//! 3. `set_selection` quotes the newest input serial: the copy goes through a `wl_display.sync`
+//!    on our queue, so the key event that asked for it has been seen when it is sent.
+//!
+//! Outgoing drags offer copy and ask, and move only while Shift is held (Firefox takes a
+//! drag with "move" when it may, and would ask the source to delete).
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use hecate_mpv::wl::{ForeignWindow, RawHandles};
+use hecate_satchel::core::clipboard::{self, ClipFiles, ClipOp};
+use wayland_client::protocol::{
+    wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
+    wl_data_source, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
+
+use wl_data_device_manager::DndAction;
+
+use crate::ui::Event;
+use crate::ui::bus::{self, Take};
+
+const URI_LIST: &str = "text/uri-list";
+
+/// What the drop's source and the compositor settled on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Copy,
+    Move,
+    Ask,
+    None,
+}
+
+impl Action {
+    fn of(a: DndAction) -> Action {
+        if a.contains(DndAction::Move) {
+            Action::Move
+        } else if a.contains(DndAction::Copy) {
+            Action::Copy
+        } else if a.contains(DndAction::Ask) {
+            Action::Ask
+        } else {
+            Action::None
+        }
+    }
+
+    fn dnd(self) -> DndAction {
+        match self {
+            Action::Copy => DndAction::Copy,
+            Action::Move => DndAction::Move,
+            Action::Ask => DndAction::Ask,
+            Action::None => DndAction::empty(),
+        }
+    }
+}
+
+/// A dropped offer, kept until the app knows what to do with it.
+pub struct Dropped {
+    offer: wl_data_offer::WlDataOffer,
+    conn: Connection,
+}
+
+impl Dropped {
+    /// Says what was done and lets the offer go. `None`: the drop was cancelled.
+    pub fn finish(self, done: Option<Action>) {
+        if let Some(a @ (Action::Copy | Action::Move)) = done
+            && self.offer.version() >= 3
+        {
+            self.offer.set_actions(a.dnd(), a.dnd());
+            self.offer.finish();
+        }
+        self.offer.destroy();
+        let _ = self.conn.flush();
+    }
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        // A Dropped that was never finished (the app quit mid-menu) still lets go.
+        if self.offer.is_alive() {
+            self.offer.destroy();
+            let _ = self.conn.flush();
+        }
+    }
+}
+
+/// What the Wayland thread tells the app.
+#[derive(Clone, Debug)]
+pub enum WlEvent {
+    Ready,
+    Failed(String),
+    /// A drag from anyone (us included) entered the window, with what it offers.
+    Enter {
+        x: f64,
+        y: f64,
+        files: bool,
+    },
+    Motion {
+        x: f64,
+        y: f64,
+    },
+    Leave,
+    /// Files dropped on us, with the action the compositor settled on.
+    Drop {
+        paths: Vec<PathBuf>,
+        action: Action,
+        x: f64,
+        y: f64,
+        offer: Take<Dropped>,
+    },
+    /// Our drag ended: taken with this action, or cancelled.
+    DragDone {
+        action: Option<Action>,
+    },
+    /// Another app took the clipboard from our copy or cut.
+    ClipboardLost,
+    /// What the clipboard offers now.
+    Selection {
+        mimes: Vec<String>,
+    },
+    /// The clipboard's files, read for a paste.
+    Pasted(Option<ClipFiles>),
+    /// One type of the clipboard, read for "paste as file".
+    Data {
+        mime: String,
+        bytes: Vec<u8>,
+    },
+}
+
+#[derive(Default)]
+struct Offer {
+    mimes: Vec<String>,
+    action: Option<DndAction>,
+}
+
+#[derive(Clone)]
+enum Payload {
+    Drag(Vec<PathBuf>),
+    Clip(ClipFiles),
+}
+
+impl Payload {
+    fn bytes(&self, mime: &str) -> Option<Vec<u8>> {
+        match self {
+            Payload::Clip(c) => c.encode(mime),
+            Payload::Drag(paths) => ClipFiles::new(ClipOp::Copy, paths.clone()).encode(mime),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    press_serial: u32,
+    input_serial: u32,
+    device: Option<wl_data_device::WlDataDevice>,
+    ddm: Option<wl_data_device_manager::WlDataDeviceManager>,
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    sources: Vec<(wl_data_source::WlDataSource, Payload)>,
+    /// Clipboard sources waiting for their sync (finding 3), by request.
+    pending_selection: HashMap<u64, wl_data_source::WlDataSource>,
+    next_request: u64,
+    icon: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer)>,
+    selection: Option<wl_data_offer::WlDataOffer>,
+    selection_mimes: Vec<String>,
+    drag_action: Option<DndAction>,
+}
+
+struct State {
+    seat: Option<wl_seat::WlSeat>,
+    ddm: Option<wl_data_device_manager::WlDataDeviceManager>,
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    press_serial: u32,
+    input_serial: u32,
+    offers: Vec<(wl_data_offer::WlDataOffer, Offer)>,
+    dnd_offer: Option<wl_data_offer::WlDataOffer>,
+    dnd_pos: (f64, f64),
+    selection: Option<wl_data_offer::WlDataOffer>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+/// The handle the app keeps. Requests go out from the UI thread (proxies are thread-safe);
+/// events come back on the bus as [`Event::Wl`].
+#[derive(Clone)]
+pub struct Wl {
+    conn: Connection,
+    qh: QueueHandle<State>,
+    origin: wl_surface::WlSurface,
+    shared: Arc<Mutex<Shared>>,
+}
+
+fn send(e: WlEvent) {
+    bus::send(Event::Wl(e));
+}
+
+impl Wl {
+    /// # Safety
+    /// `h` must be the live window's handles, and the result dropped before it closes.
+    pub unsafe fn start(h: RawHandles) -> Result<Wl, String> {
+        let fw = unsafe { ForeignWindow::new(h) }.map_err(|e| e.to_string())?;
+        let conn = fw.conn;
+        let origin = fw.surface;
+        let mut queue: EventQueue<State> = conn.new_event_queue();
+        let qh = queue.handle();
+        conn.display().get_registry(&qh, ());
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut state = State {
+            seat: None,
+            ddm: None,
+            compositor: None,
+            shm: None,
+            pointer: None,
+            keyboard: None,
+            press_serial: 0,
+            input_serial: 0,
+            offers: Vec::new(),
+            dnd_offer: None,
+            dnd_pos: (0., 0.),
+            selection: None,
+            shared: shared.clone(),
+        };
+        queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
+        queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
+        let (Some(ddm), Some(seat)) = (state.ddm.clone(), state.seat.clone()) else {
+            return Err("the compositor has no data device manager or seat".into());
+        };
+        let device = ddm.get_data_device(&seat, &qh, ());
+        {
+            let mut s = shared.lock().unwrap();
+            s.device = Some(device);
+            s.ddm = Some(ddm);
+            s.compositor = state.compositor.clone();
+            s.shm = state.shm.clone();
+        }
+        let sh = shared.clone();
+        std::thread::Builder::new()
+            .name("satchel-wl".into())
+            .spawn(move || {
+                send(WlEvent::Ready);
+                loop {
+                    if let Err(e) = queue.blocking_dispatch(&mut state) {
+                        send(WlEvent::Failed(format!("wayland: {e}")));
+                        break;
+                    }
+                    let mut s = sh.lock().unwrap();
+                    s.press_serial = state.press_serial;
+                    s.input_serial = state.input_serial;
+                    s.selection = state.selection.clone();
+                    s.selection_mimes = state
+                        .selection
+                        .as_ref()
+                        .and_then(|o| state.offers.iter().find(|(p, _)| p == o))
+                        .map(|(_, o)| o.mimes.clone())
+                        .unwrap_or_default();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Wl {
+            conn,
+            qh,
+            origin,
+            shared,
+        })
+    }
+
+    fn source(&self, payload: Payload) -> Option<wl_data_source::WlDataSource> {
+        let mut s = self.shared.lock().unwrap();
+        let src = s.ddm.as_ref()?.create_data_source(&self.qh, ());
+        let offers: &[&str] = match payload {
+            Payload::Clip(_) => clipboard::OFFER,
+            Payload::Drag(_) => &[URI_LIST, "text/plain;charset=utf-8", "text/plain"],
+        };
+        for m in offers {
+            src.offer((*m).into());
+        }
+        s.sources.push((src.clone(), payload));
+        Some(src)
+    }
+
+    /// Starts a drag of `paths` from the window, while the button that started it is held.
+    pub fn start_drag(&self, paths: Vec<PathBuf>, allow_move: bool) {
+        let n = paths.len();
+        let Some(src) = self.source(Payload::Drag(paths)) else {
+            return;
+        };
+        let mut actions = DndAction::Copy | DndAction::Ask;
+        if allow_move {
+            actions |= DndAction::Move;
+        }
+        src.set_actions(actions);
+        let icon = self.icon(n);
+        let mut s = self.shared.lock().unwrap();
+        s.drag_action = None;
+        let serial = s.press_serial;
+        if let Some(dev) = &s.device {
+            dev.start_drag(Some(&src), &self.origin, icon.as_ref(), serial);
+        }
+        drop(s);
+        let _ = self.conn.flush();
+    }
+
+    /// A drag icon: one block per file, up to three, in the haiiro frame colours.
+    fn icon(&self, n: usize) -> Option<wl_surface::WlSurface> {
+        let s = self.shared.lock().unwrap();
+        let (compositor, shm) = (s.compositor.clone()?, s.shm.clone()?);
+        drop(s);
+        let (w, h) = (48i32, 48i32);
+        let stride = w * 4;
+        let size = (stride * h) as usize;
+        let fd = rustix::fs::memfd_create("satchel-icon", rustix::fs::MemfdFlags::CLOEXEC).ok()?;
+        let mut px = vec![0u8; size];
+        let blocks = n.clamp(1, 3) as i32;
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                // The front block wins: draw back to front.
+                let mut c = None;
+                for b in (0..blocks).rev() {
+                    let o = (blocks - 1 - b) * 5;
+                    let inside = x >= o && x < o + 34 && y >= o && y < o + 40;
+                    if inside {
+                        let edge = x == o || x == o + 33 || y == o || y == o + 39;
+                        c = Some(edge);
+                    }
+                }
+                // premultiplied ARGB8888, little endian: B G R A. Gold edge on base.
+                let px4 = match c {
+                    Some(true) => [0x6e, 0xc1, 0xf6, 0xff],
+                    Some(false) => [0x2c, 0x1d, 0x1f, 0xff],
+                    None => [0, 0, 0, 0],
+                };
+                px[i..i + 4].copy_from_slice(&px4);
+            }
+        }
+        let mut f = std::fs::File::from(fd);
+        f.write_all(&px).ok()?;
+        let pool = shm.create_pool(f.as_fd(), size as i32, &self.qh, ());
+        let buf = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &self.qh, ());
+        pool.destroy();
+        let surf = compositor.create_surface(&self.qh, ());
+        surf.attach(Some(&buf), 0, 0);
+        surf.damage_buffer(0, 0, w, h);
+        surf.commit();
+        if let Some((old, oldbuf)) = self.shared.lock().unwrap().icon.replace((surf.clone(), buf)) {
+            old.destroy();
+            oldbuf.destroy();
+        }
+        Some(surf)
+    }
+
+    /// Puts files on the clipboard (copy or cut) in every format file managers read. The
+    /// selection is set from the Wayland thread after a sync (finding 3).
+    pub fn copy(&self, files: ClipFiles) {
+        let Some(src) = self.source(Payload::Clip(files)) else {
+            return;
+        };
+        let id = {
+            let mut s = self.shared.lock().unwrap();
+            s.next_request += 1;
+            let id = s.next_request;
+            s.pending_selection.insert(id, src);
+            id
+        };
+        self.conn.display().sync(&self.qh, id);
+        let _ = self.conn.flush();
+    }
+
+    /// What the clipboard offers now.
+    pub fn offered(&self) -> Vec<String> {
+        self.shared.lock().unwrap().selection_mimes.clone()
+    }
+
+    fn read_offer(&self, mime: &str) -> Option<Vec<u8>> {
+        let offer = self.shared.lock().unwrap().selection.clone()?;
+        read_offer(&self.conn, &offer, mime)
+    }
+
+    /// Reads the clipboard's files on a worker; answers with [`WlEvent::Pasted`].
+    pub fn paste(&self) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let offered = me.offered();
+            let files = ClipFiles::decode(&offered, |m| me.read_offer(m));
+            send(WlEvent::Pasted(files));
+        });
+    }
+
+    /// Reads one type of the clipboard on a worker; answers with [`WlEvent::Data`].
+    pub fn read(&self, mime: String) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if let Some(bytes) = me.read_offer(&mime) {
+                send(WlEvent::Data { mime, bytes });
+            }
+        });
+    }
+}
+
+fn read_offer(conn: &Connection, offer: &wl_data_offer::WlDataOffer, mime: &str) -> Option<Vec<u8>> {
+    let (r, w) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).ok()?;
+    offer.receive(mime.into(), w.as_fd());
+    drop(w);
+    let _ = conn.flush();
+    let mut out = Vec::new();
+    // A source that never writes would hold us forever: give up after 64 MiB anyway, and the
+    // read itself ends when the source closes its end.
+    std::fs::File::from(r).take(64 << 20).read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
+    fn event(
+        st: &mut Self,
+        reg: &wl_registry::WlRegistry,
+        ev: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = ev
+        {
+            match interface.as_str() {
+                "wl_seat" if st.seat.is_none() => st.seat = Some(reg.bind(name, version.min(7), qh, ())),
+                "wl_data_device_manager" => st.ddm = Some(reg.bind(name, version.min(3), qh, ())),
+                "wl_compositor" => st.compositor = Some(reg.bind(name, version.min(4), qh, ())),
+                "wl_shm" => st.shm = Some(reg.bind(name, 1, qh, ())),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        st: &mut Self,
+        seat: &wl_seat::WlSeat,
+        ev: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(c),
+        } = ev
+        {
+            // A capability that goes away (the only mouse unplugged) leaves the old object
+            // inert: release it, so a new one is made when it comes back.
+            if c.contains(wl_seat::Capability::Pointer) {
+                if st.pointer.is_none() {
+                    st.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            } else if let Some(p) = st.pointer.take()
+                && p.version() >= 3
+            {
+                p.release();
+            }
+            if c.contains(wl_seat::Capability::Keyboard) {
+                if st.keyboard.is_none() {
+                    st.keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+            } else if let Some(k) = st.keyboard.take()
+                && k.version() >= 3
+            {
+                k.release();
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &wl_pointer::WlPointer,
+        ev: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match ev {
+            wl_pointer::Event::Button {
+                serial,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                st.press_serial = serial;
+                st.input_serial = serial;
+                st.shared.lock().unwrap().press_serial = serial;
+            }
+            wl_pointer::Event::Button { serial, .. } | wl_pointer::Event::Enter { serial, .. } => {
+                st.input_serial = serial
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        ev: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match ev {
+            wl_keyboard::Event::Key { serial, .. } | wl_keyboard::Event::Enter { serial, .. } => {
+                st.input_serial = serial
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, u64> for State {
+    fn event(
+        st: &mut Self,
+        _: &wl_callback::WlCallback,
+        ev: wl_callback::Event,
+        id: &u64,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = ev {
+            let mut s = st.shared.lock().unwrap();
+            if let (Some(src), Some(dev)) = (s.pending_selection.remove(id), s.device.clone()) {
+                dev.set_selection(Some(&src), st.input_serial);
+            }
+            drop(s);
+            let _ = conn.flush();
+        }
+    }
+}
+
+impl State {
+    fn forget_offer(&mut self, offer: &wl_data_offer::WlDataOffer) {
+        self.offers.retain(|(p, _)| p != offer);
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        ev: wl_data_device::Event,
+        _: &(),
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_data_device::Event as E;
+        match ev {
+            E::DataOffer { id } => st.offers.push((id, Offer::default())),
+            E::Enter { serial, x, y, id, .. } => {
+                st.dnd_offer = id.clone();
+                st.dnd_pos = (x, y);
+                let files = id
+                    .as_ref()
+                    .and_then(|o| st.offers.iter().find(|(p, _)| p == o))
+                    .is_some_and(|(_, o)| o.mimes.iter().any(|m| m == URI_LIST));
+                if let Some(o) = &id {
+                    if files {
+                        o.accept(serial, Some(URI_LIST.into()));
+                        if o.version() >= 3 {
+                            // A plain drop asks (the drop menu); Ctrl copies, Shift moves.
+                            o.set_actions(DndAction::Copy | DndAction::Move | DndAction::Ask, DndAction::Ask);
+                        }
+                    } else {
+                        o.accept(serial, None);
+                    }
+                }
+                send(WlEvent::Enter { x, y, files });
+            }
+            E::Motion { x, y, .. } => {
+                st.dnd_pos = (x, y);
+                send(WlEvent::Motion { x, y });
+            }
+            E::Leave => {
+                if let Some(o) = st.dnd_offer.take() {
+                    st.forget_offer(&o);
+                    o.destroy();
+                }
+                send(WlEvent::Leave);
+            }
+            E::Drop => {
+                let Some(offer) = st.dnd_offer.take() else {
+                    return;
+                };
+                let action = st
+                    .offers
+                    .iter()
+                    .find(|(p, _)| *p == offer)
+                    .and_then(|(_, o)| o.action)
+                    .map(Action::of)
+                    .unwrap_or(Action::Copy);
+                st.forget_offer(&offer);
+                let (x, y) = st.dnd_pos;
+                let conn = conn.clone();
+                // Read off this thread: the source may be us, answering on this queue.
+                std::thread::spawn(move || {
+                    let bytes = read_offer(&conn, &offer, URI_LIST).unwrap_or_default();
+                    let paths = clipboard::parse_uri_list(&bytes);
+                    send(WlEvent::Drop {
+                        paths,
+                        action,
+                        x,
+                        y,
+                        offer: Take::new(Dropped { offer, conn }),
+                    });
+                });
+            }
+            E::Selection { id } => {
+                if let Some(old) = st.selection.take()
+                    && Some(&old) != id.as_ref()
+                {
+                    st.forget_offer(&old);
+                    old.destroy();
+                }
+                let mimes = id
+                    .as_ref()
+                    .and_then(|o| st.offers.iter().find(|(p, _)| p == o))
+                    .map(|(_, o)| o.mimes.clone())
+                    .unwrap_or_default();
+                st.selection = id;
+                send(WlEvent::Selection { mimes });
+            }
+            _ => {}
+        }
+    }
+
+    event_created_child!(State, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
+    fn event(
+        st: &mut Self,
+        offer: &wl_data_offer::WlDataOffer,
+        ev: wl_data_offer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some((_, o)) = st.offers.iter_mut().find(|(p, _)| p == offer) else {
+            return;
+        };
+        match ev {
+            wl_data_offer::Event::Offer { mime_type } => o.mimes.push(mime_type),
+            wl_data_offer::Event::Action {
+                dnd_action: WEnum::Value(a),
+            } => o.action = Some(a),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for State {
+    fn event(
+        st: &mut Self,
+        src: &wl_data_source::WlDataSource,
+        ev: wl_data_source::Event,
+        _: &(),
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_data_source::Event as E;
+        let payload = st
+            .shared
+            .lock()
+            .unwrap()
+            .sources
+            .iter()
+            .find(|(s, _)| s == src)
+            .map(|(_, p)| p.clone());
+        let forget = || {
+            src.destroy();
+            st.shared.lock().unwrap().sources.retain(|(s, _)| s != src);
+            let _ = conn.flush();
+        };
+        match ev {
+            E::Send { mime_type, fd } => {
+                if let Some(bytes) = payload.and_then(|p| p.bytes(&mime_type)) {
+                    std::thread::spawn(move || {
+                        let _ = std::fs::File::from(fd).write_all(&bytes);
+                    });
+                }
+            }
+            E::Action {
+                dnd_action: WEnum::Value(a),
+            } => st.shared.lock().unwrap().drag_action = Some(a),
+            E::DndFinished => {
+                let a = st.shared.lock().unwrap().drag_action.take();
+                send(WlEvent::DragDone {
+                    action: a.map(Action::of),
+                });
+                forget();
+            }
+            E::Cancelled => {
+                // Our own newer copy replaces an older one: that isn't losing the clipboard.
+                let newer_ours = {
+                    let s = st.shared.lock().unwrap();
+                    s.sources
+                        .iter()
+                        .any(|(o, p)| o != src && matches!(p, Payload::Clip(_)))
+                        || !s.pending_selection.is_empty()
+                };
+                match payload {
+                    Some(Payload::Clip(_)) if newer_ours => {}
+                    Some(Payload::Clip(_)) => send(WlEvent::ClipboardLost),
+                    _ => send(WlEvent::DragDone { action: None }),
+                }
+                forget();
+            }
+            _ => {}
+        }
+    }
+}
+
+macro_rules! ignore {
+    ($($t:ty),*) => {$(
+        impl Dispatch<$t, ()> for State {
+            fn event(_: &mut Self, _: &$t, _: <$t as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+ignore!(
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_compositor::WlCompositor,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_buffer::WlBuffer,
+    wl_surface::WlSurface
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_prefer_move_then_copy_then_ask() {
+        assert_eq!(Action::of(DndAction::Move | DndAction::Copy), Action::Move);
+        assert_eq!(Action::of(DndAction::Copy | DndAction::Ask), Action::Copy);
+        assert_eq!(Action::of(DndAction::Ask), Action::Ask);
+        assert_eq!(Action::of(DndAction::empty()), Action::None);
+    }
+
+    #[test]
+    fn a_drag_offers_the_uri_list_with_paths_encoded() {
+        let p = Payload::Drag(vec![PathBuf::from("/tmp/a b.txt")]);
+        let b = p.bytes(URI_LIST).unwrap();
+        assert_eq!(String::from_utf8(b).unwrap().trim_end(), "file:///tmp/a%20b.txt");
+    }
+}

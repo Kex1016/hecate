@@ -82,6 +82,13 @@
           common = common pkgs;
         };
         hecate-crossroads-deps = hecate-crossroads.cargoArtifacts;
+        # Satchel, the file manager (crates/hecate-satchel).
+        hecate-satchel = pkgs.callPackage ./nix/satchel.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-satchel-deps = hecate-satchel.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
