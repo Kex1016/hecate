@@ -85,6 +85,18 @@ steps=(
   "dropped-copy|t:c;w:1.5"
   "rubber-band|d:700,700,600,40,2"
   "quit-check|k:Escape;t:q"
+  # F2b (run them alone: headless.sh <out> f2b)
+  "f2b-goto|w:1;t:g"
+  "f2b-bookmark|t:1;w:1"
+  "f2b-bulk|t:gg;t:v;t:j;t:j;t:r;w:1"
+  "f2b-bulk-edit|t:A;t:-draft;k:Escape;t:j;t:A;t:-old;k:Escape;w:0.5"
+  "f2b-bulk-done|t::;t:w;k:Return;w:1.5"
+  "f2b-tasks|t:w"
+  "f2b-trash|k:Escape;t:h;t:/;t:blob;k:Return;t:d;w:1.5;t:gt;w:1.5"
+  "f2b-restore|t:r;w:2"
+  "f2b-connect|k:Escape;t:gn;t:sftp://cakes@universe.local/srv/media"
+  "f2b-recent|k:Escape;k:Escape;t:gr;w:0.5"
+  "f2b-template|k:Escape;k:Escape;t:g1;w:1;t:a;k:Tab"
 )
 for s in "${steps[@]}"; do
   IFS='|' read -r name keys <<<"$s"

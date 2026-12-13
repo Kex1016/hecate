@@ -330,6 +330,11 @@ impl App {
                 self.refresh_free();
                 if self.tabs.iter().any(|t| super::trash::is_trash(&t.cwd)) {
                     self.refresh_trash_size();
+                    // the trash's watch is on every trash's info/: list it again anyway, a
+                    // restore or delete there must not leave the row behind
+                    if self.folders.contains_key(&Loc::trash_root()) {
+                        self.reload(&Loc::trash_root());
+                    }
                 }
                 let retry = self.retry.remove(&info.id);
                 use hecate_satchel::core::archive::Problem;

@@ -194,7 +194,7 @@ impl App {
         self.goto_keys = keys;
         // fresh for the next `g` (and for the one after a stick goes in)
         udisks::run(Op::List);
-        hints.insert(0, Hint::heading("g · go to"));
+        hints.insert(0, Hint::heading("go to"));
         hints.extend(more);
         hints
     }

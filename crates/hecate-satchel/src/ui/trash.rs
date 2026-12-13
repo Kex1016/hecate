@@ -54,12 +54,10 @@ impl App {
         if locs.iter().any(|l| !is_top(l)) {
             return Err("files inside a trashed folder come back with the folder: restore the folder");
         }
-        let f = self.current().ok_or("the trash is still being listed")?;
+        self.current().ok_or("the trash is still being listed")?;
         locs.iter()
             .map(|l| {
-                l.name()
-                    .and_then(|n| f.index_of(&n.to_os_string()))
-                    .and_then(|i| f.row(i))
+                self.row_at(l)
                     .and_then(|r| trashed_of(&r.entry))
                     .ok_or("that file left the trash")
             })

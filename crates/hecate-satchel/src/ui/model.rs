@@ -332,7 +332,11 @@ impl Folder {
     }
 
     pub fn loc_of(&self, i: usize) -> Option<Loc> {
-        self.row(i).map(|r| self.loc.join(&r.entry.name))
+        self.row(i).map(|r| match &r.entry.extra {
+            // the trash lists items by their old names; their place is their id
+            hecate_satchel::core::vfs::Extra::Trash { id, .. } => Loc::Trash(std::path::PathBuf::from(id)),
+            _ => self.loc.join(&r.entry.name),
+        })
     }
 
     /// Hidden rows and filtered-out rows don't count.

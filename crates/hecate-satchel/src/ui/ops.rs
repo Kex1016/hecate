@@ -530,6 +530,15 @@ impl App {
         }
         let f = self.folders.get(&loc.parent()?)?;
         let n = loc.name()?.to_os_string();
+        if let Loc::Trash(_) = loc {
+            // the trash's own rows go by their ids
+            let by_id = f.rows.iter().find(
+                |r| matches!(&r.entry.extra, hecate_satchel::core::vfs::Extra::Trash { id, .. } if *id == n),
+            );
+            if by_id.is_some() {
+                return by_id;
+            }
+        }
         f.row(f.index_of(&n)?)
     }
 

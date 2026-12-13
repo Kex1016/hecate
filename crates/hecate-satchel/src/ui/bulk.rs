@@ -162,7 +162,9 @@ impl App {
         let dir = b.dir.clone();
         self.submit(Job::Custom(Box::new(BulkRename { dir, pairs })));
         self.bulk = None;
-        self.tab_mut().selected.clear();
+        let t = self.tab_mut();
+        t.selected.clear();
+        t.visual = None;
         self.say(format!("renaming {n} files (one u undoes all {n})"), false);
     }
 
