@@ -1,0 +1,132 @@
+# Scribe's keys, in yazi's keymap.toml format (read through hecate-keys, like Satchel's).
+#
+# Put changes in the same file as Satchel's (~/.config/hecate-satchel/keymap.toml) under
+# [editor] (normal and visual mode) and [editor-insert] (insert mode, and the only mode when
+# `modal = false`). In insert mode a key that types a character types it; only the others are
+# looked up. `prepend_keymap` adds before these, `keymap` replaces a section.
+#
+# [editor] also takes the settings:
+#   modal = true            # false: always insert, with the Ctrl chords below
+#   wrap = false            # soft wrap long lines
+#   whitespace = "trailing" # "none", "trailing" or "all": marks for spaces and tabs
+#   line_numbers = true
+#   scrolloff = 3           # lines kept above and below the cursor
+#
+# Commands the widget runs itself are listed here; the rest (`:`, write, quit, goto-line,
+# tabs) are the app's, and a host that lacks one lists the chord as inactive in the help.
+
+[editor]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Back to normal mode, or clear the search" },
+    { on = "<C-[>", run = "escape", desc = "Back to normal mode, or clear the search" },
+
+    # Moving
+    { on = "h", run = "move -1", desc = "Left" },
+    { on = "l", run = "move 1", desc = "Right" },
+    { on = "j", run = "arrow 1", desc = "Down" },
+    { on = "k", run = "arrow -1", desc = "Up" },
+    { on = "<Left>", run = "move -1", desc = "Left" },
+    { on = "<Right>", run = "move 1", desc = "Right" },
+    { on = "<Down>", run = "arrow 1", desc = "Down" },
+    { on = "<Up>", run = "arrow -1", desc = "Up" },
+    { on = "w", run = "forward", desc = "Next word" },
+    { on = "e", run = "forward --end", desc = "End of the word" },
+    { on = "b", run = "backward", desc = "Previous word" },
+    { on = "0", run = "move bol", desc = "Start of the line" },
+    { on = "^", run = "move first", desc = "First character of the line" },
+    { on = "$", run = "move eol", desc = "End of the line" },
+    { on = "<Home>", run = "move bol", desc = "Start of the line" },
+    { on = "<End>", run = "move eol", desc = "End of the line" },
+    { on = [ "g", "g" ], run = "arrow top", desc = "First line" },
+    { on = "G", run = "arrow bot", desc = "Last line" },
+    { on = "<C-u>", run = "arrow -50%", desc = "Half a page up" },
+    { on = "<C-d>", run = "arrow 50%", desc = "Half a page down" },
+    { on = "<C-b>", run = "arrow -100%", desc = "A page up" },
+    { on = "<C-f>", run = "arrow 100%", desc = "A page down" },
+    { on = "<PageUp>", run = "arrow -100%", desc = "A page up" },
+    { on = "<PageDown>", run = "arrow 100%", desc = "A page down" },
+    { on = "<C-e>", run = "scroll 1", desc = "Scroll down a line" },
+    { on = "<C-y>", run = "scroll -1", desc = "Scroll up a line" },
+    { on = "%", run = "bracket", desc = "The matching bracket" },
+
+    # Selecting and copying
+    { on = "v", run = "visual", desc = "Select" },
+    { on = "V", run = "visual --line", desc = "Select whole lines" },
+    { on = "<C-a>", run = "select-all", desc = "Select everything" },
+    { on = "y", run = "yank", desc = "Copy the selection" },
+    { on = [ "y", "y" ], run = "yank --line", desc = "Copy the line" },
+    { on = "<C-c>", run = "yank", desc = "Copy the selection" },
+
+    # Finding
+    { on = "/", run = "find", desc = "Find" },
+    { on = "?", run = "find --previous", desc = "Find backwards" },
+    { on = "n", run = "find-next", desc = "Next match" },
+    { on = "N", run = "find-prev", desc = "Previous match" },
+    { on = "*", run = "find-word", desc = "Find the word under the cursor" },
+
+    # Editing
+    { on = "i", run = "insert", desc = "Insert before the cursor" },
+    { on = "a", run = "insert --append", desc = "Insert after the cursor" },
+    { on = "I", run = "insert --bol", desc = "Insert at the start of the line" },
+    { on = "A", run = "insert --eol", desc = "Insert at the end of the line" },
+    { on = "o", run = "open-line", desc = "New line below" },
+    { on = "O", run = "open-line --above", desc = "New line above" },
+    { on = "x", run = "delete", desc = "Delete the character (or the selection)" },
+    { on = "d", run = "cut", desc = "Cut the selection" },
+    { on = [ "d", "d" ], run = "cut --line", desc = "Cut the line" },
+    { on = "D", run = "kill eol", desc = "Cut to the end of the line" },
+    { on = "c", run = "change", desc = "Change the selection" },
+    { on = [ "c", "c" ], run = "change --line", desc = "Change the line" },
+    { on = "p", run = "paste", desc = "Paste after the cursor" },
+    { on = "P", run = "paste --before", desc = "Paste before the cursor" },
+    { on = "J", run = "join", desc = "Join the next line to this one" },
+    { on = "<gt>", run = "indent", desc = "Indent" },
+    { on = "<lt>", run = "outdent", desc = "Outdent" },
+    { on = "u", run = "undo", desc = "Undo" },
+    { on = "<C-r>", run = "redo", desc = "Redo" },
+
+    # The app's
+    { on = ":", run = "command", desc = "Command line" },
+    { on = "<C-s>", run = "write", desc = "Save" },
+    { on = [ "g", "l" ], run = "goto-line", desc = "Go to a line" },
+    { on = "~", run = "help", desc = "Keys" },
+]
+
+[editor-insert]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Back to normal mode" },
+    { on = "<C-[>", run = "escape", desc = "Back to normal mode" },
+    { on = "<Enter>", run = "newline", desc = "New line" },
+    { on = "<Tab>", run = "tab", desc = "Indent" },
+    { on = "<S-Tab>", run = "outdent", desc = "Outdent the line" },
+    { on = "<Backspace>", run = "backspace", desc = "Delete the character before the cursor" },
+    { on = "<C-h>", run = "backspace", desc = "Delete the character before the cursor" },
+    { on = "<Delete>", run = "delete", desc = "Delete the character under the cursor" },
+    { on = "<C-w>", run = "kill backward", desc = "Delete the word before the cursor" },
+    { on = "<C-BackSpace>", run = "kill backward", desc = "Delete the word before the cursor" },
+    { on = "<C-u>", run = "kill bol", desc = "Delete to the start of the line" },
+    { on = "<C-k>", run = "kill eol", desc = "Delete to the end of the line" },
+    { on = "<Left>", run = "move -1", desc = "Left" },
+    { on = "<Right>", run = "move 1", desc = "Right" },
+    { on = "<Up>", run = "arrow -1", desc = "Up" },
+    { on = "<Down>", run = "arrow 1", desc = "Down" },
+    { on = "<C-Left>", run = "backward", desc = "Previous word" },
+    { on = "<C-Right>", run = "forward", desc = "Next word" },
+    { on = "<Home>", run = "move bol", desc = "Start of the line" },
+    { on = "<End>", run = "move eol", desc = "End of the line" },
+    { on = "<PageUp>", run = "arrow -100%", desc = "A page up" },
+    { on = "<PageDown>", run = "arrow 100%", desc = "A page down" },
+    { on = "<C-v>", run = "paste --before", desc = "Paste" },
+    { on = "<C-c>", run = "yank", desc = "Copy the selection" },
+    { on = "<C-a>", run = "select-all", desc = "Select everything" },
+    { on = "<C-z>", run = "undo", desc = "Undo" },
+    { on = "<C-S-z>", run = "redo", desc = "Redo" },
+    { on = "<C-y>", run = "redo", desc = "Redo" },
+    { on = "<C-f>", run = "find", desc = "Find" },
+    { on = "<F3>", run = "find-next", desc = "Next match" },
+    { on = "<S-F3>", run = "find-prev", desc = "Previous match" },
+
+    # The app's
+    { on = "<C-s>", run = "write", desc = "Save" },
+    { on = "<C-g>", run = "goto-line", desc = "Go to a line" },
+]
