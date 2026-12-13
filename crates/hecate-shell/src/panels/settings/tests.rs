@@ -293,3 +293,20 @@ fn the_rail_meta_of_ley_pages_comes_from_ley() {
     assert!(model::is_network(model::page_by_id("vpn").unwrap()));
     assert!(!model::is_network(bt));
 }
+
+#[test]
+fn the_recording_page_estimates_the_replay_buffer_from_its_edits() {
+    let mut p = Settings::default();
+    let text = p.info_text(model::Info::ReplayMemory);
+    assert!(text.starts_with("about "), "{text}");
+    assert!(text.ends_with("10 min would be 747 MiB"), "{text}");
+    let at_30 = p.info_text(model::Info::ReplayMemory);
+    p.shadow
+        .insert("screenRecord.replay.seconds".into(), serde_json::json!(120));
+    let at_120 = p.info_text(model::Info::ReplayMemory);
+    assert_ne!(at_30, at_120);
+    p.shadow
+        .insert("screenRecord.codec".into(), serde_json::json!("av1"));
+    assert_eq!(p.screen_record().codec, "av1");
+    assert_eq!(p.meta(model::page_by_id("recording").unwrap()), "av1");
+}

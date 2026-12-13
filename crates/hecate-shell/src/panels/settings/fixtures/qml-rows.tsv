@@ -60,13 +60,13 @@ Mouse	acceleration	input.type:pointer.accel_profile
 Mouse	natural scrolling	input.type:pointer.natural_scroll
 Mouse	speed	input.type:pointer.pointer_speed
 Panels	annotate with satty	regionSelector.annotation.useSatty
-Panels	microphone	screenRecord.microphone
+# moved to Recording (C2): Panels	microphone	screenRecord.microphone
 Panels	osd timeout	osd.timeout
-Panels	save recordings to	screenRecord.savePath
+# moved to Recording (C2): Panels	save recordings to	screenRecord.savePath
 Panels	save shots to	screenSnip.savePath
 Panels	sloppy matching	search.sloppy
 Panels	snap to windows	regionSelector.targetRegions.windows
-Panels	system audio	screenRecord.systemAudio
+# moved to Recording (C2): Panels	system audio	screenRecord.systemAudio
 Panels	translate to	language.translator.targetLanguage
 Panels	web search	search.engineBaseUrl
 Services	airpods	apple.airpods.enable
@@ -96,3 +96,15 @@ Windows	new windows open	placement.policy
 Windows	screen edge resistance	resistance.screen_edge
 Windows	snap distance	snapping.range.inner
 Windows	title bars	general.decorations
+# Added after the QML: Memento's page (C2, board Recording); the three Panels rows above moved here.
+Recording	save to	screenRecord.savePath
+Recording	clips to	screenRecord.clipsPath
+Recording	container	screenRecord.container
+Recording	codec	screenRecord.codec
+Recording	quality	screenRecord.quality
+Recording	frame rate	screenRecord.frameRate
+Recording	pointer	screenRecord.pointer
+Recording	what you hear	screenRecord.systemAudio
+Recording	microphone	screenRecord.microphone
+Recording	keep the last moments	screenRecord.replay.enable
+Recording	length	screenRecord.replay.seconds

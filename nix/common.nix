@@ -28,6 +28,8 @@
   # Satchel's archive explorer (crates/hecate-satchel/src/core/archive) links libarchive.
   libarchive,
   lz4,
+  # Memento, the screen recorder (crates/hecate-memento), links GStreamer.
+  gst_all_1,
 }:
 let
   # nixpkgs builds libarchive without liblz4, which leaves .tar.lz4 to an external `lz4`
@@ -59,7 +61,7 @@ rec {
   inherit libarchiveLz4;
 
   # The scripts the shell runs (crates/hecate-shell/scripts): the Claude hook and bridge, the
-  # keyring unlock, the equalizer backend, the recorder. A store path of their own, baked into
+  # keyring unlock, the equalizer backend. A store path of their own, baked into
   # the shell binary (HECATE_SHELL_SCRIPTS) and installed by the shell package.
   scripts = lib.fileset.toSource {
     root = ../crates/hecate-shell/scripts;
@@ -170,6 +172,26 @@ rec {
   };
   lensArtifacts = craneLib.buildDepsOnly lensArgs;
 
+  # Memento, the screen recorder (crates/hecate-memento): Lens's PipeWire, GBM and Wayland, and
+  # GStreamer for encoding. Its own dependency build, so the shell never waits for gstreamer-rs.
+  mementoArgs = withoutRev commonArgs // {
+    pname = "hecate-memento";
+    nativeBuildInputs = [
+      pkg-config
+      makeWrapper
+      rustPlatform.bindgenHook
+    ];
+    buildInputs = [
+      pipewire
+      libgbm
+      wayland
+      gst_all_1.gstreamer
+      gst_all_1.gst-plugins-base
+    ];
+    cargoExtraArgs = "--locked -p hecate-memento";
+  };
+  mementoArtifacts = craneLib.buildDepsOnly mementoArgs;
+
   # Satchel, the file manager (crates/hecate-satchel), with the editor and viewer widgets it
   # previews with: iced and wgpu, libarchive, libheif. Its own dependency build, so the shell's
   # never waits for the preview stack.
@@ -202,6 +224,8 @@ rec {
         pipewire
         libheif
         libarchiveLz4
+        gst_all_1.gstreamer
+        gst_all_1.gst-plugins-base
       ];
       cargoExtraArgs = "--locked --workspace";
     };

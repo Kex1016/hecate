@@ -883,6 +883,15 @@ fn run(
     let mut failures_in_a_row = 0u32;
     let mut retry_at = 0u64;
     let mut last_queued = 0u64;
+    // When to run one more graph cycle. Consumers on async links (GStreamer's pipewiresrc
+    // under PipeWire 1.6) take a buffer a cycle after it was queued, and Lens only starts a
+    // cycle per frame: on a still screen the last frame, the first one included, would wait
+    // for the screen to change. One empty cycle a frame later lets it through.
+    let mut flush_at: Option<u64> = None;
+    // `spare` holds a whole frame that came in while the stream was paused; with no damage
+    // the compositor sends no other, so it goes out when the stream runs again.
+    let mut spare_fresh = false;
+    let flush_ns = 3 * 1_000_000_000 / (2 * u64::from(opts.max_fps.clamp(1, 1000)));
     let mut streaming = false;
     let mut cursor_frame_in_flight = false;
 
@@ -898,6 +907,9 @@ fn run(
                 match &s.state {
                     Some(pw::stream::StreamState::Streaming) => {
                         streaming = true;
+                        if last_queued > 0 {
+                            flush_at = Some(now);
+                        }
                         let _ = events.send(CastEvent::Streaming);
                     }
                     Some(pw::stream::StreamState::Paused) => {
@@ -990,9 +1002,11 @@ fn run(
                                 conn.state.cursors[ci].moved = false;
                             }
                             last_queued = now;
+                            flush_at = Some(now + flush_ns);
                         } else {
                             stats.lock().unwrap().dropped += 1;
                             spare = Some(b);
+                            spare_fresh = !streaming;
                         }
                     } else {
                         tracing::debug!("frame done after its buffer was removed; dropped");
@@ -1011,6 +1025,7 @@ fn run(
                     // Buffer constraints: the buffer is the old size; it is kept until PipeWire
                     // renegotiates and removes it. Its contents are unknown now.
                     spare = buf.filter(|b| known(*b));
+                    spare_fresh = false;
                     if let Some(b) = spare
                         && let Some(bb) = shared.borrow_mut().buffers.get_mut(&(b as usize))
                     {
@@ -1072,6 +1087,40 @@ fn run(
                     cc.buffer_captured = true;
                     cursor_frame_in_flight = true;
                 }
+            }
+        }
+
+        // A frame that came in while paused, now that the stream runs.
+        if streaming && std::mem::take(&mut spare_fresh) {
+            let fits = spare.filter(|b| known(*b)).is_some_and(|b| {
+                let s = shared.borrow();
+                let c = conn.state.sessions[main].constraints.as_ref();
+                s.buffers
+                    .get(&(b as usize))
+                    .is_some_and(|bb| c.is_some_and(|c| (c.width, c.height) == (bb.width, bb.height)))
+            });
+            if fits && let Some(b) = spare.take() {
+                let cursor = cc.cursor.map(|ci| {
+                    let c = &conn.state.cursors[ci];
+                    (c.inside, c.position, c.hotspot)
+                });
+                damage.mark_full();
+                // SAFETY: a buffer we dequeued and still own, filled by the compositor.
+                unsafe {
+                    ctx.queue(
+                        b,
+                        true,
+                        now,
+                        &mut damage,
+                        cursor.map(|(i, p, h)| (&mut cc, i, p, h)),
+                    )
+                };
+                if let Some(ci) = cc.cursor {
+                    conn.state.cursors[ci].moved = false;
+                }
+                last_queued = now;
+                flush_at = Some(now + flush_ns);
+                let _ = pacer.accept(now);
             }
         }
 
@@ -1138,10 +1187,24 @@ fn run(
                     unsafe { ctx.queue(b, false, now, &mut damage, Some((&mut cc, i, p, h))) };
                     conn.state.cursors[ci].moved = false;
                     last_queued = now;
+                    flush_at = Some(now + flush_ns);
                 } else {
                     // SAFETY: give it straight back.
                     unsafe { stream.queue_raw_buffer(b) };
                 }
+            }
+        }
+
+        if let Some(at) = flush_at {
+            if !streaming {
+                flush_at = None;
+            } else if now >= at {
+                flush_at = None;
+                if let Err(e) = stream.trigger_process() {
+                    tracing::debug!("trigger_process (flush): {e}");
+                }
+            } else {
+                wait_ms = wait_ms.min((at - now) / 1_000_000 + 1);
             }
         }
 

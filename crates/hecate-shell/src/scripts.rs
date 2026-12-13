@@ -1,5 +1,5 @@
 //! The scripts the shell runs (`crates/hecate-shell/scripts/`): the Claude hook and bridge, the
-//! keyring unlock, the equalizer backend, the recorder and the iCloud Drive sign-in.
+//! keyring unlock, the equalizer backend and the iCloud Drive sign-in.
 //!
 //! Looked up in this order: `$HECATE_SHELL_SCRIPTS`, the directory a Nix build baked in (the
 //! build's `HECATE_SHELL_SCRIPTS`), the checkout the binary was built from.
@@ -45,7 +45,6 @@ mod tests {
             "keyring/unlock.sh",
             "keyring/is_unlocked.sh",
             "eq/equalizer.sh",
-            "videos/record.sh",
             "apple/icloud-drive-signin.sh",
             "pam/fprintd.conf",
         ] {

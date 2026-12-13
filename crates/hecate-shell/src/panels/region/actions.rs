@@ -13,11 +13,6 @@ pub fn crop(path: &str, px: &Rect) -> String {
     format!("magick {} -crop {} +repage", q(&format!("png:{path}")), px.crop())
 }
 
-/// The record script (`scripts/videos/record.sh`).
-pub fn record_script() -> String {
-    crate::scripts::path("videos/record.sh").display().to_string()
-}
-
 fn notify_failed(what: &str) -> String {
     format!(
         "{{ rm -f \"$err.png\"; notify-send -a \"Screen Snip\" -i image-x-generic \"Screenshot failed\" \"{what}: $(tr '\\n' ' ' < \"$err\")\"; rm -f \"$err\"; exit 1; }}"
@@ -73,26 +68,21 @@ pub fn search(path: &str, px: &Rect, engine: &str) -> String {
     )
 }
 
-/// record: the record script on the region, in global logical pixels (wf-recorder's `-g`).
-pub fn record(script: &str, global: &Rect, sound: bool, mic: bool) -> Vec<String> {
-    let mut argv = vec![
-        script.to_owned(),
-        "--region".into(),
-        format!(
-            "{},{} {}x{}",
-            global.x.round(),
-            global.y.round(),
-            global.w.round(),
-            global.h.round()
-        ),
-    ];
-    if sound {
-        argv.push("--sound".into());
+/// record: Memento on the region, in global logical pixels (the output under its centre is
+/// recorded, cropped to it).
+pub fn record(global: &Rect, output: &str, sound: bool, mic: bool) -> crate::services::recorder::Request {
+    let rect = hecate_memento_model::Rect {
+        x: global.x.round() as i32,
+        y: global.y.round() as i32,
+        width: global.w.round().max(2.) as u32,
+        height: global.h.round().max(2.) as u32,
+    };
+    crate::services::recorder::Request {
+        target: hecate_memento_model::Target::Region(rect),
+        label: format!("a region of {output}"),
+        system_audio: Some(sound),
+        microphone: Some(mic),
     }
-    if mic {
-        argv.push("--mic".into());
-    }
-    argv
 }
 
 /// ocr (and translate): `hecate-ocr` (PaddleOCR) on the region, as text to copy. `lang` is the
@@ -167,10 +157,18 @@ mod tests {
         assert_eq!(q("it's"), "'it'\\''s'");
         assert!(copy("/t/a.png", &px, "").contains("wl-copy < \"$err.png\""));
         assert!(copy("/t/a.png", &px, "/p").contains("mkdir -p '/p'"));
+        let r = record(&Rect::new(1920., 0., 100.4, 50.), "DP-1", true, false);
         assert_eq!(
-            record("rec.sh", &Rect::new(1920., 0., 100.4, 50.), true, false),
-            vec!["rec.sh", "--region", "1920,0 100x50", "--sound"]
+            r.target,
+            hecate_memento_model::Target::Region(hecate_memento_model::Rect {
+                x: 1920,
+                y: 0,
+                width: 100,
+                height: 50
+            })
         );
+        assert_eq!((r.system_audio, r.microphone), (Some(true), Some(false)));
+        assert_eq!(r.label, "a region of DP-1");
         assert!(pick("/t/a.png", &Rect::new(5., 6., 1., 1.)).contains("-crop 1x1+5+6"));
     }
 }

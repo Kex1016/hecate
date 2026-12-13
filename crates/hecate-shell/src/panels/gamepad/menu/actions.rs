@@ -26,7 +26,8 @@ pub enum Action {
     Windows,
     /// The focused output, saved and copied.
     Screenshot,
-    /// Start or stop recording the focused output.
+    /// The record key: stop a recording, else save the replay buffer's clip, else record the
+    /// focused output.
     Record,
     /// The volume row of the shell menu; as a bind, the volume OSD.
     Volume,
@@ -201,19 +202,16 @@ fn expand_home(p: &str) -> String {
 /// notification. `$1` is the directory, `$2` the output (empty: every output).
 pub const SCREENSHOT: &str = r#"mkdir -p "$1" && f="$1/screenshot-$(date '+%Y-%m-%d_%H.%M.%S').png" && if [ -n "$2" ]; then grim -o "$2" "$f.part"; else grim "$f.part"; fi && mv "$f.part" "$f" && { wl-copy < "$f"; notify-send -a "Screen Snip" -i image-x-generic "Screenshot saved" "$f"; } || { rm -f "$f.part"; notify-send -a "Screen Snip" -i image-x-generic "Screenshot failed" "grim could not capture the screen"; }"#;
 
-/// The record script's arguments for the focused output.
-pub fn record_args(config: &Config) -> Vec<String> {
-    let mut argv = vec![
-        crate::panels::region::actions::record_script(),
-        "--fullscreen".into(),
-    ];
-    if config.screen_record.system_audio {
-        argv.push("--sound".into());
-    }
-    if config.screen_record.microphone {
-        argv.push("--mic".into());
-    }
-    argv
+/// The record key on a pad (the chord View+Menu+LB, the shell menu's "record a clip"): stop
+/// what records, else save the replay buffer's last moments, else record the focused output.
+pub fn record(output: Option<&str>) {
+    let Some(output) = output else {
+        tracing::warn!("gamepad: no screen to record");
+        return;
+    };
+    crate::services::Handle::<crate::services::recorder::Recorder>::get().send(
+        crate::services::recorder::Command::Key(crate::services::recorder::Request::output(output)),
+    );
 }
 
 /// The `wpctl` call for a volume step.
@@ -249,7 +247,7 @@ pub fn run(action: &Action, config: &Config, output: Option<&str>) {
             let dir = screenshot_dir(config).display().to_string();
             apps::sh_args(SCREENSHOT, &[&dir, output.unwrap_or("")]);
         }
-        Action::Record => apps::spawn(&record_args(config)),
+        Action::Record => record(output),
         Action::Volume => shell_call(Call::new("osdVolume", "trigger", &[])),
         Action::VolumeBy(n) => {
             apps::spawn(&volume_command(*n));

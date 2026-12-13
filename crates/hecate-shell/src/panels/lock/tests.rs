@@ -465,10 +465,24 @@ fn only_other_apps_captures_hold_the_screen() {
             sandbox_engine: None,
         },
     };
-    assert!(!capturing(&[], 10));
-    assert!(capturing(&[session(20, false)], 10), "OBS records");
-    assert!(!capturing(&[session(10, false)], 10), "the shell's own preview");
-    assert!(!capturing(&[session(20, true)], 10), "a cursor session alone");
+    assert!(!capturing(&[], 10, &[]));
+    assert!(capturing(&[session(20, false)], 10, &[]), "OBS records");
+    assert!(
+        !capturing(&[session(10, false)], 10, &[]),
+        "the shell's own preview"
+    );
+    assert!(
+        !capturing(&[session(20, true)], 10, &[]),
+        "a cursor session alone"
+    );
+    assert!(
+        !capturing(&[session(30, false)], 10, &[30]),
+        "Memento's replay buffer"
+    );
+    assert!(
+        capturing(&[session(30, false), session(31, false)], 10, &[30]),
+        "a recording beside it"
+    );
 }
 
 #[test]

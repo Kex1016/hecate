@@ -12,6 +12,7 @@ packages.<system>.hecate-shell   the shell (`hecate-shell`), wrapped with the to
 packages.<system>.hecate-shell-native   the native shell binary on its own
 packages.<system>.hecate-ocr     the screen translator's OCR (`hecate-ocr`, PaddleOCR on ONNX Runtime)
 packages.<system>.hecate-ocr-models   the PaddleOCR models it reads with (fixed-output fetches)
+packages.<system>.hecate-memento   Memento, the screen recorder the shell runs (GStreamer, VA-API or x264)
 packages.<system>.hecate-deps, hecate-shell-deps, hecate-ocr-deps, hecate-workspace-deps
                                  crane's dependency builds: compositor, native shell, OCR, whole workspace
 overlays.default                 pkgs.hecate, pkgs.hecate-shell
@@ -242,7 +243,7 @@ What `hecate-shell` is (`nix/shell-package.nix`):
   `passthru.scripts`.
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
   text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
-  pavucontrol, ddcutil, grim, slurp, swappy, wf-recorder, hecate-ocr, wl-clipboard, cliphist,
+  pavucontrol, ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard, cliphist,
   fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset, cava,
   icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into

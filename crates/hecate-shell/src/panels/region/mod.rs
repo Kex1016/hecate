@@ -4,7 +4,9 @@
 //! happens to it: shot (copy and/or save, or edit), ocr, search, ask, record, translate, pick.
 //! Tab walks the modes, Enter takes what is selected (else what is under the pointer, else the
 //! screen), Esc cancels. What ocr, translate and pick find comes back in a toast in the top
-//! right; a recording shows the `● rec` window until it stops.
+//! right; a recording shows the `● rec` window until it stops. Recordings are Memento's: the
+//! record mode hands the region to the recorder service (`services/recorder`), and the record
+//! key stops a running recording, or saves a clip while the replay buffer is armed.
 
 pub mod actions;
 pub mod capture;
@@ -27,6 +29,7 @@ use crate::core::surfaces::{
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::launcher::apps;
+use crate::services::recorder;
 use geometry::Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -164,7 +167,8 @@ pub struct Toast {
 #[derive(Debug, Clone)]
 pub enum Message {
     Captured(u64, Vec<capture::Capture>, Vec<hecate_ipc::Layer>),
-    Recording(bool),
+    /// The recorder service's state.
+    Recorder(std::sync::Arc<recorder::State>),
     Move(String, Point),
     Press(String, bool),
     Release(String, bool),
@@ -204,12 +208,12 @@ pub struct Region {
     pub drag: Option<Drag>,
     pub toast: Option<Toast>,
     toast_serial: u64,
-    /// A recording runs (`Persistent.states.record.enable`), with the size it was started on.
+    /// A recording runs (Memento's), with the size it was started on.
     pub recording: bool,
     pub rec_size: String,
     pub rec_seconds: u64,
-    /// Waiting to learn whether a recording runs; the boards stay hidden until then.
-    record_check: bool,
+    /// The recorder service as this panel last saw it.
+    rec_state: std::sync::Arc<recorder::State>,
     shots_hidden: bool,
     /// An action uses the capture file (and removes it).
     keep_capture: bool,
@@ -271,23 +275,21 @@ pub fn crop_to(from: &str, px: &Rect, to: &str) -> Result<(), String> {
     })
 }
 
-/// The state file the record script writes (`Persistent.states.record.enable`).
-fn states_path() -> String {
-    format!(
-        "{}/.local/state/quickshell/states.json",
-        std::env::var("HOME").unwrap_or_default()
-    )
-}
-
-fn recording_now() -> bool {
-    std::fs::read_to_string(states_path())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.pointer("/record/enable").and_then(Value::as_bool))
-        .unwrap_or(false)
+/// Tell the recorder service (started if nothing holds it yet).
+fn recorder(command: recorder::Command) {
+    crate::services::Handle::<recorder::Recorder>::get().send(command);
 }
 
 impl Region {
+    /// The rec window's clock, from the recording's own (pauses left out).
+    fn tick(&mut self) {
+        self.rec_seconds = self
+            .rec_state
+            .recording
+            .as_ref()
+            .map_or(0, |r| r.elapsed(std::time::Instant::now()).as_secs());
+    }
+
     pub fn shot(&self, output: &str) -> Option<&Shot> {
         self.shots.iter().find(|s| s.output == output)
     }
@@ -329,7 +331,6 @@ impl Region {
         self.generation += 1;
         self.unmap();
         self.shots_hidden = false;
-        self.record_check = action.recording();
         let wants: Vec<capture::Want> = ctx
             .compositor
             .outputs
@@ -346,21 +347,13 @@ impl Region {
             .collect();
         let layers = ctx.config.region_selector.target_regions.layers;
         let generation = self.generation;
-        let captured = Task::perform(
+        Task::perform(
             async move {
                 let layers = if layers { top_layers().await } else { Vec::new() };
                 (capture::all(wants).await, layers)
             },
             move |(c, l)| Message::Captured(generation, c, l),
-        );
-        if self.record_check {
-            // a second record stops the running one
-            let check = Task::perform(actions::run("pidof wf-recorder".into()), |(ok, _)| {
-                Message::Recording(ok)
-            });
-            return Task::batch([captured, check]);
-        }
-        captured
+        )
     }
 
     /// Close the boards (the QML shell unloads them at once).
@@ -679,12 +672,12 @@ impl Region {
                 let rec = &ctx.config.screen_record;
                 let global = Rect::new(rect.x + shot.x, rect.y + shot.y, rect.w, rect.h);
                 let sound = rec.system_audio || action == Action::RecordWithSound;
-                apps::spawn(&actions::record(
-                    &actions::record_script(),
+                recorder(recorder::Command::Start(actions::record(
                     &global,
+                    &shot.output,
                     sound,
                     rec.microphone,
-                ));
+                )));
                 self.rec_size = format!("{}×{}", rect.w.round(), rect.h.round());
                 self.rec_seconds = 0;
                 Task::none()
@@ -898,12 +891,6 @@ impl Panel for Region {
                     }
                     return Task::none();
                 }
-                if self.record_check {
-                    // shown once the recording check is back too
-                    self.captured(captures, layers, ctx);
-                    self.shots_hidden = true;
-                    return Task::none();
-                }
                 if captures.is_empty()
                     && let Some(p) = self.portal.take()
                 {
@@ -915,13 +902,17 @@ impl Panel for Region {
                 self.captured(captures, layers, ctx);
                 Task::none()
             }
-            Message::Recording(running) => {
-                self.record_check = false;
-                if running && self.action.recording() {
-                    apps::spawn(&[actions::record_script()]);
-                    self.dismiss();
+            Message::Recorder(state) => {
+                let now = state.recording.is_some();
+                if now != self.recording {
+                    self.rec_seconds = 0;
+                    if !now {
+                        self.rec_size.clear();
+                    }
                 }
-                self.shots_hidden = false;
+                self.recording = now;
+                self.rec_state = state;
+                self.tick();
                 Task::none()
             }
             Message::Move(output, p) => {
@@ -1085,21 +1076,11 @@ impl Panel for Region {
                 Task::none()
             }
             Message::Tick => {
-                let now = recording_now();
-                if now != self.recording {
-                    self.rec_seconds = 0;
-                    if !now {
-                        self.rec_size.clear();
-                        // the record mode closes once the recording it started stops
-                    }
-                } else if now {
-                    self.rec_seconds += 1;
-                }
-                self.recording = now;
+                self.tick();
                 Task::none()
             }
             Message::Stop => {
-                apps::spawn(&[actions::record_script()]);
+                recorder(recorder::Command::Stop);
                 Task::none()
             }
             Message::PortalShot(id, done) => {
@@ -1123,13 +1104,22 @@ impl Panel for Region {
                 self.unmap();
                 self.toast = None;
             }
-            self.recording = *enabled && recording_now();
+            self.recording = *enabled && self.rec_state.recording.is_some();
         }
         Task::none()
     }
 
-    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
-        iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        let state = crate::services::watch::<recorder::Recorder>(ctx).map(Message::Recorder);
+        if self.recording {
+            // the rec window's clock; nothing ticks while nothing records
+            Subscription::batch([
+                state,
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+            ])
+        } else {
+            state
+        }
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
@@ -1173,13 +1163,7 @@ impl Panel for Region {
     fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
         let rect = Target::Region;
         let task = match call.function() {
-            "screenshot" => {
-                if recording_now() {
-                    // the QML shell takes a slurp screenshot while recording; the frozen board
-                    // works as well
-                }
-                self.start(Action::Copy, rect, ctx)
-            }
+            "screenshot" => self.start(Action::Copy, rect, ctx),
             "search" => {
                 let t = if ctx.config.search.image_search.use_circle_selection {
                     Target::Free
@@ -1193,9 +1177,19 @@ impl Panel for Region {
             "translate" => self.start(Action::Translate, rect, ctx),
             "pick" => self.start(Action::Pick, rect, ctx),
             "record" | "recordWithSound" => {
-                if recording_now() {
-                    apps::spawn(&[actions::record_script()]);
-                    return Answer::ok(Task::none());
+                // the record key: stop what records, else save the replay buffer's last
+                // moments, else pick a region to record (boards CaptureMarks and Lens)
+                let state = crate::services::Handle::<recorder::Recorder>::get().state();
+                match state.key() {
+                    recorder::Key::Stop => {
+                        recorder(recorder::Command::Stop);
+                        return Answer::ok(Task::none());
+                    }
+                    recorder::Key::SaveClip => {
+                        recorder(recorder::Command::SaveClip);
+                        return Answer::ok(Task::none());
+                    }
+                    recorder::Key::Start => {}
                 }
                 if call.function() == "recordWithSound" {
                     common::set_config("screenRecord.systemAudio", Value::Bool(true));

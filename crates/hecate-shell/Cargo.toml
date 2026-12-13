@@ -26,6 +26,7 @@ haiiro-iced = { path = "../haiiro-iced" }
 hecate-preview = { path = "../hecate-preview", default-features = false, features = ["thumbs"] }
 # the share picker's live previews (P3); Crossroads casts through the same library
 hecate-lens = { path = "../hecate-lens" }
+hecate-memento-model = { path = "../hecate-memento/model" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
