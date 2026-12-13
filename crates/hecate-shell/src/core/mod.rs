@@ -11,6 +11,7 @@
 //! output (and on outputs plugged in while locked); the core routes those to the panel. It
 //! unlocks only when that panel lets go.
 
+pub mod arm;
 pub mod panel;
 pub mod panels;
 pub mod portal;
