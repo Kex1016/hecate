@@ -7,6 +7,9 @@
 //! keyboard calls [`set_text_field`], so typing on the real keyboard keeps gamepad mode on
 //! (part 9).
 //!
+//! In gamepad mode the focused app window that asked gets the pad as the kit's commands
+//! ([`route`], portal plan J1): apps never open the pads themselves.
+//!
 //! The owner check runs only while a pad is connected: right away on a pad hotplug or a focus
 //! change, every 3 s, and just before a pad press would enter gamepad mode.
 
@@ -16,6 +19,7 @@ pub mod nodes;
 pub mod owner;
 pub mod pads;
 pub mod procs;
+pub mod route;
 pub mod target;
 pub mod testpad;
 
@@ -67,6 +71,10 @@ pub struct State {
     pub holders: Vec<Holder>,
     /// A shell text field has the keyboard.
     pub text_field: bool,
+    /// The pids of the apps that asked for pad input ([`route`]).
+    pub route_apps: Vec<i32>,
+    /// The app getting pad commands now.
+    pub routed_to: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -274,9 +282,28 @@ struct Run {
     raw: Vec<pads::RawPad>,
     pads: Vec<Pad>,
     holders_wanted: u32,
+    route: route::Router,
+    /// The pad pressed last, for the glyphs of the app being routed to.
+    last_kind: Option<pads::Kind>,
 }
 
 impl Run {
+    /// What decides who gets the pad ([`route`]).
+    fn gate(&self) -> route::Gate {
+        let kind = self
+            .last_kind
+            .or_else(|| self.pads.first().map(|p| p.kind))
+            .map_or(haiiro_iced::pad::Kind::One, crate::panels::pad::kit_kind);
+        route::Gate {
+            pad_mode: self.config.gamepad.enable && self.switch.mode() == Mode::Pad,
+            blocked: self.switch.blocked() || blocked(),
+            // every shell panel that takes the pad subscribes to `events` while it does
+            shell_takes_pad: bus().receiver_count() > 0,
+            focus_pid: self.comp.focused_window().and_then(|w| w.pid),
+            kind,
+        }
+    }
+
     fn focus(&self) -> Option<Focus> {
         self.comp.focused_window().map(Focus::from_window)
     }
@@ -306,7 +333,13 @@ impl Run {
         let text_field = self.switch.text_field();
         let pads = self.pads.clone();
         let enabled = self.config.gamepad.enable;
+        let gate = self.gate();
+        self.route.sync(&gate);
+        let route_apps = self.route.apps();
+        let routed_to = self.route.routed(&gate);
         self.io.state.modify(|s| {
+            s.route_apps = route_apps;
+            s.routed_to = routed_to;
             s.mode = mode;
             s.text_field = text_field;
             s.pads = pads;
@@ -361,6 +394,14 @@ impl Run {
         if self.switch.blocked() || blocked() {
             return;
         }
+        if let Some(p) = self.pads.iter().find(|p| p.id == ev.pad) {
+            self.last_kind = Some(p.kind);
+        }
+        // Before the shell's own panels see it, so `shell_takes_pad` is the count from before
+        // this press. The press that wakes gamepad mode isn't routed (the mode is still off).
+        let gate = self.gate();
+        self.route
+            .input(&gate, crate::panels::pad::kit_input(ev.input), Instant::now());
         let _ = bus().send(ev);
         let deadzone = self.config.gamepad.deadzone as f32;
         if self.config.gamepad.enable && self.switch.mode() != Mode::Pad && wakes(&ev.input, deadzone) {
@@ -375,6 +416,9 @@ impl Run {
         let before = self.focus();
         if self.comp.apply(update) && self.focus() != before {
             self.recheck();
+        }
+        if self.focus().and_then(|f| f.pid) != before.and_then(|f| f.pid) {
+            self.publish(None, None, None);
         }
     }
 
@@ -430,6 +474,7 @@ impl Run {
     fn configured(&mut self, config: Arc<Config>) {
         self.config = config;
         self.rules = rules(&self.config);
+        self.route.set_dead_zone(self.config.gamepad.deadzone as f32);
         let changed = if self.config.gamepad.enable {
             None
         } else {
@@ -448,7 +493,7 @@ async fn run(mut io: Io<Gamepad>) {
     let stop = Arc::new(AtomicBool::new(false));
     pads::spawn(pad_tx, from_service, stop.clone());
     let activity = tokio::spawn(activity::stream(act_tx)).abort_handle();
-    let _guard = Guard {
+    let mut guard = Guard {
         stop,
         tasks: vec![activity],
     };
@@ -467,7 +512,25 @@ async fn run(mut io: Io<Gamepad>) {
         raw: Vec::new(),
         pads: Vec::new(),
         holders_wanted: 0,
+        route: route::Router::default(),
+        last_kind: None,
     };
+    r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
+    // Apps ask for the pad on the shell's socket ([`route`]).
+    let (join_tx, mut join_rx) = mpsc::unbounded_channel();
+    // unit tests never take the running shell's socket
+    let path =
+        route::socket_path().filter(|_| !cfg!(test) || std::env::var_os("HECATE_PAD_SOCKET").is_some());
+    match path.map(|p| (route::bind(&p), p)) {
+        Some((Ok(listener), _)) => {
+            let server = tokio::spawn(route::serve(listener, join_tx)).abort_handle();
+            guard.tasks.push(server);
+        }
+        Some((Err(e), p)) => tracing::warn!("gamepad: no pad route for apps ({}): {e}", p.display()),
+        None => tracing::warn!("gamepad: no pad route for apps (no XDG_RUNTIME_DIR)"),
+    }
+    let mut route_tick = tokio::time::interval(haiiro_iced::pad::TICK);
+    route_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A block set before the service started (the shell came up locked).
     let changed = r.switch.set_blocked(blocked());
     r.publish(None, None, changed);
@@ -486,6 +549,12 @@ async fn run(mut io: Io<Gamepad>) {
             },
             Some(update) = comp_events.next() => r.compositor(&update),
             Some(a) = act_rx.recv() => r.activity(a),
+            Some(j) = join_rx.recv() => {
+                let gate = r.gate();
+                r.route.join(j, &gate);
+                r.publish(None, None, None);
+            }
+            _ = route_tick.tick(), if r.route.ticking() => r.route.tick(Instant::now()),
             _ = tick.tick() => {
                 if !r.pads.is_empty() {
                     r.recheck();

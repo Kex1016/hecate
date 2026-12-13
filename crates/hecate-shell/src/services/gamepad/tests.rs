@@ -1008,9 +1008,13 @@ fn state_json_for_the_vm_test() {
             app_id: Some("504230".into()),
             window: Some(7),
         },
+        route_apps: vec![7, 9],
+        routed_to: Some(9),
         ..Default::default()
     };
     let v = super::target::to_json(&s);
+    assert_eq!(v["route"]["apps"], serde_json::json!([7, 9]));
+    assert_eq!(v["route"]["to"], 9);
     assert_eq!(v["mode"], "game");
     assert_eq!(v["owner"]["kind"], "game");
     assert_eq!(v["owner"]["pid"], 42);
