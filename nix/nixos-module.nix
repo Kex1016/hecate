@@ -14,6 +14,8 @@ in
   imports = [
     (import ./steam-session/nixos.nix self)
     ./decky/module.nix
+    # Scribe and its save-as-root helper (programs.hecate.scribe).
+    (import ./scribe-module.nix self)
   ];
 
   options.programs.hecate = {

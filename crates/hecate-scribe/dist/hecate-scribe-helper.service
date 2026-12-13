@@ -1,0 +1,31 @@
+# The unit the bus service file names. `@bin@` is the helper's store path.
+[Unit]
+Description=Scribe's save-as-root helper
+Documentation=https://github.com/Kex1016/hecate
+
+[Service]
+Type=dbus
+BusName=org.hecate.ScribeHelper
+ExecStart=@bin@/hecate-scribe-helper
+# It writes one file per call where polkit said yes, anywhere on the system but the Nix store,
+# /proc, /sys, /dev and /run/user (crates/hecate-scribe/src/helper/write.rs): so no
+# ProtectSystem or ProtectHome, the rest is closed.
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# CAP_CHOWN and CAP_FOWNER to give the new file its old owner and mode, CAP_DAC_OVERRIDE and
+# CAP_DAC_READ_SEARCH to write in folders root can't otherwise reach without them.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH

@@ -12,6 +12,8 @@
 //! - [`hints`]: the hint strip, built from the [`Actions`] a panel declares, with the glyphs of
 //!   the pad in use ([`Kind`]: a 360 has Back/Start where a One has View/Menu).
 //! - [`keyboard`]: the on-screen keyboard for pad text entry (CakeTV's dual-stick keyboard).
+//! - [`route`]: pad commands for an app window, forwarded by the shell (apps never open the
+//!   pads).
 //! - [`glyph`], [`icon`], [`hold_ring`]: controller glyphs, pad icons (24, 48 or 72 px) and the
 //!   held-A ring, generated from cakeos `docs/plans/native-shell/mockup-src` (`gen_art.py`).
 //!
@@ -55,6 +57,7 @@ mod input;
 mod item;
 pub mod keyboard;
 mod nav;
+pub mod route;
 
 pub use glyph::{
     Glyph, Icon, RING, RingInk, Scale, glyph, glyph_ink, hold_ring, hold_ring_at, icon, icon_ink,

@@ -210,6 +210,21 @@ rec {
   };
   satchelArtifacts = craneLib.buildDepsOnly satchelArgs;
 
+  # Scribe, the text editor (crates/hecate-scribe): the app and its save-as-root helper. iced and
+  # wgpu, syntect; no libheif or libarchive, so its dependency build is its own.
+  scribeArgs = withoutRev commonArgs // {
+    pname = "hecate-scribe";
+    nativeBuildInputs = [ pkg-config ];
+    buildInputs = [
+      wayland
+      libxkbcommon
+      libGL
+      vulkan-loader
+    ];
+    cargoExtraArgs = "--locked -p hecate-scribe";
+  };
+  scribeArtifacts = craneLib.buildDepsOnly scribeArgs;
+
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
