@@ -206,6 +206,8 @@ pub struct Hecate {
     /// stay off until the next click in it.
     pub pointer_lock_released: Option<WlSurface>,
     /// Keys whose press triggered a bind; their release is swallowed.
+    /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
+    pub remote: crate::eis::Remote,
     pub suppressed_keys: Vec<u32>,
     /// Transparent hold-style binds whose key is down: key code and release action.
     pub transparent_holds: Vec<(u32, crate::config::action::Action)>,
@@ -318,6 +320,7 @@ impl State {
         self.refresh_focus_grab();
         self.refresh_vrr();
         self.refresh_commit_timers();
+        self.refresh_remote();
         self.ipc_refresh();
         self.ipc_flush();
         if let Err(err) = self.hecate.display_handle.flush_clients() {
@@ -626,6 +629,7 @@ impl Hecate {
             idle_inhibitors: Vec::new(),
             shortcut_inhibitors: Vec::new(),
             pointer_lock_released: None,
+            remote: Default::default(),
             suppressed_keys: Vec::new(),
             transparent_holds: Vec::new(),
             mods_changed_pending: false,

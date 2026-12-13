@@ -49,6 +49,8 @@ enum KeyResult {
     ShortcutDown(usize),
     /// The release of a key whose press was a client's shortcut.
     ShortcutUp,
+    /// The release chord while RemoteDesktop sessions run: take the input back.
+    TakeBack,
 }
 
 impl State {
@@ -70,6 +72,10 @@ impl State {
         // the Enter that unlocks or closes the dialog stays quiet too.
         if seen.is_some_and(|s| self.activity_is_private(s)) {
             seen = None;
+        }
+        // InputCapture: while an app has the input, it goes there and nowhere else
+        if self.hecate.remote.capturing() && self.capture_input(&event) {
+            return;
         }
         let before = self.hecate.pointer_location;
         self.dispatch_input_event(event);
@@ -161,6 +167,12 @@ impl State {
         // The pointer-lock release: ahead of every bind, but only while a lock is active, so
         // its keys (Mod+Escape) keep their bind the rest of the time. Works while a game
         // inhibits shortcuts, since that is when it's needed.
+        // RemoteDesktop: the same chord ends every remote session, ahead of everything else
+        let take_back_combo = if !locked && self.hecate.remote.has_desktop() {
+            self.remote_release_combo()
+        } else {
+            None
+        };
         let release_combo = if locked || !self.pointer_constraint_active() {
             None
         } else {
@@ -263,6 +275,13 @@ impl State {
             {
                 let vt = (modified - smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                 return FilterResult::Intercept(KeyResult::Vt(vt));
+            }
+
+            if let Some(c) = &take_back_combo
+                && c.trigger == Trigger::Keysym(sym)
+                && c.modifiers.resolve(mod_key) == modifiers
+            {
+                return FilterResult::Intercept(KeyResult::TakeBack);
             }
 
             if let Some(c) = &release_combo
@@ -442,6 +461,11 @@ impl State {
                     self.ipc_send_to(to, &event);
                 }
             }
+            Some(KeyResult::TakeBack) => {
+                self.hecate.suppressed_keys.push(raw_code);
+                self.hecate.pending_mod_tap = None;
+                self.remote_take_back();
+            }
             Some(KeyResult::CancelPick) => {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.finish_picks(true);
@@ -565,7 +589,7 @@ impl State {
         out
     }
 
-    fn clamp_to_outputs(
+    pub(crate) fn clamp_to_outputs(
         &self,
         old: Point<f64, Logical>,
         mut new: Point<f64, Logical>,
@@ -587,6 +611,10 @@ impl State {
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+        // an InputCapture barrier: this motion starts the capture instead
+        if self.capture_check(event.delta()) {
+            return;
+        }
         self.pointer_motion(event.delta(), event.delta_unaccel(), Event::time(&event));
     }
 

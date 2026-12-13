@@ -131,6 +131,9 @@ pub enum MsgCommand {
     Activity,
     /// Hide the pointer until it next moves, clicks or scrolls
     HidePointer,
+    /// Remote control sessions (the RemoteDesktop and InputCapture portals): who drives this
+    /// desktop or may take its input at a screen edge
+    Remote,
     /// Shortcuts apps registered through the portal, or register some and print their
     /// presses (`shortcuts listen Ctrl+Alt+P F13`)
     Shortcuts {
@@ -1057,6 +1060,41 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                         format!("sandboxed ({})", s(c, "sandbox_engine"))
                     } else {
                         String::new()
+                    }
+                );
+            }
+        }),
+        MsgCommand::Remote => out(request(Request::Remote(ipc::Remote::List))?, &|v| {
+            for r in v.as_array().into_iter().flatten() {
+                let kind = r["kind"].as_object().and_then(|k| k.iter().next());
+                let what = match kind {
+                    Some((k, caps)) => {
+                        let on: Vec<&str> = caps
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter(|(_, v)| v.as_bool() == Some(true))
+                            .map(|(n, _)| n.as_str())
+                            .collect();
+                        format!("{k} ({})", on.join(", "))
+                    }
+                    None => String::new(),
+                };
+                println!(
+                    "{:<6} {:<24} {:<34} ei: {}  barriers: {}{}{}",
+                    s(r, "id"),
+                    s(r, "app"),
+                    what,
+                    s(r, "eis"),
+                    r["barriers"].as_array().map_or(0, Vec::len),
+                    if r["enabled"].as_bool() == Some(true) {
+                        "  enabled"
+                    } else {
+                        ""
+                    },
+                    match r["active"].as_u64() {
+                        Some(a) => format!("  capturing ({a})"),
+                        None => String::new(),
                     }
                 );
             }

@@ -3394,6 +3394,7 @@ dependencies = [
  "notify",
  "png 0.17.16",
  "regex",
+ "reis",
  "schemars",
  "serde",
  "serde_json",
