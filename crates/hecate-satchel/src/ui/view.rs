@@ -395,7 +395,10 @@ impl App {
         if let Some(free) = t.cwd.as_local().and_then(|p| self.free.get(p)) {
             right.push(seg(format!("{} free  ", fmt::size(*free)), Ink::Muted));
         }
-        if let Some(f) = self.current() {
+        if let Some(s) = &t.search {
+            let pos = if s.folder.is_empty() { 0 } else { s.cursor + 1 };
+            right.push(seg(format!("{pos}/{} ", s.folder.len()), Ink::Subtle));
+        } else if let Some(f) = self.current() {
             let hidden = f.hidden_count();
             let h = if hidden > 0 && f.filter.is_none() && !f.view.show_hidden {
                 format!(" ({hidden} hidden)")

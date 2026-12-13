@@ -162,6 +162,19 @@ impl Line {
         }
     }
 
+    /// Typing into a path: `/` or `~` right after a `/` at the end starts the path over, so a
+    /// prompt that opens on the current folder takes a new absolute path as typed (`u` undoes).
+    pub fn insert_path(&mut self, s: &str) {
+        if (s.starts_with('/') || s.starts_with('~'))
+            && self.text.ends_with('/')
+            && self.cursor == self.text.len()
+        {
+            self.set(s.to_string());
+        } else {
+            self.insert(s);
+        }
+    }
+
     /// Replaces the whole text (a completion), as one undo step.
     pub fn set(&mut self, t: String) {
         self.save();
@@ -562,6 +575,23 @@ pub fn rule<'a>() -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_root_restarts_a_typed_path() {
+        let mut l = Line::new("~/project/");
+        l.insert_path("~");
+        assert_eq!(l.text, "~");
+        l.insert_path("/proj");
+        assert_eq!(l.text, "~/proj");
+        let mut l = Line::new("~/project/");
+        l.insert_path("/");
+        assert_eq!(l.text, "/");
+        l.undo();
+        assert_eq!(l.text, "~/project/");
+        let mut l = Line::new("~/project/");
+        l.insert_path("src");
+        assert_eq!(l.text, "~/project/src");
+    }
 
     #[test]
     fn typing_moves_the_cursor_by_characters() {

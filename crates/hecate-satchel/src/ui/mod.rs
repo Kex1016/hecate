@@ -389,6 +389,7 @@ impl App {
             };
             app.say(text, true);
         }
+        app.refresh_free();
         let settled = app.settle();
         (app, Task::batch([settled, window::oldest().map(Message::Opened)]))
     }

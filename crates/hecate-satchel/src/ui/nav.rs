@@ -341,7 +341,12 @@ impl App {
             }
         }
         self.ensure(&loc);
-        if let Loc::Local(p) = &loc {
+        self.refresh_free();
+    }
+
+    /// The free space of the current folder's file system, for the status line, off-thread.
+    pub fn refresh_free(&self) {
+        if let Loc::Local(p) = &self.tab().cwd {
             let p = p.clone();
             std::thread::Builder::new()
                 .name("satchel-statvfs".into())

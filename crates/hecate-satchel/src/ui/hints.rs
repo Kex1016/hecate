@@ -127,7 +127,7 @@ pub fn help<'a>(h: &Help, rows: usize) -> Element<'a, Message> {
                 format!("{:<w$}  ", fmt::fit(&e.keys, key_w), w = key_w),
                 Ink::Gold,
             ),
-            seg(format!("{:<44}", fmt::fit(&e.desc, 44)), desc_ink),
+            seg(format!("{:<44}  ", fmt::fit(&e.desc, 44)), desc_ink),
             seg(format!("{}{why}", e.run), Ink::Muted),
         ]);
         col = col.push(

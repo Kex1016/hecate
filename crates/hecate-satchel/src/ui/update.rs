@@ -105,6 +105,7 @@ impl App {
             Message::TabClick(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
+                    self.refresh_free();
                 }
                 Task::none()
             }
@@ -282,6 +283,7 @@ impl App {
             } => {
                 self.tasks.remove(&info.id);
                 self.force_tasks.remove(&info.id);
+                self.refresh_free();
                 let retry = self.retry.remove(&info.id);
                 use hecate_satchel::core::archive::Problem;
                 if let (Some(p @ (Problem::NeedsPassword | Problem::WrongPassword)), Some((archive, make))) =
@@ -490,6 +492,15 @@ impl App {
                 self.close_menu();
             }
             return Task::none();
+        }
+        // A click away from a live find or filter keeps what it found, as Enter would.
+        if let ListMsg::Press { .. } | ListMsg::Context { .. } = m
+            && let Some(Prompt::Input {
+                purpose: InputFor::Find { .. } | InputFor::Filter { .. },
+                ..
+            }) = &self.prompt
+        {
+            let _ = self.submit_input();
         }
         match (col, m) {
             (
@@ -710,6 +721,7 @@ impl App {
         }
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+        self.refresh_free();
         Task::none()
     }
 
@@ -795,9 +807,13 @@ impl App {
                 if was.len() == 1
                     && section == "input"
                     && !(k.mods.ctrl || k.mods.alt || k.mods.logo)
-                    && let (Some(t), Some(Prompt::Input { line, .. })) = (text, &mut self.prompt)
+                    && let (Some(t), Some(Prompt::Input { line, purpose, .. })) = (text, &mut self.prompt)
                 {
-                    line.insert(&t);
+                    if matches!(purpose, InputFor::Cd | InputFor::ExtractTo(_)) {
+                        line.insert_path(&t);
+                    } else {
+                        line.insert(&t);
+                    }
                     self.after_edit();
                 }
                 Task::none()
@@ -1714,6 +1730,7 @@ impl App {
                 let i = if relative { i.rem_euclid(n) } else { i };
                 if (0..n).contains(&i) {
                     self.active = i as usize;
+                    self.refresh_free();
                 }
             }
             C::TabSwap(d) => {
@@ -1721,6 +1738,7 @@ impl App {
                 let j = (self.active as i64 + d as i64).rem_euclid(n) as usize;
                 self.tabs.swap(self.active, j);
                 self.active = j;
+                self.refresh_free();
             }
             C::TasksShow | C::Connect => {
                 self.say(

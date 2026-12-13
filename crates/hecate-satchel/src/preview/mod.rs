@@ -13,8 +13,10 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use haiiro_iced::iced::widget::{Column, column, container};
-use haiiro_iced::iced::{Background, Element, Length, Padding};
+use haiiro_iced::Role;
+use haiiro_iced::iced::widget::text::{LineHeight, Wrapping};
+use haiiro_iced::iced::widget::{Column, column, container, text};
+use haiiro_iced::iced::{Background, Element, Length, Padding, Pixels};
 use haiiro_iced::tokens::Ink;
 use haiiro_iced::{rich, seg};
 
@@ -319,8 +321,16 @@ pub fn info_view<'a>(row: &Row, hex: Option<&str>, why: Option<&str>) -> Element
     }
     if let Some(h) = hex {
         col = col.push(rich::<Message>([seg("binary file", Ink::Muted)]));
+        // A dump line is wider than a narrow pane: clip it rather than wrap it into a mess.
         for l in h.lines().take(16) {
-            col = col.push(rich::<Message>([seg(l.to_string(), Ink::Subtle)]));
+            col = col.push(
+                text(l.to_string())
+                    .font(haiiro_iced::fonts::MONO)
+                    .size(Role::Body.size())
+                    .line_height(LineHeight::Absolute(Pixels(Role::Body.line_box())))
+                    .color(Ink::Subtle.color())
+                    .wrapping(Wrapping::None),
+            );
         }
     }
     container(col.spacing(2))

@@ -466,11 +466,25 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             capabilities: WEnum::Value(c),
         } = ev
         {
-            if c.contains(wl_seat::Capability::Pointer) && st.pointer.is_none() {
-                st.pointer = Some(seat.get_pointer(qh, ()));
+            // A capability that goes away (the only mouse unplugged) leaves the old object
+            // inert: release it, so a new one is made when it comes back.
+            if c.contains(wl_seat::Capability::Pointer) {
+                if st.pointer.is_none() {
+                    st.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            } else if let Some(p) = st.pointer.take()
+                && p.version() >= 3
+            {
+                p.release();
             }
-            if c.contains(wl_seat::Capability::Keyboard) && st.keyboard.is_none() {
-                st.keyboard = Some(seat.get_keyboard(qh, ()));
+            if c.contains(wl_seat::Capability::Keyboard) {
+                if st.keyboard.is_none() {
+                    st.keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+            } else if let Some(k) = st.keyboard.take()
+                && k.version() >= 3
+            {
+                k.release();
             }
         }
     }
