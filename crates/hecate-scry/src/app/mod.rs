@@ -68,8 +68,11 @@ pub enum Message {
     },
     Bus(Event),
     Mpris(mpris::Cmd),
-    /// One raw pad event (no source feeds these yet; see `pad`).
+    /// One raw pad event (the headless harness's; see `pad`).
     Pad(haiiro_iced::pad::Input),
+    /// The shell's pad route: gamepad mode reached the window (or left), a pad command, the
+    /// right stick.
+    Route(haiiro_iced::pad::route::Routed),
     Tick,
     Resized(Size),
     CloseRequested,
@@ -424,6 +427,7 @@ impl App {
                 _ => None,
             }),
             self.scry.subscription().map(Message::Scry),
+            haiiro_iced::pad::route::subscription().map(Message::Route),
         ];
         if self.timed() {
             let every = if self.pad.ticking() { 16 } else { 100 };

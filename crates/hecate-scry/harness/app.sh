@@ -38,11 +38,20 @@ cases=(
   "video|pictures/wallpapers/timelapse.mkv|video.txt"
   "audio|music/field/01-rain-on-pines.flac|audio.txt"
   "pad|pictures/wallpapers/ridge.jpg|pad.txt"
+  "route|pictures/wallpapers/ridge.jpg|route.txt"
 )
 for c in "${cases[@]}"; do
   IFS='|' read -r name start script <<<"$c"
   [[ $name =~ $FILTER ]] || continue
   rm -f $OUT/$name-*.png $OUT/$name.steps
+  # J1: the pad comes from the shell's pad route; a stand-in shell sends route-shell.txt
+  unset HECATE_PAD_SOCKET SPID
+  if [[ -f $HERE/scripts/$name-shell.txt ]]; then
+    export HECATE_PAD_SOCKET=$RT/pad.sock
+    python3 $HERE/../../haiiro-iced/harness/fake-pad-shell.py $HECATE_PAD_SOCKET \
+      $HERE/scripts/$name-shell.txt > $OUT/$name.shell.log 2>&1 &
+    SPID=$!
+  fi
   timeout 300 $BIN --script $HERE/scripts/$script "$H/$start" 2> $OUT/$name.log | while read -r line; do
     echo "$line" >> $OUT/$name.steps; set -- $line
     if [[ $1 == MARK ]]; then
@@ -50,6 +59,7 @@ for c in "${cases[@]}"; do
       [[ $name == audio || $name == video ]] && { echo "== $2"; mpris; } >> $OUT/$name.mpris
     fi
   done
+  [[ -n ${SPID:-} ]] && kill $SPID 2>/dev/null
   echo "$name: $(grep -c ^MARK $OUT/$name.steps 2>/dev/null) shots" | tee -a $OUT/summary.txt
   grep -E "panicked|Protocol error|ERROR" $OUT/$name.log $OUT/compositor.log | tail -3
   sleep 1

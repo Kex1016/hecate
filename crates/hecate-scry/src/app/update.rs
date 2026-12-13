@@ -57,6 +57,7 @@ impl App {
             Message::Bus(e) => self.on_bus(e),
             Message::Mpris(c) => self.on_mpris(c),
             Message::Pad(input) => self.on_pad(input),
+            Message::Route(r) => self.on_route(r),
             Message::Tick => self.tick(),
             Message::Resized(s) => {
                 self.size = s;
@@ -959,6 +960,37 @@ impl App {
         self.pad_mode = true;
         let cmds = self.pad.input(input, Instant::now());
         Task::batch(cmds.iter().map(|c| self.pad_cmd(c)).collect::<Vec<_>>())
+    }
+
+    fn on_route(&mut self, r: haiiro_iced::pad::route::Routed) -> Task<Message> {
+        use haiiro_iced::pad::{Cmd, route::Routed};
+        let now = Instant::now();
+        match r {
+            Routed::On(kind) if self.cfg.pad => {
+                self.pad_mode = true;
+                self.pad.pad.set_kind(kind);
+                self.pad.last = Some(now);
+            }
+            Routed::On(_) => {}
+            Routed::Off => {
+                self.pad_mode = false;
+                self.pad.right = (0., 0.);
+                self.pad.panned_at = None;
+            }
+            // the right stick pans (its position comes as `Stick`), it doesn't scroll
+            Routed::Cmd(Cmd::Scroll(_)) => {}
+            Routed::Cmd(c) if self.pad_mode => {
+                self.pad.last = Some(now);
+                return self.pad_cmd(&c);
+            }
+            Routed::Stick(x, y) if self.pad_mode => {
+                self.pad.last = Some(now);
+                self.pad.right = (x, y);
+                self.pad.panned_at.get_or_insert(now);
+            }
+            Routed::Cmd(_) | Routed::Stick(..) => {}
+        }
+        Task::none()
     }
 
     fn pad_cmd(&mut self, c: &haiiro_iced::pad::Cmd) -> Task<Message> {

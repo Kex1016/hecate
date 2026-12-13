@@ -1,13 +1,12 @@
 //! Scry by pad (the ScryPad board): the picture is the screen, a strip of hints along the
 //! bottom hides after 3 s without input and comes back on any button.
 //!
-//! This is the **mapping only**: raw pad input goes through the kit's [`pad::Pad`] (dead zone,
-//! repeat, triggers) and the commands it gives become Scry's own [`Command`]s here. Nothing
-//! feeds pad input to Scry yet: no route brings a pad to an ordinary app window (the shell's
-//! pad service drives only its panels, and an app opening the pads itself would make the
-//! shell's owner check call it a game). David is choosing that route (2026-12-13); once there
-//! is one, it calls `Message::Pad` with each [`pad::Input`] and this works as it is. The
-//! harness feeds it today (`--script pad:RB,...`).
+//! The pad reaches Scry through the shell's pad route (`haiiro_iced::pad::route`, portal plan
+//! J1): in gamepad mode, with Scry's window focused, the shell forwards the kit's commands
+//! (`Message::Route`) and the right stick's position for panning; the kit's commands become
+//! Scry's own [`Command`]s here. Apps never open the pads (the shell's owner check would call
+//! them games). Raw input (`Message::Pad`, through the kit's [`pad::Pad`] here) is what the
+//! headless harness feeds (`--script pad:RB,...`).
 
 use std::time::{Duration, Instant};
 
