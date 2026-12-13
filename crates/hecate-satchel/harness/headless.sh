@@ -27,11 +27,19 @@ KPID=$!
 
 H=$OUT/home; bash $HERE/make-fixture.sh $H
 export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state XDG_CACHE_HOME=$H/.cache
+# MODE=pad: the pad comes from a stand-in for the shell's pad route (J1), stepped through a FIFO
+if [ "${MODE:-window}" = pad ]; then
+  FIFO=$OUT/pad.fifo; rm -f $FIFO; mkfifo $FIFO; exec 7<>$FIFO
+  export HECATE_PAD_SOCKET=$RT/pad.sock
+  python3 $HERE/../../haiiro-iced/harness/fake-pad-shell.py $HECATE_PAD_SOCKET $FIFO > $OUT/pad-shell.log 2>&1 &
+  SPID=$!
+  sleep 0.5
+fi
 RUST_LOG=${RUST_LOG:-hecate_satchel=debug} $BIN $H/project > $OUT/satchel.log 2>&1 &
 APID=$!
 sleep ${START_S:-4}
 
-# A step is "name|keys": t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x,
+# A step is "name|keys": p:<line> sends a pad route line (MODE=pad), t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x,
 # m:<x>,<y>,<left|right|middle|move> clicks there, w:<s> waits, and
 # d:<x>,<y>,<x2>,<y2>,<hold s> drags in the background (the shot lands while it hovers).
 send() {
@@ -43,6 +51,7 @@ send() {
       k:*) wtype -k "${tok#k:}" ;;
       c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
       w:*) sleep "${tok#w:}" ;;
+      p:*) echo "${tok#p:}" >&7 ;;
       m:*) IFS=, read -r x y b <<<"${tok#m:}"; $PY $HERE/vpointer.py $x $y $b ;;
       d:*) IFS=, read -r x y x2 y2 hold <<<"${tok#d:}"
            VP_HOLD=$hold setsid $PY $HERE/vpointer.py $x $y left $x2 $y2 </dev/null &
@@ -51,7 +60,22 @@ send() {
     sleep 0.25
   done
 }
-steps=(
+if [ "${MODE:-window}" = pad ]; then steps=(
+  "pad-on|p:on one;w:1"
+  "pad-moved|p:cmd move down;p:cmd move down;p:cmd move down"
+  "pad-actions|p:cmd y"
+  "pad-actions-moved|p:cmd move down"
+  "pad-actions-closed|p:cmd b"
+  "pad-places|p:cmd menu"
+  "pad-places-moved|p:cmd move down;p:cmd move down"
+  "pad-places-closed|p:cmd b"
+  "pad-into-folder|p:cmd move up;p:cmd move up;p:cmd move up;p:cmd a;w:1"
+  "pad-up-a-folder|p:cmd b;w:1"
+  "pad-find|p:view"
+  "pad-find-closed|p:cmd b"
+  "pad-360|p:on 360"
+  "pad-off|p:off"
+); else steps=(
   "start|"
   "text|t:/;t:READ;k:Return"
   "code|t:/;t:src;k:Return;t:l"
@@ -97,7 +121,7 @@ steps=(
   "f2b-connect|k:Escape;t:gn;t:sftp://cakes@universe.local/srv/media"
   "f2b-recent|k:Escape;k:Escape;t:gr;w:0.5"
   "f2b-template|k:Escape;k:Escape;t:g1;w:1;t:a;k:Tab"
-)
+); fi
 for s in "${steps[@]}"; do
   IFS='|' read -r name keys <<<"$s"
   if [[ $name =~ $FILTER ]]; then
@@ -108,4 +132,4 @@ for s in "${steps[@]}"; do
   kill -0 $APID 2>/dev/null || { echo "satchel exited after $name" | tee -a $OUT/steps.txt; break; }
 done
 grep -E "panicked|Protocol error|ERROR" $OUT/satchel.log $OUT/compositor.log | tail -5
-kill $APID $KPID 2>/dev/null; sleep 0.5; kill $CPID
+kill ${SPID:-} $APID $KPID 2>/dev/null; sleep 0.5; kill $CPID

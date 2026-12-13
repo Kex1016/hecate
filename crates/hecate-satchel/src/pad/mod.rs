@@ -6,12 +6,8 @@
 //! right stick scrolls the preview. Rename and find type on the kit's two-stick keyboard
 //! ([`haiiro_iced::pad::Keyboard`]).
 //!
-//! **No input source yet.** Nothing routes a pad's input to a normal app window: the shell
-//! keeps the pad for itself (plan gap raised by E2; David is choosing the route, recommended:
-//! the shell forwards pad events to the focused app over IPC). Until then this is the mapping
-//! and the hints alone, tested, and the app runs nothing from it.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! The commands come from the shell's pad route (`haiiro_iced::pad::route`, portal plan J1);
+//! `ui::pad_route` runs them.
 
 use haiiro_iced::pad::{Actions, Cmd, Dir};
 

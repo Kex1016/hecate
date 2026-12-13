@@ -131,6 +131,7 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Route(r) => self.on_route(r),
             Message::Tick => {
                 self.tick();
                 Task::none()
@@ -794,7 +795,7 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, k: Key, text: Option<String>) -> Task<Message> {
+    pub(super) fn on_key(&mut self, k: Key, text: Option<String>) -> Task<Message> {
         // the bulk rename editor takes the keys it knows; the rest stop here
         if self.bulk.is_some() && self.prompt.is_none() {
             return Task::none();

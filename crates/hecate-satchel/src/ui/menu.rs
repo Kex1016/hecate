@@ -25,6 +25,8 @@ pub enum Act {
     Drop(DropAct),
     /// Go to this file's folder, the cursor on it (the recent files).
     Reveal(std::path::PathBuf),
+    /// Press these keys (`g h`): the pad's places menu.
+    Keys(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

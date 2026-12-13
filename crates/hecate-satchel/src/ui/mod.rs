@@ -25,6 +25,7 @@ pub mod trash;
 
 mod nav;
 mod ops;
+mod pad_route;
 mod update;
 mod view;
 
@@ -192,6 +193,8 @@ pub enum Message {
     CloseRequested,
     /// Text read from the clipboard for the prompt.
     PasteText(Option<String>),
+    /// The shell's pad route: gamepad mode reached the window (or left), a pad command, View.
+    Route(haiiro_iced::pad::route::Routed),
 }
 
 /// A short line on the status bar that fades after a while.
@@ -272,6 +275,8 @@ pub struct App {
     pub yank: Option<Yank>,
     pub pending: Vec<Key>,
     pub hints: Vec<hints::Hint>,
+    /// Gamepad mode reached the window, with this pad's glyphs: the pad's hints are drawn.
+    pub pad: Option<haiiro_iced::pad::Kind>,
     pub prompt: Option<Prompt>,
     /// Conflicts waiting behind the one on screen.
     pub asks: Vec<Ask>,
@@ -465,6 +470,7 @@ impl App {
             help_typing: false,
             spot: None,
             menu: None,
+            pad: None,
             menu_targets: Vec::new(),
             tasks: BTreeMap::new(),
             notice: None,
@@ -579,6 +585,7 @@ impl App {
                 _ => None,
             }),
             self.scry.subscription().map(Message::Scry),
+            haiiro_iced::pad::route::subscription().map(Message::Route),
         ];
         let timed = self.notice.is_some() || self.drag_in.as_ref().is_some_and(|d| d.over.is_some());
         if timed {

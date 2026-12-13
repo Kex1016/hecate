@@ -466,7 +466,19 @@ impl App {
                     .padding(Padding::from([4., 0.]))
                     .width(Length::Fill)
                     .clip(true),
-                container(rich::<Message>(right)).padding(Padding::from([4., 8.])),
+                match self.pad {
+                    // gamepad mode reached the window (the shell's pad route): the pad's hints
+                    Some(kind) => container(haiiro_iced::pad::hints::<Message>(
+                        &if self.pad_asking() {
+                            crate::pad::menu_hints()
+                        } else {
+                            crate::pad::hints()
+                        },
+                        kind,
+                    ))
+                    .padding(Padding::from([4., 8.])),
+                    None => container(rich::<Message>(right)).padding(Padding::from([4., 8.])),
+                },
             ],
             Ink::Surface,
         )

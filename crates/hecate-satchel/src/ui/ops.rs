@@ -1122,6 +1122,7 @@ impl App {
     pub fn menu_act(&mut self, act: Act) -> Task<Message> {
         match act {
             Act::Reveal(p) => self.reveal(&p),
+            Act::Keys(k) => self.press_keys(&k),
             Act::Cmd(c) => self.run_command("mgr", c),
             Act::NewTab => {
                 let loc = match self.menu_targets.first() {
