@@ -120,9 +120,18 @@ impl Ley {
     }
 
     pub(super) fn bt_actions(&self) -> Vec<Action> {
+        let row = self
+            .bt_rows()
+            .get(self.row(LeyPage::Bluetooth))
+            .map(|(g, d)| (*g, d.is_connected()));
+        let enter = match row {
+            Some((_, true)) => "disconnect",
+            Some((Group::Nearby, _)) => "pair",
+            _ => "connect",
+        };
         let mut v = vec![Action {
             key: '\n',
-            label: "connect",
+            label: enter,
         }];
         if let Some((_, d)) = self.bt_rows().get(self.row(LeyPage::Bluetooth))
             && d.kind() == Kind::Audio
