@@ -11,10 +11,11 @@ use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack
 use iced::{Alignment, Element, Length, Padding};
 
 use super::items::{Btn, Control, Entry, Setting};
-use super::model::{Group, Page};
+use super::model::{self, Group, Page};
+use super::network::LeyPage;
 use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, Settings, Zone, home, search};
 use crate::core::panel::Ctx;
-use crate::panels::{common, distro_logo};
+use crate::panels::{common, distro_logo, pad};
 
 pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let reduced = common::reduced_motion(ctx);
@@ -22,7 +23,7 @@ pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let body_ = if s.home {
         home::view(s, ctx)
     } else {
-        settings_page(s)
+        settings_page(s, ctx)
     };
     let nav = nav(s, wallpaper_mode);
     let content = column![body_, nav]
@@ -88,7 +89,7 @@ fn nav<'a>(s: &'a Settings, wallpaper_mode: bool) -> Element<'a, Message> {
         .into()
 }
 
-fn settings_page<'a>(s: &'a Settings) -> Element<'a, Message> {
+fn settings_page<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let prompt: Element<'a, Message> = row![
         PromptLine::shell("~/settings", "grep"),
         TextInput::new(&s.query)
@@ -110,7 +111,9 @@ fn settings_page<'a>(s: &'a Settings) -> Element<'a, Message> {
             .width(Length::Fixed(420.)),
     ]
     .align_y(Alignment::End);
-    let panes = row![rail(s), page_window(s)].spacing(24.).height(Length::Fill);
+    let panes = row![rail(s), page_window(s, ctx)]
+        .spacing(24.)
+        .height(Length::Fill);
     column![title, panes].spacing(18.).height(Length::Fill).into()
 }
 
@@ -118,6 +121,10 @@ fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
     let pages = s.pages();
     let mut col = Column::new().width(Length::Fill);
     let mut previous: Option<Group> = None;
+    let current = s.current_page();
+    // Settings › network: one "network" line, opened up into its pages while one is current
+    let in_network = model::is_network(current);
+    let mut network_drawn = false;
     for (i, page) in pages.iter().enumerate() {
         if i > 0 && previous != Some(page.group) {
             col = col.push(hr());
@@ -126,14 +133,40 @@ fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
             }
         }
         previous = Some(page.group);
+        let network = model::is_network(page);
+        if network && !network_drawn {
+            network_drawn = true;
+            let mut r = ListRow::new("network")
+                .tab_stop(false)
+                .on_press(Message::Select(LeyPage::Wifi.id().to_owned()));
+            if in_network {
+                r = r.label_ink(Ink::Foam).marker("▾", Ink::Foam);
+            } else {
+                r = r.marker("▸", Ink::InkMuted).meta(s.ley.meta("network"));
+            }
+            col = col.push(r);
+        }
+        if network && !in_network {
+            continue;
+        }
         let mut r = ListRow::new(page.id)
-            .selected(page.id == s.current_page().id)
+            .selected(page.id == current.id)
             .tab_stop(false)
             .on_press(Message::Select(page.id.to_owned()));
         let meta = s.meta(page);
         if !meta.is_empty() {
             r = r.meta(meta);
         }
+        let r: Element<'a, Message> = if network {
+            container(r)
+                .padding(Padding {
+                    left: CH * 2.,
+                    ..Padding::ZERO
+                })
+                .into()
+        } else {
+            r.into()
+        };
         col = col.push(r);
     }
     Frame::new()
@@ -144,9 +177,25 @@ fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
         .into()
 }
 
-fn page_window<'a>(s: &'a Settings) -> Element<'a, Message> {
+fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let searching = !s.query.is_empty();
     let page = s.current_page();
+    if !searching && let Some(p) = s.ley_page() {
+        let pad_on = s.ley.pad_mode;
+        let mut f = Frame::new()
+            .label(s.ley.label(p))
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if !pad_on {
+            for (k, d) in s.ley.hints(p) {
+                f = f.foot(hint(k, d));
+            }
+        }
+        f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+        return f
+            .push(s.ley.view(p, pad_on, pad::kind(ctx)).map(Message::Ley))
+            .into();
+    }
     let label = if searching {
         format!("grep -ri \"{}\"", s.query)
     } else {

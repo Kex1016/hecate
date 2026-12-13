@@ -99,6 +99,12 @@ stdenv.mkDerivation {
       --prefix PATH : ${lib.makeBinPath runtimeTools} \
       --set-default HAIIRO_FONTS_DIR ${haiiro-fonts}
 
+    # Ley's launcher entries: Settings › network and Settings › bluetooth
+    install -Dm644 ${../crates/hecate-shell/data/hecate-network.desktop} \
+      $out/share/applications/hecate-network.desktop
+    install -Dm644 ${../crates/hecate-shell/data/hecate-bluetooth.desktop} \
+      $out/share/applications/hecate-bluetooth.desktop
+
     runHook postInstall
   '';
 

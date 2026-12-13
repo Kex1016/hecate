@@ -8,6 +8,7 @@ use haiiro_iced::{Ink, InkButton, ListRow, Slider, body, caption, hr, label, scr
 
 use super::{Knob, ListKind, Message, Quick, WIFI_FIELD};
 use crate::core::panel::Ctx;
+use crate::services::network::tailscale::Backend;
 use crate::services::{audio, network::WifiStatus};
 
 pub fn view<'a>(q: &'a Quick, kind: ListKind, ctx: &Ctx) -> Element<'a, Message> {
@@ -19,6 +20,10 @@ pub fn view<'a>(q: &'a Quick, kind: ListKind, ctx: &Ctx) -> Element<'a, Message>
                 InkButton::new("import")
                     .flat()
                     .on_press(Message::VpnImport)
+                    .into(),
+                InkButton::new("settings")
+                    .flat()
+                    .on_press(Message::Settings("vpn"))
                     .into(),
             ],
             vpn(q),
@@ -225,6 +230,39 @@ fn bluetooth<'a>(q: &'a Quick) -> Element<'a, Message> {
 
 fn vpn<'a>(q: &'a Quick) -> Element<'a, Message> {
     let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    // Tailscale first, beside NetworkManager's (Ley's VPN page has the rest of it)
+    if super::toggles::tailscale_present(&q.ts) {
+        let ts = &q.ts;
+        let on = ts.connected();
+        let meta = match &ts.backend {
+            Backend::Running => {
+                let exit = ts
+                    .exit_node_peer()
+                    .map(|p| format!(" · exit {}", p.name))
+                    .unwrap_or_default();
+                format!(
+                    "connected · {}{exit}",
+                    if ts.tailnet.is_empty() {
+                        "tailnet"
+                    } else {
+                        &ts.tailnet
+                    }
+                )
+            }
+            Backend::NeedsLogin | Backend::NeedsMachineAuth => "needs a login · settings".into(),
+            Backend::Starting => "starting…".into(),
+            _ => "tailscale".into(),
+        };
+        rows.push(
+            ListRow::new("tailscale")
+                .meta(meta)
+                .selected(on)
+                .label_ink(if on { Ink::Foam } else { Ink::Text })
+                .disabled(!ts.can_change || ts.busy)
+                .on_press(Message::TsTap)
+                .into(),
+        );
+    }
     for p in &q.vpn.profiles {
         let active = q.vpn.active.contains(&p.uuid);
         let confirming = q.vpn_confirm == p.uuid;
@@ -253,7 +291,7 @@ fn vpn<'a>(q: &'a Quick) -> Element<'a, Message> {
         rows.push(empty("No VPN profiles yet. Import a WireGuard or OpenVPN file."));
     }
     if q.vpn.busy {
-        rows.push(caption("working...").ink(Ink::Muted).into());
+        rows.push(caption("pick a file…").ink(Ink::Muted).into());
     }
     scrolled(rows)
 }

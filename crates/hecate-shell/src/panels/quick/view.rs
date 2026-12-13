@@ -163,7 +163,13 @@ fn chips<'a>(q: &'a Quick) -> Element<'a, Message> {
             Chip::Bluetooth,
             Some(ListKind::Bluetooth),
         ),
-        chip("vpn", q.vpn.connected(), true, Chip::Vpn, Some(ListKind::Vpn)),
+        chip(
+            "vpn",
+            q.vpn.connected() || q.ts.connected(),
+            true,
+            Chip::Vpn,
+            Some(ListKind::Vpn),
+        ),
         chip(
             "night light",
             q.night,

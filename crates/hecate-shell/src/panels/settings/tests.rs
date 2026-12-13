@@ -257,3 +257,39 @@ fn the_cakeos_section_shows_only_on_cakeos() {
     p.cakeos_installed = true;
     assert!(sections(&p).iter().any(|s| s == model::CAKEOS_SECTION));
 }
+
+#[test]
+fn open_network_lands_on_wifi_with_the_keys() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let call = crate::ipc::Call::new("settings", "open", &["network"])
+        .check()
+        .unwrap();
+    let _ = p.ipc(&call, &ctx);
+    assert!(p.open && !p.home);
+    assert_eq!(p.page, "wi-fi");
+    assert_eq!(p.zone, Zone::Page, "Ley's pages take the keys at once");
+    assert_eq!(p.ley_page(), Some(LeyPage::Wifi));
+    // Esc with nothing open on the page: back to the rail, then ↓ walks the network pages
+    press(&mut p, Key::Named(Named::Escape), &ctx);
+    assert_eq!(p.zone, Zone::Rail);
+    press(&mut p, Key::Named(Named::ArrowDown), &ctx);
+    assert_eq!(p.page, "ethernet");
+    press(&mut p, Key::Named(Named::Enter), &ctx);
+    assert_eq!(p.zone, Zone::Page);
+    // `open` with no page still just opens
+    let mut q = Settings::new(ctx.config.clone());
+    let call = crate::ipc::Call::new("settings", "open", &[]).check().unwrap();
+    let _ = q.ipc(&call, &ctx);
+    assert!(q.open);
+    assert_eq!(q.zone, Zone::Rail);
+}
+
+#[test]
+fn the_rail_meta_of_ley_pages_comes_from_ley() {
+    let p = Settings::new(Arc::new(Config::default()));
+    let bt = model::page_by_id("bluetooth").unwrap();
+    assert_eq!(p.meta(bt), p.ley.meta("bluetooth"));
+    assert!(model::is_network(model::page_by_id("vpn").unwrap()));
+    assert!(!model::is_network(bt));
+}

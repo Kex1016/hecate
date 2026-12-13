@@ -235,3 +235,16 @@ fn held_requests_see_their_caller_hang_up() {
     assert!(wait_gone(&held), "the hang-up was not seen");
     rt.shutdown_background();
 }
+
+#[test]
+fn an_optional_argument_may_be_left_out() {
+    assert!(Call::new("settings", "open", &[]).check().is_ok());
+    let c = Call::new("settings", "open", &["network"]).check().unwrap();
+    assert_eq!(c.str_arg(0), "network");
+    let e = Call::new("settings", "open", &["a", "b"]).check().unwrap_err();
+    assert!(e.contains("0 to 1"), "{e}");
+    let f = targets::target("settings").unwrap().function("open").unwrap();
+    assert_eq!(f.to_string(), "function open(page?: string): void");
+    // a plain function still wants every argument
+    assert!(Call::new("settings", "page", &[]).check().is_err());
+}

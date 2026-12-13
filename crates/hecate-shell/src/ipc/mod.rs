@@ -151,12 +151,17 @@ impl Call {
         let function = target
             .function(&self.function)
             .ok_or_else(|| format!("target {:?} has no function {:?}", self.target, self.function))?;
-        if self.args.len() != function.args.len() {
+        let most = function.args.len();
+        if self.args.len() > most || self.args.len() < most - function.optional {
             return Err(format!(
                 "{}.{} takes {} argument(s), got {}: {function}",
                 target.name,
                 function.name,
-                function.args.len(),
+                if function.optional > 0 {
+                    format!("{} to {most}", most - function.optional)
+                } else {
+                    most.to_string()
+                },
                 self.args.len()
             ));
         }
