@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# M2's run on headless sway (pixman, lavapipe for wgpu): one screenshot per scripted step.
+#   crates/hecate-wisp/harness/headless.sh <out dir> [filter regex]
+# Run it inside the dev shell. Needs on PATH or as variables: SWAY (sway-unwrapped's sway), grim,
+# wtype; VK_ICD_FILENAMES for lavapipe (mesa's lvp_icd.x86_64.json) and vulkan-loader on
+# LD_LIBRARY_PATH; HAIIRO_FONTS_DIR (resources/fonts/haiiro). Build first: cargo build -p hecate-wisp,
+# or point WISP at a built binary. Headless sway has no input devices, and every wtype run adds a
+# keyboard and takes it away again, so one that sleeps for the whole run keeps a keyboard on the seat.
+# The shots show whatever the machine runs: two stand-in processes (deepwell.x86_64, zen) are
+# started for the steps to act on. WISP_SIZE sets the output size (default 1600x1000).
+set -u
+OUT=$(realpath -m ${1:?out dir}); FILTER=${2:-.}
+HERE=$(dirname $(realpath $0)); BIN=${WISP:-$HERE/../../../target/${PROFILE:-debug}/hecate-wisp}
+mkdir -p $OUT; rm -f $OUT/*.png $OUT/steps.txt
+RT=$(mktemp -d /tmp/wisp-rt.XXXX); chmod 700 $RT
+export XDG_RUNTIME_DIR=$RT
+printf 'output HEADLESS-1 resolution %s\ndefault_border none\nseat seat0 hide_cursor 0\n' "${WISP_SIZE:-1600x1000}" > $OUT/sway.conf
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+  setsid ${SWAY:-sway} -c $OUT/sway.conf > $OUT/compositor.log 2>&1 </dev/null &
+CPID=$!
+for _ in $(seq 1 100); do ls $RT/wayland-? >/dev/null 2>&1 && break; sleep 0.1; done
+export WAYLAND_DISPLAY=$(basename $(ls $RT/wayland-? | head -1))
+export SWAYSOCK=$(ls $RT/sway-ipc.* | head -1)
+export ICED_BACKEND=${ICED_BACKEND:-wgpu}
+setsid wtype -s 3600000 x >/dev/null 2>&1 </dev/null &
+KPID=$!
+
+H=$OUT/home; rm -rf $H; mkdir -p $H
+export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state XDG_CACHE_HOME=$H/.cache
+# a few processes to act on: they are this run's, so the shots can end them
+for n in deepwell.x86_64 zen; do
+  printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > $H/$n; chmod +x $H/$n
+done
+mkdir -p $H/.config/hecate-wisp; printf 'interval = 0.5\n' > $H/.config/hecate-wisp/config.toml
+$H/deepwell.x86_64 & P1=$!
+$H/zen & P2=$!
+RUST_LOG=${RUST_LOG:-hecate_wisp=debug} $BIN ${ARGS:-} > $OUT/wisp.log 2>&1 &
+APID=$!
+sleep ${START_S:-40}
+
+# A step is "name|keys": t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x, w:<s> waits.
+send() {
+  local tok
+  IFS=';' read -ra toks <<<"$1"
+  for tok in "${toks[@]}"; do
+    case $tok in
+      t:*) wtype -d 30 -- "${tok#t:}" ;;
+      k:*) wtype -k "${tok#k:}" ;;
+      c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
+      w:*) sleep "${tok#w:}" ;;
+    esac
+    sleep 0.25
+  done
+}
+steps=(
+  "overview|"
+  "overview-boxes|t:b"
+  "overview-hidden|t:g;k:Return;k:Escape"
+  "overview-back|t:b;t:g;k:Return;k:Escape"
+  "processes|t:2;w:2"
+  "processes-list|t:t"
+  "processes-parent|t:t"
+  "processes-unit|t:t;t:j;t:j;k:Return"
+  "signal-menu|t:K"
+  "priority-menu|k:Escape;t:p"
+  "nice-prompt|t:n"
+  "nice-typed|k:BackSpace;k:BackSpace;t:-5"
+  "nice-rejected|t:9;k:Return"
+  "filter|k:Escape;k:Escape;t:/;t:sleep"
+  "filter-done|k:Return"
+  "marks|k:Escape;k:Escape;k:Escape;t:/;t:deepwell;k:Return;t:j;k:space"
+  "kill-asked|k:Escape;k:Escape;k:Escape;t:/;t:hecate;k:Return;t:j;t:K;t:t"
+  "sort-mem|k:Escape;k:Escape;k:Escape;t:M"
+  "follow|t:F;t:j;t:j"
+  "files|t:o"
+  "help|t:~"
+)
+for s in "${steps[@]}"; do
+  IFS='|' read -r name keys <<<"$s"
+  if [[ $name =~ $FILTER ]]; then
+    send "$keys"; sleep ${STEP_S:-1.2}
+    n=$(printf %02d $(( $(ls $OUT/*.png 2>/dev/null | wc -l) + 1 )))
+    grim $OUT/$n-$name.png 2>>$OUT/grim.log && echo "$n $name" >> $OUT/steps.txt
+  fi
+  kill -0 $APID 2>/dev/null || { echo "wisp exited after $name" | tee -a $OUT/steps.txt; break; }
+done
+grep -E "panicked|Protocol error|ERROR" $OUT/wisp.log $OUT/compositor.log | tail -5
+kill $APID $KPID $P1 $P2 2>/dev/null; sleep 0.5; kill $CPID

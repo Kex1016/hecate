@@ -251,10 +251,7 @@ fn filter(procs: &[Process], users: &Users, text: &str, tree: bool, same_unit: b
     let mut kept = matched.clone();
     if tree {
         let by_pid: HashMap<u32, usize> = procs.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
-        for i in 0..procs.len() {
-            if !matched[i] {
-                continue;
-            }
+        for (i, _) in matched.iter().enumerate().filter(|(_, m)| **m) {
             let mut at = i;
             // up the parents, with a bound against a cycle in a torn sample
             for _ in 0..procs.len() {

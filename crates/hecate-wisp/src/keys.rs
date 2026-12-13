@@ -58,6 +58,10 @@ pub enum Command {
     Mark,
     Boxes,
     Overlay,
+    /// Lists the open files in the details.
+    Files,
+    /// Lists the environment in the details.
+    Environment,
     Help,
 }
 
@@ -134,6 +138,8 @@ impl Command {
             "mark" => Command::Mark,
             "boxes" => Command::Boxes,
             "overlay" => Command::Overlay,
+            "files" => Command::Files,
+            "environment" => Command::Environment,
             "help" => Command::Help,
             _ => return Err(CommandError::Unknown),
         })

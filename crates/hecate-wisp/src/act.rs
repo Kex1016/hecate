@@ -367,6 +367,38 @@ async fn system_proxy() -> Result<HelperProxy<'static>, String> {
     HelperProxy::new(&conn).await.map_err(|e| format!("the helper: {e}"))
 }
 
+/// The I/O priority a process has now: its class and level. A process that never set one is
+/// best-effort at the level its nice value gives it.
+pub fn ioprio_of(pid: u32, nice: i32) -> Option<(IoClass, u32)> {
+    // IOPRIO_WHO_PROCESS is 1
+    // SAFETY: plain syscall wrapper.
+    let v = unsafe { libc::syscall(libc::SYS_ioprio_get, 1, pid as libc::c_int) };
+    if v < 0 {
+        return None;
+    }
+    let (class, level) = ((v >> 13) as u32, (v & 7) as u32);
+    match class {
+        1 => Some((IoClass::Realtime, level)),
+        2 => Some((IoClass::BestEffort, level)),
+        3 => Some((IoClass::Idle, 0)),
+        _ => Some((IoClass::BestEffort, (((nice + 20) / 5).clamp(0, 7)) as u32)),
+    }
+}
+
+/// What a `/proc` state letter says.
+pub fn state_word(state: char) -> &'static str {
+    match state {
+        'R' => "running",
+        'S' => "sleeping",
+        'D' => "waiting on disk",
+        'Z' => "zombie",
+        'T' => "stopped",
+        't' => "traced",
+        'I' => "idle",
+        _ => "unknown",
+    }
+}
+
 /// Why ending this process ends more than itself, for the second question: the desktop, the
 /// login session, the session's own services.
 pub fn danger(p: &Process, own_pid: u32) -> Option<&'static str> {
@@ -432,6 +464,14 @@ mod tests {
         for s in Signal::ALL {
             assert_eq!(Signal::parse(s.name()), Some(s));
         }
+    }
+
+    #[test]
+    fn this_process_has_an_io_priority() {
+        let (class, level) = ioprio_of(std::process::id(), 0).unwrap();
+        assert!(matches!(class, IoClass::BestEffort | IoClass::Realtime | IoClass::Idle));
+        assert!(level <= 7);
+        assert_eq!(state_word('R'), "running");
     }
 
     #[test]

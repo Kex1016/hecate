@@ -7,7 +7,7 @@
 [wisp]
 keymap = [
     { on = "q", run = "quit", desc = "Quit" },
-    { on = "<Esc>", run = "escape", desc = "Clear the marks and the filter, or leave" },
+    { on = "<Esc>", run = "escape", desc = "Clear the marks and the filter" },
     { on = "<C-q>", run = "quit", desc = "Quit" },
 
     # Pages
@@ -54,6 +54,8 @@ keymap = [
     { on = "i", run = "io", desc = "Set the I/O priority" },
     { on = "p", run = "priority", desc = "Priority: nice, I/O, unit weight" },
     { on = "u", run = "stop-unit", desc = "Stop the whole unit" },
+    { on = "o", run = "files", desc = "List the open files" },
+    { on = "e", run = "environment", desc = "List the environment (your own processes)" },
 
     # The overview and the game overlay
     { on = "b", run = "boxes", desc = "Hide or show a box" },
