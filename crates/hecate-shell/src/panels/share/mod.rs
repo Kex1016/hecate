@@ -21,11 +21,12 @@ use haiiro_iced::tokens::BAR_HEIGHT;
 use haiiro_iced::{
     Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, dith, hint, hr, rich, seg, segmented,
 };
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::{self, Key, key::Named, key::Physical};
 use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, scrollable, stack};
 use iced::{Border, Color, Element, Length, Subscription, Task, event};
 use serde_json::{Value, json};
 
+use crate::core::arm::Arm;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
@@ -93,6 +94,9 @@ impl Ask {
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(Key),
+    /// A key went down on the picker (keys the arm hasn't cleared don't share).
+    Press(Key, Physical, bool),
+    KeyUp(Physical),
     Tab(Category),
     Select(String),
     Share(String),
@@ -108,6 +112,8 @@ pub enum Message {
 pub struct Share {
     /// The question being answered.
     pub ask: Option<Ask>,
+    /// Nothing shares in the picker's first moments, nor from a key held when it opened (X2 #1).
+    pub arm: Arm,
     /// The "asks again" step is showing, before the picker.
     pub again: bool,
     pub mapped: bool,
@@ -220,6 +226,7 @@ impl Share {
 
     /// Open on a question.
     pub fn begin(&mut self, ask: Ask, ctx: &Ctx) {
+        self.arm.start();
         self.screens = if ask.monitors {
             screen_choices(ctx)
         } else {
@@ -260,6 +267,9 @@ impl Share {
     }
 
     fn share(&mut self, only: Option<&str>) {
+        if !self.arm.ready() {
+            return;
+        }
         let sources: Vec<Value> = match only {
             Some(key) => self.find(key).map(|c| c.source.clone()).into_iter().collect(),
             None => self.sharing().iter().map(|c| c.source.clone()).collect(),
@@ -375,10 +385,14 @@ impl Share {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. })
-            if status == event::Status::Ignored =>
-        {
-            Some(Message::Key(key))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            repeat,
+            ..
+        }) if status == event::Status::Ignored => Some(Message::Press(key, physical_key, repeat)),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -497,6 +511,13 @@ impl Panel for Share {
         }
         match message {
             Message::Key(key) => self.key(key),
+            Message::Press(key, physical, repeat) => {
+                let may = self.arm.press(&physical, repeat);
+                if may || !matches!(key.as_ref(), Key::Named(Named::Enter)) {
+                    self.key(key);
+                }
+            }
+            Message::KeyUp(physical) => self.arm.release(&physical),
             Message::Tab(c) => self.switch_to(c),
             Message::Select(key) => {
                 self.category = if key.starts_with("o:") {

@@ -43,6 +43,7 @@ fn ask(multiple: bool) -> Ask {
 fn share(multiple: bool) -> Share {
     let mut s = Share::default();
     s.begin(ask(multiple), &ctx());
+    s.arm.backdate();
     s.screens = vec![screen("DP-1"), screen("DP-2"), screen("HDMI-A-1")];
     s.windows = (1..=7).map(win).collect();
     s.category = Category::Screens;
@@ -103,6 +104,38 @@ fn enter_shares_the_selected_one_with_the_settings() {
     assert!(!s.open() && s.mapped, "closes through the pixelate");
     let _ = s.update(Message::Closed, &ctx());
     assert!(s.surfaces(&ctx()).is_empty());
+}
+
+#[test]
+fn no_share_in_the_first_moments_nor_from_a_held_key() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let enter = Physical::Code(Code::Enter);
+    let press = |repeat| Message::Press(Key::Named(Named::Enter), enter, repeat);
+    let mut s = share(false);
+    s.arm.start();
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.update(press(false), &ctx());
+    let _ = s.update(Message::Share("o:DP-1".into()), &ctx());
+    assert!(s.open(), "Enter and the button do nothing at once");
+    s.arm.backdate();
+    let _ = s.update(press(true), &ctx());
+    assert!(
+        s.open(),
+        "the Enter held since the picker opened still does nothing"
+    );
+    let _ = s.update(Message::KeyUp(enter), &ctx());
+    let _ = s.update(press(false), &ctx());
+    assert!(!s.open());
+    assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 0);
+    // Esc refuses at once.
+    let mut s = share(false);
+    s.arm.start();
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.update(
+        Message::Press(Key::Named(Named::Escape), Physical::Code(Code::Escape), false),
+        &ctx(),
+    );
+    assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 1);
 }
 
 #[test]

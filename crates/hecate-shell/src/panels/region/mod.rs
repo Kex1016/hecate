@@ -169,6 +169,9 @@ pub enum Message {
     Press(String, bool),
     Release(String, bool),
     Key(Key, keyboard::Modifiers),
+    /// A key went down on the board (with what the arm needs).
+    KeyDown(Key, keyboard::Modifiers, keyboard::key::Physical, bool),
+    KeyUp(keyboard::key::Physical),
     Mode(Action),
     Target(Target),
     Copy,
@@ -213,6 +216,9 @@ pub struct Region {
     /// Crossroads asked for this screenshot (an app's interactive Screenshot portal call): the
     /// board takes a region and writes it to the file the question names, nothing else.
     pub portal: Option<PortalShot>,
+    /// In portal mode nothing is handed over in the board's first moments, nor by a key held
+    /// when it opened (X2 #1).
+    pub arm: crate::core::arm::Arm,
 }
 
 /// The portal question the board answers.
@@ -583,6 +589,9 @@ impl Region {
         let rect = rect.clamp_to(shot.width, shot.height);
         let px = rect.scaled(shot.scale);
         let path = shot.path.clone();
+        if self.portal.is_some() && !self.arm.ready() {
+            return Task::none();
+        }
         if let Some(p) = self.portal.take() {
             self.keep_capture = true;
             self.dismiss();
@@ -791,10 +800,17 @@ async fn translate(argv: Vec<String>) -> Result<String, String> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-            if status == event::Status::Ignored =>
-        {
-            Some(Message::Key(key, modifiers))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) if status == event::Status::Ignored => {
+            Some(Message::KeyDown(key, modifiers, physical_key, repeat))
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -941,6 +957,17 @@ impl Panel for Region {
                     return Task::none();
                 }
                 self.release(&output, right, ctx)
+            }
+            Message::KeyDown(key, modifiers, physical, repeat) => {
+                let may = self.arm.press(&physical, repeat);
+                if self.portal.is_some() && !may && matches!(key.as_ref(), Key::Named(Named::Enter)) {
+                    return Task::none();
+                }
+                self.update(Message::Key(key, modifiers), ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.arm.release(&physical);
+                Task::none()
             }
             Message::Key(key, modifiers) => {
                 if !self.open {
@@ -1130,6 +1157,7 @@ impl Panel for Region {
         self.dismiss();
         let task = self.start(Action::Copy, Target::Region, ctx);
         self.portal = Some(shot);
+        self.arm.start();
         task
     }
 

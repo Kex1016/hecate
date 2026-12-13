@@ -141,6 +141,36 @@ fn descriptions() {
 fn portal(r: &mut Region, id: &str, path: &str) {
     open(r, Action::Copy);
     r.portal = PortalShot::from_question(id, &serde_json::json!({ "path": path, "app_name": "zen" }));
+    r.arm.start();
+}
+
+#[test]
+fn a_portal_board_hands_nothing_over_at_once() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let mut r = Region::default();
+    let c = ctx();
+    portal(&mut r, "region-portal-arm", "/tmp/never.png");
+    r.shots = vec![shot("headless-1")];
+    let enter = Physical::Code(Code::Enter);
+    let _ = r.update(
+        Message::KeyDown(Key::Named(Named::Enter), Default::default(), enter, false),
+        &c,
+    );
+    assert!(r.open && r.portal.is_some(), "Enter at once does nothing");
+    let s = r.shots[0].clone();
+    let _ = r.snip(&s, Rect::new(0., 0., 10., 10.), false, &c);
+    assert!(r.open && r.portal.is_some(), "nor a drag");
+    r.arm.backdate();
+    let _ = r.update(
+        Message::KeyDown(Key::Named(Named::Enter), Default::default(), enter, true),
+        &c,
+    );
+    assert!(r.portal.is_some(), "the Enter held since it opened neither");
+    let _ = r.update(Message::Key(Key::Named(Named::Escape), Default::default()), &c);
+    assert_eq!(
+        crate::core::portal::take_answer("region-portal-arm"),
+        Some(serde_json::json!({ "response": 1 }))
+    );
 }
 
 #[test]
