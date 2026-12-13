@@ -46,11 +46,19 @@ mkdir -p $H/.config/hecate-wisp; printf 'interval = 0.5\n' > $H/.config/hecate-w
 $H/deepwell.x86_64 & P1=$!
 $H/zen & P2=$!
 $H/hecate-shell & P3=$!
+# MODE=pad: the pad comes from a stand-in for the shell's pad route (J1), stepped through a FIFO
+if [ "${MODE:-window}" = pad ]; then
+  FIFO=$OUT/pad.fifo; rm -f $FIFO; mkfifo $FIFO; exec 7<>$FIFO
+  export HECATE_PAD_SOCKET=$RT/pad.sock
+  python3 $HERE/../../haiiro-iced/harness/fake-pad-shell.py $HECATE_PAD_SOCKET $FIFO > $OUT/pad-shell.log 2>&1 &
+  SPID=$!
+  sleep 0.5
+fi
 RUST_LOG=${RUST_LOG:-hecate_wisp=debug} $BIN ${ARGS:-} > $OUT/wisp.log 2>&1 &
 APID=$!
 sleep ${START_S:-40}
 
-# A step is "name|keys": t:<text> types, k:<key> presses (wtype names), d:<key> holds it for 1.5 s, c:<x> is Ctrl+x, w:<s> waits.
+# A step is "name|keys": p:<line> sends a pad route line (MODE=pad), t:<text> types, k:<key> presses (wtype names), d:<key> holds it for 1.5 s, c:<x> is Ctrl+x, w:<s> waits.
 send() {
   local tok
   IFS=';' read -ra toks <<<"$1"
@@ -61,6 +69,7 @@ send() {
       c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
       d:*) (wtype -P "${tok#d:}" -s 1500 -p "${tok#d:}" &) ;;
       w:*) sleep "${tok#w:}" ;;
+      p:*) echo "${tok#p:}" >&7 ;;
     esac
     sleep 0.25
   done
@@ -74,6 +83,20 @@ if [ "${MODE:-window}" = overlay ]; then
     "overlay-priority|t:y;k:Right;k:Right;k:Right"
     "overlay-set|t:a"
     "overlay-corner|t:e"
+  )
+elif [ "${MODE:-window}" = pad ]; then
+  steps=(
+    "pad-processes|t:2;w:1;p:on one"
+    "pad-tree|p:cmd y;p:cmd move down;p:cmd move down"
+    "pad-unit|p:cmd a"
+    "pad-signal|p:cmd x"
+    "pad-signal-moved|p:cmd move down"
+    "pad-signal-cancel|p:cmd b"
+    "pad-priority|p:cmd menu"
+    "pad-sorted|p:cmd b;p:cmd step 1"
+    "pad-overview|p:cmd tab 1"
+    "pad-360|p:on 360"
+    "pad-off|p:off"
   )
 else
 steps=(
@@ -110,4 +133,4 @@ for s in "${steps[@]}"; do
   kill -0 $APID 2>/dev/null || { echo "wisp exited after $name" | tee -a $OUT/steps.txt; break; }
 done
 grep -E "panicked|Protocol error|ERROR" $OUT/wisp.log $OUT/compositor.log | tail -5
-kill $APID $KPID $P1 $P2 $P3 2>/dev/null; sleep 0.5; kill $CPID
+kill $APID $KPID $P1 $P2 $P3 ${SPID:-} 2>/dev/null; sleep 0.5; kill $CPID

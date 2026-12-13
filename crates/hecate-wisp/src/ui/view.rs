@@ -187,8 +187,16 @@ impl App {
             ],
         };
         let mut hint_row = IRow::new().spacing(14.).align_y(Alignment::Center);
-        for h in hints {
-            hint_row = hint_row.push(h);
+        if let Some(kind) = self.pad {
+            // gamepad mode reached the window (the shell's pad route): the pad's hints
+            hint_row = hint_row.push(haiiro_iced::pad::hints::<Message>(
+                &super::pad::hints(self.pad_ctx()),
+                kind,
+            ));
+        } else {
+            for h in hints {
+                hint_row = hint_row.push(h);
+            }
         }
         let position = if self.page == Page::Processes && !self.lines.is_empty() {
             Some(format!("{}/{}", self.cursor.index + 1, self.lines.len()))

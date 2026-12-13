@@ -7,6 +7,7 @@
 //! - `pane.rs`: the details of the process under the cursor.
 
 pub mod overview;
+pub mod pad;
 pub mod pane;
 pub mod prompt;
 pub mod view;
@@ -62,6 +63,8 @@ pub enum Message {
     Page(Page),
     Done(String, act::Report),
     CloseRequested,
+    /// The shell's pad route: gamepad mode reached the window (or left), or a pad command.
+    Route(haiiro_iced::pad::route::Routed),
 }
 
 pub struct Notice {
@@ -93,6 +96,8 @@ pub struct App {
     pub marks: HashSet<(u32, u64)>,
     pub prompt: Option<Prompt>,
     pub menu: Option<Menu>,
+    /// Gamepad mode reached the window, with this pad's glyphs: the pad layout is drawn.
+    pub pad: Option<haiiro_iced::pad::Kind>,
     pub help: bool,
     pending: Vec<Key>,
     pub notice: Option<Notice>,
@@ -216,6 +221,7 @@ impl App {
             marks: HashSet::new(),
             prompt: None,
             menu: None,
+            pad: None,
             help: false,
             pending: Vec::new(),
             notice: None,
@@ -421,6 +427,7 @@ impl App {
                 sample()
             }
             Message::CloseRequested => iced::exit(),
+            Message::Route(r) => self.route(r),
             Message::Key {
                 key,
                 modified,
@@ -463,7 +470,47 @@ impl App {
                 iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
                 _ => None,
             }),
+            haiiro_iced::pad::route::subscription().map(Message::Route),
         ])
+    }
+
+    // ── pad ──────────────────────────────────────────────────────────────────────────────
+
+    /// What is on top, for the pad mapping.
+    pub fn pad_ctx(&self) -> pad::Ctx {
+        if self.prompt.is_some() || self.menu.is_some() {
+            pad::Ctx::Asking
+        } else if self.help {
+            pad::Ctx::Help
+        } else if self.page == Page::Overview {
+            pad::Ctx::Overview
+        } else {
+            pad::Ctx::Main
+        }
+    }
+
+    fn route(&mut self, r: haiiro_iced::pad::route::Routed) -> Task<Message> {
+        use haiiro_iced::pad::route::Routed;
+        match r {
+            Routed::On(kind) => self.pad = Some(kind),
+            Routed::Off => self.pad = None,
+            Routed::Cmd(cmd) if self.pad.is_some() => match pad::map(self.pad_ctx(), &cmd) {
+                Some(pad::PadAct::Run(c)) => return self.command(c),
+                Some(pad::PadAct::Key(k)) => {
+                    let named = match k {
+                        pad::Key::Up => Named::ArrowUp,
+                        pad::Key::Down => Named::ArrowDown,
+                        pad::Key::Enter => Named::Enter,
+                        pad::Key::Escape => Named::Escape,
+                    };
+                    let key = keyboard::Key::Named(named);
+                    return self.key(key.clone(), key, keyboard::Modifiers::empty(), None);
+                }
+                None => {}
+            },
+            Routed::Cmd(_) | Routed::Stick(..) => {}
+        }
+        Task::none()
     }
 
     // ── keys ─────────────────────────────────────────────────────────────────────────────
