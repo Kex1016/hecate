@@ -80,6 +80,11 @@ pub struct Router {
     pad: kit::Pad,
     /// The pid the pad state belongs to.
     driving: Option<i32>,
+    /// The right stick as last sent (hundredths), for apps that pan with it.
+    stick: (i16, i16),
+    stick_raw: (f32, f32),
+    /// View is down: `true` while it is still alone (no Menu since).
+    view: Option<bool>,
 }
 
 impl Router {
@@ -136,6 +141,9 @@ impl Router {
         if driving != self.driving {
             self.driving = driving;
             self.pad.release_all();
+            self.stick = (0, 0);
+            self.stick_raw = (0., 0.);
+            self.view = None;
         }
         self.pad.set_kind(gate.kind);
     }
@@ -148,6 +156,45 @@ impl Router {
         }
         let cmds = self.pad.input(input, now);
         self.forward(cmds);
+        // View alone (the chord with Menu is the shell's)
+        match input {
+            kit::Input::Pressed(kit::Button::View) => self.view = Some(true),
+            kit::Input::Pressed(kit::Button::Menu) => {
+                if let Some(v) = &mut self.view {
+                    *v = false;
+                }
+            }
+            kit::Input::Released(kit::Button::View) if self.view.take() == Some(true) => {
+                self.send_to_driven(&Routed::View);
+            }
+            _ => {}
+        }
+        if let kit::Input::Axis(a @ (kit::Axis::RightX | kit::Axis::RightY), v) = input {
+            if a == kit::Axis::RightX {
+                self.stick_raw.0 = v;
+            } else {
+                self.stick_raw.1 = v;
+            }
+            self.send_stick();
+        }
+    }
+
+    /// The right stick's position, when it moved by a hundredth or more.
+    fn send_stick(&mut self) {
+        let q = |v: f32| (v.clamp(-1., 1.) * 100.).round() as i16;
+        let now = (q(self.stick_raw.0), q(self.stick_raw.1));
+        if now == self.stick {
+            return;
+        }
+        self.stick = now;
+        let Some(pid) = self.driving else { return };
+        let msg = Routed::Stick(now.0 as f32 / 100., now.1 as f32 / 100.);
+        self.clients.retain(|c| c.pid != pid || send(&c.tx, &msg));
+    }
+
+    fn send_to_driven(&mut self, msg: &Routed) {
+        let Some(pid) = self.driving else { return };
+        self.clients.retain(|c| c.pid != pid || send(&c.tx, msg));
     }
 
     /// Whether held buttons need [`Router::tick`].
@@ -340,9 +387,10 @@ mod tests {
         r.input(&g, Input::Released(Button::Menu), now);
         r.input(&g, Input::Released(Button::View), now);
         assert_eq!(got(&mut a), []);
-        // Menu alone is the app's
+        // Menu alone is the app's, and View alone
         tap(&mut r, &g, Button::Menu);
-        assert_eq!(got(&mut a), [Routed::Cmd(Cmd::Menu)]);
+        tap(&mut r, &g, Button::View);
+        assert_eq!(got(&mut a), [Routed::Cmd(Cmd::Menu), Routed::View]);
     }
 
     #[test]
@@ -395,6 +443,29 @@ mod tests {
         r.tick(t0 + Duration::from_millis(800));
         assert_eq!(got(&mut b), [Routed::On(Kind::One)]);
         assert!(!r.ticking());
+    }
+
+    #[test]
+    fn the_right_stick_position_goes_too() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        got(&mut a);
+        let now = Instant::now();
+        r.input(&g, Input::Axis(kit::Axis::RightX, 0.501), now);
+        r.input(&g, Input::Axis(kit::Axis::RightX, 0.502), now);
+        r.input(&g, Input::Axis(kit::Axis::RightY, -1.0), now);
+        r.input(&g, Input::Axis(kit::Axis::RightX, 0.), now);
+        r.input(&g, Input::Axis(kit::Axis::RightY, 0.), now);
+        assert_eq!(
+            got(&mut a),
+            [
+                Routed::Stick(0.5, 0.),
+                Routed::Stick(0.5, -1.),
+                Routed::Stick(0., -1.),
+                Routed::Stick(0., 0.)
+            ]
+        );
     }
 
     #[test]

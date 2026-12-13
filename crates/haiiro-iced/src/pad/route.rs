@@ -30,7 +30,7 @@
 //!
 //! The wire is one line per message, shell to app only (connecting is the ask):
 //! `hecate-pad 1` first, then `on one|360`, `off`, and `cmd <command>` with the command as
-//! [`encode`] writes it (`move up`, `a`, `tab -1`, `step 1`, `scroll 12.5`).
+//! [`encode`] writes it (`move up`, `a`, `tab -1`, `step 1`, `scroll 12.5`), and `stick <x> <y>`, `view`.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -57,6 +57,13 @@ pub enum Routed {
     Off,
     /// A pad command, only while [`Routed::On`].
     Cmd(Cmd),
+    /// Where the right stick is (-1..1 each way, down and right positive), sent as it moves
+    /// while [`Routed::On`], for an app that pans in two directions (the kit's [`Cmd::Scroll`]
+    /// is the vertical part only). `0 0` when it is let go.
+    Stick(f32, f32),
+    /// View pressed and let go alone (not the View + Menu chord, which is the shell's). The
+    /// kit's pad layer gives panels no command for it; an app may use it (Satchel's find).
+    View,
 }
 
 /// The shell's socket: `$HECATE_PAD_SOCKET`, else `$XDG_RUNTIME_DIR/hecate-shell/pad.sock`.
@@ -90,6 +97,9 @@ pub fn encode(r: &Routed) -> Option<String> {
     Some(match r {
         Routed::On(k) => format!("on {}", kind_word(*k)),
         Routed::Off => "off".into(),
+        Routed::Stick(x, y) if x.is_finite() && y.is_finite() => format!("stick {x} {y}"),
+        Routed::Stick(..) => return None,
+        Routed::View => "view".into(),
         Routed::Cmd(c) => format!(
             "cmd {}",
             match c {
@@ -118,6 +128,12 @@ pub fn decode(line: &str) -> Option<Routed> {
             _ => Kind::One,
         })),
         "off" => Some(Routed::Off),
+        "view" => Some(Routed::View),
+        "stick" => {
+            let x: f32 = w.next()?.parse().ok()?;
+            let y: f32 = w.next()?.parse().ok()?;
+            (x.is_finite() && y.is_finite()).then(|| Routed::Stick(x.clamp(-1., 1.), y.clamp(-1., 1.)))
+        }
         "cmd" => {
             let cmd = match w.next()? {
                 "move" => Cmd::Move(match w.next()? {
@@ -228,6 +244,9 @@ mod tests {
             Routed::Cmd(Cmd::Step(-1)),
             Routed::Cmd(Cmd::Step(1)),
             Routed::Cmd(Cmd::Scroll(-12.5)),
+            Routed::Stick(0.5, -1.),
+            Routed::Stick(0., 0.),
+            Routed::View,
         ];
         for r in all {
             let line = encode(&r).unwrap();
@@ -248,6 +267,9 @@ mod tests {
         assert_eq!(decode("cmd move sideways"), None);
         assert_eq!(decode("later 1"), None);
         assert_eq!(decode(""), None);
+        assert_eq!(decode("stick 1"), None);
+        assert_eq!(decode("stick NaN 0"), None);
+        assert_eq!(decode("stick 3 -3"), Some(Routed::Stick(1., -1.)));
         // out of range steps are clamped to one step
         assert_eq!(decode("cmd tab 9"), Some(Routed::Cmd(Cmd::Tab(1))));
         assert_eq!(decode("cmd scroll 1e9"), Some(Routed::Cmd(Cmd::Scroll(10_000.))));
