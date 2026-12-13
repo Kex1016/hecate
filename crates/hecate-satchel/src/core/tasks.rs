@@ -40,6 +40,10 @@ pub trait CustomJob: Send {
     /// Paths it reads or writes (eject waits for tasks touching a drive).
     fn paths(&self) -> Vec<PathBuf>;
     fn run(&mut self, task: &TaskCtx) -> Outcome;
+    /// Runs through the admin helper: the task list says "as root".
+    fn as_root(&self) -> bool {
+        false
+    }
 }
 
 pub enum Job {
@@ -146,6 +150,11 @@ impl Job {
             Job::Redo => "redo".into(),
             Job::Custom(c) => c.title(),
         }
+    }
+
+    /// Whether it runs as root (through the admin helper).
+    pub fn as_root(&self) -> bool {
+        matches!(self, Job::Custom(c) if c.as_root())
     }
 
     /// The paths a job reads or writes.
@@ -302,6 +311,7 @@ struct Handle {
     paths: Vec<PathBuf>,
     speed: f64,
     last: (u64, Instant),
+    as_root: bool,
 }
 
 impl Handle {
@@ -322,7 +332,7 @@ impl Handle {
             current: p.current(),
             speed: self.speed,
             eta,
-            as_root: false,
+            as_root: self.as_root,
         }
     }
 }
@@ -466,6 +476,7 @@ impl Scheduler {
             paths: job.paths(),
             speed: 0.0,
             last: (0, Instant::now()),
+            as_root: job.as_root(),
         };
         let info = handle.info(id);
         self.inner.tasks.lock().unwrap().insert(id, handle);

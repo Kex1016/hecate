@@ -1,0 +1,29 @@
+# The unit the bus service file names. `@bin@` is the helper's store path.
+[Unit]
+Description=Satchel's admin helper
+Documentation=https://github.com/Kex1016/hecate
+
+[Service]
+Type=dbus
+BusName=org.hecate.SatchelHelper
+ExecStart=@bin@/hecate-satchel-helper
+# It writes where the admin said to, anywhere but /nix, /proc, /sys and /dev (refused in
+# safe.rs): the file system stays as it is, the rest is shut.
+NoNewPrivileges=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+ReadOnlyPaths=/nix
+# write past file modes, change modes and owners: nothing else
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN

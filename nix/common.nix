@@ -184,7 +184,8 @@ rec {
       libheif
       libarchiveLz4
     ];
-    cargoExtraArgs = "--locked -p hecate-satchel";
+    # The app and its admin helper (crates/hecate-satchel/helper), one package.
+    cargoExtraArgs = "--locked -p hecate-satchel -p hecate-satchel-helper";
   };
   satchelArtifacts = craneLib.buildDepsOnly satchelArgs;
 

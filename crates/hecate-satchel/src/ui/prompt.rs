@@ -305,6 +305,8 @@ pub enum ConfirmFor {
     /// Items in the trash, for good.
     DeleteFromTrash(Vec<hecate_satchel::core::trash::Trashed>),
     EmptyTrash,
+    /// A job the user can't do: through the admin helper, after a password.
+    AsRoot(Box<crate::dbus::admin::AdminOp>),
 }
 
 /// What a pick list picks for.

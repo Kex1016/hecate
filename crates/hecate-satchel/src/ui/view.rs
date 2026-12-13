@@ -436,6 +436,13 @@ impl App {
                 if y.cut { Ink::Love } else { Ink::Foam },
             ));
         }
+        // a folder the user can't write: changes here go through the admin helper
+        if let Some(dir) = t.cwd.as_local()
+            && rustix::fs::access(dir, rustix::fs::Access::WRITE_OK)
+                .is_err_and(|e| e == rustix::io::Errno::ACCESS || e == rustix::io::Errno::PERM)
+        {
+            right.push(seg("root's folder: changes ask for a password  ", Ink::Love));
+        }
         if let Some(free) = t.cwd.as_local().and_then(|p| self.free.get(p)) {
             right.push(seg(format!("{} free  ", fmt::size(*free)), Ink::Muted));
         }

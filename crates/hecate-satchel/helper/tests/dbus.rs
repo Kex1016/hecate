@@ -1,0 +1,125 @@
+//! The helper on a private bus with a fake polkit: the source crosses as a file descriptor, each
+//! verb asks polkit for its own action, a no from polkit touches nothing, and the errors come
+//! back with names Satchel can tell apart.
+//!
+//! Skipped (and says so) where there is no `dbus-daemon`. Everything happens in a temporary
+//! folder, so it also runs as a normal user.
+
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+
+use hecate_satchel_helper::client::{HelperProxy, Kind, kind};
+use hecate_satchel_helper::names::*;
+use hecate_satchel_helper::testing::rig;
+use zbus::zvariant::Fd;
+fn bytes(p: &std::path::Path) -> &[u8] {
+    p.as_os_str().as_bytes()
+}
+
+#[test]
+fn every_verb_asks_its_own_action_and_works() {
+    zbus::block_on(async {
+        let Some(r) = rig().await else { return };
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let src = base.join("src.txt");
+        std::fs::write(&src, "over the bus").unwrap();
+        let h = HelperProxy::new(&r.client).await.unwrap();
+
+        let f = std::fs::File::open(&src).unwrap();
+        let n = h
+            .copy(bytes(&base), b"copy.txt", Fd::from(f.as_fd()), false)
+            .await
+            .unwrap();
+        assert_eq!(n, 12);
+        assert_eq!(
+            std::fs::read_to_string(base.join("copy.txt")).unwrap(),
+            "over the bus"
+        );
+
+        let f = std::fs::File::open(&src).unwrap();
+        let e = h
+            .copy(bytes(&base), b"copy.txt", Fd::from(f.as_fd()), false)
+            .await
+            .unwrap_err();
+        assert_eq!(kind(&e), Kind::Exists);
+
+        h.make_dir(bytes(&base), b"d", 0o750).await.unwrap();
+        h.rename(
+            bytes(&base),
+            b"copy.txt",
+            bytes(&base.join("d")),
+            b"moved.txt",
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(base.join("d/moved.txt").exists());
+        h.chmod(bytes(&base.join("d")), b"moved.txt", 0o600)
+            .await
+            .unwrap();
+        let me = rustix_uid();
+        h.chown(bytes(&base.join("d")), b"moved.txt", me, u32::MAX)
+            .await
+            .unwrap();
+        assert_eq!(h.remove(bytes(&base), b"d").await.unwrap(), 2);
+        assert!(!base.join("d").exists());
+
+        let asked: Vec<String> = r.asked.lock().unwrap().iter().map(|(_, a)| a.clone()).collect();
+        assert_eq!(
+            asked,
+            [
+                ACTION_COPY,
+                ACTION_COPY,
+                ACTION_MKDIR,
+                ACTION_RENAME,
+                ACTION_CHMOD,
+                ACTION_CHOWN,
+                ACTION_DELETE
+            ]
+        );
+        let me = r.client.unique_name().unwrap().to_string();
+        assert!(r.asked.lock().unwrap().iter().all(|(who, _)| *who == me));
+    });
+}
+
+#[test]
+fn a_no_from_polkit_or_a_bad_path_touches_nothing() {
+    zbus::block_on(async {
+        let Some(r) = rig().await else { return };
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        std::fs::write(base.join("keep"), "x").unwrap();
+        let h = HelperProxy::new(&r.client).await.unwrap();
+
+        r.deny.lock().unwrap().insert(ACTION_DELETE.into());
+        let e = h.remove(bytes(&base), b"keep").await.unwrap_err();
+        assert_eq!(kind(&e), Kind::NotAuthorized);
+        assert!(base.join("keep").exists());
+
+        // refused before polkit is even asked
+        let before = r.asked.lock().unwrap().len();
+        for (dir, name) in [
+            (bytes(&base).to_vec(), b"..".to_vec()),
+            (b"relative/dir".to_vec(), b"x".to_vec()),
+            (format!("{}/../etc", base.display()).into_bytes(), b"x".to_vec()),
+        ] {
+            let e = h.make_dir(&dir, &name, 0o755).await.unwrap_err();
+            assert_eq!(kind(&e), Kind::Refused, "{e}");
+        }
+        assert_eq!(r.asked.lock().unwrap().len(), before);
+
+        // Nix's: refused after polkit, with the reason
+        let e = h.make_dir(b"/nix/store", b"x", 0o755).await.unwrap_err();
+        assert_eq!(kind(&e), Kind::Refused);
+        assert!(e.to_string().contains("Nix store"), "{e}");
+    });
+}
+
+fn rustix_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions.
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}

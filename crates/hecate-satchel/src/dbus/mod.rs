@@ -11,6 +11,7 @@
 //! Requests reach the window as [`crate::ui::Event::Show`]. The connection lives on its own
 //! thread; dropping [`Service`] closes it.
 
+pub mod admin;
 pub mod keyring;
 pub mod udisks;
 

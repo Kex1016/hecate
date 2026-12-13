@@ -37,6 +37,7 @@ rustix = { version = "1", features = ["fs", "process", "system"] }
 thiserror.workspace = true
 tracing.workspace = true
 hecate-keys = { path = "../hecate-keys" }
+hecate-satchel-helper = { path = "helper" }
 serde.workspace = true
 serde_json.workspace = true
 toml = "0.9"
@@ -55,3 +56,4 @@ sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["aes2
 
 [dev-dependencies]
 tempfile = "3"
+hecate-satchel-helper = { path = "helper", features = ["testing"] }

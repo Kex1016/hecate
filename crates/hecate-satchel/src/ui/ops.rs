@@ -96,7 +96,39 @@ impl App {
         sel
     }
 
+    /// Queues `job`. One that needs root asks first (and is queued, if the answer is yes, as an
+    /// admin job): then 0, which no task has.
     pub fn submit(&mut self, job: Job) -> u64 {
+        match crate::dbus::admin::needs_root(&job) {
+            Ok(None) => {}
+            Ok(Some(op)) => {
+                let undo = if matches!(op, crate::dbus::admin::AdminOp::Delete { .. }) {
+                    "for good, no trash"
+                } else {
+                    "it can't be undone"
+                };
+                self.prompt = Some(Prompt::Confirm {
+                    title: format!("{} as root? it asks for your password; {undo}", op.title()),
+                    detail: op
+                        .touched()
+                        .iter()
+                        .take(6)
+                        .map(|p| super::fmt::tilde(p))
+                        .collect(),
+                    danger: true,
+                    purpose: ConfirmFor::AsRoot(Box::new(op)),
+                });
+                return 0;
+            }
+            Err(why) => {
+                self.say(why, true);
+                return 0;
+            }
+        }
+        self.submit_now(job)
+    }
+
+    fn submit_now(&mut self, job: Job) -> u64 {
         let dir = super::tasks::job_dir(&job);
         let id = self.sched.submit(job);
         if let Some(d) = dir {
@@ -347,7 +379,9 @@ impl App {
 
     fn trash(&mut self, paths: Vec<PathBuf>) {
         let n = paths.len();
-        self.submit(Job::Trash { paths });
+        if self.submit(Job::Trash { paths }) == 0 {
+            return;
+        }
         let t = self.tab_mut();
         t.selected.clear();
         t.visual = None;
@@ -371,6 +405,10 @@ impl App {
             }
             ConfirmFor::EmptyTrash => {
                 self.submit(Job::EmptyTrash);
+            }
+            ConfirmFor::AsRoot(op) => {
+                self.submit_now(Job::Custom(Box::new(crate::dbus::admin::AdminJob { op: *op })));
+                self.tab_mut().selected.clear();
             }
             ConfirmFor::Quit => return self.quit(true),
             ConfirmFor::DesktopFile(p) => {

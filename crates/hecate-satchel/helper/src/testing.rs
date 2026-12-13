@@ -1,0 +1,147 @@
+//! A private bus with a fake polkit and the helper on it, for tests here and in Satchel
+//! (feature `testing`). `rig()` is `None` (and says so) where there is no `dbus-daemon`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use zbus::zvariant::OwnedValue;
+use zbus::{Connection, connection::Builder, interface};
+
+pub struct Bus {
+    pub address: String,
+    _daemon: Child,
+    _dir: tempfile::TempDir,
+}
+
+const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=@DIR@</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
+fn find(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .chain([
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/run/current-system/sw/bin"),
+        ])
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+}
+
+pub fn bus() -> Option<Bus> {
+    let Some(daemon) = find("dbus-daemon") else {
+        eprintln!("no dbus-daemon: skipping a D-Bus test");
+        return None;
+    };
+    let dir = tempfile::tempdir().ok()?;
+    let config = dir.path().join("bus.conf");
+    std::fs::write(&config, CONFIG.replace("@DIR@", &dir.path().to_string_lossy())).ok()?;
+    let mut child = Command::new(daemon)
+        .arg(format!("--config-file={}", config.display()))
+        .args(["--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    use std::io::Read;
+    while out.read(&mut byte).ok()? == 1 && byte[0] != b'\n' {
+        buf.push(byte[0]);
+    }
+    Some(Bus {
+        address: String::from_utf8(buf).ok()?,
+        _daemon: child,
+        _dir: dir,
+    })
+}
+
+/// What polkit was asked: `(who, action)`.
+pub type Asked = Arc<Mutex<Vec<(String, String)>>>;
+
+pub struct FakePolkit {
+    pub asked: Asked,
+    pub deny: Arc<Mutex<HashSet<String>>>,
+}
+
+#[interface(name = "org.freedesktop.PolicyKit1.Authority")]
+impl FakePolkit {
+    fn check_authorization(
+        &self,
+        subject: (String, HashMap<String, OwnedValue>),
+        action_id: String,
+        _details: HashMap<String, String>,
+        flags: u32,
+        _cancellation_id: String,
+    ) -> (bool, bool, HashMap<String, String>) {
+        assert_eq!(subject.0, "system-bus-name");
+        assert_eq!(flags, 1, "the agent may ask for the password");
+        let who: String = subject.1["name"].clone().try_into().unwrap();
+        let ok = !self.deny.lock().unwrap().contains(&action_id);
+        self.asked.lock().unwrap().push((who, action_id));
+        (ok, false, HashMap::new())
+    }
+}
+
+pub struct Rig {
+    pub bus: Bus,
+    _helper: Connection,
+    _polkit: Connection,
+    pub client: Connection,
+    pub asked: Asked,
+    pub deny: Arc<Mutex<HashSet<String>>>,
+}
+
+pub async fn rig() -> Option<Rig> {
+    let bus = bus()?;
+    let asked = Asked::default();
+    let deny = Arc::new(Mutex::new(HashSet::new()));
+    let polkit = Builder::address(bus.address.as_str())
+        .unwrap()
+        .name("org.freedesktop.PolicyKit1")
+        .unwrap()
+        .serve_at(
+            "/org/freedesktop/PolicyKit1/Authority",
+            FakePolkit {
+                asked: asked.clone(),
+                deny: deny.clone(),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let helper = crate::serve(
+        Builder::address(bus.address.as_str()).unwrap(),
+        Arc::new(crate::Idle::new()),
+    )
+    .await
+    .unwrap();
+    let client = Builder::address(bus.address.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    Some(Rig {
+        bus,
+        _helper: helper,
+        _polkit: polkit,
+        client,
+        asked,
+        deny,
+    })
+}
