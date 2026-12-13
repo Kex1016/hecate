@@ -1,0 +1,26 @@
+[package]
+name = "hecate-scry"
+description = "Scry, the viewer: one file shown by the right path (stills native in iced, video and audio through libmpv), embeddable in other apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+haiiro-iced = { path = "../haiiro-iced" }
+hecate-preview = { path = "../hecate-preview" }
+hecate-mpv = { path = "../hecate-mpv" }
+tracing.workspace = true
+libc = "0.2"
+image = { version = "0.25", default-features = false }
+# audio tags and embedded cover art, without starting mpv
+lofty = "0.26"
+
+[dev-dependencies]
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[[example]]
+name = "scry-harness"
