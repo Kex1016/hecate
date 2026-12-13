@@ -60,7 +60,12 @@
         };
         # The shell: that binary with the commands it runs on its PATH.
         hecate-shell = pkgs.callPackage ./nix/shell-package.nix {
-          inherit hecate-shell-native haiiro-fonts hecate-ocr;
+          inherit
+            hecate-shell-native
+            haiiro-fonts
+            hecate-ocr
+            hecate-memento
+            ;
           inherit (common pkgs) scripts;
         };
         # The screen translator's and region tool's OCR (crates/hecate-ocr), with the PaddleOCR
@@ -76,6 +81,12 @@
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
         };
+        # Memento, the screen recorder the shell runs (crates/hecate-memento).
+        hecate-memento = pkgs.callPackage ./nix/memento.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-memento-deps = hecate-memento.cargoArtifacts;
         # Crossroads, the xdg-desktop-portal backend (crates/hecate-crossroads).
         hecate-crossroads = pkgs.callPackage ./nix/portal.nix {
           craneLib = crane.mkLib pkgs;
@@ -130,12 +141,15 @@
             xwayland-satellite
           ];
           # The shell's lock links libpam; Lens (in Crossroads and the shell) links PipeWire and
-          # GBM, and pipewire-sys runs bindgen; Satchel's archive explorer links libarchive.
+          # GBM, and pipewire-sys runs bindgen; Satchel's archive explorer links libarchive;
+          # Memento links GStreamer.
           buildInputs = with pkgs; [
             linux-pam
             pipewire
             libgbm
             (common pkgs).libarchiveLz4
+            gst_all_1.gstreamer
+            gst_all_1.gst-plugins-base
           ];
           nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
           LD_LIBRARY_PATH = lib.makeLibraryPath (
@@ -161,6 +175,7 @@
           hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
           hecate-ocr = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-ocr;
           hecate-crossroads = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads;
+          hecate-memento = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-memento;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).

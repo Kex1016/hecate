@@ -16,6 +16,8 @@
   scripts,
   # The screen translator's and region tool's OCR (crates/hecate-ocr; nix/ocr.nix).
   hecate-ocr,
+  # Memento, the screen recorder the recorder service runs (crates/hecate-memento; nix/memento.nix).
+  hecate-memento,
   # More commands for the shell's PATH (the Home Manager module adds hecate itself).
   extraPackages ? [ ],
 }:
@@ -25,8 +27,8 @@ let
   pythonEnv = python3;
 
   # Commands the shell and its scripts run (crates/hecate-shell: every `Command::new`, `sh -c`
-  # and script). Night light uses wlsunset; the screenshot and recorder tools are the region
-  # tool's.
+  # and script). Night light uses wlsunset; the screenshot tools are the region tool's, the
+  # recorder is Memento.
   runtimeTools =
     with pkgs;
     [
@@ -58,9 +60,7 @@ let
       # capture
       imagemagick
       grim
-      slurp
       swappy
-      wf-recorder
       wl-clipboard
       cliphist
       # the launcher's / (files under ~)
@@ -79,7 +79,10 @@ let
       icloudpd
       rclone
     ]
-    ++ [ hecate-ocr ]
+    ++ [
+      hecate-ocr
+      hecate-memento
+    ]
     ++ extraPackages;
 in
 stdenv.mkDerivation {
