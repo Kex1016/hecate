@@ -912,12 +912,15 @@ pub const PAGES: &[Page] = &[
             Body::Columns(EFFECTS),
         )
     },
-    page(
-        "displays",
-        Group::Hecate,
-        "monitor screen resolution refresh scale rotation vrr",
-        Body::Displays,
-    ),
+    Page {
+        note: "kept per desk in ~/.local/state/hecate/outputs.toml",
+        ..page(
+            "displays",
+            Group::Hecate,
+            "monitor screen resolution refresh scale rotation vrr mirror orrery",
+            Body::Displays,
+        )
+    },
     page(
         "mouse",
         Group::Hecate,
