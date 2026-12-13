@@ -1,0 +1,15 @@
+# The pad through the shell's pad route (J1): a stand-in shell (route-shell.txt) sends the
+# commands; this only waits and marks.
+wait 4500
+mark route-on
+wait 3000
+mark route-next
+wait 3000
+mark route-zoom
+wait 3000
+mark route-pan
+wait 3000
+mark route-grid
+wait 3000
+mark route-off
+quit

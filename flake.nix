@@ -107,6 +107,12 @@
           inherit haiiro-fonts;
         };
         hecate-scribe-deps = hecate-scribe.cargoArtifacts;
+        # Scry, the viewer (crates/hecate-scry).
+        hecate-scry = pkgs.callPackage ./nix/scry.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
