@@ -1,0 +1,507 @@
+//! Satchel's window (F2a): Miller columns over the engine in `hecate_satchel::core`.
+//!
+//! - `mod.rs`: the state, the events workers send, the messages, startup and subscriptions;
+//! - `nav.rs`: folders (listing, watching, the cache), tabs, the cursor, the preview;
+//! - `update.rs`: keys and the commands they run, the mouse, menus, prompts;
+//! - `ops.rs`: what turns into tasks (paste, trash, rename, archives, open);
+//! - `view.rs`: the header, the columns, the status and prompt lines, overlays.
+
+pub mod bus;
+pub mod fmt;
+pub mod hints;
+pub mod icons;
+pub mod list;
+pub mod menu;
+pub mod model;
+pub mod prompt;
+pub mod spot;
+pub mod tab;
+
+mod nav;
+mod ops;
+mod update;
+mod view;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use haiiro_iced::iced::{self, Point, Size, Subscription, Task, event, keyboard, window};
+use hecate_keys::{Key, Keymap};
+use hecate_mpv::RawHandles;
+use hecate_satchel::core::archive::{self, Archives, Problem};
+use hecate_satchel::core::config::{Config, Dirs};
+use hecate_satchel::core::git::RepoStatus;
+use hecate_satchel::core::keys::load_keymap;
+use hecate_satchel::core::mime::Mimes;
+use hecate_satchel::core::open::Opener;
+use hecate_satchel::core::search::{Hit, Summary};
+use hecate_satchel::core::state::{Folders, Marks};
+use hecate_satchel::core::tasks::{Scheduler, TaskEvent, TaskInfo};
+use hecate_satchel::core::vfs::watch::{Change, Watcher};
+use hecate_satchel::core::vfs::{Entry, Lister, Loc, Vfs};
+use hecate_scry::{Options as ScryOptions, Scry};
+
+use crate::dnd::{self, Wl, WlEvent};
+use crate::preview::{self, Preview};
+
+use bus::Take;
+use hints::Help;
+use list::{Col, ListMsg};
+use menu::Menu;
+use model::{Folder, Row};
+use prompt::{Ask, Prompt};
+use spot::Spot;
+use tab::Tab;
+
+/// What a listing reports, rows already made.
+#[derive(Clone, Debug)]
+pub enum Listed {
+    Batch(Take<Vec<Row>>),
+    Slow,
+    Done(Result<(), String>, Option<Problem>),
+}
+
+#[derive(Clone, Debug)]
+pub enum TaskNote {
+    Info(TaskInfo),
+    Ask(Ask),
+    Finished {
+        info: TaskInfo,
+        failed: Vec<String>,
+        fatal: Option<String>,
+        problem: Option<Problem>,
+        skipped: usize,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum SearchNote {
+    Hits(Take<Vec<(Hit, Row)>>),
+    Done(Summary),
+}
+
+/// What workers send.
+#[derive(Clone, Debug)]
+pub enum Event {
+    Listed {
+        id: u64,
+        loc: Loc,
+        ev: Listed,
+    },
+    /// The watcher: these names changed in a folder (each with its new row, `None` if gone).
+    Changed {
+        dir: PathBuf,
+        rows: Take<Vec<(OsString, Option<Row>)>>,
+    },
+    Rescan(PathBuf),
+    Gone(PathBuf),
+    /// Entry counts of a folder's subfolders.
+    Items {
+        loc: Loc,
+        counts: Take<Vec<(OsString, u32)>>,
+    },
+    Git {
+        dir: PathBuf,
+        status: Option<Arc<RepoStatus>>,
+    },
+    Task(TaskNote),
+    Preview(preview::Note),
+    Search {
+        generation: u64,
+        note: SearchNote,
+    },
+    Opener(Take<Opener>),
+    Free {
+        path: PathBuf,
+        free: u64,
+    },
+    Checksum {
+        loc: Loc,
+        sum: Result<String, String>,
+    },
+    Wl(WlEvent),
+    Notice(String, bool),
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Bus(Event),
+    Opened(Option<window::Id>),
+    Handles(Option<RawHandles>),
+    Scry(hecate_scry::Message),
+    Scribe(hecate_scribe::Input),
+    Key {
+        key: keyboard::Key,
+        modified: keyboard::Key,
+        mods: keyboard::Modifiers,
+        text: Option<String>,
+    },
+    Modifiers(keyboard::Modifiers),
+    Resized(Size),
+    List(Col, ListMsg),
+    MenuHover(usize),
+    MenuPick(usize),
+    MenuClose,
+    TabClick(usize),
+    Tick,
+    CloseRequested,
+    /// Text read from the clipboard for the prompt.
+    PasteText(Option<String>),
+}
+
+/// A short line on the status bar that fades after a while.
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+    pub until: Instant,
+}
+
+/// What `y` or `x` took.
+pub struct Yank {
+    pub locs: Vec<Loc>,
+    pub cut: bool,
+}
+
+/// A drag over the window (ours or another app's).
+pub struct DragIn {
+    pub at: Point,
+    /// The folder row under the pointer, and since when (spring-loaded folders open after a
+    /// while over them).
+    pub over: Option<(Col, usize, Instant)>,
+    pub files: bool,
+}
+
+/// A drop waiting for the drop menu.
+pub struct PendingDrop {
+    pub paths: Vec<PathBuf>,
+    pub dest: Loc,
+    pub offer: Option<dnd::Dropped>,
+}
+
+/// Where Satchel starts.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub dir: PathBuf,
+    pub select: Option<OsString>,
+}
+
+pub struct App {
+    pub window: Option<window::Id>,
+    pub size: Size,
+    pub mods: keyboard::Modifiers,
+    pub cfg: Config,
+    pub dirs: Dirs,
+    pub warnings: Vec<String>,
+    pub keymap: Keymap,
+    pub vfs: Vfs,
+    pub lister: Lister,
+    pub archives: Arc<Archives>,
+    pub mimes: Mimes,
+    pub watcher: Watcher,
+    pub watched: Vec<(PathBuf, hecate_satchel::core::vfs::WatchMode)>,
+    pub sched: Scheduler,
+    pub opener: Option<Arc<Opener>>,
+    pub folders: HashMap<Loc, Folder>,
+    pub folder_state: Folders,
+    pub marks_file: Marks,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub yank: Option<Yank>,
+    pub pending: Vec<Key>,
+    pub hints: Vec<hints::Hint>,
+    pub prompt: Option<Prompt>,
+    /// Conflicts waiting behind the one on screen.
+    pub asks: Vec<Ask>,
+    pub help: Option<Help>,
+    pub help_typing: bool,
+    pub spot: Option<Spot>,
+    pub menu: Option<Menu>,
+    /// The target of a context menu: the rows it acts on.
+    pub menu_targets: Vec<Loc>,
+    pub tasks: BTreeMap<u64, TaskInfo>,
+    pub notice: Option<Notice>,
+    pub preview: Preview,
+    pub scry: Scry,
+    pub wl: Option<Wl>,
+    pub drag_in: Option<DragIn>,
+    pub pending_drop: Option<PendingDrop>,
+    /// Paths of a drag we started, to refresh their folder when it ends.
+    pub dragging: Option<Vec<PathBuf>>,
+    pub row_h: f32,
+    pub free: HashMap<PathBuf, u64>,
+    pub git: HashMap<PathBuf, Arc<RepoStatus>>,
+    /// Folders whose git status was asked for, so it's asked once per listing.
+    pub git_asked: HashSet<PathBuf>,
+    pub search_generation: u64,
+    /// Archive jobs to submit again once the password is known, by task id.
+    pub retry: HashMap<u64, (Loc, ops::Retry)>,
+    /// The paste-as-file name waiting for the clipboard's bytes.
+    pub paste_as: Option<(Loc, String)>,
+    /// A paste waiting for the clipboard's files.
+    pub paste_wanted: Option<(Loc, bool)>,
+    /// An archive job to submit again once its password is typed.
+    pub after_password: Option<ops::Retry>,
+    /// `P`: tasks whose conflicts are answered "overwrite" without asking.
+    pub force_tasks: HashSet<u64>,
+    /// Where the cursor was when find opened (find moves from there as you type).
+    pub find_origin: usize,
+}
+
+const CONFIG_FILE: &str = "hecate-satchel.toml";
+
+impl App {
+    pub fn new(start: Start) -> (App, Task<Message>) {
+        let dirs = Dirs::from_env();
+        let loaded = Config::load(&dirs.satchel_config().join(CONFIG_FILE));
+        let cfg = loaded.config;
+        let mut warnings = loaded.warnings;
+        let keymap = load_keymap(&dirs, cfg.keys.use_yazi_keymap);
+        warnings.extend(keymap.diagnostics().iter().map(|d| d.to_string()));
+        let archives = Archives::new();
+        let mut vfs = Vfs::new();
+        vfs.set_archive(archives.clone());
+        let lister = Lister::new(vfs.clone());
+        let mimes = Mimes::system();
+
+        let watch_mimes = mimes.clone();
+        let watcher = Watcher::new(move |ev| {
+            let dir = ev.dir;
+            match ev.change {
+                Change::Names(names) => {
+                    let rows = names
+                        .into_iter()
+                        .map(|n| {
+                            let row = Entry::from_path(&dir.join(&n)).ok().map(|mut e| {
+                                e.name = n.clone();
+                                Row::new(e, &watch_mimes)
+                            });
+                            (n, row)
+                        })
+                        .collect();
+                    bus::send(Event::Changed {
+                        dir,
+                        rows: Take::new(rows),
+                    });
+                }
+                Change::Rescan => bus::send(Event::Rescan(dir)),
+                Change::Gone => bus::send(Event::Gone(dir)),
+            }
+        });
+
+        let sched = Scheduler::new(2, |ev| bus::send(Event::Task(task_note(ev))));
+
+        std::thread::Builder::new()
+            .name("satchel-apps".into())
+            .spawn({
+                let dirs = dirs.clone();
+                move || {
+                    let env = |k: &str| std::env::var_os(k);
+                    use hecate_preview::mime::{Mime, MimeDb};
+                    let db = MimeDb::load();
+                    let parents = Box::new(move |m: &str| {
+                        let mut v: Vec<String> = db
+                            .parents(&Mime::new(m))
+                            .iter()
+                            .map(|p| p.as_str().to_string())
+                            .collect();
+                        for p in hecate_satchel::core::open::default_parents(m) {
+                            if !v.contains(&p) {
+                                v.push(p);
+                            }
+                        }
+                        v
+                    });
+                    bus::send(Event::Opener(Take::new(Opener::new(&dirs, &env, parents))));
+                }
+            })
+            .expect("spawn app index");
+
+        let (folder_state, warn) = Folders::load(&dirs);
+        warnings.extend(warn);
+        let (marks_file, warn) = Marks::load(&dirs);
+        warnings.extend(warn);
+
+        let mut tab = Tab::new(Loc::Local(start.dir.clone()));
+        if let Some(name) = start.select {
+            tab.cursors.insert(tab.cwd.clone(), name);
+        }
+
+        let mut app = App {
+            window: None,
+            size: Size::new(1280., 800.),
+            mods: keyboard::Modifiers::empty(),
+            cfg,
+            dirs,
+            warnings,
+            keymap,
+            vfs,
+            lister,
+            archives,
+            mimes,
+            watcher,
+            watched: Vec::new(),
+            sched,
+            opener: None,
+            folders: HashMap::new(),
+            folder_state,
+            marks_file,
+            tabs: vec![tab],
+            active: 0,
+            yank: None,
+            pending: Vec::new(),
+            hints: Vec::new(),
+            prompt: None,
+            asks: Vec::new(),
+            help: None,
+            help_typing: false,
+            spot: None,
+            menu: None,
+            menu_targets: Vec::new(),
+            tasks: BTreeMap::new(),
+            notice: None,
+            preview: Preview::new(),
+            scry: Scry::new(ScryOptions::preview()),
+            wl: None,
+            drag_in: None,
+            pending_drop: None,
+            dragging: None,
+            row_h: list::ROW,
+            free: HashMap::new(),
+            git: HashMap::new(),
+            git_asked: HashSet::new(),
+            search_generation: 0,
+            retry: HashMap::new(),
+            paste_as: None,
+            paste_wanted: None,
+            after_password: None,
+            force_tasks: HashSet::new(),
+            find_origin: 0,
+        };
+        if let Some(w) = app.warnings.first().cloned() {
+            let more = app.warnings.len() - 1;
+            let text = if more > 0 {
+                format!("{w} (and {more} more)")
+            } else {
+                w
+            };
+            app.say(text, true);
+        }
+        let settled = app.settle();
+        (app, Task::batch([settled, window::oldest().map(Message::Opened)]))
+    }
+
+    pub fn title(&self) -> String {
+        format!("satchel: {}", fmt::tilde(&archive::display(&self.tab().cwd)))
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, error: bool) {
+        let text = text.into();
+        if error {
+            tracing::warn!("{text}");
+        }
+        self.notice = Some(Notice {
+            text,
+            error,
+            until: Instant::now() + std::time::Duration::from_secs(if error { 8 } else { 4 }),
+        });
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            bus::subscription().map(Message::Bus),
+            event::listen_with(|ev, status, _| match ev {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    modified_key,
+                    modifiers,
+                    text,
+                    ..
+                }) if status == event::Status::Ignored => Some(Message::Key {
+                    key,
+                    modified: modified_key,
+                    mods: modifiers,
+                    text: text.map(|t| t.to_string()),
+                }),
+                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
+                iced::Event::Window(window::Event::Resized(s)) => Some(Message::Resized(s)),
+                iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
+                _ => None,
+            }),
+            self.scry.subscription().map(Message::Scry),
+        ];
+        let timed = self.notice.is_some() || self.drag_in.as_ref().is_some_and(|d| d.over.is_some());
+        if timed {
+            subs.push(iced::time::every(std::time::Duration::from_millis(150)).map(|_| Message::Tick));
+        }
+        Subscription::batch(subs)
+    }
+}
+
+fn task_note(ev: TaskEvent) -> TaskNote {
+    match ev {
+        TaskEvent::Added(i) | TaskEvent::Progress(i) => TaskNote::Info(i),
+        TaskEvent::Ask { id, conflict, reply } => TaskNote::Ask(Ask {
+            task: id,
+            conflict: Arc::new(*conflict),
+            reply: Take::new(reply),
+        }),
+        TaskEvent::Finished(f) => {
+            let problem = f
+                .fatal
+                .as_ref()
+                .and_then(archive::problem)
+                .or_else(|| f.failed.iter().find_map(archive::problem));
+            TaskNote::Finished {
+                failed: f.failed.iter().map(|e| e.to_string()).collect(),
+                fatal: f
+                    .fatal
+                    .as_ref()
+                    .filter(|e| !e.is_cancelled())
+                    .map(|e| e.to_string()),
+                problem,
+                skipped: f.skipped,
+                info: f.info,
+            }
+        }
+    }
+}
+
+/// Runs the window.
+pub fn run(start: Start) -> iced::Result {
+    haiiro_iced::app(iced::application(
+        move || App::new(start.clone()),
+        App::update,
+        App::view,
+    ))
+    .subscription(App::subscription)
+    .title(App::title)
+    .theme(|_: &App| haiiro_iced::theme())
+    .style(|_, _| iced::theme::Style {
+        background_color: iced::Color::TRANSPARENT,
+        text_color: haiiro_iced::Ink::Text.color(),
+    })
+    .window(window::Settings {
+        size: Size::new(1280., 800.),
+        min_size: Some(Size::new(480., 240.)),
+        transparent: true,
+        decorations: false,
+        exit_on_close_request: false,
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "hecate-satchel".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .run()
+}
