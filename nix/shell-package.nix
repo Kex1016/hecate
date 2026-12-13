@@ -59,6 +59,9 @@ let
       ddcutil
       # capture
       imagemagick
+      # Lens's library: a video's thumbnail, and moving a file to the trash
+      ffmpegthumbnailer
+      glib
       grim
       swappy
       wl-clipboard
