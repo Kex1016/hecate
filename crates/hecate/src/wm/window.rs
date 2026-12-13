@@ -138,6 +138,9 @@ pub struct WindowData {
     pub focus_serial: u64,
     /// An interactive move grab is active (moves follow the pointer, unanimated).
     pub moving: bool,
+    /// When and where the window was placed on map, if hecate chose the spot (no rule,
+    /// not fullscreen or maximized): a parent that arrives a moment later re-centres it.
+    pub placed: Option<(Instant, Point<i32, Logical>)>,
     /// Animations: see `WindowAnims`.
     pub anims: WindowAnims,
 }
@@ -198,6 +201,7 @@ impl WindowData {
             border_hidden: false,
             focus_serial: 0,
             moving: false,
+            placed: None,
             anims: WindowAnims::default(),
         }
     }
