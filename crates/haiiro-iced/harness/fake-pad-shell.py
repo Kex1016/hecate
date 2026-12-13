@@ -4,15 +4,15 @@ screenshots of an app's pad layout without a pad or a shell.
 
     fake-pad-shell.py <socket> <script>
 
-Serves <socket>; each app that connects gets the hello, then the script's lines in order
+Serves <socket>; the first app that connects gets the hello, then the script's lines in order
 (the wire format: `on one`, `cmd tab 1`, `stick 0.8 0`, `off`, ...). `sleep <ms>` pauses,
-`#` lines are skipped. The real shell sends only to the focused window's app; this sends to
+`#` lines are skipped. <script> may be a FIFO: lines are sent as they are written, so a harness
+can step the pad between its screenshots (keep a writer open, `exec 7<>fifo`). The real shell sends only to the focused window's app; this sends to
 whoever connects.
 """
 import os, socket, sys, threading, time
 
 path, script = sys.argv[1], sys.argv[2]
-lines = [l.strip() for l in open(script) if l.strip() and not l.lstrip().startswith("#")]
 try:
     os.unlink(path)
 except FileNotFoundError:
@@ -24,7 +24,10 @@ srv.listen(4)
 def serve(conn):
     with conn:
         conn.sendall(b"hecate-pad 1\n")
-        for l in lines:
+        for l in open(script):
+            l = l.strip()
+            if not l or l.startswith("#"):
+                continue
             if l.startswith("sleep "):
                 time.sleep(int(l.split()[1]) / 1000)
                 continue
