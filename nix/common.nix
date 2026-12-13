@@ -188,6 +188,21 @@ rec {
   };
   satchelArtifacts = craneLib.buildDepsOnly satchelArgs;
 
+  # Wisp, the process monitor (crates/hecate-wisp): iced and wgpu like Satchel, and nothing else
+  # (its D-Bus is zbus). The privileged helper (crates/hecate-wisp/helper) is another package.
+  wispArgs = withoutRev commonArgs // {
+    pname = "hecate-wisp";
+    nativeBuildInputs = [ pkg-config ];
+    buildInputs = [
+      wayland
+      libxkbcommon
+      libGL
+      vulkan-loader
+    ];
+    cargoExtraArgs = "--locked -p hecate-wisp";
+  };
+  wispArtifacts = craneLib.buildDepsOnly wispArgs;
+
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
