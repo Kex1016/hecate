@@ -5,6 +5,7 @@
 
 mod dbus;
 mod dnd;
+mod pad;
 mod preview;
 mod ui;
 
