@@ -144,7 +144,17 @@ Switch name in brackets where it differs from the panel's module.
 - **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate,
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
   removed once used.
-- **settings** (`settings`): the dashboard (Mod+Esc) and its pages.
+- **settings** (`settings`): the dashboard (Mod+Esc) and its pages. `settings open <page>` (or
+  `settings page <page>`) opens it on one page. Ley is two of its pages: Settings › network
+  (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections and their
+  editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio services. The
+  "Network" and "Bluetooth" launcher entries open them. With the pad, every page walks with the
+  d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
+  on-screen keyboard.
+- **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
+  focused window through `zwp_virtual_keyboard_v1` (its own keymap, so the layout doesn't
+  matter). The pad chord `keyboard` (View+Menu+X) or `osk toggle` opens it; View closes it,
+  Menu sends Enter and closes it. It never takes the keyboard focus.
 - **quick** (`quickPanel`, `sidebarRight`): the quick panel (Mod+N): toggles, sliders,
   notifications, calendar, to-do and timer.
 - **media** (`mediaControls`): the media panel (Mod+M). Its visualiser (and the bar's media

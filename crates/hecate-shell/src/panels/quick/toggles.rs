@@ -1,8 +1,9 @@
-//! The quick panel's toggles that no service owns yet: Game Mode, night light, VPN profiles
-//! and EasyEffects. Each is what `QuickState.qml`, `Hyprsunset.qml`, `Vpn.qml` and
+//! The quick panel's toggles that no service owns yet: Game Mode, night light and
+//! EasyEffects, and the VPN list's glue to Ley's network and Tailscale services. Each is what `QuickState.qml`, `Hyprsunset.qml`, `Vpn.qml` and
 //! `EasyEffects.qml` did, as commands run on the services' runtime.
 
-use super::support::{ok, out, q, run};
+use super::support::{ok, out, run};
+use crate::services::network::{self, tailscale};
 
 // ── Game Mode ───────────────────────────────────────────────────────────────────────────
 
@@ -168,7 +169,7 @@ pub async fn set_easyeffects(on: bool) {
     .await;
 }
 
-// ── VPN (NetworkManager profiles) ───────────────────────────────────────────────────────
+// ── VPN (Ley: NetworkManager's profiles and Tailscale) ──────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -181,11 +182,30 @@ pub struct Profile {
 pub struct Vpn {
     pub profiles: Vec<Profile>,
     pub active: Vec<String>,
-    /// A command is running.
+    /// The file chooser of an import is up.
     pub busy: bool,
 }
 
 impl Vpn {
+    /// The VPN profiles of the network service's state (W1's, not `nmcli`'s).
+    pub fn from_state(net: &network::State, busy: bool) -> Vpn {
+        let mut v = Vpn {
+            busy,
+            ..Vpn::default()
+        };
+        for p in net.vpns() {
+            if p.active {
+                v.active.push(p.uuid.clone());
+            }
+            v.profiles.push(Profile {
+                name: p.id.clone(),
+                uuid: p.uuid.clone(),
+                wireguard: matches!(p.kind, network::profiles::Kind::WireGuard { .. }),
+            });
+        }
+        v
+    }
+
     pub fn connected(&self) -> bool {
         self.active_profile().is_some()
     }
@@ -195,80 +215,14 @@ impl Vpn {
     }
 }
 
-/// `nmcli -t` escapes `:` and `\` with a backslash.
-pub fn split_fields(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut cur = String::new();
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            ':' => fields.push(std::mem::take(&mut cur)),
-            c => cur.push(c),
-        }
-    }
-    fields.push(cur);
-    fields
+/// Whether Tailscale is there to show: a daemon that answers, logged in or not.
+pub fn tailscale_present(ts: &tailscale::State) -> bool {
+    ts.status.is_ready() && ts.backend != tailscale::Backend::NoState
 }
 
-pub fn parse_vpn(text: &str) -> (Vec<Profile>, Vec<String>) {
-    let (profiles, active) = text.split_once(":::ACTIVE").unwrap_or((text, ""));
-    let profiles = profiles
-        .lines()
-        .filter_map(|line| {
-            let f = split_fields(line);
-            if f.len() < 3 || !(f[2] == "vpn" || f[2] == "wireguard") {
-                return None;
-            }
-            Some(Profile {
-                name: f[0].clone(),
-                uuid: f[1].clone(),
-                wireguard: f[2] == "wireguard",
-            })
-        })
-        .collect();
-    let active = active
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
-    (profiles, active)
-}
-
-pub async fn vpn_list() -> (Vec<Profile>, Vec<String>) {
-    out("nmcli -t -f NAME,UUID,TYPE connection show; echo :::ACTIVE; nmcli -t -f UUID connection show --active".into())
-        .await
-        .map(|t| parse_vpn(&t))
-        .unwrap_or_default()
-}
-
-/// Bring a profile up or down; a failure goes to `notify-send` as `Vpn.qml` did.
-pub async fn vpn_run(args: String) {
-    let script = format!(
-        "err=$(nmcli {args} 2>&1 >/dev/null) || notify-send VPN \"${{err:-Connection failed}}\" -a Shell"
-    );
-    run(script).await;
-}
-
-pub fn vpn_up(uuid: &str) -> String {
-    format!("connection up uuid {}", q(uuid))
-}
-
-pub fn vpn_down(uuid: &str) -> String {
-    format!("connection down uuid {}", q(uuid))
-}
-
-pub fn vpn_delete(uuid: &str) -> String {
-    format!("connection delete uuid {}", q(uuid))
-}
-
-/// Pick a file with kdialog or zenity and import it.
-pub async fn vpn_import() {
+/// Pick a WireGuard `.conf` or an OpenVPN `.ovpn` with kdialog or zenity; the network service
+/// imports it.
+pub async fn vpn_pick() -> Option<std::path::PathBuf> {
     let picked = out(
         "kdialog --getopenfilename \"$HOME\" '*.conf *.ovpn|VPN configs' 2>/dev/null || zenity --file-selection --file-filter='*.conf *.ovpn' 2>/dev/null"
             .into(),
@@ -276,15 +230,7 @@ pub async fn vpn_import() {
     .await
     .unwrap_or_default();
     let file = picked.trim();
-    if file.is_empty() {
-        return;
-    }
-    let kind = if file.to_lowercase().ends_with(".ovpn") {
-        "openvpn"
-    } else {
-        "wireguard"
-    };
-    vpn_run(format!("connection import type {kind} file {}", q(file))).await;
+    (!file.is_empty()).then(|| file.into())
 }
 
 #[cfg(test)]
@@ -312,25 +258,48 @@ mod tests {
     }
 
     #[test]
-    fn nmcli_fields_unescape() {
-        assert_eq!(
-            split_fields(r"my\:vpn:uuid-1:vpn"),
-            vec!["my:vpn", "uuid-1", "vpn"]
-        );
-    }
-
-    #[test]
-    fn only_vpn_profiles_are_listed() {
-        let text = "home:u1:wireguard\nwifi:u2:802-11-wireless\nwork:u3:vpn\n:::ACTIVE\nu3\n";
-        let (profiles, active) = parse_vpn(text);
-        assert_eq!(profiles.len(), 2);
-        assert_eq!(profiles[1].name, "work");
-        assert!(profiles[0].wireguard && !profiles[1].wireguard);
-        let v = Vpn {
-            profiles,
-            active,
-            busy: false,
+    fn vpn_profiles_come_from_the_network_service() {
+        use network::profiles::{Kind, Profile as P};
+        let net = network::State {
+            profiles: vec![
+                P {
+                    uuid: "u1".into(),
+                    id: "home".into(),
+                    kind: Kind::WireGuard {
+                        listen_port: 0,
+                        mtu: 0,
+                        peers: vec![],
+                    },
+                    ..P::default()
+                },
+                P {
+                    uuid: "u2".into(),
+                    id: "wifi".into(),
+                    kind: Kind::Wifi {
+                        ssid: "wifi".into(),
+                        hidden: false,
+                        security: Default::default(),
+                    },
+                    active: true,
+                    ..P::default()
+                },
+                P {
+                    uuid: "u3".into(),
+                    id: "work".into(),
+                    kind: Kind::Vpn {
+                        service: "org.freedesktop.NetworkManager.openvpn".into(),
+                        remote: String::new(),
+                    },
+                    active: true,
+                    ..P::default()
+                },
+            ],
+            ..network::State::default()
         };
+        let v = Vpn::from_state(&net, false);
+        assert_eq!(v.profiles.len(), 2);
+        assert_eq!(v.profiles[1].name, "work");
+        assert!(v.profiles[0].wireguard && !v.profiles[1].wireguard);
         assert_eq!(v.active_profile().map(|p| p.uuid.as_str()), Some("u3"));
     }
 }

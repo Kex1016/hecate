@@ -93,6 +93,11 @@ pub enum Command {
     WakeOutput {
         address: String,
     },
+    /// Put a card on one of its profiles (Ley's A2DP / HFP pick for a Bluetooth headset).
+    SetCardProfile {
+        card: String,
+        profile: String,
+    },
 }
 
 pub struct Audio;
@@ -336,6 +341,7 @@ async fn command_(io: &Io<Audio>, command: Command) -> Result<(), String> {
         Command::SetDefaultSink(n) => run(&["set-default-sink", &n]).await?,
         Command::SetDefaultSource(n) => run(&["set-default-source", &n]).await?,
         Command::MoveSinkInput(i, sink) => run(&["move-sink-input", &i.to_string(), &sink]).await?,
+        Command::SetCardProfile { card, profile } => run(&["set-card-profile", &card, &profile]).await?,
         Command::WakeOutput { address } => {
             let card = format!("bluez_card.{}", address.to_uppercase().replace(':', "_"));
             io.state

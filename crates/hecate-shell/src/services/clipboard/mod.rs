@@ -124,6 +124,9 @@ pub enum Command {
     },
     /// The session locked or unlocked. See [`set_locked`].
     Locked(bool),
+    /// Put a secret on the clipboard as text (Ley's "copy the password"), offered with
+    /// `x-kde-passwordManagerHint: secret` so no clipboard history keeps it, this one included.
+    CopySecret(String),
 }
 
 /// Whether the session is locked, for the service to read when it starts.
@@ -314,6 +317,12 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
                         paused = on;
                         publish(io, store, paused);
                     }
+                    Command::CopySecret(text) => {
+                        let source = offer_secret(&mut wl, &manager, &device, &qh, text);
+                        if let Some(old) = own.replace(source) {
+                            old.destroy();
+                        }
+                    }
                     Command::Select(id) => {
                         match put_back(store, &mut wl, &manager, &device, &qh, id) {
                             Ok(source) => {
@@ -330,7 +339,7 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
                             Command::Pin(id, on) => store.set_pinned(id, on).map(|_| ()),
                             Command::Delete(id) => store.delete(id).map(|_| ()),
                             Command::Clear { include_pinned } => store.clear(include_pinned),
-                            Command::Select(_) | Command::Locked(_) => Ok(()),
+                            Command::Select(_) | Command::Locked(_) | Command::CopySecret(_) => Ok(()),
                         };
                         if let Err(e) = r {
                             tracing::warn!("clipboard: {e}");
@@ -347,6 +356,38 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
     device.destroy();
     let _ = conn.flush();
     result
+}
+
+/// Become the selection's source with a secret: text under the usual text types, and the
+/// password manager hint that tells every history (ours too) to skip it.
+fn offer_secret(
+    wl: &mut Wl,
+    manager: &Manager,
+    device: &Device,
+    qh: &QueueHandle<Wl>,
+    text: String,
+) -> Source {
+    let bytes = Arc::new(text.into_bytes());
+    let mut payload: Vec<(String, Arc<Vec<u8>>)> = [
+        "text/plain;charset=utf-8",
+        "text/plain",
+        "UTF8_STRING",
+        "STRING",
+        "TEXT",
+    ]
+    .into_iter()
+    .map(|m| (m.to_owned(), bytes.clone()))
+    .collect();
+    payload.push((select::SECRET_HINT.to_owned(), Arc::new(b"secret".to_vec())));
+    payload.push((OWN_MARKER.to_owned(), Arc::new(Vec::new())));
+    let source = manager.create_data_source(qh, ());
+    for (mime, _) in &payload {
+        source.offer(mime.clone());
+    }
+    device.set_selection(Some(&source));
+    wl.payload = payload;
+    wl.source_cancelled = false;
+    source
 }
 
 /// Become the selection's source with an entry's types.

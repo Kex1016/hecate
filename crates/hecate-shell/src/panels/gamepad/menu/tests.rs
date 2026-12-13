@@ -184,8 +184,9 @@ fn an_unbound_third_button_is_swallowed() {
     let t = Instant::now();
     s.feed(ev(Button::View, true), t);
     s.feed(ev(Button::Menu, true), t);
-    assert!(s.feed(ev(Button::X, true), ms(t, 30)).is_empty());
-    assert!(s.feed(ev(Button::X, false), ms(t, 40)).is_empty());
+    // (X is the keyboard's chord since W2; A is free)
+    assert!(s.feed(ev(Button::A, true), ms(t, 30)).is_empty());
+    assert!(s.feed(ev(Button::A, false), ms(t, 40)).is_empty());
     // still a tap when released before the hold
     assert_eq!(
         s.feed(ev(Button::View, false), ms(t, 100)),

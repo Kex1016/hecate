@@ -61,6 +61,10 @@ pub const PANELS: &[PanelName] = &[
     ),
     p("padHome", "gamepad mode's controller home and games page"),
     p("padSquare", "gamepad mode's square menu (hold View + Menu)"),
+    p(
+        "osk",
+        "the pad's on-screen keyboard for other programs (View+Menu+X)",
+    ),
 ];
 
 /// Parts with no place in a normal run, or no surface.

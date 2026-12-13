@@ -75,6 +75,56 @@ pub fn entries_of(page: &Page) -> Vec<Entry> {
             "Enter on a key, then press the chord.",
             false,
         )],
+        Body::Ley(l) => {
+            use super::network::LeyPage as L;
+            let rows: &[(&str, &str, &str)] = match l {
+                L::Wifi => &[
+                    (
+                        "nearby",
+                        "connect",
+                        "Enter on a network; a password is asked when it needs one.",
+                    ),
+                    ("nearby", "a hidden network", ""),
+                    (
+                        "nearby",
+                        "share as a code",
+                        "A QR code a phone's camera joins from.",
+                    ),
+                    ("nearby", "wi-fi", "The radio on or off."),
+                ],
+                L::Ethernet => &[("profiles", "new wired profile", "")],
+                L::Vpn => &[
+                    ("tailscale", "up / down", ""),
+                    ("tailscale", "exit node", ""),
+                    ("tailscale", "lan access", ""),
+                    ("wireguard and openvpn", "import a .conf or .ovpn", ""),
+                    ("wireguard and openvpn", "new wireguard tunnel", ""),
+                ],
+                L::Saved => &[
+                    ("connection", "connect by itself", ""),
+                    ("connection", "priority", ""),
+                    ("connection", "metered", ""),
+                    ("connection", "mac address", ""),
+                    ("addresses", "ipv4", ""),
+                    ("addresses", "dns", ""),
+                    ("addresses", "proxy", ""),
+                ],
+                L::Bluetooth => &[
+                    ("bluetooth", "power", ""),
+                    (
+                        "bluetooth",
+                        "visible to others",
+                        "On for 3 minutes while you pair from the other side.",
+                    ),
+                    ("devices", "pair", ""),
+                    ("devices", "profile", "A2DP for music, HFP for the microphone."),
+                    ("devices", "trust", "Trusted devices connect without asking."),
+                ],
+            };
+            rows.iter()
+                .map(|(sec, label, desc)| e(sec, label, desc, false))
+                .collect()
+        }
         Body::Calendars => vec![
             e("sync", "every", "", false),
             e(

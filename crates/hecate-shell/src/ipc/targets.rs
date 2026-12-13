@@ -22,6 +22,8 @@ pub struct Function {
     pub args: &'static [(&'static str, Ty)],
     /// `None` is `void`.
     pub returns: Option<Ty>,
+    /// How many of the last `args` a call may leave out (`settings open [page]`).
+    pub optional: usize,
 }
 
 /// One target.
@@ -37,6 +39,7 @@ const fn f(name: &'static str) -> Function {
         name,
         args: &[],
         returns: None,
+        optional: 0,
     }
 }
 
@@ -45,6 +48,17 @@ const fn fa(name: &'static str, args: &'static [(&'static str, Ty)]) -> Function
         name,
         args,
         returns: None,
+        optional: 0,
+    }
+}
+
+/// A function whose one argument may be left out.
+const fn fo(name: &'static str, args: &'static [(&'static str, Ty)]) -> Function {
+    Function {
+        name,
+        args,
+        returns: None,
+        optional: 1,
     }
 }
 
@@ -53,6 +67,7 @@ const fn fr(name: &'static str, returns: Ty) -> Function {
         name,
         args: &[],
         returns: Some(returns),
+        optional: 0,
     }
 }
 
@@ -164,6 +179,12 @@ pub const TARGETS: &[Target] = &[
         functions: &[f("trigger"), f("hide"), f("toggle")],
     },
     // Crossroads' questions: the core routes them to panels by kind (`core::portal`).
+    // the pad's on-screen keyboard for other programs (W2)
+    Target {
+        name: "osk",
+        panel: Some("osk"),
+        functions: OPEN_CLOSE,
+    },
     Target {
         name: "portal",
         panel: None,
@@ -172,6 +193,7 @@ pub const TARGETS: &[Target] = &[
                 name: "ask",
                 args: &[("question", Str)],
                 returns: Some(Str),
+                optional: 0,
             },
             fa("update", &[("id", Str), ("changes", Str)]),
             fa("close", &[("id", Str)]),
@@ -221,7 +243,13 @@ pub const TARGETS: &[Target] = &[
     Target {
         name: "settings",
         panel: Some("settings"),
-        functions: &[f("toggle"), f("open"), f("close"), fa("page", &[("id", Str)])],
+        // `open network`: the dashboard on a page (Ley's desktop entry); `page` is the old name
+        functions: &[
+            f("toggle"),
+            fo("open", &[("page", Str)]),
+            f("close"),
+            fa("page", &[("id", Str)]),
+        ],
     },
     Target {
         name: "shortcut",
@@ -282,7 +310,12 @@ impl std::fmt::Display for Function {
             if i > 0 {
                 write!(f, ", ")?;
             }
-            write!(f, "{name}: {}", ty.name())?;
+            let optional = if i >= self.args.len() - self.optional {
+                "?"
+            } else {
+                ""
+            };
+            write!(f, "{name}{optional}: {}", ty.name())?;
         }
         write!(f, "): {}", self.returns.map_or("void", Ty::name))
     }

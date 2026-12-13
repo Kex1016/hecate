@@ -32,6 +32,7 @@ pub mod udisks;
 pub mod updates;
 pub mod upower;
 pub mod value;
+pub mod vkbd;
 pub mod wallpapers;
 
 #[cfg(test)]

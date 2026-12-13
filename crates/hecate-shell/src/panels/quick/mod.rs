@@ -31,6 +31,7 @@ use crate::ipc::Checked;
 use crate::panels::bar::fmt::Now;
 use crate::panels::common;
 use crate::panels::pad as pp;
+use crate::services::network::tailscale;
 use crate::services::{self, Handle, audio, bluetooth, brightness, idle, network, notifications};
 use haiiro_iced::pad as kit;
 use std::time::Instant;
@@ -178,12 +179,13 @@ pub enum Message {
     SetDefault(ListKind, String),
     AppMute(ListKind, u32, bool),
     MixerSettings,
-    VpnPoll,
-    VpnList((Vec<toggles::Profile>, Vec<String>)),
+    /// Tailscale, for the VPN list.
+    Ts(Arc<tailscale::State>),
+    TsTap,
     VpnTap(String),
     VpnDelete(String),
     VpnImport,
-    VpnDone,
+    VpnPicked(Option<std::path::PathBuf>),
     NightToggle,
     NightAuto,
     /// A minute passed: the night-light schedule looks again (with what `night_active` says).
@@ -234,6 +236,7 @@ pub struct Quick {
     pub(crate) easy_active: bool,
     pub(crate) vpn: toggles::Vpn,
     pub(crate) vpn_confirm: String,
+    pub(crate) ts: Arc<tailscale::State>,
     pub(crate) todo: Vec<Item>,
     pub(crate) todo_input: String,
     pub(crate) timers: Timers,
@@ -273,6 +276,7 @@ impl Default for Quick {
             easy_active: false,
             vpn: Default::default(),
             vpn_confirm: String::new(),
+            ts: Default::default(),
             todo: Vec::new(),
             todo_input: String::new(),
             timers: Timers::new(&Default::default()),
@@ -380,7 +384,6 @@ impl Quick {
                 },
                 |(a, b)| Message::EasyIs(a, b),
             ),
-            Task::perform(toggles::vpn_list(), Message::VpnList),
             self.pad_open(),
         ])
     }
@@ -428,7 +431,7 @@ impl Quick {
                 h.send(bluetooth::Command::SetPowered(true));
                 h.send(bluetooth::Command::StartDiscovery);
             }
-            ListKind::Vpn => return Task::perform(toggles::vpn_list(), Message::VpnList),
+            ListKind::Vpn => Handle::<tailscale::Tailscale>::get().send(tailscale::Command::Refresh),
             _ => {}
         }
         self.pad_reset()
@@ -462,24 +465,18 @@ impl Quick {
             Chip::Wifi => Handle::<network::Network>::get().send(network::Command::ToggleWifi),
             Chip::Bluetooth => Handle::<bluetooth::Bluetooth>::get().send(bluetooth::Command::TogglePower),
             Chip::Vpn => {
-                if self.vpn.busy {
-                    return Task::none();
-                }
-                let Some(target) = self
-                    .vpn
-                    .active_profile()
-                    .or_else(|| self.vpn.profiles.first())
-                    .cloned()
-                else {
-                    // with no profile yet, ask for the list
-                    return self.open_list(ListKind::Vpn);
-                };
-                let args = if self.vpn.connected() {
-                    toggles::vpn_down(&target.uuid)
+                let net = Handle::<network::Network>::get();
+                if let Some(active) = self.vpn.active_profile() {
+                    net.send(network::Command::Deactivate(active.uuid.clone()));
+                } else if let Some(first) = self.vpn.profiles.first() {
+                    net.send(network::Command::Activate(first.uuid.clone()));
+                } else if toggles::tailscale_present(&self.ts) && self.ts.can_change {
+                    // no profile of NetworkManager's: the chip is Tailscale's
+                    Handle::<tailscale::Tailscale>::get().send(tailscale::Command::ToggleRunning);
                 } else {
-                    toggles::vpn_up(&target.uuid)
-                };
-                return self.vpn_command(args);
+                    // nothing to bring up yet: the list says how to add one
+                    return self.open_list(ListKind::Vpn);
+                }
             }
             Chip::NightLight => {
                 let on = !self.night;
@@ -517,16 +514,6 @@ impl Quick {
         crate::services::idle::hold(crate::services::idle::Source::GameMode, on);
         common::GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
         Task::perform(toggles::set_game_mode(on), |_| Message::Nop)
-    }
-
-    fn vpn_command(&mut self, args: String) -> Task<Message> {
-        self.vpn.busy = true;
-        Task::perform(
-            async move {
-                toggles::vpn_run(args).await;
-            },
-            |_| Message::VpnDone,
-        )
     }
 
     fn slide(&mut self, knob: Knob, v: f32, ctx: &Ctx) {
@@ -676,6 +663,7 @@ impl Panel for Quick {
             Message::Net(s) => {
                 let asking = s.asking_password.clone();
                 let was = self.net.asking_password.clone();
+                self.vpn = toggles::Vpn::from_state(&s, self.vpn.busy);
                 self.net = s;
                 if asking.is_some() && asking != was {
                     self.wifi_password.clear();
@@ -772,10 +760,20 @@ impl Panel for Quick {
             Message::ClearAll => self.send_note(notifications::Command::DiscardAll),
             Message::Rescan => Handle::<network::Network>::get().send(network::Command::Rescan),
             Message::Settings(which) => {
-                let cmd = match which {
-                    "bluetooth" => ctx.config.apps.bluetooth.clone(),
-                    "ethernet" => ctx.config.apps.network_ethernet.clone(),
-                    _ => ctx.config.apps.network.clone(),
+                let apps = &ctx.config.apps;
+                let qml = crate::config::Config::default().apps;
+                let (cmd, default, page) = match which {
+                    "bluetooth" => (&apps.bluetooth, qml.bluetooth, "bluetooth"),
+                    "ethernet" => (&apps.network_ethernet, qml.network_ethernet, "ethernet"),
+                    "vpn" => (&apps.network, qml.network, "vpn"),
+                    _ => (&apps.network, qml.network, "wi-fi"),
+                };
+                // Ley's page, unless the config names another program than the QML default
+                let cmd = if *cmd == default {
+                    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
+                    format!("{} msg settings open {page}", support::q(&exe.to_string_lossy()))
+                } else {
+                    cmd.clone()
                 };
                 let t = self.set_open(false, ctx);
                 crate::panels::launcher::apps::sh(&cmd);
@@ -840,49 +838,46 @@ impl Panel for Quick {
                 };
                 Handle::<audio::Audio>::get().send(audio::Command::SetMute(target, Some(mute)));
             }
-            Message::VpnPoll => {
-                if !self.vpn.busy {
-                    return Task::perform(toggles::vpn_list(), Message::VpnList);
-                }
+            Message::Ts(ts) => {
+                self.ts = ts;
             }
-            Message::VpnList((profiles, active)) => {
-                self.vpn.profiles = profiles;
-                self.vpn.active = active;
+            Message::TsTap => {
+                if self.ts.can_change {
+                    Handle::<tailscale::Tailscale>::get().send(tailscale::Command::ToggleRunning);
+                }
             }
             Message::VpnTap(uuid) => {
-                if self.vpn.busy {
-                    return Task::none();
-                }
                 self.vpn_confirm.clear();
-                let args = if self.vpn.active.contains(&uuid) {
-                    toggles::vpn_down(&uuid)
-                } else if let Some(active) = self.vpn.active_profile() {
-                    // switch: down the current one, then up the new one
-                    format!(
-                        "{} && nmcli {}",
-                        toggles::vpn_down(&active.uuid),
-                        toggles::vpn_up(&uuid)
-                    )
+                let net = Handle::<network::Network>::get();
+                if self.vpn.active.contains(&uuid) {
+                    net.send(network::Command::Deactivate(uuid));
                 } else {
-                    toggles::vpn_up(&uuid)
-                };
-                return self.vpn_command(args);
+                    // switch: down the current one, then up the new one
+                    if let Some(active) = self.vpn.active_profile() {
+                        net.send(network::Command::Deactivate(active.uuid.clone()));
+                    }
+                    net.send(network::Command::Activate(uuid));
+                }
             }
             Message::VpnDelete(uuid) => {
                 if self.vpn_confirm != uuid {
                     self.vpn_confirm = uuid;
                 } else {
                     self.vpn_confirm.clear();
-                    return self.vpn_command(toggles::vpn_delete(&uuid));
+                    Handle::<network::Network>::get().send(network::Command::Forget(uuid));
                 }
             }
             Message::VpnImport => {
-                self.vpn.busy = true;
-                return Task::perform(toggles::vpn_import(), |_| Message::VpnDone);
+                if !self.vpn.busy {
+                    self.vpn.busy = true;
+                    return Task::perform(toggles::vpn_pick(), Message::VpnPicked);
+                }
             }
-            Message::VpnDone => {
+            Message::VpnPicked(file) => {
                 self.vpn.busy = false;
-                return Task::perform(toggles::vpn_list(), Message::VpnList);
+                if let Some(file) = file {
+                    Handle::<network::Network>::get().send(network::Command::ImportVpn(file));
+                }
             }
             Message::NightToggle => return self.toggle(Chip::NightLight, ctx),
             Message::NightAuto => {
@@ -1002,8 +997,9 @@ impl Panel for Quick {
             subs.push(services::watch::<bluetooth::Bluetooth>(ctx).map(Message::Bt));
             subs.push(services::watch::<idle::Idle>(ctx).map(Message::Idle));
             subs.push(iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick));
+            // Tailscale only while the panel is up: the VPN chip and list
             if self.open {
-                subs.push(iced::time::every(Duration::from_secs(4)).map(|_| Message::VpnPoll));
+                subs.push(services::watch::<tailscale::Tailscale>(ctx).map(Message::Ts));
                 if self.tab == Tab::Timer && self.timers.stopwatch.running {
                     subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::StopwatchTick));
                 }

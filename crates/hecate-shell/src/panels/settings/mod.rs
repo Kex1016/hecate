@@ -12,12 +12,14 @@
 //! rail, Tab swaps home and settings, typing anywhere searches.
 
 pub(crate) mod about;
+mod bluetooth;
 pub(crate) mod calendars;
 mod gamepad;
 mod hecate;
 mod home;
 mod items;
 pub mod model;
+pub mod network;
 mod search;
 mod shortcuts;
 mod view;
@@ -39,8 +41,10 @@ use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::panels::common;
+use crate::panels::pad as pp;
 use items::{Control, Field, Op, Setting};
-use model::{Act, Page};
+use model::{Act, Body, Page};
+use network::{LeyMsg, LeyPage, Outcome};
 
 pub use items::fmt_num;
 
@@ -119,6 +123,8 @@ pub enum Message {
     /// Settings › shortcuts: Crossroads' list, and the answer to a change.
     Shortcuts(Result<Vec<shortcuts::App>, String>),
     ShortcutSet(Result<String, String>),
+    /// Ley: Settings › network and bluetooth (and the pad, on every page).
+    Ley(LeyMsg),
     Nothing,
 }
 
@@ -160,6 +166,8 @@ pub struct Settings {
     pub pads: gamepad::Pads,
     /// Settings › shortcuts.
     pub clients: shortcuts::Clients,
+    /// Ley: Settings › network and bluetooth.
+    pub ley: network::Ley,
 }
 
 impl Default for Settings {
@@ -203,6 +211,7 @@ impl Settings {
             home_data: home::Data::default(),
             pads: gamepad::Pads::default(),
             clients: shortcuts::Clients::default(),
+            ley: network::Ley::default(),
         }
     }
 
@@ -347,6 +356,7 @@ impl Settings {
                     format!("{n} screens")
                 }
             }
+            _ if matches!(page.body, Body::Ley(_)) => self.ley.meta(page.id),
             "about" => {
                 let b = self.behind();
                 if b > 0 { format!("↑{b}") } else { String::new() }
@@ -454,11 +464,111 @@ impl Settings {
     fn open_page(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
         let t = self.set_open(true, ctx);
         self.home = false;
+        // Settings › network is its first page
+        let id = if id == "network" { LeyPage::Wifi.id() } else { id };
         if model::page_by_id(id).is_some() {
             self.page = id.to_owned();
         }
-        self.zone = Zone::Rail;
+        // Ley's pages take the keys straight away: what was asked for is on them
+        self.zone = if self.ley_page().is_some() {
+            Zone::Page
+        } else {
+            Zone::Rail
+        };
         t
+    }
+
+    /// The Ley page being shown, if one is.
+    pub fn ley_page(&self) -> Option<LeyPage> {
+        match self.current_page().body {
+            Body::Ley(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The Ley page on screen: open, on the settings side, not searching.
+    fn ley_shown(&self) -> Option<LeyPage> {
+        if self.open && !self.home && self.zone != Zone::Search {
+            self.ley_page()
+        } else {
+            None
+        }
+    }
+
+    /// The Ley page that has the keys.
+    fn ley_keys(&self) -> Option<LeyPage> {
+        if self.open && !self.home && self.zone == Zone::Page {
+            self.ley_page()
+        } else {
+            None
+        }
+    }
+
+    /// After every change: Ley knows the pad mode and which of its pages is up.
+    fn ley_follow(&mut self, ctx: &Ctx) {
+        self.ley.pad_mode = pp::on(ctx);
+        // a Ley field with the keyboard: typed keys don't leave pad mode (part 9)
+        pp::set_typing("settings", self.open && self.ley.typing.is_some());
+        let shown = self.ley_shown();
+        self.ley.shown(shown);
+    }
+
+    fn ley(&mut self, msg: LeyMsg, ctx: &Ctx) -> Task<Message> {
+        match msg {
+            LeyMsg::Back => self.back_to_rail(ctx),
+            LeyMsg::Pad(input) => {
+                if let Some(page) = self.ley_keys()
+                    && self.ley.keyboard.is_open()
+                {
+                    return self.ley.update(Some(page), LeyMsg::Pad(input)).map(Message::Ley);
+                }
+                let cmds = self.ley.pad.input(input, std::time::Instant::now());
+                self.pad_cmds(cmds, ctx)
+            }
+            LeyMsg::PadTick(now) => {
+                let cmds = self.ley.pad.tick(now);
+                self.pad_cmds(cmds, ctx)
+            }
+            msg @ (LeyMsg::Net(_)
+            | LeyMsg::Ts(_)
+            | LeyMsg::Bt(_)
+            | LeyMsg::Audio(_)
+            | LeyMsg::Secrets(..)
+            | LeyMsg::Nothing) => self.ley.update(self.ley_shown(), msg).map(Message::Ley),
+            // the mouse on a page: the page has the keys from now on
+            msg => {
+                self.finish_edit(ctx);
+                if self.ley_page().is_some() && !self.home {
+                    self.zone = Zone::Page;
+                }
+                self.ley.update(self.ley_keys(), msg).map(Message::Ley)
+            }
+        }
+    }
+
+    /// The pad on the settings page. On a Ley page it is the page's; elsewhere it walks the
+    /// rail and the rows as the arrows, Enter and Esc do.
+    fn pad_cmds(&mut self, cmds: Vec<haiiro_iced::pad::Cmd>, ctx: &Ctx) -> Task<Message> {
+        use haiiro_iced::pad::{Cmd, Dir};
+        let mut tasks = Vec::new();
+        for cmd in cmds {
+            if let Some(page) = self.ley_keys() {
+                tasks.push(self.ley.pad_cmd(page, cmd).map(Message::Ley));
+                continue;
+            }
+            let key = match cmd {
+                Cmd::Move(Dir::Up) => Named::ArrowUp,
+                Cmd::Move(Dir::Down) => Named::ArrowDown,
+                Cmd::Move(Dir::Left) | Cmd::Step(-1) => Named::ArrowLeft,
+                Cmd::Move(Dir::Right) | Cmd::Step(1) => Named::ArrowRight,
+                Cmd::A => Named::Enter,
+                Cmd::B => Named::Escape,
+                Cmd::Tab(_) => Named::Tab,
+                _ => continue,
+            };
+            tasks.push(self.key(Key::Named(key), keyboard::Modifiers::empty(), false, ctx));
+        }
+        Task::batch(tasks)
     }
 
     fn go(&mut self, home: bool, ctx: &Ctx) -> Task<Message> {
@@ -505,6 +615,10 @@ impl Settings {
     }
 
     fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
+        if self.ley_page().is_some() {
+            self.zone = Zone::Page;
+            return Task::none();
+        }
         let ids = self.walk_ids();
         let Some(first) = ids.first().cloned() else {
             return Task::none();
@@ -1069,6 +1183,13 @@ impl Settings {
             self.pad_cancel();
             return Task::none();
         }
+        if let Some(page) = self.ley_keys() {
+            match self.ley.key(page, &key, mods, captured) {
+                Outcome::Done(t) => return t.map(Message::Ley),
+                Outcome::Back => return self.back_to_rail(ctx),
+                Outcome::Pass => {}
+            }
+        }
         if esc {
             return match self.zone {
                 Zone::Search => self.end_search(ctx),
@@ -1283,10 +1404,136 @@ impl Panel for Settings {
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        let task = self.route(message, ctx);
+        self.ley_follow(ctx);
+        task
+    }
+
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(true) => self.start(ctx),
+            Event::Enabled(false) => {
+                self.open = false;
+                self.mapped = false;
+                Task::none()
+            }
+            Event::Config | Event::Outputs => {
+                self.sync(ctx);
+                Task::none()
+            }
+            Event::Compositor(_) => Task::none(),
+        }
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        if !self.open {
+            return Subscription::none();
+        }
+        let mut subs = vec![];
+        if self.pad_page_open() {
+            subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
+            subs.push(
+                crate::services::watch::<crate::services::gamepad::Gamepad>(ctx).map(Message::PadService),
+            );
+        }
+        // Ley: the rail's lines need the network and Bluetooth; Tailscale only for its page,
+        // the sound cards only for Bluetooth's audio profiles
+        subs.push(
+            crate::services::watch::<crate::services::network::Network>(ctx)
+                .map(|s| Message::Ley(LeyMsg::Net(s))),
+        );
+        subs.push(
+            crate::services::watch::<crate::services::bluetooth::Bluetooth>(ctx)
+                .map(|s| Message::Ley(LeyMsg::Bt(s))),
+        );
+        match self.ley_shown() {
+            Some(LeyPage::Vpn) => subs.push(
+                crate::services::watch::<crate::services::network::tailscale::Tailscale>(ctx)
+                    .map(|s| Message::Ley(LeyMsg::Ts(s))),
+            ),
+            Some(LeyPage::Bluetooth) => subs.push(
+                crate::services::watch::<crate::services::audio::Audio>(ctx)
+                    .map(|s| Message::Ley(LeyMsg::Audio(s))),
+            ),
+            _ => {}
+        }
+        // the pad walks the settings too
+        subs.push(pp::input(ctx, self.open).map(|i| Message::Ley(LeyMsg::Pad(i))));
+        subs.push(
+            self.ley
+                .pad
+                .subscription()
+                .map(|t| Message::Ley(LeyMsg::PadTick(t))),
+        );
+        if self.home {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+            subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));
+            subs.push(
+                crate::services::watch::<crate::services::notifications::Notifications>(ctx)
+                    .map(Message::Notifications),
+            );
+        }
+        Subscription::batch(subs)
+    }
+
+    fn keys(&self, _: &Ctx) -> Subscription<Message> {
+        if self.open {
+            event::listen_with(keys)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["settings"]
+    }
+
+    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
+        let task = match call.function() {
+            "toggle" => {
+                let open = !self.open;
+                self.set_open(open, ctx)
+            }
+            // `hecate-shell msg settings open network`: on one page, as `page` does
+            "open" if !call.str_arg(0).is_empty() => {
+                let id = call.str_arg(0).to_owned();
+                self.open_page(&id, ctx)
+            }
+            "open" => self.set_open(true, ctx),
+            "close" => self.set_open(false, ctx),
+            // `hecate-shell msg settings page calendars`: open the dashboard on one page
+            "page" => {
+                let id = call.str_arg(0).to_owned();
+                self.open_page(&id, ctx)
+            }
+            _ => return Answer::Pass,
+        };
+        self.ley_follow(ctx);
+        Answer::ok(task)
+    }
+
+    fn shortcuts(&self) -> &'static [&'static str] {
+        &["settingsToggle"]
+    }
+
+    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
+        if pressed && name == "settingsToggle" {
+            let open = !self.open;
+            let t = self.set_open(open, ctx);
+            self.ley_follow(ctx);
+            return t;
+        }
+        Task::none()
+    }
+}
+
+impl Settings {
+    fn route(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         self.sync(ctx);
         // the tester's holders and a remap in progress follow the page being shown
         self.pad_holders();
         match message {
+            Message::Ley(msg) => self.ley(msg, ctx),
             Message::Pad(input) => self.pad_input(input, ctx),
             Message::PadService(s) => {
                 self.pads.service = s;
@@ -1490,85 +1737,5 @@ impl Panel for Settings {
                 Task::none()
             }
         }
-    }
-
-    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
-        match event {
-            Event::Enabled(true) => self.start(ctx),
-            Event::Enabled(false) => {
-                self.open = false;
-                self.mapped = false;
-                Task::none()
-            }
-            Event::Config | Event::Outputs => {
-                self.sync(ctx);
-                Task::none()
-            }
-            Event::Compositor(_) => Task::none(),
-        }
-    }
-
-    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
-        if !self.open {
-            return Subscription::none();
-        }
-        let mut subs = vec![];
-        if self.pad_page_open() {
-            subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
-            subs.push(
-                crate::services::watch::<crate::services::gamepad::Gamepad>(ctx).map(Message::PadService),
-            );
-        }
-        if self.home {
-            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
-            subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));
-            subs.push(
-                crate::services::watch::<crate::services::notifications::Notifications>(ctx)
-                    .map(Message::Notifications),
-            );
-        }
-        Subscription::batch(subs)
-    }
-
-    fn keys(&self, _: &Ctx) -> Subscription<Message> {
-        if self.open {
-            event::listen_with(keys)
-        } else {
-            Subscription::none()
-        }
-    }
-
-    fn targets(&self) -> &'static [&'static str] {
-        &["settings"]
-    }
-
-    fn ipc(&mut self, call: &Checked, ctx: &Ctx) -> Answer<Message> {
-        let task = match call.function() {
-            "toggle" => {
-                let open = !self.open;
-                self.set_open(open, ctx)
-            }
-            "open" => self.set_open(true, ctx),
-            "close" => self.set_open(false, ctx),
-            // `hecate-shell msg settings page calendars`: open the dashboard on one page
-            "page" => {
-                let id = call.str_arg(0).to_owned();
-                self.open_page(&id, ctx)
-            }
-            _ => return Answer::Pass,
-        };
-        Answer::ok(task)
-    }
-
-    fn shortcuts(&self) -> &'static [&'static str] {
-        &["settingsToggle"]
-    }
-
-    fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
-        if pressed && name == "settingsToggle" {
-            let open = !self.open;
-            return self.set_open(open, ctx);
-        }
-        Task::none()
     }
 }

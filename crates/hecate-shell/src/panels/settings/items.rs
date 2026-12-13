@@ -522,6 +522,8 @@ impl Settings {
             Body::Calendars => self.calendar_columns(),
             Body::Gamepad => self.gamepad_columns(),
             Body::Shortcuts => self.shortcut_columns(),
+            // drawn by their own module
+            Body::Ley(_) => Vec::new(),
         }
     }
 

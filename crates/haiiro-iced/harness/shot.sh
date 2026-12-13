@@ -4,7 +4,8 @@
 #
 #   harness/shot.sh <binary> <out dir> [scale ...]        default scales: 1 2
 #
-# Every gallery page is written as <out>/<page>@<scale>x.png (1280x800 logical pixels).
+# Every gallery page is written as <out>/<page>@<scale>x.png (1280x800 logical pixels, or
+# SHOT_SIZE=1920x1080).
 # SHOT_PAGES="frame buttons" limits the pages; SHOT_KEYS="Tab Tab" sends keys before each grab;
 # SHOT_IDLE_S=5 counts the frames each page draws while nothing happens into idle.txt (must be 0).
 set -euo pipefail
@@ -25,7 +26,9 @@ fi
 
 bin=$2 out=$3 scale=$4
 output=$(wlr-randr | awk 'NR==1{print $1}')
-wlr-randr --output "$output" --custom-mode "$((1280 * scale))x$((800 * scale))" --scale "$scale"
+size=${SHOT_SIZE:-1280x800}
+w=${size%x*} h=${size#*x}
+wlr-randr --output "$output" --custom-mode "$((w * scale))x$((h * scale))" --scale "$scale"
 pages=${SHOT_PAGES:-$("$bin" --list-pages)}
 for page in $pages; do
   log="$out/$page@${scale}x.log"

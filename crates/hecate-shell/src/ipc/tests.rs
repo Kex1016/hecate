@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
-fn thirty_targets() {
-    assert_eq!(TARGETS.len(), 30);
+fn thirty_one_targets() {
+    assert_eq!(TARGETS.len(), 31);
     let names: BTreeSet<&str> = TARGETS.iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 30, "a target is listed twice");
+    assert_eq!(names.len(), 31, "a target is listed twice");
     let mut sorted: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
     sorted.sort_unstable();
     assert_eq!(sorted, TARGETS.iter().map(|t| t.name).collect::<Vec<_>>());
@@ -234,4 +234,17 @@ fn held_requests_see_their_caller_hang_up() {
     drop(s);
     assert!(wait_gone(&held), "the hang-up was not seen");
     rt.shutdown_background();
+}
+
+#[test]
+fn an_optional_argument_may_be_left_out() {
+    assert!(Call::new("settings", "open", &[]).check().is_ok());
+    let c = Call::new("settings", "open", &["network"]).check().unwrap();
+    assert_eq!(c.str_arg(0), "network");
+    let e = Call::new("settings", "open", &["a", "b"]).check().unwrap_err();
+    assert!(e.contains("0 to 1"), "{e}");
+    let f = targets::target("settings").unwrap().function("open").unwrap();
+    assert_eq!(f.to_string(), "function open(page?: string): void");
+    // a plain function still wants every argument
+    assert!(Call::new("settings", "page", &[]).check().is_err());
 }

@@ -6,6 +6,8 @@
 //! match the QML pages, frozen in `fixtures/qml-rows.tsv` when that app was deleted.
 
 use haiiro_iced::Ink;
+
+use super::network::LeyPage;
 use serde_json::{Value, json};
 
 /// Where a row's value lives.
@@ -370,6 +372,8 @@ pub enum Body {
     Gamepad,
     /// Settings › shortcuts: what programs got through the GlobalShortcuts portal.
     Shortcuts,
+    /// Ley: Settings › network's pages and Settings › bluetooth (their own module).
+    Ley(super::network::LeyPage),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -888,6 +892,51 @@ pub const PAGES: &[Page] = &[
         Body::Gamepad,
     ),
     Page {
+        note: "kept by NetworkManager · secrets readable by root only",
+        ..page(
+            "wi-fi",
+            Group::Shell,
+            "network wifi wireless password hidden share qr code enterprise eduroam 802.1x",
+            Body::Ley(LeyPage::Wifi),
+        )
+    },
+    Page {
+        note: "kept by NetworkManager",
+        ..page(
+            "ethernet",
+            Group::Shell,
+            "network wired cable lan",
+            Body::Ley(LeyPage::Ethernet),
+        )
+    },
+    Page {
+        note: "tailscale through tailscaled · the rest through NetworkManager",
+        ..page(
+            "vpn",
+            Group::Shell,
+            "network tailscale wireguard openvpn exit node tunnel import",
+            Body::Ley(LeyPage::Vpn),
+        )
+    },
+    Page {
+        note: "kept by NetworkManager",
+        ..page(
+            "saved",
+            Group::Shell,
+            "network connections profiles dns ip address proxy metered mac",
+            Body::Ley(LeyPage::Saved),
+        )
+    },
+    Page {
+        note: "pairing questions show as shell dialogs, with settings closed too",
+        ..page(
+            "bluetooth",
+            Group::Shell,
+            "devices pair headphones airpods keyboard mouse gamepad trust",
+            Body::Ley(LeyPage::Bluetooth),
+        )
+    },
+    Page {
         note: "kept by Crossroads in ~/.local/state/hecate-crossroads/shortcuts.json",
         ..page(
             "shortcuts",
@@ -956,6 +1005,11 @@ pub fn pages(hecate: bool) -> Vec<&'static Page> {
         .iter()
         .filter(|p| hecate || p.group != Group::Hecate)
         .collect()
+}
+
+/// The pages under Settings › network (the rail draws "network" over them).
+pub fn is_network(page: &Page) -> bool {
+    matches!(page.body, Body::Ley(l) if l != LeyPage::Bluetooth)
 }
 
 pub fn page_by_id(id: &str) -> Option<&'static Page> {
