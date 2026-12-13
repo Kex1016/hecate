@@ -290,6 +290,38 @@ fn the_panel_unlocks_on_the_right_password_only() {
     converse(&mut lock, &fake, &ctx, serial);
     assert!(!lock.session_lock(), "unlocked");
     assert!(!lock.flag.exists(), "the crash flag goes with the lock");
+    assert!(
+        !lock.locked,
+        "the confirmation goes too: the next sleep waits for the next lock"
+    );
+}
+
+/// Plan part 3: the machine never sleeps unlocked unless locking on idle is off *and*
+/// `lock.beforeSleep` is off.
+#[test]
+fn sleep_locks_first_unless_both_switches_are_off() {
+    let mut config = Config::default();
+    assert!(sleep::lock_before_sleep(&config), "the defaults lock");
+    config.hyprland.idle.lock = 0;
+    assert!(sleep::lock_before_sleep(&config), "beforeSleep alone keeps it");
+    config.hyprland.idle.lock = 300;
+    config.lock.before_sleep = false;
+    assert!(sleep::lock_before_sleep(&config), "idle.lock alone keeps it");
+    config.hyprland.idle.lock = 0;
+    assert!(!sleep::lock_before_sleep(&config));
+
+    let (mut lock, _) = lock_with("x");
+    let _ = lock.update(Message::Logind(sleep::Sleep::Preparing), &ctx());
+    assert!(lock.session_lock(), "PrepareForSleep locks");
+    let _ = std::fs::remove_file(&lock.flag);
+
+    let off = Ctx::new(Arc::new(config));
+    let (mut lock, _) = lock_with("x");
+    let _ = lock.update(Message::Logind(sleep::Sleep::Preparing), &off);
+    assert!(!lock.session_lock(), "both off: sleeps unlocked, as asked");
+    let _ = lock.update(Message::Logind(sleep::Sleep::LockRequested), &off);
+    assert!(lock.session_lock(), "loginctl lock-session still locks");
+    let _ = std::fs::remove_file(&lock.flag);
 }
 
 #[test]
@@ -368,14 +400,14 @@ fn idle_acts_on_rising_edges() {
     let off = Idled::default();
     let lock = Idled { lock: true, ..off };
     assert_eq!(
-        actions(off, lock, 300),
+        actions(off, lock, true),
         Actions {
             lock: true,
             ..Actions::default()
         }
     );
     assert_eq!(
-        actions(lock, lock, 300),
+        actions(lock, lock, true),
         Actions::default(),
         "still idle: nothing new"
     );
@@ -383,9 +415,10 @@ fn idle_acts_on_rising_edges() {
         lock: true,
         screen_off: true,
         suspend: true,
+        locked_screen_off: false,
     };
     assert_eq!(
-        actions(lock, all, 300),
+        actions(lock, all, true),
         Actions {
             lock: true,
             screen_off: true,
@@ -395,13 +428,47 @@ fn idle_acts_on_rising_edges() {
     );
     let suspend_only = Idled { suspend: true, ..off };
     assert_eq!(
-        actions(off, suspend_only, 0),
+        actions(off, suspend_only, false),
         Actions {
             suspend: true,
             ..Actions::default()
         },
-        "no lock when locking is off"
+        "no lock when the machine may sleep unlocked"
     );
+    let locked_off = Idled {
+        locked_screen_off: true,
+        ..off
+    };
+    assert_eq!(
+        actions(off, locked_off, true),
+        Actions {
+            screen_off: true,
+            ..Actions::default()
+        },
+        "lockedScreenOff turns the screens off and nothing else"
+    );
+}
+
+#[test]
+fn only_other_apps_captures_hold_the_screen() {
+    use super::idle::capturing;
+    use hecate_ipc::{CaptureProtocol, CaptureSession, CaptureTarget, ClientInfo};
+    let session = |pid: i32, cursor: bool| CaptureSession {
+        id: 1,
+        protocol: CaptureProtocol::ExtImageCopyCapture,
+        target: CaptureTarget::Output { name: "DP-1".into() },
+        cursor,
+        client: ClientInfo {
+            pid: Some(pid),
+            executable: None,
+            sandboxed: false,
+            sandbox_engine: None,
+        },
+    };
+    assert!(!capturing(&[], 10));
+    assert!(capturing(&[session(20, false)], 10), "OBS records");
+    assert!(!capturing(&[session(10, false)], 10), "the shell's own preview");
+    assert!(!capturing(&[session(20, true)], 10), "a cursor session alone");
 }
 
 #[test]

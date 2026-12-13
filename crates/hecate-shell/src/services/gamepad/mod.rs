@@ -255,6 +255,15 @@ fn wakes(input: &Input, deadzone: f32) -> bool {
     }
 }
 
+/// Whether an input counts as activity for idle: any button, and any axis past the dead zone
+/// (triggers included: holding the throttle is playing). Stick drift doesn't.
+pub fn counts_as_activity(input: &Input, deadzone: f32) -> bool {
+    match input {
+        Input::Pressed(_) | Input::Released(_) => true,
+        Input::Axis(_, v) => v.abs() > deadzone,
+    }
+}
+
 struct Run {
     io: Io<Gamepad>,
     paths: Paths,
@@ -343,7 +352,12 @@ impl Run {
         if real && self.pads.iter().any(|p| p.id == ev.pad && p.steam_virtual) {
             return;
         }
-        // Blocked (locked, polkit): the pad reaches no panel and wakes nothing.
+        // Pad input is activity for idle (plan part 3): a pad-only game must not lock, and
+        // under the lock a press wakes the screens (it still unlocks nothing: see below).
+        if counts_as_activity(&ev.input, self.config.gamepad.deadzone as f32) {
+            super::idle::activity();
+        }
+        // Blocked (locked, polkit): the pad reaches no panel and wakes no panel.
         if self.switch.blocked() || blocked() {
             return;
         }

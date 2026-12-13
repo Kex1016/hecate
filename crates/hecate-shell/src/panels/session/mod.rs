@@ -1,7 +1,10 @@
 //! `session`: the session menu (`./session.sh` in a pine window over the heavy veil), the QML
 //! shell's `SessionScreen` + `BootWindowsDialog`. Choose with the arrow keys and Enter, or the
 //! key beside the row; Esc or a click outside cancels. Log out, reboot, shut down and firmware
-//! settings ask first while a package manager or a download runs.
+//! settings ask first while a package manager or a download runs, or while an app keeps the
+//! session through the portal's `Inhibit` ([`blockers`]); sleep and hibernate ask first while
+//! an app asks the machine to stay awake. Sleeping goes through the lock's
+//! [`sleep::suspend`](crate::panels::lock::sleep::suspend), which locks first.
 
 use haiiro_iced::iced;
 use haiiro_iced::text::seg;
@@ -16,11 +19,15 @@ use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKe
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::launcher::apps;
+use crate::panels::lock::sleep;
 use crate::panels::pad as pp;
 use haiiro_iced::pad as kit;
 use std::time::Instant;
 
+pub mod blockers;
 pub mod pad;
+
+use blockers::Blocker;
 
 pub const PASSWORD: &str = "session-boot-password";
 
@@ -94,6 +101,10 @@ pub enum Message {
     Close,
     Closed,
     Warnings(bool, bool),
+    /// Crossroads' inhibitions at open (`None`: Crossroads isn't running).
+    Blockers(Option<Vec<Blocker>>),
+    /// What `QueryEnd` said for a choice that ends the session.
+    Queried(Choice, Vec<Blocker>),
     /// The boot-to-Windows dialog.
     Password(String),
     BootSubmit,
@@ -126,6 +137,13 @@ pub struct Session {
     last_pending: Option<Choice>,
     pub package_manager: bool,
     pub download: bool,
+    /// Apps keeping the session (Crossroads), and whether Crossroads runs.
+    pub blockers: Vec<Blocker>,
+    pub crossroads: bool,
+    /// A `QueryEnd` is out for this choice.
+    pub querying: Option<Choice>,
+    /// Crossroads told the apps the session is ending: `EndSession` or `CancelEnd` is owed.
+    queried: bool,
     pub boot: Boot,
     boot_mapped: bool,
     pub pad: kit::Pad,
@@ -139,6 +157,8 @@ impl Session {
         self.open = open;
         if !open {
             self.pending = None;
+            self.querying = None;
+            self.cancel_end();
             return Task::none();
         }
         self.mapped = true;
@@ -147,10 +167,60 @@ impl Session {
         self.boot = Boot::default();
         self.package_manager = false;
         self.download = false;
+        self.blockers.clear();
+        self.crossroads = false;
+        self.querying = None;
         self.pad.release_all();
         // the surface has no widget tree yet for a focus operation: start on the top row
         self.pad.set_focus(Some(pad::id(pad::ROWS[0])));
-        Task::perform(warnings(), |(p, d)| Message::Warnings(p, d))
+        Task::batch([
+            Task::perform(warnings(), |(p, d)| Message::Warnings(p, d)),
+            Task::perform(blockers::inhibitors(), Message::Blockers),
+        ])
+    }
+
+    /// Back out of a `QueryEnd`.
+    fn cancel_end(&mut self) {
+        if std::mem::take(&mut self.queried) {
+            blockers::cancel_end();
+        }
+    }
+
+    /// The apps keeping `choice` from happening: the session's for the ends, the machine's
+    /// for sleeping.
+    pub fn blocking(&self, choice: Choice) -> Vec<&Blocker> {
+        let flag = if ends(choice) {
+            blockers::LOGOUT
+        } else if sleeps(choice) {
+            blockers::SUSPEND
+        } else {
+            return vec![];
+        };
+        self.blockers.iter().filter(|b| b.flags & flag != 0).collect()
+    }
+
+    /// Whether `choice` asks first.
+    fn asks(&self, choice: Choice) -> bool {
+        let warned = ITEMS.iter().any(|i| i.choice == choice && i.warn) && self.warned();
+        warned || !self.blocking(choice).is_empty()
+    }
+
+    /// Ask first, or do it.
+    fn decide(&mut self, choice: Choice, ctx: &Ctx) -> Task<Message> {
+        if self.asks(choice) {
+            self.pending = Some(choice);
+            self.last_pending = Some(choice);
+            return kit::focus_first(Message::PadEvent);
+        }
+        self.go(choice, ctx)
+    }
+
+    fn go(&mut self, choice: Choice, ctx: &Ctx) -> Task<Message> {
+        if std::mem::take(&mut self.queried) {
+            blockers::end_session();
+        }
+        run(choice, ctx);
+        self.set_open(false)
     }
 
     /// The pad's commands: B cancels (the warning first, then the menu; the boot dialog leaves
@@ -187,21 +257,30 @@ impl Session {
             self.boot_mapped = true;
             return common::focus(PASSWORD);
         }
-        if it.warn && self.warned() {
-            self.pending = Some(it.choice);
-            self.last_pending = Some(it.choice);
-            return kit::focus_first(Message::PadEvent);
+        if self.querying.is_some() || self.pending.is_some() {
+            return Task::none();
         }
-        run(it.choice, ctx);
-        self.set_open(false)
+        let choice = it.choice;
+        if ends(choice) && self.crossroads {
+            // Let the apps have their say first (up to 5 s).
+            self.querying = Some(choice);
+            return Task::perform(blockers::query_end(blockers::LOGOUT), move |b| {
+                Message::Queried(choice, b)
+            });
+        }
+        self.decide(choice, ctx)
     }
 
     fn confirm(&mut self, ctx: &Ctx) -> Task<Message> {
         if let Some(choice) = self.pending.take() {
-            run(choice, ctx);
-            return self.set_open(false);
+            return self.go(choice, ctx);
         }
         Task::none()
+    }
+
+    fn refuse(&mut self) {
+        self.pending = None;
+        self.cancel_end();
     }
 
     fn key(&mut self, key: Key, captured: bool, ctx: &Ctx) -> Task<Message> {
@@ -222,7 +301,7 @@ impl Session {
             return match key.as_ref() {
                 Key::Character("y") | Key::Named(Named::Enter) => self.confirm(ctx),
                 Key::Character("n") | Key::Named(Named::Escape) => {
-                    self.pending = None;
+                    self.refuse();
                     Task::none()
                 }
                 _ => Task::none(),
@@ -273,6 +352,18 @@ async fn warnings() -> (bool, bool) {
     (p, d)
 }
 
+/// The choices that end the session.
+pub fn ends(choice: Choice) -> bool {
+    matches!(
+        choice,
+        Choice::Logout | Choice::Reboot | Choice::Shutdown | Choice::Firmware
+    )
+}
+
+pub fn sleeps(choice: Choice) -> bool {
+    matches!(choice, Choice::Sleep | Choice::Hibernate)
+}
+
 /// `Session.qml`'s functions.
 pub fn run(choice: Choice, ctx: &Ctx) {
     let windows: Vec<u64> = ctx.compositor.windows.iter().map(|w| w.id).collect();
@@ -283,8 +374,8 @@ pub fn run(choice: Choice, ctx: &Ctx) {
             "lock".into(),
             "activate".into(),
         ]),
-        Choice::Sleep => apps::sh("systemctl suspend || loginctl suspend"),
-        Choice::Hibernate => apps::sh("systemctl hibernate || loginctl hibernate"),
+        Choice::Sleep => sleep::suspend(sleep::Verb::Suspend, sleep::lock_before_sleep(&ctx.config)),
+        Choice::Hibernate => sleep::suspend(sleep::Verb::Hibernate, sleep::lock_before_sleep(&ctx.config)),
         Choice::Logout => close_all_then(windows, None),
         Choice::Shutdown => close_all_then(windows, Some("systemctl poweroff || loginctl poweroff")),
         Choice::Reboot => close_all_then(windows, Some("reboot || loginctl reboot")),
@@ -433,7 +524,7 @@ impl Panel for Session {
             Message::Choose(i) => self.choose(i, ctx),
             Message::Confirm => self.confirm(ctx),
             Message::Refuse => {
-                self.pending = None;
+                self.refuse();
                 Task::none()
             }
             Message::Close => self.set_open(false),
@@ -448,6 +539,24 @@ impl Panel for Session {
                 self.package_manager = p;
                 self.download = d;
                 Task::none()
+            }
+            Message::Blockers(b) => {
+                self.crossroads = b.is_some();
+                self.blockers = b.unwrap_or_default();
+                Task::none()
+            }
+            Message::Queried(choice, b) => {
+                if self.querying != Some(choice) || !self.open {
+                    // Cancelled while Crossroads asked around.
+                    blockers::cancel_end();
+                    return Task::none();
+                }
+                self.querying = None;
+                self.queried = true;
+                // QueryEnd's answer is the current word on the session; keep the sleep ones.
+                self.blockers.retain(|x| x.flags & blockers::LOGOUT == 0);
+                self.blockers.extend(b);
+                self.decide(choice, ctx)
             }
             Message::Password(p) => {
                 self.boot.password = p;
@@ -617,17 +726,22 @@ fn warning<'a>(s: &Session) -> Element<'a, Message> {
         .last_pending
         .and_then(|c| ITEMS.iter().find(|i| i.choice == c))
         .map_or("", |i| i.text);
-    let why = if s.package_manager {
-        "Your package manager is running."
-    } else {
-        "There might be a download in progress. Check your Downloads folder."
-    };
-    Frame::new()
-        .label("wait")
-        .gold()
-        .width(560.)
-        .gap(8.)
-        .push(haiiro_iced::body(why).wrap().width(Length::Fill))
+    let mut lines: Vec<String> = vec![];
+    if let Some(choice) = s.last_pending {
+        let warned = ITEMS.iter().any(|i| i.choice == choice && i.warn);
+        if warned && s.package_manager {
+            lines.push("Your package manager is running.".into());
+        } else if warned && s.download {
+            lines.push("There might be a download in progress. Check your Downloads folder.".into());
+        }
+        let sleep = sleeps(choice);
+        lines.extend(s.blocking(choice).iter().map(|b| b.words(sleep)));
+    }
+    let mut frame = Frame::new().label("wait").gold().width(560.).gap(8.);
+    for line in lines {
+        frame = frame.push(haiiro_iced::body(line).wrap().width(Length::Fill));
+    }
+    frame
         .push(haiiro_iced::body(format!("{what} anyway?")).ink(Ink::Muted))
         .push(
             row![
@@ -808,6 +922,84 @@ mod tests {
         assert!(!s.open && s.mapped);
         let _ = s.update(Message::Closed, &ctx());
         assert!(s.surfaces(&ctx()).is_empty());
+    }
+
+    fn zen(flags: u32) -> Blocker {
+        Blocker {
+            app_id: "app.zen_browser.zen".into(),
+            flags,
+            reason: "Download in progress".into(),
+        }
+    }
+
+    /// Plan part 3: the session menu shows who keeps the session (Crossroads' `Inhibit`).
+    #[test]
+    fn apps_keeping_the_session_ask_first() {
+        let ctx = ctx();
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Blockers(Some(vec![zen(blockers::SUSPEND)])), &ctx);
+        assert!(s.crossroads);
+        // log out: Crossroads asks the apps first, nothing is done yet
+        let _ = s.update(
+            Message::Key(Key::Character("o".into()), Default::default(), false),
+            &ctx,
+        );
+        assert_eq!(s.querying, Some(Choice::Logout));
+        assert_eq!(s.pending, None);
+        // a second press while it asks does nothing
+        let _ = s.update(
+            Message::Key(Key::Character("r".into()), Default::default(), false),
+            &ctx,
+        );
+        assert_eq!(s.querying, Some(Choice::Logout));
+        let _ = s.update(
+            Message::Queried(Choice::Logout, vec![zen(blockers::LOGOUT)]),
+            &ctx,
+        );
+        assert_eq!(s.querying, None);
+        assert_eq!(s.pending, Some(Choice::Logout), "Zen keeps it: asked first");
+        assert!(s.queried, "EndSession or CancelEnd is owed");
+        let words: Vec<String> = s
+            .blocking(Choice::Logout)
+            .iter()
+            .map(|b| b.words(false))
+            .collect();
+        assert_eq!(words, ["Zen is keeping the session: Download in progress"]);
+        let _ = warning(&s);
+        // no: back out, and Crossroads hears CancelEnd
+        let _ = s.update(Message::Refuse, &ctx);
+        assert_eq!(s.pending, None);
+        assert!(!s.queried);
+        assert!(s.open);
+
+        // sleeping: only the apps that asked the machine to stay awake count
+        let _ = s.update(
+            Message::Key(Key::Character("s".into()), Default::default(), false),
+            &ctx,
+        );
+        assert_eq!(s.pending, Some(Choice::Sleep));
+        assert_eq!(s.querying, None, "sleeping doesn't end the session");
+        assert_eq!(
+            s.blocking(Choice::Sleep)[0].words(true),
+            "Zen asks the machine to stay awake: Download in progress"
+        );
+        let _ = s.update(
+            Message::Key(Key::Character("n".into()), Default::default(), false),
+            &ctx,
+        );
+        assert!(s.blocking(Choice::Lock).is_empty(), "locking never asks");
+
+        // cancelled while asking: the late answer is dropped
+        let _ = s.update(
+            Message::Key(Key::Character("p".into()), Default::default(), false),
+            &ctx,
+        );
+        assert_eq!(s.querying, Some(Choice::Shutdown));
+        let _ = s.update(Message::Close, &ctx);
+        let _ = s.update(Message::Queried(Choice::Shutdown, vec![]), &ctx);
+        assert_eq!(s.pending, None);
+        assert!(!s.open);
     }
 
     #[test]

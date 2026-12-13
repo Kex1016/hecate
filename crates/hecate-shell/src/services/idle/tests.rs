@@ -13,7 +13,8 @@ fn times_come_from_the_config_in_seconds() {
         Times {
             lock: 300,
             screen_off: 600,
-            suspend: 10800
+            suspend: 10800,
+            locked_screen_off: 30,
         }
     );
     c.hyprland.idle.lock = -5;
@@ -45,7 +46,8 @@ async fn keeps_awake_and_idles() {
     config.hyprland.idle.lock = 1;
     config.hyprland.idle.screen_off = 2;
     config.hyprland.idle.suspend = 0;
-    configure(&Arc::new(config));
+    config.hyprland.idle.locked_screen_off = 1;
+    configure(&Arc::new(config.clone()));
 
     let h = Handle::<Idle>::get();
     let s = h
@@ -61,7 +63,8 @@ async fn keeps_awake_and_idles() {
             Times {
                 lock: 1,
                 screen_off: 2,
-                suspend: 0
+                suspend: 0,
+                locked_screen_off: 1,
             },
             "{s:?}"
         );
@@ -82,6 +85,29 @@ async fn keeps_awake_and_idles() {
         eprintln!("no HECATE_TEST_COMPOSITOR: skipping the Wayland half of the idle test");
     }
 
+    // org.freedesktop.ScreenSaver, as Steam and SDL games call it (H0).
+    let client = zbus::Connection::session()
+        .await
+        .expect("a client on the test bus");
+    h.wait_for(Duration::from_secs(5), |s| s.screensaver)
+        .await
+        .expect("the service owns org.freedesktop.ScreenSaver");
+    let cookie: u32 = call(&client, "Inhibit", &("Steam", "game running")).await;
+    assert_ne!(cookie, 0);
+    let active: bool = call(&client, "GetActive", &()).await;
+    assert!(!active, "not locked");
+    if bus.compositor {
+        h.wait_for(Duration::from_secs(5), |s| {
+            s.holds
+                == vec![Hold::ScreenSaver {
+                    app: "Steam".into(),
+                    reason: "game running".into(),
+                }]
+        })
+        .await
+        .expect("Inhibit is a hold");
+    }
+
     h.send(Command::Inhibit(None));
     let s = h
         .wait_for(Duration::from_secs(5), |s| !s.inhibit)
@@ -92,13 +118,104 @@ async fn keeps_awake_and_idles() {
     assert_eq!(saved["other"]["x"], 1, "other keys are kept");
     drop(s);
 
-    if bus.compositor {
-        let s = h
-            .wait_for(Duration::from_secs(5), |s| s.idled.lock && s.idled.screen_off)
-            .await
-            .expect("both times pass without keep-awake");
-        assert!(!s.idled.suspend, "suspend is 0 = never");
+    if !bus.compositor {
+        let () = call(&client, "UnInhibit", &(cookie,)).await;
+        return;
     }
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        h.state().idled,
+        Idled::default(),
+        "the ScreenSaver hold keeps lock and screen-off off"
+    );
+    let secs: u32 = call(&client, "GetSessionIdleTime", &()).await;
+    assert!(secs >= 1, "idle for {secs} s");
+    let ms: u64 = client
+        .call_method(
+            Some(screensaver::IDLE_MONITOR),
+            screensaver::IDLE_MONITOR_PATH,
+            Some(screensaver::IDLE_MONITOR),
+            "GetIdletime",
+            &(),
+        )
+        .await
+        .expect("Mutter's GetIdletime")
+        .body()
+        .deserialize()
+        .unwrap();
+    assert!(ms >= 1000, "idle for {ms} ms");
+
+    // The caller leaves the bus without UnInhibit: its hold goes with it.
+    drop(client);
+    let s = h
+        .wait_for(Duration::from_secs(5), |s| s.idled.lock && s.idled.screen_off)
+        .await
+        .expect("both times pass once the caller is gone");
+    assert!(s.holds.is_empty(), "{:?}", s.holds);
+    assert!(!s.idled.suspend, "suspend is 0 = never");
+
+    // Game Mode holds lock and screen-off, not suspend; the held times count from its end.
+    config.hyprland.idle.suspend = 2;
+    configure(&Arc::new(config.clone()));
+    hold(Source::GameMode, true);
+    let s = h
+        .wait_for(Duration::from_secs(6), |s| s.idled.suspend)
+        .await
+        .expect("suspend still follows its timer under Game Mode");
+    assert!(!s.idled.lock && !s.idled.screen_off, "{:?}", s.idled);
+    assert_eq!(s.holds, vec![Hold::GameMode]);
+    hold(Source::GameMode, false);
+    let s = h
+        .wait_for(Duration::from_secs(5), |s| s.idled.lock)
+        .await
+        .expect("the lock time counts again after Game Mode");
+    assert!(s.holds.is_empty());
+
+    // Locked: the screens go off after lockedScreenOff even with keep-awake on (an
+    // inhibitor behind the lock); a capture holds them on.
+    config.hyprland.idle.suspend = 0;
+    configure(&Arc::new(config.clone()));
+    h.send(Command::Inhibit(Some(true)));
+    set_locked(true);
+    let s = h
+        .wait_for(Duration::from_secs(5), |s| s.locked && s.idled.locked_screen_off)
+        .await
+        .expect("lockedScreenOff passes while locked, whatever inhibits idle");
+    assert!(!s.idled.lock, "keep-awake still holds the ordinary times");
+    let client = zbus::Connection::session().await.unwrap();
+    let active: bool = call(&client, "GetActive", &()).await;
+    assert!(active, "ScreenSaver says locked");
+    hold(Source::Capture, true);
+    h.wait_for(Duration::from_secs(5), |s| !s.idled.locked_screen_off)
+        .await
+        .expect("a capture holds the locked screen on");
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert!(!h.state().idled.locked_screen_off);
+    hold(Source::Capture, false);
+    set_locked(false);
+    let s = h.wait_for(Duration::from_secs(5), |s| !s.locked).await.unwrap();
+    assert!(!s.idled.locked_screen_off, "only while locked");
+    h.send(Command::Inhibit(Some(false)));
+}
+
+async fn call<B, R>(conn: &zbus::Connection, method: &str, body: &B) -> R
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
+{
+    conn.call_method(
+        Some(screensaver::SCREENSAVER),
+        screensaver::PATHS[0],
+        Some(screensaver::SCREENSAVER),
+        method,
+        body,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{method}: {e}"))
+    .body()
+    .deserialize()
+    .unwrap()
 }
 
 /// CPU ticks (user + system) of the services runtime's threads so far.

@@ -1017,3 +1017,18 @@ fn state_json_for_the_vm_test() {
     assert_eq!(v["owner"]["app_id"], "504230");
     assert!(v["last_check_us"].is_u64());
 }
+
+/// Plan part 3: pad input counts as activity for idle (any button, any axis past the dead
+/// zone, triggers included), stick drift doesn't.
+#[test]
+fn pad_input_counts_as_activity() {
+    use super::{Axis, Button, Input, counts_as_activity};
+    assert!(counts_as_activity(&Input::Pressed(Button::A), 0.2));
+    assert!(counts_as_activity(&Input::Released(Button::A), 0.2));
+    assert!(
+        counts_as_activity(&Input::Axis(Axis::LT, 0.8), 0.2),
+        "the throttle"
+    );
+    assert!(counts_as_activity(&Input::Axis(Axis::LeftX, -0.5), 0.2));
+    assert!(!counts_as_activity(&Input::Axis(Axis::LeftX, 0.05), 0.2), "drift");
+}
