@@ -3561,6 +3561,7 @@ dependencies = [
  "unicode-width",
  "wayland-client",
  "xattr",
+ "zbus",
 ]
 
 [[package]]

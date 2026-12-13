@@ -3,24 +3,85 @@
 //! PATH is a folder to open, or a file to open its folder with the cursor on it. The window
 //! is `ui`; the preview column is `preview`; drag and drop and the file clipboard are `dnd`.
 
+mod dbus;
 mod dnd;
 mod preview;
 mod ui;
 
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: hecate-satchel [PATH]
+const USAGE: &str = "usage: hecate-satchel [OPTIONS] [PATH]
 
-Opens Satchel at PATH (a folder, or a file to show in its folder), else at home.
+Opens Satchel at PATH (a folder, or a file to show in its folder), else where the last
+session left its tabs, else at home. A running Satchel opens PATH in a new tab instead.
+
+  --chooser-file FILE  opening files writes their paths to FILE, one per line, and quits
+  --cwd-file FILE      the last folder is written to FILE on quit (Q quits without it)
+  --new-window         a window of its own, not a tab of the running Satchel
+  -h, --help           this text
+  -V, --version        the version
+
 Keys follow yazi's: ~ or F1 lists them. Settings: ~/.config/hecate/hecate-satchel.toml,
 keys: ~/.config/hecate/keymap.toml (yazi's keymap.toml format).";
 
+/// The command line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Args {
+    path: Option<String>,
+    chooser_file: Option<PathBuf>,
+    cwd_file: Option<PathBuf>,
+    new_window: bool,
+    help: bool,
+    version: bool,
+}
+
+impl Args {
+    fn parse(args: &[String]) -> Result<Args, String> {
+        let mut out = Args::default();
+        let mut it = args.iter();
+        let mut only_paths = false;
+        while let Some(a) = it.next() {
+            if only_paths || !a.starts_with('-') || a == "-" {
+                if out.path.replace(a.clone()).is_some() {
+                    return Err("one PATH at most".into());
+                }
+                continue;
+            }
+            let (flag, inline) = match a.split_once('=') {
+                Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+                _ => (a.as_str(), None),
+            };
+            let mut value = |name: &str| -> Result<PathBuf, String> {
+                inline
+                    .clone()
+                    .or_else(|| it.next().cloned())
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .ok_or_else(|| format!("{name} needs a file"))
+            };
+            match flag {
+                "--" => only_paths = true,
+                "-h" | "--help" => out.help = true,
+                "-V" | "--version" => out.version = true,
+                "--new-window" => out.new_window = true,
+                "--chooser-file" => out.chooser_file = Some(value("--chooser-file")?),
+                "--cwd-file" => out.cwd_file = Some(value("--cwd-file")?),
+                _ => return Err(format!("unknown option {a}")),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A chooser or a shell's "cd on quit" is its own process: it must not hand over to a
+    /// running Satchel.
+    fn own_process(&self) -> bool {
+        self.new_window || self.chooser_file.is_some() || self.cwd_file.is_some()
+    }
+}
+
 fn start_at(arg: Option<&str>, cwd: &Path, home: &Path) -> ui::Start {
     let Some(a) = arg else {
-        return ui::Start {
-            dir: home.to_path_buf(),
-            select: None,
-        };
+        return ui::Start::at(home.to_path_buf(), None);
     };
     let a = a.strip_prefix("file://").unwrap_or(a);
     let p = if let Some(rest) = a.strip_prefix("~/") {
@@ -30,16 +91,16 @@ fn start_at(arg: Option<&str>, cwd: &Path, home: &Path) -> ui::Start {
     };
     let p = hecate_satchel::core::ops::names::normalize(&p);
     match std::fs::metadata(&p) {
-        Ok(m) if m.is_dir() => ui::Start { dir: p, select: None },
-        Ok(_) => ui::Start {
-            dir: p.parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into()),
-            select: p.file_name().map(|n| n.to_os_string()),
-        },
+        Ok(m) if m.is_dir() => ui::Start::at(p, None),
+        Ok(_) => ui::Start::at(
+            p.parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into()),
+            p.file_name().map(|n| n.to_os_string()),
+        ),
         Err(_) => {
             // The nearest folder that exists.
             let mut d = p.clone();
             while !d.is_dir() && d.pop() {}
-            ui::Start { dir: d, select: None }
+            ui::Start::at(d, None)
         }
     }
 }
@@ -53,23 +114,37 @@ fn main() -> std::process::ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    let args = match Args::parse(&args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("hecate-satchel: {e}\n\n{USAGE}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    if args.help {
         println!("{USAGE}");
         return std::process::ExitCode::SUCCESS;
     }
-    if args.iter().any(|a| a == "-V" || a == "--version") {
+    if args.version {
         println!("hecate-satchel {}", env!("CARGO_PKG_VERSION"));
         return std::process::ExitCode::SUCCESS;
-    }
-    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
-        eprintln!("hecate-satchel: unknown option {bad}\n\n{USAGE}");
-        return std::process::ExitCode::from(2);
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| "/".into());
     let cwd = std::env::current_dir().unwrap_or_else(|_| home.clone());
-    let start = start_at(args.first().map(String::as_str), &cwd, &home);
+    let mut start = start_at(args.path.as_deref(), &cwd, &home);
+    start.restore = args.path.is_none() && args.chooser_file.is_none();
+    start.chooser_file = args.chooser_file.clone();
+    start.cwd_file = args.cwd_file.clone();
+    if !args.own_process() {
+        match dbus::hand_over(&start) {
+            Ok(true) => return std::process::ExitCode::SUCCESS,
+            Ok(false) => {}
+            Err(e) => tracing::debug!("no running Satchel to hand over to: {e}"),
+        }
+    }
+    start.single_instance = !args.own_process();
     match ui::run(start) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -82,6 +157,25 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(v: &[&str]) -> Result<Args, String> {
+        Args::parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn yazis_flags_parse() {
+        let a = args(&["--chooser-file", "/tmp/c", "--cwd-file=/tmp/d", "~/x"]).unwrap();
+        assert_eq!(a.chooser_file.as_deref(), Some(Path::new("/tmp/c")));
+        assert_eq!(a.cwd_file.as_deref(), Some(Path::new("/tmp/d")));
+        assert_eq!(a.path.as_deref(), Some("~/x"));
+        assert!(a.own_process());
+        assert!(!args(&["/a"]).unwrap().own_process());
+        assert!(args(&["--new-window"]).unwrap().own_process());
+        assert!(args(&["--chooser-file"]).is_err());
+        assert!(args(&["--what"]).is_err());
+        assert!(args(&["a", "b"]).is_err());
+        assert_eq!(args(&["--", "-odd"]).unwrap().path.as_deref(), Some("-odd"));
+    }
 
     #[test]
     fn a_file_opens_its_folder_with_the_cursor_on_it() {

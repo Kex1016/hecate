@@ -466,6 +466,14 @@ impl App {
     /// Keeps everything in step after a change: cursors on their names, offsets around them,
     /// the parent and preview columns, the preview, what's watched, the folder cache.
     pub fn settle(&mut self) -> Task<Message> {
+        if self.pending_spot
+            && self
+                .current()
+                .is_some_and(|f| f.listing == super::model::Listing::Done)
+        {
+            self.pending_spot = false;
+            self.open_spot();
+        }
         let rows = self.rows();
         let off = SCROLLOFF.min(rows / 2);
         let cwd = self.tab().cwd.clone();

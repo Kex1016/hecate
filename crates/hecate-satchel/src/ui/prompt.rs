@@ -199,9 +199,11 @@ impl Line {
 #[derive(Clone, Debug)]
 pub enum InputFor {
     Cd,
-    /// `a`: a trailing `/` makes a folder.
+    /// `a`: a trailing `/` makes a folder. `template`: Tab picked a file of `~/Templates`, and
+    /// the new file starts as a copy of it.
     Create {
         force: bool,
+        template: Option<PathBuf>,
     },
     Rename {
         from: Loc,

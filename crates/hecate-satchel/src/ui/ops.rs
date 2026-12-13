@@ -386,7 +386,27 @@ impl App {
     }
 
     /// `a`: a new file, or a folder when the name ends with `/`.
-    pub fn create(&mut self, name: &str, force: bool) -> Result<(), String> {
+    /// The files of `~/Templates` (`XDG_TEMPLATES_DIR`), by name, for `a`.
+    pub fn templates(&self) -> Vec<PathBuf> {
+        let u = hecate_satchel::core::places::UserDirs::load(&self.dirs);
+        let Some(dir) = u.templates else {
+            return Vec::new();
+        };
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v.truncate(100);
+        v
+    }
+
+    pub fn create(&mut self, name: &str, force: bool, template: Option<&Path>) -> Result<(), String> {
         let Loc::Local(dir) = self.tab().cwd.clone() else {
             return Err("new files go in folders on disk".into());
         };
@@ -404,13 +424,22 @@ impl App {
                 .cursors
                 .insert(Loc::Local(dir.clone()), n.to_os_string());
         }
+        let data = match template {
+            Some(t) if !folder => {
+                use std::io::Read;
+                // a template is a small file of the user's own; read it whole (up to 16 MiB)
+                let mut buf = Vec::new();
+                std::fs::File::open(t)
+                    .and_then(|f| f.take(16 << 20).read_to_end(&mut buf))
+                    .map_err(|e| format!("the template {}: {e}", super::fmt::tilde(t)))?;
+                buf
+            }
+            _ => Vec::new(),
+        };
         self.submit(if folder {
             Job::Mkdir { path }
         } else {
-            Job::CreateFile {
-                path,
-                data: Vec::new(),
-            }
+            Job::CreateFile { path, data }
         });
         Ok(())
     }
@@ -488,6 +517,9 @@ impl App {
         if matches!(first, Loc::Trash(_)) {
             self.say("files in the trash open once they are restored", false);
             return Task::none();
+        }
+        if !interactive && self.chooser_file.is_some() {
+            return self.choose(&locs);
         }
         if let Some((_, _)) = in_archive(&first) {
             self.open_from_archive(first);

@@ -15,6 +15,7 @@ pub mod list;
 pub mod menu;
 pub mod model;
 pub mod prompt;
+pub mod session;
 pub mod spot;
 pub mod tab;
 pub mod tasks;
@@ -129,6 +130,25 @@ pub enum Event {
     Notice(String, bool),
     /// Bytes in every trash.
     TrashSize(u64),
+    /// Another program asks to show these (a second `hecate-satchel`, FileManager1).
+    Show {
+        how: Show,
+        paths: Vec<PathBuf>,
+        token: Option<String>,
+    },
+}
+
+/// How [`Event::Show`] shows its paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// A folder opens in a tab; a file opens its folder with the cursor on it.
+    Open,
+    /// `ShowFolders`: each folder in a tab.
+    Folders,
+    /// `ShowItems`: each item's folder, the cursor on it.
+    Items,
+    /// `ShowItemProperties`: as `Items`, with the spot open.
+    Properties,
 }
 
 #[derive(Clone, Debug)]
@@ -190,11 +210,29 @@ pub struct PendingDrop {
     pub offer: Option<dnd::Dropped>,
 }
 
-/// Where Satchel starts.
-#[derive(Clone, Debug)]
+/// Where Satchel starts, and how.
+#[derive(Clone, Debug, Default)]
 pub struct Start {
     pub dir: PathBuf,
     pub select: Option<OsString>,
+    /// Bring back the last session's tabs (no PATH was given).
+    pub restore: bool,
+    /// `--chooser-file`: opening files writes their paths here and quits.
+    pub chooser_file: Option<PathBuf>,
+    /// `--cwd-file`: the last folder is written here on quit.
+    pub cwd_file: Option<PathBuf>,
+    /// Own the D-Bus names (single instance, FileManager1).
+    pub single_instance: bool,
+}
+
+impl Start {
+    pub fn at(dir: PathBuf, select: Option<OsString>) -> Start {
+        Start {
+            dir,
+            select,
+            ..Start::default()
+        }
+    }
 }
 
 pub struct App {
@@ -272,6 +310,17 @@ pub struct App {
     pub task_dirs: HashMap<u64, PathBuf>,
     /// The bulk rename editor while it is open.
     pub bulk: Option<bulk::Bulk>,
+    /// `--chooser-file`, `--cwd-file` (see [`Start`]).
+    pub chooser_file: Option<PathBuf>,
+    pub cwd_file: Option<PathBuf>,
+    /// `Q`: quit without writing the cwd file.
+    pub skip_cwd_file: bool,
+    /// The open tabs, kept for the next start.
+    pub session: hecate_satchel::core::state::Session,
+    /// The session bus names, when this is the single instance.
+    pub service: Option<crate::dbus::Service>,
+    /// Open the spot once the current folder is listed (`ShowItemProperties`).
+    pub pending_spot: bool,
 }
 
 const CONFIG_FILE: &str = "hecate-satchel.toml";
@@ -348,9 +397,22 @@ impl App {
         let (marks_file, warn) = Marks::load(&dirs);
         warnings.extend(warn);
 
-        let mut tab = Tab::new(Loc::Local(start.dir.clone()));
-        if let Some(name) = start.select {
-            tab.cursors.insert(tab.cwd.clone(), name);
+        let (session, warn) = hecate_satchel::core::state::Session::load(&dirs);
+        warnings.extend(warn);
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        if start.restore && cfg.session.restore {
+            let (dirs_back, a) = session.restore(|p| p.is_dir());
+            tabs = dirs_back.into_iter().map(|d| Tab::new(Loc::Local(d))).collect();
+            active = a;
+        }
+        if tabs.is_empty() {
+            let mut tab = Tab::new(Loc::Local(start.dir.clone()));
+            if let Some(name) = start.select.clone() {
+                tab.cursors.insert(tab.cwd.clone(), name);
+            }
+            tabs.push(tab);
+            active = 0;
         }
 
         let mut app = App {
@@ -372,8 +434,8 @@ impl App {
             folders: HashMap::new(),
             folder_state,
             marks_file,
-            tabs: vec![tab],
-            active: 0,
+            tabs,
+            active,
             yank: None,
             pending: Vec::new(),
             hints: Vec::new(),
@@ -410,7 +472,26 @@ impl App {
             task_list: None,
             task_dirs: HashMap::new(),
             bulk: None,
+            chooser_file: start.chooser_file.clone(),
+            cwd_file: start.cwd_file.clone(),
+            skip_cwd_file: false,
+            session,
+            service: None,
+            pending_spot: false,
         };
+        if start.single_instance {
+            match crate::dbus::serve() {
+                Ok(s) => {
+                    if let Some(s) = &s
+                        && !s.file_manager
+                    {
+                        tracing::info!("another file manager answers org.freedesktop.FileManager1");
+                    }
+                    app.service = s;
+                }
+                Err(e) => tracing::info!("no session bus: one window per process ({e})"),
+            }
+        }
         if let Some(w) = app.warnings.first().cloned() {
             let more = app.warnings.len() - 1;
             let text = if more > 0 {

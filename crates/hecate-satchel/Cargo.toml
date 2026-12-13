@@ -27,6 +27,8 @@ wayland-client = "0.31"
 futures = "0.3"
 unicode-width = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Single instance and org.freedesktop.FileManager1 (src/dbus), drives through UDisks2.
+zbus = "5"
 hecate-preview = { path = "../hecate-preview", default-features = false, features = ["mime"] }
 libc = "0.2"
 notify = { version = "8", default-features = false }

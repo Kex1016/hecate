@@ -179,6 +179,8 @@ impl App {
         if let Err(e) = self.folder_state.save() {
             tracing::warn!("saving folder settings: {e}");
         }
+        self.save_session();
+        self.write_cwd_file();
         crate::preview::clean_spool();
         self.scry.stop();
         self.wl = None;
@@ -271,6 +273,7 @@ impl App {
             Event::Wl(e) => return self.on_wl(e),
             Event::Notice(t, err) => self.say(t, err),
             Event::TrashSize(b) => self.trash_size = Some(b),
+            Event::Show { how, paths, token } => return self.show(how, paths, token),
         }
         Task::none()
     }
@@ -1045,6 +1048,13 @@ impl App {
     }
 
     fn input_command(&mut self, c: Command) -> Task<Message> {
+        let templates = match &self.prompt {
+            Some(Prompt::Input {
+                purpose: InputFor::Create { .. },
+                ..
+            }) if c == Command::Complete => self.templates(),
+            _ => Vec::new(),
+        };
         let Some(Prompt::Input {
             line,
             completions,
@@ -1087,6 +1097,32 @@ impl App {
             Command::PasteText => return clipboard::read().map(Message::PasteText),
             Command::Complete => {
                 edited = false;
+                if let InputFor::Create { template, .. } = purpose {
+                    // the templates, by name: the new file starts as a copy of the one shown
+                    if completions.is_empty() {
+                        *completions = templates
+                            .iter()
+                            .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+                            .filter(|n| n.starts_with(line.text.as_str()) || template.is_some())
+                            .collect();
+                        *comp = None;
+                    }
+                    if !completions.is_empty() {
+                        let i = comp.map_or(0, |i| (i + 1) % completions.len());
+                        *comp = Some(i);
+                        let name = completions[i].clone();
+                        *template = templates
+                            .iter()
+                            .find(|p| p.file_name().is_some_and(|n| *n == *name))
+                            .cloned();
+                        line.set(name.clone());
+                        line.place(hecate_satchel::core::keys::RenameCursor::BeforeExt);
+                        *note = Some(format!(
+                            "from the template {name}: type the new file's name, Tab for the next template"
+                        ));
+                    }
+                    return Task::none();
+                }
                 if completions.is_empty() {
                     *completions = complete(&line.text, cwd.as_deref(), &home, purpose);
                     *comp = None;
@@ -1191,7 +1227,7 @@ impl App {
         self.prompt = None;
         let r: Result<(), String> = match purpose.clone() {
             InputFor::Cd => self.cd_typed(&text),
-            InputFor::Create { force } => self.create(&text, force),
+            InputFor::Create { force, template } => self.create(&text, force, template.as_deref()),
             InputFor::Rename { from, force } => self.rename(&from, &text, force),
             InputFor::Find { .. } | InputFor::Filter { .. } => Ok(()),
             InputFor::Search(via) => self.start_search(via, &text),
@@ -1511,7 +1547,7 @@ impl App {
         Task::none()
     }
 
-    fn open_spot(&mut self) {
+    pub fn open_spot(&mut self) {
         match (self.cursor_loc(), self.cursor_row().cloned()) {
             (Some(l), Some(r)) => self.spot = Some(Spot::new(l, r)),
             _ => self.spot = None,
@@ -1554,7 +1590,10 @@ impl App {
                     self.cancel_search();
                 }
             }
-            C::Quit { .. } => return self.quit(false),
+            C::Quit { no_cwd_file } => {
+                self.skip_cwd_file = no_cwd_file;
+                return self.quit(false);
+            }
             C::Close { .. } | C::CloseTab => return self.close_tab(),
             C::Arrow(m) => self.move_cursor(m),
             C::Leave => self.leave(),
@@ -1613,7 +1652,19 @@ impl App {
                 if self.tab().cwd.as_local().is_none() {
                     self.say("new files go in folders on disk", false);
                 } else {
-                    self.prompt = Some(Prompt::input(InputFor::Create { force }, ""));
+                    let mut p = Prompt::input(
+                        InputFor::Create {
+                            force,
+                            template: None,
+                        },
+                        "",
+                    );
+                    if let Prompt::Input { note, .. } = &mut p
+                        && !self.templates().is_empty()
+                    {
+                        *note = Some("Tab picks a file of ~/Templates to start from".into());
+                    }
+                    self.prompt = Some(p);
                 }
             }
             C::Rename { .. } if self.in_trash() => self.restore(),
@@ -2026,6 +2077,17 @@ mod tests {
             ]
         );
         assert_eq!(complete("~/.h", None, d.path(), &InputFor::Cd), ["~/.hidden/"]);
-        assert!(complete("x", None, d.path(), &InputFor::Create { force: false }).is_empty());
+        assert!(
+            complete(
+                "x",
+                None,
+                d.path(),
+                &InputFor::Create {
+                    force: false,
+                    template: None
+                }
+            )
+            .is_empty()
+        );
     }
 }
