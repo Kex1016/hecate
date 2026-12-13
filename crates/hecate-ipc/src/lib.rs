@@ -255,7 +255,8 @@ pub enum RemoteEvent {
     },
     /// InputCapture: the capture ended here (the release chord, the lock), pointer at `(x, y)`.
     Deactivated { activation_id: u32, x: f64, y: f64 },
-    /// InputCapture: the barriers stopped firing (the lock, the outputs changed).
+    /// InputCapture: the barriers stopped firing. Not sent today: the lock only pauses them
+    /// with the devices, and Crossroads sends the portal's `Disabled` with `ZonesChanged`.
     Disabled,
     /// The outputs changed: the zones the barriers were set against are gone.
     ZonesChanged,
