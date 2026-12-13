@@ -769,8 +769,8 @@ async fn send(n: &Note, actions: &[&str]) -> zbus::Result<u32> {
 
 /// `org.freedesktop.FileManager1.ShowItems` (Satchel, or whatever file manager has the name),
 /// else the folder itself.
-async fn show_in_folder(path: &str) {
-    let uri = format!("file://{}", path);
+pub(crate) async fn show_in_folder(path: &str) {
+    let uri = hecate_preview::thumbs::file_uri(std::path::Path::new(path));
     let shown = match bus::session().await {
         Ok(conn) => conn
             .call_method(
