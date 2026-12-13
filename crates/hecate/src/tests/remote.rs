@@ -13,12 +13,18 @@ use smithay::backend::input::{
     PointerMotionEvent, UnusedEvent,
 };
 
-use super::client::KeyboardEvent;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
+use wayland_client::protocol::wl_surface::WlSurface;
+
+use super::client::{KeyboardEvent, LayerConfigureProps};
 use super::fixture::Fixture;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const KEY_A: u32 = 30;
 const KEY_ESC: u32 = 1;
+const KEY_Y: u32 = 21;
+const BTN_LEFT: u32 = 0x110;
 const KEY_LEFTMETA: u32 = 125;
 
 // ---- a fake input backend, for physical input in tests ----
@@ -731,5 +737,154 @@ fn a_capture_ends_when_the_session_locks() {
     let e = ctl.event(&mut f).expect("deactivated");
     assert!(e.get("deactivated").is_some(), "{e}");
     assert!(!f.hecate().hecate.remote.capturing());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A shell dialog: an exclusive-keyboard overlay layer in the middle of the screen.
+fn dialog(f: &mut Fixture, id: super::client::ClientId, namespace: &str) -> WlSurface {
+    let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        size: Some((600, 400)),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color(RED);
+    layer.set_size(600, 400);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
+}
+
+fn emulate_key(p: &mut Probe, key: u32, down: bool) {
+    let st = if down {
+        ei::keyboard::KeyState::Press
+    } else {
+        ei::keyboard::KeyState::Released
+    };
+    p.emulate("hecate keyboard", |p| {
+        p.iface::<ei::Keyboard>("hecate keyboard").key(key, st)
+    });
+}
+
+fn got_key(f: &mut Fixture, id: super::client::ClientId, surface: &WlSurface, key: u32) -> bool {
+    f.client(id)
+        .state
+        .recent_keyboard_events(surface)
+        .any(|e| matches!(e, KeyboardEvent::Key { key: k, .. } if *k == key))
+}
+
+#[test]
+fn remote_input_doesnt_answer_consent_dialogs_but_reaches_polkit() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let app = f.add_client();
+    f.map_window(app, (400, 300), RED, Some("org.example.app"));
+    let (dir, path) = listen(&mut f);
+    let mut ctl = Socket::connect(&path);
+    let session = open(
+        &mut f,
+        &mut ctl,
+        json!({"desktop": {"keyboard": true, "pointer": true, "touch": false}}),
+    );
+    let eis = Socket::connect(&path).hand_over(&mut f, session);
+    let mut p = Probe::new(eis, true);
+    until(&mut f, &mut p, "the devices", |p, _| {
+        p.resumed("hecate keyboard") && p.resumed("hecate pointer")
+    });
+
+    // polkit: a remote admin may type the password
+    let shell = f.add_client();
+    let polkit = dialog(&mut f, shell, "hecate-shell:polkit");
+    assert!(!f.hecate().consent_has_keyboard());
+    emulate_key(&mut p, KEY_A, true);
+    until(&mut f, &mut p, "the key in polkit", |_, f| pressed(f, KEY_A));
+    emulate_key(&mut p, KEY_A, false);
+    until(&mut f, &mut p, "its release", |_, f| !pressed(f, KEY_A));
+    assert!(got_key(&mut f, shell, &polkit, KEY_A), "polkit gets remote keys");
+
+    // a portal ask: neither keys nor clicks get there
+    let asker = f.add_client();
+    let ask = dialog(&mut f, asker, "hecate-shell:portal");
+    assert!(f.hecate().consent_has_keyboard());
+    emulate_key(&mut p, KEY_Y, true);
+    settle(&mut f, &mut p);
+    assert!(!pressed(&mut f, KEY_Y), "the press is dropped");
+    emulate_key(&mut p, KEY_Y, false);
+    settle(&mut f, &mut p);
+    assert!(
+        !got_key(&mut f, asker, &ask, KEY_Y),
+        "the ask never hears the remote y"
+    );
+    assert!(f.hecate().hecate.remote.held_keys.is_empty());
+
+    f.hecate().warp_pointer((960., 540.).into());
+    assert!(f.hecate().consent_under((960., 540.).into()));
+    p.emulate("hecate pointer", |p| {
+        p.iface::<ei::Button>("hecate pointer")
+            .button(BTN_LEFT, ei::button::ButtonState::Press)
+    });
+    settle(&mut f, &mut p);
+    assert!(
+        f.hecate().hecate.remote.held_buttons.is_empty(),
+        "the click on the ask is dropped"
+    );
+    p.emulate("hecate pointer", |p| {
+        p.iface::<ei::Button>("hecate pointer")
+            .button(BTN_LEFT, ei::button::ButtonState::Released)
+    });
+    // the pointer still moves, so the remote person sees where things are
+    p.emulate("hecate pointer", |p| {
+        p.iface::<ei::Pointer>("hecate pointer").motion_relative(10., 0.)
+    });
+    until(&mut f, &mut p, "the motion", |_, f| {
+        f.hecate().hecate.pointer_location == (970., 540.).into()
+    });
+    // the person at the desk still answers
+    physical_key(&mut f, KEY_Y, true);
+    physical_key(&mut f, KEY_Y, false);
+    f.roundtrip(asker);
+    assert!(got_key(&mut f, asker, &ask, KEY_Y));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_file_chooser_is_a_consent_surface_and_held_remote_keys_go_with_the_session() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let app = f.add_client();
+    f.map_window(app, (400, 300), RED, Some("org.example.app"));
+    let (dir, path) = listen(&mut f);
+    let mut ctl = Socket::connect(&path);
+    let session = open(
+        &mut f,
+        &mut ctl,
+        json!({"desktop": {"keyboard": true, "pointer": true, "touch": false}}),
+    );
+    let eis = Socket::connect(&path).hand_over(&mut f, session);
+    let mut p = Probe::new(eis, true);
+    until(&mut f, &mut p, "the devices", |p, _| p.resumed("hecate keyboard"));
+
+    // a key the app holds down in a window
+    emulate_key(&mut p, KEY_A, true);
+    until(&mut f, &mut p, "the held key", |_, f| pressed(f, KEY_A));
+
+    // Satchel's chooser takes the focus: remote presses stop there
+    let chooser = f.add_client();
+    f.map_window(chooser, (600, 400), RED, Some("hecate-satchel-chooser"));
+    assert!(f.hecate().consent_has_keyboard());
+    emulate_key(&mut p, KEY_Y, true);
+    settle(&mut f, &mut p);
+    assert!(!pressed(&mut f, KEY_Y));
+    emulate_key(&mut p, KEY_Y, false);
+
+    // the session ends with the key still down: it is let go
+    drop(ctl);
+    until(&mut f, &mut p, "the disconnect", |p, _| p.disconnected.is_some());
+    until(&mut f, &mut p, "the let-go", |_, f| !pressed(f, KEY_A));
+    assert!(f.hecate().hecate.remote.held_keys.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }

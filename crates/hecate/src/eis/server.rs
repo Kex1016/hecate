@@ -552,10 +552,19 @@ impl State {
 
     fn remote_button(&mut self, button: u32, pressed: bool, time: InputTime) {
         self.remote_activity();
+        let held = &mut self.hecate.remote.held_buttons;
         let state = if pressed {
+            if self.consent_under(self.hecate.pointer_location) {
+                tracing::info!("remote: button {button} dropped on a consent dialog");
+                return;
+            }
+            self.hecate.remote.held_buttons.push(button);
             ButtonState::Pressed
-        } else {
+        } else if let Some(i) = held.iter().position(|b| *b == button) {
+            held.swap_remove(i);
             ButtonState::Released
+        } else {
+            return;
         };
         self.pointer_button(button, state, time);
     }
@@ -598,6 +607,19 @@ impl State {
         } else {
             KeyState::Released
         };
+        let held = &mut self.hecate.remote.held_keys;
+        if pressed {
+            // not into a dialog that asks the person (X3 #3)
+            if self.consent_has_keyboard() {
+                tracing::info!("remote: key {key} dropped, a consent dialog has the keyboard");
+                return;
+            }
+            self.hecate.remote.held_keys.push(key);
+        } else if let Some(i) = held.iter().position(|k| *k == key) {
+            held.swap_remove(i);
+        } else {
+            return;
+        }
         // evdev code to xkb keycode
         self.handle_key((key + 8).into(), state, time);
     }
@@ -644,6 +666,22 @@ impl State {
 
     fn remote_touch(&mut self, id: u32, pos: Option<Point<f64, Logical>>, down: bool, time: InputTime) {
         self.remote_activity();
+        let held = self.hecate.remote.held_touches.iter().position(|t| *t == id);
+        match (pos, down, held) {
+            (Some(p), true, None) => {
+                if self.consent_under(p) {
+                    tracing::info!("remote: touch dropped on a consent dialog");
+                    return;
+                }
+                self.hecate.remote.held_touches.push(id);
+            }
+            // a touch that never went down here, or a second down on the same slot
+            (_, _, None) | (Some(_), true, Some(_)) => return,
+            (None, _, Some(i)) => {
+                self.hecate.remote.held_touches.swap_remove(i);
+            }
+            (Some(_), false, Some(_)) => {}
+        }
         let slot = TouchSlot::from(Some(id));
         match pos {
             Some(p) if down => self.touch_down(slot, p, time),

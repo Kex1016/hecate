@@ -184,6 +184,13 @@ a capture is active.
   session is open it ends every one of them (`closed`, reason `taken back`).
 - **Locked**: emulated input is dropped and the EI devices are paused; a capture ends and
   barriers don't fire; `open` and `eis` are refused.
+- **Consent dialogs** take no emulated presses: a key press while one has the keyboard, and
+  a click or touch that lands on one, are dropped (their releases too), so a remote app can't
+  answer an ask for the person at the desk. They are the shell layers `hecate-shell:portal`,
+  `:share`, `:pairing` and `:devices` (the LUKS passphrase) and Satchel's chooser window
+  (`hecate-satchel-chooser`); the list is `crates/hecate/src/eis/consent.rs`. Pointer motion
+  and scrolling still go through, and so do keys into polkit prompts. What a session still
+  holds down when the last RemoteDesktop session ends is let go.
 - Remote input counts as activity for idle but never wakes the outputs (virtual input).
 
 `hecate msg remote` lists the sessions.

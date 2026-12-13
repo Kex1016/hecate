@@ -312,7 +312,13 @@ impl Store {
     /// Mark `token` used now.
     /// A remembered grant of `app_id` that `wanted` accepts (InputCapture asks once per app,
     /// whatever token the app brings).
+    /// The latest grant `app_id` was given that `wanted` accepts. Never for app id `""`: every
+    /// host app the frontend can't name shares it, so one "allow" would answer for all of them
+    /// (X3 #4).
     pub fn grant_of(&self, app_id: &str, wanted: impl Fn(&Grant) -> bool) -> Option<(String, Entry)> {
+        if app_id.is_empty() {
+            return None;
+        }
         self.persistent
             .iter()
             .chain(&self.transient)
@@ -522,6 +528,31 @@ mod tests {
             Store::load(Some(path))
                 .lookup(&t2, "com.obsproject.Studio")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn an_unnamed_app_never_gets_a_grant_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(Some(dir.path().join("restore.json")));
+        let capture = Grant::Capture {
+            keyboard: true,
+            pointer: true,
+        };
+        let any = |g: &Grant| matches!(g, Grant::Capture { .. });
+        store.remember_grant(
+            "org.deskflow.Deskflow",
+            Vec::new(),
+            CursorMode::Hidden,
+            2,
+            None,
+            Some(capture),
+        );
+        store.remember_grant("", Vec::new(), CursorMode::Hidden, 1, None, Some(capture));
+        assert!(store.grant_of("org.deskflow.Deskflow", any).is_some());
+        assert!(
+            store.grant_of("", any).is_none(),
+            "app id \"\" is every unnamed host app: one allow mustn't answer for the rest"
         );
     }
 

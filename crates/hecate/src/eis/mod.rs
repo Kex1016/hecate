@@ -17,6 +17,7 @@
 
 pub mod barrier;
 pub mod capture;
+pub mod consent;
 pub mod server;
 
 use hecate_ipc::{Barrier, Event, RemoteEvent, RemoteKind, RemoteSession};
@@ -60,6 +61,11 @@ pub struct Remote {
     locked: bool,
     /// The outputs the barriers were checked against.
     zones: Vec<barrier::Zone>,
+    /// Emulated keys, buttons and touch slots pressed through to the desktop: only their
+    /// releases go through ([`consent`] drops the presses meant for a consent surface).
+    pub held_keys: Vec<u32>,
+    pub held_buttons: Vec<u32>,
+    pub held_touches: Vec<u32>,
 }
 
 impl Remote {
@@ -303,8 +309,40 @@ impl State {
         }
     }
 
+    /// The last RemoteDesktop session ended: what its apps still held down is let go, so no
+    /// key, button or finger stays pressed after them.
+    fn remote_let_go(&mut self) {
+        let r = &mut self.hecate.remote;
+        if r.held_keys.is_empty() && r.held_buttons.is_empty() && r.held_touches.is_empty() {
+            return;
+        }
+        let keys = std::mem::take(&mut r.held_keys);
+        let buttons = std::mem::take(&mut r.held_buttons);
+        let touches = std::mem::take(&mut r.held_touches);
+        let time = smithay::backend::input::InputTime::now();
+        for key in keys {
+            self.handle_key(
+                (key + 8).into(),
+                smithay::backend::input::KeyState::Released,
+                time,
+            );
+        }
+        for button in buttons {
+            self.pointer_button(button, smithay::backend::input::ButtonState::Released, time);
+        }
+        if !touches.is_empty() {
+            for id in touches {
+                self.touch_up(smithay::backend::input::TouchSlot::from(Some(id)), time);
+            }
+            self.touch_frame();
+        }
+    }
+
     /// Every loop iteration: follow the lock and the outputs.
     pub fn refresh_remote(&mut self) {
+        if !self.hecate.remote.has_desktop() {
+            self.remote_let_go();
+        }
         if self.hecate.remote.sessions.is_empty() {
             self.hecate.remote.locked = self.hecate.wm.is_locked();
             return;

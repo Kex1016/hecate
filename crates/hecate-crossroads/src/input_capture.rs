@@ -245,7 +245,9 @@ impl Captures {
                     app_id,
                     Vec::new(),
                     CursorMode::Hidden,
-                    2,
+                    // an app the frontend can't name is never asked "once" (X3 #4): its grant
+                    // is never looked up again, so it isn't kept on disk either
+                    if app_id.is_empty() { 1 } else { 2 },
                     None,
                     Some(Grant::Capture {
                         keyboard: asked & KEYBOARD != 0,
