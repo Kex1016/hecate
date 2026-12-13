@@ -30,7 +30,7 @@
 //!
 //! The wire is one line per message, shell to app only (connecting is the ask):
 //! `hecate-pad 1` first, then `on one|360`, `off`, and `cmd <command>` with the command as
-//! [`encode`] writes it (`move up`, `a`, `tab -1`, `step 1`, `scroll 12.5`), and `stick <x> <y>`.
+//! [`encode`] writes it (`move up`, `a`, `tab -1`, `step 1`, `scroll 12.5`), and `stick <x> <y>`, `view`.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -61,6 +61,9 @@ pub enum Routed {
     /// while [`Routed::On`], for an app that pans in two directions (the kit's [`Cmd::Scroll`]
     /// is the vertical part only). `0 0` when it is let go.
     Stick(f32, f32),
+    /// View pressed and let go alone (not the View + Menu chord, which is the shell's). The
+    /// kit's pad layer gives panels no command for it; an app may use it (Satchel's find).
+    View,
 }
 
 /// The shell's socket: `$HECATE_PAD_SOCKET`, else `$XDG_RUNTIME_DIR/hecate-shell/pad.sock`.
@@ -96,6 +99,7 @@ pub fn encode(r: &Routed) -> Option<String> {
         Routed::Off => "off".into(),
         Routed::Stick(x, y) if x.is_finite() && y.is_finite() => format!("stick {x} {y}"),
         Routed::Stick(..) => return None,
+        Routed::View => "view".into(),
         Routed::Cmd(c) => format!(
             "cmd {}",
             match c {
@@ -124,6 +128,7 @@ pub fn decode(line: &str) -> Option<Routed> {
             _ => Kind::One,
         })),
         "off" => Some(Routed::Off),
+        "view" => Some(Routed::View),
         "stick" => {
             let x: f32 = w.next()?.parse().ok()?;
             let y: f32 = w.next()?.parse().ok()?;
@@ -241,6 +246,7 @@ mod tests {
             Routed::Cmd(Cmd::Scroll(-12.5)),
             Routed::Stick(0.5, -1.),
             Routed::Stick(0., 0.),
+            Routed::View,
         ];
         for r in all {
             let line = encode(&r).unwrap();
