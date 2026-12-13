@@ -246,21 +246,43 @@ fn read_head(vfs: &Vfs, loc: &Loc, max: u64) -> Result<(Vec<u8>, bool), OpenErro
 }
 
 /// Where spooled previews go: a private folder under the runtime dir, emptied as it fills.
-fn spool_dir() -> PathBuf {
+/// A folder of this process's own under `$XDG_RUNTIME_DIR` (else the temp folder),
+/// `satchel-<kind>-<pid>`, mode 0700. Made once with `mkdir`, never `mkdir -p`: one that is
+/// already there was planted (the name is predictable), so it is refused rather than used.
+pub fn private_dir(kind: &str) -> Result<PathBuf, String> {
+    use std::collections::HashSet;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::Mutex;
+    static MADE: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join(format!("satchel-preview-{}", std::process::id()))
+    let dir = base.join(format!("satchel-{kind}-{}", std::process::id()));
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let made = made.get_or_insert_with(HashSet::new);
+    if !made.contains(&dir) {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        made.insert(dir.clone());
+    }
+    Ok(dir)
+}
+
+/// A new file in a folder of [`private_dir`]: never follows or reuses what is there.
+pub fn create_new(path: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| e.to_string())
 }
 
 fn spool(vfs: &Vfs, loc: &Loc) -> Result<PathBuf, String> {
-    use std::os::unix::fs::DirBuilderExt;
-    let dir = spool_dir();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|e| e.to_string())?;
+    let dir = private_dir("preview")?;
     // One spooled file at a time is enough for a preview.
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -276,14 +298,19 @@ fn spool(vfs: &Vfs, loc: &Loc) -> Result<PathBuf, String> {
         .backend(loc)
         .and_then(|b| b.read(loc))
         .map_err(|e| e.to_string())?;
-    let mut f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut f = create_new(&path)?;
     std::io::copy(&mut (&mut r).take(SPOOL_MAX), &mut f).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
-/// Removes this process's spool folder (on quit).
+/// Removes this process's spool folders (on quit): the preview's, and the copies of archive
+/// members it opened in apps.
 pub fn clean_spool() {
-    let _ = std::fs::remove_dir_all(spool_dir());
+    for kind in ["preview", "open"] {
+        if let Ok(d) = private_dir(kind) {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
 }
 
 /// The info card.

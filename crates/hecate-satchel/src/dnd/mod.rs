@@ -420,11 +420,54 @@ fn read_offer(conn: &Connection, offer: &wl_data_offer::WlDataOffer, mime: &str)
     offer.receive(mime.into(), w.as_fd());
     drop(w);
     let _ = conn.flush();
+    let got = read_pipe(std::fs::File::from(r), READ_IDLE, 64 << 20);
+    if got.is_none() {
+        bus::send(Event::Notice(
+            "the app holding the clipboard or the drag didn't answer".into(),
+            true,
+        ));
+    }
+    got
+}
+
+/// How long a source may stay silent before a paste or drop gives up on it.
+const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Reads until the writer closes its end, at most `cap` bytes. `None` when it stays silent for
+/// `idle` (a hung app keeps the pipe open without writing).
+fn read_pipe(mut f: std::fs::File, idle: std::time::Duration, cap: usize) -> Option<Vec<u8>> {
+    use std::os::fd::AsRawFd;
     let mut out = Vec::new();
-    // A source that never writes would hold us forever: give up after 64 MiB anyway, and the
-    // read itself ends when the source closes its end.
-    std::fs::File::from(r).take(64 << 20).read_to_end(&mut out).ok()?;
-    Some(out)
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let mut p = libc::pollfd {
+            fd: f.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd for the call's duration.
+        let n = unsafe { libc::poll(&mut p, 1, idle.as_millis() as libc::c_int) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if n == 0 {
+            return None;
+        }
+        match f.read(&mut buf) {
+            Ok(0) => return Some(out),
+            Ok(k) => {
+                out.extend_from_slice(&buf[..k.min(cap - out.len())]);
+                if out.len() >= cap {
+                    return Some(out);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -758,6 +801,33 @@ ignore!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_source_times_out_and_a_closed_one_is_read() {
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let t = std::time::Instant::now();
+        assert!(
+            read_pipe(
+                std::fs::File::from(r),
+                std::time::Duration::from_millis(200),
+                1 << 20
+            )
+            .is_none()
+        );
+        assert!(t.elapsed() >= std::time::Duration::from_millis(200));
+        drop(w);
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let mut w = std::fs::File::from(w);
+        w.write_all(b"file:///tmp/a\r\n").unwrap();
+        drop(w);
+        let got = read_pipe(std::fs::File::from(r), std::time::Duration::from_secs(5), 1 << 20).unwrap();
+        assert_eq!(got, b"file:///tmp/a\r\n");
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let mut w = std::fs::File::from(w);
+        w.write_all(&[7u8; 100]).unwrap();
+        let got = read_pipe(std::fs::File::from(r), std::time::Duration::from_secs(5), 10).unwrap();
+        assert_eq!(got.len(), 10);
+    }
 
     #[test]
     fn actions_prefer_move_then_copy_then_ask() {

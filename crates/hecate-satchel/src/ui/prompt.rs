@@ -351,6 +351,19 @@ impl Prompt {
         }
     }
 
+    /// Names an answering prompt (one whose answer runs, deletes or overwrites something), so a
+    /// new one can be told from the one before; `None` for the others.
+    pub fn answer_tag(&self) -> Option<String> {
+        match self {
+            Prompt::Confirm { title, .. } => Some(format!("confirm {title}")),
+            Prompt::Pick { title, .. } => Some(format!("pick {title}")),
+            Prompt::Conflict { ask, .. } => {
+                Some(format!("conflict {} {:p}", ask.task, Arc::as_ptr(&ask.conflict)))
+            }
+            Prompt::Input { .. } | Prompt::MarkSet => None,
+        }
+    }
+
     /// The keymap section the keys go to while it is open.
     pub fn section(&self) -> &'static str {
         match self {

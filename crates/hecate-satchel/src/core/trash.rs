@@ -15,7 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, percent_encode};
@@ -105,8 +105,21 @@ fn ensure_trash_dir(dir: &Path) -> Result<()> {
 fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     let home = home_trash();
     let meta = fs::symlink_metadata(path).ctx(Op::Stat, path)?;
-    let home_dev = fs::metadata(home.parent().unwrap_or(&home)).map(|m| m.dev()).ok();
+    // The data folder may not exist yet (a fresh account): its nearest existing folder tells the
+    // file system, and the home trash is made with it, as the spec asks.
+    let data = home.parent().unwrap_or(&home);
+    let home_dev = data
+        .ancestors()
+        .find_map(|a| fs::metadata(a).ok())
+        .map(|m| m.dev());
     if home_dev == Some(meta.dev()) {
+        if fs::symlink_metadata(data).is_err() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(data)
+                .ctx(Op::Trash, data)?;
+        }
         ensure_trash_dir(&home)?;
         return Ok((home, None));
     }
@@ -548,6 +561,21 @@ pub(crate) mod tests {
         // SAFETY: every test that reads or writes XDG_DATA_HOME holds ENV.
         unsafe { std::env::set_var("XDG_DATA_HOME", data.path()) };
         f(data.path())
+    }
+
+    #[test]
+    fn a_missing_data_folder_gets_the_home_trash() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("new/.local/share");
+        // SAFETY: every test that reads or writes XDG_DATA_HOME holds ENV.
+        unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
+        let f = root.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        let t = trash(&Ctx::new(), &f).unwrap();
+        assert_eq!(t.trash_dir, data.join("Trash"));
+        assert!(t.file().exists() && !f.exists());
+        assert_eq!(fs::metadata(&data).unwrap().mode() & 0o777, 0o700);
     }
 
     #[test]

@@ -62,6 +62,9 @@ fn locals(locs: &[Loc]) -> Option<Vec<PathBuf>> {
     locs.iter().map(|l| l.as_local().map(Path::to_path_buf)).collect()
 }
 
+/// Free space an archive member's copy must leave on the runtime folder.
+const OPEN_RESERVE: u64 = 64 << 20;
+
 impl App {
     /// What a command acts on: the selection (with the visual range), else the cursor's file.
     pub fn targets(&self) -> Vec<Loc> {
@@ -534,7 +537,8 @@ impl App {
                                     value: "open".into(),
                                 },
                             ],
-                            cursor: 1,
+                            // On the harmless answer: running is a choice, not a default.
+                            cursor: 2,
                             purpose: PickFor::Run { path, mime },
                         });
                     }
@@ -622,40 +626,55 @@ impl App {
         };
         let vfs = self.vfs.clone();
         let mime = self.row_at(&loc).map(|r| r.mime.clone()).unwrap_or_default();
+        let size = self.row_at(&loc).map_or(0, |r| r.entry.size);
         std::thread::Builder::new()
             .name("satchel-open".into())
             .spawn(move || {
                 use std::io::Read;
-                let base = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join(format!("satchel-open-{}", std::process::id()));
-                let dir = base.join(format!(
-                    "{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos())
-                        .unwrap_or(0)
-                ));
                 let name = loc
                     .name()
                     .map(|n| n.to_os_string())
                     .unwrap_or_else(|| "file".into());
-                let path = dir.join(&name);
-                let r = (|| -> Result<(), String> {
-                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                // The copy stays until Satchel quits: the app may read it long after it starts,
+                // or hand it to a running instance and exit at once.
+                let r = (|| -> Result<(PathBuf, PathBuf), String> {
+                    let base = crate::preview::private_dir("open")?;
+                    // Leave room on the runtime tmpfs: every app's sockets live there.
+                    let free = rustix::fs::statvfs(&base)
+                        .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+                        .unwrap_or(0);
+                    if size.saturating_add(OPEN_RESERVE) > free {
+                        return Err(format!(
+                            "{} is too big to open from the archive ({} free for copies); extract it first",
+                            super::fmt::name(&name),
+                            super::fmt::size(free.saturating_sub(OPEN_RESERVE))
+                        ));
+                    }
+                    let dir = base.join(format!(
+                        "{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0)
+                    ));
+                    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+                    let path = dir.join(&name);
                     let mut r = vfs
                         .backend(&loc)
                         .and_then(|b| b.read(&loc))
                         .map_err(|e| e.to_string())?;
-                    let mut f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-                    std::io::copy(&mut (&mut r).take(4 << 30), &mut f).map_err(|e| e.to_string())?;
-                    Ok(())
+                    let mut f = crate::preview::create_new(&path)?;
+                    let limit = free.saturating_sub(OPEN_RESERVE).min(4 << 30);
+                    std::io::copy(&mut (&mut r).take(limit), &mut f).map_err(|e| e.to_string())?;
+                    Ok((dir, path))
                 })();
-                if let Err(e) = r {
-                    bus::send(Event::Notice(e, true));
-                    return;
-                }
+                let (dir, path) = match r {
+                    Ok(v) => v,
+                    Err(e) => {
+                        bus::send(Event::Notice(e, true));
+                        return;
+                    }
+                };
                 let c = opener.candidates(&mime);
                 match c.defaults.first().or(c.others.first()) {
                     Some(app) => match opener.launch(app, &[path], Some(&dir)) {
