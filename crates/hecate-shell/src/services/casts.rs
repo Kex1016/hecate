@@ -23,6 +23,8 @@ pub struct Cast {
     pub session: String,
     pub app_id: String,
     pub app_name: String,
+    /// When it started, Unix seconds (0: unknown).
+    pub started: u64,
     pub sources: Vec<Source>,
     /// A RemoteDesktop or InputCapture session: what it controls (the gold dot).
     pub control: Option<Control>,
@@ -107,6 +109,7 @@ pub fn parse(json: &str) -> Vec<Cast> {
             session: s(c, "session"),
             app_id: s(c, "app_id"),
             app_name: s(c, "app_name"),
+            started: c.get("started").and_then(Value::as_u64).unwrap_or(0),
             sources: c
                 .get("sources")
                 .and_then(Value::as_array)

@@ -27,6 +27,8 @@ pub struct Mark {
     pub stop: Stop,
     /// It controls this PC (gold), rather than only seeing the screen (love).
     pub control: bool,
+    /// When it started, Unix seconds (0: unknown; hecate's own sessions carry no start).
+    pub since: u64,
 }
 
 /// The executable's file name.
@@ -99,6 +101,7 @@ pub fn marks(
                 what,
                 stop: Stop::Portal(c.session.clone()),
                 control: c.control.is_some(),
+                since: c.started,
             }
         })
         .collect();
@@ -145,6 +148,7 @@ pub fn marks(
                 what,
                 stop: Stop::Compositor(vec![s.id]),
                 control: false,
+                since: 0,
             },
         ));
     }
@@ -208,6 +212,7 @@ mod tests {
                     window: None,
                 }],
                 control: None,
+                started: 0,
             }],
             pid: Some(50),
         };
@@ -255,6 +260,7 @@ mod tests {
                 })
                 .collect(),
             control,
+            started: 0,
         };
         let state = casts::State {
             status: crate::services::Status::Ready,
