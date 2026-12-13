@@ -331,6 +331,8 @@ async fn layout() -> Result<(BTreeMap<String, Output>, Vec<Window>), String> {
     };
     let windows = match crate::compositor::request(Request::Windows).await? {
         Payload::Windows(w) => w,
+        // `Payload` is untagged: an empty list reads as the first list variant
+        Payload::Workspaces(w) if w.is_empty() => Vec::new(),
         other => return Err(format!("unexpected answer {other:?}")),
     };
     Ok((outputs, windows))
