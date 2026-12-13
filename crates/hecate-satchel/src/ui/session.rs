@@ -80,7 +80,7 @@ impl App {
 
     /// Records the open tabs, for the next start.
     pub fn save_session(&mut self) {
-        if self.chooser_file.is_some() {
+        if self.chooser_file.is_some() || self.chooser.is_some() {
             return;
         }
         let tabs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| on_disk(&t.cwd)).collect();
@@ -98,7 +98,7 @@ impl App {
 
     /// `--cwd-file`: the folder of the active tab, unless `Q` quit.
     pub fn write_cwd_file(&self) {
-        let (Some(f), false) = (&self.cwd_file, self.skip_cwd_file) else {
+        let (Some(f), false) = (&self.cwd_file, self.skip_cwd_file || self.chooser.is_some()) else {
             return;
         };
         let Some(dir) = on_disk(&self.tab().cwd) else {

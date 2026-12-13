@@ -182,6 +182,11 @@ impl App {
     }
 
     pub fn quit(&mut self, forced: bool) -> Task<Message> {
+        // The file chooser is no browsing of the person's: it ends without touching their
+        // folder settings, session or cwd file (X3 #2).
+        if self.is_chooser() {
+            return self.chooser_cancel();
+        }
         if !forced && self.tasks.values().any(|t| !super::ops::is_over(t)) {
             self.prompt = Some(Prompt::Confirm {
                 title: "tasks are still running. quit and stop them?".into(),
