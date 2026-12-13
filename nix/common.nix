@@ -188,6 +188,13 @@ rec {
   };
   satchelArtifacts = craneLib.buildDepsOnly satchelArgs;
 
+  # Scry, the viewer (crates/hecate-scry): the same inputs as Satchel, whose dependency build
+  # it reuses (nix/scry.nix).
+  scryArgs = satchelArgs // {
+    pname = "hecate-scry";
+    cargoExtraArgs = "--locked -p hecate-scry --bin hecate-scry";
+  };
+
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
