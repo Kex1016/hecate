@@ -1884,11 +1884,8 @@ impl Bar {
                 }
                 Task::none()
             }
-            // Lens (C3) takes this over: its row for the app
-            (Seg::Capture, mouse::Button::Left) => {
-                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
-                self.open_popup(output, Seg::Capture)
-            }
+            // Lens opens on who is looking; the hover still shows the short list with its stops
+            (Seg::Capture, mouse::Button::Left) => call_shell("lens", "capturing"),
             (Seg::Pods, mouse::Button::Left) => {
                 let next = next_noise_mode(&self.pods.noise_mode);
                 Handle::<AirPods>::get().send(airpods::Command::SetNoise(next.to_owned()));
