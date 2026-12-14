@@ -40,7 +40,8 @@ APID=$!
 sleep ${START_S:-4}
 
 # A step is "name|keys": p:<line> sends a pad route line (MODE=pad), t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x,
-# m:<x>,<y>,<left|right|middle|move> clicks there, w:<s> waits, and
+# m:<x>,<y>,<left|right|middle|move> clicks there, w:<s> waits, s:<shell> runs a command as another
+# process would (no ';' in it; $H is the fixture home), and
 # d:<x>,<y>,<x2>,<y2>,<hold s> drags in the background (the shot lands while it hovers).
 send() {
   local tok
@@ -51,6 +52,7 @@ send() {
       k:*) wtype -k "${tok#k:}" ;;
       c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
       w:*) sleep "${tok#w:}" ;;
+      s:*) H=$H bash -c "${tok#s:}" ;;
       p:*) echo "${tok#p:}" >&7 ;;
       m:*) IFS=, read -r x y b <<<"${tok#m:}"; $PY $HERE/vpointer.py $x $y $b ;;
       d:*) IFS=, read -r x y x2 y2 hold <<<"${tok#d:}"
@@ -96,6 +98,7 @@ if [ "${MODE:-window}" = pad ]; then steps=(
   "linemode-perms|t:n;t:mp"
   "linemode-size|t:,s"
   "context-menu|m:500,180,right"
+  "menu-click-extract|m:570,379,left;w:1.5"
   "open-with|k:Escape;t:/;t:notes;k:Return;t:O"
   "conflict|k:Escape;t:y;t:/;t:docs;k:Return;t:l;t:p;w:1"
   "conflict-done|t:b;w:1"
@@ -106,8 +109,12 @@ if [ "${MODE:-window}" = pad ]; then steps=(
   "typed-cd|c:l;t:~/proj"
   "drag-spring|k:Escape;k:Escape;c:l;t:~/project;k:Return;w:1;t:gg;d:290,251,290,37,2.5"
   "drop-menu|w:2"
-  "dropped-copy|t:c;w:1.5"
+  "dropped-copy|m:350,101,left;w:1.5"
   "rubber-band|d:700,700,600,40,2"
+  # a folder changed while off screen is listed again when it comes back (XF #1)
+  "stale-leave|k:Escape;k:Escape;c:l;t:~/Downloads;k:Return;w:1;c:l;t:~/Documents;k:Return;w:1"
+  "stale-back|s:printf hi > \$H/Downloads/arrived-while-away.txt;w:0.5;c:l;t:~/Downloads;k:Return;w:1.5"
+  "stale-home-count|t:h;w:1.5"
   "quit-check|k:Escape;t:q"
   # F2b (run them alone: headless.sh <out> f2b)
   "f2b-goto|w:1;t:g"
