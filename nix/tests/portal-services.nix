@@ -221,6 +221,8 @@ pkgs.testers.runNixOSTest {
       ];
       boot.extraModprobeConfig = "options mac80211_hwsim radios=2";
       networking.networkmanager.unmanaged = [ "wlan1" ];
+      # the test's access point hands out addresses with dnsmasq: DHCP must get through
+      networking.firewall.trustedInterfaces = [ "wlan1" ];
       # qemu-vm.nix turns wpa_supplicant off (mkVMOverride); NetworkManager needs it for Wi-Fi.
       networking.wireless.enable = lib.mkOverride 5 true;
       hardware.bluetooth = {
@@ -419,8 +421,14 @@ pkgs.testers.runNixOSTest {
             log = sh(f"journalctl --user -u t1-{name} --no-pager -o cat | tail -5", check=False)[1]
             raise AssertionError(f"{e}; output: {out}; log: {log}")
 
-    def shot(name, output="headless-1"):
-        sh(f"grim -l 1 -o {output} /tmp/shots/{name}.png", check=False)
+    def shot(name, output: str | None = "headless-1"):
+        """One output, or every output side by side with output=None."""
+        where = f"-o {output} " if output else ""
+        sh(f"grim -l 1 {where}/tmp/shots/{name}.png", check=False)
+
+    def home():
+        """Focus back on headless-1, where panels open and shots are taken."""
+        sh("hecate msg action focus_output left; hecate msg action focus_output up; true")
 
     def clipboard():
         return sh("timeout 10 wl-paste --no-newline 2>/dev/null || true")
@@ -438,7 +446,7 @@ pkgs.testers.runNixOSTest {
         except Exception as e:
             print(f"FAIL {name}: {e}")
             failures.append(f"{name}: {e}")
-            shot(f"failed-{name}")
+            shot(f"failed-{name}", output=None)
             recover()
         timings[name] = round(time.monotonic() - start)
 
@@ -446,6 +454,7 @@ pkgs.testers.runNixOSTest {
 
     def recover():
         """Escape anything a failed step left asking, close stray windows of the test."""
+        home()
         for _ in range(2):
             keys("key", "escape")
             time.sleep(0.5)
@@ -829,6 +838,7 @@ pkgs.testers.runNixOSTest {
             keys("type", "c")
         wait_for(f"test -f {HOME}/dnd-in/dragin.txt", "the file dragged from GTK never landed in Satchel's folder", 30)
         stop("drag")
+        home()
 
     step("drag-and-drop", drag_and_drop)
 
