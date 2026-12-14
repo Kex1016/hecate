@@ -4,7 +4,13 @@
 # refuses what it must (pid 1, init.scope, signals and ranges it doesn't offer) and answers
 # `stale` for a pid that is another process now. The client is Wisp's own call in Python
 # (crates/hecate-wisp/helper/src/client.rs).
-{ self, pkgs }:
+# `stubApp` swaps the app package for an empty one, so a run on a machine without the GUI stack
+# built tests the helper alone; CI runs the real one (desktop entry and icon included).
+{
+  self,
+  pkgs,
+  stubApp ? false,
+}:
 let
   client =
     pkgs.writers.writePython3Bin "wisp-call"
@@ -38,7 +44,7 @@ let
         if "--start" in args:
             i = args.index("--start")
             start = int(args[i + 1])
-            del args[i : i + 2]
+            args = args[:i] + args[i + 2:]
         verb, rest = args[0], args[1:]
         helper = dbus.Interface(
             dbus.SystemBus().get_object("org.hecate.WispHelper", "/org/hecate/WispHelper"),
@@ -74,6 +80,7 @@ pkgs.testers.runNixOSTest {
     {
       imports = [ self.nixosModules.default ];
       programs.hecate.wisp.enable = true;
+      programs.hecate.wisp.package = pkgs.lib.mkIf stubApp (pkgs.runCommand "wisp-stub" { } "mkdir $out");
       users.users.alice.isNormalUser = true;
       users.users.bob.isNormalUser = true;
       security.polkit.extraConfig = ''
@@ -107,8 +114,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the desktop entry, icon, helper files and polkit actions are installed"):
         sw = "/run/current-system/sw"
-        machine.succeed(f"test -e {sw}/share/applications/hecate-wisp.desktop")
-        machine.succeed(f"test -e {sw}/share/icons/hicolor/scalable/apps/hecate-wisp.svg")
+        if not ${if stubApp then "True" else "False"}:
+            machine.succeed(f"test -e {sw}/share/applications/hecate-wisp.desktop")
+            machine.succeed(f"test -e {sw}/share/icons/hicolor/scalable/apps/hecate-wisp.svg")
         machine.succeed(f"test -e {sw}/share/polkit-1/actions/org.hecate.wisp.policy")
         machine.succeed("systemctl cat hecate-wisp-helper.service")
 
