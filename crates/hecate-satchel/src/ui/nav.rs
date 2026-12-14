@@ -163,15 +163,20 @@ impl App {
 
     /// Lists a folder again, keeping its rows until the new listing is in.
     pub fn reload(&mut self, loc: &Loc) {
+        self.relist(loc);
+        if let Loc::Local(p) = loc {
+            self.git_asked.remove(p);
+        }
+    }
+
+    /// Lists a folder again, keeping its rows and its git badges.
+    fn relist(&mut self, loc: &Loc) {
         if !self.folders.contains_key(loc) {
             return;
         }
         let h = self.list(loc);
         if let Some(f) = self.folders.get_mut(loc) {
             f.begin_reload(h);
-        }
-        if let Loc::Local(p) = loc {
-            self.git_asked.remove(p);
         }
     }
 
@@ -233,8 +238,34 @@ impl App {
         Task::none()
     }
 
+    /// A listed folder's own row in its parent (when that is listed) shows its new item count.
+    fn count_in_parent(&mut self, loc: &Loc) {
+        let (Loc::Local(dir), Some(parent)) = (loc, loc.parent()) else {
+            return;
+        };
+        let (Some(name), Some(n)) = (
+            dir.file_name().map(OsString::from),
+            self.folders
+                .get(loc)
+                .filter(|f| f.listing == Listing::Done && f.incoming.is_none())
+                .map(|f| f.rows.len() as u32),
+        ) else {
+            return;
+        };
+        if let Some(p) = self.folders.get_mut(&parent)
+            && let Some(r) = p.row_mut_by_name(&name)
+            && r.items != Some(n)
+        {
+            r.items = Some(n);
+            if p.view.sort_by == hecate_satchel::core::config::SortBy::Size {
+                p.resort();
+            }
+        }
+    }
+
     /// Folder sizes and git badges, on workers, for a local folder that's done listing.
     fn after_listing(&mut self, loc: &Loc) {
+        self.count_in_parent(loc);
         let Some(f) = self.folders.get(loc) else {
             return;
         };
@@ -251,26 +282,7 @@ impl App {
             .map(|r| r.name().clone())
             .take(4000)
             .collect();
-        if !subdirs.is_empty() {
-            let dir = dir.clone();
-            let at = loc.clone();
-            std::thread::Builder::new()
-                .name("satchel-count".into())
-                .spawn(move || {
-                    let counts = subdirs
-                        .into_iter()
-                        .filter_map(|n| {
-                            let rd = std::fs::read_dir(dir.join(&n)).ok()?;
-                            Some((n, rd.take(100_000).count() as u32))
-                        })
-                        .collect();
-                    bus::send(Event::Items {
-                        loc: at,
-                        counts: Take::new(counts),
-                    });
-                })
-                .ok();
-        }
+        count_items(loc, dir, subdirs);
         if self.git_asked.insert(dir.clone()) {
             if let Some(st) = self.git.get(dir).cloned() {
                 self.apply_git(dir, &st);
@@ -647,7 +659,18 @@ impl App {
         want.sort_by(|a, b| a.0.cmp(&b.0));
         if want != self.watched {
             self.watcher.set(&want);
+            // Nothing watched a folder while it was off screen, so one that comes back from
+            // the cache is listed again (behind its old rows) now that the watch is in place.
+            let back: Vec<Loc> = want
+                .iter()
+                .filter(|(p, _)| !self.watched.iter().any(|(w, _)| w == p))
+                .map(|(p, _)| Loc::Local(p.clone()))
+                .filter(|l| self.folders.get(l).is_some_and(|f| f.handle.is_none()))
+                .collect();
             self.watched = want;
+            for l in back {
+                self.relist(&l);
+            }
         }
     }
 
@@ -683,10 +706,23 @@ impl App {
     pub fn on_changed(&mut self, dir: PathBuf, rows: Vec<(OsString, Option<Row>)>) {
         let loc = Loc::Local(dir.clone());
         if let Some(f) = self.folders.get_mut(&loc) {
+            // a folder that appeared (made, moved or extracted here) gets its item count too
+            let fresh: Vec<OsString> = rows
+                .iter()
+                .filter(|(n, r)| {
+                    r.as_ref().is_some_and(Row::is_dir)
+                        && f.row_mut_by_name(n).is_none_or(|old| old.items.is_none())
+                })
+                .map(|(n, _)| n.clone())
+                .collect();
+            if !f.caps.remote {
+                count_items(&loc, &dir, fresh);
+            }
             f.apply(rows);
             if let Some(st) = self.git.get(&dir).cloned() {
                 self.apply_git(&dir, &st);
             }
+            self.count_in_parent(&loc);
         }
     }
 
@@ -709,4 +745,29 @@ impl App {
             }
         }
     }
+}
+
+/// Counts what is in each of these subfolders on a worker, for the size column.
+fn count_items(loc: &Loc, dir: &Path, subdirs: Vec<OsString>) {
+    if subdirs.is_empty() {
+        return;
+    }
+    let dir = dir.to_path_buf();
+    let at = loc.clone();
+    std::thread::Builder::new()
+        .name("satchel-count".into())
+        .spawn(move || {
+            let counts = subdirs
+                .into_iter()
+                .filter_map(|n| {
+                    let rd = std::fs::read_dir(dir.join(&n)).ok()?;
+                    Some((n, rd.take(100_000).count() as u32))
+                })
+                .collect();
+            bus::send(Event::Items {
+                loc: at,
+                counts: Take::new(counts),
+            });
+        })
+        .ok();
 }
