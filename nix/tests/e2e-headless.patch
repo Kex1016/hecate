@@ -2,7 +2,7 @@ diff --git a/crates/hecate/src/cli.rs b/crates/hecate/src/cli.rs
 index ab3cde0..cdaa8c1 100644
 --- a/crates/hecate/src/cli.rs
 +++ b/crates/hecate/src/cli.rs
-@@ -185,7 +185,86 @@ fn run_compositor(
+@@ -185,7 +185,96 @@ fn run_compositor(
          hecate,
      } = &mut state
      {
@@ -26,7 +26,7 @@ index ab3cde0..cdaa8c1 100644
 +    }
 +
 +    // Lines: "<xkb keycode> <1|0>" a key, "B <button> <1|0>" a pointer button,
-+    // "M <x> <y>" move the pointer (global logical coordinates).
++    // "M <x> <y>" move the pointer (global logical coordinates), "R <dx> <dy>" move it by that.
 +    if let Ok(path) = std::env::var("HECATE_E2E_KEYS") {
 +        use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 +        use std::io::Read as _;
@@ -55,6 +55,16 @@ index ab3cde0..cdaa8c1 100644
 +                        Some("B") => {
 +                            if let (Some(Ok(b)), Some(st)) = (it.next().map(str::parse::<u32>), it.next()) {
 +                                state.e2e_button(b, st == "1");
++                            }
++                        }
++                        // Relative motion, through InputCapture's barrier check (P5, T1).
++                        Some("R") => {
++                            if let (Some(Ok(dx)), Some(Ok(dy))) =
++                                (it.next().map(str::parse::<f64>), it.next().map(str::parse::<f64>))
++                                && !state.capture_check((dx, dy).into())
++                            {
++                                let at = state.hecate.pointer_location;
++                                state.warp_pointer((at.x + dx, at.y + dy).into());
 +                            }
 +                        }
 +                        Some("M") => {

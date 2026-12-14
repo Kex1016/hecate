@@ -267,6 +267,8 @@
           vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
           # programs.hecate.wisp: the privileged helper through D-Bus and polkit.
           vm-wisp-helper = import ./nix/tests/vm-wisp-helper.nix { inherit self pkgs; };
+          # The portal plan end to end (T1): every portal through xdg-desktop-portal, and the apps.
+          vm-portal-services = import ./nix/tests/portal-services.nix { inherit self pkgs; };
         }
       );
 
