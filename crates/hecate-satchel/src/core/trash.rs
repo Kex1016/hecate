@@ -11,11 +11,10 @@
 //! info files without a file and files without an info file, as the spec says.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub use hecate_trash::home_trash;
@@ -88,18 +87,19 @@ pub struct TrashEntry {
     pub deleted: String,
 }
 
-/// The trash folder for `path`, made if needed (links and other users' folders refused), and
-/// the top folder relative paths are written against (`None` for the home trash).
-fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
-    Ok(hecate_trash::place(path, &home_trash(), |p| {
+/// The trash for `path`, opened and checked (links and other users' folders refused; what is
+/// checked is what is written to), with the drive top its paths are written against.
+fn trash_for(path: &Path) -> Result<hecate_trash::Trash> {
+    Ok(hecate_trash::Trash::for_path(path, &home_trash(), |p| {
         Mounts::current().mount_for(p).map(|m| m.point.clone())
     })?)
 }
 
-/// The trash folder on the drive whose top folder is `top`.
+/// The trash on the drive whose top folder is `top`, trusting a sticky `.Trash` of the test
+/// user's own as root's.
 #[cfg(test)]
-fn topdir_trash(top: &Path, path: &Path) -> Result<PathBuf> {
-    Ok(hecate_trash::drive_trash(top, path)?)
+fn topdir_trash(top: &Path, path: &Path) -> Result<hecate_trash::Trash> {
+    Ok(hecate_trash::Trash::on_drive_with_admin(top, path, uid())?)
 }
 
 /// Moves `path` to its trash. A symlink is trashed itself, never what it points at.
@@ -110,52 +110,33 @@ pub fn trash(ctx: &Ctx, path: &Path) -> Result<Trashed> {
     } else {
         std::env::current_dir().ctx(Op::Trash, path)?.join(path)
     };
-    let (dir, top) = trash_for(&path)?;
-    trash_into(ctx, path, dir, top)
+    let to = trash_for(&path)?;
+    trash_into(ctx, path, to)
 }
 
-/// Moves the absolute `path` into the trash folder `dir`; `top` is the drive's top folder the
-/// info file's Path is written against (`None`: absolute).
-fn trash_into(ctx: &Ctx, path: PathBuf, dir: PathBuf, top: Option<PathBuf>) -> Result<Trashed> {
-    let name = hecate_trash::put(&path, &dir, top.as_deref(), |from, to| {
-        ctx.fault(Point::Rename, from)
-            .and_then(|()| rename_noreplace(from, to))
-            .map_err(|e| match e.raw_os_error() {
-                Some(libc::EXDEV) => {
-                    Error::unsupported(from, "it can't be trashed here (another filesystem)")
-                }
-                _ => e,
-            })
-    })?;
-    let target = dir.join("files").join(&name);
+/// Moves the absolute `path` into the open trash `to`.
+fn trash_into(ctx: &Ctx, path: PathBuf, to: hecate_trash::Trash) -> Result<Trashed> {
+    let name = to.put(&path, |from| ctx.fault(Point::Rename, from))?;
+    let target = to.path.join("files").join(&name);
     ctx.progress.add_file();
     if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
-        let mut info = name.clone();
-        info.push(".trashinfo");
-        record_dir_size(&dir, &name, &dir.join("info").join(info), &target);
+        record_dir_size(&to, &name, &target);
     }
     Ok(Trashed {
-        trash_dir: dir,
+        trash_dir: to.path,
         name,
         original: path,
     })
 }
 
 /// The spec's `directorysizes` cache, so a trash listing can show folder sizes without a walk.
-fn record_dir_size(dir: &Path, name: &OsStr, info: &Path, target: &Path) {
+fn record_dir_size(to: &hecate_trash::Trash, name: &OsStr, target: &Path) {
     let size = crate::core::ops::measure(&Ctx::new(), &[target.to_path_buf()])
         .map(|(_, b)| b)
         .unwrap_or(0);
-    let mtime = fs::metadata(info).map(|m| m.mtime()).unwrap_or(0);
+    let mtime = to.info_mtime(name).unwrap_or(0);
     let line = format!("{size} {mtime} {}\n", percent_encode(name.as_bytes(), PATH));
-    if let Ok(mut f) = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(dir.join("directorysizes"))
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
+    let _ = to.append("directorysizes", line.as_bytes());
 }
 
 fn forget_dir_size(dir: &Path, name: &OsStr) {
@@ -431,6 +412,7 @@ pub fn watch_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
     use std::sync::Mutex;
 
     /// Tests that change `XDG_DATA_HOME` take this lock (the environment is per process).
@@ -560,8 +542,9 @@ pub(crate) mod tests {
             let p = top.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, rel).unwrap();
-            let dir = topdir_trash(top, &p).unwrap();
-            let t = trash_into(&ctx, p.clone(), dir.clone(), Some(top.to_path_buf())).unwrap();
+            let to = topdir_trash(top, &p).unwrap();
+            let dir = to.path.clone();
+            let t = trash_into(&ctx, p.clone(), to).unwrap();
             assert!(!p.exists());
             let info = fs::read_to_string(t.info()).unwrap();
             assert!(
