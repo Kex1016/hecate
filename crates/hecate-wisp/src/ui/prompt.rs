@@ -1,5 +1,7 @@
 //! The prompt line and the menus: what is typed, how it is read, and what a menu offers.
 
+use std::time::Instant;
+
 use crate::act::{IoClass, Request, Signal, Who};
 use crate::config::{BOXES, Layout};
 
@@ -31,6 +33,8 @@ pub enum Prompt {
         text: String,
         because: String,
         request: Request,
+        /// When it was asked: the pad's A is ignored for a moment after.
+        since: Instant,
     },
 }
 
