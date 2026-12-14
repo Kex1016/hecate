@@ -232,7 +232,7 @@ rec {
     cargoExtraArgs = "--locked -p hecate-scry --bin hecate-scry";
   };
   # Wisp, the process monitor (crates/hecate-wisp): iced and wgpu like Satchel, and nothing else
-  # (its D-Bus is zbus). The privileged helper (crates/hecate-wisp/helper) is another package.
+  # (its D-Bus is zbus). The privileged helper (crates/hecate-wisp/helper) is its own package.
   wispArgs = withoutRev commonArgs // {
     pname = "hecate-wisp";
     nativeBuildInputs = [ pkg-config ];
@@ -245,6 +245,13 @@ rec {
     cargoExtraArgs = "--locked -p hecate-wisp";
   };
   wispArtifacts = craneLib.buildDepsOnly wispArgs;
+  # Wisp's privileged helper (crates/hecate-wisp/helper): zbus and the sampler, no GUI libraries,
+  # so it builds (and its VM test runs) without the iced stack.
+  wispHelperArgs = withoutRev commonArgs // {
+    pname = "hecate-wisp-helper";
+    cargoExtraArgs = "--locked -p hecate-wisp-helper";
+  };
+  wispHelperArtifacts = craneLib.buildDepsOnly wispHelperArgs;
 
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's

@@ -6,7 +6,9 @@
 //! and `l`), the right stick scrolls, A opens or closes the unit, X lists the signals, Y steps
 //! list / tree / by unit, Menu is priority, LB/RB switch the page, LT/RT the sort column, B
 //! clears the marks and the filter. In the signal menu and the prompts the pad is the arrows,
-//! Enter (A) and Esc (B). Pure: commands in, [`PadAct`]s out.
+//! Enter (A) and Esc (B); the second question takes A as yes and B as no. Pure: commands in, [`PadAct`]s out.
+
+use std::time::Duration;
 
 use haiiro_iced::pad::{Actions, Cmd, Dir};
 
@@ -20,8 +22,19 @@ pub enum Ctx {
     Overview,
     /// The signal or priority menu, or a prompt (nice value, filter).
     Asking,
+    /// The second question ("asks twice"): A answers yes, B no.
+    Confirm,
     /// The key list.
     Help,
+}
+
+/// How long the second question ignores A, so the A that picked the signal (or a held one)
+/// does not answer it as well.
+pub const ARM: Duration = Duration::from_millis(400);
+
+/// Whether the second question, shown for `since`, takes A yet.
+pub fn armed(since: Duration) -> bool {
+    since >= ARM
 }
 
 /// What a pad command does in Wisp.
@@ -38,6 +51,8 @@ pub enum Key {
     Down,
     Enter,
     Escape,
+    /// The letter `y`: yes to the second question.
+    Yes,
 }
 
 /// Logical pixels of right stick scroll per row.
@@ -53,6 +68,11 @@ pub fn map(ctx: Ctx, cmd: &Cmd) -> Option<PadAct> {
         },
         Ctx::Help => match cmd {
             Cmd::B | Cmd::A => K(Key::Escape),
+            _ => return None,
+        },
+        Ctx::Confirm => match cmd {
+            Cmd::A => K(Key::Yes),
+            Cmd::B => K(Key::Escape),
             _ => return None,
         },
         Ctx::Asking => match cmd {
@@ -100,6 +120,7 @@ pub fn hints(ctx: Ctx) -> Actions {
             .b("clear"),
         Ctx::Overview => Actions::new().tabs("processes"),
         Ctx::Asking => Actions::new().moves("choose").a("pick").b("cancel"),
+        Ctx::Confirm => Actions::new().a("yes").b("no"),
         Ctx::Help => Actions::new().b("close"),
     }
 }
@@ -138,6 +159,27 @@ mod tests {
         // nothing runs a command behind an open menu
         assert_eq!(m(Cmd::X), None);
         assert_eq!(map(Ctx::Help, &Cmd::B), Some(PadAct::Key(Key::Escape)));
+    }
+
+    #[test]
+    fn the_second_question_is_answered_with_a_and_b() {
+        // A is yes (it used to arrive as Enter, which closes the question: X4 #6)
+        assert_eq!(map(Ctx::Confirm, &Cmd::A), Some(PadAct::Key(Key::Yes)));
+        assert_eq!(map(Ctx::Confirm, &Cmd::B), Some(PadAct::Key(Key::Escape)));
+        assert_eq!(map(Ctx::Confirm, &Cmd::X), None);
+        assert_eq!(map(Ctx::Confirm, &Cmd::Move(Dir::Down)), None);
+        // the hint strip names what the buttons do
+        let h = format!("{:?}", hints(Ctx::Confirm));
+        assert!(h.contains("yes") && h.contains("no"), "{h}");
+        assert!(!h.contains("pick"), "{h}");
+    }
+
+    #[test]
+    fn the_question_waits_before_it_takes_a() {
+        // the A that picked the signal must not also answer the question it opened
+        assert!(!armed(Duration::from_millis(0)));
+        assert!(!armed(Duration::from_millis(399)));
+        assert!(armed(Duration::from_millis(400)));
         assert_eq!(map(Ctx::Help, &Cmd::X), None);
         assert_eq!(
             map(Ctx::Overview, &Cmd::Tab(1)),

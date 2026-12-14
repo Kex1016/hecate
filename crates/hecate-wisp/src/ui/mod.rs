@@ -478,7 +478,9 @@ impl App {
 
     /// What is on top, for the pad mapping.
     pub fn pad_ctx(&self) -> pad::Ctx {
-        if self.prompt.is_some() || self.menu.is_some() {
+        if matches!(self.prompt, Some(Prompt::Confirm { .. })) {
+            pad::Ctx::Confirm
+        } else if self.prompt.is_some() || self.menu.is_some() {
             pad::Ctx::Asking
         } else if self.help {
             pad::Ctx::Help
@@ -496,12 +498,25 @@ impl App {
             Routed::Off => self.pad = None,
             Routed::Cmd(cmd) if self.pad.is_some() => match pad::map(self.pad_ctx(), &cmd) {
                 Some(pad::PadAct::Run(c)) => return self.command(c),
+                // the A that opened the second question does not answer it
+                Some(pad::PadAct::Key(pad::Key::Yes)) => {
+                    let waited = match &self.prompt {
+                        Some(Prompt::Confirm { since, .. }) => since.elapsed(),
+                        _ => Duration::ZERO,
+                    };
+                    if !pad::armed(waited) {
+                        return Task::none();
+                    }
+                    let key = keyboard::Key::Character("y".into());
+                    return self.key(key.clone(), key, keyboard::Modifiers::empty(), Some("y".into()));
+                }
                 Some(pad::PadAct::Key(k)) => {
                     let named = match k {
                         pad::Key::Up => Named::ArrowUp,
                         pad::Key::Down => Named::ArrowDown,
                         pad::Key::Enter => Named::Enter,
                         pad::Key::Escape => Named::Escape,
+                        pad::Key::Yes => unreachable!("answered above"),
                     };
                     let key = keyboard::Key::Named(named);
                     return self.key(key.clone(), key, keyboard::Modifiers::empty(), None);
@@ -811,6 +826,7 @@ impl App {
                 text: format!("{} {name}?", signal.name().to_lowercase()),
                 because: why.into(),
                 request,
+                since: Instant::now(),
             });
             return Task::none();
         }
@@ -838,6 +854,7 @@ impl App {
                 text: format!("stop {} with {name} in it?", unit.name),
                 because: why.into(),
                 request,
+                since: Instant::now(),
             });
             return Task::none();
         }

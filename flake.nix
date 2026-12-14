@@ -120,6 +120,12 @@
           inherit haiiro-fonts;
         };
         hecate-wisp-deps = hecate-wisp.cargoArtifacts;
+        # Wisp's privileged helper (crates/hecate-wisp/helper) and its D-Bus, systemd and polkit files.
+        hecate-wisp-helper = pkgs.callPackage ./nix/wisp-helper.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-wisp-helper-deps = hecate-wisp-helper.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
@@ -200,6 +206,7 @@
           hecate-satchel = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-satchel;
           hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
+          hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
@@ -258,6 +265,8 @@
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
           vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
+          # programs.hecate.wisp: the privileged helper through D-Bus and polkit.
+          vm-wisp-helper = import ./nix/tests/vm-wisp-helper.nix { inherit self pkgs; };
         }
       );
 

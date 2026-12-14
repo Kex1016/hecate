@@ -1,8 +1,9 @@
 # Wisp (crates/hecate-wisp), hecate's process monitor: the `hecate-wisp` binary and its desktop
 # entry. The Game Mode overlay is not a program of its own: it runs inside hecate-shell (a panel
 # and a page of the pad menu), and `hecate-wisp --overlay` only asks the shell for it. The
-# privileged helper (crates/hecate-wisp/helper: D-Bus service, polkit actions) is packaged
-# apart; without it Wisp still acts on the user's own processes.
+# privileged helper (crates/hecate-wisp/helper: D-Bus service, polkit actions) is its own package
+# (nix/wisp-helper.nix); `programs.hecate.wisp.enable` installs both. Without the helper Wisp
+# still acts on the user's own processes.
 {
   lib,
   craneLib,
@@ -30,7 +31,7 @@ let
     genericName = "Process Monitor";
     comment = "Processes, load and temperatures; end or renice what runs";
     exec = "hecate-wisp";
-    icon = "utilities-system-monitor";
+    icon = "hecate-wisp";
     terminal = false;
     startupWMClass = "hecate-wisp";
     categories = [
@@ -73,6 +74,8 @@ craneLib.buildPackage (
       patchelf --add-rpath ${lib.makeLibraryPath dlopenLibs} $out/bin/hecate-wisp
       install -Dm644 ${desktopItem}/share/applications/hecate-wisp.desktop \
         $out/share/applications/hecate-wisp.desktop
+      install -Dm644 crates/hecate-wisp/data/hecate-wisp.svg \
+        $out/share/icons/hicolor/scalable/apps/hecate-wisp.svg
     '';
 
     meta = {
