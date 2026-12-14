@@ -468,7 +468,10 @@ impl Runner {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let tx = self.tx.clone();
+        // the bar's dot and Lens leave Memento out of "who is looking" (they list it themselves)
+        let helper = child.id().map(super::capture_helpers::register);
         tokio::spawn(async move {
+            let _helper = helper;
             if let Some(out) = stdout {
                 let mut lines = BufReader::new(out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -769,8 +772,8 @@ async fn send(n: &Note, actions: &[&str]) -> zbus::Result<u32> {
 
 /// `org.freedesktop.FileManager1.ShowItems` (Satchel, or whatever file manager has the name),
 /// else the folder itself.
-async fn show_in_folder(path: &str) {
-    let uri = format!("file://{}", path);
+pub(crate) async fn show_in_folder(path: &str) {
+    let uri = hecate_preview::thumbs::file_uri(std::path::Path::new(path));
     let shown = match bus::session().await {
         Ok(conn) => conn
             .call_method(

@@ -130,6 +130,21 @@ Switch name in brackets where it differs from the panel's module.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.
   Settings: `clipboard.max` (200), `clipboard.days` (7), `clipboard.ignore` (app ids whose
   copies are skipped), `clipboard.paste` (false).
+- **lens** (`lens`, IPC `lens`): everything the capture path does, in three windows. `lens open`
+  (or `toggle`) shows them; `lens capturing` opens on the second, which the bar's capture mark
+  calls. **record**: a screen (with its live picture), a window (picked from a list) or a region
+  (the region tool takes over), what you hear, the microphone and the replay buffer (the same
+  keys as Settings › recording), record, pause and "save the last 30 s". **who is looking**:
+  every live capture: hecate's capture sessions and Crossroads' portal casts (what the bar's dot
+  counts) and what the shell itself records (your recording, the replay buffer), each with a
+  stop and "stop all". **library**: the newest 60 of `rec-*`, `clip-*` and `screenshot-*` in the
+  recordings, clips and screenshots folders, with thumbnails (a video's frame needs
+  `ffmpegthumbnailer`), the length from an MP4's header, open (`hecate-scry` when installed,
+  else `xdg-open`), show in the file manager, copy, move to the trash (`gio trash`), a filter.
+  Keys: Tab moves between the windows, `h j k l` or the arrows within one, and what acts waits
+  500 ms after it opens (a key held down since before, or repeating, never acts). It shows
+  nothing, runs no previews and answers no IPC while the screen is locked, and keeps no list of
+  files after it closes. No pad layout.
 - **wisp** (`wisp`, IPC `wisp`): Wisp's Game Mode overlay (the process monitor's compact view).
   `wisp toggle` puts it in a corner of the focused output: CPU and GPU load and temperature,
   RAM and VRAM, the focused window's frame rate (the compositor counts commits on demand,
@@ -244,7 +259,8 @@ back to x264 on the CPU. Stopped, nothing of it runs.
   recording, else saves a clip when the replay buffer is on, else starts one (the region
   selector from the keyboard, the focused screen from the pad).
 - IPC `recorder`: `status` (JSON), `toggle`, `start`, `stop`, `pause`, `save`; shortcuts
-  `recorderToggle`, `recorderPause`, `recorderSave`.
+  `recorderToggle`, `recorderPause`, `recorderSave`. Lens (`lens open`) is its panel; `region
+  recordRegion` starts the region tool for a recording whatever the record key would do.
 - The bar's centre shows a running recording (red dot and time; click stops, right-click
   pauses) and an armed replay buffer (click saves). Toasts carry "Open" and "Show in folder".
 - Settings › recording: folders, container, codec, quality, frame rate, pointer, sound, the

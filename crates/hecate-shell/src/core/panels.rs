@@ -47,6 +47,10 @@ pub const PANELS: &[PanelName] = &[
     p("appleCards", "the Claude cards for the calendar and music"),
     p("media", "media controls"),
     p("eq", "the equalizer"),
+    p(
+        "lens",
+        "Lens: record, who is capturing now, and the library of recordings and screenshots",
+    ),
     p("region", "the region tools (screenshot, record, OCR, ...)"),
     p("settings", "the settings app"),
     p("updater", "the CakeOS updater"),

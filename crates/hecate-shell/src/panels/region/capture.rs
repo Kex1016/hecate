@@ -87,11 +87,16 @@ async fn one(want: Want) -> Option<Capture> {
         return None;
     }
     // -l 0: no compression, so writing and reading it back is quick.
-    let out = tokio::process::Command::new("grim")
+    let child = tokio::process::Command::new("grim")
         .args(["-l", "0", "-o", &want.output, &path])
-        .output()
-        .await
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .ok()?;
+    // the shell's own capture: the bar's dot and Lens don't list it
+    let _helper = child.id().map(crate::services::capture_helpers::register);
+    let out = child.wait_with_output().await.ok()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).replace('\n', " ");
         crate::panels::launcher::apps::spawn(&[

@@ -1176,6 +1176,15 @@ impl Panel for Region {
             "ask" => self.start(Action::Ask, rect, ctx),
             "translate" => self.start(Action::Translate, rect, ctx),
             "pick" => self.start(Action::Pick, rect, ctx),
+            // Lens's "a region": always pick one (the record key would save a clip when the
+            // replay buffer is armed), and not while a recording runs
+            "recordRegion" => {
+                let state = crate::services::Handle::<recorder::Recorder>::get().state();
+                if state.recording.is_some() {
+                    return Answer::Done(Err("a recording is already running".into()), Task::none());
+                }
+                self.start(Action::Record, rect, ctx)
+            }
             "record" | "recordWithSound" => {
                 // the record key: stop what records, else save the replay buffer's last
                 // moments, else pick a region to record (boards CaptureMarks and Lens)

@@ -18,6 +18,7 @@ pub mod distro_logo;
 pub mod eq;
 pub mod gamepad;
 pub mod launcher;
+pub mod lens;
 pub mod lock;
 pub mod media;
 pub mod pairing;
@@ -50,6 +51,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(notify::Notify::default()),
         Box::new(launcher::Launcher::default()),
         Box::new(reliquary::Reliquary::default()),
+        Box::new(lens::Lens::default()),
         Box::new(devices::Devices::default()),
         Box::new(session::Session::default()),
         Box::new(polkit::Polkit::default()),

@@ -159,6 +159,12 @@ pub const TARGETS: &[Target] = &[
         functions: &[f("next"), f("sync"), fr("status", Str)],
     },
     Target {
+        name: "lens",
+        panel: Some("lens"),
+        // `capturing` opens on the window that lists who is looking (the bar's capture mark)
+        functions: &[f("toggle"), f("open"), f("close"), f("capturing")],
+    },
+    Target {
         name: "lock",
         panel: Some("lock"),
         functions: &[f("activate"), f("focus")],
@@ -228,6 +234,7 @@ pub const TARGETS: &[Target] = &[
             f("pick"),
             f("record"),
             f("recordWithSound"),
+            f("recordRegion"),
         ],
     },
     Target {
