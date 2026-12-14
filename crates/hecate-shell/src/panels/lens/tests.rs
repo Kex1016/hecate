@@ -703,6 +703,37 @@ fn buttons_wait_for_the_arm_delay_too() {
     assert!(l.may_click());
 }
 
+#[test]
+fn the_switches_wait_for_the_arm_delay_and_set_the_settings_keys() {
+    let mut l = Lens {
+        open: true,
+        mapped: true,
+        ..Lens::default()
+    };
+    l.arm.start();
+    for m in [
+        Message::Hear(true),
+        Message::Mic(true),
+        Message::ReplaySwitch(true),
+    ] {
+        assert_eq!(l.switch(&m), None, "{m:?} acted while arming");
+    }
+    l.arm.backdate();
+    assert_eq!(
+        l.switch(&Message::ReplaySwitch(true)),
+        Some(("screenRecord.replay.enable", true))
+    );
+    assert_eq!(
+        l.switch(&Message::Hear(false)),
+        Some(("screenRecord.systemAudio", false))
+    );
+    assert_eq!(
+        l.switch(&Message::Mic(true)),
+        Some(("screenRecord.microphone", true))
+    );
+    assert_eq!(l.switch(&Message::Record), None);
+}
+
 // ---- the lock and the surface ------------------------------------------------------------------
 
 fn locked() -> Ctx {
@@ -855,4 +886,27 @@ fn the_view_draws_with_everything_and_with_nothing() {
     }
     l.picking = Some((vec![(1, "kitty".into())], 0));
     let _ = l.view(&key, &c);
+}
+
+#[test]
+fn a_helper_that_stalls_is_killed_at_its_deadline() {
+    use std::time::{Duration, Instant};
+    let spawn = |cmd: &str, arg: &str| {
+        std::process::Command::new(cmd)
+            .arg(arg)
+            .spawn()
+            .expect("a coreutils binary")
+    };
+    let mut quick = spawn("true", "--version");
+    assert!(super::library::wait_for(&mut quick, Duration::from_secs(10)));
+    let mut failing = spawn("false", "--version");
+    assert!(!super::library::wait_for(&mut failing, Duration::from_secs(10)));
+    let mut stuck = spawn("sleep", "30");
+    let start = Instant::now();
+    assert!(!super::library::wait_for(&mut stuck, Duration::from_millis(200)));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "it waited for the helper"
+    );
+    assert!(stuck.try_wait().unwrap().is_some(), "the helper was left running");
 }

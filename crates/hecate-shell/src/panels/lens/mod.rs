@@ -278,7 +278,7 @@ impl Lens {
                 &self.casts,
                 &ctx.compositor.windows,
                 std::process::id() as i32,
-                captures::parent_pid,
+                crate::services::capture_helpers::is_helper,
             )
         };
         model::lookers(&marks, &self.recorder, now_unix(), Instant::now())
@@ -730,6 +730,20 @@ impl Lens {
         }
     }
 
+    /// The Settings key a switch click sets, and to what; nothing while the panel is still
+    /// arming (a click that lands as it opens could turn the replay buffer, a capture, on).
+    fn switch(&self, m: &Message) -> Option<(&'static str, bool)> {
+        if !self.may_click() {
+            return None;
+        }
+        match m {
+            Message::Hear(on) => Some(("screenRecord.systemAudio", *on)),
+            Message::Mic(on) => Some(("screenRecord.microphone", *on)),
+            Message::ReplaySwitch(on) => Some(("screenRecord.replay.enable", *on)),
+            _ => None,
+        }
+    }
+
     /// Whether a button may act now (a click right after the panel opened is ignored too).
     fn may_click(&self) -> bool {
         self.arm.ready()
@@ -986,16 +1000,10 @@ impl Panel for Lens {
             Message::Record if self.may_click() => self.record(ctx),
             Message::Pause if self.may_click() => self.do_intent(Intent::Pause, ctx),
             Message::SaveClip if self.may_click() => self.do_intent(Intent::SaveClip, ctx),
-            Message::Hear(on) => {
-                common::set_config("screenRecord.systemAudio", Value::Bool(on));
-                Task::none()
-            }
-            Message::Mic(on) => {
-                common::set_config("screenRecord.microphone", Value::Bool(on));
-                Task::none()
-            }
-            Message::ReplaySwitch(on) => {
-                common::set_config("screenRecord.replay.enable", Value::Bool(on));
+            m @ (Message::Hear(_) | Message::Mic(_) | Message::ReplaySwitch(_)) => {
+                if let Some((key, on)) = self.switch(&m) {
+                    common::set_config(key, Value::Bool(on));
+                }
                 Task::none()
             }
             Message::Settings => self.do_intent(Intent::Settings, ctx),

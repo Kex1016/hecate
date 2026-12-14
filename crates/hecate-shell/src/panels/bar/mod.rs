@@ -459,7 +459,7 @@ impl Bar {
             &self.casts,
             &ctx.compositor.windows,
             std::process::id() as i32,
-            captures::parent_pid,
+            crate::services::capture_helpers::is_helper,
         )
     }
 

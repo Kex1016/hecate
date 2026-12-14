@@ -468,7 +468,10 @@ impl Runner {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let tx = self.tx.clone();
+        // the bar's dot and Lens leave Memento out of "who is looking" (they list it themselves)
+        let helper = child.id().map(super::capture_helpers::register);
         tokio::spawn(async move {
+            let _helper = helper;
             if let Some(out) = stdout {
                 let mut lines = BufReader::new(out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {

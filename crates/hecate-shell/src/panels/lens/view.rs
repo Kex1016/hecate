@@ -110,7 +110,13 @@ fn border(width: f32, color: iced::Color) -> container::Style {
 }
 
 /// One source tile: its live picture (a screen) or a dither, and what it is.
-fn source_tile<'a>(l: &'a Lens, index: usize, s: &Source, width: f32) -> Element<'a, Message> {
+fn source_tile<'a>(
+    l: &'a Lens,
+    index: usize,
+    s: &Source,
+    size: Option<String>,
+    width: f32,
+) -> Element<'a, Message> {
     let on = l.source == index && l.section == Section::Record;
     let chosen = l.source == index;
     let height = (width * 9. / 16.).round();
@@ -144,10 +150,15 @@ fn source_tile<'a>(l: &'a Lens, index: usize, s: &Source, width: f32) -> Element
         .padding(2.)
         .width(Length::Fill)
         .height(height);
-    let word = haiiro_iced::label(s.label())
-        .ink(if chosen { Ink::Text } else { Ink::Muted })
-        .truncate()
-        .width(Length::Fill);
+    // `DP-1 2560×1440`, as on the board: the name, then the size in a quieter ink
+    let mut word = Row::new().spacing(8.).width(Length::Fill).push(
+        haiiro_iced::body(s.label())
+            .ink(if chosen { Ink::Text } else { Ink::Muted })
+            .truncate(),
+    );
+    if let Some(size) = size {
+        word = word.push(haiiro_iced::caption(size).ink(Ink::InkMuted));
+    }
     let body = container(column![framed, word].spacing(4.))
         .padding(2.)
         .width(Length::Fill)
@@ -163,15 +174,16 @@ fn source_tile<'a>(l: &'a Lens, index: usize, s: &Source, width: f32) -> Element
 }
 
 fn setrow<'a>(label: &str, control: Element<'a, Message>, note: Option<String>) -> Element<'a, Message> {
-    let mut r = Row::new()
+    // the name on the left and the switch at the right edge, the note under the name
+    let head = Row::new()
         .spacing(16.)
         .align_y(Alignment::Center)
-        .push(haiiro_iced::body(label.to_owned()).width(160.))
+        .push(haiiro_iced::body(label.to_owned()).width(Length::Fill))
         .push(control);
-    if let Some(n) = note {
-        r = r.push(wrapped(n));
+    match note {
+        Some(n) => column![head, wrapped(n)].spacing(2.).into(),
+        None => head.into(),
     }
-    r.into()
 }
 
 fn on_off<'a>(on: bool, message: fn(bool) -> Message) -> Element<'a, Message> {
@@ -194,6 +206,13 @@ fn settings_line(ctx: &Ctx) -> String {
     )
 }
 
+/// `2560×1440`, for a screen's tile.
+fn screen_size(ctx: &Ctx, s: &Source) -> Option<String> {
+    let Source::Screen(name) = s else { return None };
+    let g = ctx.compositor.outputs.get(name)?.logical.as_ref()?;
+    Some(format!("{}×{}", g.width, g.height))
+}
+
 fn record<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32) -> Element<'a, Message> {
     let rec = &ctx.config.screen_record;
     let sources = l.sources(ctx);
@@ -202,15 +221,16 @@ fn record<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32) -> Element<'a, Message> {
         .label("lens: record")
         .tone(tone(l, Section::Record))
         .width(width)
-        .gap(8.)
-        .prompt(
-            PromptLine::new()
-                .at()
-                .path("~/lens")
-                .arrow()
-                .cmd("record")
-                .arg(target),
-        );
+        .gap(8.);
+    frame = frame.push(haiiro_iced::rich(
+        PromptLine::new()
+            .at()
+            .path("~/lens")
+            .arrow()
+            .cmd("record")
+            .arg(target)
+            .segments(),
+    ));
 
     if let Some((list, sel)) = &l.picking {
         // which window
@@ -258,7 +278,14 @@ fn record<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32) -> Element<'a, Message> {
         let mut r = Row::new().spacing(10.).width(Length::Fill);
         for (i, s) in chunk.iter().enumerate() {
             r = r.push(
-                container(source_tile(l, chunk_at * COLUMNS + i, s, tile_w)).width(Length::FillPortion(1)),
+                container(source_tile(
+                    l,
+                    chunk_at * COLUMNS + i,
+                    s,
+                    screen_size(ctx, s),
+                    tile_w,
+                ))
+                .width(Length::FillPortion(1)),
             );
         }
         for _ in chunk.len()..COLUMNS {

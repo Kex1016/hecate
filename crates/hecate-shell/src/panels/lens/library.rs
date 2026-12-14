@@ -54,6 +54,27 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// How long `ffmpegthumbnailer` may take for one poster.
+const POSTER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits for `child` to succeed, killing it when it takes longer than `deadline`.
+pub(super) fn wait_for(child: &mut std::process::Child, deadline: std::time::Duration) -> bool {
+    let end = std::time::Instant::now() + deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// A frame of a video through `ffmpegthumbnailer`, `max` pixels on its long side.
 fn poster(file: &Path, max: u32) -> Option<Rendered> {
     let exe = on_path("ffmpegthumbnailer")?;
@@ -68,7 +89,20 @@ fn poster(file: &Path, max: u32) -> Option<Rendered> {
         file.hash(&mut h);
         h.finish()
     }));
-    let ok = std::process::Command::new(exe)
+    // A FIFO or device swapped in for the video would park the thumbnailer (and this thread)
+    // for good: only a regular file, opened without blocking or following a link, is passed on.
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(file)
+            .ok()?;
+        if !f.metadata().ok()?.file_type().is_file() {
+            return None;
+        }
+    }
+    let mut child = std::process::Command::new(exe)
         .arg("-i")
         .arg(file)
         .arg("-o")
@@ -77,8 +111,9 @@ fn poster(file: &Path, max: u32) -> Option<Rendered> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+        .spawn()
+        .ok()?;
+    let ok = wait_for(&mut child, POSTER_DEADLINE);
     let bytes = ok.then(|| std::fs::read(&out).ok()).flatten();
     let _ = std::fs::remove_file(&out);
     let rgba = image::load_from_memory(&bytes?).ok()?.into_rgba8();

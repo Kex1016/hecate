@@ -54,14 +54,15 @@ fn target_word(t: &CaptureTarget, windows: &[Window]) -> Option<String> {
     })
 }
 
-/// The marks, portal casts first. `me` is the shell's pid and `parent` a pid's parent (from
-/// `/proc`), so helpers the shell started are left out too.
+/// The marks, portal casts first. `me` is the shell's pid and `helper` says whether a pid is
+/// one of the shell's own capture helpers (`services::capture_helpers`); both are left out. An
+/// app the shell started, a screen grabber from the launcher say, is not: it is listed.
 pub fn marks(
     sessions: &[CaptureSession],
     casts: &casts::State,
     windows: &[Window],
     me: i32,
-    parent: impl Fn(i32) -> Option<i32>,
+    helper: impl Fn(i32) -> bool,
 ) -> Vec<Mark> {
     let mut out: Vec<Mark> = casts
         .casts
@@ -112,7 +113,7 @@ pub fn marks(
     let mut clients: Vec<(String, Mark)> = Vec::new();
     for s in sessions.iter().filter(|s| !s.cursor) {
         let pid = s.client.pid;
-        if pid.is_some_and(|p| p == me || parent(p) == Some(me)) {
+        if pid.is_some_and(|p| p == me || helper(p)) {
             continue;
         }
         let exe = s.client.executable.as_deref().map(base).unwrap_or("");
@@ -154,13 +155,6 @@ pub fn marks(
     }
     out.extend(clients.into_iter().map(|(_, m)| m));
     out
-}
-
-/// A pid's parent, from `/proc/<pid>/stat`.
-pub fn parent_pid(pid: i32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // the name is in parentheses and may hold spaces: the fields start after the last ')'
-    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// Something controls this PC: the dot is gold.
@@ -225,7 +219,7 @@ mod tests {
             session(6, 70, "obs", out("HDMI-A-1"), false),
             session(7, 71, "wf-recorder", CaptureTarget::Gone, false),
         ];
-        let m = marks(&sessions, &casts, &[], 10, |p| (p == 11).then_some(10));
+        let m = marks(&sessions, &casts, &[], 10, |p| p == 11);
         assert_eq!(m.len(), 2);
         assert_eq!(m[0].name, "discord");
         assert_eq!(m[0].what, "DP-1");
@@ -237,9 +231,23 @@ mod tests {
     }
 
     #[test]
+    fn an_app_the_shell_started_is_listed_but_its_own_helpers_are_not() {
+        // pid 10 is the shell; the launcher started pid 72 (a screen grabber), Memento is 80
+        let sessions = vec![
+            session(1, 72, "wf-recorder", out("DP-1"), false),
+            session(2, 80, "hecate-memento", out("DP-1"), false),
+            session(3, 10, "hecate-shell", out("DP-1"), false),
+        ];
+        let m = marks(&sessions, &casts::State::default(), &[], 10, |p| p == 80);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!(m[0].name, "wf-recorder");
+        assert_eq!(m[0].what, "DP-1");
+    }
+
+    #[test]
     fn without_crossroads_on_the_bus_its_casts_still_show() {
         let sessions = vec![session(1, 50, "hecate-crossroads", out("DP-1"), false)];
-        let m = marks(&sessions, &casts::State::default(), &[], 10, |_| None);
+        let m = marks(&sessions, &casts::State::default(), &[], 10, |_| false);
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].name, "portal");
         assert!(words(&[]).is_none());
@@ -291,7 +299,7 @@ mod tests {
             ],
             pid: Some(50),
         };
-        let m = marks(&[], &state, &[], 10, |_| None);
+        let m = marks(&[], &state, &[], 10, |_| false);
         assert_eq!(m[0].name, "rustdesk");
         assert_eq!(m[0].what, "controls keyboard and pointer, sees DP-1");
         assert!(m[0].control);
@@ -307,12 +315,5 @@ mod tests {
         let c = parsed[0].control.clone().unwrap();
         assert_eq!(c.devices(), "keyboard and touch");
         assert!(!c.capture);
-    }
-
-    #[test]
-    fn reads_the_parent_pid() {
-        let me = std::process::id() as i32;
-        assert!(parent_pid(me).is_some_and(|p| p > 0));
-        assert_eq!(parent_pid(-1), None);
     }
 }
