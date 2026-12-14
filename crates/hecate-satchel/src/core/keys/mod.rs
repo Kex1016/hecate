@@ -17,7 +17,7 @@ pub use command::{
 
 use std::path::Path;
 
-use hecate_keys::{Action, CommandSet, Keymap, Loader, Support};
+use hecate_keys::{Action, CommandSet, Key, KeyCode, Keymap, Loader, Support};
 
 use crate::core::config::Dirs;
 use crate::core::plugin::UNSUPPORTED;
@@ -33,6 +33,19 @@ pub const SECTIONS: &[&str] = &["mgr", "tasks", "spot", "pick", "input", "confir
 pub struct SatchelCommands;
 
 impl CommandSet for SatchelCommands {
+    /// The prompt has no normal mode, so a plain key in `[input]` (yazi's `h`, `d`, `i`...) is
+    /// not bound: the key types its character.
+    fn chord(&self, section: &str, keys: &[Key]) -> Support {
+        if section == "input"
+            && let [k] = keys
+            && let KeyCode::Char(_) = k.code
+            && !(k.mods.ctrl || k.mods.alt || k.mods.logo)
+        {
+            return Support::Unsupported(command::NO_NORMAL_MODE.to_string());
+        }
+        Support::Yes
+    }
+
     fn support(&self, section: &str, action: &Action) -> Support {
         if !SECTIONS.contains(&section) {
             return Support::Yes;
@@ -41,6 +54,7 @@ impl CommandSet for SatchelCommands {
             Ok(_) => Support::Yes,
             Err(CommandError::Unknown) => Support::Unknown,
             Err(CommandError::Unsupported) => Support::Unsupported(UNSUPPORTED.to_string()),
+            Err(CommandError::Unavailable(why)) => Support::Unsupported(why.to_string()),
             Err(CommandError::Invalid(why)) => Support::Invalid(why),
         }
     }
@@ -372,5 +386,133 @@ prepend_keymap = [
         let t = tempfile::tempdir().unwrap();
         let km = load_keymap(&Dirs::under(t.path()), true);
         assert!(km.diagnostics().is_empty());
+    }
+
+    const YAZI_26_9: &str = include_str!("fixtures/yazi-26.9.1.toml");
+    const YAZI_26_5: &str = include_str!("fixtures/yazi-26.5.6.toml");
+
+    /// The defaults with yazi's own preset as `~/.config/yazi/keymap.toml`: it uses `keymap`,
+    /// so it replaces every section.
+    fn with_yazi(text: &str) -> Keymap {
+        Keymap::load(&SatchelCommands, &[("default", DEFAULT_KEYMAP), ("yazi", text)])
+    }
+
+    #[test]
+    fn yazis_own_presets_load_without_a_diagnostic() {
+        for (name, text) in [("26.9.1", YAZI_26_9), ("26.5.6", YAZI_26_5)] {
+            let km = with_yazi(text);
+            assert!(km.diagnostics().is_empty(), "{name}: {:#?}", km.diagnostics());
+        }
+    }
+
+    #[test]
+    fn with_yazi_26_s_keymap_the_cursor_still_moves() {
+        let km = with_yazi(YAZI_26_9);
+        assert_eq!(run(&km, "mgr", &["j"]), Command::Arrow(Move::By(1)));
+        assert_eq!(run(&km, "mgr", &["k"]), Command::Arrow(Move::By(-1)));
+        assert_eq!(run(&km, "mgr", &["<Down>"]), Command::Arrow(Move::By(1)));
+        assert_eq!(run(&km, "mgr", &["<Up>"]), Command::Arrow(Move::By(-1)));
+        assert_eq!(run(&km, "tasks", &["j"]), Command::Arrow(Move::By(1)));
+        assert_eq!(run(&km, "spot", &["k"]), Command::Arrow(Move::By(-1)));
+        assert_eq!(run(&km, "spot", &["l"]), Command::Swipe(1));
+        assert_eq!(run(&km, "help", &["<C-n>"]), Command::Arrow(Move::By(1)));
+        assert_eq!(run(&km, "pick", &["<Down>"]), Command::Arrow(Move::By(1)));
+        assert_eq!(run(&km, "confirm", &["k"]), Command::Arrow(Move::By(-1)));
+        assert_eq!(run(&km, "mgr", &["w"]), Command::TasksShow);
+        assert_eq!(
+            run(&km, "mgr", &["g", "t"]),
+            Command::Cd(Some("trash:///".to_string()))
+        );
+        assert_eq!(run(&km, "mgr", &["c", "d"]), Command::Copy(CopyWhat::Dirname));
+        assert_eq!(run(&km, "mgr", &["c", "C"]), Command::Copy(CopyWhat::Path));
+    }
+
+    #[test]
+    fn yazi_commands_satchel_lacks_are_listed_with_a_reason_not_reported() {
+        let km = with_yazi(YAZI_26_9);
+        let inactive = km.inactive("mgr");
+        for (keys, why) in [
+            ("g f", "symlink"),
+            ("t r", "tabs"),
+            ("A", "several files"),
+            (", r", "random"),
+            ("<C-z>", "suspend"),
+        ] {
+            let i = inactive
+                .iter()
+                .find(|i| i.chord.keys_text() == keys)
+                .unwrap_or_else(|| panic!("`{keys}` is not listed"));
+            assert!(i.reason.contains(why), "{keys}: {}", i.reason);
+        }
+        // Nothing was bound to them, and the other chords of the section are.
+        assert!(matches!(km.step("mgr", &[k("g"), k("f")]), Outcome::None));
+        assert!(!km.chords("mgr").is_empty());
+    }
+
+    #[test]
+    fn the_prompt_keeps_typing_when_yazi_s_vi_keys_are_loaded() {
+        let km = with_yazi(YAZI_26_9);
+        // Plain keys are text: none of yazi's normal-mode chords is bound.
+        for c in [
+            "h", "l", "i", "a", "d", "x", "w", "b", "0", "$", "p", "u", "k", "j", "~",
+        ] {
+            assert!(
+                matches!(km.step("input", &[k(c)]), Outcome::None),
+                "`{c}` must not be bound in the prompt"
+            );
+            assert!(
+                km.inactive("input").iter().any(|i| i.chord.keys_text() == c),
+                "`{c}` is not in the help"
+            );
+        }
+        // The control keys still edit.
+        assert_eq!(
+            run(&km, "input", &["<C-a>"]),
+            Command::InputMove(InputMove::LineStart)
+        );
+        assert_eq!(
+            run(&km, "input", &["<C-w>"]),
+            Command::Kill(KillKind::WordBackward)
+        );
+        assert_eq!(run(&km, "input", &["<Delete>"]), Command::Delete);
+        assert_eq!(run(&km, "input", &["<A-b>"]), Command::InputWord(-1));
+        assert_eq!(
+            run(&km, "input", &["<Left>"]),
+            Command::InputMove(InputMove::By(-1))
+        );
+        assert_eq!(run(&km, "input", &["<Enter>"]), Command::Close { submit: true });
+        // The vi chords that are not plain keys are listed, with the reason.
+        let ca = km
+            .inactive("input")
+            .iter()
+            .find(|i| i.chord.keys_text() == "<C-S-a>")
+            .unwrap();
+        assert!(ca.reason.contains("normal mode"));
+    }
+
+    #[test]
+    fn a_user_binding_of_a_plain_key_in_the_prompt_is_refused_too() {
+        let km = Keymap::load(
+            &SatchelCommands,
+            &[(
+                "mine",
+                "[input]\nprepend_keymap = [ { on = \"x\", run = \"kill eol\" } ]\n",
+            )],
+        );
+        assert!(matches!(km.step("input", &[k("x")]), Outcome::None));
+        assert!(km.diagnostics().is_empty(), "listed in the help, not an error");
+    }
+
+    #[test]
+    fn older_yazi_names_keep_working() {
+        let km = Keymap::load(
+            &SatchelCommands,
+            &[(
+                "old",
+                "[mgr]\nprepend_keymap = [ { on = \"J\", run = \"arrow 5\" }, { on = \"K\", run = \"arrow -5\" } ]\n",
+            )],
+        );
+        assert_eq!(run(&km, "mgr", &["J"]), Command::Arrow(Move::By(5)));
+        assert_eq!(run(&km, "mgr", &["K"]), Command::Arrow(Move::By(-5)));
     }
 }

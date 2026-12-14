@@ -41,6 +41,14 @@ pub enum Support {
 /// The commands an app implements. A closure `(section, name) -> Support` works.
 pub trait CommandSet {
     fn support(&self, section: &str, action: &Action) -> Support;
+
+    /// Whether the app can bind these keys in this section at all, whatever they run: a
+    /// prompt that is always typing can't bind a plain letter. Anything but `Yes` lists the
+    /// chord in the help with the reason, as for a command the app lacks. Asked before
+    /// [`CommandSet::support`].
+    fn chord(&self, _section: &str, _keys: &[Key]) -> Support {
+        Support::Yes
+    }
 }
 
 impl<F: Fn(&str, &Action) -> Support> CommandSet for F {
@@ -319,20 +327,25 @@ impl<'c> Loader<'c> {
                 if active.iter().any(|c| c.keys == chord.keys) {
                     continue;
                 }
-                let mut verdict = Support::Yes;
-                for a in &chord.run {
-                    match self.commands.support(&section, a) {
-                        Support::Yes => {}
-                        other => {
-                            verdict = other;
-                            break;
+                let mut verdict = self.commands.chord(&section, &chord.keys);
+                // The command that was refused, for the messages (a chord can run several).
+                let mut refused = &chord.run[0];
+                if verdict == Support::Yes {
+                    for a in &chord.run {
+                        match self.commands.support(&section, a) {
+                            Support::Yes => {}
+                            other => {
+                                verdict = other;
+                                refused = a;
+                                break;
+                            }
                         }
                     }
                 }
                 match verdict {
                     Support::Yes => active.push(chord),
                     Support::Unknown => {
-                        let reason = format!("unknown command `{}`", chord.run[0].name);
+                        let reason = format!("unknown command `{}`", refused.name);
                         km.diagnostics.push(Diagnostic {
                             origin: chord.origin.clone(),
                             section: section.clone(),
@@ -720,5 +733,58 @@ keymap = [ { on = "<C-S-z>", run = "redo" }, { on = "G", run = "bottom" } ]"#;
         assert!(matches!(km.step("mgr", &[typed]), Outcome::Run(_)));
         let typed = Key::new(KeyCode::Char('g'), Mods::SHIFT);
         assert!(matches!(km.step("mgr", &[typed]), Outcome::Run(_)));
+    }
+
+    #[test]
+    fn an_app_can_refuse_keys_whatever_they_run() {
+        struct NoPlain;
+        impl CommandSet for NoPlain {
+            fn support(&self, _: &str, _: &Action) -> Support {
+                Support::Yes
+            }
+            fn chord(&self, _: &str, keys: &[Key]) -> Support {
+                if keys == [k("x")] {
+                    Support::Unsupported("no plain x".into())
+                } else {
+                    Support::Yes
+                }
+            }
+        }
+        let km = Keymap::load(
+            &NoPlain,
+            &[(
+                "t",
+                "[s]\nkeymap = [ { on = \"x\", run = \"a\" }, { on = \"y\", run = \"a\" } ]\n",
+            )],
+        );
+        assert_eq!(km.chords("s").len(), 1);
+        assert_eq!(km.inactive("s")[0].reason, "no plain x");
+        assert!(km.diagnostics().is_empty());
+        assert!(matches!(km.step("s", &[k("x")]), Outcome::None));
+    }
+
+    #[test]
+    fn a_diagnostic_names_the_command_that_was_refused_not_the_first() {
+        let commands = |_: &str, a: &Action| {
+            if a.name == "bad" {
+                Support::Unknown
+            } else {
+                Support::Yes
+            }
+        };
+        let km = Keymap::load(
+            &commands,
+            &[(
+                "t",
+                "[s]\nkeymap = [ { on = \"x\", run = [ \"fine\", \"bad\" ] } ]\n",
+            )],
+        );
+        let d = km.diagnostics();
+        assert_eq!(d.len(), 1);
+        assert!(
+            d[0].message.contains("`bad`") && !d[0].message.contains("`fine`"),
+            "{}",
+            d[0].message
+        );
     }
 }
