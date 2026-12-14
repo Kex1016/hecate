@@ -960,7 +960,8 @@ pkgs.testers.runNixOSTest {
         # nobody answers: it goes back by itself
         wait_pos(lambda p: p == before, "the unanswered change was never reverted", 40)
         reverted = round(time.monotonic() - applied, 1)
-        budgets["display apply, no answer, reverted after (s)"] = {"value": reverted, "limit": "15 to 17", "unit": "s", "pass": 15 <= reverted <= 17}
+        # `applied` is when the poll saw the move, up to half a second after it happened
+        budgets["display apply, no answer, reverted after (s)"] = {"value": reverted, "limit": "14.5 to 17", "unit": "s", "pass": 14.5 <= reverted <= 17}
         print(f"BUDGET revert after {reverted} s")
         # again, and kept
         time.sleep(1)
