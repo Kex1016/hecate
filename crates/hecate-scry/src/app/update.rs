@@ -730,7 +730,7 @@ impl App {
             }
             C::Repeat => {
                 self.media.repeat = self.media.repeat.next();
-                self.say(format!("repeat {}", self.media.repeat.words()), false);
+                self.say(self.media.repeat.words(), false);
             }
             C::Open => {
                 self.screen = Screen::Single;

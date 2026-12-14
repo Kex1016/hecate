@@ -508,20 +508,13 @@ pub fn bucket(fraction: f32) -> u32 {
 }
 
 /// A seek-bar thumbnail of `file` at `percent` of its length, `max` pixels wide, by
-/// ffmpegthumbnailer (`exe`). Blocks.
+/// ffmpegthumbnailer (`exe`), through the widget's checked runner (regular files only, a private
+/// folder, killed after its deadline). Blocks.
 pub fn seek_preview(exe: &Path, file: &Path, percent: u32, max: u32) -> Option<Handle> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(format!("hecate-scry-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
-    let out = dir.join(format!("seek-{percent}.png"));
-    let ok = std::process::Command::new(exe)
-        .arg("-i")
-        .arg(file)
-        .arg("-o")
-        .arg(&out)
-        .args([
+    let r = hecate_scry::media::thumbnail(
+        exe,
+        file,
+        &[
             "-s",
             &max.to_string(),
             "-c",
@@ -530,16 +523,9 @@ pub fn seek_preview(exe: &Path, file: &Path, percent: u32, max: u32) -> Option<H
             "5",
             "-t",
             &format!("{}%", percent.min(99)),
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    let bytes = ok.then(|| std::fs::read(&out).ok()).flatten();
-    let _ = std::fs::remove_file(&out);
-    let img = image::load_from_memory(&bytes?).ok()?.into_rgba8();
-    Some(Handle::from_rgba(img.width(), img.height(), img.into_raw()))
+        ],
+    )?;
+    Some(Handle::from_rgba(r.width, r.height, r.rgba))
 }
 
 /// The cover of what plays, written where MPRIS clients can read it (`mpris:artUrl`).
