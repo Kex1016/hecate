@@ -2,6 +2,7 @@
 //! SatchelDrop board). Both float where the pointer was; every entry shows its key, and the
 //! keys work while the menu is open.
 
+use haiiro_iced::iced::mouse::Interaction;
 use haiiro_iced::iced::widget::{Column, column, container, mouse_area, pin, stack};
 use haiiro_iced::iced::{Background, Border, Element, Length, Padding, Point, Size};
 use haiiro_iced::tokens::Ink;
@@ -179,7 +180,9 @@ impl Menu {
                 });
             let mut area = mouse_area(cell).on_enter(Message::MenuHover(i));
             if it.enabled {
-                area = area.on_release(Message::MenuPick(i));
+                area = area
+                    .on_release(Message::MenuPick(i))
+                    .interaction(Interaction::Pointer);
             }
             col = col.push(area);
         }
@@ -195,6 +198,10 @@ impl Menu {
                 },
                 ..container::Style::default()
             });
+        // The panel must report an interaction everywhere it is drawn: iced's `stack` only keeps
+        // a press away from the layers below (the catcher, which closes the menu) when the layer
+        // on top says the cursor is over something.
+        let panel = mouse_area(panel).interaction(Interaction::Idle);
         let catcher = mouse_area(container("").width(Length::Fill).height(Length::Fill))
             .on_press(Message::MenuClose)
             .on_right_press(Message::MenuClose);
