@@ -258,6 +258,8 @@
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
           vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
+          # The portal plan end to end (T1): every portal through xdg-desktop-portal, and the apps.
+          vm-portal-services = import ./nix/tests/portal-services.nix { inherit self pkgs; };
         }
       );
 
