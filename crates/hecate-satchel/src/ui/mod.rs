@@ -528,10 +528,13 @@ impl App {
                 Err(e) => tracing::info!("no session bus: one window per process ({e})"),
             }
         }
+        for w in &app.warnings {
+            tracing::warn!("{w}");
+        }
         if let Some(w) = app.warnings.first().cloned() {
             let more = app.warnings.len() - 1;
             let text = if more > 0 {
-                format!("{w} (and {more} more)")
+                format!("{w} (and {more} more, all in the log)")
             } else {
                 w
             };

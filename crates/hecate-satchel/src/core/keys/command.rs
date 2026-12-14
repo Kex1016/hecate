@@ -11,6 +11,8 @@ pub enum CommandError {
     Unknown,
     /// A command yazi has and Satchel can't run yet (plugins other than the built-in ones).
     Unsupported,
+    /// A command yazi has that Satchel doesn't, with the reason for the help list.
+    Unavailable(&'static str),
     /// The name is right and the arguments are not.
     Invalid(String),
 }
@@ -239,6 +241,9 @@ pub enum Command {
     InputRedo,
 }
 
+/// Why yazi's vi commands are listed but not bound.
+pub const NO_NORMAL_MODE: &str = "the prompt has no normal mode: plain keys type text";
+
 type Res<T> = Result<T, CommandError>;
 
 fn invalid<T>(s: impl Into<String>) -> Res<T> {
@@ -294,6 +299,9 @@ fn parse_move(a: &Action) -> Res<Move> {
     match a.arg(0) {
         Some("top") => Ok(Move::Top),
         Some("bot" | "bottom") => Ok(Move::Bottom),
+        // yazi 26 spells a step `prev` and `next`.
+        Some("prev") => Ok(Move::By(-1)),
+        Some("next") => Ok(Move::By(1)),
         Some(s) => match s.strip_suffix('%') {
             Some(n) => n
                 .parse::<i32>()
@@ -318,6 +326,16 @@ fn close(a: &Action) -> Res<Command> {
 impl Command {
     /// Parses a `run` entry for a section.
     pub fn parse(section: &str, a: &Action) -> Result<Command, CommandError> {
+        // yazi 26 can name another layer's command: `tasks:show`, `input:close --submit`.
+        if let Some((layer, name)) = a.name.split_once(':') {
+            if layer == "tasks" && name == "show" {
+                return no_args(&a_named(a, "tasks_show"), Command::TasksShow);
+            }
+            if !super::SECTIONS.contains(&layer) {
+                return Err(CommandError::Unknown);
+            }
+            return Command::parse(layer, &a_named(a, name));
+        }
         match section {
             "mgr" => Command::mgr(a),
             "tasks" => Command::tasks(a),
@@ -458,13 +476,15 @@ impl Command {
             "copy" => {
                 only(a, &["separator", "hovered"], 1)?;
                 Copy(match a.arg(0) {
-                    Some("path") => CopyWhat::Path,
-                    Some("dirname") => CopyWhat::Dirname,
+                    // yazi 26 adds `url` and `dirurl` (the same for local files) and calls the
+                    // folder `dirpath`.
+                    Some("path" | "url") => CopyWhat::Path,
+                    Some("dirname" | "dirpath" | "dirurl") => CopyWhat::Dirname,
                     Some("filename") => CopyWhat::Filename,
                     Some("name_without_ext") => CopyWhat::NameWithoutExt,
                     Some(v) => {
                         return invalid(format!(
-                            "`copy {v}` is not path, dirname, filename or name_without_ext"
+                            "`copy {v}` is not path, url, dirname, dirpath, dirurl, filename or name_without_ext"
                         ));
                     }
                     None => return invalid("`copy` needs path, dirname, filename or name_without_ext"),
@@ -488,6 +508,9 @@ impl Command {
                 let by = a
                     .arg(0)
                     .ok_or_else(|| CommandError::Invalid("`sort` needs a column".into()))?;
+                if by == "random" {
+                    return Err(CommandError::Unavailable("random order isn't supported"));
+                }
                 let by = SortBy::from_str(by).map_err(CommandError::Invalid)?;
                 Sort {
                     by,
@@ -547,8 +570,22 @@ impl Command {
             "plugin" => match a.arg(0) {
                 Some("zoxide") => Jump(JumpKind::Zoxide),
                 Some("fzf") => Jump(JumpKind::Fuzzy),
+                // yazi's `g t` is the trash plugin; Satchel's trash is a place.
+                Some("trash") => Cd(Some("trash:///".to_string())),
                 _ => return Err(CommandError::Unsupported),
             },
+            "suspend" => return Err(CommandError::Unavailable("a window can't suspend itself")),
+            "bulk_create" => {
+                return Err(CommandError::Unavailable(
+                    "creating several files at once isn't supported yet",
+                ));
+            }
+            "follow" => {
+                return Err(CommandError::Unavailable(
+                    "following a symlink isn't supported yet",
+                ));
+            }
+            "tab_rename" => return Err(CommandError::Unavailable("tabs are named after their folder")),
             "shell" => {
                 only(
                     a,
@@ -643,7 +680,11 @@ impl Command {
             "arrow" => Command::Arrow(parse_move(a)?),
             "swipe" => {
                 only(a, &[], 1)?;
-                Command::Swipe(int(a, 0)?)
+                Command::Swipe(match a.arg(0) {
+                    Some("prev") => -1,
+                    Some("next") => 1,
+                    _ => int(a, 0)?,
+                })
             }
             "copy" => {
                 only(a, &[], 1)?;
@@ -715,16 +756,33 @@ impl Command {
             "move" => {
                 only(a, &[], 1)?;
                 InputMove(match a.arg(0) {
-                    Some("bol") => self::InputMove::LineStart,
+                    Some("bol" | "first-char") => self::InputMove::LineStart,
                     Some("eol") => self::InputMove::LineEnd,
                     Some(_) => self::InputMove::By(int(a, 0)?),
                     None => return invalid("`move` needs bol, eol or a number"),
                 })
             }
-            "backward" => no_args(a, InputWord(-1))?,
-            "forward" => no_args(a, InputWord(1))?,
-            "backspace" => no_args(a, Backspace)?,
-            "delete" => no_args(a, Delete)?,
+            // Words: yazi 26 picks the kind with a word (`wide`, `lean`; 26.5 had `--far`) and
+            // `--end-of-word`. The prompt has one kind of word and moves to the next one.
+            "backward" | "forward" => {
+                only(a, &["far", "end-of-word"], 1)?;
+                if let Some(w) = a.arg(0)
+                    && !matches!(w, "wide" | "lean" | "far")
+                {
+                    return invalid(format!("`{}` takes wide or lean, not `{w}`", a.name));
+                }
+                InputWord(if a.name == "backward" { -1 } else { 1 })
+            }
+            "backspace" => {
+                only(a, &["under"], 0)?;
+                if on(a, "under")? { Delete } else { Backspace }
+            }
+            "delete" => {
+                if !a.flags.is_empty() || !a.args.is_empty() {
+                    return Err(CommandError::Unavailable("the prompt has no selection to cut"));
+                }
+                Delete
+            }
             "kill" => {
                 only(a, &[], 1)?;
                 Kill(match a.arg(0) {
@@ -736,12 +794,29 @@ impl Command {
                     None => return invalid("`kill` needs bol, eol, backward or forward"),
                 })
             }
-            "paste" => no_args(a, PasteText)?,
+            "paste" => {
+                only(a, &["before"], 0)?;
+                PasteText
+            }
             "complete" => no_args(a, Complete)?,
             "undo" => no_args(a, InputUndo)?,
             "redo" => no_args(a, InputRedo)?,
+            "help" => no_args(a, Help)?,
+            // yazi's vi modes: the prompt types text all the time, so these have nothing to do.
+            "insert" | "visual" | "replace" | "yank" | "casefy" => {
+                return Err(CommandError::Unavailable(NO_NORMAL_MODE));
+            }
+            "recall" => return Err(CommandError::Unavailable("the prompt keeps no history yet")),
             _ => return Err(CommandError::Unknown),
         })
+    }
+}
+
+/// `a` under another name (the part after the layer in `input:close`).
+fn a_named(a: &Action, name: &str) -> Action {
+    Action {
+        name: name.to_string(),
+        ..a.clone()
     }
 }
 
@@ -988,5 +1063,101 @@ mod tests {
                 insensitive: false
             }
         );
+    }
+
+    #[test]
+    fn yazi_26_spells_steps_prev_and_next() {
+        for section in ["mgr", "tasks", "spot", "pick", "confirm", "cmp", "help"] {
+            assert_eq!(
+                p(section, "arrow prev").unwrap(),
+                Command::Arrow(Move::By(-1)),
+                "{section}"
+            );
+            assert_eq!(
+                p(section, "arrow next").unwrap(),
+                Command::Arrow(Move::By(1)),
+                "{section}"
+            );
+        }
+        assert_eq!(p("spot", "swipe prev").unwrap(), Command::Swipe(-1));
+        assert_eq!(p("spot", "swipe next").unwrap(), Command::Swipe(1));
+        assert!(matches!(
+            p("mgr", "arrow sideways"),
+            Err(CommandError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn yazi_26_names_for_copy_and_other_layers() {
+        assert_eq!(p("mgr", "copy url").unwrap(), Command::Copy(CopyWhat::Path));
+        assert_eq!(
+            p("mgr", "copy dirpath").unwrap(),
+            Command::Copy(CopyWhat::Dirname)
+        );
+        assert_eq!(p("mgr", "copy dirurl").unwrap(), Command::Copy(CopyWhat::Dirname));
+        assert_eq!(p("mgr", "tasks:show").unwrap(), Command::TasksShow);
+        assert_eq!(
+            p("cmp", "input:close --submit").unwrap(),
+            Command::Close { submit: true }
+        );
+        assert_eq!(
+            p("mgr", "plugin trash").unwrap(),
+            Command::Cd(Some("trash:///".into()))
+        );
+        assert_eq!(p("mgr", "nonsense:show"), Err(CommandError::Unknown));
+        assert_eq!(p("mgr", "tasks:frobnicate"), Err(CommandError::Unknown));
+    }
+
+    #[test]
+    fn commands_yazi_has_and_satchel_lacks_are_unavailable_not_unknown() {
+        for s in [
+            "suspend",
+            "bulk_create",
+            "follow",
+            "tab_rename --interactive",
+            "sort random --reverse=no",
+        ] {
+            assert!(matches!(p("mgr", s), Err(CommandError::Unavailable(_))), "{s}");
+        }
+        for s in [
+            "insert",
+            "insert --append",
+            "visual",
+            "replace",
+            "yank",
+            "casefy lower",
+            "recall --previous",
+        ] {
+            assert!(matches!(p("input", s), Err(CommandError::Unavailable(_))), "{s}");
+        }
+        assert!(matches!(
+            p("input", "delete --cut"),
+            Err(CommandError::Unavailable(_))
+        ));
+        assert_eq!(p("mgr", "frobnicate"), Err(CommandError::Unknown));
+    }
+
+    #[test]
+    fn the_prompts_words_and_deletes_take_yazi_26_s_arguments() {
+        let w = |s: &str| p("input", s).unwrap();
+        assert_eq!(w("backward"), Command::InputWord(-1));
+        assert_eq!(w("backward wide"), Command::InputWord(-1));
+        assert_eq!(w("backward lean"), Command::InputWord(-1));
+        assert_eq!(w("forward lean --end-of-word"), Command::InputWord(1));
+        assert_eq!(w("forward --far"), Command::InputWord(1));
+        assert_eq!(w("backspace"), Command::Backspace);
+        assert_eq!(w("backspace --under"), Command::Delete);
+        assert_eq!(w("delete"), Command::Delete);
+        assert_eq!(w("paste --before"), Command::PasteText);
+        assert_eq!(w("move first-char"), Command::InputMove(InputMove::LineStart));
+        assert_eq!(w("help"), Command::Help);
+        assert!(matches!(
+            p("input", "backward sideways"),
+            Err(CommandError::Invalid(_))
+        ));
+        assert!(matches!(
+            p("input", "backspace --sideways"),
+            Err(CommandError::Invalid(_))
+        ));
     }
 }
