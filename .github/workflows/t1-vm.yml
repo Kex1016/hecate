@@ -42,6 +42,7 @@ jobs:
       - name: Build the test's driver
         run: nix build -L .#checks.x86_64-linux.vm-portal-services.driver -o driver
       - name: Run the test
+        shell: bash
         run: |
           mkdir -p out
           ./driver/bin/nixos-test-driver --output_directory "$PWD/out" 2>&1 | tee out/log.txt

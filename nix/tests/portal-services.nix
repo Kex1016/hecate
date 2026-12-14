@@ -448,7 +448,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("ls /run/user/1000/hecate.*.sock", timeout=60)
     disp = machine.succeed("basename $(ls /run/user/1000/wayland-? | head -1)").strip()
     sock = machine.succeed("ls /run/user/1000/hecate.*.sock | head -1").strip()
-    machine.succeed(
+    # Written by alice: with fs.protected_regular, root can't open her file in /tmp for writing.
+    sh(
         f"echo 'export WAYLAND_DISPLAY={disp} HECATE_SOCKET={sock} XDG_CURRENT_DESKTOP=hecate "
         "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo' > " + ENV
     )
