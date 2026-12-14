@@ -890,7 +890,10 @@ pkgs.testers.runNixOSTest {
     def recording():
         sh("touch /tmp/t1-before-rec")
         sh("hecate-shell msg recorder start")
-        time.sleep(1)
+        # under load the pipeline can take seconds to come up; a stop while "starting" writes nothing
+        t = time.monotonic()
+        wait_for("hecate-shell msg recorder status | jq -e '.recording.phase == \"running\"'", "the recorder never started", 60)
+        timings["recorder start (s)"] = round(time.monotonic() - t, 2)
         # something that moves while it records
         sh("systemd-run --user --collect --unit t1-clock foot -T t1-clock sh -c 'while :; do date +%T.%N; sleep 0.05; done'")
         time.sleep(5)
