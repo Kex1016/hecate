@@ -143,6 +143,9 @@ pub struct Folder {
     /// The file chooser's filter.
     pub pick: Option<Pick>,
     by_name: HashMap<OsString, u32>,
+    /// Watcher changes that came in during a reload, played again over the new listing: it may
+    /// have read the folder before they happened.
+    replay: Vec<(OsString, Option<Row>)>,
 }
 
 impl Folder {
@@ -161,6 +164,7 @@ impl Folder {
             repo: None,
             pick: None,
             by_name: HashMap::new(),
+            replay: Vec::new(),
         }
     }
 
@@ -201,7 +205,10 @@ impl Folder {
                     r.git = *git;
                 }
             }
+            let replay = std::mem::take(&mut self.replay);
+            self.change(replay);
         }
+        self.replay.clear();
         self.listing = match result {
             Ok(()) => Listing::Done,
             Err(e) => Listing::Failed(e),
@@ -217,6 +224,14 @@ impl Folder {
 
     /// Changes from the watcher: names that now exist (with their entries) or are gone.
     pub fn apply(&mut self, changes: Vec<(OsString, Option<Row>)>) {
+        if self.incoming.is_some() {
+            self.replay.extend(changes.iter().cloned());
+        }
+        self.change(changes);
+        self.resort();
+    }
+
+    fn change(&mut self, changes: Vec<(OsString, Option<Row>)>) {
         for (name, row) in changes {
             let at = self.rows.iter().position(|r| r.entry.name == name);
             match (at, row) {
@@ -232,7 +247,6 @@ impl Folder {
                 (None, None) => {}
             }
         }
-        self.resort();
     }
 
     pub fn set_view(&mut self, view: ViewSettings) {
@@ -404,6 +418,34 @@ mod tests {
 
     fn names(f: &Folder) -> Vec<String> {
         (0..f.len()).map(|i| f.row(i).unwrap().shown.clone()).collect()
+    }
+
+    #[test]
+    fn watcher_changes_during_a_reload_survive_an_older_listing() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let caps = Caps {
+            writable: true,
+            watch: WatchMode::Notify,
+            remote: false,
+        };
+        let row = |n: &str| Row::new(entry(n, false, 1), &mimes);
+        let mut f = Folder::new(Loc::local("/x"), view(), caps);
+        f.push(vec![row("a"), row("b")]);
+        f.done(Ok(()));
+        // a reload starts (as when the folder comes back on screen) ...
+        f.incoming = Some(Vec::new());
+        // ... the watcher sees c appear and a go while it runs ...
+        f.apply(vec![("c".into(), Some(row("c"))), ("a".into(), None)]);
+        assert_eq!(names(&f), ["b", "c"]);
+        // ... and the listing had read the folder before either.
+        f.push(vec![row("a"), row("b")]);
+        f.done(Ok(()));
+        assert_eq!(names(&f), ["b", "c"]);
+        // a later reload doesn't replay them again
+        f.incoming = Some(Vec::new());
+        f.push(vec![row("a"), row("b")]);
+        f.done(Ok(()));
+        assert_eq!(names(&f), ["a", "b"]);
     }
 
     #[test]
