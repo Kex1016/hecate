@@ -16,6 +16,8 @@ in
     ./decky/module.nix
     # Scribe and its save-as-root helper (programs.hecate.scribe).
     (import ./scribe-module.nix self)
+    # Wisp and its privileged helper (programs.hecate.wisp).
+    (import ./wisp-module.nix self)
   ];
 
   options.programs.hecate = {
