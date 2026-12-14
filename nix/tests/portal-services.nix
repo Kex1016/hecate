@@ -410,6 +410,15 @@ pkgs.testers.runNixOSTest {
                 raise AssertionError(f"{what} (after {timeout}s): {out.strip()[-400:]}")
             time.sleep(1)
 
+    def wait_out(name, pattern, what, timeout=120):
+        """Until /tmp/t1-<name>.out has `pattern`; a failure carries the client's output."""
+        try:
+            wait_for(f"grep -q {shlex.quote(pattern)} /tmp/t1-{name}.out", what, timeout)
+        except AssertionError as e:
+            out = sh(f"tail -c 1500 /tmp/t1-{name}.out 2>/dev/null", check=False)[1]
+            log = sh(f"journalctl --user -u t1-{name} --no-pager -o cat | tail -5", check=False)[1]
+            raise AssertionError(f"{e}; output: {out}; log: {log}")
+
     def shot(name, output="headless-1"):
         sh(f"grim -l 1 -o {output} /tmp/shots/{name}.png", check=False)
 
@@ -443,7 +452,7 @@ pkgs.testers.runNixOSTest {
         left = [l.get("namespace") for l in layers() if not any(r in l.get("namespace", "") for r in RESIDENT)]
         if left:
             notes.append(f"left mapped after a failure: {left}")
-        sh("systemctl --user stop 't1-*' 2>/dev/null; true")
+        sh("systemctl --user stop 't1-*' 2>/dev/null; hecate-shell msg settings close 2>/dev/null; true")
 
     def budget(name, value, limit, unit="ms"):
         ok = value is not None and value <= limit
@@ -501,7 +510,7 @@ pkgs.testers.runNixOSTest {
 
     def notification():
         bg("notify", "t1-portal notify moth")
-        wait_for("grep -q 'EVENT added' /tmp/t1-notify.out", "the notification was never added", 60)
+        wait_out("notify", "EVENT added", "the notification was never added", 60)
         wait_layer("notificationPopup", timeout=60)
         shot("notification")
         finish("notify")
@@ -511,7 +520,7 @@ pkgs.testers.runNixOSTest {
 
     def inhibit():
         bg("inhibit", "t1-portal inhibit")
-        wait_for("grep -q 'EVENT holding' /tmp/t1-inhibit.out", "Inhibit never answered", 60)
+        wait_out("inhibit", "EVENT holding", "Inhibit never answered", 60)
         # the request is answered 0 and the hold is visible to logind (suspend) while it lasts
         out = events("inhibit")
         assert "EVENT response Inhibit 0" in out, out
@@ -566,6 +575,10 @@ pkgs.testers.runNixOSTest {
     step("screenshot", screenshot)
 
     def screencast():
+        # hecate sends a frame when the output is damaged: a ticking window keeps it changing
+        sh("systemd-run --user --collect --unit t1-ticker foot -T t1-ticker sh -c "
+           "'while :; do date +%T.%N; sleep 0.02; done'")
+        app_window("t1-ticker")
         bg("cast", "t1-portal screencast 1 90")
         wait_layer("share", timeout=60)
         time.sleep(1.5)
@@ -583,7 +596,7 @@ pkgs.testers.runNixOSTest {
         wait_layer("share", timeout=60)
         time.sleep(1.5)
         keys("key", "enter")
-        wait_for("grep -q 'EVENT casting' /tmp/t1-cast2.out", "the second cast never started", 120)
+        wait_out("cast2", "EVENT casting", "the second cast never started", 120)
         listed = sh("gdbus call --session --dest org.freedesktop.impl.portal.desktop.hecate "
                     "--object-path /moe/haiiro/hecate/Crossroads --method moe.haiiro.hecate.ScreenCasts1.List")
         print(listed)
@@ -591,6 +604,7 @@ pkgs.testers.runNixOSTest {
         shot("casting-bar")
         finish("cast2")
         result("cast2", timeout=60)
+        stop("ticker")
 
     step("screencast", screencast)
 
@@ -600,10 +614,10 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         shot("shortcuts")
         keys("key", "y")
-        wait_for("grep -q 'EVENT bound' /tmp/t1-keys.out", "BindShortcuts never answered", 60)
+        wait_out("keys", "EVENT bound", "BindShortcuts never answered", 60)
         assert "EVENT response BindShortcuts 0" in events("keys"), events("keys")
         keys("chord", "ctrl+shift+m")
-        wait_for("grep -q 'Activated' /tmp/t1-keys.out", "the bound shortcut never fired", 30)
+        wait_out("keys", "Activated", "the bound shortcut never fired", 30)
         finish("keys")
 
     step("shortcuts", shortcuts)
@@ -662,12 +676,12 @@ pkgs.testers.runNixOSTest {
             keys("key", "y")
         except AssertionError:
             notes.append("input-capture: no dialog")
-        wait_for("grep -q 'EVENT enabled' /tmp/t1-ic.out", "InputCapture never enabled", 120)
+        wait_out("ic", "EVENT enabled", "InputCapture never enabled", 120)
         # the pointer at the left edge, then pushed through it
         keys("move", 5, 540)
         time.sleep(0.3)
         keys("rel", -20, 0)
-        wait_for("grep -q 'EVENT released' /tmp/t1-ic.out", "the barrier never activated the capture", 30)
+        wait_out("ic", "EVENT released", "the barrier never activated the capture", 30)
         finish("ic")
         r = result("ic", timeout=60)
         assert r["activated"] >= 1, r
@@ -723,7 +737,7 @@ pkgs.testers.runNixOSTest {
         assert r["files"] == [f"{HOME}/spells/candle.txt"], r
         # and back: GTK copies moon.txt, Satchel pastes it in Documents
         bg("copy", f"t1-gtk copy {HOME}/spells/moon.txt")
-        wait_for("grep -q copied /tmp/t1-copy.out", "the GTK app never copied", 60)
+        wait_out("copy", "copied", "the GTK app never copied", 60)
         focus(w)
         keys("type", "X")
         keys("type", "gD")
@@ -757,6 +771,18 @@ pkgs.testers.runNixOSTest {
 
     step("satchel-undo", satchel_undo)
 
+    def beside(win):
+        """`win` moved to headless-2, its geometry in global coordinates."""
+        focus(win)
+        sh("hecate msg action move_to_output right")
+        time.sleep(1)
+        win = next(x for x in windows() if x["id"] == win["id"])
+        assert win.get("output") == "headless-2", f"didn't move to headless-2: {win}"
+        ox = json.loads(sh("hecate msg --json outputs"))["headless-2"]["logical"]["x"]
+        if win["geometry"]["x"] < ox:
+            win = dict(win, geometry=dict(win["geometry"], x=win["geometry"]["x"] + ox))
+        return win
+
     def drag_and_drop():
         # Satchel in ~/dnd-out (one file) beside a GTK window that takes drops
         w = satchel.get("w") or app_window("satchel")
@@ -769,8 +795,9 @@ pkgs.testers.runNixOSTest {
         bg("drop", "t1-gtk drop")
         d = app_window("t1-drop")
         time.sleep(1.5)
+        # a click raises the window under it: Satchel would cover the drop window
+        d = beside(d)
         w = next(x for x in windows() if x["id"] == w["id"])
-        d = next(x for x in windows() if x["id"] == d["id"])
         print("satchel", w["geometry"], "drop", d["geometry"])
         g, dg = w["geometry"], d["geometry"]
         # the first row of Satchel's middle column (ratio 1:4:3, a 24 px header, 24 px rows)
@@ -791,8 +818,8 @@ pkgs.testers.runNixOSTest {
         bg("drag", f"t1-gtk drag {HOME}/Documents/dragin.txt")
         s = app_window("t1-drag")
         time.sleep(1.5)
+        s = beside(s)
         w = next(x for x in windows() if x["id"] == w["id"])
-        s = next(x for x in windows() if x["id"] == s["id"])
         g, sg = w["geometry"], s["geometry"]
         keys("drag", sg["x"] + sg["width"] / 2, sg["y"] + sg["height"] / 2, g["x"] + g["width"] * 0.3, g["y"] + g["height"] / 2)
         time.sleep(2)
@@ -814,7 +841,7 @@ pkgs.testers.runNixOSTest {
         sh("wl-copy 'second thing'")
         time.sleep(1)
         bg("secret", "t1-gtk secret hunter2-moonpie")
-        wait_for("grep -q copied /tmp/t1-secret.out", "the secret was never copied", 60)
+        wait_out("secret", "copied", "the secret was never copied", 60)
         time.sleep(2)
         assert clipboard() == "hunter2-moonpie", f"clipboard holds {clipboard()!r}"
         finish("secret")
@@ -994,6 +1021,8 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemd-run --unit t1-hostapd hostapd ${hostapdConf}")
         machine.succeed("systemd-run --unit t1-dnsmasq dnsmasq --no-daemon --port=0 --interface=wlan1 --bind-interfaces --dhcp-range=10.42.0.10,10.42.0.50,12h")
         machine.wait_until_succeeds("nmcli -t -f SSID dev wifi list --rescan yes | grep -q t1-coven", timeout=120)
+        sh("hecate-shell msg settings close 2>/dev/null; true")
+        wait_layer("settings", timeout=10, gone=True)
         t = time.monotonic()
         sh("hecate-shell msg settings open wi-fi")
         wait_layer("settings", timeout=30)
@@ -1009,6 +1038,17 @@ pkgs.testers.runNixOSTest {
         shot("ley-wifi-password")
         keys("type", WIFI_PASSWORD)
         keys("key", "enter")
+        # The shell runs in the user manager, outside the tty1 session, so polkit asks for
+        # NetworkManager's settings.modify.system: the shell's polkit agent, answered by keys.
+        try:
+            wait_layer("polkit", timeout=15)
+            time.sleep(1)
+            shot("ley-wifi-polkit")
+            keys("type", PASSWORD)
+            keys("key", "enter")
+            notes.append("ley-wifi: polkit asked (the shell runs outside the login session here)")
+        except AssertionError:
+            pass
         machine.wait_until_succeeds("nmcli -t -f GENERAL.STATE dev show wlan0 | grep -q '100 (connected)'", timeout=120)
         machine.wait_until_succeeds("nmcli -t -f ACTIVE,SSID dev wifi | grep -q '^yes:t1-coven'", timeout=30)
         shot("ley-wifi-joined")
@@ -1023,6 +1063,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("journalctl -u t1-bt-peer -o cat | grep -q 'peer ready'", timeout=60)
         peer = machine.succeed("busctl get-property org.bluez /org/bluez/hci1 org.bluez.Adapter1 Address").split('"')[1]
         print(f"peer {peer}")
+        sh("hecate-shell msg settings close 2>/dev/null; true")
+        wait_layer("settings", timeout=10, gone=True)
         sh("hecate-shell msg settings open bluetooth")
         wait_layer("settings", timeout=30)
         time.sleep(2)
@@ -1042,7 +1084,11 @@ pkgs.testers.runNixOSTest {
             keys("key", "y")
         except AssertionError:
             notes.append("bluetooth: paired without a prompt (just works)")
-        machine.wait_until_succeeds(f"busctl get-property org.bluez {dev} org.bluez.Device1 Paired | grep -q true", timeout=60)
+        try:
+            machine.wait_until_succeeds(f"busctl get-property org.bluez {dev} org.bluez.Device1 Paired | grep -q true", timeout=60)
+        except Exception as e:
+            log = machine.execute("journalctl -u bluetooth -u t1-bt-peer --no-pager -o cat | tail -25")[1]
+            raise AssertionError(f"not paired: {e}; bluetoothd: {log}")
         shot("ley-paired")
         sh("hecate-shell msg settings close")
 

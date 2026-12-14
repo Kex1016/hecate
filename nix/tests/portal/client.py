@@ -111,15 +111,18 @@ class Portal:
             raise RuntimeError(f"{member}: {r.error_name} {r.body}")
         return r
 
-    async def request(self, iface, member, sig, *body, timeout=300):
-        """A call whose last argument is the options: answered by a Request's Response."""
+    async def request(self, iface, member, sig, *body, timeout=300, opts_at=-1):
+        """A call answered by a Request's Response; its options are argument `opts_at`
+        (the last one, except in InputCapture.SetPointerBarriers)."""
         token = "t1_%d" % random.randrange(1 << 30)
-        options = dict(body[-1])
+        args = list(body)
+        options = dict(args[opts_at])
         options["handle_token"] = Variant("s", token)
+        args[opts_at] = options
         handle = f"{PATH}/request/{self.sender}/{token}"
         fut = asyncio.get_running_loop().create_future()
         self.waiting[handle] = fut
-        await self.call(iface, member, sig, *body[:-1], options)
+        await self.call(iface, member, sig, *args)
         code, results = await asyncio.wait_for(fut, timeout)
         say("EVENT response", member, code, json.dumps(results)[:400])
         return code, results
@@ -219,15 +222,21 @@ async def main():
             node = res["streams"][0][0]
             if frames:
                 g0 = time.monotonic()
-                cp = await asyncio.to_thread(subprocess.run, [
-                    "gst-launch-1.0", "pipewiresrc", f"fd={fd}", f"path={node}", "always-copy=true",
-                    f"num-buffers={frames}", "!", "videoconvert", "!", "video/x-raw,format=RGBx", "!",
-                    "identity", "silent=false", "!", "fakesink", "-v"],
-                    pass_fds=(fd,), capture_output=True, text=True, timeout=180)
-                out["gst_rc"] = cp.returncode
-                out["gst_err"] = cp.stderr[-400:]
+                try:
+                    cp = await asyncio.to_thread(subprocess.run, [
+                        "gst-launch-1.0", "pipewiresrc", f"fd={fd}", f"path={node}", "always-copy=true",
+                        f"num-buffers={frames}", "!", "videoconvert", "!", "video/x-raw,format=RGBx", "!",
+                        "identity", "silent=false", "!", "fakesink", "-v"],
+                        pass_fds=(fd,), capture_output=True, text=True, timeout=90)
+                    rc, gout, gerr = cp.returncode, cp.stdout, cp.stderr
+                except subprocess.TimeoutExpired as e:
+                    def text(b):
+                        return b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
+                    rc, gout, gerr = "timeout", text(e.stdout), text(e.stderr)
+                out["gst_rc"] = rc
+                out["gst_err"] = gerr[-400:]
                 # every buffer through identity prints one "chain" line
-                out["buffers"] = cp.stdout.count("chain")
+                out["buffers"] = gout.count("chain")
                 out["seconds"] = round(time.monotonic() - g0, 2)
             else:
                 say("EVENT casting", node)
@@ -278,7 +287,7 @@ async def main():
         w, h, x, y = zones["zones"][0]
         barriers = [{"barrier_id": Variant("u", 1), "position": Variant("(iiii)", [x, y, x, y + h - 1])}]
         code, res = await p.request("portal.InputCapture", "SetPointerBarriers", "oa{sv}aa{sv}u", session, {},
-                                    barriers, zones["zone_set"])
+                                    barriers, zones["zone_set"], opts_at=1)
         out["failed_barriers"] = res.get("failed_barriers")
         r = await p.call("portal.InputCapture", "ConnectToEIS", "oa{sv}", session, {})
         fd = r.unix_fds[0]
