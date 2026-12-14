@@ -1,0 +1,17 @@
+[package]
+name = "hecate-trash"
+description = "Putting a file in the freedesktop trash (home or per drive), with the folder checks the spec asks for; shared by Satchel and Scry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2"
+percent-encoding = "2"
+rustix = { version = "1", features = ["fs", "process"] }
+
+[dev-dependencies]
+tempfile = "3"

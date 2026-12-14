@@ -20,6 +20,8 @@ lofty = "0.26"
 # The app (src/main.rs, app/, gallery/, media/): keys in yazi's format, its settings, MPRIS and
 # the portals on the session bus.
 hecate-keys = { path = "../hecate-keys" }
+# the trash Satchel uses too (checks for planted trash folders)
+hecate-trash = { path = "../hecate-trash" }
 serde.workspace = true
 toml = "0.9"
 zbus = "5"

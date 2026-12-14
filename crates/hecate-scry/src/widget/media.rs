@@ -175,34 +175,76 @@ pub fn poster(root: &Path, size: thumbs::Size, path: &Path, render: Option<&Post
 pub fn ffmpegthumbnailer() -> Option<PosterFn> {
     let exe = find_in_path(OsStr::new("ffmpegthumbnailer"))?;
     Some(Arc::new(move |file: &Path, max: u32| {
-        let dir = tempdir()?;
-        let out = dir.join("poster.png");
-        let ok = std::process::Command::new(&exe)
-            .arg("-i")
-            .arg(file)
-            .arg("-o")
-            .arg(&out)
-            .args(["-s", &max.to_string(), "-c", "png", "-q", "8"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        let r = ok
-            .then(|| std::fs::read(&out).ok())
-            .flatten()
-            .and_then(|b| image::load_from_memory(&b).ok())
-            .map(|img| {
-                let rgba = img.into_rgba8();
-                Rendered {
-                    width: rgba.width(),
-                    height: rgba.height(),
-                    rgba: rgba.into_raw(),
-                }
-            });
-        let _ = std::fs::remove_dir_all(&dir);
-        r
+        thumbnail(&exe, file, &["-s", &max.to_string(), "-c", "png", "-q", "8"])
     }))
+}
+
+/// How long one `ffmpegthumbnailer` run may take before it is killed.
+pub const THUMBNAILER_DEADLINE: Duration = Duration::from_secs(10);
+
+/// A picture of the video `file` by `ffmpegthumbnailer` (`exe`) with `args` after its input and
+/// output. Blocks for at most [`THUMBNAILER_DEADLINE`]. Every caller in Scry (the poster, the
+/// app's seek preview) goes through here:
+/// - only a regular file is passed on (opened without blocking first, so a FIFO or device
+///   named `x.mp4` can't park the thread);
+/// - the picture goes to a fresh folder only the user can enter, removed afterwards;
+/// - a run that stalls is killed at the deadline.
+pub fn thumbnail(exe: &Path, file: &Path, args: &[&str]) -> Option<Rendered> {
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(file)
+            .ok()?;
+        if !f.metadata().ok()?.file_type().is_file() {
+            return None;
+        }
+    }
+    let dir = tempdir()?;
+    let out = dir.join("picture.png");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("-i")
+        .arg(file)
+        .arg("-o")
+        .arg(&out)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let r = run_until(cmd, THUMBNAILER_DEADLINE)
+        .then(|| std::fs::read(&out).ok())
+        .flatten()
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|img| {
+            let rgba = img.into_rgba8();
+            Rendered {
+                width: rgba.width(),
+                height: rgba.height(),
+                rgba: rgba.into_raw(),
+            }
+        });
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// Runs `cmd` and says whether it succeeded, killing it when it takes longer than `deadline`.
+fn run_until(mut cmd: std::process::Command, deadline: Duration) -> bool {
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let end = std::time::Instant::now() + deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 fn find_in_path(name: &OsStr) -> Option<PathBuf> {
@@ -222,7 +264,10 @@ fn tempdir() -> Option<PathBuf> {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir(&dir).ok()?;
+    // never an existing folder (one planted in /tmp under the same name is not used)
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&dir)
+        .ok()?;
     Some(dir)
 }
 
@@ -233,6 +278,32 @@ mod tests {
     use lofty::picture::{MimeType, Picture};
     use lofty::prelude::TagExt;
     use lofty::tag::{Tag, TagType};
+
+    // X4 #4: a stalled thumbnailer is killed at its deadline
+    #[test]
+    fn a_run_that_stalls_is_killed_at_its_deadline() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let t = std::time::Instant::now();
+        assert!(!run_until(cmd, Duration::from_millis(200)));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let mut ok = std::process::Command::new("sleep");
+        ok.arg("0");
+        assert!(run_until(ok, Duration::from_secs(5)));
+    }
+
+    // a FIFO named like a video is never handed to the thumbnailer (it would block opening it)
+    #[test]
+    fn a_fifo_is_not_thumbnailed() {
+        let d = tempfile::tempdir().unwrap();
+        let fifo = d.path().join("x.mp4");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let t = std::time::Instant::now();
+        // `sleep` as the "thumbnailer": it would stall to the deadline if it were started
+        assert!(thumbnail(Path::new("sleep"), &fifo, &[]).is_none());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 
     /// A short silent WAV.
     fn wav(path: &Path) {

@@ -2,181 +2,39 @@
 //! the file manager. Small on purpose: the file manager is Satchel; Scry only needs the
 //! gallery's keys (plan part 10d).
 //!
-//! - **Trash** follows the freedesktop trash spec like Satchel's: a file on the home
-//!   filesystem goes to `$XDG_DATA_HOME/Trash`, one on another mount to that mount's
-//!   `.Trash/<uid>` (when the admin made a sticky one) or `.Trash-<uid>`. Trashing is always a
-//!   rename; when it can't be (no trash on that drive), it fails and says to use Satchel.
+//! - **Trash** is Satchel's (`hecate-trash`): a file on the home filesystem goes to
+//!   `$XDG_DATA_HOME/Trash`, one on another drive to that drive's `.Trash/<uid>` (when the
+//!   admin made a sticky one) or `.Trash-<uid>`, and a trash folder that is a link or someone
+//!   else's is refused. Trashing is always a rename; when it can't be (no trash on that drive),
+//!   it fails and says to use Satchel.
 //! - **Rename** never replaces (`renameat2(RENAME_NOREPLACE)`).
 //! - **Open with** asks the OpenURI portal with `ask` set, which shows Crossroads' app chooser.
 //! - **Show in files** is `org.freedesktop.FileManager1.ShowItems` (Satchel, or Dolphin).
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-
-fn uid() -> u32 {
-    unsafe { libc::getuid() }
-}
-
-/// `$XDG_DATA_HOME/Trash`.
-pub fn home_trash() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-    data.join("Trash")
-}
-
-/// The top folder of the filesystem `path` is on.
-fn mount_top(path: &Path) -> Option<PathBuf> {
-    let dev = fs::symlink_metadata(path).ok()?.dev();
-    let mut top = path.to_path_buf();
-    while let Some(parent) = top.parent() {
-        match fs::metadata(parent) {
-            Ok(m) if m.dev() == dev => top = parent.to_path_buf(),
-            _ => break,
-        }
-    }
-    Some(top)
-}
-
-fn ensure_dir(dir: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
-}
-
-/// The trash a file goes to, and the top it is relative to (a per-mount trash).
-fn trash_for(path: &Path, home: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let file_dev = fs::symlink_metadata(path).map_err(|e| e.to_string())?.dev();
-    // The home trash's filesystem: the trash itself, else the nearest folder that exists.
-    let mut probe = home.to_path_buf();
-    let home_dev = loop {
-        if let Ok(m) = fs::metadata(&probe) {
-            break Some(m.dev());
-        }
-        if !probe.pop() {
-            break None;
-        }
-    };
-    if home_dev == Some(file_dev) {
-        return Ok((home.to_path_buf(), None));
-    }
-    let top = mount_top(path).ok_or("no mount top")?;
-    let admin = top.join(".Trash");
-    if let Ok(m) = fs::symlink_metadata(&admin)
-        && m.is_dir()
-        && m.permissions().mode() & 0o1000 != 0
-    {
-        let mine = admin.join(uid().to_string());
-        if ensure_dir(&mine).is_ok() {
-            return Ok((mine, Some(top)));
-        }
-    }
-    Ok((top.join(format!(".Trash-{}", uid())), Some(top)))
-}
-
-/// Percent-encode a path for `Path=` (everything but unreserved characters and `/`).
-fn encode(p: &Path) -> String {
-    let mut out = String::new();
-    for &b in p.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn now_local() -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
-}
 
 /// Move `path` to the trash. Returns where it went.
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
-    trash_with(path, &home_trash())
+    said(hecate_trash::trash(path))
 }
 
-fn trash_with(path: &Path, home: &Path) -> Result<PathBuf, String> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().map_err(|e| e.to_string())?.join(path)
-    };
-    let (dir, top) = trash_for(&path, home)?;
-    let files = dir.join("files");
-    let info = dir.join("info");
-    ensure_dir(&files)
-        .and_then(|_| ensure_dir(&info))
-        .map_err(|e| format!("this drive has no trash ({e}); Satchel can delete it for good"))?;
-    let shown = match &top {
-        Some(t) => path.strip_prefix(t).unwrap_or(&path).to_path_buf(),
-        None => path.clone(),
-    };
-    let text = format!(
-        "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        encode(&shown),
-        now_local()
-    );
-    let base = path.file_name().ok_or("no name")?.to_os_string();
-    for n in 1..10_000u32 {
-        let name = if n == 1 {
-            base.clone()
-        } else {
-            let mut s = base.clone();
-            s.push(format!(".{n}"));
-            s
-        };
-        let mut info_name = name.clone();
-        info_name.push(".trashinfo");
-        let info_file = info.join(&info_name);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&info_file)
-        {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(text.as_bytes()) {
-                    let _ = fs::remove_file(&info_file);
-                    return Err(e.to_string());
-                }
-                let target = files.join(&name);
-                if target.symlink_metadata().is_ok() {
-                    let _ = fs::remove_file(&info_file);
-                    continue;
-                }
-                return match fs::rename(&path, &target) {
-                    Ok(()) => Ok(target),
-                    Err(e) => {
-                        let _ = fs::remove_file(&info_file);
-                        Err(match e.raw_os_error() {
-                            Some(libc::EXDEV) => {
-                                "it's on another drive than its trash; Satchel can delete it".into()
-                            }
-                            _ => e.to_string(),
-                        })
-                    }
-                };
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
+fn said(r: hecate_trash::Result<hecate_trash::Trashed>) -> Result<PathBuf, String> {
+    use hecate_trash::Error;
+    match r {
+        Ok(t) => Ok(t.file()),
+        Err(Error::NoTrash(_)) => Err("this drive has no trash; Satchel can delete it for good".into()),
+        Err(Error::OtherFilesystem(_)) => {
+            Err("it's on another drive than its trash; Satchel can delete it".into())
         }
+        Err(Error::NotOurs(p)) => Err(format!(
+            "{} isn't a trash folder of yours, so nothing was moved",
+            p.display()
+        )),
+        Err(e) => Err(e.to_string()),
     }
-    Err("too many files of that name in the trash".into())
 }
 
 /// Whether `name` is a plain file name (no `/`, not `.` or `..`, not empty).
@@ -194,31 +52,10 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     if to == path {
         return Ok(to);
     }
-    let from_c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let r = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from_c.as_ptr(),
-            libc::AT_FDCWD,
-            to_c.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if r == 0 {
-        return Ok(to);
-    }
-    let e = std::io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EEXIST) => Err(format!("{name} is already there")),
-        // Filesystems without RENAME_NOREPLACE: check, then rename.
-        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
-            if to.symlink_metadata().is_ok() {
-                return Err(format!("{name} is already there"));
-            }
-            fs::rename(path, &to).map(|_| to).map_err(|e| e.to_string())
-        }
-        _ => Err(e.to_string()),
+    match hecate_trash::rename_noreplace(path, &to) {
+        Ok(()) => Ok(to),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("{name} is already there")),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -232,7 +69,7 @@ pub fn paths_text(paths: &[PathBuf]) -> String {
 }
 
 fn file_uri(p: &Path) -> String {
-    format!("file://{}", encode(p))
+    format!("file://{}", hecate_trash::encode(p))
 }
 
 /// Ask the OpenURI portal which app opens `path` (its chooser shows). Blocks.
@@ -346,6 +183,10 @@ pub fn yours(path: &Path) -> Vec<(&'static str, String)> {
 mod tests {
     use super::*;
 
+    fn trash_with(path: &Path, home: &Path) -> Result<PathBuf, String> {
+        said(hecate_trash::trash_in(path, home, hecate_trash::device_top))
+    }
+
     #[test]
     fn trash_writes_the_info_file_first_and_never_overwrites() {
         let d = tempfile::tempdir().unwrap();
@@ -364,6 +205,24 @@ mod tests {
         assert_eq!(went, home.join("files/a b%.png.2"));
         assert_eq!(fs::read(home.join("files/a b%.png")).unwrap(), b"one");
         assert!(home.join("info/a b%.png.2.trashinfo").exists());
+    }
+
+    // X4 #2: a trash folder planted as a link is refused, and the file stays where it was
+    #[test]
+    fn a_planted_trash_link_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = d.path().join("someone-else");
+        fs::create_dir_all(elsewhere.join("files")).unwrap();
+        fs::create_dir_all(elsewhere.join("info")).unwrap();
+        fs::create_dir_all(d.path().join("data")).unwrap();
+        let home = d.path().join("data/Trash");
+        std::os::unix::fs::symlink(&elsewhere, &home).unwrap();
+        let pic = d.path().join("secret.jpg");
+        fs::write(&pic, b"x").unwrap();
+        let said = trash_with(&pic, &home).unwrap_err();
+        assert!(said.contains("isn't a trash folder of yours"), "{said}");
+        assert!(pic.exists());
+        assert_eq!(fs::read_dir(elsewhere.join("files")).unwrap().count(), 0);
     }
 
     #[test]

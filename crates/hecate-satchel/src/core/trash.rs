@@ -11,14 +11,15 @@
 //! info files without a file and files without an info file, as the spec says.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, percent_encode};
+pub use hecate_trash::home_trash;
+use hecate_trash::{PATH, uid};
+use percent_encoding::{percent_decode, percent_encode};
 
 use crate::core::ops::fault::Point;
 use crate::core::ops::{Ctx, rename_noreplace};
@@ -27,24 +28,25 @@ use crate::core::vfs::{
     Backend, Cancel, Caps, Entry, Error, Extra, IoContext, Loc, Op, Result, WatchMode, list_local,
 };
 
-const PATH: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'/')
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
-
-fn uid() -> u32 {
-    rustix::process::getuid().as_raw()
-}
-
-/// `$XDG_DATA_HOME/Trash`.
-pub fn home_trash() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-    data.join("Trash")
+/// Putting things in the trash is `hecate-trash`'s (shared with Scry); its errors in ours.
+impl From<hecate_trash::Error> for Error {
+    fn from(e: hecate_trash::Error) -> Self {
+        use hecate_trash::Error as T;
+        match e {
+            T::Io { step, path, source } => {
+                let op = match step {
+                    hecate_trash::Step::Stat => Op::Stat,
+                    _ => Op::Trash,
+                };
+                Error::io(op, path, source)
+            }
+            T::NotOurs(p) => Error::unsupported(p, "the trash folder isn't a folder of ours"),
+            T::NoTrash(p) => Error::unsupported(p, "this drive has no trash we can use"),
+            T::NoMount(p) => Error::unsupported(p, "no mount found for it"),
+            T::Root(p) => Error::unsupported(p, "can't trash a root"),
+            T::OtherFilesystem(p) => Error::unsupported(p, "it can't be trashed here (another filesystem)"),
+        }
+    }
 }
 
 /// Where trashing put something: enough to restore it.
@@ -85,129 +87,19 @@ pub struct TrashEntry {
     pub deleted: String,
 }
 
-/// Makes `dir` (and its `files`, `info`) if missing; refuses symlinks and other users' folders.
-fn ensure_trash_dir(dir: &Path) -> Result<()> {
-    for d in [dir.to_path_buf(), dir.join("files"), dir.join("info")] {
-        match fs::symlink_metadata(&d) {
-            Ok(m) if m.is_dir() && !m.file_type().is_symlink() && m.uid() == uid() => {}
-            Ok(_) => return Err(Error::unsupported(&d, "the trash folder isn't a folder of ours")),
-            Err(_) => {
-                fs::create_dir(&d).ctx(Op::Trash, &d)?;
-                fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).ctx(Op::Trash, &d)?;
-            }
-        }
-    }
-    Ok(())
+/// The trash for `path`, opened and checked (links and other users' folders refused; what is
+/// checked is what is written to), with the drive top its paths are written against.
+fn trash_for(path: &Path) -> Result<hecate_trash::Trash> {
+    Ok(hecate_trash::Trash::for_path(path, &home_trash(), |p| {
+        Mounts::current().mount_for(p).map(|m| m.point.clone())
+    })?)
 }
 
-/// The trash folder for `path`, made if needed, and the top folder relative paths are written
-/// against (`None` for the home trash: absolute paths).
-fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
-    let home = home_trash();
-    let meta = fs::symlink_metadata(path).ctx(Op::Stat, path)?;
-    // The data folder may not exist yet (a fresh account): its nearest existing folder tells the
-    // file system, and the home trash is made with it, as the spec asks.
-    let data = home.parent().unwrap_or(&home);
-    let home_dev = data
-        .ancestors()
-        .find_map(|a| fs::metadata(a).ok())
-        .map(|m| m.dev());
-    if home_dev == Some(meta.dev()) {
-        if fs::symlink_metadata(data).is_err() {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(data)
-                .ctx(Op::Trash, data)?;
-        }
-        ensure_trash_dir(&home)?;
-        return Ok((home, None));
-    }
-    let mounts = Mounts::current();
-    let top = mounts
-        .mount_for(path)
-        .map(|m| m.point.clone())
-        .ok_or_else(|| Error::unsupported(path, "no mount found for it"))?;
-    let dir = topdir_trash(&top, path)?;
-    Ok((dir, Some(top)))
-}
-
-/// The trash folder on the drive whose top folder is `top`: `$top/.Trash/$uid` when `.Trash` is a
-/// real sticky folder (never a symlink), else `$top/.Trash-$uid`. Made if needed.
-fn topdir_trash(top: &Path, path: &Path) -> Result<PathBuf> {
-    let admin = top.join(".Trash");
-    if let Ok(m) = fs::symlink_metadata(&admin)
-        && m.is_dir()
-        && !m.file_type().is_symlink()
-        && m.mode() & 0o1000 != 0
-    {
-        let dir = admin.join(uid().to_string());
-        if ensure_trash_dir(&dir).is_ok() {
-            return Ok(dir);
-        }
-    }
-    let dir = top.join(format!(".Trash-{}", uid()));
-    ensure_trash_dir(&dir).map_err(|e| match e.kind() {
-        crate::core::vfs::ErrorKind::ReadOnly | crate::core::vfs::ErrorKind::PermissionDenied => {
-            Error::unsupported(path, "this drive has no trash we can use")
-        }
-        _ => e,
-    })?;
-    Ok(dir)
-}
-
-/// `YYYY-MM-DDThh:mm:ss` in local time.
-fn now_local() -> String {
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as libc::time_t)
-        .unwrap_or(0);
-    // SAFETY: localtime_r writes only into `tm`, which outlives the call.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
-    if !ok {
-        return "1970-01-01T00:00:00".into();
-    }
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
-}
-
-/// The first free `name`, `name.2`, `name.3`, ... in the trash, reserved by creating its info
-/// file with `O_EXCL`.
-fn reserve(dir: &Path, base: &OsStr, info_text: &str) -> Result<(OsString, PathBuf)> {
-    for n in 1u64.. {
-        let mut name = base.to_os_string();
-        if n > 1 {
-            name.push(format!(".{n}"));
-        }
-        if fs::symlink_metadata(dir.join("files").join(&name)).is_ok() {
-            continue;
-        }
-        let mut info_name = name.clone();
-        info_name.push(".trashinfo");
-        let info = dir.join("info").join(info_name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&info)
-        {
-            Ok(mut f) => {
-                f.write_all(info_text.as_bytes()).ctx(Op::Trash, &info)?;
-                return Ok((name, info));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Error::io(Op::Trash, &info, e)),
-        }
-    }
-    unreachable!()
+/// The trash on the drive whose top folder is `top`, trusting a sticky `.Trash` of the test
+/// user's own as root's.
+#[cfg(test)]
+fn topdir_trash(top: &Path, path: &Path) -> Result<hecate_trash::Trash> {
+    Ok(hecate_trash::Trash::on_drive_with_admin(top, path, uid())?)
 }
 
 /// Moves `path` to its trash. A symlink is trashed itself, never what it points at.
@@ -218,63 +110,33 @@ pub fn trash(ctx: &Ctx, path: &Path) -> Result<Trashed> {
     } else {
         std::env::current_dir().ctx(Op::Trash, path)?.join(path)
     };
-    let (dir, top) = trash_for(&path)?;
-    trash_into(ctx, path, dir, top)
+    let to = trash_for(&path)?;
+    trash_into(ctx, path, to)
 }
 
-/// Moves the absolute `path` into the trash folder `dir`; `top` is the drive's top folder the
-/// info file's Path is written against (`None`: absolute).
-fn trash_into(ctx: &Ctx, path: PathBuf, dir: PathBuf, top: Option<PathBuf>) -> Result<Trashed> {
-    let base = path
-        .file_name()
-        .ok_or_else(|| Error::unsupported(&path, "can't trash a root"))?;
-    let written = match &top {
-        Some(top) => path.strip_prefix(top).unwrap_or(&path).to_path_buf(),
-        None => path.clone(),
-    };
-    let text = format!(
-        "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        percent_encode(written.as_os_str().as_bytes(), PATH),
-        now_local()
-    );
-    let (name, info) = reserve(&dir, base, &text)?;
-    let target = dir.join("files").join(&name);
-    let moved = ctx
-        .fault(Point::Rename, &path)
-        .and_then(|()| rename_noreplace(&path, &target));
-    if let Err(e) = moved {
-        let _ = fs::remove_file(&info);
-        return Err(match e.raw_os_error() {
-            Some(libc::EXDEV) => Error::unsupported(&path, "it can't be trashed here (another filesystem)"),
-            _ => e,
-        });
-    }
+/// Moves the absolute `path` into the open trash `to`.
+fn trash_into(ctx: &Ctx, path: PathBuf, to: hecate_trash::Trash) -> Result<Trashed> {
+    let name = to.put(&path, |from| ctx.fault(Point::Rename, from))?;
+    let target = to.path.join("files").join(&name);
     ctx.progress.add_file();
     if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
-        record_dir_size(&dir, &name, &info, &target);
+        record_dir_size(&to, &name, &target);
     }
     Ok(Trashed {
-        trash_dir: dir,
+        trash_dir: to.path,
         name,
         original: path,
     })
 }
 
 /// The spec's `directorysizes` cache, so a trash listing can show folder sizes without a walk.
-fn record_dir_size(dir: &Path, name: &OsStr, info: &Path, target: &Path) {
+fn record_dir_size(to: &hecate_trash::Trash, name: &OsStr, target: &Path) {
     let size = crate::core::ops::measure(&Ctx::new(), &[target.to_path_buf()])
         .map(|(_, b)| b)
         .unwrap_or(0);
-    let mtime = fs::metadata(info).map(|m| m.mtime()).unwrap_or(0);
+    let mtime = to.info_mtime(name).unwrap_or(0);
     let line = format!("{size} {mtime} {}\n", percent_encode(name.as_bytes(), PATH));
-    if let Ok(mut f) = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(dir.join("directorysizes"))
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
+    let _ = to.append("directorysizes", line.as_bytes());
 }
 
 fn forget_dir_size(dir: &Path, name: &OsStr) {
@@ -550,6 +412,7 @@ pub fn watch_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
     use std::sync::Mutex;
 
     /// Tests that change `XDG_DATA_HOME` take this lock (the environment is per process).
@@ -679,8 +542,9 @@ pub(crate) mod tests {
             let p = top.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, rel).unwrap();
-            let dir = topdir_trash(top, &p).unwrap();
-            let t = trash_into(&ctx, p.clone(), dir.clone(), Some(top.to_path_buf())).unwrap();
+            let to = topdir_trash(top, &p).unwrap();
+            let dir = to.path.clone();
+            let t = trash_into(&ctx, p.clone(), to).unwrap();
             assert!(!p.exists());
             let info = fs::read_to_string(t.info()).unwrap();
             assert!(
