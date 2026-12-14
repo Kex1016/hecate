@@ -22,7 +22,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -178,6 +178,8 @@ pub struct Trash {
     dir: OwnedFd,
     files: OwnedFd,
     info: OwnedFd,
+    /// The drive's top folder, for restoring beneath it; `None` for the home trash.
+    top_fd: Option<OwnedFd>,
 }
 
 const DIR_FLAGS: OFlags = OFlags::DIRECTORY
@@ -194,12 +196,14 @@ fn errno(step: Step, path: &Path) -> impl FnOnce(rustix::io::Errno) -> Error {
     }
 }
 
-/// Opens the folder `name` in `parent` (made 0700 if missing) without following a link, and
-/// checks it is a folder owned by `owner`. `shown` is its path, for errors.
-fn open_owned(parent: BorrowedFd<'_>, name: &OsStr, owner: u32, shown: &Path) -> Result<OwnedFd> {
-    match fs::mkdirat(parent, name, Mode::RWXU) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(e) => return Err(errno(Step::Make, shown)(e)),
+/// Opens the folder `name` in `parent` (made 0700 if missing and `make`) without following a
+/// link, and checks it is a folder owned by `owner`. `shown` is its path, for errors.
+fn open_owned(parent: BorrowedFd<'_>, name: &OsStr, owner: u32, shown: &Path, make: bool) -> Result<OwnedFd> {
+    if make {
+        match fs::mkdirat(parent, name, Mode::RWXU) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(errno(Step::Make, shown)(e)),
+        }
     }
     let fd = match fs::openat(parent, name, DIR_FLAGS, Mode::empty()) {
         Ok(fd) => fd,
@@ -220,16 +224,27 @@ impl Trash {
     /// The trash folder `name` in the open folder `parent` (shown as `path`), with its `files`
     /// and `info`, made if missing and checked to be the user's.
     fn open_in(parent: BorrowedFd<'_>, name: &OsStr, path: PathBuf, top: Option<PathBuf>) -> Result<Self> {
+        Trash::open_at(parent, name, path, top, true)
+    }
+
+    fn open_at(
+        parent: BorrowedFd<'_>,
+        name: &OsStr,
+        path: PathBuf,
+        top: Option<PathBuf>,
+        make: bool,
+    ) -> Result<Self> {
         let me = uid();
-        let dir = open_owned(parent, name, me, &path)?;
-        let files = open_owned(dir.as_fd(), OsStr::new("files"), me, &path.join("files"))?;
-        let info = open_owned(dir.as_fd(), OsStr::new("info"), me, &path.join("info"))?;
+        let dir = open_owned(parent, name, me, &path, make)?;
+        let files = open_owned(dir.as_fd(), OsStr::new("files"), me, &path.join("files"), make)?;
+        let info = open_owned(dir.as_fd(), OsStr::new("info"), me, &path.join("info"), make)?;
         Ok(Trash {
             path,
             top,
             dir,
             files,
             info,
+            top_fd: None,
         })
     }
 
@@ -300,13 +315,14 @@ impl Trash {
             && fs::FileType::from_raw_mode(st.st_mode) == fs::FileType::Directory
             && st.st_mode & 0o1000 != 0
             && st.st_uid == admin
-            && let Ok(t) = Trash::open_in(
+            && let Ok(mut t) = Trash::open_in(
                 admin_fd.as_fd(),
                 OsStr::new(&me),
                 top.join(".Trash").join(&me),
                 Some(top.to_path_buf()),
             )
         {
+            t.top_fd = Some(top_fd);
             return Ok(t);
         }
         let name = format!(".Trash-{me}");
@@ -316,6 +332,10 @@ impl Trash {
             top.join(&name),
             Some(top.to_path_buf()),
         )
+        .map(|mut t| {
+            t.top_fd = Some(top_fd);
+            t
+        })
         .map_err(|e| {
             if e.refused() {
                 Error::NoTrash(path.to_path_buf())
@@ -408,6 +428,417 @@ impl Trash {
             Mode::RUSR | Mode::WUSR,
         )?;
         std::fs::File::from(fd).write_all(bytes)
+    }
+}
+
+/// One item in a trash, as its info file says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The name under `files/` (and `info/<name>.trashinfo`).
+    pub name: OsString,
+    /// Where it came from: absolute for the home trash; for a drive's trash, the drive top
+    /// joined with the relative `Path=` (only those are taken, see [`parse_info`]).
+    pub original: PathBuf,
+    /// `DeletionDate`, as written (`2026-12-12T15:30:00`, local time).
+    pub deleted: String,
+}
+
+/// An info file bigger than this isn't one.
+const INFO_MAX: u64 = 64 << 10;
+
+/// Reads `Path=` and `DeletionDate=` from an info file. With `top` (a drive's trash), only a
+/// relative path of plain names is taken, as the spec writes it, and joined to `top`: an
+/// absolute path, `..`, `.` or an empty name could send a restore anywhere, so the item is
+/// refused (`None`). Without `top` (the home trash), the path must be absolute.
+pub fn parse_info(text: &[u8], top: Option<&Path>) -> Option<(PathBuf, String)> {
+    let mut path = None;
+    let mut date = String::new();
+    let mut in_section = false;
+    for line in text.split(|&b| b == b'\n') {
+        let line = line.trim_ascii();
+        if line.starts_with(b"[") {
+            in_section = line == b"[Trash Info]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix(b"Path=") {
+            let bytes: Vec<u8> = percent_encoding::percent_decode(v).collect();
+            path = Some(PathBuf::from(OsString::from_vec(bytes)));
+        } else if let Some(v) = line.strip_prefix(b"DeletionDate=") {
+            date = String::from_utf8_lossy(v).into_owned();
+        }
+    }
+    let p = path?;
+    let p = match top {
+        Some(top) => top.join(plain_relative(&p)?),
+        None if p.is_absolute() => p,
+        None => return None,
+    };
+    Some((p, date))
+}
+
+/// `p` when it is relative and made of plain names only (no `..`, `.`, empty names or NUL).
+fn plain_relative(p: &Path) -> Option<&Path> {
+    let bytes = p.as_os_str().as_bytes();
+    if bytes.is_empty() || bytes.contains(&0) || p.is_absolute() {
+        return None;
+    }
+    bytes
+        .split(|&b| b == b'/')
+        .all(|c| !c.is_empty() && c != b"." && c != b"..")
+        .then_some(p)
+}
+
+/// The names in the open folder `dir` (not `.` and `..`).
+fn names_in(dir: BorrowedFd<'_>) -> io::Result<Vec<OsString>> {
+    let mut out = Vec::new();
+    let mut rd = fs::Dir::read_from(dir)?;
+    while let Some(e) = rd.read() {
+        let e = e?;
+        let n = e.file_name().to_bytes();
+        if n != b"." && n != b".." {
+            out.push(OsStr::from_bytes(n).to_os_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Opens `path` as a folder, by path (a home data folder or a drive's mount point: the user's
+/// own, or root's), for the folders below it to be opened from.
+fn open_root(path: &Path) -> Result<OwnedFd> {
+    fs::open(
+        path,
+        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(errno(Step::Stat, path))
+}
+
+fn missing(e: &Error) -> bool {
+    e.raw_os_error() == Some(libc::ENOENT)
+}
+
+impl Trash {
+    /// The home trash `home` when it exists (never made), checked like [`Trash::home`].
+    pub fn existing_home(home: &Path) -> Result<Option<Self>> {
+        let data = home.parent().unwrap_or(home);
+        let name = home
+            .file_name()
+            .ok_or_else(|| Error::NoTrash(home.to_path_buf()))?;
+        let parent = match open_root(data) {
+            Ok(fd) => fd,
+            Err(e) if missing(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        match Trash::open_at(parent.as_fd(), name, home.to_path_buf(), None, false) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if missing(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The trash folders of ours that already exist on the drive whose top folder is `top`
+    /// (none is made): `$top/.Trash/$uid` when `.Trash` is a real sticky folder owned by root,
+    /// and `$top/.Trash-$uid`. Each is checked like a trash that is written to (a real folder
+    /// with real `files` and `info`, all the user's, none a link); one that fails the check is
+    /// left out, so nothing on it is listed, restored or deleted. On a drive someone else
+    /// formatted the owners are theirs to choose: the checks that hold there are that no link
+    /// is followed and that everything after goes through these descriptors.
+    pub fn existing_on_drive(top: &Path) -> Vec<Self> {
+        Trash::existing_on_drive_with_admin(top, 0)
+    }
+
+    /// [`Trash::existing_on_drive`] trusting a `.Trash` owned by `admin` (tests).
+    #[doc(hidden)]
+    pub fn existing_on_drive_with_admin(top: &Path, admin: u32) -> Vec<Self> {
+        let me = uid().to_string();
+        let mut out = Vec::new();
+        if let Ok(Some(t)) = Trash::existing_in(top, &top.join(".Trash").join(&me), admin) {
+            out.push(t);
+        }
+        if let Ok(Some(t)) = Trash::existing_in(top, &top.join(format!(".Trash-{me}")), admin) {
+            out.push(t);
+        }
+        out
+    }
+
+    /// Opens again, checked and never made, the trash folder `dir` that a listing (or trashing)
+    /// gave: the home trash `home`, `<top>/.Trash-$uid` or `<top>/.Trash/$uid`. Any other path is
+    /// refused. `Ok(None)` when it is gone.
+    pub fn existing(dir: &Path, home: &Path) -> Result<Option<Self>> {
+        Trash::existing_with_admin(dir, home, 0)
+    }
+
+    /// [`Trash::existing`] trusting a `.Trash` owned by `admin` (tests).
+    #[doc(hidden)]
+    pub fn existing_with_admin(dir: &Path, home: &Path, admin: u32) -> Result<Option<Self>> {
+        if dir == home {
+            return Trash::existing_home(home);
+        }
+        let me = uid().to_string();
+        let name = dir.file_name().map(OsStr::as_bytes);
+        let parent = dir.parent();
+        let top = if name == Some(format!(".Trash-{me}").as_bytes()) {
+            parent
+        } else if name == Some(me.as_bytes())
+            && parent.and_then(Path::file_name) == Some(OsStr::new(".Trash"))
+        {
+            parent.and_then(Path::parent)
+        } else {
+            None
+        };
+        let top = top.ok_or_else(|| Error::NotOurs(dir.to_path_buf()))?;
+        Trash::existing_in(top, dir, admin)
+    }
+
+    /// `dir` (`<top>/.Trash-$uid` or `<top>/.Trash/$uid`), opened from `top` without following
+    /// a link and checked; `.Trash` only when root's (`admin`'s) and sticky.
+    fn existing_in(top: &Path, dir: &Path, admin: u32) -> Result<Option<Self>> {
+        let top_fd = match open_root(top) {
+            Ok(fd) => fd,
+            Err(e) if missing(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let rel = dir
+            .strip_prefix(top)
+            .map_err(|_| Error::NotOurs(dir.to_path_buf()))?;
+        let mut comps: Vec<&OsStr> = rel.iter().collect();
+        let name = comps.pop().ok_or_else(|| Error::NotOurs(dir.to_path_buf()))?;
+        let opened = match comps.as_slice() {
+            [] => Trash::open_at(
+                top_fd.as_fd(),
+                name,
+                dir.to_path_buf(),
+                Some(top.to_path_buf()),
+                false,
+            ),
+            [admin_dir] if *admin_dir == ".Trash" => {
+                let shown = top.join(".Trash");
+                let fd = match fs::openat(&top_fd, ".Trash", DIR_FLAGS, Mode::empty()) {
+                    Ok(fd) => fd,
+                    Err(rustix::io::Errno::NOENT) => return Ok(None),
+                    Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                        return Err(Error::NotOurs(shown));
+                    }
+                    Err(e) => return Err(errno(Step::Stat, &shown)(e)),
+                };
+                let st = fs::fstat(&fd).map_err(errno(Step::Stat, &shown))?;
+                if st.st_mode & 0o1000 == 0 || st.st_uid != admin {
+                    return Err(Error::NotOurs(shown));
+                }
+                Trash::open_at(
+                    fd.as_fd(),
+                    name,
+                    dir.to_path_buf(),
+                    Some(top.to_path_buf()),
+                    false,
+                )
+            }
+            _ => return Err(Error::NotOurs(dir.to_path_buf())),
+        };
+        match opened {
+            Ok(mut t) => {
+                t.top_fd = Some(top_fd);
+                Ok(Some(t))
+            }
+            Err(e) if missing(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The items in this trash: every info file (a regular file, read without following a link,
+    /// at most 64 KiB) whose file is in `files/` and whose `Path=` is taken ([`parse_info`]).
+    pub fn items(&self) -> Vec<Item> {
+        let Ok(names) = names_in(self.info.as_fd()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for info_name in names {
+            let Some(name) = info_name.as_bytes().strip_suffix(b".trashinfo") else {
+                continue;
+            };
+            let name = OsStr::from_bytes(name).to_os_string();
+            if name.is_empty()
+                || fs::statat(&self.files, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW).is_err()
+            {
+                continue; // an info file without its file
+            }
+            let Some(text) = self.read_info(&info_name) else {
+                continue;
+            };
+            if let Some((original, deleted)) = parse_info(&text, self.top.as_deref()) {
+                out.push(Item {
+                    name,
+                    original,
+                    deleted,
+                });
+            }
+        }
+        out
+    }
+
+    fn read_info(&self, info_name: &OsStr) -> Option<Vec<u8>> {
+        let fd = fs::openat(
+            &self.info,
+            info_name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        let st = fs::fstat(&fd).ok()?;
+        if fs::FileType::from_raw_mode(st.st_mode) != fs::FileType::RegularFile
+            || st.st_size as u64 > INFO_MAX
+        {
+            return None;
+        }
+        let mut text = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(std::fs::File::from(fd), INFO_MAX), &mut text).ok()?;
+        Some(text)
+    }
+
+    /// The open `files` folder: remove items from it (`unlinkat`, and a walk from it for a
+    /// folder), never through its path.
+    pub fn files_fd(&self) -> BorrowedFd<'_> {
+        self.files.as_fd()
+    }
+
+    /// The open `info` folder.
+    pub fn info_fd(&self) -> BorrowedFd<'_> {
+        self.info.as_fd()
+    }
+
+    /// The names in `files/` and in `info/`, for emptying.
+    pub fn all_names(&self) -> (Vec<OsString>, Vec<OsString>) {
+        (
+            names_in(self.files.as_fd()).unwrap_or_default(),
+            names_in(self.info.as_fd()).unwrap_or_default(),
+        )
+    }
+
+    /// Forgets `name` once its file is gone or restored: its info file and its
+    /// `directorysizes` line.
+    pub fn forget(&self, name: &OsStr) {
+        let mut info_name = name.to_os_string();
+        info_name.push(".trashinfo");
+        let _ = fs::unlinkat(&self.info, info_name.as_os_str(), AtFlags::empty());
+        self.forget_size(name);
+    }
+
+    /// Drops `name`'s line from `directorysizes`, rewritten in the trash folder's descriptor
+    /// (read and written without following a link, swapped in with `renameat`).
+    pub fn forget_size(&self, name: &OsStr) {
+        let Ok(fd) = fs::openat(
+            &self.dir,
+            "directorysizes",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        let Ok(st) = fs::fstat(&fd) else { return };
+        if fs::FileType::from_raw_mode(st.st_mode) != fs::FileType::RegularFile {
+            return;
+        }
+        let mut text = Vec::new();
+        if io::Read::read_to_end(&mut io::Read::take(std::fs::File::from(fd), 16 << 20), &mut text).is_err() {
+            return;
+        }
+        let encoded = percent_encode(name.as_bytes(), PATH).to_string();
+        let kept: Vec<&[u8]> = text
+            .split(|&b| b == b'\n')
+            .filter(|l| !l.is_empty() && l.splitn(3, |&b| b == b' ').nth(2) != Some(encoded.as_bytes()))
+            .collect();
+        let mut out = kept.join(&b'\n');
+        if !out.is_empty() {
+            out.push(b'\n');
+        }
+        let tmp = "directorysizes.new";
+        let _ = fs::unlinkat(&self.dir, tmp, AtFlags::empty());
+        let Ok(fd) = fs::openat(
+            &self.dir,
+            tmp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) else {
+            return;
+        };
+        if std::fs::File::from(fd).write_all(&out).is_ok() {
+            let _ = fs::renameat(&self.dir, tmp, &self.dir, "directorysizes");
+        } else {
+            let _ = fs::unlinkat(&self.dir, tmp, AtFlags::empty());
+        }
+    }
+
+    /// Removes `directorysizes` (emptying).
+    pub fn clear_sizes(&self) {
+        let _ = fs::unlinkat(&self.dir, "directorysizes", AtFlags::empty());
+    }
+
+    /// Moves `name` out of `files/` to the absolute `to`, never replacing anything there (the
+    /// home trash, or a place the user picked). Missing parent folders of `to` are made.
+    /// `EXDEV` comes back as it is: the caller copies (see [`Trash::file_through_fd`]).
+    pub fn restore_to(&self, name: &OsStr, to: &Path) -> io::Result<()> {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        rename_out(&self.files, name, fs::CWD, to.as_os_str())
+    }
+
+    /// Moves `name` out of this drive trash's `files/` to `rel` below the drive's top folder,
+    /// walking from the top's descriptor: every folder on the way is opened without following a
+    /// link (made if missing) and must stay on the drive, so a link planted on the drive can't
+    /// send the file elsewhere. `rel` must be plain names ([`parse_info`] gives only those).
+    /// Returns where it went.
+    pub fn restore_beneath(&self, name: &OsStr, rel: &Path) -> io::Result<PathBuf> {
+        let (Some(top), Some(top_fd)) = (&self.top, &self.top_fd) else {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        };
+        let rel = plain_relative(rel).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+        let dev = fs::fstat(top_fd)?.st_dev;
+        let mut comps: Vec<&OsStr> = rel.iter().collect();
+        let last = comps
+            .pop()
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+        let mut cur: Option<OwnedFd> = None;
+        for c in comps {
+            let parent = cur.as_ref().map_or(top_fd.as_fd(), |f| f.as_fd());
+            match fs::mkdirat(parent, c, Mode::from_raw_mode(0o777)) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+            let fd = fs::openat(parent, c, DIR_FLAGS, Mode::empty())?;
+            if fs::fstat(&fd)?.st_dev != dev {
+                return Err(io::Error::from_raw_os_error(libc::EXDEV));
+            }
+            cur = Some(fd);
+        }
+        let parent = cur.as_ref().map_or(top_fd.as_fd(), |f| f.as_fd());
+        rename_out(&self.files, name, parent, last)?;
+        Ok(top.join(rel))
+    }
+
+    /// A path that reaches `name` in `files/` through this trash's open descriptor
+    /// (`/proc/self/fd/N/name`), for a copy across filesystems that takes paths.
+    pub fn file_through_fd(&self, name: &OsStr) -> PathBuf {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", self.files.as_raw_fd())).join(name)
+    }
+}
+
+/// `renameat2(RENAME_NOREPLACE)` of `name` in `from` to `to` in `dir`, or a check first where
+/// the filesystem lacks it.
+fn rename_out(from: &OwnedFd, name: &OsStr, dir: BorrowedFd<'_>, to: &OsStr) -> io::Result<()> {
+    match fs::renameat_with(from, name, dir, to, fs::RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP) => {
+            if fs::statat(dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            fs::renameat(from, name, dir, to).map_err(Into::into)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -682,14 +1113,106 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_existing_trash_never_makes_one() {
+        let root = tempfile::tempdir().unwrap();
+        let top = root.path().join("stick");
+        std::fs::create_dir(&top).unwrap();
+        assert!(Trash::existing_on_drive(&top).is_empty());
+        assert_eq!(count(&top), 0);
+        let home = root.path().join("data/Trash");
+        assert!(Trash::existing_home(&home).unwrap().is_none());
+        assert!(!root.path().join("data").exists());
+        // a trash folder without `info` is not one: left alone, not completed
+        std::fs::create_dir_all(top.join(format!(".Trash-{}/files", uid()))).unwrap();
+        assert!(Trash::existing_on_drive(&top).is_empty());
+        assert!(!top.join(format!(".Trash-{}/info", uid())).exists());
+        // only our trash folder names are reopened
+        assert!(Trash::existing(root.path(), &home).is_err());
+        assert!(Trash::existing(&top.join("x/.Trash-1"), &home).is_err());
+    }
+
+    #[test]
+    fn items_read_info_files_without_following_links() {
+        let root = tempfile::tempdir().unwrap();
+        let top = root.path().join("stick");
+        let dir = top.join(format!(".Trash-{}", uid()));
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        std::fs::create_dir_all(dir.join("info")).unwrap();
+        let secret = root.path().join("secret");
+        std::fs::write(&secret, "[Trash Info]\nPath=leaked\n").unwrap();
+        for n in ["linked", "big", "ok", "fifo"] {
+            std::fs::write(dir.join("files").join(n), n).unwrap();
+        }
+        symlink(&secret, dir.join("info/linked.trashinfo")).unwrap();
+        std::fs::write(
+            dir.join("info/big.trashinfo"),
+            format!("[Trash Info]\nPath=big\n{}", "x".repeat(70 << 10)),
+        )
+        .unwrap();
+        std::fs::write(dir.join("info/ok.trashinfo"), "[Trash Info]\nPath=a/ok\n").unwrap();
+        rustix::fs::mknodat(
+            fs::CWD,
+            dir.join("info/fifo.trashinfo").as_path(),
+            fs::FileType::Fifo,
+            Mode::RUSR | Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        std::fs::write(dir.join("info/gone.trashinfo"), "[Trash Info]\nPath=gone\n").unwrap();
+        let t = Trash::existing_on_drive(&top).pop().unwrap();
+        let items = t.items();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].name, "ok");
+        assert_eq!(items[0].original, top.join("a/ok"));
+        // restored beneath the top, the folder made; a second time there's nothing to move
+        assert_eq!(
+            t.restore_beneath(OsStr::new("ok"), Path::new("a/ok")).unwrap(),
+            top.join("a/ok")
+        );
+        assert_eq!(std::fs::read(top.join("a/ok")).unwrap(), b"ok");
+        assert!(t.restore_beneath(OsStr::new("ok"), Path::new("a/ok")).is_err());
+        // never over something, never through a link, never with `..`
+        assert!(t.restore_beneath(OsStr::new("big"), Path::new("a/ok")).is_err());
+        symlink(root.path(), top.join("way")).unwrap();
+        assert!(
+            t.restore_beneath(OsStr::new("big"), Path::new("way/big"))
+                .is_err()
+        );
+        assert!(t.restore_beneath(OsStr::new("big"), Path::new("../big")).is_err());
+        assert!(t.restore_beneath(OsStr::new("big"), Path::new("/big")).is_err());
+        assert!(!root.path().join("big").exists());
+        assert!(dir.join("files/big").exists());
+    }
+
+    #[test]
+    fn forgetting_a_size_rewrites_it_in_the_held_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("data/Trash");
+        let t = Trash::home(&home).unwrap();
+        t.append("directorysizes", b"5 1 a\n7 2 b\n").unwrap();
+        t.forget_size(OsStr::new("a"));
+        assert_eq!(
+            std::fs::read_to_string(home.join("directorysizes")).unwrap(),
+            "7 2 b\n"
+        );
+        // a link in its place is neither read nor written through
+        let other = root.path().join("other");
+        std::fs::write(&other, "9 9 b\n").unwrap();
+        std::fs::remove_file(home.join("directorysizes")).unwrap();
+        symlink(&other, home.join("directorysizes")).unwrap();
+        t.forget_size(OsStr::new("b"));
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "9 9 b\n");
+    }
+
+    #[test]
     fn someone_elses_trash_folder_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let parent = fs::open(root.path(), OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty()).unwrap();
         std::fs::create_dir(root.path().join(".Trash-1000")).unwrap();
         let shown = root.path().join(".Trash-1000");
-        assert!(open_owned(parent.as_fd(), OsStr::new(".Trash-1000"), uid(), &shown).is_ok());
+        assert!(open_owned(parent.as_fd(), OsStr::new(".Trash-1000"), uid(), &shown, true).is_ok());
         assert!(matches!(
-            open_owned(parent.as_fd(), OsStr::new(".Trash-1000"), uid().wrapping_add(1), &shown),
+            open_owned(parent.as_fd(), OsStr::new(".Trash-1000"), uid().wrapping_add(1), &shown, false),
             Err(Error::NotOurs(p)) if p == shown
         ));
     }

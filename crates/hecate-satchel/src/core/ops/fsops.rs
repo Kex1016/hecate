@@ -1,7 +1,7 @@
 //! Renames, links, folders, permissions and deleting trees.
 
 use std::ffi::{CStr, OsStr};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -171,10 +171,27 @@ pub fn remove_tree(ctx: &Ctx, path: &Path) -> Result<()> {
     .ctx(Op::Open, parent)?;
     let cname =
         std::ffi::CString::new(name.as_bytes()).map_err(|_| Error::unsupported(path, "NUL in name"))?;
-    remove_dir_at(ctx, &parent_fd, &cname, path)
+    remove_dir_at(ctx, parent_fd.as_fd(), &cname, path)
 }
 
-fn remove_dir_at(ctx: &Ctx, parent: &OwnedFd, name: &CStr, path: &Path) -> Result<()> {
+/// Removes `name` in the open folder `parent` for good (a file, a link itself, or a folder
+/// walked from descriptors), never resolving a path: for folders someone else may have made,
+/// such as a drive's trash. `shown` is its path, for errors.
+pub fn remove_at(ctx: &Ctx, parent: BorrowedFd<'_>, name: &OsStr, shown: &Path) -> Result<()> {
+    ctx.checkpoint()?;
+    let cname =
+        std::ffi::CString::new(name.as_bytes()).map_err(|_| Error::unsupported(shown, "NUL in name"))?;
+    let st = rfs::statat(parent, cname.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ctx(Op::Stat, shown)?;
+    if rfs::FileType::from_raw_mode(st.st_mode) == rfs::FileType::Directory {
+        return remove_dir_at(ctx, parent, &cname, shown);
+    }
+    ctx.fault(Point::Unlink, shown)?;
+    rfs::unlinkat(parent, cname.as_c_str(), AtFlags::empty()).ctx(Op::Remove, shown)?;
+    ctx.progress.add_file();
+    Ok(())
+}
+
+fn remove_dir_at(ctx: &Ctx, parent: BorrowedFd<'_>, name: &CStr, path: &Path) -> Result<()> {
     let fd = open_dir_at(parent, name, path)?;
     let mut dir = rfs::Dir::read_from(&fd).ctx(Op::List, path)?;
     let mut children = Vec::new();
@@ -198,7 +215,7 @@ fn remove_dir_at(ctx: &Ctx, parent: &OwnedFd, name: &CStr, path: &Path) -> Resul
             _ => false,
         };
         if is_dir {
-            remove_dir_at(ctx, &fd, &child, &child_path)?;
+            remove_dir_at(ctx, fd.as_fd(), &child, &child_path)?;
         } else {
             ctx.fault(Point::Unlink, &child_path)?;
             rfs::unlinkat(&fd, child.as_c_str(), AtFlags::empty()).ctx(Op::Remove, &child_path)?;
