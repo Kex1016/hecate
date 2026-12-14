@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- hyprland-toplevel-export-v1 is gone. Nothing uses it since the native shell, and it let any
+  client copy a window without showing in `capture-sessions`, so the bar's capture mark and
+  Lens never saw it. Window captures go through ext-image-copy-capture, which they list.
 - A grabbing popup opened beside another client's grabbing popup (not nested in it) now ends
   the old grab instead of killing the client with `not_the_topmost_popup`.
 - The shell's bar no longer dies with "Protocol error 2 on object wl_surface" when the pointer
