@@ -476,3 +476,66 @@ fn capture_sessions_are_listed_and_can_be_stopped() {
         Some(Reply::Error(_))
     ));
 }
+
+/// Every global a client can capture the screen or a window through is one that
+/// `capture_sessions` lists (ext-image-copy-capture and wlr-screencopy), so the bar's capture
+/// mark, Lens and the idle capture hold see every capture. A new capture protocol has to
+/// register there before it goes on this list.
+#[test]
+fn every_capture_global_is_listed_in_capture_sessions() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (400, 300));
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    let seen: Vec<String> = f
+        .client(id)
+        .state
+        .globals
+        .iter()
+        .map(|g| g.interface.clone())
+        .collect();
+
+    // Not "export" alone: xdg-foreign's zxdg_exporter_v2 exports a handle, not pixels.
+    let looks_like_capture = |name: &str| {
+        [
+            "capture",
+            "screencopy",
+            "screenshot",
+            "screencast",
+            "toplevel_export",
+            "export_dmabuf",
+        ]
+        .iter()
+        .any(|w| name.contains(w))
+    };
+    let mut capture: Vec<&str> = seen
+        .iter()
+        .map(String::as_str)
+        .filter(|n| looks_like_capture(n))
+        .collect();
+    capture.sort_unstable();
+    capture.dedup();
+    assert_eq!(
+        capture,
+        [
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+            "ext_image_copy_capture_manager_v1",
+            "ext_output_image_capture_source_manager_v1",
+            "zwlr_screencopy_manager_v1",
+        ],
+        "a capture global that capture_sessions doesn't track"
+    );
+
+    // `hecate msg protocols` names the capture globals a client really sees.
+    let advertised = crate::state::advertised_globals();
+    let mut listed: Vec<&str> = advertised
+        .iter()
+        .map(String::as_str)
+        .filter(|n| looks_like_capture(n))
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed, capture,
+        "advertised_globals() out of step with the registry"
+    );
+}
