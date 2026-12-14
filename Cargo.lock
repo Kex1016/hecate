@@ -3732,6 +3732,7 @@ dependencies = [
  "hecate-satchel-helper",
  "hecate-scribe",
  "hecate-scry",
+ "hecate-trash",
  "ignore",
  "libc",
  "md-5",
@@ -3802,6 +3803,7 @@ dependencies = [
  "hecate-keys",
  "hecate-mpv",
  "hecate-preview",
+ "hecate-trash",
  "image",
  "libc",
  "lofty",
@@ -3861,6 +3863,15 @@ version = "1.0.0"
 dependencies = [
  "libc",
  "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "hecate-trash"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "percent-encoding",
  "tempfile",
 ]
 
