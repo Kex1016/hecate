@@ -49,6 +49,7 @@ let
         pkgs.graphene
         pkgs.harfbuzz
         pkgs.glib.out
+        pkgs.gobject-introspection
       ]
     }
     export GSETTINGS_SCHEMA_DIR=${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}/glib-2.0/schemas
@@ -220,6 +221,8 @@ pkgs.testers.runNixOSTest {
       ];
       boot.extraModprobeConfig = "options mac80211_hwsim radios=2";
       networking.networkmanager.unmanaged = [ "wlan1" ];
+      # qemu-vm.nix turns wpa_supplicant off (mkVMOverride); NetworkManager needs it for Wi-Fi.
+      networking.wireless.enable = lib.mkOverride 5 true;
       hardware.bluetooth = {
         enable = true;
         powerOnBoot = true;
@@ -270,6 +273,13 @@ pkgs.testers.runNixOSTest {
           ExecStartPre = "${pkgs.bash}/bin/sh -c 'rm -f /run/user/1000/e2e-keys; ${pkgs.coreutils}/bin/mkfifo -m 600 /run/user/1000/e2e-keys'";
           ExecStart = "${hecate}/bin/hecate --backend headless";
         };
+      };
+      # What a real session's target does: pulls in graphical-session.target, which
+      # xdg-desktop-portal.service requires (Requisite=) and which can't be started by hand.
+      systemd.user.targets.t1-session = {
+        bindsTo = [ "graphical-session.target" ];
+        wants = [ "graphical-session-pre.target" ];
+        after = [ "graphical-session-pre.target" ];
       };
       systemd.user.services.hecate-shell-e2e = {
         description = "hecate-shell (native, for the e2e test)";
@@ -454,6 +464,8 @@ pkgs.testers.runNixOSTest {
         "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo' > " + ENV
     )
     sh(f"systemctl --user set-environment WAYLAND_DISPLAY={disp} HECATE_SOCKET={sock} XDG_SESSION_ID={session}")
+    sh("systemctl --user start t1-session.target")
+    machine.wait_until_succeeds("su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active graphical-session.target'", timeout=30)
     print(sh("hecate msg outputs"))
 
     # alice's files: what the apps open
@@ -725,6 +737,8 @@ pkgs.testers.runNixOSTest {
     step("satchel-clipboard", satchel_clipboard)
 
     def satchel_undo():
+        # moon.txt reaches ~/Documents in satchel-clipboard; don't fail twice for it
+        sh("test -f ~/Documents/moon.txt || cp ~/spells/moon.txt ~/Documents/")
         w = satchel.get("w") or app_window("satchel")
         focus(w)
         keys("type", "gD")
