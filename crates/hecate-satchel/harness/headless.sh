@@ -26,6 +26,8 @@ setsid wtype -s 3600000 x >/dev/null 2>&1 </dev/null &
 KPID=$!
 
 H=$OUT/home; bash $HERE/make-fixture.sh $H
+# the pause steps copy a big file (BIG_MB, 6 GiB by default; zeros, not sparse)
+case $FILTER in *pause*) head -c ${BIG_MB:-6144}M /dev/zero > $H/project/big.bin ;; esac
 export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state XDG_CACHE_HOME=$H/.cache
 # MODE=pad: the pad comes from a stand-in for the shell's pad route (J1), stepped through a FIFO
 if [ "${MODE:-window}" = pad ]; then
@@ -116,6 +118,12 @@ if [ "${MODE:-window}" = pad ]; then steps=(
   "stale-back|s:printf hi > \$H/Downloads/arrived-while-away.txt;w:0.5;c:l;t:~/Downloads;k:Return;w:1.5"
   "stale-home-count|t:h;w:1.5"
   "quit-check|k:Escape;t:q"
+  # pause and resume a copy from the task list (run them alone: headless.sh <out> pause)
+  "pause-running|w:1;t:gg;t:jj;t:y;t:/;t:docs;k:Return;t:l;t:p;w:0.5;t:w"
+  "pause-paused|k:space"
+  "pause-still|w:2"
+  "pause-resumed|k:space;w:1"
+  "pause-done|w:15"
   # F2b (run them alone: headless.sh <out> f2b)
   "f2b-goto|w:1;t:g"
   "f2b-bookmark|t:1;w:1"

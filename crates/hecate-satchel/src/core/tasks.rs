@@ -315,6 +315,17 @@ struct Handle {
 }
 
 impl Handle {
+    /// `state` is the worker's phase; the pause gate decides whether that phase shows as paused,
+    /// so the worker moving Counting -> Running under a pause can't hide it.
+    fn shown_state(&self) -> TaskState {
+        match self.state {
+            TaskState::Queued | TaskState::Counting | TaskState::Running if self.pause.is_paused() => {
+                TaskState::Paused
+            }
+            s => s,
+        }
+    }
+
     fn info(&self, id: u64) -> TaskInfo {
         let p = &self.progress;
         let bytes_done = p.bytes_done.load(Ordering::Relaxed);
@@ -324,7 +335,7 @@ impl Handle {
         TaskInfo {
             id,
             title: self.title.clone(),
-            state: self.state,
+            state: self.shown_state(),
             bytes_done,
             bytes_total,
             files_done: p.files_done.load(Ordering::Relaxed),
@@ -368,6 +379,10 @@ struct Inner {
     tasks: Mutex<HashMap<u64, Handle>>,
     undo: Mutex<UndoLog>,
     on_event: Callback,
+    /// Held from taking a task's snapshot until its event is sent, so a snapshot the ticker took
+    /// before a pause, resume or state change can't arrive after it (and stick, since a paused
+    /// task gets no more ticks). Taken before `tasks`, never inside the callback.
+    emit: Mutex<()>,
     next: AtomicU64,
     /// Undo and redo run one at a time, in order.
     undo_lock: Mutex<()>,
@@ -382,6 +397,7 @@ pub struct TaskCtx {
 
 impl TaskCtx {
     fn set_state(&self, state: TaskState) {
+        let _order = self.inner.emit.lock().unwrap();
         let info = {
             let mut tasks = self.inner.tasks.lock().unwrap();
             let Some(h) = tasks.get_mut(&self.id) else { return };
@@ -423,7 +439,8 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// `workers` jobs run at once (2 or 3 is right for one disk).
+    /// `workers` jobs run at once (2 or 3 is right for one disk). `on_event` only hands the
+    /// event on: it must not call back into the scheduler (events are sent in order under a lock).
     pub fn new(workers: usize, on_event: impl Fn(TaskEvent) + Send + Sync + 'static) -> Self {
         let inner = Arc::new(Inner {
             queue: Mutex::new((BinaryHeap::new(), false)),
@@ -433,6 +450,7 @@ impl Scheduler {
             on_event: Arc::new(on_event),
             next: AtomicU64::new(1),
             undo_lock: Mutex::new(()),
+            emit: Mutex::new(()),
         });
         for i in 0..workers.max(1) {
             let inner = inner.clone();
@@ -497,22 +515,41 @@ impl Scheduler {
         }
     }
 
+    /// Pauses a task at its next checkpoint (a queued one starts paused). Sends the new state.
     pub fn pause(&self, id: u64) {
-        self.with_handle(id, |h| {
-            h.pause.set(true);
-            if h.state == TaskState::Running {
-                h.state = TaskState::Paused;
-            }
-        });
+        self.set_paused(id, |_| true);
     }
 
+    /// Lets a paused task go on. Sends the new state.
     pub fn resume(&self, id: u64) {
-        self.with_handle(id, |h| {
-            h.pause.set(false);
-            if h.state == TaskState::Paused {
-                h.state = TaskState::Running;
+        self.set_paused(id, |_| false);
+    }
+
+    /// Pauses a running task or resumes a paused one, deciding on the scheduler's own state
+    /// (not a snapshot the caller kept). Returns whether it is paused now; `None` once it ended.
+    pub fn toggle_pause(&self, id: u64) -> Option<bool> {
+        self.set_paused(id, |paused| !paused)
+    }
+
+    fn set_paused(&self, id: u64, f: impl FnOnce(bool) -> bool) -> Option<bool> {
+        let _order = self.inner.emit.lock().unwrap();
+        let (paused, info) = {
+            let mut tasks = self.inner.tasks.lock().unwrap();
+            let h = tasks.get_mut(&id)?;
+            let was = h.pause.is_paused();
+            let paused = f(was);
+            if paused == was {
+                return Some(paused);
             }
-        });
+            h.pause.set(paused);
+            if !paused {
+                // the speed restarts from here, not averaged over the pause
+                h.last = (h.progress.bytes_done.load(Ordering::Relaxed), Instant::now());
+            }
+            (paused, h.info(id))
+        };
+        (self.inner.on_event)(TaskEvent::Progress(info));
+        Some(paused)
     }
 
     /// Cancels a task: a queued one never starts, a running one stops at its next checkpoint
@@ -589,11 +626,12 @@ impl Scheduler {
 }
 
 fn tick(inner: &Inner) {
+    let _order = inner.emit.lock().unwrap();
     let infos: Vec<TaskInfo> = {
         let mut tasks = inner.tasks.lock().unwrap();
         tasks
             .iter_mut()
-            .filter(|(_, h)| matches!(h.state, TaskState::Running | TaskState::Counting))
+            .filter(|(_, h)| matches!(h.shown_state(), TaskState::Running | TaskState::Counting))
             .map(|(id, h)| {
                 let now = Instant::now();
                 let done = h.progress.bytes_done.load(Ordering::Relaxed);
@@ -667,6 +705,7 @@ fn worker(inner: Arc<Inner>) {
 }
 
 fn finish(inner: &Inner, id: u64, outcome: Outcome) {
+    let _order = inner.emit.lock().unwrap();
     let Some(handle) = inner.tasks.lock().unwrap().remove(&id) else {
         return;
     };
@@ -1108,6 +1147,68 @@ mod tests {
         s.shutdown();
     }
 
+    /// The next state event of task `id`, skipping others, with what came on the way.
+    fn next_progress(rx: &mpsc::Receiver<TaskEvent>, id: u64, want: TaskState) -> TaskInfo {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)).expect("no event") {
+                TaskEvent::Progress(i) if i.id == id && i.state == want => return i,
+                TaskEvent::Finished(f) if f.info.id == id => panic!("finished before {want:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_copy_pauses_and_resumes_with_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("big");
+        let size = 128u64 << 20;
+        std::fs::write(&src, vec![5u8; size as usize]).unwrap();
+        let dst = dir.path().join("out");
+        std::fs::create_dir(&dst).unwrap();
+        let (s, rx) = scheduler(None);
+        let id = s.submit(Job::Copy {
+            sources: vec![src],
+            dest: dst.clone(),
+            opts: CopyOpts {
+                reflink: ops::Reflink::Never,
+                ..CopyOpts::default()
+            },
+        });
+        // counted, copying
+        while next_progress(&rx, id, TaskState::Running).bytes_total < size {}
+        // decided by the scheduler, from its own state
+        assert_eq!(s.toggle_pause(id), Some(true));
+        let paused = next_progress(&rx, id, TaskState::Paused);
+        assert!(paused.bytes_done < size, "the copy ended before the pause");
+        // nothing says "running" while it's paused, the ticker included, and no byte moves
+        let until = Instant::now() + Duration::from_millis(700);
+        let mut last = None;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(TaskEvent::Progress(i)) if i.id == id && i.state != TaskState::Paused => {
+                    panic!("{:?} while paused", i.state)
+                }
+                Ok(TaskEvent::Finished(f)) if f.info.id == id => panic!("finished while paused"),
+                _ => {}
+            }
+            last = s.tasks().into_iter().find(|t| t.id == id);
+        }
+        let last = last.unwrap();
+        assert_eq!(last.state, TaskState::Paused);
+        let stuck = last.bytes_done;
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(s.tasks()[0].bytes_done, stuck, "a paused copy kept copying");
+        // a second press resumes (the bug: it paused again)
+        assert_eq!(s.toggle_pause(id), Some(false));
+        next_progress(&rx, id, TaskState::Running);
+        let f = wait_finished(&rx, id);
+        assert_eq!(f.info.state, TaskState::Done);
+        assert_eq!(std::fs::metadata(dst.join("big")).unwrap().len(), size);
+        assert_eq!(s.toggle_pause(id), None, "an ended task can't be paused");
+        s.shutdown();
+    }
+
     #[test]
     fn pause_resume_and_cancel_mid_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -1141,6 +1242,11 @@ mod tests {
             .map(|t| t.bytes_done)
             .unwrap();
         assert_eq!(paused_at, still, "a paused task kept copying");
+        // paused before it started: it shows paused after the worker moved it on, too
+        assert_eq!(
+            s.tasks().iter().find(|t| t.id == id).map(|t| t.state),
+            Some(TaskState::Paused)
+        );
         s.cancel(id);
         let f = wait_finished(&rx, id);
         assert_eq!(f.info.state, TaskState::Cancelled);

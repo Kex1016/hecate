@@ -252,9 +252,8 @@ impl App {
                     l.cursor = super::update::moved(cur, m, n, rows / 3);
                 }
             }
-            Command::Pause => match live {
-                Some(t) if t.state == TaskState::Paused => self.sched.resume(t.id),
-                Some(t) => self.sched.pause(t.id),
+            Command::Pause => match live.and_then(|t| self.sched.toggle_pause(t.id)) {
+                Some(_) => {}
                 None => self.say("that task has ended", false),
             },
             Command::Cancel => match live {
