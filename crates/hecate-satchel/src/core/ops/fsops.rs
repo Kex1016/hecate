@@ -179,6 +179,10 @@ pub fn remove_tree(ctx: &Ctx, path: &Path) -> Result<()> {
 /// such as a drive's trash. `shown` is its path, for errors.
 pub fn remove_at(ctx: &Ctx, parent: BorrowedFd<'_>, name: &OsStr, shown: &Path) -> Result<()> {
     ctx.checkpoint()?;
+    let b = name.as_bytes();
+    if b.is_empty() || b == b"." || b == b".." || b.contains(&b'/') {
+        return Err(Error::unsupported(shown, "not one name in that folder"));
+    }
     let cname =
         std::ffi::CString::new(name.as_bytes()).map_err(|_| Error::unsupported(shown, "NUL in name"))?;
     let st = rfs::statat(parent, cname.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ctx(Op::Stat, shown)?;

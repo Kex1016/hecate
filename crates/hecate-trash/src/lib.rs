@@ -491,6 +491,13 @@ fn plain_relative(p: &Path) -> Option<&Path> {
         .then_some(p)
 }
 
+/// Whether `name` is one plain name: not empty, `.` or `..`, no `/` or NUL. Item names from an
+/// info file's name are checked with it: `..trashinfo` would name `files/..`, the trash folder.
+pub fn plain_name(name: &OsStr) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty() && b != b"." && b != b".." && !b.contains(&b'/') && !b.contains(&0)
+}
+
 /// The names in the open folder `dir` (not `.` and `..`).
 fn names_in(dir: BorrowedFd<'_>) -> io::Result<Vec<OsString>> {
     let mut out = Vec::new();
@@ -660,7 +667,7 @@ impl Trash {
                 continue;
             };
             let name = OsStr::from_bytes(name).to_os_string();
-            if name.is_empty()
+            if !plain_name(&name)
                 || fs::statat(&self.files, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW).is_err()
             {
                 continue; // an info file without its file
@@ -720,6 +727,9 @@ impl Trash {
     /// Forgets `name` once its file is gone or restored: its info file and its
     /// `directorysizes` line.
     pub fn forget(&self, name: &OsStr) {
+        if !plain_name(name) {
+            return;
+        }
         let mut info_name = name.to_os_string();
         info_name.push(".trashinfo");
         let _ = fs::unlinkat(&self.info, info_name.as_os_str(), AtFlags::empty());
@@ -780,6 +790,9 @@ impl Trash {
     /// home trash, or a place the user picked). Missing parent folders of `to` are made.
     /// `EXDEV` comes back as it is: the caller copies (see [`Trash::file_through_fd`]).
     pub fn restore_to(&self, name: &OsStr, to: &Path) -> io::Result<()> {
+        if !plain_name(name) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -795,6 +808,9 @@ impl Trash {
         let (Some(top), Some(top_fd)) = (&self.top, &self.top_fd) else {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         };
+        if !plain_name(name) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         let rel = plain_relative(rel).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
         let dev = fs::fstat(top_fd)?.st_dev;
         let mut comps: Vec<&OsStr> = rel.iter().collect();
