@@ -9,6 +9,11 @@
 //! The info file is written first (with `O_EXCL`, which also reserves the name), then the file
 //! is renamed into `files/`; if the rename fails the info file is removed again. Listing skips
 //! info files without a file and files without an info file, as the spec says.
+//!
+//! Listing, restoring, deleting and emptying go through `hecate-trash`'s checked, open trash
+//! folders too (the same checks as trashing): nothing in a trash folder is looked up by path,
+//! so a drive's trash someone planted (a link for `files`, a stick formatted elsewhere) can't
+//! steer a delete or a restore outside it.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -17,12 +22,14 @@ use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use hecate_trash::PATH;
 pub use hecate_trash::home_trash;
-use hecate_trash::{PATH, uid};
-use percent_encoding::{percent_decode, percent_encode};
+#[cfg(test)]
+use hecate_trash::uid;
+use percent_encoding::percent_encode;
 
+use crate::core::ops::Ctx;
 use crate::core::ops::fault::Point;
-use crate::core::ops::{Ctx, rename_noreplace};
 use crate::core::vfs::mounts::Mounts;
 use crate::core::vfs::{
     Backend, Cancel, Caps, Entry, Error, Extra, IoContext, Loc, Op, Result, WatchMode, list_local,
@@ -139,66 +146,32 @@ fn record_dir_size(to: &hecate_trash::Trash, name: &OsStr, target: &Path) {
     let _ = to.append("directorysizes", line.as_bytes());
 }
 
-fn forget_dir_size(dir: &Path, name: &OsStr) {
-    let file = dir.join("directorysizes");
-    let Ok(text) = fs::read(&file) else { return };
-    let encoded = percent_encode(name.as_bytes(), PATH).to_string();
-    let kept: Vec<&[u8]> = text
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty() && l.splitn(3, |&b| b == b' ').nth(2) != Some(encoded.as_bytes()))
+/// Every existing trash folder of ours, checked and held open: home, then each local mount's
+/// (remote mounts aren't touched: a stalled server would hang the listing). A trash folder that
+/// fails the check (a link, not a folder, someone else's, `.Trash` not root's and sticky) is
+/// left out, so nothing in it is listed, restored or deleted. Nothing is made.
+pub fn trashes() -> Vec<hecate_trash::Trash> {
+    trashes_in(
+        &home_trash(),
+        Mounts::current()
+            .mounts
+            .iter()
+            .filter(|m| !m.is_remote())
+            .map(|m| m.point.clone()),
+        0,
+    )
+}
+
+fn trashes_in(home: &Path, tops: impl Iterator<Item = PathBuf>, admin: u32) -> Vec<hecate_trash::Trash> {
+    let mut out: Vec<hecate_trash::Trash> = hecate_trash::Trash::existing_home(home)
+        .ok()
+        .flatten()
+        .into_iter()
         .collect();
-    let mut out = kept.join(&b'\n');
-    if !out.is_empty() {
-        out.push(b'\n');
-    }
-    let _ = crate::core::ops::write_new_file(&Ctx::new(), &file.with_extension("new"), &out)
-        .and_then(|()| fs::rename(file.with_extension("new"), &file).ctx(Op::Trash, &file));
-}
-
-fn parse_info(text: &[u8], top: Option<&Path>) -> Option<(PathBuf, String)> {
-    let mut path = None;
-    let mut date = String::new();
-    let mut in_section = false;
-    for line in text.split(|&b| b == b'\n') {
-        let line = line.trim_ascii();
-        if line.starts_with(b"[") {
-            in_section = line == b"[Trash Info]";
-            continue;
-        }
-        if !in_section {
-            continue;
-        }
-        if let Some(v) = line.strip_prefix(b"Path=") {
-            let bytes: Vec<u8> = percent_decode(v).collect();
-            let p = PathBuf::from(OsString::from_vec(bytes));
-            path = Some(match top {
-                Some(top) if p.is_relative() => top.join(p),
-                _ => p,
-            });
-        } else if let Some(v) = line.strip_prefix(b"DeletionDate=") {
-            date = String::from_utf8_lossy(v).into_owned();
-        }
-    }
-    path.map(|p| (p, date))
-}
-
-/// Every trash folder of ours: home, then each local mount's (remote mounts aren't touched:
-/// a stalled server would hang the listing).
-pub fn trash_dirs() -> Vec<(PathBuf, Option<PathBuf>)> {
-    let mut out = vec![(home_trash(), None)];
-    for m in Mounts::current().mounts {
-        if m.is_remote() {
-            continue;
-        }
-        for dir in [
-            m.point.join(".Trash").join(uid().to_string()),
-            m.point.join(format!(".Trash-{}", uid())),
-        ] {
-            if out.iter().any(|(d, _)| *d == dir) {
-                continue;
-            }
-            if fs::symlink_metadata(&dir).is_ok_and(|md| md.is_dir() && !md.file_type().is_symlink()) {
-                out.push((dir, Some(m.point.clone())));
+    for top in tops {
+        for t in hecate_trash::Trash::existing_on_drive_with_admin(&top, admin) {
+            if !out.iter().any(|o| o.path == t.path) {
+                out.push(t);
             }
         }
     }
@@ -207,41 +180,21 @@ pub fn trash_dirs() -> Vec<(PathBuf, Option<PathBuf>)> {
 
 /// Everything in every trash.
 pub fn list() -> Vec<TrashEntry> {
-    list_in(trash_dirs())
+    list_in(&trashes())
 }
 
-fn list_in(dirs: Vec<(PathBuf, Option<PathBuf>)>) -> Vec<TrashEntry> {
+fn list_in(trashes: &[hecate_trash::Trash]) -> Vec<TrashEntry> {
     let mut out = Vec::new();
-    for (dir, top) in dirs {
-        let Ok(rd) = fs::read_dir(dir.join("info")) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let file_name = e.file_name();
-            let Some(name) = file_name.as_bytes().strip_suffix(b".trashinfo") else {
-                continue;
-            };
-            let name = OsStr::from_bytes(name).to_os_string();
-            if fs::symlink_metadata(dir.join("files").join(&name)).is_err() {
-                continue; // an info file without its file
-            }
-            let mut text = Vec::new();
-            if fs::File::open(e.path())
-                .and_then(|mut f| f.read_to_end(&mut text))
-                .is_err()
-            {
-                continue;
-            }
-            if let Some((original, deleted)) = parse_info(&text, top.as_deref()) {
-                out.push(TrashEntry {
-                    item: Trashed {
-                        trash_dir: dir.clone(),
-                        name,
-                        original,
-                    },
-                    deleted,
-                });
-            }
+    for t in trashes {
+        for item in t.items() {
+            out.push(TrashEntry {
+                item: Trashed {
+                    trash_dir: t.path.clone(),
+                    name: item.name,
+                    original: item.original,
+                },
+                deleted: item.deleted,
+            });
         }
     }
     out
@@ -252,66 +205,139 @@ pub fn find(id: &OsStr) -> Option<TrashEntry> {
     list().into_iter().find(|e| e.item.id() == id)
 }
 
+/// The trash `item` is in, opened again and checked (never made).
+fn open(item: &Trashed) -> Result<hecate_trash::Trash> {
+    open_with(item, &home_trash(), 0)
+}
+
+fn open_with(item: &Trashed, home: &Path, admin: u32) -> Result<hecate_trash::Trash> {
+    hecate_trash::Trash::existing_with_admin(&item.trash_dir, home, admin)?.ok_or_else(|| {
+        Error::io(
+            Op::Restore,
+            &item.trash_dir,
+            std::io::Error::from_raw_os_error(libc::ENOENT),
+        )
+    })
+}
+
 /// Puts a trashed item back at `to` (its original place unless the user picked another after a
 /// conflict). Never replaces anything: an existing file there is [`Error::Exists`]. Missing
-/// parent folders are made.
+/// parent folders are made. The item is moved out of the trash's open `files` folder. An item
+/// of a drive's trash goes back below the drive's top through descriptors (no link on the drive
+/// is followed); a place the user picked, or the home trash's absolute path, is taken as given.
 pub fn restore(ctx: &Ctx, item: &Trashed, to: Option<&Path>) -> Result<PathBuf> {
+    restore_in(ctx, &open(item)?, item, to)
+}
+
+fn restore_in(ctx: &Ctx, trash: &hecate_trash::Trash, item: &Trashed, to: Option<&Path>) -> Result<PathBuf> {
     ctx.checkpoint()?;
-    let to = to.unwrap_or(&item.original).to_path_buf();
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).ctx(Op::Restore, parent)?;
-    }
-    let from = item.file();
-    ctx.fault(Point::Rename, &from)?;
-    match rename_noreplace(&from, &to) {
-        Ok(()) => {}
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            // the original place is on another filesystem now: a careful move
-            let mut ask = |_: &crate::core::ops::Conflict| {
-                crate::core::ops::Resolution::once(crate::core::ops::Choice::Cancel)
-            };
-            let report = crate::core::ops::Transfer::new(
-                ctx,
-                crate::core::ops::Mode::Move,
-                Default::default(),
-                &mut ask,
+    check_name(item)?;
+    ctx.fault(Point::Rename, &item.file())?;
+    // A drive's item always goes back below the drive's top, through descriptors, wherever the
+    // place came from (its `Path=`, undo's record, a keep-both name): a link on the drive is
+    // never followed. Only the home trash takes a place as given.
+    let beneath = match &trash.top {
+        Some(top) => {
+            let want = to.unwrap_or(&item.original);
+            Some(
+                want.strip_prefix(top)
+                    .map_err(|_| {
+                        Error::unsupported(
+                            want,
+                            "an item of a drive's trash goes back on that drive only: move it from there",
+                        )
+                    })?
+                    .to_path_buf(),
             )
-            .pairs(&[(from.clone(), to.clone())]);
-            if let Some(e) = report.fatal.or_else(|| report.failed.into_iter().next()) {
-                return Err(e);
-            }
         }
-        Err(e) => return Err(e),
-    }
-    let _ = fs::remove_file(item.info());
-    forget_dir_size(&item.trash_dir, &item.name);
+        None => None,
+    };
+    let to = match beneath {
+        Some(rel) => trash
+            .restore_beneath(&item.name, &rel)
+            .map_err(|e| restore_error(e, to.unwrap_or(&item.original)))?,
+        None => {
+            let to = to.unwrap_or(&item.original).to_path_buf();
+            match trash.restore_to(&item.name, &to) {
+                Ok(()) => {}
+                Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                    // the original place is on another filesystem now: a careful move, from
+                    // the trash's open folder
+                    let from = trash.file_through_fd(&item.name);
+                    let mut ask = |_: &crate::core::ops::Conflict| {
+                        crate::core::ops::Resolution::once(crate::core::ops::Choice::Cancel)
+                    };
+                    let report = crate::core::ops::Transfer::new(
+                        ctx,
+                        crate::core::ops::Mode::Move,
+                        Default::default(),
+                        &mut ask,
+                    )
+                    .pairs(&[(from, to.clone())]);
+                    if let Some(e) = report.fatal.or_else(|| report.failed.into_iter().next()) {
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(restore_error(e, &to)),
+            }
+            to
+        }
+    };
+    trash.forget(&item.name);
     ctx.progress.add_file();
     Ok(to)
 }
 
-/// Deletes one trashed item for good.
+/// An item's name is one name in `files/`: not `.`, `..`, empty or with a `/` (X4 #12).
+fn check_name(item: &Trashed) -> Result<()> {
+    if hecate_trash::plain_name(&item.name) {
+        Ok(())
+    } else {
+        Err(Error::unsupported(item.file(), "not a name in the trash"))
+    }
+}
+
+fn restore_error(e: std::io::Error, to: &Path) -> Error {
+    match e.raw_os_error() {
+        Some(libc::EEXIST) => Error::Exists(to.to_path_buf()),
+        _ if e.kind() == std::io::ErrorKind::AlreadyExists => Error::Exists(to.to_path_buf()),
+        Some(libc::ELOOP | libc::ENOTDIR) => Error::unsupported(
+            to,
+            "a folder on the way back is a link or not a folder: not followed",
+        ),
+        Some(libc::EXDEV) => Error::unsupported(to, "its place is on another drive now: restore it by hand"),
+        _ => Error::io(Op::Restore, to, e),
+    }
+}
+
+/// Deletes one trashed item for good, from the trash's open `files` folder.
 pub fn delete(ctx: &Ctx, item: &Trashed) -> Result<()> {
-    crate::core::ops::remove_tree(ctx, &item.file())?;
-    let _ = fs::remove_file(item.info());
-    forget_dir_size(&item.trash_dir, &item.name);
+    delete_in(ctx, &open(item)?, item)
+}
+
+fn delete_in(ctx: &Ctx, trash: &hecate_trash::Trash, item: &Trashed) -> Result<()> {
+    check_name(item)?;
+    crate::core::ops::remove_at(ctx, trash.files_fd(), &item.name, &item.file())?;
+    trash.forget(&item.name);
     Ok(())
 }
 
-/// Empties every trash. Stops at the first error.
+/// Empties every trash: everything in each checked trash's `files` and `info` (orphans
+/// included), removed from their open folders. Stops at the first error.
 pub fn empty(ctx: &Ctx) -> Result<()> {
-    for entry in list() {
-        delete(ctx, &entry.item)?;
-    }
-    // orphans: files without info and info without files
-    for (dir, _) in trash_dirs() {
-        for sub in ["files", "info"] {
-            if let Ok(rd) = fs::read_dir(dir.join(sub)) {
-                for e in rd.flatten() {
-                    crate::core::ops::remove_tree(ctx, &e.path())?;
-                }
-            }
+    empty_in(ctx, &trashes())
+}
+
+fn empty_in(ctx: &Ctx, trashes: &[hecate_trash::Trash]) -> Result<()> {
+    for t in trashes {
+        let (files, infos) = t.all_names();
+        for name in files {
+            crate::core::ops::remove_at(ctx, t.files_fd(), &name, &t.path.join("files").join(&name))?;
         }
-        let _ = fs::remove_file(dir.join("directorysizes"));
+        for name in infos {
+            crate::core::ops::remove_at(ctx, t.info_fd(), &name, &t.path.join("info").join(&name))?;
+        }
+        t.clear_sizes();
     }
     Ok(())
 }
@@ -406,7 +432,7 @@ impl Backend for TrashBackend {
 
 /// Watching the trash place means watching every trash's `info/`.
 pub fn watch_dirs() -> Vec<PathBuf> {
-    trash_dirs().into_iter().map(|(d, _)| d.join("info")).collect()
+    trashes().into_iter().map(|t| t.path.join("info")).collect()
 }
 
 #[cfg(test)]
@@ -561,10 +587,20 @@ pub(crate) mod tests {
         let (dir, t) = trash_one(top.path(), "sub dir/a file");
         assert_eq!(dir, top.path().join(".Trash").join(&me));
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        let listed = list_in(vec![(dir.clone(), Some(top.path().to_path_buf()))]);
+        let held = trashes_in(
+            Path::new("/nonexistent/Trash"),
+            [top.path().to_path_buf()].into_iter(),
+            uid(),
+        );
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].path, dir);
+        let listed = list_in(&held);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].item.original, top.path().join("sub dir/a file"));
-        let back = restore(&ctx, &listed[0].item, None).unwrap();
+        // the folder on the way back was removed meanwhile: made again
+        fs::remove_dir(top.path().join("sub dir")).unwrap();
+        let reopened = open_with(&listed[0].item, Path::new("/nonexistent/Trash"), uid()).unwrap();
+        let back = restore_in(&ctx, &reopened, &listed[0].item, None).unwrap();
         assert_eq!(back, top.path().join("sub dir/a file"));
         assert_eq!(fs::read(&back).unwrap(), b"sub dir/a file");
         assert!(!t.info().exists());
@@ -597,12 +633,287 @@ pub(crate) mod tests {
         assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
+    /// A drive top with a stand-in home beside it: `victim/Documents/a` and `victim/notes.txt`.
+    fn drive_and_victim() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let top = root.path().join("stick");
+        let victim = root.path().join("victim");
+        fs::create_dir_all(&top).unwrap();
+        fs::create_dir_all(victim.join("Documents")).unwrap();
+        fs::write(victim.join("Documents/a"), b"keep").unwrap();
+        fs::write(victim.join("notes.txt"), b"keep").unwrap();
+        (root, top, victim)
+    }
+
+    fn victim_whole(victim: &Path) {
+        assert_eq!(fs::read(victim.join("Documents/a")).unwrap(), b"keep");
+        assert_eq!(fs::read(victim.join("notes.txt")).unwrap(), b"keep");
+    }
+
+    fn info(dir: &Path, name: &str, path: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join(format!("{name}.trashinfo")),
+            format!("[Trash Info]\nPath={path}\nDeletionDate=2026-12-14T10:00:00\n"),
+        )
+        .unwrap();
+    }
+
+    const NOHOME: &str = "/nonexistent/Trash";
+
+    #[test]
+    fn a_planted_drive_trash_is_never_listed_emptied_deleted_or_restored_through() {
+        let ctx = Ctx::new();
+        let me = uid().to_string();
+        let home = Path::new(NOHOME);
+        // `files` a link to the stand-in home (X4 #11's reproduction)
+        let (_r, top, victim) = drive_and_victim();
+        let planted = top.join(format!(".Trash-{me}"));
+        info(&planted.join("info"), "Documents", "old/Documents");
+        std::os::unix::fs::symlink(&victim, planted.join("files")).unwrap();
+        let held = trashes_in(home, [top.clone()].into_iter(), uid());
+        assert!(held.is_empty(), "a trash with a linked `files` is left out");
+        assert!(list_in(&held).is_empty());
+        empty_in(&ctx, &held).unwrap();
+        let forged = Trashed {
+            trash_dir: planted.clone(),
+            name: "Documents".into(),
+            original: top.join("old/Documents"),
+        };
+        assert!(open_with(&forged, home, uid()).is_err());
+        victim_whole(&victim);
+
+        // `info` a link, and the trash folder itself a link
+        let (_r, top, victim) = drive_and_victim();
+        let planted = top.join(format!(".Trash-{me}"));
+        fs::create_dir_all(planted.join("files/Documents")).unwrap();
+        std::os::unix::fs::symlink(&victim, planted.join("info")).unwrap();
+        assert!(trashes_in(home, [top.clone()].into_iter(), uid()).is_empty());
+        let (_r, top, victim) = drive_and_victim();
+        std::os::unix::fs::symlink(&victim, top.join(format!(".Trash-{me}"))).unwrap();
+        assert!(trashes_in(home, [top.clone()].into_iter(), uid()).is_empty());
+        let forged = Trashed {
+            trash_dir: top.join(format!(".Trash-{me}")),
+            name: "Documents".into(),
+            original: top.join("Documents"),
+        };
+        assert!(open_with(&forged, home, uid()).is_err());
+        victim_whole(&victim);
+
+        // a .Trash that isn't root's (here: not ours either way) or isn't sticky is not used
+        let (_r, top, victim) = drive_and_victim();
+        fs::create_dir_all(top.join(".Trash").join(&me).join("files")).unwrap();
+        info(&top.join(".Trash").join(&me).join("info"), "x", "x");
+        fs::write(top.join(".Trash").join(&me).join("files/x"), b"x").unwrap();
+        assert!(
+            trashes_in(home, [top.clone()].into_iter(), uid()).is_empty(),
+            "not sticky"
+        );
+        victim_whole(&victim);
+
+        // only our own trash folder names are ever reopened
+        let forged = Trashed {
+            trash_dir: victim.clone(),
+            name: "notes.txt".into(),
+            original: victim.join("x"),
+        };
+        assert!(open_with(&forged, home, uid()).is_err());
+        assert!(delete(&ctx, &forged).is_err());
+        victim_whole(&victim);
+    }
+
+    #[test]
+    fn a_drive_trash_restores_only_beneath_its_top_and_never_through_a_link() {
+        let ctx = Ctx::new();
+        let me = uid().to_string();
+        let home = Path::new(NOHOME);
+        let (_r, top, victim) = drive_and_victim();
+        let dir = top.join(format!(".Trash-{me}"));
+        fs::create_dir_all(dir.join("files")).unwrap();
+        for n in ["abs", "up", "linked", "fine"] {
+            fs::write(dir.join("files").join(n), n).unwrap();
+        }
+        // an absolute Path= and a `..` are not listed (and so not restorable)
+        info(&dir.join("info"), "abs", &format!("{}/planted", victim.display()));
+        info(&dir.join("info"), "up", "../victim/planted");
+        // a folder on the way back is a link planted on the drive
+        std::os::unix::fs::symlink(&victim, top.join("way")).unwrap();
+        info(&dir.join("info"), "linked", "way/planted");
+        info(&dir.join("info"), "fine", "sub/fine");
+        let held = trashes_in(home, [top.clone()].into_iter(), uid());
+        assert_eq!(held.len(), 1);
+        let mut listed = list_in(&held);
+        listed.sort_by(|a, b| a.item.name.cmp(&b.item.name));
+        let names: Vec<_> = listed.iter().map(|e| e.item.name.clone()).collect();
+        assert_eq!(names, ["fine", "linked"]);
+        // restore through the planted link: refused, the item stays in the trash
+        let linked = &listed[1].item;
+        assert!(restore_in(&ctx, &held[0], linked, None).is_err());
+        assert!(!victim.join("planted").exists());
+        assert!(dir.join("files/linked").exists());
+        // a forged absolute original for a drive item is refused too
+        let forged = Trashed {
+            original: victim.join("planted"),
+            ..listed[0].item.clone()
+        };
+        assert!(restore_in(&ctx, &held[0], &forged, None).is_err());
+        assert!(!victim.join("planted").exists());
+        // a plain one comes back, its folder made
+        let back = restore_in(&ctx, &held[0], &listed[0].item, None).unwrap();
+        assert_eq!(back, top.join("sub/fine"));
+        assert_eq!(fs::read(&back).unwrap(), b"fine");
+        assert!(!dir.join("info/fine.trashinfo").exists());
+        victim_whole(&victim);
+        // emptying removes the rest from the held folders only
+        empty_in(&ctx, &held).unwrap();
+        assert_eq!(fs::read_dir(dir.join("files")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(dir.join("info")).unwrap().count(), 0);
+        assert!(top.join("way").symlink_metadata().is_ok());
+        victim_whole(&victim);
+    }
+
+    // X4 #11, third re-check: the trash place's `r` runs Job::Restore -> undo -> restore(Some).
+    #[test]
+    fn the_ui_restore_path_never_follows_a_drive_link() {
+        use crate::core::ops::{Choice, Resolution};
+        let ctx = Ctx::new();
+        let me = uid().to_string();
+        let (_r, top, victim) = drive_and_victim();
+        let dir = top.join(format!(".Trash-{me}"));
+        fs::create_dir_all(dir.join("files")).unwrap();
+        fs::write(dir.join("files/evil.desktop"), b"[Desktop Entry]").unwrap();
+        fs::write(dir.join("files/f"), b"trashed").unwrap();
+        info(&dir.join("info"), "evil.desktop", "way/evil.desktop");
+        info(&dir.join("info"), "f", "sub/f");
+        std::os::unix::fs::symlink(&victim, top.join("way")).unwrap();
+        fs::create_dir_all(top.join("sub")).unwrap();
+        fs::write(top.join("sub/f"), b"in the way").unwrap();
+        let held = trashes_in(Path::new(NOHOME), [top.clone()].into_iter(), uid());
+        let mut items: Vec<Trashed> = list_in(&held).into_iter().map(|e| e.item).collect();
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(items.len(), 2);
+        // straight: Some(original) through a link is refused, as None is
+        for to in [None, Some(items[0].original.as_path())] {
+            assert!(restore_in(&ctx, &held[0], &items[0], to).is_err());
+        }
+        // a place off the drive is refused for a drive item
+        assert!(restore_in(&ctx, &held[0], &items[1], Some(&victim.join("f"))).is_err());
+        assert!(!victim.join("f").exists());
+        // the way the UI does it, through undo (reopening the trash by its path)
+        let mut ask = |_: &crate::core::ops::Conflict| Resolution::once(Choice::KeepBoth);
+        let report = crate::core::undo::undo(
+            &ctx,
+            &crate::core::undo::Record::Trash { items: items.clone() },
+            &mut ask,
+        );
+        assert!(
+            !victim.join("evil.desktop").exists(),
+            "restored through the planted link"
+        );
+        assert!(
+            dir.join("files/evil.desktop").exists(),
+            "the refused item stays in the trash"
+        );
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        // the other one went back beside what's in the way, below the top
+        assert_eq!(fs::read(top.join("sub/f")).unwrap(), b"in the way");
+        let beside: Vec<_> = fs::read_dir(top.join("sub"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(beside.len(), 2, "{beside:?}");
+        assert!(!dir.join("files/f").exists());
+        victim_whole(&victim);
+        assert_eq!(fs::read_dir(&victim).unwrap().count(), 2);
+    }
+
+    // X4 #12: `..trashinfo` names `files/..`, the trash folder itself.
+    #[test]
+    fn dot_names_are_not_items() {
+        let ctx = Ctx::new();
+        let me = uid().to_string();
+        let (_r, top, victim) = drive_and_victim();
+        let dir = top.join(format!(".Trash-{me}"));
+        fs::create_dir_all(dir.join("files/real")).unwrap();
+        fs::write(dir.join("files/real/a"), b"a").unwrap();
+        info(&dir.join("info"), "real", "real");
+        info(&dir.join("info"), "..", "dotdot");
+        info(&dir.join("info"), ".", "dot");
+        info(&dir.join("info"), "", "none");
+        let held = trashes_in(Path::new(NOHOME), [top.clone()].into_iter(), uid());
+        let listed = list_in(&held);
+        let names: Vec<_> = listed.iter().map(|e| e.item.name.clone()).collect();
+        assert_eq!(names, ["real"]);
+        for bad in ["..", ".", "", "real/a"] {
+            let forged = Trashed {
+                name: bad.into(),
+                ..listed[0].item.clone()
+            };
+            assert!(delete_in(&ctx, &held[0], &forged).is_err(), "{bad:?}");
+            assert!(restore_in(&ctx, &held[0], &forged, None).is_err(), "{bad:?}");
+        }
+        assert_eq!(fs::read(dir.join("files/real/a")).unwrap(), b"a");
+        assert!(dir.join("info/real.trashinfo").exists());
+        victim_whole(&victim);
+    }
+
+    #[test]
+    fn a_trash_swapped_for_a_link_after_listing_is_not_followed() {
+        let ctx = Ctx::new();
+        let me = uid().to_string();
+        let home = Path::new(NOHOME);
+        let (_r, top, victim) = drive_and_victim();
+        let dir = top.join(format!(".Trash-{me}"));
+        fs::create_dir_all(dir.join("files/Documents")).unwrap();
+        info(&dir.join("info"), "Documents", "Documents");
+        let held = trashes_in(home, [top.clone()].into_iter(), uid());
+        let listed = list_in(&held);
+        assert_eq!(listed.len(), 1);
+        // `files` swapped for a link to the stand-in home after the check
+        fs::rename(dir.join("files"), top.join("old-files")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("files")).unwrap();
+        delete_in(&ctx, &held[0], &listed[0].item).unwrap();
+        victim_whole(&victim);
+        assert!(
+            !top.join("old-files/Documents").exists(),
+            "the held folder's item went"
+        );
+        empty_in(&ctx, &held).unwrap();
+        victim_whole(&victim);
+        // and opening it again now refuses it
+        assert!(open_with(&listed[0].item, home, uid()).is_err());
+    }
+
     #[test]
     fn info_parsing() {
         let text = b"[Trash Info]\nPath=foo/b%C3%A9r%20x\nDeletionDate=2026-12-12T10:00:00\n";
+        let parse_info = hecate_trash::parse_info;
         let (p, d) = parse_info(text, Some(Path::new("/run/media/d/STICK"))).unwrap();
         assert_eq!(p, Path::new("/run/media/d/STICK/foo/bér x"));
         assert_eq!(d, "2026-12-12T10:00:00");
         assert!(parse_info(b"[Other]\nPath=/x\n", None).is_none());
+        // a drive's trash takes only plain relative paths
+        let stick = Some(Path::new("/run/media/d/STICK"));
+        for bad in [
+            &b"/home/me/.bashrc"[..],
+            b"../x",
+            b"a/../../x",
+            b"a/./b",
+            b"a//b",
+            b"",
+            b"%2Fetc%2Fpasswd",
+            b"a%2F..%2F..%2Fx",
+        ] {
+            let mut text = b"[Trash Info]\nPath=".to_vec();
+            text.extend_from_slice(bad);
+            assert!(
+                parse_info(&text, stick).is_none(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // the home trash takes only absolute ones
+        assert!(parse_info(b"[Trash Info]\nPath=rel\n", None).is_none());
     }
 }

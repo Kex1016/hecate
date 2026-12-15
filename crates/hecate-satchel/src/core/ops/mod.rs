@@ -37,7 +37,8 @@ use std::time::Duration;
 
 pub use copy::{CopyOpts, Reflink, Replace, Verify, copy_file, copy_special, copy_symlink, is_temp_name};
 pub use fsops::{
-    ModeSpec, chmod, chown, hardlink, mkdir, remove_tree, rename, rename_noreplace, symlink, write_new_file,
+    ModeSpec, chmod, chown, hardlink, mkdir, remove_at, remove_tree, rename, rename_noreplace, symlink,
+    write_new_file,
 };
 pub use transfer::{Choice, Conflict, Done, Mode, Resolution, Transfer, TransferReport, measure};
 
