@@ -236,6 +236,14 @@ in
         description = "The shell package actually installed.";
       };
 
+      portalServices.enable = lib.mkEnableOption ''
+        the shell's panels for the portal services: Crossroads' dialogs (access, open with,
+        shortcuts), the Bluetooth pairing agent, removable drives (auto-mount toast and LUKS
+        prompt), the pad's on-screen keyboard and Wisp's Game Mode overlay. Pair it with
+        `programs.hecate.crossroads.enable`. Off, those panels stay out of the run (Reliquary,
+        Lens and Memento replace what cliphist, wf-recorder and the capture list did, so they
+        always run)'';
+
       keybinds = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -388,6 +396,7 @@ in
           };
           Service = {
             ExecStart = "${shellCfg.finalPackage}/bin/hecate-shell";
+            Environment = lib.optional (!shellCfg.portalServices.enable) "HECATE_SHELL_PANELS_OFF=portal,pairing,devices,osk,wisp";
             Restart = "on-failure";
             RestartSec = 1;
           };

@@ -111,7 +111,16 @@ pub const OTHER: &[PanelName] = &[
 /// Panels a normal run leaves off: the greeter has a command of its own, and the probe is a
 /// debugging aid.
 pub fn off_by_default(name: &str) -> bool {
-    matches!(name, "probe" | "greeter")
+    matches!(name, "probe" | "greeter") || off_by_env(name)
+}
+
+/// `$HECATE_SHELL_PANELS_OFF`, comma-separated: panels a normal run leaves out. The Home Manager
+/// module sets it while `shell.portalServices.enable` is off, so an update that brings new
+/// panels changes nothing until they are asked for.
+pub const OFF_ENV: &str = "HECATE_SHELL_PANELS_OFF";
+
+fn off_by_env(name: &str) -> bool {
+    std::env::var(OFF_ENV).is_ok_and(|v| v.split(',').any(|n| n.trim() == name))
 }
 
 pub fn known(name: &str) -> bool {

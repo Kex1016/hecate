@@ -50,7 +50,9 @@ craneLib.buildPackage (
         }
 
       install -Dm644 resources/hecate.desktop $out/share/wayland-sessions/hecate.desktop
+      # the portal choice as it was (GTK, wlr for screens), and Crossroads' (the module picks)
       install -Dm644 resources/hecate-portals.conf $out/share/xdg-desktop-portal/hecate-portals.conf
+      install -Dm644 resources/hecate-portals-crossroads.conf $out/share/hecate/hecate-portals-crossroads.conf
       install -Dm644 resources/hecate-session.target $out/share/systemd/user/hecate-session.target
 
       mkdir -p $out/share/bash-completion/completions $out/share/zsh/site-functions $out/share/fish/vendor_completions.d
