@@ -112,7 +112,15 @@ in
         xdg.portal = {
           enable = lib.mkDefault true;
           extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
-          configPackages = lib.optional (!cfg.crossroads.enable) cfg.package;
+          # the package's own file is not at the portal path (nix/package.nix): this picks one
+          configPackages = [
+            (pkgs.runCommand "hecate-portals" { } ''
+              install -Dm644 ${cfg.package}/share/hecate/hecate-portals-${
+                if cfg.crossroads.enable then "crossroads" else "gtk"
+              }.conf \
+                $out/share/xdg-desktop-portal/hecate-portals.conf
+            '')
+          ];
         };
       }
 
@@ -120,13 +128,6 @@ in
         xdg.portal = {
           # Crossroads (resources/hecate-portals-crossroads.conf says what it answers)
           extraPortals = [ self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads ];
-          # the package's own file is left out above: two files of one name would collide
-          configPackages = [
-            (pkgs.runCommand "hecate-portals-crossroads" { } ''
-              install -Dm644 ${cfg.package}/share/hecate/hecate-portals-crossroads.conf \
-                $out/share/xdg-desktop-portal/hecate-portals.conf
-            '')
-          ];
         };
       })
 

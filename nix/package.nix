@@ -50,8 +50,10 @@ craneLib.buildPackage (
         }
 
       install -Dm644 resources/hecate.desktop $out/share/wayland-sessions/hecate.desktop
-      # the portal choice as it was (GTK, wlr for screens), and Crossroads' (the module picks)
-      install -Dm644 resources/hecate-portals.conf $out/share/xdg-desktop-portal/hecate-portals.conf
+      # Two portal choices: the old one (GTK, wlr for screens) and Crossroads'. The NixOS module
+      # installs the one it is set to as share/xdg-desktop-portal/hecate-portals.conf; the
+      # package ships neither there, or the system profile would see both.
+      install -Dm644 resources/hecate-portals.conf $out/share/hecate/hecate-portals-gtk.conf
       install -Dm644 resources/hecate-portals-crossroads.conf $out/share/hecate/hecate-portals-crossroads.conf
       install -Dm644 resources/hecate-session.target $out/share/systemd/user/hecate-session.target
 
