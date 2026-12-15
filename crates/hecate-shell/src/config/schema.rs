@@ -271,8 +271,8 @@ section! {
         lock: i64 = 300,
         screen_off: i64 = 600,
         suspend: i64 = 10800,
-        /// While locked: the screens turn off after this long without input (0 = never, the default: set 30 to turn them off sooner).
-        locked_screen_off: i64 = 0,
+        /// While locked: the screens turn off after this long without input (0 = never).
+        locked_screen_off: i64 = 30,
     }
 }
 
