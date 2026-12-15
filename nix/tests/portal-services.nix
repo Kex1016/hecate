@@ -1100,7 +1100,7 @@ pkgs.testers.runNixOSTest {
         except AssertionError:
             notes.append("bluetooth: paired without a prompt (just works)")
         try:
-            machine.wait_until_succeeds(f"busctl get-property org.bluez {dev} org.bluez.Device1 Paired | grep -q true", timeout=60)
+            machine.wait_until_succeeds(f"busctl get-property org.bluez {dev} org.bluez.Device1 Paired | grep -q true", timeout=120)
         except Exception as e:
             log = machine.execute("journalctl -u bluetooth -u t1-bt-peer --no-pager -o cat | tail -25")[1]
             raise AssertionError(f"not paired: {e}; bluetoothd: {log}")

@@ -666,8 +666,10 @@ async fn plug_luks(srv: &zbus::ObjectServer, log: &Shared, mount_at: &str) -> (S
     (drive, blk)
 }
 
+// Returns as soon as `f` holds; the deadline only matters when the workspace's tests and builds
+// share the machine (issuedb Kex1016/hecate/udisks-test-flaky-in-parallel).
 async fn wait(h: &Handle<Udisks>, f: impl Fn(&State) -> bool) -> Arc<State> {
-    h.wait_for(Duration::from_secs(8), f)
+    h.wait_for(Duration::from_secs(30), f)
         .await
         .unwrap_or_else(|| panic!("timed out; state: {:#?}", h.state()))
 }
