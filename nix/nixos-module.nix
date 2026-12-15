@@ -78,6 +78,11 @@ in
       '';
     };
 
+    crossroads.enable = lib.mkEnableOption ''
+      Crossroads, hecate's xdg-desktop-portal backend (file chooser through Satchel, screen
+      cast and screenshots through Lens, settings, shortcuts, remote input). Off, portals stay
+      as before: GTK, and wlr for screens'';
+
     shell.enable = lib.mkEnableOption ''
       the system services the bundled shell relies on (lock screen PAM, geoclue, upower,
       NetworkManager, i2c for ddcutil, ydotool, bluetooth). Turn the shell itself on with the
@@ -106,14 +111,24 @@ in
 
         xdg.portal = {
           enable = lib.mkDefault true;
-          extraPortals = [
-            # Crossroads (resources/hecate-portals.conf says what it answers)
-            self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads
-            pkgs.xdg-desktop-portal-gtk
-          ];
-          configPackages = [ cfg.package ];
+          extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+          configPackages = lib.optional (!cfg.crossroads.enable) cfg.package;
         };
       }
+
+      (lib.mkIf cfg.crossroads.enable {
+        xdg.portal = {
+          # Crossroads (resources/hecate-portals-crossroads.conf says what it answers)
+          extraPortals = [ self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads ];
+          # the package's own file is left out above: two files of one name would collide
+          configPackages = [
+            (pkgs.runCommand "hecate-portals-crossroads" { } ''
+              install -Dm644 ${cfg.package}/share/hecate/hecate-portals-crossroads.conf \
+                $out/share/xdg-desktop-portal/hecate-portals.conf
+            '')
+          ];
+        };
+      })
 
       (lib.mkIf cfg.satchel.enable {
         environment.systemPackages = [ cfg.satchel.package ];

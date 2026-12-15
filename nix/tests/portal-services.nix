@@ -201,6 +201,7 @@ pkgs.testers.runNixOSTest {
         enable = true;
         package = hecate;
         shell.enable = true;
+        crossroads.enable = true;
         xwayland.enable = false;
         satchel = {
           enable = true;
