@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::mode::{Activity, Mode, Switch};
 use super::nodes::{self, Roots};
@@ -744,22 +745,25 @@ fn mode_table() {
     assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
     assert_eq!(s.pad_input(&Owner::Free), None);
     // pad -> desktop on pointer, touch
-    assert_eq!(s.activity(Activity::Pointer), Some(Mode::Desktop));
+    assert_eq!(s.activity(Activity::Pointer, Instant::now()), Some(Mode::Desktop));
     s.pad_input(&Owner::Free);
-    assert_eq!(s.activity(Activity::Touch), Some(Mode::Desktop));
+    assert_eq!(s.activity(Activity::Touch, Instant::now()), Some(Mode::Desktop));
     // key press without a shell text field leaves
     s.pad_input(&Owner::Free);
-    assert_eq!(s.activity(Activity::Keyboard), Some(Mode::Desktop));
+    assert_eq!(
+        s.activity(Activity::Keyboard, Instant::now()),
+        Some(Mode::Desktop)
+    );
     // key press into a shell text field stays
     s.pad_input(&Owner::Free);
     s.set_text_field(true);
-    assert_eq!(s.activity(Activity::Keyboard), None);
+    assert_eq!(s.activity(Activity::Keyboard, Instant::now()), None);
     assert_eq!(s.mode(), Mode::Pad);
     // but the mouse still leaves
-    assert_eq!(s.activity(Activity::Pointer), Some(Mode::Desktop));
+    assert_eq!(s.activity(Activity::Pointer, Instant::now()), Some(Mode::Desktop));
     s.set_text_field(false);
     // activity in the desktop changes nothing
-    assert_eq!(s.activity(Activity::Keyboard), None);
+    assert_eq!(s.activity(Activity::Keyboard, Instant::now()), None);
     // pad or desktop -> game when the owner is a game or the fallback
     assert_eq!(s.owner(&game()), Some(Mode::Game));
     s.owner(&Owner::Free);
@@ -779,6 +783,42 @@ fn mode_table() {
     s.pad_input(&Owner::Free);
     assert_eq!(s.leave_pad(), Some(Mode::Desktop));
     assert_eq!(s.leave_pad(), None);
+}
+
+#[test]
+fn pad_echo_stays_in_pad_mode() {
+    // Steam's desktop configuration types Enter and moves the pointer for the pad: that echo
+    // must not leave the gamepad mode the same press entered.
+    let t = Instant::now();
+    let mut s = Switch::default();
+    s.pad_seen(t);
+    assert_eq!(s.pad_input(&Owner::Free), Some(Mode::Pad));
+    assert_eq!(
+        s.activity(Activity::Keyboard, t + Duration::from_millis(20)),
+        None
+    );
+    assert_eq!(
+        s.activity(Activity::Pointer, t + Duration::from_millis(250)),
+        None
+    );
+    // touch is never the pad's
+    assert_eq!(
+        s.activity(Activity::Touch, t + Duration::from_millis(20)),
+        Some(Mode::Desktop)
+    );
+    // once the pad is quiet, the keyboard leaves again
+    s.pad_input(&Owner::Free);
+    assert_eq!(
+        s.activity(Activity::Keyboard, t + super::mode::ECHO),
+        Some(Mode::Desktop)
+    );
+    // and the pointer too
+    s.pad_seen(t + Duration::from_secs(1));
+    s.pad_input(&Owner::Free);
+    assert_eq!(
+        s.activity(Activity::Pointer, t + Duration::from_secs(2)),
+        Some(Mode::Desktop)
+    );
 }
 
 #[test]
@@ -1035,4 +1075,98 @@ fn pad_input_counts_as_activity() {
     );
     assert!(counts_as_activity(&Input::Axis(Axis::LeftX, -0.5), 0.2));
     assert!(!counts_as_activity(&Input::Axis(Axis::LeftX, 0.05), 0.2), "drift");
+}
+
+#[test]
+fn a_hat_back_at_the_centre_releases_its_arm() {
+    use super::pads::{Button, Input};
+    use gilrs::Axis as G;
+    let mut x = None;
+    assert_eq!(
+        pads::hat(&mut x, G::DPadX, 1.),
+        vec![Input::Pressed(Button::Right)]
+    );
+    assert!(pads::hat(&mut x, G::DPadX, 1.).is_empty());
+    assert_eq!(
+        pads::hat(&mut x, G::DPadX, 0.),
+        vec![Input::Released(Button::Right)]
+    );
+    assert_eq!(x, None);
+    assert!(pads::hat(&mut x, G::DPadX, 0.).is_empty());
+    // straight across without passing the centre
+    pads::hat(&mut x, G::DPadX, -1.);
+    assert_eq!(
+        pads::hat(&mut x, G::DPadX, 1.),
+        vec![Input::Released(Button::Left), Input::Pressed(Button::Right)]
+    );
+    // gilrs reports a hat's up as positive
+    let mut y = None;
+    assert_eq!(pads::hat(&mut y, G::DPadY, 1.), vec![Input::Pressed(Button::Up)]);
+    assert_eq!(pads::hat(&mut y, G::DPadY, 0.), vec![Input::Released(Button::Up)]);
+    assert!(pads::hat(&mut y, G::LeftStickX, 1.).is_empty());
+}
+
+#[test]
+fn state_json_lists_the_held_buttons() {
+    let v = super::target::to_json(&super::State::default());
+    assert!(v["held"].is_array());
+}
+
+/// The D-pad comes up again through gilrs: xpad (and every XInput dongle) reports it as a hat,
+/// and the release at the centre once went missing, so the kit repeated the direction for ever.
+/// Needs a writable `/dev/uinput`, like [`uinput_pad_and_stand_in_game`].
+#[test]
+fn uinput_dpad_hat_press_and_release() {
+    use super::pads::{Button, FromPads, Input};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    if fs::OpenOptions::new().write(true).open("/dev/uinput").is_err() {
+        eprintln!("skipped: no writable /dev/uinput");
+        return;
+    }
+    let mut pad = testpad::TestPad::new(testpad::Model::X360).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_commands, commands_rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    pads::spawn(tx, commands_rx, stop.clone());
+    let next = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<FromPads>, until: Instant| loop {
+        match rx.try_recv() {
+            Ok(m) => return Some(m),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(_) => return None,
+        }
+    };
+    // wait for gilrs to list the pad
+    let until = Instant::now() + Duration::from_secs(5);
+    let id = loop {
+        match next(&mut rx, until) {
+            Some(FromPads::Pads(p)) => {
+                if let Some(r) = p.iter().find(|r| r.vendor == 0x045e && r.product == 0x028e) {
+                    break r.id;
+                }
+            }
+            Some(_) => {}
+            None => panic!("gilrs never listed the uinput pad"),
+        }
+    };
+    for b in [Button::Down, Button::Right, Button::Up, Button::Left] {
+        pad.press(b).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        pad.release(b).unwrap();
+        let mut got = Vec::new();
+        let until = Instant::now() + Duration::from_secs(2);
+        while got.len() < 2 {
+            match next(&mut rx, until) {
+                Some(FromPads::Input(ev)) if ev.pad == id => got.push(ev.input),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert_eq!(got, vec![Input::Pressed(b), Input::Released(b)], "{b:?}");
+    }
+    stop.store(true, Ordering::Relaxed);
 }

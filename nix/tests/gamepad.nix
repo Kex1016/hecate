@@ -142,7 +142,7 @@ pkgs.testers.runNixOSTest {
           # The stand-ins first: the home launches through `hecate-steam`.
           PATH = lib.mkForce "${fakes}/bin:/run/wrappers/bin:/run/current-system/sw/bin";
           HECATE_TEST_PADS = "1";
-          HECATE_SHELL_LOG = "info,hecate_shell::panels::gamepad=debug,hecate_shell::services::gamepad=debug";
+          HECATE_SHELL_LOG = "info,hecate_shell::panels::gamepad=debug,hecate_shell::services::gamepad=debug,hecate_shell::panels::launcher=debug";
           GAMEPAD_TEST_DIR = "/tmp/gamepad";
           LIBGL_ALWAYS_SOFTWARE = "1";
           RUST_BACKTRACE = "1";
@@ -416,6 +416,73 @@ pkgs.testers.runNixOSTest {
                 wait_layer("hecate-shell:padHome")
 
             step("home-moves", home_moves)
+
+            def dpad_release():
+                """A D-pad that is a hat (xpad, every XInput dongle) comes up again: tapped, then
+                held past the repeat delay, the shell has no button left down afterwards. The
+                centre's release once went missing and the home repeated the move for ever."""
+                for hold_ms in (80, 900):
+                    for d in ("down", "up"):
+                        pad(f"dpad 360 {d} {hold_ms}")
+                # `pad` only queues the line: pads.py is still holding the arms for about 2 s.
+                # A lost release never comes, so waiting well past that still catches one.
+                deadline = time.monotonic() + 15
+                while (held := state(recheck=False)["held"]) and time.monotonic() < deadline:
+                    time.sleep(1)
+                assert held == [], f"buttons still down after the D-pad came up: {held}"
+                shot("pad-home-dpad-released")
+
+            step("dpad-release", dpad_release)
+
+            def launcher_b():
+                """B closes the launcher. With nothing searched there is no result to leave the
+                field for, and B, B closes (it once only ever left the field). With a result:
+                D-pad down to it and back up onto the field, B leaves the field, B closes."""
+                msg("shortcut", "trigger", "padHomeClose")
+                wait_layer("hecate-shell:padHome", gone=True)
+                msg("shortcut", "trigger", "searchToggle")
+                wait_layer("hecate-shell:launcher")
+                shot("launcher-open")
+                # two quick presses: the second may come before the first is answered
+                pad("tap 360 b")  # leaves the field
+                pad("tap 360 b")
+                try:
+                    wait_layer("hecate-shell:launcher", gone=True, timeout=60)
+                except Exception:
+                    shot("launcher-after-b-b")
+                    raise
+                # nothing searched, the D-pad pressed first (it has nowhere to go), then B, B
+                msg("shortcut", "trigger", "searchToggle")
+                wait_layer("hecate-shell:launcher")
+                pad("dpad 360 down")
+                pad("dpad 360 up")
+                pad("tap 360 b")
+                pad("tap 360 b")
+                try:
+                    wait_layer("hecate-shell:launcher", gone=True, timeout=90)
+                except Exception:
+                    shot("launcher-empty-after-dpad-b-b")
+                    raise
+                msg("shortcut", "trigger", "searchToggle")
+                wait_layer("hecate-shell:launcher")
+                shot("launcher-open-again")
+                keys("type", "steam")  # a result (the web search) for the D-pad to go to
+                time.sleep(2)
+                pad("dpad 360 down")
+                pad("dpad 360 up")  # back on the field, with the caret
+                time.sleep(1)
+                pad("tap 360 b")
+                pad("tap 360 b")
+                try:
+                    wait_layer("hecate-shell:launcher", gone=True, timeout=90)
+                except Exception:
+                    shot("launcher-after-dpad-b-b")
+                    raise
+                assert state(recheck=False)["held"] == []
+                msg("shortcut", "trigger", "padHomeOpen")
+                wait_layer("hecate-shell:padHome")
+
+            step("launcher-b", launcher_b)
 
         if SQUARE:
             def square_menu():

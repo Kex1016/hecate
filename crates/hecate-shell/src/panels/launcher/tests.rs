@@ -163,3 +163,27 @@ fn translated_text_that_starts_with_a_uri_is_only_text() {
         assert_eq!(translate_argv(&ctx(), text).last().unwrap(), text);
     }
 }
+
+#[test]
+fn pad_b_leaves_the_field_then_closes() {
+    // no results: nothing to leave the field for, B closes
+    let mut l = launcher();
+    let _ = l.toggle();
+    let _ = l.update(Message::PadBack(true), &ctx());
+    assert!(!l.open);
+
+    // with results: B leaves the field for the first, the next B closes
+    let _ = l.toggle();
+    let _ = l.update(Message::Input("=1+1".into()), &ctx());
+    assert!(l.open);
+    let _ = l.update(Message::PadBack(true), &ctx());
+    assert!(l.open && !pad::typing(&l), "{:?}", l.pad.focused());
+    let _ = l.update(Message::PadBack(true), &ctx());
+    assert!(!l.open);
+
+    // the pad focus is on the field but the caret isn't (focus missed, mouse took it): closes
+    let _ = l.toggle();
+    assert!(pad::typing(&l));
+    let _ = l.update(Message::PadBack(false), &ctx());
+    assert!(!l.open);
+}

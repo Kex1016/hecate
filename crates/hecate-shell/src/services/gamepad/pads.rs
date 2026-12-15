@@ -218,6 +218,29 @@ pub fn button(b: gilrs::Button) -> Option<Button> {
     })
 }
 
+/// A hat gilrs could not turn into D-pad buttons (it does that only when the mapping names all
+/// four hat directions or none) comes as `DPadX`/`DPadY` axes, -1, 0 or 1 with up positive.
+/// Turns a change of one into the D-pad presses and releases it means. `held` is the arm of
+/// that axis held now.
+pub fn hat(held: &mut Option<Button>, a: gilrs::Axis, value: f32) -> Vec<Input> {
+    use gilrs::Axis as G;
+    let now = match a {
+        G::DPadX if value >= 0.5 => Some(Button::Right),
+        G::DPadX if value <= -0.5 => Some(Button::Left),
+        G::DPadY if value >= 0.5 => Some(Button::Up),
+        G::DPadY if value <= -0.5 => Some(Button::Down),
+        G::DPadX | G::DPadY => None,
+        _ => return Vec::new(),
+    };
+    if now == *held {
+        return Vec::new();
+    }
+    let mut out: Vec<Input> = held.take().map(Input::Released).into_iter().collect();
+    out.extend(now.map(Input::Pressed));
+    *held = now;
+    out
+}
+
 /// Map gilrs's axis, flipping y so it grows down.
 pub fn axis(a: gilrs::Axis, value: f32) -> Option<(Axis, f32)> {
     use gilrs::Axis as G;
@@ -360,7 +383,10 @@ fn run(
     commands: std::sync::mpsc::Receiver<ToPads>,
     stop: Arc<AtomicBool>,
 ) {
-    let mut gilrs = match gilrs::GilrsBuilder::new().set_update_state(false).build() {
+    // gilrs's state must stay on: its hat filter turns a hat back at the centre into the D-pad
+    // release only for an arm its state has as pressed. Without it a D-pad that is a hat (xpad,
+    // every XInput dongle) never comes up, and the kit repeats the direction for ever.
+    let mut gilrs = match gilrs::GilrsBuilder::new().build() {
         Ok(g) => g,
         Err(gilrs::Error::NotImplemented(g)) => {
             let _ = out.send(FromPads::Failed("gilrs: no pad support on this platform".into()));
@@ -375,6 +401,7 @@ fn run(
     let _ = out.send(FromPads::Pads(pads.clone()));
     let mut effects: Vec<(gilrs::ff::Effect, Instant)> = Vec::new();
     let mut last_battery = Instant::now();
+    let mut hats: BTreeMap<(PadId, bool), Option<Button>> = BTreeMap::new();
     while !stop.load(Ordering::Relaxed) {
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
@@ -400,23 +427,27 @@ fn run(
         let at = Instant::now();
         let pad = PadId(ev.id.into());
         use gilrs::EventType as E;
-        let input = match ev.event {
-            E::ButtonPressed(b, _) => button(b).map(Input::Pressed),
-            E::ButtonReleased(b, _) => button(b).map(Input::Released),
-            E::ButtonChanged(gilrs::Button::LeftTrigger2, v, _) => Some(Input::Axis(Axis::LT, v)),
-            E::ButtonChanged(gilrs::Button::RightTrigger2, v, _) => Some(Input::Axis(Axis::RT, v)),
-            E::AxisChanged(a, v, _) => axis(a, v).map(|(a, v)| Input::Axis(a, v)),
+        let inputs: Vec<Input> = match ev.event {
+            E::ButtonPressed(b, _) => button(b).map(Input::Pressed).into_iter().collect(),
+            E::ButtonReleased(b, _) => button(b).map(Input::Released).into_iter().collect(),
+            E::ButtonChanged(gilrs::Button::LeftTrigger2, v, _) => vec![Input::Axis(Axis::LT, v)],
+            E::ButtonChanged(gilrs::Button::RightTrigger2, v, _) => vec![Input::Axis(Axis::RT, v)],
+            E::AxisChanged(a @ (gilrs::Axis::DPadX | gilrs::Axis::DPadY), v, _) => {
+                hat(hats.entry((pad, a == gilrs::Axis::DPadY)).or_default(), a, v)
+            }
+            E::AxisChanged(a, v, _) => axis(a, v).map(|(a, v)| Input::Axis(a, v)).into_iter().collect(),
             E::Connected | E::Disconnected => {
+                hats.retain(|(p, _), _| *p != pad);
                 pads = snapshot(&gilrs);
                 let _ = out.send(FromPads::Pads(pads.clone()));
-                None
+                Vec::new()
             }
-            _ => None,
+            _ => Vec::new(),
         };
-        if let Some(input) = input
-            && out.send(FromPads::Input(PadEvent { pad, input, at })).is_err()
-        {
-            return;
+        for input in inputs {
+            if out.send(FromPads::Input(PadEvent { pad, input, at })).is_err() {
+                return;
+            }
         }
     }
 }

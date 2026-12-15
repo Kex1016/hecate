@@ -6,6 +6,7 @@
 //! | desktop | pad button or stick past the dead zone, owner is `Free` | pad |
 //! | pad | pointer motion (hecate counts 8 px), touch, scroll | desktop |
 //! | pad | key press while no shell text field has focus | desktop |
+//! | pad | keyboard or pointer input within [`ECHO`] of pad input | pad |
 //! | pad | key press into a focused shell text field | pad |
 //! | pad or desktop | owner becomes `Game` or `Fullscreen` | game |
 //! | game | owner becomes `Free` | desktop (the next pad press enters pad mode) |
@@ -15,9 +16,21 @@
 //! and the polkit dialog are driven by the keyboard, and a pad must not reach the controller
 //! home, the launcher or the session menu behind them.
 //!
+//! Keyboard and pointer input right after pad input is the pad's own echo, not someone at the
+//! keyboard: Steam Input's desktop configuration, which Steam applies whenever its own window
+//! or a Steam game isn't focused, turns the pad into a uinput keyboard and mouse (A is Enter,
+//! the D-pad the arrow keys, a stick the pointer). Counting that as keyboard use left gamepad
+//! mode on the very press that entered it, so with Steam running the shell never stayed in
+//! gamepad mode once a workspace switch had left Steam's window.
+//!
 //! Pure: the service feeds it and acts on what it returns.
 
+use std::time::{Duration, Instant};
+
 use super::owner::Owner;
+
+/// How long after pad input keyboard and pointer input counts as its echo.
+pub const ECHO: Duration = Duration::from_millis(300);
 
 /// Where the shell is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -47,6 +60,8 @@ pub struct Switch {
     text_field: bool,
     /// The session is locked (or locking) or a polkit dialog is up: no gamepad mode.
     blocked: bool,
+    /// When the pad was last used (a button, or a stick past the dead zone).
+    last_pad: Option<Instant>,
 }
 
 impl Switch {
@@ -97,13 +112,25 @@ impl Switch {
         }
     }
 
-    /// hecate saw keyboard, pointer or touch input.
-    pub fn activity(&mut self, activity: Activity) -> Option<Mode> {
+    /// The pad was used at `now`: keyboard and pointer input until [`ECHO`] later is its echo.
+    pub fn pad_seen(&mut self, now: Instant) {
+        self.last_pad = Some(now);
+    }
+
+    /// Whether keyboard or pointer input at `now` is the echo of pad input.
+    pub fn echo(&self, now: Instant) -> bool {
+        self.last_pad
+            .is_some_and(|t| now.saturating_duration_since(t) < ECHO)
+    }
+
+    /// hecate saw keyboard, pointer or touch input at `now`.
+    pub fn activity(&mut self, activity: Activity, now: Instant) -> Option<Mode> {
         if self.mode != Mode::Pad {
             return None;
         }
         match activity {
             Activity::Keyboard if self.text_field => None,
+            Activity::Keyboard | Activity::Pointer if self.echo(now) => None,
             _ => self.set(Mode::Desktop),
         }
     }

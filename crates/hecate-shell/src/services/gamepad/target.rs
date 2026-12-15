@@ -61,6 +61,10 @@ pub fn to_json(s: &State) -> Value {
         "text_field": s.text_field,
         "route": { "apps": s.route_apps, "to": s.routed_to },
         "last_check_us": LAST_CHECK_US.load(Ordering::Relaxed),
+        "held": super::held()
+            .into_iter()
+            .map(|(pad, b)| json!({ "pad": pad.0, "button": format!("{b:?}") }))
+            .collect::<Vec<_>>(),
     })
 }
 
