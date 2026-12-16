@@ -139,6 +139,10 @@ pkgs.testers.runNixOSTest {
     with subtest("a restart leaves root-owned plugin files root's"):
         machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins/hecate-test/plugin.json)\" = root")
         machine.succeed("touch /var/lib/decky-loader/plugins/hecate-test/root-file")
+        # Boot, the refused start above, its start after, and the plugin_loader restart are
+        # four starts already: a fast run puts this fifth one inside systemd's start limit
+        # (5 in 10 s) and it is refused with start-limit-hit. Not something Decky does.
+        machine.succeed("systemctl reset-failed decky-loader")
         machine.succeed("systemctl restart decky-loader")
         machine.wait_for_open_port(1337)
         machine.succeed("test \"$(stat -c %U /var/lib/decky-loader/plugins/hecate-test/plugin.json)\" = root")

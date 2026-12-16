@@ -795,6 +795,11 @@ pkgs.testers.runNixOSTest {
             to count the key."""
             if HOME:
                 wait_layer("hecate-shell:padHome")
+            # A key within 300 ms of pad input counts as Steam's echo of it and keeps pad
+            # mode (services/gamepad/mode.rs ECHO, hecate #39). games-exit's tap is the last
+            # pad input: on a fast run the key landed 362 ms after pad mode began, inside the
+            # window of the tap's release (CI runs 248 and 250).
+            time.sleep(1)
             keys("key", "escape")
             wait_mode("desktop")
             shot("desktop-after-key")
