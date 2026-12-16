@@ -1088,19 +1088,35 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"busctl introspect org.bluez {dev} >/dev/null", timeout=120)
         time.sleep(2)
         shot("ley-bluetooth")
-        keys("key", "home")
-        t = time.monotonic()
-        keys("key", "enter")
+        paired_cmd = f"busctl get-property org.bluez {dev} org.bluez.Device1 Paired | grep -q true"
+        # BlueZ knowing the device doesn't mean the page lists it yet (CI run 250: "nearby" was
+        # still empty here, so Enter had no row and no pairing ever started). Enter on an empty
+        # list does nothing, so press it again until a pairing starts.
+        deadline = time.monotonic() + 120
+        tries = 0
+        while True:
+            tries += 1
+            keys("key", "home")
+            t = time.monotonic()
+            keys("key", "enter")
+            try:
+                wait_layer("pairing", timeout=10)
+                budget("pairing prompt after Enter", round((time.monotonic() - t) * 1000), 200)
+                time.sleep(1)
+                shot("ley-pairing")
+                keys("key", "y")
+                break
+            except AssertionError:
+                if machine.execute(paired_cmd)[0] == 0:
+                    notes.append("bluetooth: paired without a prompt (just works)")
+                    break
+                if time.monotonic() > deadline:
+                    shot("ley-bluetooth-no-row")
+                    break
+        if tries > 1:
+            notes.append(f"bluetooth: the device row took {tries} Enter presses to appear")
         try:
-            wait_layer("pairing", timeout=20)
-            budget("pairing prompt after Enter", round((time.monotonic() - t) * 1000), 200)
-            time.sleep(1)
-            shot("ley-pairing")
-            keys("key", "y")
-        except AssertionError:
-            notes.append("bluetooth: paired without a prompt (just works)")
-        try:
-            machine.wait_until_succeeds(f"busctl get-property org.bluez {dev} org.bluez.Device1 Paired | grep -q true", timeout=120)
+            machine.wait_until_succeeds(paired_cmd, timeout=120)
         except Exception as e:
             log = machine.execute("journalctl -u bluetooth -u t1-bt-peer --no-pager -o cat | tail -25")[1]
             raise AssertionError(f"not paired: {e}; bluetoothd: {log}")
