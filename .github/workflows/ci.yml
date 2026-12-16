@@ -128,8 +128,23 @@ jobs:
             max-free = 8589934592
       - name: Record the store
         run: .github/cache/attic.sh snapshot "$RUNNER_TEMP/store-before"
+      # The driver rather than `nix build` of the test: a failed build keeps nothing, and the
+      # screenshots and results of a failed run are what tell a flaky wait from a real bug.
+      - name: Build ${{ matrix.test }}'s driver
+        run: nix build -L ".#checks.x86_64-linux.${{ matrix.test }}.driver" -o driver
       - name: Run ${{ matrix.test }}
-        run: nix build -L --no-link ".#checks.x86_64-linux.${{ matrix.test }}"
+        # bash -eo pipefail, so tee keeps the test's failure
+        shell: bash
+        run: |
+          mkdir -p out
+          ./driver/bin/nixos-test-driver --output_directory "$PWD/out" 2>&1 | tee out/log.txt
+      - name: Keep the failed run's screenshots and log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.test }}
+          path: out
+          retention-days: 14
       - name: Push to the cache
         # Also after a failed build: whatever did build is still worth keeping.
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
