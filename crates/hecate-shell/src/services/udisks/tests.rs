@@ -666,8 +666,7 @@ async fn plug_luks(srv: &zbus::ObjectServer, log: &Shared, mount_at: &str) -> (S
     (drive, blk)
 }
 
-// Returns as soon as `f` holds; the deadline only matters when the workspace's tests and builds
-// share the machine (issuedb Kex1016/hecate/udisks-test-flaky-in-parallel).
+// Returns as soon as `f` holds; the deadline leaves room for a loaded CI machine.
 async fn wait(h: &Handle<Udisks>, f: impl Fn(&State) -> bool) -> Arc<State> {
     h.wait_for(Duration::from_secs(30), f)
         .await
@@ -784,7 +783,13 @@ async fn mounts_ejects_and_unlocks() {
         "mounted while locked"
     );
     set_locked(false);
-    wait(&h, |s| s.device(&later).is_some_and(|d| d.is_mounted())).await;
+    // Mounted shows (the mount point property) before the mount call returns, and the service
+    // ignores a command for a device it is still busy with: wait for both, or the unmount
+    // below can be dropped.
+    wait(&h, |s| {
+        s.device(&later).is_some_and(|d| d.is_mounted() && !d.busy)
+    })
+    .await;
 
     // 4. A user unmount is not undone: tried once per plug.
     h.send(Command::Unmount(later.clone()));
