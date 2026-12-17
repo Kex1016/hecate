@@ -32,23 +32,42 @@ pub async fn properties_changed(
         .build();
     let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
     Ok(stream
-        .filter_map(|m| async move {
-            let m = m.ok()?;
-            let path = OwnedObjectPath::from(m.header().path()?.to_owned());
-            let body = m.body();
-            let (iface, changed, invalidated): (
-                String,
-                std::collections::HashMap<&str, Value<'_>>,
-                Vec<String>,
-            ) = body.deserialize().ok()?;
-            Some(PropChange {
-                path,
-                iface,
-                changed: owned(&changed),
-                invalidated,
-            })
-        })
+        .filter_map(|m| async move { prop_change(&m.ok()?) })
         .boxed())
+}
+
+/// One `PropertiesChanged` message, read.
+pub fn prop_change(m: &zbus::Message) -> Option<PropChange> {
+    let path = OwnedObjectPath::from(m.header().path()?.to_owned());
+    let body = m.body();
+    let (iface, changed, invalidated): (String, std::collections::HashMap<&str, Value<'_>>, Vec<String>) =
+        body.deserialize().ok()?;
+    Some(PropChange {
+        path,
+        iface,
+        changed: owned(&changed),
+        invalidated,
+    })
+}
+
+/// Every signal `sender` sends on objects under `namespace`, in the order it sent them.
+///
+/// A service that follows a daemon's objects reads `InterfacesAdded`, `PropertiesChanged` and
+/// `InterfacesRemoved` from this one stream. Separate streams in a `select!` are read in any
+/// order, so a change could be seen before the `InterfacesAdded` it follows and be dropped, or be
+/// overwritten by that signal's older values.
+pub async fn all_signals(
+    conn: &Connection,
+    sender: &'static str,
+    namespace: &'static str,
+) -> zbus::Result<BoxStream<'static, zbus::Message>> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(sender)?
+        .path_namespace(namespace)?
+        .build();
+    let stream = MessageStream::for_match_rule(rule, conn, Some(1024)).await?;
+    Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
 }
 
 /// Every signal `member` of `iface` under `namespace`, as (path, message).
