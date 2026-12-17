@@ -26,6 +26,7 @@ mod splash;
 mod state;
 mod tools;
 mod utils;
+mod virtual_output;
 mod wm;
 mod xwayland;
 

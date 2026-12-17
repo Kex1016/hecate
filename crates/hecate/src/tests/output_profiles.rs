@@ -154,3 +154,36 @@ fn off_means_no_file() {
         .ipc_request(Request::OutputProfiles(OutputProfiles::Save));
     assert!(matches!(r, Some(Reply::Error(e)) if e.contains("off")));
 }
+
+/// A virtual output (remote play) is no monitor: adding it keeps the profile in force, so the
+/// monitors don't fall back to the config's values under a stream, and `save` leaves it out.
+#[test]
+fn a_virtual_output_is_not_a_monitor() {
+    let dir = state_dir("virtual");
+    let mut f = fixture(&dir);
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    f.add_output("headless-1", (1920, 1080));
+    f.dispatch();
+    f.hecate()
+        .set_override("outputs.headless-1.scale", json!(2.0))
+        .unwrap();
+    assert!(profiles(&mut f, OutputProfiles::Save).active);
+
+    f.hecate()
+        .virtual_output_add("stream", 1280, 720, 60_000)
+        .unwrap();
+    f.dispatch();
+    let st = profiles(&mut f, OutputProfiles::Status);
+    assert_eq!(st.monitors, [ONE]);
+    assert!(st.active, "the monitor's profile stays in force");
+    assert_eq!(scale(&mut f, "headless-1"), 2.0);
+
+    let st = profiles(&mut f, OutputProfiles::Save);
+    assert_eq!(st.profiles.len(), 1);
+    assert_eq!(st.profiles[0].monitors, [ONE]);
+
+    assert!(f.hecate().virtual_output_remove("stream"));
+    f.dispatch();
+    assert!(profiles(&mut f, OutputProfiles::Status).active);
+    assert_eq!(scale(&mut f, "headless-1"), 2.0);
+}

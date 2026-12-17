@@ -221,7 +221,7 @@ fn ipc_and_shortcut_toggle_the_panel() {
     let ctx = ctx();
     let mut p = Settings::new(ctx.config.clone());
     assert_eq!(p.targets(), &["settings"]);
-    assert_eq!(p.shortcuts(), &["settingsToggle"]);
+    assert_eq!(p.shortcuts(), &["settingsToggle", "tailscaleToggle"]);
     let _ = p.shortcut("settingsToggle", true, &ctx);
     assert!(p.open);
     let _ = p.shortcut("settingsToggle", false, &ctx);
@@ -230,6 +230,25 @@ fn ipc_and_shortcut_toggle_the_panel() {
     assert!(p.open);
     let _ = p.shortcut("settingsToggle", true, &ctx);
     assert!(!p.open);
+}
+
+/// Mod+T (the Tailscale popup of the remote-play plan) is Ley's VPN page.
+#[test]
+fn tailscale_shortcut_opens_and_closes_the_vpn_page() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.shortcut("tailscaleToggle", true, &ctx);
+    assert!(p.open);
+    assert_eq!(p.ley_page(), Some(LeyPage::Vpn));
+    assert_eq!(p.zone, Zone::Page, "the page takes the keys");
+    let _ = p.shortcut("tailscaleToggle", true, &ctx);
+    assert!(!p.open);
+    // Open on another page: it moves to the VPN page rather than closing.
+    let _ = p.shortcut("settingsToggle", true, &ctx);
+    p.page = LeyPage::Wifi.id().to_owned();
+    let _ = p.shortcut("tailscaleToggle", true, &ctx);
+    assert!(p.open);
+    assert_eq!(p.ley_page(), Some(LeyPage::Vpn));
 }
 
 #[test]

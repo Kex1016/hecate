@@ -2,6 +2,7 @@
 
 pub mod geometry;
 pub mod ops;
+mod takeover;
 pub mod window;
 
 use std::collections::HashMap;
@@ -90,6 +91,13 @@ pub struct Wm {
     switches: HashMap<String, WorkspaceSwitch>,
     /// Snapshots of closed windows, fading out.
     pub closing: Vec<Closing>,
+    /// Outputs the pointer can't reach and no output reference picks: the powered-off
+    /// monitors while a virtual output holds their windows (plan §8a.8). Kept by
+    /// `Hecate::update_pointer_bars`.
+    pub barred: Vec<Output>,
+    /// `per_output`: the last output removed, with its area. Its workspaces and windows
+    /// stay until an output is added, which takes them.
+    detached: Vec<(String, Rectangle<i32, Logical>)>,
 }
 
 /// A workspace switch in progress: the old workspace slides out, the new one in.
@@ -149,6 +157,8 @@ impl Wm {
             anim: Animations::default(),
             switches: HashMap::new(),
             closing: Vec::new(),
+            barred: Vec::new(),
+            detached: Vec::new(),
         }
     }
 
@@ -195,10 +205,66 @@ impl Wm {
             self.focused_output = Some(output.clone());
         }
         self.ensure_workspaces(config);
+        self.adopt_detached(&output);
         self.workspaces_dirty = true;
     }
 
+    /// `per_output`: an output added after the last one was removed takes its workspaces
+    /// and windows, by index (its own again when it is the same output).
+    fn adopt_detached(&mut self, output: &Output) {
+        let detached = std::mem::take(&mut self.detached);
+        if self.scope != WorkspaceScope::PerOutput || detached.is_empty() {
+            return;
+        }
+        let name = output.name();
+        let to = Self::output_geometry(output);
+        for (old, from) in detached {
+            let ids = self.group_ids(Some(&old));
+            if old == name {
+                // Its own workspaces, kept as they were: the windows only follow its position.
+                let delta = to.loc - from.loc;
+                for id in ids {
+                    let Some(ws) = self.workspace(id) else { continue };
+                    for w in ws.windows.iter().chain(ws.minimized.iter()) {
+                        let mut d = w.data();
+                        d.loc += delta;
+                        d.restore = d.restore.map(|r| Rectangle::new(r.loc + delta, r.size));
+                        takeover::settle(&mut d);
+                    }
+                }
+                continue;
+            }
+            for (i, id) in ids.iter().enumerate() {
+                let windows: Vec<Window> = self
+                    .workspace(*id)
+                    .map(|ws| ws.windows.iter().chain(ws.minimized.iter()).cloned().collect())
+                    .unwrap_or_default();
+                let Some(target) = self.workspace_at_index(output, i + 1) else {
+                    continue;
+                };
+                for w in windows {
+                    self.move_window_to_workspace_raw(&w, target);
+                    let size = w.geometry().size;
+                    let mut d = w.data();
+                    d.loc = takeover::place(d.loc, size, Some(from), to);
+                    d.restore = d
+                        .restore
+                        .map(|r| Rectangle::new(takeover::place(r.loc, r.size, Some(from), to), r.size));
+                    takeover::settle(&mut d);
+                }
+            }
+            self.workspaces
+                .retain(|ws| ws.output.as_deref() != Some(old.as_str()));
+            self.active.remove(&old);
+            self.previous.remove(&old);
+            self.switches.remove(&old);
+            tracing::info!("{name} took the windows of {old}");
+        }
+        self.fixup_all_groups();
+    }
+
     pub fn remove_output(&mut self, output: &Output) {
+        let geo = Self::output_geometry(output);
         self.outputs.retain(|o| o != output);
         if self.focused_output.as_ref() == Some(output) {
             self.focused_output = self.outputs.first().cloned();
@@ -214,8 +280,14 @@ impl Wm {
             }
         }
         self.lock_surfaces.remove(&output.name());
+        self.barred.retain(|o| o != output);
 
-        if self.scope == WorkspaceScope::PerOutput {
+        if self.scope == WorkspaceScope::PerOutput && self.outputs.is_empty() {
+            // Nowhere to put its windows: its workspaces stay, detached, and the next output
+            // added takes them (`adopt_detached`). Dropping them would lose every window.
+            self.detached.retain(|(n, _)| *n != output.name());
+            self.detached.push((output.name(), geo));
+        } else if self.scope == WorkspaceScope::PerOutput {
             // Move the removed output's windows to the first remaining output's active workspace.
             let name = output.name();
             let orphaned: Vec<Window> = self
@@ -253,9 +325,12 @@ impl Wm {
         self.outputs.iter().find(|o| o.name() == name)
     }
 
+    /// The output under a point. A barred output counts as no output, which is what keeps
+    /// the pointer off dark monitors during a takeover.
     pub fn output_at(&self, point: Point<f64, Logical>) -> Option<&Output> {
         self.outputs
             .iter()
+            .filter(|o| !self.barred.contains(o))
             .find(|o| Self::output_geometry(o).to_f64().contains(point))
     }
 
@@ -289,7 +364,7 @@ impl Wm {
         let c = geometry::center(Self::output_geometry(from));
         self.outputs
             .iter()
-            .filter(|o| *o != from)
+            .filter(|o| *o != from && !self.barred.contains(o))
             .filter_map(|o| {
                 let oc = geometry::center(Self::output_geometry(o));
                 let (dx, dy) = (oc.x - c.x, oc.y - c.y);
@@ -308,16 +383,24 @@ impl Wm {
     /// Output by reference string: direction, next/prev or name.
     pub fn resolve_output(&self, from: &Output, r: &str) -> Option<Output> {
         use crate::config::action::Direction;
-        let idx = self.outputs.iter().position(|o| o == from).unwrap_or(0);
-        let n = self.outputs.len();
+        let reachable: Vec<&Output> = self
+            .outputs
+            .iter()
+            .filter(|o| *o == from || !self.barred.contains(o))
+            .collect();
+        let idx = reachable.iter().position(|o| *o == from).unwrap_or(0);
+        let n = reachable.len();
         match r {
             "left" => self.output_in_direction(from, Direction::Left),
             "right" => self.output_in_direction(from, Direction::Right),
             "up" => self.output_in_direction(from, Direction::Up),
             "down" => self.output_in_direction(from, Direction::Down),
-            "next" if n > 0 => self.outputs.get((idx + 1) % n).cloned(),
-            "prev" | "previous" if n > 0 => self.outputs.get((idx + n - 1) % n).cloned(),
-            name => self.output_by_name(name).cloned(),
+            "next" if n > 0 => reachable.get((idx + 1) % n).map(|o| (*o).clone()),
+            "prev" | "previous" if n > 0 => reachable.get((idx + n - 1) % n).map(|o| (*o).clone()),
+            name => self
+                .output_by_name(name)
+                .filter(|o| !self.barred.contains(o))
+                .cloned(),
         }
     }
 

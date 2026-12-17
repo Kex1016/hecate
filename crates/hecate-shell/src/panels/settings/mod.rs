@@ -542,6 +542,9 @@ impl Settings {
     /// After every change: Ley knows the pad mode and which of its pages is up.
     fn ley_follow(&mut self, ctx: &Ctx) {
         self.ley.pad_mode = pp::on(ctx);
+        if self.ley.terminal != ctx.config.apps.terminal {
+            self.ley.terminal = ctx.config.apps.terminal.clone();
+        }
         // a Ley field with the keyboard: typed keys don't leave pad mode (part 9)
         pp::set_typing("settings", self.open && self.ley.typing.is_some());
         let shown = self.ley_shown();
@@ -1636,13 +1639,23 @@ impl Panel for Settings {
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
-        &["settingsToggle"]
+        &["settingsToggle", "tailscaleToggle"]
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
         if pressed && name == "settingsToggle" {
             let open = !self.open;
             let t = self.set_open(open, ctx);
+            self.ley_follow(ctx);
+            return t;
+        }
+        // Mod+T: Ley's VPN page (Tailscale), or closed when it is the page on screen
+        if pressed && name == "tailscaleToggle" {
+            let t = if self.open && self.ley_page() == Some(network::LeyPage::Vpn) {
+                self.set_open(false, ctx)
+            } else {
+                self.open_page(network::LeyPage::Vpn.id(), ctx)
+            };
             self.ley_follow(ctx);
             return t;
         }

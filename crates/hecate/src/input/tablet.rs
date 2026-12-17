@@ -15,15 +15,18 @@ use crate::wm::Wm;
 
 impl State {
     /// The output an absolute device covers: `map_to_output` from its settings, else the
-    /// focused output.
+    /// focused output. Never a barred output (a dark monitor during a takeover).
     pub(crate) fn absolute_output(&self, device_name: &str, kind: DeviceKind) -> Option<Output> {
+        let wm = &self.hecate.wm;
+        let reachable = |o: &Output| !wm.barred.contains(o);
         self.hecate
             .config
             .input_for(device_name, kind)
             .map_to_output
-            .and_then(|name| self.hecate.wm.output_by_name(&name).cloned())
-            .or_else(|| self.hecate.wm.focused_output.clone())
-            .or_else(|| self.hecate.wm.outputs().next().cloned())
+            .and_then(|name| wm.output_by_name(&name).cloned())
+            .filter(reachable)
+            .or_else(|| wm.focused_output.clone().filter(reachable))
+            .or_else(|| wm.outputs().find(|o| reachable(o)).cloned())
     }
 
     fn tablet_position<I: InputBackend, E: AbsolutePositionEvent<I>>(

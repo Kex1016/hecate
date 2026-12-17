@@ -63,6 +63,8 @@ in
   "Mod+Ctrl+T" = trigger "wallpaperSelectorToggle";
   "Mod+Ctrl+Alt+T" = trigger "wallpaperSelectorRandom";
   "Mod+Escape" = trigger "settingsToggle";
+  # Ley's VPN page: Tailscale machines, exit node, ssh (the remote-play plan's popup)
+  "Mod+T" = trigger "tailscaleToggle";
 
   "Mod+Shift+S" = trigger "regionScreenshot";
   "Print" = trigger "regionScreenshot";
