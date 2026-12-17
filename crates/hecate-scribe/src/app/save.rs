@@ -179,6 +179,13 @@ pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Resu
             (None, None) => false,
         };
         if changed {
+            // what moved, for a report of a question that shouldn't have come
+            tracing::info!(
+                path = %target.display(),
+                was = ?was,
+                now = ?now.as_ref().map(OnDisk::of),
+                "changed on disk since it was read"
+            );
             return Err(SaveError::Changed);
         }
     }
