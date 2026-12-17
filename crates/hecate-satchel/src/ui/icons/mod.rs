@@ -234,6 +234,18 @@ fn paint_rows(r: &mut Renderer, rows: &[&str], accent: Accent, at: Point, px: f3
     }
 }
 
+/// `icon` as 16x16 colours (`None` is clear), for pictures drawn outside iced (the drag icon).
+pub fn pixels(icon: Icon) -> [[Option<Color>; 16]; 16] {
+    let (accent, rows) = icon.art();
+    let mut out = [[None; 16]; 16];
+    for (y, row) in rows.iter().enumerate().take(16) {
+        for (x, ch) in row.chars().enumerate().take(16) {
+            out[y][x] = ink_of(ch, *accent, false);
+        }
+    }
+    out
+}
+
 /// Paints `icon` with its top-left at `at`, one art pixel per `px` pixels (1 for a 16px row).
 /// The link badge clears a one-pixel halo, as the icon set's `compose` does.
 pub fn paint(r: &mut Renderer, icon: Icon, badge: Badge, at: Point, px: f32, dim: bool) {

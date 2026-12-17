@@ -35,6 +35,9 @@ use wl_data_device_manager::DndAction;
 
 use crate::ui::Event;
 use crate::ui::bus::{self, Take};
+use crate::ui::icons::{self, Icon};
+use haiiro_iced::iced::Color;
+use haiiro_iced::tokens::Ink;
 
 const URI_LIST: &str = "text/uri-list";
 
@@ -297,7 +300,8 @@ impl Wl {
     }
 
     /// Starts a drag of `paths` from the window, while the button that started it is held.
-    pub fn start_drag(&self, paths: Vec<PathBuf>, allow_move: bool) {
+    /// `icons` are the dragged files' icons, front first (up to three are drawn).
+    pub fn start_drag(&self, paths: Vec<PathBuf>, icons: &[Icon], allow_move: bool) {
         let n = paths.len();
         let Some(src) = self.source(Payload::Drag(paths)) else {
             return;
@@ -307,10 +311,14 @@ impl Wl {
             actions |= DndAction::Move;
         }
         src.set_actions(actions);
-        let icon = self.icon(n);
+        let icon = self.icon(n, icons);
         let mut s = self.shared.lock().unwrap();
         s.drag_action = None;
         let serial = s.press_serial;
+        tracing::debug!(
+            "drag of {n} file(s) from press serial {serial} (move allowed: {allow_move}, data device: {})",
+            s.device.is_some()
+        );
         if let Some(dev) = &s.device {
             dev.start_drag(Some(&src), &self.origin, icon.as_ref(), serial);
         }
@@ -318,39 +326,16 @@ impl Wl {
         let _ = self.conn.flush();
     }
 
-    /// A drag icon: one block per file, up to three, in the haiiro frame colours.
-    fn icon(&self, n: usize) -> Option<wl_surface::WlSurface> {
+    /// The drag icon ([`drag_picture`]) as a surface.
+    fn icon(&self, n: usize, icons: &[Icon]) -> Option<wl_surface::WlSurface> {
         let s = self.shared.lock().unwrap();
         let (compositor, shm) = (s.compositor.clone()?, s.shm.clone()?);
         drop(s);
-        let (w, h) = (48i32, 48i32);
+        let (w, h) = (DRAG_W as i32, DRAG_H as i32);
         let stride = w * 4;
         let size = (stride * h) as usize;
         let fd = rustix::fs::memfd_create("satchel-icon", rustix::fs::MemfdFlags::CLOEXEC).ok()?;
-        let mut px = vec![0u8; size];
-        let blocks = n.clamp(1, 3) as i32;
-        for y in 0..h {
-            for x in 0..w {
-                let i = ((y * w + x) * 4) as usize;
-                // The front block wins: draw back to front.
-                let mut c = None;
-                for b in (0..blocks).rev() {
-                    let o = (blocks - 1 - b) * 5;
-                    let inside = x >= o && x < o + 34 && y >= o && y < o + 40;
-                    if inside {
-                        let edge = x == o || x == o + 33 || y == o || y == o + 39;
-                        c = Some(edge);
-                    }
-                }
-                // premultiplied ARGB8888, little endian: B G R A. Gold edge on base.
-                let px4 = match c {
-                    Some(true) => [0x6e, 0xc1, 0xf6, 0xff],
-                    Some(false) => [0x2c, 0x1d, 0x1f, 0xff],
-                    None => [0, 0, 0, 0],
-                };
-                px[i..i + 4].copy_from_slice(&px4);
-            }
-        }
+        let px = drag_picture(n, icons);
         let mut f = std::fs::File::from(fd);
         f.write_all(&px).ok()?;
         let pool = shm.create_pool(f.as_fd(), size as i32, &self.qh, ());
@@ -413,6 +398,114 @@ impl Wl {
             }
         });
     }
+}
+
+const DRAG_W: usize = 64;
+const DRAG_H: usize = 64;
+
+/// 3x5 digits for the count badge.
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b010, 0b010, 0b010],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+
+/// Premultiplied ARGB8888 bytes (B G R A, little endian) of an opaque colour.
+fn bgra(c: Color) -> [u8; 4] {
+    let b = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    [b(c.b), b(c.g), b(c.r), 0xff]
+}
+
+/// The drag icon, 64x64: a card per file (up to three, stacked), the front file's own icon on
+/// it at twice its size, and the number of files in a badge when there is more than one.
+pub fn drag_picture(n: usize, icons: &[Icon]) -> Vec<u8> {
+    let mut px = vec![0u8; DRAG_W * DRAG_H * 4];
+    let mut put = |x: usize, y: usize, c: [u8; 4]| {
+        if x < DRAG_W && y < DRAG_H {
+            let i = (y * DRAG_W + x) * 4;
+            px[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    let edge = bgra(Ink::Gold.color());
+    let fill = bgra(Ink::Surface.color());
+    let cards = n.clamp(1, 3);
+    let (cw, ch, step) = (44usize, 50usize, 6usize);
+    // back to front: the front card is the first file
+    for k in (0..cards).rev() {
+        let o = (cards - 1 - k) * step;
+        let (x0, y0) = (o, o / 2);
+        for y in y0..y0 + ch {
+            for x in x0..x0 + cw {
+                let on_edge = x == x0 || x == x0 + cw - 1 || y == y0 || y == y0 + ch - 1;
+                put(x, y, if on_edge { edge } else { fill });
+            }
+        }
+        let icon = icons.get(k).copied().unwrap_or(Icon::Unknown);
+        let art = icons::pixels(icon);
+        let scale = 2;
+        let (ix, iy) = (x0 + (cw - 16 * scale) / 2, y0 + (ch - 16 * scale) / 2);
+        for (ay, row) in art.iter().enumerate() {
+            for (ax, c) in row.iter().enumerate() {
+                if let Some(c) = c {
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            put(ix + ax * scale + dx, iy + ay * scale + dy, bgra(*c));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if n > 1 {
+        let digits: Vec<usize> = if n > 99 {
+            vec![9, 9]
+        } else {
+            n.to_string().bytes().map(|b| (b - b'0') as usize).collect()
+        };
+        let plus = n > 99;
+        // each digit 3x5 at 2x with a 2px gap, 3px padding
+        let tw = digits.len() * 6 + (digits.len() - 1) * 2 + if plus { 8 } else { 0 };
+        let (bw, bh) = (tw + 6, 16usize);
+        let (bx, by) = (DRAG_W - bw, DRAG_H - bh);
+        let badge = bgra(Ink::Love.color());
+        let ink = bgra(Ink::Base.color());
+        for y in by..by + bh {
+            for x in bx..bx + bw {
+                put(x, y, badge);
+            }
+        }
+        let mut x = bx + 3;
+        for d in digits {
+            for (r, bits) in DIGITS[d].iter().enumerate() {
+                for c in 0..3 {
+                    if bits & (0b100 >> c) != 0 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                put(x + c * 2 + dx, by + 3 + r * 2 + dy, ink);
+                            }
+                        }
+                    }
+                }
+            }
+            x += 8;
+        }
+        if plus {
+            for i in 0..6 {
+                put(x + i, by + 7, ink);
+                put(x + i, by + 8, ink);
+                put(x + 2, by + 5 + i, ink);
+                put(x + 3, by + 5 + i, ink);
+            }
+        }
+    }
+    px
 }
 
 fn read_offer(conn: &Connection, offer: &wl_data_offer::WlDataOffer, mime: &str) -> Option<Vec<u8>> {
@@ -743,6 +836,10 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
             st.shared.lock().unwrap().sources.retain(|(s, _)| s != src);
             let _ = conn.flush();
         };
+        if matches!(payload, Some(Payload::Drag(_))) {
+            // what the target and the compositor said, for "the drop did nothing" reports
+            tracing::debug!("drag source: {ev:?}");
+        }
         match ev {
             E::Send { mime_type, fd } => {
                 if let Some(bytes) = payload.and_then(|p| p.bytes(&mime_type)) {
@@ -842,5 +939,27 @@ mod tests {
         let p = Payload::Drag(vec![PathBuf::from("/tmp/a b.txt")]);
         let b = p.bytes(URI_LIST).unwrap();
         assert_eq!(String::from_utf8(b).unwrap().trim_end(), "file:///tmp/a%20b.txt");
+    }
+
+    #[test]
+    fn the_drag_picture_shows_the_files_and_how_many() {
+        let at = |px: &[u8], x: usize, y: usize| {
+            let i = (y * DRAG_W + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        let one = drag_picture(1, &[Icon::Image]);
+        assert_eq!(one.len(), DRAG_W * DRAG_H * 4);
+        // the card's edge, and the image icon's rose accent somewhere on it
+        assert_eq!(at(&one, 0, 0), bgra(Ink::Gold.color()));
+        let rose = bgra(Ink::Rose.color());
+        assert!(one.chunks(4).any(|p| p == rose), "the file's own icon is drawn");
+        // no count for one file
+        let love = bgra(Ink::Love.color());
+        assert!(!one.chunks(4).any(|p| p == love));
+        let many = drag_picture(12, &[Icon::Text, Icon::Folder, Icon::Code]);
+        assert_eq!(at(&many, DRAG_W - 1, DRAG_H - 1), love, "the count badge");
+        if let Some(out) = std::env::var_os("SATCHEL_DRAG_DUMP") {
+            std::fs::write(out, &many).unwrap();
+        }
     }
 }

@@ -658,7 +658,16 @@ impl App {
                         false,
                     );
                 } else if let Some(wl) = &self.wl {
-                    wl.start_drag(paths.clone(), self.mods.shift());
+                    let icons: Vec<_> = locs
+                        .iter()
+                        .take(3)
+                        .map(|l| {
+                            let folder = l.parent().and_then(|p| self.folders.get(&p));
+                            let row = l.name().and_then(|n| folder?.row_by_name(&n.to_os_string()));
+                            row.map_or(super::icons::Icon::Unknown, |r| r.icon)
+                        })
+                        .collect();
+                    wl.start_drag(paths.clone(), &icons, self.mods.shift());
                     self.dragging = Some(paths);
                 }
             }
