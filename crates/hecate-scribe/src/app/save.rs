@@ -14,6 +14,11 @@ use crate::helper::write::{Expect, FileId};
 
 /// What a file was on disk when it was read or saved: enough to notice another program
 /// changing it.
+///
+/// The metadata alone says too much on some file systems: an rclone mount (iCloud Drive) sets
+/// the time again, at the server's precision, once it has uploaded a save, and hands out new
+/// inode numbers. So `hash` keeps what the text was; a file whose metadata moved but whose
+/// bytes are still those is not a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OnDisk {
     pub id: FileId,
@@ -21,6 +26,18 @@ pub struct OnDisk {
     pub size: u64,
     pub uid: u32,
     pub mode: u32,
+    /// [`content_hash`] of the bytes read or saved; `None` when not known (or too big).
+    pub hash: Option<u64>,
+}
+
+/// Files up to this size are hashed to tell a real change from moved metadata.
+pub const HASH_MAX: u64 = 64 << 20;
+
+/// A hash of `bytes`, keyed per process (so it can't be steered from outside).
+pub fn content_hash(bytes: &[u8]) -> u64 {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    KEY.get_or_init(Default::default).hash_one(bytes)
 }
 
 impl OnDisk {
@@ -34,12 +51,49 @@ impl OnDisk {
             size: m.size(),
             uid: m.uid(),
             mode: m.mode() & 0o7777,
+            hash: None,
         }
     }
 
     /// The file at `path` now (links followed).
     pub fn read(path: &Path) -> Option<OnDisk> {
         std::fs::metadata(path).ok().map(|m| OnDisk::of(&m))
+    }
+
+    /// The same, remembering that its text is `bytes`.
+    pub fn with_text(self, bytes: &[u8]) -> OnDisk {
+        OnDisk {
+            hash: (bytes.len() as u64 <= HASH_MAX).then(|| content_hash(bytes)),
+            ..self
+        }
+    }
+
+    /// Whether the file `now` (at `path`) is still what this was: the same metadata, or the
+    /// same bytes when only the metadata moved.
+    fn still(&self, now: &std::fs::Metadata, path: &Path) -> bool {
+        let n = OnDisk::of(now);
+        if (OnDisk { hash: None, ..*self }) == n {
+            return true;
+        }
+        let Some(h) = self.hash else {
+            return false;
+        };
+        if n.size != self.size || n.size > HASH_MAX || !now.file_type().is_file() {
+            return false;
+        }
+        let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        else {
+            return false;
+        };
+        let mut bytes = Vec::with_capacity(n.size as usize);
+        use std::io::Read;
+        if f.take(HASH_MAX + 1).read_to_end(&mut bytes).is_err() {
+            return false;
+        }
+        content_hash(&bytes) == h
     }
 
     /// What the helper should expect there.
@@ -119,7 +173,7 @@ pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Resu
     let now = std::fs::metadata(&target).ok();
     if !force {
         let changed = match (&was, &now) {
-            (Some(w), Some(n)) => *w != OnDisk::of(n),
+            (Some(w), Some(n)) => !w.still(n, &target),
             (None, Some(_)) => true,
             (Some(_), None) => false, // deleted meanwhile: saving makes it again
             (None, None) => false,
@@ -184,7 +238,9 @@ pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Resu
             return Err(io(e, &target));
         }
     }
-    OnDisk::read(&target).ok_or_else(|| SaveError::Failed(format!("{}: gone after saving", target.display())))
+    OnDisk::read(&target)
+        .map(|d| d.with_text(bytes))
+        .ok_or_else(|| SaveError::Failed(format!("{}: gone after saving", target.display())))
 }
 
 #[cfg(test)]
@@ -224,6 +280,31 @@ mod tests {
         let g = d.path().join("new");
         std::fs::write(&g, "x").unwrap();
         assert_eq!(save(&g, b"y", None, false), Err(SaveError::Changed));
+    }
+
+    #[test]
+    fn moved_metadata_with_the_same_text_is_not_a_change() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("notes.txt");
+        let now = save(&f, b"one\n", None, false).unwrap();
+        assert!(now.hash.is_some());
+        // what an rclone mount does after the upload: a new time (and a new inode), same bytes
+        let t = std::fs::File::options().write(true).open(&f).unwrap();
+        t.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        drop(t);
+        std::fs::copy(&f, d.path().join("tmp")).unwrap();
+        std::fs::rename(d.path().join("tmp"), &f).unwrap();
+        assert_ne!(OnDisk::read(&f).map(|d| d.id), Some(now.id));
+        let again = save(&f, b"two\n", Some(now), false).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"two\n");
+        // a real change of the same size is still caught
+        std::fs::write(&f, "TWO\n").unwrap();
+        assert_eq!(save(&f, b"3\n", Some(again), false), Err(SaveError::Changed));
+        // and one without a known text falls back to the metadata
+        std::fs::write(&f, "two\n").unwrap();
+        let bare = OnDisk { hash: None, ..again };
+        assert_eq!(save(&f, b"3\n", Some(bare), false), Err(SaveError::Changed));
     }
 
     #[test]
