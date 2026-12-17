@@ -673,6 +673,13 @@ async fn wait(h: &Handle<Udisks>, f: impl Fn(&State) -> bool) -> Arc<State> {
         .unwrap_or_else(|| panic!("timed out; state: {:#?}", h.state()))
 }
 
+/// Mounted, and the service is done with it. Mounted shows (the mount point property) before the
+/// mount call returns, and the service ignores a command for a device it is still busy with:
+/// wait for both before sending one, or it can be dropped.
+fn mounted_and_idle(d: &Device) -> bool {
+    d.is_mounted() && !d.busy
+}
+
 fn has_notice(s: &State, f: impl Fn(&NoticeKind) -> bool) -> bool {
     s.notices.iter().any(|n| f(&n.kind))
 }
@@ -742,7 +749,7 @@ async fn mounts_ejects_and_unlocks() {
     // 1. The stick that was there when the service started is mounted, without a prompt.
     let h = Handle::<Udisks>::get();
     let s = wait(&h, |s| {
-        s.device(&kingston).is_some_and(|d| d.is_mounted())
+        s.device(&kingston).is_some_and(mounted_and_idle)
             && has_notice(s, |n| matches!(n, NoticeKind::Mounted { .. }))
     })
     .await;
@@ -765,7 +772,7 @@ async fn mounts_ejects_and_unlocks() {
     assert!(!h.state().device(&never).unwrap().is_mounted());
     // ... until the user asks.
     h.send(Command::Mount(never.clone()));
-    wait(&h, |s| s.device(&never).is_some_and(|d| d.is_mounted())).await;
+    wait(&h, |s| s.device(&never).is_some_and(mounted_and_idle)).await;
     assert_eq!(
         log.lock().unwrap().mounts.last().unwrap(),
         &(never.clone(), false),
@@ -783,13 +790,7 @@ async fn mounts_ejects_and_unlocks() {
         "mounted while locked"
     );
     set_locked(false);
-    // Mounted shows (the mount point property) before the mount call returns, and the service
-    // ignores a command for a device it is still busy with: wait for both, or the unmount
-    // below can be dropped.
-    wait(&h, |s| {
-        s.device(&later).is_some_and(|d| d.is_mounted() && !d.busy)
-    })
-    .await;
+    wait(&h, |s| s.device(&later).is_some_and(mounted_and_idle)).await;
 
     // 4. A user unmount is not undone: tried once per plug.
     h.send(Command::Unmount(later.clone()));
@@ -871,7 +872,7 @@ async fn mounts_ejects_and_unlocks() {
         remember: true,
     });
     let clear = format!("{vault}_clear");
-    let s = wait(&h, |s| s.device(&clear).is_some_and(|d| d.is_mounted())).await;
+    let s = wait(&h, |s| s.device(&clear).is_some_and(mounted_and_idle)).await;
     assert!(
         s.device(&vault).is_none(),
         "the open container is replaced by its filesystem"
@@ -936,7 +937,7 @@ async fn mounts_ejects_and_unlocks() {
     )
     .await
     .unwrap();
-    let s = wait(&h, |s| s.device(&clear).is_some_and(|d| d.is_mounted())).await;
+    let s = wait(&h, |s| s.device(&clear).is_some_and(mounted_and_idle)).await;
     assert!(
         !s.notices[before..]
             .iter()

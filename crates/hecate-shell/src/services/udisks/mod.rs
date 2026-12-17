@@ -270,21 +270,9 @@ fn notify(io: &Io<Udisks>, ctx: &mut Ctx, kind: NoticeKind) {
 async fn watch(io: &mut Io<Udisks>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
-    let mut changes = dbus::properties_changed(&conn, ROOT).await?;
-    let mut added = dbus::signals(
-        &conn,
-        ROOT,
-        "org.freedesktop.DBus.ObjectManager",
-        "InterfacesAdded",
-    )
-    .await?;
-    let mut removed = dbus::signals(
-        &conn,
-        ROOT,
-        "org.freedesktop.DBus.ObjectManager",
-        "InterfacesRemoved",
-    )
-    .await?;
+    // One stream, so udisks' signals are handled in the order it sent them (a mount's
+    // MountPoints change after the Filesystem interface's InterfacesAdded, never before).
+    let mut signals = dbus::all_signals(&conn, DEST, ROOT).await?;
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Done>();
     let mut config = io.config.clone();
 
@@ -312,44 +300,52 @@ async fn watch(io: &mut Io<Udisks>) -> zbus::Result<()> {
                 publish(io, &ctx);
                 automount(&mut ctx, &conn, &done_tx);
             }
-            Some(c) = changes.next() => {
-                let known = ctx.objects.get_mut(c.path.as_str()).and_then(|i| i.get_mut(c.iface.as_str()));
-                if let Some(props) = known {
-                    props.extend(c.changed);
-                    for gone in &c.invalidated {
-                        props.remove(gone);
-                    }
-                    publish(io, &ctx);
-                }
-            }
-            Some(m) = added.next() => {
-                if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, BTreeMap<String, Props>)>() {
-                    let entry = ctx.objects.entry(path.to_string()).or_default();
-                    for (iface, props) in ifaces {
-                        entry.entry(iface).or_default().extend(props);
-                    }
-                    publish(io, &ctx);
-                    automount(&mut ctx, &conn, &done_tx);
-                }
-            }
-            Some(m) = removed.next() => {
-                if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, Vec<String>)>() {
-                    let key = path.to_string();
-                    if let Some(entry) = ctx.objects.get_mut(&key) {
-                        for i in &ifaces {
-                            entry.remove(i);
-                        }
-                        if entry.is_empty() {
-                            ctx.objects.remove(&key);
+            Some(m) = signals.next() => {
+                let iface = m.header().interface().map(|i| i.to_string()).unwrap_or_default();
+                let member = m.header().member().map(|i| i.to_string()).unwrap_or_default();
+                match (iface.as_str(), member.as_str()) {
+                    ("org.freedesktop.DBus.Properties", "PropertiesChanged") => {
+                        let Some(c) = dbus::prop_change(&m) else { continue };
+                        let known = ctx.objects.get_mut(c.path.as_str()).and_then(|i| i.get_mut(c.iface.as_str()));
+                        if let Some(props) = known {
+                            props.extend(c.changed);
+                            for gone in &c.invalidated {
+                                props.remove(gone);
+                            }
+                            publish(io, &ctx);
                         }
                     }
-                    // Unplugged (or gone): it is a new plug when it comes back.
-                    if !ctx.objects.contains_key(&key) || !ctx.objects[&key].contains_key(BLOCK) {
-                        ctx.attempted.remove(&key);
-                        ctx.unlock_tried.remove(&key);
-                        ctx.busy.remove(&key);
+                    ("org.freedesktop.DBus.ObjectManager", "InterfacesAdded") => {
+                        if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, BTreeMap<String, Props>)>() {
+                            let entry = ctx.objects.entry(path.to_string()).or_default();
+                            for (iface, props) in ifaces {
+                                entry.entry(iface).or_default().extend(props);
+                            }
+                            publish(io, &ctx);
+                            automount(&mut ctx, &conn, &done_tx);
+                        }
                     }
-                    publish(io, &ctx);
+                    ("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved") => {
+                        if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, Vec<String>)>() {
+                            let key = path.to_string();
+                            if let Some(entry) = ctx.objects.get_mut(&key) {
+                                for i in &ifaces {
+                                    entry.remove(i);
+                                }
+                                if entry.is_empty() {
+                                    ctx.objects.remove(&key);
+                                }
+                            }
+                            // Unplugged (or gone): it is a new plug when it comes back.
+                            if !ctx.objects.contains_key(&key) || !ctx.objects[&key].contains_key(BLOCK) {
+                                ctx.attempted.remove(&key);
+                                ctx.unlock_tried.remove(&key);
+                                ctx.busy.remove(&key);
+                            }
+                            publish(io, &ctx);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Some(done) = done_rx.recv() => {
