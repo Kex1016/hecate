@@ -97,7 +97,11 @@ const TEXT_TYPES: &[&str] = &[
 /// The largest file inside an archive that is spooled for a media preview.
 const SPOOL_MAX: u64 = 256 << 20;
 
-pub fn plan(loc: &Loc, row: &Row, remote: bool, allow_remote: bool) -> Plan {
+/// What the file under the cursor previews as. A file on a network or FUSE mount (iCloud
+/// through rclone, a GVfs share) previews too: only that one file is read, on a worker, so a
+/// slow server holds the preview and nothing else. What reads files the cursor isn't on
+/// (Scry's neighbours, sniffing) stays behind `[preview] remote`.
+pub fn plan(loc: &Loc, row: &Row) -> Plan {
     let e = &row.entry;
     if e.is_dir() {
         return Plan::Folder(loc.clone());
@@ -111,9 +115,6 @@ pub fn plan(loc: &Loc, row: &Row, remote: bool, allow_remote: bool) -> Plan {
             archive: Box::new(loc.clone()),
             inner: PathBuf::new(),
         });
-    }
-    if remote && !allow_remote {
-        return Plan::Info;
     }
     let m = row.mime.as_str();
     if m.starts_with("image/") || m.starts_with("video/") || m.starts_with("audio/") {
@@ -393,47 +394,22 @@ mod tests {
     fn what_each_kind_of_file_previews_as() {
         let at = Loc::local("/x/a");
         assert_eq!(
-            plan(&at, &row("a", "inode/directory", Kind::Dir), false, false),
+            plan(&at, &row("a", "inode/directory", Kind::Dir)),
             Plan::Folder(at.clone())
         );
         assert!(matches!(
-            plan(
-                &at,
-                &row("a.tar.gz", "application/gzip", Kind::File),
-                false,
-                false
-            ),
+            plan(&at, &row("a.tar.gz", "application/gzip", Kind::File)),
             Plan::Folder(Loc::Archive { .. })
         ));
+        assert_eq!(plan(&at, &row("a.png", "image/png", Kind::File)), Plan::Media);
+        assert_eq!(plan(&at, &row("a.rs", "text/rust", Kind::File)), Plan::Text);
         assert_eq!(
-            plan(&at, &row("a.png", "image/png", Kind::File), false, false),
-            Plan::Media
-        );
-        assert_eq!(
-            plan(&at, &row("a.rs", "text/rust", Kind::File), false, false),
+            plan(&at, &row("a", "application/octet-stream", Kind::File)),
             Plan::Text
         );
         assert_eq!(
-            plan(
-                &at,
-                &row("a", "application/octet-stream", Kind::File),
-                false,
-                false
-            ),
-            Plan::Text
-        );
-        assert_eq!(
-            plan(&at, &row("a.pdf", "application/pdf", Kind::File), false, false),
+            plan(&at, &row("a.pdf", "application/pdf", Kind::File)),
             Plan::Info
-        );
-        // Remote mounts preview nothing that reads the file unless asked to.
-        assert_eq!(
-            plan(&at, &row("a.png", "image/png", Kind::File), true, false),
-            Plan::Info
-        );
-        assert_eq!(
-            plan(&at, &row("a.png", "image/png", Kind::File), true, true),
-            Plan::Media
         );
     }
 }

@@ -557,8 +557,7 @@ impl App {
             self.preview.shown = self.empty_folder_info().unwrap_or(Shown::Nothing);
             return Task::none();
         };
-        let remote = self.folders.get(&self.tab().cwd).is_some_and(|f| f.caps.remote);
-        let plan = preview::plan(&loc, &row, remote, self.cfg.preview.remote);
+        let plan = preview::plan(&loc, &row);
         if let Plan::Folder(l) = &plan {
             self.ensure(l);
             let t = &self.tabs[self.active];
@@ -654,6 +653,10 @@ impl App {
         let Loc::Local(dir) = &f.loc else {
             return;
         };
+        // the neighbours are files the cursor isn't on: not on a slow mount unless asked
+        if f.caps.remote && !self.cfg.preview.remote {
+            return;
+        }
         let from = t.cursor.saturating_sub(2);
         let list: Vec<PathBuf> = (from..(t.cursor + 3).min(f.len()))
             .filter_map(|i| f.row(i))
