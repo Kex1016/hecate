@@ -17,6 +17,7 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as XdgDecoMode;
 use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Serial};
@@ -100,6 +101,27 @@ impl DataDeviceHandler for State {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
         &mut self.hecate.data_device_state
     }
+
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        dnd_action_choice(available, preferred)
+    }
+}
+
+/// What a drag does once source and target have said what they take: the target's preferred
+/// action when the source allows it, else copy, then move, and "ask" last, as wlroots and
+/// Mutter choose. Smithay's default takes "ask" before copy, so a target that lists "ask" among
+/// its actions but prefers move (Firefox, GTK apps) got an "ask" drop from a source that offers
+/// copy and ask (Satchel), and dropped nothing.
+pub fn dnd_action_choice(available: DndAction, preferred: DndAction) -> DndAction {
+    if [DndAction::Move, DndAction::Copy, DndAction::Ask].contains(&preferred)
+        && available.contains(preferred)
+    {
+        return preferred;
+    }
+    [DndAction::Copy, DndAction::Move, DndAction::Ask]
+        .into_iter()
+        .find(|a| available.contains(*a))
+        .unwrap_or(DndAction::empty())
 }
 
 impl WaylandDndGrabHandler for State {
@@ -513,5 +535,23 @@ impl SessionLockHandler for State {
             keyboard.set_focus(self, Some(wl), smithay::utils::SERIAL_COUNTER.next_serial());
         }
         self.hecate.queue_redraw(&output);
+    }
+}
+
+#[cfg(test)]
+mod dnd_tests {
+    use super::{DndAction, dnd_action_choice};
+
+    #[test]
+    fn copy_before_ask_when_the_preferred_action_is_not_offered() {
+        let (c, m, a) = (DndAction::Copy, DndAction::Move, DndAction::Ask);
+        // Satchel offers copy|ask; Firefox takes copy|move|ask and prefers move
+        assert_eq!(dnd_action_choice(c | a, m), c);
+        // a target that prefers ask (Satchel's own drop menu) still gets it
+        assert_eq!(dnd_action_choice(c | a, a), a);
+        assert_eq!(dnd_action_choice(c | m | a, m), m);
+        assert_eq!(dnd_action_choice(m | a, DndAction::empty()), m);
+        assert_eq!(dnd_action_choice(a, c), a);
+        assert_eq!(dnd_action_choice(DndAction::empty(), c), DndAction::empty());
     }
 }
