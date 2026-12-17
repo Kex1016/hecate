@@ -553,6 +553,8 @@ impl App {
                 self.preview.clear();
                 self.scry.stop();
             }
+            // An empty folder: its own card, so the column doesn't go blank.
+            self.preview.shown = self.empty_folder_info().unwrap_or(Shown::Nothing);
             return Task::none();
         };
         let remote = self.folders.get(&self.tab().cwd).is_some_and(|f| f.caps.remote);
@@ -611,6 +613,36 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// The info card of the folder the cursor is in, when it shows nothing: the row its parent
+    /// column already has (no disk call here, the folder may be on a slow mount).
+    fn empty_folder_info(&self) -> Option<Shown> {
+        let f = self.current()?;
+        if !f.is_empty() || matches!(f.listing, Listing::Loading) {
+            return None;
+        }
+        let name = match &self.tab().cwd {
+            Loc::Archive { archive, inner } if inner.as_os_str().is_empty() => archive.name(),
+            l => l.name(),
+        }?
+        .to_os_string();
+        let parent = self.folders.get(&self.parent_loc()?)?;
+        let row = parent.row_by_name(&name)?.clone();
+        let why = match &f.listing {
+            Listing::Failed(e) => e.clone(),
+            _ if f.filter.is_some() => "nothing matches the filter".into(),
+            _ => match f.hidden_count() {
+                0 => "empty folder".into(),
+                1 => "1 hidden file (. shows it)".into(),
+                n => format!("{n} hidden files (. shows them)"),
+            },
+        };
+        Some(Shown::Info {
+            row: Box::new(row),
+            hex: None,
+            why: Some(why),
+        })
     }
 
     /// Tells Scry the files around the cursor, so the next image is decoded before it's shown.

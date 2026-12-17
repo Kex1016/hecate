@@ -340,6 +340,11 @@ impl Folder {
         self.order.get(i).and_then(|&j| self.rows.get(j as usize))
     }
 
+    /// The row with this name, shown or not (hidden, filtered out).
+    pub fn row_by_name(&self, name: &OsString) -> Option<&Row> {
+        self.rows.get(*self.by_name.get(name)? as usize)
+    }
+
     pub fn row_mut_by_name(&mut self, name: &OsString) -> Option<&mut Row> {
         let i = *self.by_name.get(name)?;
         self.rows.get_mut(i as usize)
