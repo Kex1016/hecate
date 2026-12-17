@@ -3,8 +3,8 @@
 Wayland protocols stay the primary interface; anything a protocol covers
 (toplevel list, workspaces, outputs config, idle, lock) is done through
 the protocol. The socket covers the rest: scripting, shell integration
-(the bundled end4-pC shell's `HecateBackend`, see [shell.md](shell.md)) and
-debugging.
+(the bundled shell talks to it through the typed `hecate-ipc` crate, see
+[shell.md](shell.md)) and debugging.
 
 ## Transport
 
@@ -17,9 +17,9 @@ debugging.
   event stream: same field names (`id`, `app_id`, `title`, `workspace_id`,
   `is_focused`, `is_active`, `output`, `idx`, `name`, `logical {x, y,
   width, height, scale, transform}`, `current_mode`, `modes`,
-  `layout.window_size`) wherever the concept exists in hecate. end4-pC's
-  `NiriBackend.qml` parses exactly these, so its hecate backend is a near
-  copy. hecate-only fields are added alongside (`geometry`, `stacking`,
+  `layout.window_size`) wherever the concept exists in hecate, so a shell
+  that already reads niri's payloads needs little to read hecate's.
+  hecate-only fields are added alongside (`geometry`, `stacking`,
   `always_on_top`, `omnipresent`, `is_x11`). This is shape compatibility,
   not niri IPC emulation: different socket, different binary, no niri
   actions.
@@ -33,7 +33,7 @@ debugging.
 | ------------------------- | -------------------------------------------- |
 | `"version"`               | compositor version, IPC version              |
 | `{"action": <Action>}`    | ok / error. Same `Action` enum and syntax as binds |
-| `"outputs"`               | name, make/model, mode, scale, transform, position, VRR, focused |
+| `"outputs"`               | name, make/model, mode, scale, transform, position, VRR, focused; a mirror has `"mirror": {"source", "scaling"}` and no `logical` (see [Mirroring](#mirroring)) |
 | `"focused_output"`        | output or null                               |
 | `"workspaces"`            | id, name, output (per_output mode), active, urgent, window ids |
 | `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `border_tint` (see below) |
@@ -59,13 +59,26 @@ debugging.
 | `{"identify": {"ms": 1500}}` | flashes each window's border and draws id + app_id on top |
 | `"clients"`               | connected clients: pid, executable, security context, bound globals |
 | `"protocols"`             | advertised globals and versions |
-| `"gaming"`                | per output: VRR, tearing, direct scanout (+ reason when not), explicit sync; per window: content type, tearing request, pointer constraints |
+| `"gaming"`                | per output: VRR, tearing, direct scanout (+ reason when not), explicit sync; per window: content type, tearing request, pointer constraints (`pointer_locked`, `pointer_confined`, the `pointer_lock` rule, `pointer_lock_released`); `release_pointer_lock`, the keys that release a lock |
 | `{"frames": {"output": ...}}` | frame timing stats |
 | `{"debug": {"overlay": "damage", "enable": true}}` | visual debug overlays |
 | `{"log_level": "debug"}`  | runtime log verbosity |
 | `{"output": {"name": ..., "mode" \| "scale" \| "transform" \| "position" \| "power": ...}}` | runtime output change, not persisted |
-| `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`) |
+| `"key_stream"`            | switches the connection to a stream of key/button events with the bind string for each (for `hecate msg keys`); none while the session is locked or an exclusive-keyboard layer surface has the keyboard, nor for the release of a key pressed then |
 | `"event_stream"`          | switches the connection to an event stream (below) |
+| `"input_activity_stream"` | switches the connection to a stream of `InputActivity` events (below) |
+| `"hide_pointer"`          | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands (the shell sends it on entering gamepad mode) |
+| `"capture_sessions"`      | who is capturing the screen or a window now (below) |
+| `{"stop_capture": {"id": 7}}` | ends that capture: an ext-image-copy-capture session gets `stopped`, a wlr-screencopy client gets no more frames on that manager; an error for an unknown id |
+| `{"shortcuts": {"register": {"owner": ..., "shortcuts": [{"id": ..., "key": ..., "description": ...}]}}}` | binds shortcuts for this connection (the GlobalShortcuts portal); a result per shortcut, bound or why not. See [Client shortcuts](#client-shortcuts) |
+| `{"shortcuts": {"unregister": {"owner": ...}}}` | drops this connection's shortcuts for `owner` (all without it) |
+| `{"shortcuts": "list"}`   | every registered shortcut: owner, id, key, description, pid, `shadowed` |
+| `{"output_profiles": "status" \| "save" \| {"reset": {"monitors": [...]}} \| "reload"}` | the output state file's per-monitor-set profiles. See [Output profiles](#output-profiles) |
+| `{"mirror": {"output": "HDMI-A-1", "source": "DP-1", "scaling": "fit" \| "stretch"}}` | makes `output` show `source`'s picture; without `source` it is a desktop again. See [Mirroring](#mirroring) |
+| `{"remote": {"open": {"app": ..., "kind": {"desktop": {...}} \| {"capture": {...}}}}}` | opens this connection's remote session (RemoteDesktop or InputCapture, for Crossroads): `{"session": <id>}`. See [Remote sessions](#remote-sessions) |
+| `{"remote": {"eis": {"session": <id>}}}` | on a new connection: `{"ok": {}}`, then the connection is an EI (libei) connection for that session |
+| `{"remote": {"input": ...}}`, `{"remote": {"barriers": {"barriers": [...]}}}`, `"enable"`, `"disable"`, `{"release": {...}}` | RemoteDesktop's `Notify*` input (no reply); InputCapture's barriers (`{"failed": [ids]}`), enable, disable and release |
+| `{"remote": "list"}`      | every remote session: id, app, kind, live EI connections, barriers, enabled, the active capture |
 
 A `<selector>` is `{"id": 42}`, `{"app_id": "glob"}`, `{"title": "glob"}`,
 `{"pid": 1234}`, `"focused"`, or `"pick"`, optionally with `workspace` /
@@ -80,7 +93,171 @@ Actions the shell needs that aren't window management (all go through
 next|prev|<index>`, `set_cursor_theme <name> <size>` (re-exports
 `XCURSOR_*` and updates the default cursor), `power_off_outputs` /
 `power_on_outputs` (same effect as wlr-output-power; after `power_off_outputs`, physical input powers the outputs on again: a key, button, touch or wheel, a touchpad gesture starting (a finger resting counts), a pen coming into proximity, or 10 units of pointer motion within a second from one device (|dx| + |dy| of libinput's unaccelerated deltas, which for a mouse are its raw counts, the units cakeos-remote-root counts too; gamepads, which libinput doesn't handle, are the one source only that watcher sees). Devices under `/sys/devices/virtual/input/` (uinput) never wake them, and a device whose path can't be resolved counts as physical. A wake also removes the virtual outputs that were added while every monitor was off, which puts their windows back; one added with a monitor on stays), `focus_output
-<name>`, `move_cursor <x> <y>`.
+<name>`, `move_cursor <x> <y>`, `release_pointer_lock` (frees the pointer
+from the lock or confinement of the window under it until the next click
+there; `gaming.release_pointer_lock`, Mod+Escape, does the same),
+`notify_activity` (counts as user activity for input hecate doesn't see,
+the shell's pad service sends it at most once a second while a pad is used:
+ext-idle-notify's timers start over and outputs `power_off_outputs` turned
+off come back on; it never unlocks anything).
+
+`{"window": ...}` and `"gaming"` also give each window's `frame_rate`: the
+buffers its main surface committed over the last second (a game's frame
+rate; gamescope's output rate for gamescope), `null` until it has been
+watched for a second. It is read on request only and never part of the
+event stream, which would otherwise change every frame.
+
+### Client shortcuts
+
+A connection registers shortcuts under an `owner` (the portal uses the
+session handle) and keeps them while it stays open:
+
+```json
+{"shortcuts": {"register": {"owner": "/org/freedesktop/portal/desktop/session/1_42/obs",
+  "shortcuts": [{"id": "record", "key": "Ctrl+Alt+P", "description": "Start recording"}]}}}
+{"ok": [{"id": "record", "key": "Ctrl+Alt+p", "error": null}]}
+```
+
+Registering again for the same owner replaces its list. From then on that
+connection, and no other, gets a line when a shortcut goes down and when it
+comes up, between its replies (a reply is always `{"ok": ...}` or
+`{"error": ...}`; anything else is an event):
+
+```json
+{"Shortcut": {"owner": "/org/.../obs", "id": "record", "pressed": true, "time": 81234567}}
+```
+
+`time` is the key event's time in milliseconds (CLOCK_MONOTONIC). The
+release goes to the same connection whatever the modifiers do in between.
+What keeps it from being a key logger:
+
+- a combo needs Ctrl, Alt or Super (`Mod`), unless the key types nothing
+  (F1 to F35, `XF86*` media keys, Pause, Scroll_Lock, Print, Cancel);
+  `Shift+a` or a bare `a` is refused. Keyboard keys only, never a modifier on
+  its own;
+- the lock, sleep and power keys (`XF86ScreenSaver`, `XF86Sleep`,
+  `XF86Suspend`, `XF86Hibernate`, `XF86PowerOff`, `XF86PowerDown`,
+  `XF86Standby`, `XF86LogOff`, `XF86WakeUp`) are kept for the session, with or
+  without modifiers, whether or not the config binds them;
+- a combo a config, shell or base bind holds, the pointer-lock release
+  (`gaming.release_pointer_lock`) or another client's shortcut is refused.
+  Binds are matched first, so one added to the config later wins (the
+  shortcut shows `"shadowed": true`);
+- nothing fires while the session is locked, an exclusive-keyboard layer
+  surface (the polkit dialog) has the keyboard, the overview, Alt+Tab or a
+  pick has the keys, keybinds are toggled off, or the focused window
+  inhibits shortcuts. A shortcut held when the session locks is released
+  at once and its key's own release is swallowed;
+- the connection hears about its own shortcuts and nothing else; the press
+  never reaches the focused window. When it closes, its shortcuts go.
+
+At most 64 per owner and 512 in all. `"binds"` lists them with source
+`"client"`. `hecate msg shortcuts` lists them, and `hecate msg shortcuts
+listen Ctrl+Alt+P F13` registers some and prints their presses.
+
+### Remote sessions
+
+Crossroads opens one per RemoteDesktop or InputCapture portal session, after the person
+allowed it, and the session lives as long as that connection. Its news comes on that
+connection only, between the replies:
+
+```json
+{"Remote": {"session": 3, "event": {"activated": {"activation_id": 16, "barrier_id": 1, "x": 0.0, "y": 500.0}}}}
+{"Remote": {"session": 3, "event": {"deactivated": {"activation_id": 16, "x": 0.0, "y": 500.0}}}}
+{"Remote": {"session": 3, "event": "zones_changed"}}
+{"Remote": {"session": 2, "event": {"closed": {"reason": "taken back"}}}}
+```
+
+The input goes through hecate's EIS server (`reis`): `remote eis` turns a new connection
+into an EI connection for the session (read the `{"ok": {}}` byte by byte: what follows its
+newline is EI), only for a connection of the same process that opened the session, and
+Crossroads hands it to the app (`ConnectToEIS`). A RemoteDesktop session is an EI sender
+with the devices granted (keyboard with the current keymap, relative pointer with buttons
+and scroll, an absolute pointer and touch with a region per output, `mapping_id` the output
+name); an InputCapture session is an EI receiver that gets keyboard and pointer events while
+a capture is active.
+
+- **Barriers** sit on the outer edge of the outputs' union, inside one output (the portal's
+  rule); setting them disables the session. When the pointer crosses an enabled barrier the
+  capture starts: the pointer stays where it crossed, every key and pointer event goes to
+  the app, none to the desktop, until `release`, the release chord, the lock or an output
+  change.
+- **The release chord** is `gaming.release_pointer_lock` (Mod+Escape; Mod+Escape even when
+  that is turned off): during a capture it ends the capture, and while a RemoteDesktop
+  session is open it ends every one of them (`closed`, reason `taken back`).
+- **Locked**: emulated input is dropped and the EI devices are paused; a capture ends and
+  barriers don't fire; `open` and `eis` are refused.
+- **Consent dialogs** take no emulated presses: a key press while one has the keyboard, and
+  a click or touch that lands on one, are dropped (their releases too), so a remote app can't
+  answer an ask for the person at the desk. They are the shell layers `hecate-shell:portal`,
+  `:share`, `:pairing` and `:devices` (the LUKS passphrase) and Satchel's chooser window
+  (`hecate-satchel-chooser`); the list is `crates/hecate/src/eis/consent.rs`. Pointer motion
+  and scrolling still go through, and so do keys into polkit prompts. What a session still
+  holds down when the last RemoteDesktop session ends is let go.
+- Remote input counts as activity for idle but never wakes the outputs (virtual input).
+
+`hecate msg remote` lists the sessions.
+
+### Output profiles
+
+`config.toml` is read-only (Home Manager), so what is set at runtime is kept
+in the output state file, `$XDG_STATE_HOME/hecate/outputs.toml`
+(`output_state` in [config.md](config.md)). It holds one profile per set of
+connected monitors (enabled or not), each named `make model serial` from its
+EDID, never by connector; two monitors that would read the same get
+` @<connector>` added. When a set is connected its profile goes over the
+config's `[outputs]`, which are only the defaults, and runtime overrides go
+over both: config `<` profile `<` `set` / wlr-output-management.
+
+- `"save"` keeps the outputs as they are (mode, position, scale, transform,
+  enabled, plus VRR and focus at startup from the effective config) as the
+  profile of the monitors connected now, and drops those monitors'
+  `outputs.<connector>` overrides, which it now holds. The settings app
+  applies through wlr-output-management, asks "keep these settings?", and
+  saves on yes (or `unset`s on no).
+- `{"reset": {}}` forgets the profile of the monitors connected now and drops
+  their overrides: back to the config's values. `{"reset": {"monitors":
+  [...]}}` forgets another set's profile.
+- `"status"` (and every other reply) gives the file's `path` (`null` when it
+  is off), the `monitors` connected now with their `connectors`, whether a
+  profile is `active`, every profile, and an `error` when the file couldn't
+  be read or written (invalid entries are skipped and named there).
+- `"reload"` reads the file again.
+
+A hotplug that changes the set applies the new set's profile, or the
+config's values when it has none. The profile in use is remembered with its
+connectors, so the next start lays it over the config before the first
+output is lit and the first modeset is already right. `hecate msg
+output-profiles [status|save|reset|reload]` wraps these.
+
+### Mirroring
+
+An output can show another output's picture instead of a desktop of its own
+(`outputs.<name>.mirror` in [config.md](config.md)). The mirror is a copy of
+the source's frame, not a second layout: it holds no workspaces, windows or
+layer surfaces, is not a wl_output to clients (no bar, no lock surface: it
+shows the source's lock screen), and the pointer never enters it. The picture
+is the source as it looks (its rotation applied), scaled to `fit` with black
+bars where the shapes differ, or to `stretch` to every edge. A mirror of a
+mirror shows the first one's source; a loop is an error. A mirror whose
+source goes (unplugged, disabled) is a desktop again until it comes back.
+The mirror is powered and gamma-ramped (night light) with its source.
+
+- `{"mirror": {"output": "HDMI-A-1", "source": "DP-1"}}` sets the runtime
+  overrides `outputs.HDMI-A-1.mirror = "DP-1"` (and `mirror_scaling` when
+  `scaling` is given). Without `source` it sets `mirror = false`, which wins
+  over a profile or config that says otherwise; `unset
+  outputs.HDMI-A-1.mirror` gives their value back. Errors: an unknown
+  output or source, an output mirroring itself, a loop.
+- `output_profiles save` keeps it like any other output setting; in the
+  state file the source is named by monitor (`make model serial`), so the
+  mirror survives a change of ports.
+- `"outputs"` and `outputs_changed` list a mirror with `"mirror": {"source":
+  "DP-1", "scaling": "fit"}` and `"logical": null`. wlr-output-management
+  still lists it as an enabled head.
+
+`hecate msg mirror HDMI-A-1 DP-1 [--stretch|--fit]` and `hecate msg mirror
+HDMI-A-1 --off` wrap the request.
 
 ### Border tints
 
@@ -117,6 +294,52 @@ After `"event_stream"`, the server first sends full state
 closed: `{"OverviewChanged": {"open": true}}`. It has no initial state; the
 overview is closed when a stream starts unless one of these says otherwise.
 
+`LockChanged` says the session lock (ext-session-lock) came on or went,
+whoever holds it: `{"LockChanged": {"locked": true}}`. It is part of the full
+state a stream starts with. A lock whose client died keeps the session
+locked, and so `locked` stays true until a new locker unlocks it. Shells hide
+what must not show through the lock screen on it.
+
+### Capture sessions
+
+`CaptureSessionsChanged` lists every live screen or window capture, so the
+bar can show a capture dot and Lens can stop one:
+`{"CaptureSessionsChanged": {"sessions": [{"id": 7, "protocol":
+"ext_image_copy_capture", "target": {"output": {"name": "DP-1"}}, "cursor":
+false, "client": {"pid": 4242, "executable": "/nix/store/…/obs", ...}}]}}`.
+It is part of the full state. `target` is `{"output": {"name"}}`,
+`{"region": {"output"}}` (part of an output), `{"window": {"id"}}`, or
+`"gone"`. `cursor` marks a cursor session (the pointer's position and image,
+beside a frame session of the same client). An ext-image-copy-capture
+session is listed from its start to its end; a wlr-screencopy client, which
+copies frame by frame, while it copied a frame in the last two seconds. The
+list includes the shell's own captures (its screenshots and previews): filter
+them by `client.pid`. `"capture_sessions"` answers with the same list once.
+
+While the session is locked, window captures get no new frames and output
+captures show the lock screen, as the output does.
+
+### Input activity
+
+The shell can't see input that goes to other clients, so its gamepad mode
+learns from hecate when the keyboard, mouse or a touchscreen is used. After
+`"input_activity_stream"` the connection gets
+`{"InputActivity": {"source": "keyboard" | "pointer" | "touch"}}`, and
+nothing else is in it: no key codes, symbols, positions or windows. Key
+releases don't count, `keyboard` is not sent while the session is locked or an
+exclusive-keyboard layer surface has the keyboard (the same rule as
+`key_stream`: its timing would give away what is typed there), at most one event per source is sent per 100 ms, and
+pointer motion counts only once it adds up to 8 logical px (a bumped desk
+isn't using the mouse). Tablets and touchpad gestures are `pointer`. The
+plain `event_stream` never carries these. `hide_pointer` also restarts the
+100 ms window, so the first input after entering gamepad mode always gets
+through.
+
+`Shortcut` events go only to the connection that registered the shortcut
+(see [Client shortcuts](#client-shortcuts)).
+`Remote` events go only to the connection that opened the session (see
+[Remote sessions](#remote-sessions)).
+
 ## CLI
 
 `hecate msg ...` wraps all of the above. Full command list, window
@@ -126,4 +349,4 @@ identification tools and selectors in [cli.md](cli.md).
 
 - Running arbitrary code in the compositor, plugins, or a scripting API.
 - Emulating Hyprland, Sway/i3 or niri IPC. Shells get a native hecate
-  backend instead (bundled end4-pC first, Noctalia maybe later).
+  backend instead (the bundled shell's is `hecate-ipc`; Noctalia maybe later).

@@ -15,6 +15,8 @@ use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::{self, ZwpLockedPointerV1};
+use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1};
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1};
 use smithay::reexports::wayland_protocols::wp::commit_timing::v1::client::wp_commit_timer_v1::WpCommitTimerV1;
 use smithay::reexports::wayland_protocols::wp::commit_timing::v1::client::wp_commit_timing_manager_v1::WpCommitTimingManagerV1;
@@ -23,10 +25,6 @@ use smithay::reexports::wayland_protocols::wp::fifo::v1::client::wp_fifo_manager
 use smithay::reexports::wayland_protocols::wp::fifo::v1::client::wp_fifo_v1::WpFifoV1;
 use smithay::reexports::wayland_protocols::wp::content_type::v1::client::wp_content_type_v1::WpContentTypeV1;
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
-use crate::protocols::toplevel_export::client::hyprland_toplevel_export_frame_v1::{
-    self, HyprlandToplevelExportFrameV1,
-};
-use crate::protocols::toplevel_export::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::{
     self, ExtSessionLockSurfaceV1,
@@ -44,6 +42,8 @@ use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -60,6 +60,7 @@ use crate::protocols::focus_grab::client::hyprland_focus_grab_v1::{self, Hyprlan
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_cursor_session_v1::{self, ExtImageCopyCaptureCursorSessionV1};
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1};
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1};
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1};
@@ -89,6 +90,7 @@ use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_display::WlDisplay;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
@@ -147,6 +149,9 @@ pub struct State {
     pub fifo_manager: Option<WpFifoManagerV1>,
     pub commit_timing_manager: Option<WpCommitTimingManagerV1>,
     pub content_type_manager: Option<WpContentTypeManagerV1>,
+    pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
+    /// Per locked pointer: `locked` (true) and `unlocked` (false) events, in order.
+    pub locked_pointers: Vec<(ZwpLockedPointerV1, Vec<bool>)>,
     /// Grabs that received `cleared`, once per event.
     pub focus_grabs_cleared: Vec<HyprlandFocusGrabV1>,
     pub output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
@@ -154,6 +159,7 @@ pub struct State {
     pub copy_capture_manager: Option<ExtImageCopyCaptureManagerV1>,
     pub capture_sessions: Vec<(ExtImageCopyCaptureSessionV1, CaptureSession)>,
     pub capture_frames: Vec<(ExtImageCopyCaptureFrameV1, CopyFrame)>,
+    pub cursor_sessions: Vec<(ExtImageCopyCaptureCursorSessionV1, CursorSessionEvents)>,
     pub screencopy_frames: Vec<(ZwlrScreencopyFrameV1, CopyFrame)>,
     /// Per power control: modes received in order, and whether it failed.
     pub power_controls: Vec<(ZwlrOutputPowerV1, Vec<zwlr_output_power_v1::Mode>, bool)>,
@@ -165,10 +171,8 @@ pub struct State {
     pub gamma_controls: Vec<(ZwlrGammaControlV1, Option<u32>, bool)>,
 
     pub windows: Vec<Window>,
+    pub popups: Vec<Popup>,
     pub layers: Vec<LayerSurface>,
-
-    pub toplevel_export_manager: Option<HyprlandToplevelExportManagerV1>,
-    pub export_frames: Vec<(HyprlandToplevelExportFrameV1, CopyFrame)>,
 
     pub session_lock_manager: Option<ExtSessionLockManagerV1>,
     pub session_lock: Option<ExtSessionLockV1>,
@@ -192,6 +196,16 @@ pub struct Window {
     pub last_acked: Option<u32>,
 
     pub configures_looked_at: usize,
+}
+
+/// An xdg_popup on a window.
+pub struct Popup {
+    pub surface: WlSurface,
+    pub xdg_surface: XdgSurface,
+    pub xdg_popup: XdgPopup,
+    pub configures_received: Vec<u32>,
+    /// `popup_done` arrived: the compositor dismissed it.
+    pub done: bool,
 }
 
 pub struct LayerSurface {
@@ -270,6 +284,15 @@ pub struct CaptureSession {
     pub stopped: bool,
 }
 
+/// Events received on an ext-image-copy-capture cursor session.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CursorSessionEvents {
+    pub entered: usize,
+    pub left: usize,
+    pub position: Option<(i32, i32)>,
+    pub hotspot: Option<(i32, i32)>,
+}
+
 /// A client-side shm buffer we can read back.
 pub struct CaptureBuffer {
     pub buffer: WlBuffer,
@@ -282,6 +305,10 @@ pub struct CaptureBuffer {
 impl CaptureBuffer {
     /// RGB at (x, y) of an XRGB8888 buffer.
     pub fn new(shm: &WlShm, qh: &QueueHandle<State>, w: i32, h: i32) -> Self {
+        Self::with_format(shm, qh, w, h, wl_shm::Format::Xrgb8888)
+    }
+
+    pub fn with_format(shm: &WlShm, qh: &QueueHandle<State>, w: i32, h: i32, format: wl_shm::Format) -> Self {
         use std::os::fd::{AsFd, FromRawFd, OwnedFd};
         let stride = w * 4;
         let size = stride * h;
@@ -292,7 +319,7 @@ impl CaptureBuffer {
         let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         file.set_len(size as u64).unwrap();
         let pool: WlShmPool = shm.create_pool(file.as_fd(), size, qh, ());
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Xrgb8888, qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, format, qh, ());
         pool.destroy();
         CaptureBuffer {
             buffer,
@@ -311,6 +338,28 @@ impl CaptureBuffer {
             .unwrap();
         // Little-endian B, G, R, X.
         [px[2], px[1], px[0]]
+    }
+
+    /// Paint a rectangle of an XRGB8888 buffer, as a client reusing it would.
+    pub fn fill(&self, x: i32, y: i32, w: i32, h: i32, rgb: [u8; 3]) {
+        use std::os::unix::fs::FileExt;
+        let px = [rgb[2], rgb[1], rgb[0], 255];
+        let row: Vec<u8> = px.iter().copied().cycle().take(w as usize * 4).collect();
+        for yy in y..y + h {
+            self.file
+                .write_all_at(&row, (yy * self.stride + x * 4) as u64)
+                .unwrap();
+        }
+    }
+
+    /// RGBA at (x, y) of an ARGB8888 buffer.
+    pub fn rgba(&self, x: i32, y: i32) -> [u8; 4] {
+        use std::os::unix::fs::FileExt;
+        let mut px = [0u8; 4];
+        self.file
+            .read_exact_at(&mut px, (y * self.stride + x * 4) as u64)
+            .unwrap();
+        [px[2], px[1], px[0], px[3]]
     }
 }
 
@@ -373,6 +422,7 @@ impl WsHandle {
 pub struct Seat {
     pub keyboard: Option<Keyboard>,
     pub touch: Option<WlTouch>,
+    pub pointer: Option<WlPointer>,
     /// wl_touch events, in order.
     pub touch_events: Vec<TouchEvent>,
 }
@@ -544,6 +594,30 @@ impl Client {
         self.connection.flush().unwrap();
     }
 
+    /// Unlock: the lock client says the person is back.
+    pub fn unlock_session(&mut self) {
+        if let Some(lock) = self.state.session_lock.take() {
+            lock.unlock_and_destroy();
+        }
+        self.connection.flush().unwrap();
+    }
+
+    /// Give every lock surface a buffer of `w`×`h` (a viewported single pixel), so it maps.
+    pub fn draw_lock_surfaces(&mut self, w: i32, h: i32, rgba: [u8; 4]) {
+        let state = &mut self.state;
+        let spbm = state.spbm.clone().unwrap();
+        let viewporter = state.viewporter.clone().unwrap();
+        for (_, surface, _) in &state.lock_surfaces {
+            let viewport = viewporter.get_viewport(surface, &state.qh, ());
+            viewport.set_destination(w, h);
+            let [r, g, b, a] = spb_channels(rgba);
+            let buffer = spbm.create_u32_rgba_buffer(r, g, b, a, &state.qh, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+        }
+        self.connection.flush().unwrap();
+    }
+
     pub fn new(stream: UnixStream) -> Self {
         let id = ClientId::next();
 
@@ -595,12 +669,15 @@ impl Client {
             fifo_manager: None,
             commit_timing_manager: None,
             content_type_manager: None,
+            pointer_constraints: None,
+            locked_pointers: Vec::new(),
             focus_grabs_cleared: Vec::new(),
             output_source_manager: None,
             toplevel_source_manager: None,
             copy_capture_manager: None,
             capture_sessions: Vec::new(),
             capture_frames: Vec::new(),
+            cursor_sessions: Vec::new(),
             screencopy_frames: Vec::new(),
             power_controls: Vec::new(),
             output_serial: None,
@@ -609,9 +686,8 @@ impl Client {
             output_confs: HashMap::new(),
             gamma_controls: Vec::new(),
             windows: Vec::new(),
+            popups: Vec::new(),
             layers: Vec::new(),
-            toplevel_export_manager: None,
-            export_frames: Vec::new(),
             session_lock_manager: None,
             session_lock: None,
             session_locked: false,
@@ -724,6 +800,37 @@ impl State {
         self.windows.iter_mut().find(|w| w.surface == *surface).unwrap()
     }
 
+    /// A 100x100 xdg_popup on the window `parent`, asking for a grab with `serial` when
+    /// `grab` is set, and committed once (no buffer) so the compositor configures it.
+    pub fn create_popup(&mut self, parent: &WlSurface, grab: Option<u32>) -> WlSurface {
+        let parent = self.window(parent).xdg_surface.clone();
+        let surface = self.create_surface();
+        let xdg_wm_base = self.xdg_wm_base.as_ref().unwrap();
+        let positioner = xdg_wm_base.create_positioner(&self.qh, ());
+        positioner.set_size(100, 100);
+        positioner.set_anchor_rect(0, 0, 10, 10);
+        let xdg_surface = xdg_wm_base.get_xdg_surface(&surface, &self.qh, ());
+        let xdg_popup = xdg_surface.get_popup(Some(&parent), &positioner, &self.qh, ());
+        positioner.destroy();
+        if let Some(serial) = grab {
+            let seat = self.seats.keys().next().unwrap();
+            xdg_popup.grab(seat, serial);
+        }
+        surface.commit();
+        self.popups.push(Popup {
+            surface: surface.clone(),
+            xdg_surface,
+            xdg_popup,
+            configures_received: Vec::new(),
+            done: false,
+        });
+        surface
+    }
+
+    pub fn popup(&mut self, surface: &WlSurface) -> &mut Popup {
+        self.popups.iter_mut().find(|p| p.surface == *surface).unwrap()
+    }
+
     pub fn create_layer(
         &mut self,
         output: Option<&WlOutput>,
@@ -766,6 +873,34 @@ impl State {
     ) -> impl Iterator<Item = &KeyboardEvent> + '_ {
         let surface = self.surfaces.get_mut(surface).unwrap();
         surface.recent_keyboard_events()
+    }
+
+    /// A persistent pointer lock on `surface` (mouse-look in a game).
+    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
+        let pointer = self
+            .seats
+            .values()
+            .find_map(|s| s.pointer.clone())
+            .expect("a wl_pointer");
+        let lock = self.pointer_constraints.as_ref().unwrap().lock_pointer(
+            surface,
+            &pointer,
+            None,
+            zwp_pointer_constraints_v1::Lifetime::Persistent,
+            &self.qh,
+            (),
+        );
+        self.locked_pointers.push((lock.clone(), Vec::new()));
+        lock
+    }
+
+    /// `locked`/`unlocked` events of a lock since the last call: true for `locked`.
+    pub fn lock_events(&mut self, lock: &ZwpLockedPointerV1) -> Vec<bool> {
+        self.locked_pointers
+            .iter_mut()
+            .find(|(l, _)| l == lock)
+            .map(|(_, e)| std::mem::take(e))
+            .unwrap_or_default()
     }
 
     pub fn inhibit_shortcuts(&self, surface: &WlSurface) -> ZwpKeyboardShortcutsInhibitorV1 {
@@ -1031,8 +1166,6 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == WpViewporter::interface().name {
                     let version = min(version, WpViewporter::interface().version);
                     state.viewporter = Some(registry.bind(name, version, qh, ()));
-                } else if interface == HyprlandToplevelExportManagerV1::interface().name {
-                    state.toplevel_export_manager = Some(registry.bind(name, 2, qh, ()));
                 } else if interface == ExtSessionLockManagerV1::interface().name {
                     state.session_lock_manager = Some(registry.bind(name, 1, qh, ()));
                 } else if interface == WlOutput::interface().name {
@@ -1083,6 +1216,8 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == ExtForeignToplevelListV1::interface().name {
                     let version = min(version, ExtForeignToplevelListV1::interface().version);
                     state.ext_toplevel_list = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ZwpPointerConstraintsV1::interface().name {
+                    state.pointer_constraints = Some(registry.bind(name, 1, qh, ()));
                 } else if interface == ZwpKeyboardShortcutsInhibitManagerV1::interface().name {
                     let version = min(version, ZwpKeyboardShortcutsInhibitManagerV1::interface().version);
                     state.ksim = Some(registry.bind(name, version, qh, ()));
@@ -1161,6 +1296,9 @@ impl Dispatch<WlSeat, ()> for State {
         }
         if let Some(caps) = caps {
             let data = state.seats.get_mut(seat).unwrap();
+            if caps.contains(wl_seat::Capability::Pointer) && data.pointer.is_none() {
+                data.pointer = Some(seat.get_pointer(qh, ()));
+            }
             let touch = caps.contains(wl_seat::Capability::Touch);
             if touch && data.touch.is_none() {
                 data.touch = Some(seat.get_touch(qh, seat.clone()));
@@ -1339,6 +1477,10 @@ impl Dispatch<XdgSurface, ()> for State {
     ) {
         match event {
             xdg_surface::Event::Configure { serial } => {
+                if let Some(popup) = state.popups.iter_mut().find(|p| p.xdg_surface == *xdg_surface) {
+                    popup.configures_received.push(serial);
+                    return;
+                }
                 let window = state
                     .windows
                     .iter_mut()
@@ -1346,6 +1488,41 @@ impl Dispatch<XdgSurface, ()> for State {
                     .unwrap();
                 let configure = window.pending_configure.clone();
                 window.configures_received.push((serial, configure));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Popup {
+    /// Ack the last configure and map it with a solid colour.
+    pub fn map(&self, spbm: &WpSinglePixelBufferManagerV1, qh: &QueueHandle<State>) {
+        self.xdg_surface
+            .ack_configure(*self.configures_received.last().unwrap());
+        let [r, g, b, a] = spb_channels([0, 0, 255, 255]);
+        let buffer = spbm.create_u32_rgba_buffer(r, g, b, a, qh, ());
+        self.surface.attach(Some(&buffer), 0, 0);
+        self.surface.commit();
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore XdgPositioner);
+
+impl Dispatch<XdgPopup, ()> for State {
+    fn event(
+        state: &mut Self,
+        xdg_popup: &XdgPopup,
+        event: <XdgPopup as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_popup::Event::Configure { .. } | xdg_popup::Event::Repositioned { .. } => (),
+            xdg_popup::Event::PopupDone => {
+                if let Some(p) = state.popups.iter_mut().find(|p| p.xdg_popup == *xdg_popup) {
+                    p.done = true;
+                }
             }
             _ => unreachable!(),
         }
@@ -1543,6 +1720,51 @@ impl Dispatch<WpViewport, ()> for State {
         _qhandle: &QueueHandle<Self>,
     ) {
         unreachable!()
+    }
+}
+
+impl Dispatch<ZwpPointerConstraintsV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpPointerConstraintsV1,
+        _event: <ZwpPointerConstraintsV1 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        unreachable!()
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        let locked = match event {
+            zwp_locked_pointer_v1::Event::Locked => true,
+            zwp_locked_pointer_v1::Event::Unlocked => false,
+            _ => return,
+        };
+        if let Some((_, events)) = state.locked_pointers.iter_mut().find(|(l, _)| l == proxy) {
+            events.push(locked);
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlPointer,
+        _event: wl_pointer::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
     }
 }
 
@@ -2190,6 +2412,60 @@ impl State {
         frame
     }
 
+    /// A cursor session on `source` for this client's pointer, and its capture session.
+    pub fn capture_cursor(
+        &mut self,
+        source: &ExtImageCaptureSourceV1,
+    ) -> (ExtImageCopyCaptureCursorSessionV1, ExtImageCopyCaptureSessionV1) {
+        let pointer = self
+            .seats
+            .values()
+            .find_map(|s| s.pointer.clone())
+            .expect("a wl_pointer");
+        let cursor = self
+            .copy_capture_manager
+            .as_ref()
+            .unwrap()
+            .create_pointer_cursor_session(source, &pointer, &self.qh, ());
+        let session = cursor.get_capture_session(&self.qh, ());
+        self.cursor_sessions
+            .push((cursor.clone(), CursorSessionEvents::default()));
+        self.capture_sessions
+            .push((session.clone(), CaptureSession::default()));
+        (cursor, session)
+    }
+
+    pub fn output_capture_source(&self, output: &WlOutput) -> ExtImageCaptureSourceV1 {
+        self.output_source_manager
+            .as_ref()
+            .unwrap()
+            .create_source(output, &self.qh, ())
+    }
+
+    pub fn toplevel_capture_source(&self, handle: &ExtForeignToplevelHandleV1) -> ExtImageCaptureSourceV1 {
+        self.toplevel_source_manager
+            .as_ref()
+            .unwrap()
+            .create_source(handle, &self.qh, ())
+    }
+
+    pub fn cursor_events(&self, c: &ExtImageCopyCaptureCursorSessionV1) -> CursorSessionEvents {
+        self.cursor_sessions
+            .iter()
+            .find(|(x, _)| x == c)
+            .unwrap()
+            .1
+            .clone()
+    }
+
+    /// Ask for a frame callback on `surface` and commit.
+    pub fn frame_callback(&self, surface: &WlSurface) -> Arc<SyncData> {
+        let data = Arc::new(SyncData::default());
+        surface.frame(&self.qh, data.clone());
+        surface.commit();
+        data
+    }
+
     pub fn capture_frame_state(&self, f: &ExtImageCopyCaptureFrameV1) -> CopyFrame {
         self.capture_frames
             .iter()
@@ -2226,6 +2502,31 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             }
             ext_image_copy_capture_session_v1::Event::Done => s.done += 1,
             ext_image_copy_capture_session_v1::Event::Stopped => s.stopped = true,
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtImageCopyCaptureCursorSessionV1,
+        event: ext_image_copy_capture_cursor_session_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let Some((_, c)) = state.cursor_sessions.iter_mut().find(|(p, _)| p == proxy) else {
+            return;
+        };
+        match event {
+            ext_image_copy_capture_cursor_session_v1::Event::Enter => c.entered += 1,
+            ext_image_copy_capture_cursor_session_v1::Event::Leave => {
+                c.left += 1;
+                c.position = None;
+            }
+            ext_image_copy_capture_cursor_session_v1::Event::Position { x, y } => c.position = Some((x, y)),
+            ext_image_copy_capture_cursor_session_v1::Event::Hotspot { x, y } => c.hotspot = Some((x, y)),
             _ => (),
         }
     }
@@ -2372,67 +2673,6 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for State {
             if let Some((_, surface, _)) = state.lock_surfaces.iter().find(|(l, ..)| l == lock_surface) {
                 surface.commit();
             }
-        }
-    }
-}
-
-impl State {
-    /// hyprland-toplevel-export a window by its wlr-foreign-toplevel handle.
-    pub fn export_toplevel(&mut self, handle: &ZwlrForeignToplevelHandleV1) -> HyprlandToplevelExportFrameV1 {
-        let frame = self
-            .toplevel_export_manager
-            .as_ref()
-            .unwrap()
-            .capture_toplevel_with_wlr_toplevel_handle(0, handle, &self.qh, ());
-        self.export_frames.push((frame.clone(), CopyFrame::default()));
-        frame
-    }
-
-    pub fn export_frame(&self, frame: &HyprlandToplevelExportFrameV1) -> CopyFrame {
-        self.export_frames
-            .iter()
-            .find(|(f, _)| f == frame)
-            .unwrap()
-            .1
-            .clone()
-    }
-
-    /// An XRGB8888 shm buffer matching what the compositor asked for.
-    pub fn export_buffer(&self, frame: &HyprlandToplevelExportFrameV1) -> CaptureBuffer {
-        let (_, w, h, stride) = self.export_frame(frame).shm.expect("no buffer event");
-        assert_eq!(stride, w * 4);
-        CaptureBuffer::new(self.shm.as_ref().unwrap(), &self.qh, w as i32, h as i32)
-    }
-}
-
-wayland_client::delegate_noop!(State: ignore HyprlandToplevelExportManagerV1);
-
-impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
-    fn event(
-        state: &mut Self,
-        proxy: &HyprlandToplevelExportFrameV1,
-        event: hyprland_toplevel_export_frame_v1::Event,
-        _data: &(),
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-        let Some((_, f)) = state.export_frames.iter_mut().find(|(p, _)| p == proxy) else {
-            return;
-        };
-        match event {
-            hyprland_toplevel_export_frame_v1::Event::Buffer {
-                format,
-                width,
-                height,
-                stride,
-            } => f.shm = Some((format.into(), width, height, stride)),
-            hyprland_toplevel_export_frame_v1::Event::BufferDone => f.buffer_done = true,
-            hyprland_toplevel_export_frame_v1::Event::Damage { x, y, width, height } => {
-                f.damage.push((x, y, width, height))
-            }
-            hyprland_toplevel_export_frame_v1::Event::Ready { .. } => f.ready = true,
-            hyprland_toplevel_export_frame_v1::Event::Failed => f.failed = true,
-            _ => (),
         }
     }
 }

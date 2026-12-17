@@ -1,0 +1,22 @@
+[package]
+name = "haiiro-iced"
+description = "The haiiro design system as an iced component kit, for the native hecate shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Apps take iced from this crate (`haiiro_iced::iced`), so the version lives in one place.
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "crisp", "tokio", "advanced", "canvas", "image-without-codecs"] }
+# The pixelate transition draws its content once on the CPU and reads the cells back.
+iced_tiny_skia = "0.14"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+log = "0.4"
+
+[[bin]]
+name = "haiiro-gallery"
+path = "src/bin/gallery.rs"

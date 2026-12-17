@@ -70,6 +70,8 @@ impl State {
                 self.focus_layer_if_wanted(surface);
             }
         }
+        self.hecate.touch_points.retain(|(s, _)| *s != slot);
+        self.hecate.touch_points.push((slot, pos));
         touch.down(
             self,
             under.surface,
@@ -97,6 +99,9 @@ impl State {
             }
             return;
         }
+        if let Some(p) = self.hecate.touch_points.iter_mut().find(|(s, _)| *s == slot) {
+            p.1 = pos;
+        }
         let under = self.contents_under(pos);
         touch.motion(
             self,
@@ -123,6 +128,7 @@ impl State {
             }
             return;
         }
+        self.hecate.touch_points.retain(|(s, _)| *s != slot);
         touch.up(
             self,
             &UpEvent {
@@ -142,6 +148,7 @@ impl State {
     pub fn touch_cancel(&mut self) {
         self.hecate.overview.touches.clear();
         self.hecate.overview.touch = None;
+        self.hecate.touch_points.clear();
         if let Some(touch) = self.hecate.seat.get_touch() {
             touch.cancel(self);
         }

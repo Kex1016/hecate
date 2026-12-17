@@ -23,6 +23,9 @@ impl State {
                 let argv = crate::utils::terminal_command(self.hecate.config.general.terminal.as_ref());
                 self.hecate.spawn(&argv);
             }
+            Action::ReleasePointerLock => {
+                self.release_pointer_lock();
+            }
             Action::ToggleKeybinds => {
                 self.hecate.keybinds_enabled = !self.hecate.keybinds_enabled;
                 tracing::info!(
@@ -39,6 +42,7 @@ impl State {
                 // Any input turns them back on.
                 self.hecate.wake_outputs_on_input = true;
             }
+            Action::NotifyActivity => self.notify_activity(),
             Action::PowerOnOutputs => {
                 self.backend.set_outputs_powered(&mut self.hecate, true);
                 self.hecate.queue_redraw_all();
@@ -287,6 +291,10 @@ impl State {
                 self.hecate.queue_redraw_all();
             }
             Action::ToggleOverview => self.toggle_overview(),
+            Action::AltTabNext => self.alt_tab(1),
+            Action::AltTabPrev => self.alt_tab(-1),
+            Action::AltTabCommit => self.alt_tab_commit(),
+            Action::AltTabCancel => self.alt_tab_cancel(),
             Action::ToggleShowDesktop => {
                 self.hecate.wm.show_desktop = !self.hecate.wm.show_desktop;
                 self.focus_topmost();
@@ -451,8 +459,12 @@ impl State {
             Ok(config) => {
                 tracing::info!("config reloaded");
                 self.hecate.last_config_error = None;
+                let state_file_moved = config.output_state != self.hecate.file_config.output_state;
+                self.hecate.file_config = config.clone();
+                if state_file_moved {
+                    self.load_output_state();
+                }
                 let effective = self.effective_config(&config);
-                self.hecate.file_config = config;
                 self.apply_config(effective);
                 self.ipc_broadcast_event(hecate_ipc::Event::ConfigReloaded { failed: false });
             }

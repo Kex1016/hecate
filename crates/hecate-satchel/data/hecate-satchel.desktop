@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Satchel
+GenericName=File Manager
+Comment=Browse, copy and open files, keyboard first
+Exec=hecate-satchel %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+Keywords=files;folders;file manager;yazi;dolphin;
+MimeType=inode/directory;
+StartupWMClass=hecate-satchel
+StartupNotify=true
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Exec=hecate-satchel --new-window

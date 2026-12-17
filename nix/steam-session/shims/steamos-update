@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# OS updates belong to CakeOS's updater. Exit codes Steam expects: 0 update applied,
+# 1 error, 7 no update, 8 reboot needed.
+echo "[hecate-steam] steamos-update $*: OS updates come from CakeOS's updater (update-cakeos)" >&2
+exit 7

@@ -32,6 +32,21 @@
   output added takes them.
 - wlr-screencopy: a damage-tracked copy of one output no longer holds back copies of another
   output queued after it on the same manager.
+- hyprland-toplevel-export-v1 is gone. Nothing uses it since the native shell, and it let any
+  client copy a window without showing in `capture-sessions`, so the bar's capture mark and
+  Lens never saw it. Window captures go through ext-image-copy-capture, which they list.
+- A grabbing popup opened beside another client's grabbing popup (not nested in it) now ends
+  the old grab instead of killing the client with `not_the_topmost_popup`.
+- The shell's bar no longer dies with "Protocol error 2 on object wl_surface" when the pointer
+  moves between tray icons or a tray menu opens: a popup waits until the one it replaces is
+  gone. The bar's right group (tray, updates, layout...) sits at the right edge again.
+
+- Games' pointer locks: a `pointer_lock = "allow" | "deny"` window rule decides whether a window
+  may lock or confine the pointer, and `gaming.release_pointer_lock` (Mod+Escape) frees the
+  pointer from an active lock until the next click in that window, even while the game inhibits
+  shortcuts. The keys are taken only while a lock is active, so Mod+Escape still opens the
+  shell's settings otherwise. Also the `release_pointer_lock` action; `msg gaming` and
+  `msg rules` show the rule and a pending release.
 
 - A window overview, `toggle_overview` on `Mod+W`: every window of the workspace in a live
   grid, drawn by the compositor. Arrows, `Return`, a click or typing to filter pick one; an

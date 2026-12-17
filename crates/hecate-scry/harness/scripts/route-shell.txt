@@ -1,0 +1,17 @@
+# The stand-in shell's side of route.txt: one step every 3 s, so the marks land between them
+# whatever the gap between the shell's connection and the app's script clock (0 to 2.5 s).
+sleep 4000
+on 360
+sleep 3000
+cmd tab 1
+sleep 3000
+cmd step 1
+cmd step 1
+sleep 3000
+stick 0.8 0
+sleep 400
+stick 0 0
+sleep 2600
+cmd y
+sleep 3000
+off

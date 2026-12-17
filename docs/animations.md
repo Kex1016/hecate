@@ -6,7 +6,7 @@ can be turned off globally, and turns itself off for games.
 
 Source: end-4's `dots-hyprland/dots/.config/hypr/hyprland/general.lua`
 (`hl.animation` / `hl.curve`) and `rules.lua` (`hl.layer_rule ...
-animation`), plus end4-pC's Game Mode toggle.
+animation`), plus the Game Mode toggle of end4-pC, the QML shell the native shell replaced.
 
 ## What we animate (v1)
 
@@ -84,12 +84,12 @@ animation = "slide"
 
 ## Game Mode (runtime overrides)
 
-end4-pC's Game Mode quick toggle runs, on Hyprland:
+end4-pC's Game Mode quick toggle ran, on Hyprland:
 `hyprctl --batch "keyword animations:enabled 0; keyword
 decoration:shadow:enabled 0; keyword decoration:blur:enabled 0; keyword
 general:gaps_in 0; keyword general:gaps_out 0; keyword
 general:border_size 1; keyword decoration:rounding 0; keyword
-general:allow_tearing 1"`, and checks state with `hyprctl getoption
+general:allow_tearing 1"`, and checked state with `hyprctl getoption
 animations:enabled`.
 
 hecate gets a general mechanism for this instead of a Game Mode feature:

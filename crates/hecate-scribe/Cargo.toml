@@ -1,0 +1,41 @@
+[package]
+name = "hecate-scribe"
+description = "Scribe, hecate's text editor: the embeddable editor widget (read-only previews and modal editing) and the app around it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The app: tabs, the prompt line, saving and the checks on save (src/main.rs, src/app).
+[[bin]]
+name = "hecate-scribe"
+path = "src/main.rs"
+
+# The privileged helper that saves files the user can't write, behind polkit (src/helper).
+[[bin]]
+name = "hecate-scribe-helper"
+path = "src/helper/main.rs"
+
+[dependencies]
+haiiro-iced = { path = "../haiiro-iced" }
+hecate-keys = { path = "../hecate-keys" }
+hecate-preview = { path = "../hecate-preview", default-features = false, features = ["syntax"] }
+ec4rs = "1"
+libc = "0.2"
+regex = "1"
+ropey = "1.6"
+thiserror.workspace = true
+toml = "0.9"
+tracing.workspace = true
+unicode-segmentation = "1"
+unicode-width = "0.2"
+futures = "0.3"
+serde_json.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+yaml-rust = "0.4"
+zbus = "5"
+
+[dev-dependencies]
+tempfile = "3"

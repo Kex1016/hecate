@@ -1,6 +1,14 @@
 {
   description = "hecate: a stacking Wayland compositor";
 
+  # CakeOS's Attic cache, which this repository's CI pushes to (.github/workflows/ci.yml).
+  # Only asked for when building this flake directly; a flake that has hecate as an input
+  # (cakeos) ignores it and brings its own.
+  nixConfig = {
+    extra-substituters = [ "https://attic.haiiro.moe/cakeos" ];
+    extra-trusted-public-keys = [ "cakeos:YT2vPHhA+R6JUREc4X8PYPgkzswRbCra2g/risqzCMI=" ];
+  };
+
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.xz";
     crane.url = "git+https://github.com/ipetkov/crane?shallow=1";
@@ -38,7 +46,87 @@
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
         };
-        hecate-shell = pkgs.callPackage ./nix/shell-package.nix { };
+        # The dependency builds, one per set of packages (nix/common.nix): compositor, shell,
+        # whole workspace (clippy and tests). Outputs so CI can time and cache them.
+        hecate-deps = (common pkgs).cargoArtifacts;
+        hecate-shell-deps = (common pkgs).shellArtifacts;
+        hecate-workspace-deps = (common pkgs).workspaceArtifacts;
+        # The shell binary on its own (crates/hecate-shell), which hecate-greetd runs for the
+        # login screen.
+        hecate-shell-native = pkgs.callPackage ./nix/shell-native.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        # The shell: that binary with the commands it runs on its PATH.
+        hecate-shell = pkgs.callPackage ./nix/shell-package.nix {
+          inherit
+            hecate-shell-native
+            haiiro-fonts
+            hecate-ocr
+            hecate-memento
+            ;
+          inherit (common pkgs) scripts;
+        };
+        # The screen translator's and region tool's OCR (crates/hecate-ocr), with the PaddleOCR
+        # models it reads with.
+        hecate-ocr = pkgs.callPackage ./nix/ocr.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit hecate-ocr-models;
+        };
+        hecate-ocr-models = pkgs.callPackage ./nix/ocr-models.nix { };
+        # Lens's CLI (crates/hecate-lens): list, offer, still, cast and preview from a terminal.
+        hecate-lens = pkgs.callPackage ./nix/lens.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        # Memento, the screen recorder the shell runs (crates/hecate-memento).
+        hecate-memento = pkgs.callPackage ./nix/memento.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-memento-deps = hecate-memento.cargoArtifacts;
+        # Crossroads, the xdg-desktop-portal backend (crates/hecate-crossroads).
+        hecate-crossroads = pkgs.callPackage ./nix/portal.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-crossroads-deps = hecate-crossroads.cargoArtifacts;
+        # Satchel, the file manager (crates/hecate-satchel).
+        hecate-satchel = pkgs.callPackage ./nix/satchel.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-satchel-deps = hecate-satchel.cargoArtifacts;
+        # Scribe, the text editor, and its save-as-root helper (crates/hecate-scribe).
+        hecate-scribe = pkgs.callPackage ./nix/scribe.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-scribe-deps = hecate-scribe.cargoArtifacts;
+        # Scry, the viewer (crates/hecate-scry).
+        hecate-scry = pkgs.callPackage ./nix/scry.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        # Wisp, the process monitor (crates/hecate-wisp): the window and its desktop entry.
+        hecate-wisp = pkgs.callPackage ./nix/wisp.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-wisp-deps = hecate-wisp.cargoArtifacts;
+        # Wisp's privileged helper (crates/hecate-wisp/helper) and its D-Bus, systemd and polkit files.
+        hecate-wisp-helper = pkgs.callPackage ./nix/wisp-helper.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-wisp-helper-deps = hecate-wisp-helper.cargoArtifacts;
+        hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
         haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
@@ -48,6 +136,10 @@
           mkdir -p $out/bin
           ln -s ${hecate}/bin/hecate-mcp $out/bin/hecate-mcp
         '';
+        # Steam's big-screen UI fullscreen in gamescope, with the SteamOS shims it needs.
+        hecate-steam = pkgs.callPackage ./nix/steam-session { inherit hecate; };
+        # Decky Loader (Jovian-NixOS's package, pinned), for programs.hecate.gaming.decky.
+        decky-loader = pkgs.callPackage ./nix/decky/package.nix { };
         default = hecate;
       });
 
@@ -58,6 +150,7 @@
         hecate = self.packages.${final.stdenv.hostPlatform.system}.hecate;
         hecate-shell = self.packages.${final.stdenv.hostPlatform.system}.hecate-shell;
         haiiro-fonts = self.packages.${final.stdenv.hostPlatform.system}.haiiro-fonts;
+        hecate-steam = self.packages.${final.stdenv.hostPlatform.system}.hecate-steam;
       };
 
       devShells = forAllSystems (pkgs: {
@@ -73,6 +166,18 @@
             foot
             xwayland-satellite
           ];
+          # The shell's lock links libpam; Lens (in Crossroads and the shell) links PipeWire and
+          # GBM, and pipewire-sys runs bindgen; Satchel's archive explorer links libarchive;
+          # Memento links GStreamer.
+          buildInputs = with pkgs; [
+            linux-pam
+            pipewire
+            libgbm
+            (common pkgs).libarchiveLz4
+            gst_all_1.gstreamer
+            gst_all_1.gst-plugins-base
+          ];
+          nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
           LD_LIBRARY_PATH = lib.makeLibraryPath (
             with pkgs;
             [
@@ -93,6 +198,16 @@
         {
           hecate = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate;
           hecate-shell = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell;
+          hecate-shell-native = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-shell-native;
+          hecate-ocr = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-ocr;
+          hecate-crossroads = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads;
+          hecate-memento = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-memento;
+          hecate-scribe = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scribe;
+          hecate-satchel = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-satchel;
+          hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
+          hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
+          hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
+          hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
@@ -122,6 +237,7 @@
                   wayland.windowManager.hecate = {
                     enable = true;
                     shell.enable = true;
+                    gaming.steamSession.enable = true;
                     settings.binds."Mod+T".spawn = [ "foot" ];
                   };
                 }
@@ -139,8 +255,20 @@
               "overrideDerivation"
             ]
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          # The shell end to end: every panel driven and screenshotted (TCG: slow).
+          vm-native-shell = import ./nix/tests/vm-native-shell.nix { inherit self pkgs; };
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };
-          vm-shell = import ./nix/tests/vm-shell.nix { inherit self pkgs home-manager; };
+          # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
+          vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
+          vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
+          # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
+          vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
+          # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
+          vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
+          # programs.hecate.wisp: the privileged helper through D-Bus and polkit.
+          vm-wisp-helper = import ./nix/tests/vm-wisp-helper.nix { inherit self pkgs; };
+          # The portal plan end to end (T1): every portal through xdg-desktop-portal, and the apps.
+          vm-portal-services = import ./nix/tests/portal-services.nix { inherit self pkgs; };
         }
       );
 

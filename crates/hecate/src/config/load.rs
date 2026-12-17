@@ -186,6 +186,12 @@ pub fn validate(config: &Config) -> Result<(), LoadError> {
             }
         }
     }
+    let release = &config.gaming.release_pointer_lock;
+    if !release.is_empty()
+        && let Err(e) = release.parse::<KeyCombo>()
+    {
+        errors.push(format!("gaming.release_pointer_lock {release:?}: {e}"));
+    }
     for k in config.mouse_binds.keys() {
         if let Err(e) = k.parse::<KeyCombo>() {
             errors.push(format!("mouse_binds.{k:?}: {e}"));
@@ -218,6 +224,8 @@ pub fn validate(config: &Config) -> Result<(), LoadError> {
     if config.animations.slowdown <= 0. {
         errors.push("animations.slowdown must be positive".into());
     }
+
+    errors.extend(mirror_errors(config));
 
     let blobs = &config.background.blobs;
     if blobs.cell == 0 {
@@ -374,6 +382,48 @@ pub fn resolved_mouse_binds(config: &Config) -> Vec<(KeyCombo, MouseBind)> {
         .into_iter()
         .filter_map(|(k, v)| Some((k.parse().ok()?, v)))
         .collect()
+}
+
+/// `outputs.*.mirror`: `false` or another output's name, and no output in a loop of mirrors.
+fn mirror_errors(config: &Config) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (name, out) in &config.outputs {
+        match &out.mirror {
+            Some(super::MirrorOf::Off(true)) => {
+                errors.push(format!("outputs.{name:?}.mirror: an output name, or false"))
+            }
+            Some(super::MirrorOf::Output(src)) if src.is_empty() => {
+                errors.push(format!("outputs.{name:?}.mirror: an output name, or false"))
+            }
+            Some(super::MirrorOf::Output(src)) if src == name => {
+                errors.push(format!("outputs.{name:?}.mirror: an output can't mirror itself"))
+            }
+            Some(super::MirrorOf::Output(_)) => {
+                let mut seen = vec![name.as_str()];
+                let mut cur = name.as_str();
+                while let Some(next) = config
+                    .outputs
+                    .get(cur)
+                    .and_then(|o| o.mirror.as_ref())
+                    .and_then(|m| m.source())
+                {
+                    if seen.contains(&next) {
+                        if next == name {
+                            errors.push(format!(
+                                "outputs.{name:?}.mirror: a loop of mirrors ({} -> {next})",
+                                seen.join(" -> ")
+                            ));
+                        }
+                        break;
+                    }
+                    seen.push(next);
+                    cur = next;
+                }
+            }
+            _ => {}
+        }
+    }
+    errors
 }
 
 #[cfg(test)]

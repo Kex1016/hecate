@@ -1,0 +1,520 @@
+//! The pad route to apps (portal plan J1, David 2026-12-13): in gamepad mode the focused app
+//! window gets the pad as the kit's commands (`haiiro_iced::pad::Cmd`), if its app asked by
+//! connecting to `$XDG_RUNTIME_DIR/hecate-shell/pad.sock`. Apps never open the pads (G1's owner
+//! check would take them for games). The wire and the app side are `haiiro_iced::pad::route`.
+//!
+//! The shell keeps what is its own: Guide and the View + Menu chord never become commands (the
+//! kit's pad layer leaves them out), and nothing is forwarded while one of the shell's panels
+//! takes the pad, while the pad is blocked (the lock, the polkit dialog), outside gamepad mode,
+//! or to an app whose pid isn't the focused window's (checked with the socket's peer
+//! credentials, so an app can't ask for another's input).
+//!
+//! The service runs one kit [`Pad`] for the app it routes to (repeat, sticks, triggers), reset
+//! whenever that app changes, so a held button never carries over to another window.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use haiiro_iced::pad::route::{HELLO, Routed, encode};
+use haiiro_iced::pad::{self as kit, Kind};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+
+/// What decides who gets the pad, as the service sees it now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Gate {
+    /// Gamepad mode (not the desktop, not a game).
+    pub pad_mode: bool,
+    /// The lock or the polkit dialog blocks the pad.
+    pub blocked: bool,
+    /// A shell panel takes the pad (it is subscribed to the pad events).
+    pub shell_takes_pad: bool,
+    /// The focused window's pid.
+    pub focus_pid: Option<i32>,
+    /// The pad in use, for the glyphs.
+    pub kind: Kind,
+}
+
+impl Gate {
+    /// The pid whose app shows its pad layout now: gamepad mode, nothing blocking, its window
+    /// focused. A shell panel on top doesn't change it (the app's layout stays drawn under it).
+    pub fn shown(&self) -> Option<i32> {
+        (self.pad_mode && !self.blocked)
+            .then_some(self.focus_pid)
+            .flatten()
+    }
+
+    /// The pid that gets commands now: the one shown, unless a shell panel has the pad.
+    pub fn driven(&self) -> Option<i32> {
+        self.shown().filter(|_| !self.shell_takes_pad)
+    }
+}
+
+/// An app that asked (one connection).
+#[derive(Debug)]
+struct Client {
+    id: u64,
+    pid: i32,
+    tx: mpsc::UnboundedSender<String>,
+    /// What it was told last: its layout is on, with these glyphs.
+    on: Option<Kind>,
+}
+
+/// From the socket's tasks to the service.
+#[derive(Debug)]
+pub enum Join {
+    Joined {
+        id: u64,
+        pid: i32,
+        tx: mpsc::UnboundedSender<String>,
+    },
+    Left(u64),
+}
+
+/// The route's state, kept by the gamepad service.
+#[derive(Debug, Default)]
+pub struct Router {
+    clients: Vec<Client>,
+    pad: kit::Pad,
+    /// The pid the pad state belongs to.
+    driving: Option<i32>,
+    /// The right stick as last sent (hundredths), for apps that pan with it.
+    stick: (i16, i16),
+    stick_raw: (f32, f32),
+    /// View is down: `true` while it is still alone (no Menu since).
+    view: Option<bool>,
+}
+
+impl Router {
+    /// The connected apps' pids.
+    pub fn apps(&self) -> Vec<i32> {
+        let mut v: Vec<i32> = self.clients.iter().map(|c| c.pid).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The pid commands go to now, if it asked.
+    pub fn routed(&self, gate: &Gate) -> Option<i32> {
+        gate.driven().filter(|p| self.clients.iter().any(|c| c.pid == *p))
+    }
+
+    pub fn set_dead_zone(&mut self, dz: f32) {
+        self.pad.set_dead_zone(dz);
+    }
+
+    pub fn join(&mut self, j: Join, gate: &Gate) {
+        match j {
+            Join::Joined { id, pid, tx } => self.clients.push(Client {
+                id,
+                pid,
+                tx,
+                on: None,
+            }),
+            Join::Left(id) => self.clients.retain(|c| c.id != id),
+        }
+        self.sync(gate);
+    }
+
+    /// Tells each app whether its layout is on (only on changes), and drops held buttons when
+    /// the app being driven changes.
+    pub fn sync(&mut self, gate: &Gate) {
+        let shown = gate.shown();
+        let mut gone = Vec::new();
+        for c in &mut self.clients {
+            let want = (Some(c.pid) == shown).then_some(gate.kind);
+            if want != c.on {
+                c.on = want;
+                let msg = match want {
+                    Some(k) => Routed::On(k),
+                    None => Routed::Off,
+                };
+                if !send(&c.tx, &msg) {
+                    gone.push(c.id);
+                }
+            }
+        }
+        self.clients.retain(|c| !gone.contains(&c.id));
+        let driving = self.routed(gate);
+        if driving != self.driving {
+            self.driving = driving;
+            self.pad.release_all();
+            self.stick = (0, 0);
+            self.stick_raw = (0., 0.);
+            self.view = None;
+        }
+        self.pad.set_kind(gate.kind);
+    }
+
+    /// One pad input: commands to the app being driven, if any.
+    pub fn input(&mut self, gate: &Gate, input: kit::Input, now: Instant) {
+        self.sync(gate);
+        if self.driving.is_none() {
+            return;
+        }
+        let cmds = self.pad.input(input, now);
+        self.forward(cmds);
+        // View alone (the chord with Menu is the shell's)
+        match input {
+            kit::Input::Pressed(kit::Button::View) => self.view = Some(true),
+            kit::Input::Pressed(kit::Button::Menu) => {
+                if let Some(v) = &mut self.view {
+                    *v = false;
+                }
+            }
+            kit::Input::Released(kit::Button::View) if self.view.take() == Some(true) => {
+                self.send_to_driven(&Routed::View);
+            }
+            _ => {}
+        }
+        if let kit::Input::Axis(a @ (kit::Axis::RightX | kit::Axis::RightY), v) = input {
+            if a == kit::Axis::RightX {
+                self.stick_raw.0 = v;
+            } else {
+                self.stick_raw.1 = v;
+            }
+            self.send_stick();
+        }
+    }
+
+    /// The right stick's position, when it moved by a hundredth or more.
+    fn send_stick(&mut self) {
+        let q = |v: f32| (v.clamp(-1., 1.) * 100.).round() as i16;
+        let now = (q(self.stick_raw.0), q(self.stick_raw.1));
+        if now == self.stick {
+            return;
+        }
+        self.stick = now;
+        let Some(pid) = self.driving else { return };
+        let msg = Routed::Stick(now.0 as f32 / 100., now.1 as f32 / 100.);
+        self.clients.retain(|c| c.pid != pid || send(&c.tx, &msg));
+    }
+
+    fn send_to_driven(&mut self, msg: &Routed) {
+        let Some(pid) = self.driving else { return };
+        self.clients.retain(|c| c.pid != pid || send(&c.tx, msg));
+    }
+
+    /// Whether held buttons need [`Router::tick`].
+    pub fn ticking(&self) -> bool {
+        self.driving.is_some() && self.pad.ticking()
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        if self.driving.is_none() {
+            return;
+        }
+        let cmds = self.pad.tick(now);
+        self.forward(cmds);
+    }
+
+    fn forward(&mut self, cmds: Vec<kit::Cmd>) {
+        let Some(pid) = self.driving else { return };
+        for cmd in cmds {
+            let msg = Routed::Cmd(cmd);
+            self.clients.retain(|c| c.pid != pid || send(&c.tx, &msg));
+        }
+    }
+}
+
+/// Queues one message; false when the connection is gone.
+fn send(tx: &mpsc::UnboundedSender<String>, msg: &Routed) -> bool {
+    match encode(msg) {
+        Some(line) => tx.send(line).is_ok(),
+        None => true,
+    }
+}
+
+/// `$HECATE_PAD_SOCKET`, else `$XDG_RUNTIME_DIR/hecate-shell/pad.sock`.
+pub fn socket_path() -> Option<PathBuf> {
+    haiiro_iced::pad::route::socket()
+}
+
+/// Binds the socket (the folder made 0700, a stale socket replaced).
+pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    UnixListener::bind(path)
+}
+
+/// Accepts apps until the service ends: each connection is checked (same user, a pid) and
+/// handed to the service as a [`Join`].
+pub async fn serve(listener: UnixListener, tx: mpsc::UnboundedSender<Join>) {
+    // SAFETY: getuid can't fail.
+    let uid = unsafe { libc::getuid() };
+    let mut next = 0u64;
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        let Ok(cred) = stream.peer_cred() else { continue };
+        let Some(pid) = cred.pid().filter(|p| *p > 0) else {
+            continue;
+        };
+        if cred.uid() != uid {
+            continue;
+        }
+        next += 1;
+        tokio::spawn(client(stream, next, pid, tx.clone()));
+    }
+}
+
+async fn client(stream: UnixStream, id: u64, pid: i32, joins: mpsc::UnboundedSender<Join>) {
+    let (mut rd, mut wr) = stream.into_split();
+    if wr.write_all(format!("{HELLO}\n").as_bytes()).await.is_err() {
+        return;
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    if joins.send(Join::Joined { id, pid, tx }).is_err() {
+        return;
+    }
+    tracing::debug!("gamepad: app {pid} asked for the pad");
+    let mut buf = [0u8; 256];
+    loop {
+        tokio::select! {
+            line = rx.recv() => match line {
+                Some(mut l) => {
+                    l.push('\n');
+                    if wr.write_all(l.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+            // apps say nothing: this only notices the hang-up
+            n = rd.read(&mut buf) => match n {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            },
+        }
+    }
+    let _ = joins.send(Join::Left(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haiiro_iced::pad::route::decode;
+    use haiiro_iced::pad::{Button, Cmd, Dir, Input};
+    use std::time::Duration;
+
+    fn gate(pid: Option<i32>) -> Gate {
+        Gate {
+            pad_mode: true,
+            focus_pid: pid,
+            ..Gate::default()
+        }
+    }
+
+    fn app(r: &mut Router, id: u64, pid: i32, g: &Gate) -> mpsc::UnboundedReceiver<String> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        r.join(Join::Joined { id, pid, tx }, g);
+        rx
+    }
+
+    fn got(rx: &mut mpsc::UnboundedReceiver<String>) -> Vec<Routed> {
+        let mut v = Vec::new();
+        while let Ok(l) = rx.try_recv() {
+            v.push(decode(&l).unwrap());
+        }
+        v
+    }
+
+    fn tap(r: &mut Router, g: &Gate, b: Button) {
+        let now = Instant::now();
+        r.input(g, Input::Pressed(b), now);
+        r.input(g, Input::Released(b), now);
+    }
+
+    #[test]
+    fn only_the_focused_app_gets_commands() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        let mut b = app(&mut r, 2, 20, &g);
+        assert_eq!(got(&mut a), [Routed::On(Kind::One)]);
+        assert_eq!(got(&mut b), []);
+        tap(&mut r, &g, Button::A);
+        tap(&mut r, &g, Button::Down);
+        assert_eq!(
+            got(&mut a),
+            [Routed::Cmd(Cmd::A), Routed::Cmd(Cmd::Move(Dir::Down))]
+        );
+        assert_eq!(got(&mut b), []);
+        // focus moves to the other app
+        let g2 = gate(Some(20));
+        tap(&mut r, &g2, Button::B);
+        assert_eq!(got(&mut a), [Routed::Off]);
+        assert_eq!(got(&mut b), [Routed::On(Kind::One), Routed::Cmd(Cmd::B)]);
+        assert_eq!(r.apps(), [10, 20]);
+    }
+
+    #[test]
+    fn a_window_that_did_not_ask_gets_nothing() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        got(&mut a);
+        let other = gate(Some(99));
+        tap(&mut r, &other, Button::A);
+        assert_eq!(got(&mut a), [Routed::Off]);
+        assert_eq!(r.routed(&other), None);
+        // no focus at all
+        tap(&mut r, &gate(None), Button::A);
+        assert_eq!(got(&mut a), []);
+    }
+
+    #[test]
+    fn the_shell_keeps_guide_and_the_chord() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        got(&mut a);
+        tap(&mut r, &g, Button::Guide);
+        // View + Menu is the shell menu's chord: Menu with View held is no command
+        let now = Instant::now();
+        r.input(&g, Input::Pressed(Button::View), now);
+        r.input(&g, Input::Pressed(Button::Menu), now);
+        r.input(&g, Input::Released(Button::Menu), now);
+        r.input(&g, Input::Released(Button::View), now);
+        assert_eq!(got(&mut a), []);
+        // Menu alone is the app's, and View alone
+        tap(&mut r, &g, Button::Menu);
+        tap(&mut r, &g, Button::View);
+        assert_eq!(got(&mut a), [Routed::Cmd(Cmd::Menu), Routed::View]);
+    }
+
+    #[test]
+    fn a_shell_panel_lock_or_desktop_stops_it() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        got(&mut a);
+        // a shell panel takes the pad: the app's layout stays, no commands
+        let panel = Gate {
+            shell_takes_pad: true,
+            ..g
+        };
+        tap(&mut r, &panel, Button::A);
+        assert_eq!(got(&mut a), []);
+        // locked: off, and nothing
+        let locked = Gate { blocked: true, ..g };
+        tap(&mut r, &locked, Button::A);
+        assert_eq!(got(&mut a), [Routed::Off]);
+        // back to the desktop
+        r.sync(&g);
+        got(&mut a);
+        let desktop = Gate { pad_mode: false, ..g };
+        tap(&mut r, &desktop, Button::A);
+        assert_eq!(got(&mut a), [Routed::Off]);
+    }
+
+    #[test]
+    fn held_buttons_do_not_carry_over() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        let mut b = app(&mut r, 2, 20, &g);
+        let t0 = Instant::now();
+        r.input(&g, Input::Pressed(Button::Down), t0);
+        assert!(r.ticking());
+        // held past the repeat delay: repeats
+        r.tick(t0 + Duration::from_millis(400));
+        assert_eq!(
+            got(&mut a),
+            [
+                Routed::On(Kind::One),
+                Routed::Cmd(Cmd::Move(Dir::Down)),
+                Routed::Cmd(Cmd::Move(Dir::Down))
+            ]
+        );
+        // the focus moves while it is held: the other app gets no repeat
+        let g2 = gate(Some(20));
+        r.sync(&g2);
+        r.tick(t0 + Duration::from_millis(800));
+        assert_eq!(got(&mut b), [Routed::On(Kind::One)]);
+        assert!(!r.ticking());
+    }
+
+    #[test]
+    fn the_right_stick_position_goes_too() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        got(&mut a);
+        let now = Instant::now();
+        r.input(&g, Input::Axis(kit::Axis::RightX, 0.501), now);
+        r.input(&g, Input::Axis(kit::Axis::RightX, 0.502), now);
+        r.input(&g, Input::Axis(kit::Axis::RightY, -1.0), now);
+        r.input(&g, Input::Axis(kit::Axis::RightX, 0.), now);
+        r.input(&g, Input::Axis(kit::Axis::RightY, 0.), now);
+        assert_eq!(
+            got(&mut a),
+            [
+                Routed::Stick(0.5, 0.),
+                Routed::Stick(0.5, -1.),
+                Routed::Stick(0., -1.),
+                Routed::Stick(0., 0.)
+            ]
+        );
+    }
+
+    #[test]
+    fn glyphs_follow_the_pad() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let mut a = app(&mut r, 1, 10, &g);
+        r.sync(&Gate {
+            kind: Kind::X360,
+            ..g
+        });
+        assert_eq!(got(&mut a), [Routed::On(Kind::One), Routed::On(Kind::X360)]);
+    }
+
+    #[test]
+    fn a_closed_app_is_dropped() {
+        let mut r = Router::default();
+        let g = gate(Some(10));
+        let a = app(&mut r, 1, 10, &g);
+        drop(a);
+        tap(&mut r, &g, Button::A);
+        assert_eq!(r.apps(), Vec::<i32>::new());
+    }
+
+    #[tokio::test]
+    async fn the_socket_checks_the_peer_and_writes_lines() {
+        use tokio::io::AsyncBufReadExt;
+        let dir = std::env::temp_dir().join(format!("hecate-pad-route-{}", std::process::id()));
+        let path = dir.join("pad.sock");
+        let listener = bind(&path).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let (jtx, mut jrx) = mpsc::unbounded_channel();
+        let server = tokio::spawn(serve(listener, jtx));
+        let stream = UnixStream::connect(&path).await.unwrap();
+        let mut lines = tokio::io::BufReader::new(stream).lines();
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some(HELLO));
+        let Some(Join::Joined { pid, tx, id }) = jrx.recv().await else {
+            panic!("no join")
+        };
+        assert_eq!(pid, std::process::id() as i32);
+        tx.send("cmd a".into()).unwrap();
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("cmd a"));
+        drop(lines);
+        match jrx.recv().await {
+            Some(Join::Left(l)) => assert_eq!(l, id),
+            other => panic!("{other:?}"),
+        }
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

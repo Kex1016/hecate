@@ -74,10 +74,17 @@ impl State {
             if rule.opacity.is_some() {
                 resolved.opacity = rule.opacity;
             }
+            if let Some(v) = rule.pointer_lock {
+                resolved.pointer_lock = v;
+            }
             initial_props.push(rule.clone());
         }
         let changed_deco = window.data().rules.decorations != resolved.decorations;
+        let deny_pointer_lock = resolved.pointer_lock == crate::config::PointerLock::Deny;
         window.data().rules = resolved;
+        if deny_pointer_lock {
+            self.drop_pointer_constraint(window);
+        }
 
         if initial {
             let mut d = window.data();
@@ -201,6 +208,7 @@ impl State {
             let d = window.data();
             (d.fullscreen, d.maximized)
         };
+        let mut placed = false;
         let loc = if fullscreen {
             Wm::output_geometry(&output).loc
         } else if maximized != Maximized::No {
@@ -212,12 +220,15 @@ impl State {
             && let Some(pw) = self.hecate.window_for_surface(&parent)
         {
             // Dialogs: centre over the parent.
+            placed = true;
             let pr = self.hecate.wm.window_rect(&pw);
             clamp_into(area, Rectangle::new(centered(pr, size), size))
         } else {
+            placed = true;
             self.place(&output, size, ws_id)
         };
         window.data().loc = loc;
+        window.data().placed = placed.then(|| (std::time::Instant::now(), loc));
         if !window.data().rules.no_animations {
             let wm = &self.hecate.wm;
             window.data().anims.open = Animation::start(&wm.clock, &wm.anim, &wm.anim.window_open);
@@ -235,6 +246,49 @@ impl State {
         }
         self.on_window_opened(&window);
         self.refresh_idle_inhibit();
+        self.hecate.queue_redraw_all();
+    }
+
+    /// A dialog whose parent arrives after its first frame (an xdg-foreign import takes a
+    /// roundtrip, and some toolkits only set it once they have drawn): centre it over the
+    /// parent after all, as long as hecate placed it a moment ago and nothing moved it since.
+    pub fn recentre_on_parent(&mut self, window: &Window) {
+        const LATE: std::time::Duration = std::time::Duration::from_secs(2);
+        let (size, placed_at) = {
+            let d = window.data();
+            let Some((at, loc)) = d.placed else { return };
+            if at.elapsed() > LATE
+                || d.loc != loc
+                || d.fullscreen
+                || d.maximized != Maximized::No
+                || d.snapped.is_some()
+                || d.moving
+            {
+                return;
+            }
+            (window.geometry().size, at)
+        };
+        let Some(parent) = window.toplevel().and_then(|t| t.parent()) else {
+            return;
+        };
+        let Some(pw) = self.hecate.window_for_surface(&parent) else {
+            return;
+        };
+        let Some(output) = self.hecate.wm.output_for_window(&pw).cloned() else {
+            return;
+        };
+        if self.hecate.wm.output_for_window(window) != Some(&output) {
+            return;
+        }
+        let area = Wm::usable_area(&output, &self.hecate.config);
+        let pr = self.hecate.wm.window_rect(&pw);
+        let loc = clamp_into(area, Rectangle::new(centered(pr, size), size));
+        {
+            let mut d = window.data();
+            d.loc = loc;
+            d.placed = Some((placed_at, loc));
+        }
+        self.on_window_changed(window);
         self.hecate.queue_redraw_all();
     }
 
@@ -431,6 +485,76 @@ impl State {
         if let Some(surface) = target {
             keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
         }
+    }
+
+    /// While locked, the pointer goes to the lock surface under it, or to nothing. Run every
+    /// loop iteration, so it is picked again when the lock comes on and when lock surfaces
+    /// map or go, without waiting for the pointer to move: buttons, scrolls and gestures go to
+    /// the pointer's focus, and a tap, a two-finger scroll or a click without motion went to
+    /// the hidden window that was under it when the lock came on (R4 #15).
+    pub fn keep_lock_pointer(&mut self) {
+        if !self.hecate.wm.is_locked() {
+            return;
+        }
+        let pointer = self.hecate.seat.get_pointer().unwrap();
+        // A grab while locked is a lock surface's own click: it keeps its focus until released.
+        if pointer.is_grabbed() {
+            return;
+        }
+        let pos = pointer.current_location();
+        let under = self.contents_under(pos).surface;
+        if pointer.current_focus().as_ref() == under.as_ref().map(|(s, _)| s) {
+            return;
+        }
+        pointer.motion(
+            self,
+            under,
+            &smithay::input::pointer::MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: smithay::backend::input::InputTime::now(),
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// The lock came on: take every pointing device off what it was over (R4 #15). Fingers
+    /// already down are cancelled, a pen in proximity leaves its surface, and the pointer is
+    /// picked again (nothing, until a lock surface maps under it). Run after the grabs ended.
+    pub fn lock_pointing_devices(&mut self) {
+        use smithay::input::tablet::TabletSeatTrait;
+        use smithay::input::tablet::tool::MotionEvent;
+        let time = smithay::backend::input::InputTime::now();
+        let points = std::mem::take(&mut self.hecate.touch_points);
+        if let Some(touch) = self.hecate.seat.get_touch()
+            && !points.is_empty()
+        {
+            // Each point gets an event without its frame, so the cancel ends the sequence: a
+            // cancel after a frame is a no-op.
+            for (slot, location) in points {
+                let event = smithay::input::touch::MotionEvent { slot, location, time };
+                touch.motion(self, None, &event);
+            }
+            touch.cancel(self);
+        }
+        for tool in self.hecate.seat.tablet_seat().get_tools().into_values() {
+            let Some(location) = tool.current_location() else {
+                continue;
+            };
+            tool.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            let serial = SERIAL_COUNTER.next_serial();
+            tool.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            tool.frame(self, time);
+        }
+        self.keep_lock_pointer();
     }
 
     /// Locked: a click gives the keyboard to that monitor's lock surface.

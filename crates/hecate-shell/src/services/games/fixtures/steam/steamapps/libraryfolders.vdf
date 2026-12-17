@@ -1,0 +1,26 @@
+"libraryfolders"
+{
+	// @LIB2@ is replaced with the second library's absolute path when the tests copy this
+	"0"
+	{
+		"path"		"@LIB1@"
+		"label"		""
+		"apps"
+		{
+			"440"		"1000"
+		}
+	}
+	"1"
+	{
+		"path"		"@LIB2@"
+		"label"		"games"
+		"apps"
+		{
+			"730"		"2000"
+		}
+	}
+	"2"
+	{
+		"path"		"/nonexistent/library"
+	}
+}

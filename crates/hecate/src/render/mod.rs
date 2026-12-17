@@ -42,6 +42,7 @@ render_elements! {
     Scaled = RescaleRenderElement<WindowElement>,
     Blur = blur::BlurElement,
     Blobs = blobs::BlobsElement,
+    Mirror = crate::backend::mirror::MirrorElement,
 }
 
 /// A layer surface that wants blur behind it, found while building the element list.
@@ -247,6 +248,10 @@ impl Hecate {
         include_cursor: bool,
         desktop_only: bool,
     ) -> Vec<HecateElement> {
+        // A mirror shows its source's picture and nothing of its own.
+        if let Some(elements) = self.mirror_elements(renderer, output) {
+            return elements;
+        }
         let mut out: Vec<HecateElement> = Vec::new();
         let scale = Scale::from(output.current_scale().fractional_scale());
         let output_geo = Wm::output_geometry(output);
@@ -264,6 +269,13 @@ impl Hecate {
         }
 
         if self.wm.is_locked() && !desktop_only {
+            // The layers that stay visible wait for the lock screen to draw on this output: until
+            // then they may still show what they hide once they hear of the lock (R4 #17), and a
+            // lock whose client died leaves no lock screen at all (R4 #16).
+            let lock_drawn = self
+                .wm
+                .lock_surface(output)
+                .is_some_and(|l| crate::utils::is_mapped(l.wl_surface()));
             if let Some(lock) = self.wm.lock_surface(output) {
                 out.extend(
                     render_elements_from_surface_tree(
@@ -283,7 +295,7 @@ impl Hecate {
             for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
                 for surface in map.layers_on(layer).rev() {
                     let rules = layer_rules_for(&self.config, surface.namespace());
-                    if rules.show_when_locked != Some(true) {
+                    if !lock_drawn || rules.show_when_locked != Some(true) {
                         continue;
                     }
                     let Some(geo) = map.layer_geometry(surface) else {
@@ -426,6 +438,8 @@ impl Hecate {
         };
 
         if !desktop_only {
+            // The Alt+Tab switcher, over the shell's overlays.
+            self.push_alt_tab(renderer, &mut out, output, now);
             push_layer(&mut out, &mut markers, renderer, Layer::Overlay);
         }
 
@@ -860,6 +874,10 @@ impl Hecate {
             );
         }
 
+        // Hidden for gamepad mode until the pointer is used again (ipc::activity).
+        if self.ipc.as_ref().is_some_and(|s| s.activity.pointer_hidden()) {
+            return;
+        }
         match &self.cursor_status {
             CursorImageStatus::Hidden => {}
             CursorImageStatus::Surface(surface) => {

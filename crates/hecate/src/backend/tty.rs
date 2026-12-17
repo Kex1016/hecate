@@ -1395,7 +1395,8 @@ impl Tty {
                 }
             }
         }
-        let outputs: Vec<Output> = hecate.wm.outputs().cloned().collect();
+        // Mirrors too: a rotated monitor shows its source upright.
+        let outputs: Vec<Output> = hecate.output_state.keys().cloned().collect();
         for o in &outputs {
             hecate.apply_output_props(o);
             // refresh_vrr re-applies VRR with the new config.

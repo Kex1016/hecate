@@ -172,7 +172,24 @@ impl State {
                 .virtual_outputs
                 .get(o)
                 .map(|v| v.info(crate::utils::monotonic_time())),
+            mirror: None,
         }
+    }
+
+    /// A mirror: no area in the layout, the output it shows instead.
+    fn ipc_mirror_output(&self, o: &Output, target: &crate::backend::mirror::Target) -> ipc::Output {
+        let mut out = self.ipc_output(o);
+        out.logical = None;
+        out.usable_area = None;
+        out.is_focused = false;
+        out.mirror = Some(ipc::OutputMirror {
+            source: target.source.name(),
+            scaling: match target.scaling {
+                crate::config::MirrorScaling::Fit => ipc::MirrorScaling::Fit,
+                crate::config::MirrorScaling::Stretch => ipc::MirrorScaling::Stretch,
+            },
+        });
+        out
     }
 
     pub fn ipc_outputs(&self) -> BTreeMap<String, ipc::Output> {
@@ -180,6 +197,13 @@ impl State {
             .wm
             .outputs()
             .map(|o| (o.name(), self.ipc_output(o)))
+            .chain(
+                self.hecate
+                    .mirrors
+                    .targets
+                    .iter()
+                    .map(|(o, t)| (o.name(), self.ipc_mirror_output(o, t))),
+            )
             .collect()
     }
 
@@ -233,7 +257,8 @@ impl State {
     }
 
     pub fn ipc_binds(&self) -> Vec<ipc::Bind> {
-        self.hecate
+        let mut binds: Vec<ipc::Bind> = self
+            .hecate
             .binds
             .iter()
             .map(|b| ipc::Bind {
@@ -242,7 +267,17 @@ impl State {
                 action: serde_json::to_value(&b.value).unwrap_or_default(),
                 description: b.value.description.clone(),
             })
-            .collect()
+            .collect();
+        // Shortcuts clients registered (the GlobalShortcuts portal), after the binds that
+        // win over them.
+        let shortcuts = self.hecate.ipc.iter().flat_map(|s| s.shortcuts.iter());
+        binds.extend(shortcuts.map(|s| ipc::Bind {
+            key: s.combo.to_string(),
+            source: "client".into(),
+            action: serde_json::json!({ "shortcut": { "owner": s.owner, "id": s.id } }),
+            description: s.description.clone(),
+        }));
+        binds
     }
 
     pub fn ipc_window_details(&self, w: &Window) -> ipc::WindowDetails {
@@ -271,6 +306,11 @@ impl State {
             smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ClientSide => "client",
             _ => "server",
         };
+        let (tearing, pointer_lock) = {
+            let d = w.data();
+            (d.rules.tearing, d.rules.pointer_lock)
+        };
+        let pointer_lock_released = self.constraint_status(w).released;
         ipc::WindowDetails {
             window,
             sandbox_engine: ctx.as_ref().and_then(|c| c.sandbox_engine.clone()),
@@ -278,7 +318,10 @@ impl State {
             decoration: decoration.into(),
             inhibits_idle: self.hecate.idle_inhibitors.contains(&surface),
             inhibits_shortcuts: self.hecate.shortcut_inhibitors.contains(&surface),
-            tearing_requested: w.data().rules.tearing,
+            tearing_requested: tearing,
+            pointer_lock: pointer_lock.as_str().into(),
+            pointer_lock_released,
+            frame_rate: super::frame_rate::of(w),
             matched_rules: matched,
             suggested_rule_toml: toml,
             suggested_rule_nix: nix,
@@ -354,19 +397,27 @@ impl State {
                 continue;
             }
             seen.push(client.id());
-            let pid = client.get_credentials(dh).ok().map(|c| c.pid);
-            let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
-            let ctx = client
-                .get_data::<crate::state::ClientState>()
-                .and_then(|d| d.security_context.clone());
-            out.push(ipc::ClientInfo {
-                pid,
-                executable: exe.map(|p| p.to_string_lossy().into_owned()),
-                sandboxed: ctx.is_some(),
-                sandbox_engine: ctx.and_then(|c| c.sandbox_engine),
-            });
+            out.push(client_info(dh, &client));
         }
         out
+    }
+}
+
+/// Pid, executable and sandbox of a Wayland client.
+pub fn client_info(
+    dh: &smithay::reexports::wayland_server::DisplayHandle,
+    client: &smithay::reexports::wayland_server::Client,
+) -> ipc::ClientInfo {
+    let pid = client.get_credentials(dh).ok().map(|c| c.pid);
+    let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+    let ctx = client
+        .get_data::<crate::state::ClientState>()
+        .and_then(|d| d.security_context.clone());
+    ipc::ClientInfo {
+        pid,
+        executable: exe.map(|p| p.to_string_lossy().into_owned()),
+        sandboxed: ctx.is_some(),
+        sandbox_engine: ctx.and_then(|c| c.sandbox_engine),
     }
 }
 

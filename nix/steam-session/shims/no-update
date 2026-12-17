@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# BIOS and dock firmware checks (jupiter-biosupdate, jupiter-dock-updater). Steam runs them on
+# every update check, by absolute path, and shows an error popup unless they succeed. There is
+# no Deck firmware here: say "nothing to update" (exit 0, as Jovian's and ChimeraOS's stubs do).
+echo "[hecate-steam] ${0##*/} $*: no Steam Deck firmware on this machine, nothing to update" >&2
+exit 0

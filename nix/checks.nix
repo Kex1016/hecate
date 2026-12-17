@@ -8,30 +8,14 @@
   wayland,
   runCommand,
   python3,
-  nodejs,
-  qt6,
-  quickshell,
+  dbus,
 }:
-let
-  shell = ../shell/end4-pC;
-  # The shell's own scripts and logic, which only need an interpreter.
-  scriptCheck =
-    name: nativeBuildInputs: script:
-    runCommand "hecate-shell-${name}" { inherit nativeBuildInputs; } ''
-      export HOME=$TMPDIR
-      cp -r ${shell} shell
-      chmod -R u+w shell
-      cd shell
-      patchShebangs --build scripts/claude
-      ${script}
-      touch $out
-    '';
-in
 {
   clippy = craneLib.cargoClippy (
-    common.commonArgs
+    common.workspaceArgs
     // {
-      inherit (common) cargoArtifacts;
+      src = common.lintSrc;
+      cargoArtifacts = common.workspaceArtifacts;
       cargoClippyExtraArgs = "--all-targets -- --deny warnings -A dead_code";
     }
   );
@@ -39,9 +23,12 @@ in
   fmt = craneLib.cargoFmt { inherit (common) src; };
 
   test = craneLib.cargoTest (
-    common.commonArgs
+    common.workspaceArgs
     // {
-      inherit (common) cargoArtifacts;
+      src = common.lintSrc;
+      # The D-Bus services' tests start a private bus; without the daemon they return early.
+      nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [ dbus ];
+      cargoArtifacts = common.workspaceArtifacts;
       # Software EGL for the headless render tests.
       __EGL_VENDOR_LIBRARY_FILENAMES = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
       LIBGL_ALWAYS_SOFTWARE = "1";
@@ -57,49 +44,20 @@ in
 
   # The Claude Code hook bridge (hook.py, bridge.py, sessions.py) against real sockets, with a
   # stand-in notify-send.
-  shell-claude-bridge = scriptCheck "claude-bridge" [ python3 ] ''
-    python3 -m unittest discover -v -s scripts/claude/tests -p 'test_*.py'
-  '';
-
-  # iCloud calendar parsing.
-  shell-scripts = scriptCheck "scripts" [ python3 ] ''
-    python3 -I scripts/apple/test_ical.py
-  '';
-
-  # The shell's pure-JS logic (ask panel parsing, Apple cards), without QML.
-  shell-js = scriptCheck "js" [ nodejs ] ''
-    node --test modules/ii/claude/tests/*.test.mjs
-  '';
-
-  # Static checks on every .qml/.js in the shell: syntax, structural mistakes, `qs.` imports
-  # that name no directory. Needs no display and none of the shell's runtime inputs.
-  shell-lint =
-    runCommand "hecate-shell-lint"
+  shell-claude-bridge =
+    runCommand "hecate-shell-claude-bridge"
       {
         nativeBuildInputs = [ python3 ];
       }
       ''
-        python3 -I ${./tests/shell-lint.py} ${shell} ${qt6.qtdeclarative}/bin/qmllint ${nodejs}/bin/node
+        export HOME=$TMPDIR
+        cp -r ${common.scripts} scripts
+        chmod -R u+w scripts
+        cd scripts
+        patchShebangs --build claude
+        python3 -m unittest discover -v -s claude/tests -p 'test_*.py'
+        # the calendar sync's iCalendar parser (scripts/apple/ical.py)
+        python3 -m unittest discover -v -s apple -p 'test_*.py'
         touch $out
       '';
-
-  # The kit and the free widgets, with the shell's `qs.` imports resolved, so qmllint also sees an
-  # unknown property, type or name in them; plus the catalogue/free/ agreement and the kit's
-  # imports. Fails on any warning not listed in the script.
-  shell-free-lint =
-    runCommand "hecate-shell-free-lint"
-      {
-        nativeBuildInputs = [ python3 ];
-      }
-      ''
-        python3 -I ${./tests/free-lint.py} ${shell} ${qt6.qtdeclarative}/bin/qmllint \
-          ${qt6.qtdeclarative}/${qt6.qtbase.qtQmlPrefix} ${quickshell}/${qt6.qtbase.qtQmlPrefix}
-        touch $out
-      '';
-
-  # The log filter vm-shell applies to each widget style: what counts as a widget's QML problem.
-  shell-widget-log = runCommand "hecate-shell-widget-log" { nativeBuildInputs = [ python3 ]; } ''
-    python3 -I ${./tests/widget-log.py}
-    touch $out
-  '';
 }

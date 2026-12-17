@@ -45,6 +45,7 @@ position = [0, 0]
 allow_tearing = "fullscreen"   # "never" | "fullscreen" | "always"
 direct_scanout = true
 fullscreen_inhibits_idle = true
+release_pointer_lock = "Mod+Escape"
 
 [xwayland]
 enable = true
@@ -153,6 +154,10 @@ omnipresent = true
 match = { app_id = "steam_app_*" }
 border = { width = 0, radius = 0 }
 tearing = true
+
+[[window_rules]]
+match = { app_id = "gamescope" }
+pointer_lock = "allow"
 
 [[window_rules]]
 match = { app_id = "kitty" }

@@ -1,0 +1,22 @@
+[package]
+name = "hecate-memento"
+description = "Memento: hecate's screen recorder (Lens to GStreamer, VA-API or x264, a replay buffer in memory)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hecate-memento"
+path = "src/main.rs"
+
+[dependencies]
+hecate-memento-model = { path = "model" }
+hecate-lens = { path = "../hecate-lens" }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+libc = "0.2"

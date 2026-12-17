@@ -94,6 +94,7 @@ pub struct Hecate {
     pub identify_until: Option<Instant>,
     /// The window overview (`toggle_overview`).
     pub overview: crate::overview::Overview,
+    pub alt_tab: crate::alttab::AltTab,
     pub config_path: Option<PathBuf>,
     pub binds: Vec<Bind>,
     pub mouse_binds: Vec<(KeyCombo, MouseBind)>,
@@ -113,6 +114,10 @@ pub struct Hecate {
     pub kde_decoration_state: KdeDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub session_lock_state: SessionLockManagerState,
+    /// The lock that holds the session, while its client is alive. A second lock request is
+    /// refused while it is; once its client is gone the session stays locked and a new
+    /// locker may take over.
+    pub session_lock_owner: Option<smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub dmabuf_state: DmabufState,
@@ -133,7 +138,6 @@ pub struct Hecate {
     pub output_power_state: crate::protocols::output_power::OutputPowerState,
     pub screencopy_state: crate::protocols::screencopy::ScreencopyManagerState,
     pub focus_grab_state: crate::protocols::focus_grab::FocusGrabState,
-    pub toplevel_export_state: crate::protocols::toplevel_export::ToplevelExportState,
     pub tearing_control_state: crate::protocols::tearing_control::TearingControlState,
     pub background_effect_state: crate::protocols::background_effect::BackgroundEffectState,
     pub content_type_state: smithay::wayland::content_type::ContentTypeState,
@@ -145,6 +149,8 @@ pub struct Hecate {
     pub output_capture_source_state: smithay::wayland::image_capture_source::OutputCaptureSourceState,
     pub image_copy_capture_state: smithay::wayland::image_copy_capture::ImageCopyCaptureState,
     pub image_copy_sessions: Vec<crate::handlers::image_copy_capture::ImageCopySession>,
+    /// Cursor sessions, capture ids and the frame clock of captured hidden windows.
+    pub capture: crate::handlers::image_copy_capture::Capture,
     pub cursor_shape_state: CursorShapeManagerState,
     pub single_pixel_buffer_state: SinglePixelBufferState,
     pub idle_notifier_state: IdleNotifierState<State>,
@@ -161,12 +167,18 @@ pub struct Hecate {
 
     pub seat: Seat<State>,
     pub popups: PopupManager,
+    /// The last popup grab granted, so a sibling grab can end it first (see `XdgShellHandler::grab`).
+    pub popup_grab: Option<smithay::desktop::PopupGrab<State>>,
     pub wm: Wm,
     pub output_state: HashMap<Output, OutputState>,
     /// Outputs with no monitor, drawn on their own clock (`hecate msg output-virtual`).
     pub virtual_outputs: crate::virtual_output::VirtualOutputs,
     /// Outputs changed; output-management needs to resend heads.
     pub output_heads_dirty: bool,
+    /// The output state file's profiles (`config::output_state`).
+    pub output_profiles: crate::config::output_state::OutputProfiles,
+    /// Outputs that show another output's picture (`outputs.<name>.mirror`).
+    pub mirrors: crate::backend::mirror::Mirrors,
     pub satellite: Option<crate::xwayland::Satellite>,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
@@ -193,7 +205,12 @@ pub struct Hecate {
     pub idle_inhibitors: Vec<WlSurface>,
     /// Surfaces with an active keyboard shortcuts inhibitor.
     pub shortcut_inhibitors: Vec<WlSurface>,
+    /// Root surface whose pointer lock was released (`release_pointer_lock`): its constraints
+    /// stay off until the next click in it.
+    pub pointer_lock_released: Option<WlSurface>,
     /// Keys whose press triggered a bind; their release is swallowed.
+    /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
+    pub remote: crate::eis::Remote,
     pub suppressed_keys: Vec<u32>,
     /// Transparent hold-style binds whose key is down: key code and release action.
     pub transparent_holds: Vec<(u32, crate::config::action::Action)>,
@@ -201,6 +218,11 @@ pub struct Hecate {
     pub mods_changed_pending: bool,
     /// Buttons whose press triggered a mouse bind.
     pub suppressed_buttons: Vec<u32>,
+    /// Keys pressed while the session was locked or an exclusive layer had the keyboard: their
+    /// releases stay out of the key stream too.
+    pub private_keys: Vec<u32>,
+    /// Touch points down at a client, where they are now: the lock cancels them.
+    pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
     pub gestures: crate::input::gestures::GestureState,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -268,6 +290,10 @@ impl State {
             create_socket,
         )?;
         let mut state = State { backend, hecate };
+        // The profile last in use goes over `[outputs]` before the first output is lit.
+        state.load_output_state();
+        let file = state.hecate.file_config.clone();
+        state.hecate.config.outputs = state.effective_config(&file).outputs;
         // Decoding runs while the GPU and the outputs come up, not before the first frame.
         state.hecate.start_splash_decoding();
         state.backend.init(&mut state.hecate);
@@ -281,20 +307,23 @@ impl State {
         self.on_monitors_added();
         self.hecate.wm.refresh();
         self.refresh_overview();
+        self.refresh_alt_tab();
         self.update_keyboard_focus_if_needed();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
             self.hecate.identify_until = None;
             self.hecate.queue_redraw_all();
         }
+        self.refresh_mirrors();
         self.redraw_queued_outputs();
         crate::protocols::foreign_toplevel::refresh(self);
         crate::protocols::ext_workspace::refresh(self);
         crate::protocols::output_management::refresh(self);
+        self.refresh_output_profile();
         self.refresh_image_copy_capture();
-        self.refresh_toplevel_export();
         self.refresh_focus_grab();
         self.refresh_vrr();
         self.refresh_commit_timers();
+        self.refresh_remote();
         self.ipc_refresh();
         self.ipc_flush();
         if let Err(err) = self.hecate.display_handle.flush_clients() {
@@ -322,6 +351,7 @@ impl State {
             self.focus_topmost();
         }
         self.keep_lock_focus();
+        self.keep_lock_pointer();
     }
 }
 
@@ -388,8 +418,6 @@ impl Hecate {
         let screencopy_state =
             crate::protocols::screencopy::ScreencopyManagerState::new(&dh, client_is_unrestricted);
         let focus_grab_state = crate::protocols::focus_grab::FocusGrabState::new(&dh, client_is_unrestricted);
-        let toplevel_export_state =
-            crate::protocols::toplevel_export::ToplevelExportState::new(&dh, client_is_unrestricted);
         let tearing_control_state = crate::protocols::tearing_control::TearingControlState::new(&dh);
         let background_effect_state =
             crate::protocols::background_effect::BackgroundEffectState::new(&dh, config.blur.enable);
@@ -516,6 +544,7 @@ impl Hecate {
             ipc: None,
             identify_until: None,
             overview: Default::default(),
+            alt_tab: Default::default(),
             config,
             config_path,
             binds,
@@ -533,6 +562,7 @@ impl Hecate {
             kde_decoration_state,
             layer_shell_state,
             session_lock_state,
+            session_lock_owner: None,
             shm_state,
             output_manager_state,
             dmabuf_state,
@@ -553,7 +583,6 @@ impl Hecate {
             output_power_state,
             screencopy_state,
             focus_grab_state,
-            toplevel_export_state,
             tearing_control_state,
             background_effect_state,
             content_type_state,
@@ -564,6 +593,7 @@ impl Hecate {
             output_capture_source_state,
             image_copy_capture_state,
             image_copy_sessions: Vec::new(),
+            capture: Default::default(),
             cursor_shape_state,
             single_pixel_buffer_state,
             idle_notifier_state,
@@ -579,12 +609,15 @@ impl Hecate {
             tablet_state,
             seat,
             popups: PopupManager::default(),
+            popup_grab: None,
             output_state: HashMap::new(),
             virtual_outputs: Default::default(),
             output_heads_dirty: true,
             satellite: None,
             wake_outputs_on_input: false,
             input_devices: Default::default(),
+            output_profiles: Default::default(),
+            mirrors: Default::default(),
             blobs: Default::default(),
             splash: Default::default(),
             splash_done: false,
@@ -597,10 +630,14 @@ impl Hecate {
             dnd_icon: None,
             idle_inhibitors: Vec::new(),
             shortcut_inhibitors: Vec::new(),
+            pointer_lock_released: None,
+            remote: Default::default(),
             suppressed_keys: Vec::new(),
             transparent_holds: Vec::new(),
             mods_changed_pending: false,
             suppressed_buttons: Vec::new(),
+            private_keys: Vec::new(),
+            touch_points: Vec::new(),
             gestures: Default::default(),
             pending_mod_tap: None,
             reload_pending: false,
@@ -643,7 +680,7 @@ impl Hecate {
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();
-            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now))
+            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now)) || self.alt_tab.animating(now)
         };
         let running = self.wm.advance_animations(output) | self.splash_animating(output) | overview_animating;
         if let Some(state) = self.output_state.get_mut(output) {
@@ -661,6 +698,12 @@ impl Hecate {
         }
         if self.screencopy_state.has_pending_for(output) {
             backend.with_renderer(|r| self.render_for_screencopy_with_damage(r, output));
+        }
+        if submitted {
+            // A new frame of a source is a new frame for its mirrors.
+            for mirror in self.mirrors_of(output) {
+                self.queue_redraw(&mirror);
+            }
         }
         if let Some(state) = self.output_state.get_mut(output) {
             if submitted {
@@ -691,6 +734,10 @@ impl Hecate {
         let time = self.start_time.elapsed();
         let throttle = Some(Duration::from_millis(995));
         for window in self.wm.windows_on_output(output) {
+            window.send_frame(output, time, throttle, |_, _| Some(output.clone()));
+        }
+        // Windows with a live preview in the Alt+Tab switcher here.
+        for window in self.alt_tab_extra_windows(output) {
             window.send_frame(output, time, throttle, |_, _| Some(output.clone()));
         }
         let map = smithay::desktop::layer_map_for_output(output);
@@ -815,7 +862,6 @@ pub fn advertised_globals() -> Vec<String> {
         "ext_output_image_capture_source_manager_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
         "hyprland_focus_grab_manager_v1",
-        "hyprland_toplevel_export_manager_v1",
         "wp_tearing_control_manager_v1",
         "ext_background_effect_manager_v1",
         "wp_content_type_manager_v1",

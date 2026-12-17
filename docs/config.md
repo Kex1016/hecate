@@ -80,11 +80,26 @@ transform = "90"
 [outputs."HDMI-A-1"]
 mode = "1920x1080@60"
 position = [0, 0]
+# mirror = "DP-1"              # show DP-1's picture instead of a desktop of its own (false: don't)
+# mirror_scaling = "fit"       # "fit" (whole, black bars) | "stretch"
+
+[output_state]
+enable = true                  # profiles per set of connected monitors, kept at runtime (the settings
+                               # app's displays page, `hecate msg output-profiles save`) and laid over
+                               # [outputs], which are then only the defaults; see ipc.md#output-profiles
+# path = "~/.local/state/hecate/outputs.toml"   # default $XDG_STATE_HOME/hecate/outputs.toml
 
 [gaming]
 allow_tearing = "fullscreen"   # "never" | "fullscreen" | "always"
 direct_scanout = true          # fullscreen windows go straight to the display (primary plane) and the cursor uses the cursor plane; overlay planes are never used
 fullscreen_inhibits_idle = true
+release_pointer_lock = "Mod+Escape"   # frees the pointer from a game's mouse-look (an active
+                               # pointer lock or confinement) until you click in that window again;
+                               # taken only while a lock is active, so the same keys keep their bind
+                               # (the shell's settings) the rest of the time; "" turns it off
+                               # (the pointer lock only: the same keys also take the keyboard
+                               # and pointer back from a remote program, and that stays Mod+Escape
+                               # when this is "")
 
 [splash]
 enable = false                 # login splash: the desktop as it was, until the shell runs `splash_done`
@@ -179,17 +194,17 @@ QT_QPA_PLATFORM = "wayland"
 "Mod+Shift+1" = { move_to_workspace = 1 }
 "XF86AudioRaiseVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "2%+", "-l", "1.5"], allow_when_locked = true }
 "Mod+Shift+Escape" = { action = "toggle_keybinds", allow_when_inhibited = true }
-# press/release pair and a modifier-only tap (end-4 style)
-"Super_L" = { on_press = { spawn = ["qs", "-c", "end4-pC", "ipc", "call", "shortcut", "press", "workspaceNumber"] }, on_release = { spawn = ["qs", "-c", "end4-pC", "ipc", "call", "shortcut", "release", "workspaceNumber"] }, transparent = true }
-"Super" = { tap = { spawn = ["qs", "-c", "end4-pC", "ipc", "call", "shortcut", "press", "searchToggleRelease"] } }
+# press/release pair (hold Super for workspace numbers) and a modifier-only tap
+"Super_L" = { on_press = { spawn = ["hecate-shell", "msg", "shortcut", "press", "workspaceNumber"] }, on_release = { spawn = ["hecate-shell", "msg", "shortcut", "release", "workspaceNumber"] }, transparent = true }
+"Super" = { tap = { spawn = ["hecate-shell", "msg", "shortcut", "trigger", "searchToggle"] } }
 
 [mouse_binds]
 "Mod+BTN_LEFT" = { action = "move", context = "window" }
 "Mod+BTN_RIGHT" = { action = "resize", context = "window" }
 
-# layer rules (the shell profile adds end-4's set; these are a sample)
+# layer rules (the shell profile adds its own, nix/shell-layer-rules.nix; these are a sample)
 [[layer_rules]]
-match = { namespace = "quickshell:.*" }
+match = { namespace = "^hecate-shell:.*" }
 blur = true                    # blur what's behind the surface (dual Kawase, see [blur])
 blur_popups = true
 ignore_alpha = 0.79            # only behind pixels more opaque than this (else the whole rect)
@@ -197,13 +212,15 @@ xray = true                    # blur only the wallpaper (background/bottom laye
                                # cheaper, and cached until the wallpaper changes
 
 [[layer_rules]]
-match = { namespace = "quickshell:background" }
+match = { namespace = "^hecate-shell:background$" }
 blur = false
 show_when_locked = true        # keep drawing it under the lock screen (no input reaches it);
-                               # the shell's lock is its wallpaper layer seen through the lock
+                               # the shell's lock is its wallpaper layer seen through the lock.
+                               # Drawn only where the lock screen has drawn: before that, and
+                               # with no lock screen, the lock shows the blobs or black
 
 [[layer_rules]]
-match = { namespace = "quickshell:bar" }
+match = { namespace = "^hecate-shell:bar$" }
 animation = "slide"
 
 [[window_rules]]
@@ -215,6 +232,12 @@ omnipresent = true
 match = { app_id = "steam_app_*" }
 border = { width = 0, radius = 0 }
 tearing = true
+
+[[window_rules]]
+match = { app_id = "gamescope" }
+pointer_lock = "allow"         # "allow" (default) | "deny": may the window lock or confine the
+                               # pointer; with "deny" it only gets relative motion and the pointer
+                               # stays free. `hecate msg rules` and `msg gaming` show it
 
 [[window_rules]]
 match = { app_id = "kitty" }
@@ -294,6 +317,32 @@ appear in `forms`; choosing the style the desktop already uses removes the
 entry. The shell writes this file; changes to `background.widgets.form` apply
 live, and saved positions apply in either style.
 
+## Alt+Tab switcher
+
+`alt_tab_next` and `alt_tab_prev` (`Alt+Tab` and `Alt+Shift+Tab` in the base
+binds) open a switcher drawn by the compositor on the focused output: a
+`hecate: ~/windows` window with one card per window, every workspace and
+output, minimized ones too, most recently used first, each with a live
+preview. The first `alt_tab_next` selects the window used before the
+focused one, `alt_tab_prev` the least recently used one; pressing either
+again moves on, and so do `Tab`, `Shift+Tab` and the arrow keys.
+
+- Releasing the modifiers held when it opened switches to the selected
+  window (it is shown, unminimized and raised, its workspace too); so do
+  `Return`, `alt_tab_commit` and a click on a card. `Esc` and
+  `alt_tab_cancel` close it and leave focus alone.
+- A quick tap switches without showing it: it appears only after 120 ms.
+- Opened from IPC or a bind without modifiers, it stays until `Return`,
+  `Esc` or a click.
+- The keyboard stays with the focused window; only the keys above are kept
+  from it while the switcher is open. Nothing opens while the session is
+  locked, over the overview, or while a layer surface has the keyboard to
+  itself, and each of those closes it.
+- It opens and closes with `animations.layer_open` and `layer_close`, like
+  the shell's panels: `pixelate` and `fade` are drawn, any other style is a
+  cut. Its colours are the frame's: `border.color.active` for its lines,
+  `border.background` for its surface, `border.label.color` for text.
+
 ## Window overview
 
 `toggle_overview` (`Mod+W` in the base binds) lays every window of each
@@ -339,7 +388,7 @@ Opening and closing are announced on the event stream as `OverviewChanged`
 
 ```nix
 wayland.windowManager.hecate = {
-  shell.enable = true;   # bundled end4-pC, adds the shell keybind profile
+  shell.enable = true;   # the bundled shell, and its keybind profile
   settings = {
     border = {
       width = 0;
@@ -423,6 +472,17 @@ works unchanged once action names are mapped, because binds have the same
   are capped at 32 (validation error above that). Switching `kind` or
   `scope` on reload migrates windows to the nearest workspace by index.
 - Output `mode` accepts `WxH`, `WxH@Hz` (closest match) or exact decimals.
+- **Mirroring** (`mirror = "<output>"`): the output shows that output's picture, scaled to fit
+  (`mirror_scaling = "fit"`, black bars) or stretched, and is not part of the layout (no
+  workspaces, windows, bar or wl_output). `mirror = false` says it mirrors nothing, over a
+  profile that says otherwise. An output can't mirror itself and mirrors can't loop (validation
+  errors). Details in [ipc.md](ipc.md#mirroring).
+- **Output profiles** (`output_state`): `[outputs]` here are defaults. What the settings app's
+  displays page keeps is written to `$XDG_STATE_HOME/hecate/outputs.toml` as a profile for the
+  set of monitors connected then (by make, model and serial, not connector) and laid over
+  `[outputs]` whenever that set is connected; "reset to defaults" forgets it. Runtime
+  overrides (`hecate msg set`, wlr-output-management) go over both. Details in
+  [ipc.md](ipc.md#output-profiles).
 - Tip: `hecate msg pick --rule` (or `--rule --nix`) prints a rule for a
   window you click, ready to paste. See [cli.md](cli.md).
 - Window rule matching uses globs on `app_id`, `title`, `sandbox_engine`,

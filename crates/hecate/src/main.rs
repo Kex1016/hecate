@@ -4,12 +4,14 @@
 #![allow(clippy::mutable_key_type)]
 
 mod actions;
+mod alttab;
 mod anim;
 mod backend;
 mod check;
 mod cli;
 mod config;
 mod cursor;
+mod eis;
 mod frame_stats;
 mod gaming;
 mod handlers;

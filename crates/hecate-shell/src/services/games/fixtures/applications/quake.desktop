@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Quake
+Exec=quake --fullscreen %U
+Icon=quake
+Categories=Game;ActionGame;

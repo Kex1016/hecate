@@ -2,10 +2,11 @@
 # global shortcuts become calls into the shell's `shortcut` IPC target.
 { shell }:
 let
-  ipc = "${shell}/bin/hecate-shell-ipc";
+  ipc = "${shell}/bin/hecate-shell";
   trigger = name: {
     spawn = [
       ipc
+      "msg"
       "shortcut"
       "trigger"
       name
@@ -14,12 +15,14 @@ let
   hold = name: {
     on_press.spawn = [
       ipc
+      "msg"
       "shortcut"
       "press"
       name
     ];
     on_release.spawn = [
       ipc
+      "msg"
       "shortcut"
       "release"
       name
@@ -33,7 +36,7 @@ in
   "Super_L" = hold "workspaceNumber";
   "Super_R" = hold "workspaceNumber";
 
-  # The Alt+Tab switcher (modules/ii/altTab): signals on hecate's event stream rather than a
+  # The Alt+Tab switcher (panels/alt_tab.rs): signals on hecate's event stream rather than a
   # process per key press. Releasing Alt switches; the release still reaches the window.
   "Alt+Tab".signal = "alt-tab-next";
   "Alt+Shift+Tab".signal = "alt-tab-prev";
@@ -63,6 +66,9 @@ in
 
   "Mod+Shift+S" = trigger "regionScreenshot";
   "Print" = trigger "regionScreenshot";
+  # Capture on pads whose dongle sends it as a keyboard's Super+Print (GameSir, XInput mode):
+  # the whole screen, as Capture does on a Switch.
+  "Mod+Print" = trigger "padCapture";
   "Mod+Shift+A" = trigger "regionSearch";
   "Mod+Shift+X" = trigger "regionOcr";
   "Mod+Shift+T" = trigger "regionTranslate";
@@ -75,6 +81,7 @@ in
   "Mod+L" = {
     spawn = [
       ipc
+      "msg"
       "lock"
       "activate"
     ];

@@ -7,6 +7,7 @@ pub mod binds;
 pub mod defaults;
 pub mod keys;
 pub mod load;
+pub mod output_state;
 pub mod watch;
 
 use std::collections::BTreeMap;
@@ -30,6 +31,9 @@ pub struct Config {
     pub general: General,
     pub border: Border,
     pub outputs: BTreeMap<String, OutputConfig>,
+    /// The output state file: per-monitor-set profiles kept at runtime (the settings app's
+    /// displays page), laid over `outputs`.
+    pub output_state: output_state::OutputStateFile,
     pub gaming: Gaming,
     pub splash: Splash,
     pub xwayland: Xwayland,
@@ -74,6 +78,7 @@ impl Default for Config {
             general: General::default(),
             border: Border::default(),
             outputs: BTreeMap::new(),
+            output_state: Default::default(),
             gaming: Gaming::default(),
             splash: Splash::default(),
             xwayland: Xwayland::default(),
@@ -461,6 +466,42 @@ pub struct OutputConfig {
     pub transform: Option<Transform>,
     pub adaptive_sync: Option<Vrr>,
     pub focus_at_startup: bool,
+    /// Show another output's picture instead of a desktop of its own: `"DP-1"` (a connector
+    /// here, a monitor `make model serial` in the output state file), or `false` to say it
+    /// mirrors nothing over a profile or config that says it does. A mirror holds no
+    /// workspaces, windows or layer surfaces and isn't a wl_output to clients: it is a copy
+    /// of the source's frame. A mirror of a mirror shows the first one's source.
+    pub mirror: Option<MirrorOf>,
+    /// How a mirror fits the source's picture: `fit` (whole, with black bars where the shapes
+    /// differ; the default) or `stretch` (to every edge).
+    pub mirror_scaling: Option<MirrorScaling>,
+}
+
+/// `mirror` of an output: the source's name, or `false` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MirrorOf {
+    Output(String),
+    /// Only `false` is valid.
+    Off(bool),
+}
+
+impl MirrorOf {
+    /// The source's name, if this names one.
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            MirrorOf::Output(name) if !name.is_empty() => Some(name),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorScaling {
+    #[default]
+    Fit,
+    Stretch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
@@ -527,6 +568,11 @@ pub struct Gaming {
     pub allow_tearing: Tearing,
     pub direct_scanout: bool,
     pub fullscreen_inhibits_idle: bool,
+    /// Keys that release an active pointer lock or confinement (a game's mouse-look) until you
+    /// click in that window again. Taken only while a lock is active, so the same keys keep
+    /// their bind the rest of the time. Empty turns it off; the `release_pointer_lock` action
+    /// does the same from any bind or `hecate msg action`.
+    pub release_pointer_lock: String,
 }
 
 impl Default for Gaming {
@@ -535,6 +581,27 @@ impl Default for Gaming {
             allow_tearing: Tearing::Fullscreen,
             direct_scanout: true,
             fullscreen_inhibits_idle: true,
+            release_pointer_lock: "Mod+Escape".into(),
+        }
+    }
+}
+
+/// Whether a window may lock or confine the pointer (`zwp_pointer_constraints_v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerLock {
+    /// Locks and confinements activate when the window has the pointer (the protocol's default).
+    #[default]
+    Allow,
+    /// Never activated: the pointer stays free and the window only gets relative motion.
+    Deny,
+}
+
+impl PointerLock {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PointerLock::Allow => "allow",
+            PointerLock::Deny => "deny",
         }
     }
 }
@@ -1219,6 +1286,8 @@ pub struct WindowRule {
     pub fixed_position: Option<bool>,
     pub no_animations: Option<bool>,
     pub opacity: Option<f32>,
+    /// `"allow"` (default) or `"deny"`: may this window lock or confine the pointer.
+    pub pointer_lock: Option<PointerLock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]

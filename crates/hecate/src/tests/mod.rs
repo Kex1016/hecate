@@ -2,6 +2,7 @@
 //! to it over a socket pair. Render tests use a surfaceless EGL renderer (Mesa llvmpipe in the
 //! Nix devShell) and check pixels.
 
+mod alt_tab;
 mod animations;
 mod blobs;
 mod blur;
@@ -19,11 +20,17 @@ mod input;
 mod ipc;
 mod layers;
 mod lock;
+mod mirror;
 mod output_management;
 mod output_power;
+mod output_profiles;
 mod overview;
+mod pointer_lock;
+mod popup_grab;
+mod remote;
 mod render;
 mod screencopy;
+mod shortcuts;
 mod splash;
 mod sync;
 mod virtual_output;

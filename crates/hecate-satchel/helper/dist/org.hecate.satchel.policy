@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Satchel's admin helper (crates/hecate-satchel/helper): one action per verb. Nothing here is
+     open to an unprivileged user; the shell's polkit agent asks for an admin's password, kept
+     for a few minutes in an active session so a batch of files asks once. -->
+<policyconfig>
+  <vendor>hecate</vendor>
+  <vendor_url>https://github.com/Kex1016/hecate</vendor_url>
+
+  <action id="org.hecate.satchel.copy">
+    <description>Copy files into a folder you can't write</description>
+    <message>Authentication is required to copy files into a folder that belongs to another user</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.satchel.mkdir">
+    <description>Create a folder in a folder you can't write</description>
+    <message>Authentication is required to create a folder in a folder that belongs to another user</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.satchel.rename">
+    <description>Rename or move files of other users</description>
+    <message>Authentication is required to rename or move files that belong to another user</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.satchel.delete">
+    <description>Delete files of other users</description>
+    <message>Authentication is required to delete files that belong to another user</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.satchel.chmod">
+    <description>Change the permissions of files of other users</description>
+    <message>Authentication is required to change the permissions of files that belong to another user</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.hecate.satchel.chown">
+    <description>Change the owner of files</description>
+    <message>Authentication is required to change the owner of a file</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

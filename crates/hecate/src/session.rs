@@ -60,7 +60,7 @@ impl State {
                 "--user",
                 "try-restart",
                 "xdg-desktop-portal.service",
-                "xdg-desktop-portal-wlr.service",
+                "hecate-crossroads.service",
             ]);
             if run_quiet(&["systemctl", "--user", "cat", "hecate-session.target"]) {
                 // A previous session that ended uncleanly leaves its units restarting against a

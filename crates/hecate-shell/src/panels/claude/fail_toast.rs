@@ -1,0 +1,317 @@
+//! `claudeFailToast`: the toast for a long command that failed while you were elsewhere
+//! (`modules/ii/claude/FailToast.qml` around `ClaudeFailToastWidget.qml`).
+//!
+//! The shell's nushell hook writes `failed-command.json` (`command`, `status`, `durationMs`,
+//! `cwd`, `output`); this shows it top right, under the Claude toasts, until it is dismissed.
+//! Nothing goes to Claude before the "ask claude" press, and "sent" lists exactly what that
+//! press sends.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
+
+use haiiro_iced::iced;
+use haiiro_iced::shell::code_block;
+use haiiro_iced::text::seg;
+use haiiro_iced::tokens::{BAR_HEIGHT, TOAST_WIDTH};
+use haiiro_iced::{Ink, InkButton, Pixelate, Role, Toast, Urgency, text, toast_stack};
+use iced::widget::{Column, container};
+use iced::{Element, Length, Subscription, Task};
+use serde_json::Value;
+
+use super::format;
+use crate::core::panel::{Ctx, Event, Panel};
+use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
+use crate::panels::common;
+use crate::panels::widgets::state::{home, state_dir};
+use crate::services::claude::runner;
+
+/// Room around the toast for the pixelate margin.
+const PAD: f32 = 12.;
+
+pub const SYSTEM: &str = "A shell command failed. Explain in at most three plain sentences the most likely cause and the one thing to try next. No markdown. If you cannot tell from what is given, say so.";
+
+/// What the hook wrote.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Record {
+    pub command: String,
+    pub status: String,
+    pub duration_ms: u64,
+    pub cwd: String,
+    pub output: String,
+}
+
+pub fn path() -> PathBuf {
+    state_dir().join("user/failed-command.json")
+}
+
+/// `None` for a missing or empty file, a broken one, or a record without a command.
+pub fn parse(text: &str) -> Option<Record> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let command = v.get("command")?.as_str()?.to_owned();
+    if command.is_empty() {
+        return None;
+    }
+    let status = match v.get("status") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => "?".to_owned(),
+    };
+    Some(Record {
+        command,
+        status,
+        duration_ms: v.get("durationMs").and_then(Value::as_f64).unwrap_or(0.) as u64,
+        cwd: v.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned(),
+        output: v.get("output").and_then(Value::as_str).unwrap_or("").to_owned(),
+    })
+}
+
+/// "42s", "3m 5s".
+pub fn took(ms: u64) -> String {
+    let s = (ms as f64 / 1000.).round() as u64;
+    if s >= 60 {
+        format!("{}m {}s", s / 60, s % 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// The directory with `$HOME` as `~`.
+pub fn short_cwd(cwd: &str, home: &str) -> String {
+    if home.is_empty() {
+        cwd.to_owned()
+    } else {
+        cwd.replacen(home, "~", 1)
+    }
+}
+
+/// Exactly what "ask claude" sends: the command, its status and directory, and the last 1500
+/// characters of its output.
+pub fn sent_text(r: &Record, home: &str) -> String {
+    let mut lines = vec![
+        format!("command: {}", r.command),
+        format!("exit status: {}", r.status),
+        format!("directory: {}", short_cwd(&r.cwd, home)),
+    ];
+    if !r.output.is_empty() {
+        lines.push("last output:".to_owned());
+        let chars: Vec<char> = r.output.chars().collect();
+        let from = chars.len().saturating_sub(1500);
+        lines.push(chars[from..].iter().collect());
+    }
+    lines.join("\n")
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Poll,
+    Ask,
+    Answered(Result<String, String>),
+    Dismiss,
+    Context,
+    Closed,
+}
+
+#[derive(Debug, Default)]
+pub struct ClaudeFailToast {
+    rec: Option<Record>,
+    modified: Option<SystemTime>,
+    running: bool,
+    answer: String,
+    error: String,
+    context: bool,
+}
+
+impl ClaudeFailToast {
+    fn home() -> String {
+        home().to_string_lossy().into_owned()
+    }
+
+    fn sent(&self) -> String {
+        self.rec
+            .as_ref()
+            .map(|r| sent_text(r, &Self::home()))
+            .unwrap_or_default()
+    }
+
+    fn reload(&mut self) {
+        self.reload_from(&path());
+    }
+
+    fn reload_from(&mut self, file: &std::path::Path) {
+        let meta = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        if meta == self.modified {
+            return;
+        }
+        self.modified = meta;
+        let rec = std::fs::read_to_string(file).ok().and_then(|t| parse(&t));
+        // a new failure starts over; the same file saved again does not
+        if rec != self.rec {
+            self.answer.clear();
+            self.error.clear();
+            self.running = false;
+        }
+        self.rec = rec;
+    }
+
+    fn height(&self, rec: &Record) -> f32 {
+        let title = rec.command.chars().count() + 30 + short_cwd(&rec.cwd, &Self::home()).chars().count();
+        let mut h = 2. * PAD + 4. + 40. + (title / 40 + 1) as f32 * 18.;
+        if !self.answer.is_empty() {
+            h += (self.answer.chars().count() / 44 + 1) as f32 * 18. + 6.;
+        }
+        if !self.error.is_empty() {
+            h += 24.;
+        }
+        if self.context {
+            h += self.sent().lines().take(14).count() as f32 * 18. + 12.;
+        }
+        h + 36.
+    }
+
+    fn toast<'a>(&'a self, rec: &'a Record) -> Element<'a, Message> {
+        let cwd = short_cwd(&rec.cwd, &Self::home());
+        let (command, _) = format::clip(&rec.command, 160);
+        let mut t = Toast::new("notify: nushell")
+            .urgency(Urgency::Critical)
+            .title_segs([
+                seg(command, Ink::Gold),
+                seg(format!(" failed after {} in ", took(rec.duration_ms)), Ink::Text),
+                seg(cwd, Ink::Foam),
+            ]);
+        if !self.answer.is_empty() {
+            t = t.push(text(Role::Code, self.answer.clone()).wrap().width(Length::Fill));
+        }
+        if !self.error.is_empty() {
+            t = t.push(
+                text(Role::Code, self.error.clone())
+                    .ink(Ink::Love)
+                    .wrap()
+                    .width(Length::Fill),
+            );
+        }
+        if self.context {
+            let lines = self
+                .sent()
+                .lines()
+                .take(14)
+                .map(|l| {
+                    vec![seg(
+                        format!("# {}", l.chars().take(80).collect::<String>()),
+                        Ink::Muted,
+                    )]
+                })
+                .collect::<Vec<_>>();
+            t = t.push(code_block(lines));
+        }
+        if self.answer.is_empty() || !self.error.is_empty() {
+            let mut ask = InkButton::new(if self.running { "asking…" } else { "ask claude" }).pine();
+            if !self.running {
+                ask = ask.on_press(Message::Ask);
+            }
+            t = t.action(ask);
+        }
+        t.action(InkButton::new("dismiss").love().on_press(Message::Dismiss))
+            .action(InkButton::new("sent").muted().on_press(Message::Context))
+            .into()
+    }
+}
+
+impl Panel for ClaudeFailToast {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "claudeFailToast"
+    }
+
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        let Some(rec) = &self.rec else { return vec![] };
+        if !ctx.config.claude.enable
+            || crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref())
+        {
+            return vec![];
+        }
+        let under = super::sessions::TOASTS_HEIGHT.load(Ordering::Relaxed) as i32;
+        vec![
+            Surface::layer(
+                "toast",
+                On::Focused,
+                LayerSpec {
+                    layer: Layer::Overlay,
+                    anchor: Anchor::Top | Anchor::Right,
+                    size: LayerSize::px((TOAST_WIDTH + 2. * PAD) as u32, self.height(rec).ceil() as u32),
+                    exclusive_zone: Some(0),
+                    margin: Some(Margin {
+                        top: BAR_HEIGHT as i32 + 32 + under - PAD as i32,
+                        right: 24 - PAD as i32,
+                        bottom: 0,
+                        left: 0,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .namespace("claudeToasts"),
+        ]
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        let Some(rec) = &self.rec else {
+            return container(iced::widget::Space::new()).into();
+        };
+        let toast = Pixelate::new(self.toast(rec), true)
+            .reduced_motion(common::reduced_motion(ctx))
+            .on_closed(Message::Closed);
+        container(Column::new().push(toast_stack([toast.into()])).width(TOAST_WIDTH))
+            .padding(PAD)
+            .into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {
+            Message::Poll => self.reload(),
+            Message::Ask => {
+                if self.rec.is_some() && !self.running {
+                    self.running = true;
+                    self.error.clear();
+                    return Task::perform(runner::run(SYSTEM.to_owned(), self.sent()), Message::Answered);
+                }
+            }
+            Message::Answered(r) => {
+                self.running = false;
+                match r {
+                    Ok(a) => self.answer = a.trim().to_owned(),
+                    Err(e) => self.error = e,
+                }
+            }
+            Message::Dismiss => {
+                self.rec = None;
+                self.answer.clear();
+                self.error.clear();
+                self.running = false;
+                self.context = false;
+                // the hook's file is the record: clearing it is what dismisses
+                let _ = std::fs::write(path(), "");
+                self.modified = std::fs::metadata(path()).and_then(|m| m.modified()).ok();
+            }
+            Message::Context => self.context = !self.context,
+            Message::Closed => {}
+        }
+        Task::none()
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        match event {
+            Event::Enabled(true) => self.reload(),
+            Event::Enabled(false) => *self = Self::default(),
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn subscription(&self, _: &Ctx) -> Subscription<Message> {
+        iced::time::every(Duration::from_secs(3)).map(|_| Message::Poll)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,38 @@
+[package]
+name = "hecate-scry"
+description = "Scry, the viewer: one file shown by the right path (stills native in iced, video and audio through libmpv), embeddable in other apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+haiiro-iced = { path = "../haiiro-iced" }
+hecate-preview = { path = "../hecate-preview" }
+hecate-mpv = { path = "../hecate-mpv" }
+tracing.workspace = true
+libc = "0.2"
+image = { version = "0.25", default-features = false }
+# audio tags and embedded cover art, without starting mpv
+lofty = "0.26"
+# The app (src/main.rs, app/, gallery/, media/): keys in yazi's format, its settings, MPRIS and
+# the portals on the session bus.
+hecate-keys = { path = "../hecate-keys" }
+# the trash Satchel uses too (checks for planted trash folders)
+hecate-trash = { path = "../hecate-trash" }
+serde.workspace = true
+toml = "0.9"
+zbus = "5"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "hecate-scry"
+path = "src/main.rs"
+
+[[example]]
+name = "scry-harness"

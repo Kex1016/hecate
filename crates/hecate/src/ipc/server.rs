@@ -21,6 +21,10 @@ pub struct IpcServer {
     clients: Vec<IpcClient>,
     /// Last snapshot sent to event streams, to send only changes.
     last: Snapshot,
+    /// Input-activity throttle and the hidden pointer.
+    pub activity: super::activity::Activity,
+    /// Shortcuts clients registered (`shortcuts register`), and which of them are down.
+    pub shortcuts: crate::input::shortcuts::Shortcuts,
 }
 
 #[derive(Default, PartialEq)]
@@ -31,6 +35,8 @@ struct Snapshot {
     focused_window: Option<u64>,
     focused_output: Option<String>,
     layouts: String,
+    locked: bool,
+    captures: String,
 }
 
 struct IpcClient {
@@ -41,9 +47,12 @@ struct IpcClient {
     outbuf: Vec<u8>,
     event_stream: bool,
     key_stream: bool,
+    activity_stream: bool,
     /// Waiting for a pick; the reply goes out when the user clicks.
     pending_pick: Option<ipc::PickKind>,
     closed: bool,
+    /// `remote eis`: after the reply, the connection belongs to this session's EIS server.
+    handover: Option<u64>,
 }
 
 impl IpcServer {
@@ -53,6 +62,19 @@ impl IpcServer {
             std::env::var("XDG_RUNTIME_DIR").map_err(|_| anyhow::anyhow!("XDG_RUNTIME_DIR is not set"))?;
         let display = state.hecate.socket_name.clone().unwrap_or_else(|| "none".into());
         let path = PathBuf::from(ipc::socket_path(&runtime, &display, std::process::id()));
+        Self::listen(state, path.clone())?;
+        let path_str = path.to_string_lossy().into_owned();
+        crate::utils::set_child_env(ipc::SOCKET_ENV, Some(&path_str));
+        // SAFETY: set during startup before other threads read the environment.
+        unsafe {
+            std::env::set_var(ipc::SOCKET_ENV, &path_str);
+        }
+        tracing::info!("IPC socket at {path_str}");
+        Ok(())
+    }
+
+    /// Bind the socket at `path` and serve it, without exporting it.
+    pub(crate) fn listen(state: &mut State, path: PathBuf) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
@@ -79,21 +101,27 @@ impl IpcServer {
                 },
             )
             .map_err(|e| anyhow::anyhow!("inserting IPC listener: {e}"))?;
-
-        let path_str = path.to_string_lossy().into_owned();
-        crate::utils::set_child_env(ipc::SOCKET_ENV, Some(&path_str));
-        // SAFETY: set during startup before other threads read the environment.
-        unsafe {
-            std::env::set_var(ipc::SOCKET_ENV, &path_str);
-        }
-        tracing::info!("IPC socket at {path_str}");
         state.hecate.ipc = Some(IpcServer {
             path,
             next_id: 1,
             clients: Vec::new(),
             last: Snapshot::default(),
+            activity: Default::default(),
+            shortcuts: Default::default(),
         });
         Ok(())
+    }
+}
+
+impl IpcServer {
+    pub fn has_activity_streams(&self) -> bool {
+        self.clients.iter().any(|c| c.activity_stream && !c.closed)
+    }
+
+    /// The process at the other end of connection `id`.
+    pub fn peer_pid(&self, id: u64) -> Option<i32> {
+        let client = self.clients.iter().find(|c| c.id == id)?;
+        crate::input::shortcuts::peer_pid(&client.stream)
     }
 }
 
@@ -137,8 +165,10 @@ impl State {
             outbuf: Vec::new(),
             event_stream: false,
             key_stream: false,
+            activity_stream: false,
             pending_pick: None,
             closed: false,
+            handover: None,
         });
     }
 
@@ -173,7 +203,8 @@ impl State {
                 }
             }
         }
-        for line in lines {
+        let mut lines = lines.into_iter();
+        while let Some(line) = lines.next() {
             let text = String::from_utf8_lossy(&line);
             let text = text.trim();
             if text.is_empty() {
@@ -185,6 +216,11 @@ impl State {
             };
             if let Some(reply) = reply {
                 self.ipc_send(id, &reply);
+            }
+            if let Some(session) = self.ipc_client(id).and_then(|c| c.handover) {
+                // nothing may follow the request before its reply was read
+                let clean = lines.next().is_none() && self.ipc_client(id).is_some_and(|c| c.inbuf.is_empty());
+                return self.ipc_hand_over(id, session, clean);
             }
         }
         if eof {
@@ -198,6 +234,11 @@ impl State {
 
     fn ipc_client(&mut self, id: u64) -> Option<&mut IpcClient> {
         self.hecate.ipc.as_mut()?.clients.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Send one line to connection `id` only (a `Shortcut` event to the client that owns it).
+    pub fn ipc_send_to<T: serde::Serialize>(&mut self, id: u64, value: &T) {
+        self.ipc_send(id, value);
     }
 
     fn ipc_send<T: serde::Serialize>(&mut self, id: u64, value: &T) {
@@ -231,16 +272,102 @@ impl State {
                 }
             }
         }
-        let closed: Vec<Option<RegistrationToken>> = server
+        let closed: Vec<(u64, Option<RegistrationToken>)> = server
             .clients
             .iter_mut()
             .filter(|c| c.closed)
-            .map(|c| c.token.take())
+            .map(|c| (c.id, c.token.take()))
             .collect();
+        for (id, _) in &closed {
+            server.shortcuts.connection_closed(*id);
+        }
         server.clients.retain(|c| !c.closed);
-        for t in closed.into_iter().flatten() {
+        let ids: Vec<u64> = closed.iter().map(|(id, _)| *id).collect();
+        for t in closed.into_iter().filter_map(|(_, t)| t) {
             self.hecate.event_loop.remove(t);
         }
+        for id in ids {
+            self.remote_connection_closed(id);
+        }
+    }
+
+    /// `remote eis` was answered: write the reply now, then the socket is the EIS server's.
+    /// `clean`: nothing came after the request (anything that did would be the app's EI bytes
+    /// read as IPC, so the connection is dropped instead).
+    fn ipc_hand_over(&mut self, id: u64, session: u64, clean: bool) -> PostAction {
+        let Some(server) = self.hecate.ipc.as_mut() else {
+            return PostAction::Remove;
+        };
+        let Some(pos) = server.clients.iter().position(|c| c.id == id) else {
+            return PostAction::Remove;
+        };
+        // the read source is this one: returning Remove takes it away
+        let mut client = server.clients.remove(pos);
+        if !clean {
+            tracing::warn!("remote: connection {id} sent more after `remote eis`; dropped");
+            return PostAction::Remove;
+        }
+        let _ = client.stream.set_nonblocking(false);
+        let _ = client
+            .stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(500)));
+        if client.stream.write_all(&client.outbuf).is_err() {
+            return PostAction::Remove;
+        }
+        let _ = client.stream.set_nonblocking(true);
+        self.remote_eis_attach(session, client.stream);
+        PostAction::Remove
+    }
+
+    fn ipc_remote(&mut self, id: u64, request: ipc::Remote) -> Option<Reply> {
+        use ipc::Remote as R;
+        Some(match request {
+            R::Open { app, kind } => match self.remote_open(id, app, kind) {
+                Ok(session) => Reply::ok(Payload::Value(serde_json::json!({ "session": session }))),
+                Err(e) => Reply::error(e),
+            },
+            R::Input(input) => {
+                self.remote_input(id, input);
+                return None;
+            }
+            R::Eis { session } => {
+                let Some(owner) = self.hecate.remote.session(session).map(|s| s.id) else {
+                    return Some(Reply::error(format!("no remote session {session}")));
+                };
+                if self.hecate.wm.is_locked() {
+                    return Some(Reply::error("the session is locked"));
+                }
+                // only the process that opened the session hands out its EI connections
+                let server = self.hecate.ipc.as_ref()?;
+                let (a, b) = (server.peer_pid(owner), server.peer_pid(id));
+                if a.is_none() || a != b {
+                    return Some(Reply::error("not this connection's remote session"));
+                }
+                if let Some(c) = self.ipc_client(id) {
+                    c.handover = Some(session);
+                }
+                Reply::unit()
+            }
+            R::Barriers { barriers } => match self.remote_barriers(id, barriers) {
+                Ok(failed) => Reply::ok(Payload::Value(serde_json::json!({ "failed": failed }))),
+                Err(e) => Reply::error(e),
+            },
+            R::Enable | R::Disable => match self.remote_enable(id, matches!(request, R::Enable)) {
+                Ok(()) => Reply::unit(),
+                Err(e) => Reply::error(e),
+            },
+            R::Release {
+                activation_id,
+                cursor,
+            } => match self.remote_release(id, activation_id, cursor) {
+                Ok(()) => Reply::unit(),
+                Err(e) => Reply::error(e),
+            },
+            R::List => match serde_json::to_value(self.hecate.remote.list()) {
+                Ok(v) => Reply::ok(Payload::Value(v)),
+                Err(e) => Reply::error(e.to_string()),
+            },
+        })
     }
 
     /// `Request::OutputVirtual`: add (or change the mode of), remove and list virtual outputs.
@@ -412,6 +539,32 @@ impl State {
                 }
                 Reply::unit()
             }
+            Request::InputActivityStream => {
+                if let Some(c) = self.ipc_client(id) {
+                    c.activity_stream = true;
+                }
+                Reply::unit()
+            }
+            Request::CaptureSessions => Reply::ok(Payload::CaptureSessions(self.capture_sessions())),
+            Request::StopCapture { id } => {
+                if self.stop_capture(id) {
+                    Reply::unit()
+                } else {
+                    Reply::error(format!("no capture session {id}"))
+                }
+            }
+            Request::HidePointer => {
+                self.hide_pointer();
+                Reply::unit()
+            }
+            Request::Shortcuts(request) => self.ipc_shortcuts(id, request),
+            Request::Remote(request) => return self.ipc_remote(id, request),
+            Request::OutputProfiles(request) => self.ipc_output_profiles(request),
+            Request::Mirror {
+                output,
+                source,
+                scaling,
+            } => self.ipc_mirror(output, source, scaling),
         })
     }
 
@@ -459,6 +612,12 @@ impl State {
             Event::KeyboardLayoutsChanged {
                 keyboard_layouts: self.ipc_keyboard_layouts(),
             },
+            Event::LockChanged {
+                locked: self.hecate.wm.is_locked(),
+            },
+            Event::CaptureSessionsChanged {
+                sessions: self.capture_sessions(),
+            },
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -479,6 +638,7 @@ impl State {
         let workspaces = self.ipc_workspaces();
         let outputs = self.ipc_outputs();
         let layouts = self.ipc_keyboard_layouts();
+        let captures = self.capture_sessions();
         let now = Snapshot {
             windows: serde_json::to_string(&windows).unwrap_or_default(),
             workspaces: serde_json::to_string(&workspaces).unwrap_or_default(),
@@ -486,6 +646,8 @@ impl State {
             focused_window: self.focused_window().map(|w| crate::wm::WindowExt::wid(&w)),
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
+            locked: self.hecate.wm.is_locked(),
+            captures: serde_json::to_string(&captures).unwrap_or_default(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();
         if now == server.last {
@@ -516,6 +678,12 @@ impl State {
                 idx: layouts.current_idx,
             });
         }
+        if now.locked != server.last.locked {
+            events.push(Event::LockChanged { locked: now.locked });
+        }
+        if now.captures != server.last.captures {
+            events.push(Event::CaptureSessionsChanged { sessions: captures });
+        }
         server.last = now;
         let ids: Vec<u64> = server
             .clients
@@ -538,6 +706,22 @@ impl State {
             .clients
             .iter()
             .filter(|c| c.event_stream)
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            self.ipc_send(id, &event);
+        }
+    }
+
+    /// Send an `InputActivity` event to the connections that asked for them.
+    pub fn ipc_broadcast_activity(&mut self, event: Event) {
+        let Some(server) = self.hecate.ipc.as_ref() else {
+            return;
+        };
+        let ids: Vec<u64> = server
+            .clients
+            .iter()
+            .filter(|c| c.activity_stream)
             .map(|c| c.id)
             .collect();
         for id in ids {

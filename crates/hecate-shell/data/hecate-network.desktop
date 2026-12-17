@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Network
+GenericName=Network settings
+Comment=Wi-Fi, ethernet, VPN and Tailscale, in Ley
+Exec=hecate-shell msg settings open network
+Icon=preferences-system-network
+Terminal=false
+Categories=Settings;Network;HardwareSettings;
+Keywords=wifi;wi-fi;wireless;ethernet;vpn;wireguard;openvpn;tailscale;ley;internet;
+OnlyShowIn=hecate;

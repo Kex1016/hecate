@@ -1,0 +1,69 @@
+//! `hecate-shell msg`: one call to the running shell, as `qs ipc call` was.
+//!
+//! A call nothing answers (`not_mine`, or no shell running) is an error with exit code 1.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use super::{Call, Request, Response};
+
+/// Send one request to the running native shell. `None`: no shell listens.
+pub fn request(request: &Request) -> Option<Result<Response, String>> {
+    let path = super::socket_path();
+    let stream = UnixStream::connect(&path).ok()?;
+    Some(exchange(stream, request))
+}
+
+fn exchange(mut stream: UnixStream, request: &Request) -> Result<Response, String> {
+    // A panel answers at once; the timeout only guards against a hung shell. `portal ask`
+    // waits for the person (tests and debugging ask the dialogs from here too).
+    let held = matches!(request, Request::Call(c) if c.target == "portal" && c.function == "ask");
+    let _ = stream.set_read_timeout((!held).then(|| Duration::from_secs(10)));
+    let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut reply)
+        .map_err(|e| format!("no answer from the shell: {e}"))?;
+    serde_json::from_str(&reply).map_err(|e| format!("bad answer from the shell: {e}"))
+}
+
+/// `hecate-shell msg <target> <function> [args...]`. Returns the exit code.
+pub fn msg(call: Call) -> i32 {
+    match request(&Request::Call(call.clone())) {
+        Some(Ok(Response::Ok(value))) => {
+            if let Some(v) = value {
+                println!("{v}");
+            }
+            0
+        }
+        Some(Ok(Response::Error(e))) => {
+            eprintln!("hecate-shell msg: {e}");
+            1
+        }
+        Some(Ok(Response::NotMine)) => {
+            eprintln!(
+                "hecate-shell msg: nothing answers {}.{}",
+                call.target, call.function
+            );
+            1
+        }
+        None => {
+            eprintln!(
+                "hecate-shell msg: no shell at {} (is hecate-shell running?)",
+                super::socket_path().display()
+            );
+            1
+        }
+        Some(Ok(other)) => {
+            eprintln!("hecate-shell msg: unexpected answer {other:?}");
+            1
+        }
+        Some(Err(e)) => {
+            eprintln!("hecate-shell msg: {e}");
+            1
+        }
+    }
+}

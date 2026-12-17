@@ -1,10 +1,12 @@
 # Layer rules for the bundled shell. The compositor owns the look of the layers (frames, tint),
 # so there is no blur here. The shell's panels, toasts and OSD pixelate in and out themselves
-# (PixelTransition), so the compositor's own layer pixelate is off for every shell layer:
+# (haiiro-iced's Pixelate), so the compositor's own layer pixelate is off for every shell layer:
 # with both, each panel would pixelate twice.
+#
+# The shell's layers (crates/hecate-shell, core/surfaces.rs) are `hecate-shell:<panel>`, or the
+# namespace the panel gives a surface.
 let
-  ns = name: { namespace = "^quickshell:${name}$"; };
-  rule = name: attrs: { match = ns name; } // attrs;
+  rule = name: attrs: { match.namespace = "^hecate-shell:${name}$"; } // attrs;
 in
 [
   (rule ".*" {

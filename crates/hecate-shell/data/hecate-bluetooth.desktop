@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bluetooth
+GenericName=Bluetooth settings
+Comment=Pair and connect devices, in Ley
+Exec=hecate-shell msg settings open bluetooth
+Icon=preferences-system-bluetooth
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=bluetooth;pair;headphones;airpods;keyboard;mouse;gamepad;ley;
+OnlyShowIn=hecate;

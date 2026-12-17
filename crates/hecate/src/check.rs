@@ -165,7 +165,7 @@ fn check_tools(out: &mut Vec<Finding>, config: &crate::config::Config) {
             "no hecate-portals.conf: screen sharing may pick the wrong portal (the NixOS module installs one)",
         ));
     }
-    for tool in ["xdg-desktop-portal-wlr", "dbus-update-activation-environment"] {
+    for tool in ["hecate-crossroads", "dbus-update-activation-environment"] {
         let found = crate::utils::which(tool)
             || ["/run/current-system/sw/libexec", "/usr/libexec", "/usr/lib"]
                 .iter()

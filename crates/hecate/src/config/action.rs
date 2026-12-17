@@ -24,11 +24,25 @@ pub enum Action {
     ToggleKeybinds,
     PowerOffOutputs,
     PowerOnOutputs,
+    /// Count as user activity, as a key press would: idle timers start over and outputs
+    /// turned off by `power_off_outputs` come back on. For input hecate doesn't see (the
+    /// shell's pad service sends it at most once a second while a pad is used). It never
+    /// unlocks anything.
+    NotifyActivity,
 
     // Windows
     Close,
     /// Open or close the window overview.
     ToggleOverview,
+    /// The Alt+Tab switcher: open it on the window used before the focused one, or move
+    /// the selection on. Releasing the modifiers held when it opened switches.
+    AltTabNext,
+    /// Open it on the least recently used window, or move the selection back.
+    AltTabPrev,
+    /// Switch to the selected window.
+    AltTabCommit,
+    /// Close it and leave focus where it is.
+    AltTabCancel,
     Kill,
     Focus,
     Raise,
@@ -75,6 +89,9 @@ pub enum Action {
     FocusOutput(OutputRef),
     MoveToOutput(OutputRef),
     MoveCursor(Point),
+    /// Release the pointer lock or confinement of the window under the pointer until the next
+    /// click in it (also `gaming.release_pointer_lock`).
+    ReleasePointerLock,
 
     // Input
     SwitchKeyboardLayout(LayoutRef),

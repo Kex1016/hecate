@@ -3,6 +3,10 @@
 Status: **draft, planning only**. No code yet. This document is the source of
 truth and gets edited in place as we iterate on the PR.
 
+Since then the bundled shell has become a native Rust shell (`crates/hecate-shell`), and the
+QML shell (end4-pC on QuickShell) this plan describes was removed. The shell parts below are
+the original plan; [shell.md](shell.md) describes the shell as it is.
+
 This repo is a **monorepo**: the hecate compositor plus a bundled desktop
 shell (illogical-impulse + end4-pC, patched for hecate) and the Nix flake
 that installs both.
@@ -425,8 +429,9 @@ Full Nix detail in [nix.md](nix.md). Summary:
   `hecate-session.target` bound to `graphical-session.target`.
 - Portals: your niri config uses `xdg-desktop-portal-gnome` for ScreenCast.
   That relies on Mutter's D-Bus API, which niri emulates and we won't.
-  hecate uses `xdg-desktop-portal-wlr` for ScreenCast/Screenshot (it
-  supports ext-image-copy-capture, including window capture) and keeps gtk
+  hecate answers ScreenCast/Screenshot with its own portal backend,
+  Crossroads (`hecate-crossroads`, over ext-image-copy-capture, window
+  capture included; it replaced `xdg-desktop-portal-wlr`) and keeps gtk
   for FileChooser and gnome-keyring for Secret.
 - `packages.hecate-shell` + `wayland.windowManager.hecate.shell.enable`:
   the bundled shell with its Qt modules, CLI tools, fonts, Python env and

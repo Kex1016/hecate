@@ -316,9 +316,53 @@ fn locked_screen_shows_only_layers_that_ask() {
     wallpaper(&mut f, id);
     layer(&mut f, id, Layer::Top, "panel", Anchor::Bottom, 50, BLUE);
     f.map_window(id, (100, 100), BLUE, None);
-    f.hecate().hecate.wm.lock = crate::wm::LockState::Locked;
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    // A lock screen that leaves its background clear.
+    f.client(locker).draw_lock_surfaces(400, 300, [0, 0, 0, 0]);
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
     let frame = f.render("headless-1");
     frame.assert_rgb(200, 20, [255, 0, 0], "wallpaper under the lock");
     frame.assert_rgb(200, 280, [0, 0, 0], "panel hidden by the lock");
     frame.assert_rgb(200, 150, [0, 0, 0], "window hidden by the lock");
+}
+
+/// R4 #17 and #16: until the lock screen has drawn on an output, not even the layers that stay
+/// visible are drawn there. They may not have hidden what they hide under the lock yet, and a
+/// lock whose client died leaves no lock screen at all.
+#[test]
+fn locked_layers_wait_for_the_lock_screen_to_draw() {
+    let rule = "[[layer_rules]]\nmatch = { namespace = \"^wallpaper$\" }\nshow_when_locked = true\n";
+    let Some((mut f, id)) = fixture(rule) else { return };
+    wallpaper(&mut f, id);
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    f.render("headless-1")
+        .assert_rgb(200, 20, [0, 0, 0], "no lock screen yet: the wallpaper waits");
+
+    f.client(locker).draw_lock_surfaces(400, 300, [0, 0, 0, 0]);
+    f.double_roundtrip(locker);
+    f.render("headless-1")
+        .assert_rgb(200, 20, [255, 0, 0], "the lock screen drew: the wallpaper shows");
+
+    // The lock surface goes (as when its client dies): the session stays locked, and the
+    // wallpaper goes with it.
+    for (lock_surface, surface, _) in std::mem::take(&mut f.client(locker).state.lock_surfaces) {
+        lock_surface.destroy();
+        surface.destroy();
+    }
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    f.render("headless-1").assert_rgb(
+        200,
+        20,
+        [0, 0, 0],
+        "no lock screen left: nothing but the lock background",
+    );
 }

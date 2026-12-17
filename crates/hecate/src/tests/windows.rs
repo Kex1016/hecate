@@ -462,3 +462,38 @@ fn activating_a_window_before_it_maps_keeps_the_workspace() {
     assert_eq!(f.hecate().hecate.wm.windows_on_output(&output).len(), 2);
     assert_eq!(f.focused(), Some(pending));
 }
+
+#[test]
+fn dialog_parented_after_its_first_frame_centres_over_the_parent() {
+    use crate::config::action::Position;
+    let (mut f, id) = setup("");
+    let parent = f.map_window(id, (800, 600), RED, Some("app"));
+    let pw = f.windows()[0].clone();
+    f.hecate()
+        .do_action(Action::MoveTo(Position { x: 40, y: 60 }), Some(pw.clone()));
+    assert_eq!(f.hecate().hecate.wm.window_rect(&pw).loc, (40, 60).into());
+
+    // Mapped without a parent: centred on the output, like any window.
+    let dialog = f.map_window(id, (400, 300), RED, Some("dialog"));
+    let dw = f.windows().into_iter().find(|w| w.app_id() == "dialog").unwrap();
+    assert_eq!(f.hecate().hecate.wm.window_rect(&dw).loc, (760, 390).into());
+
+    // The parent arrives a moment later (an xdg-foreign import does this): centred over it.
+    let parent_top = f.client(id).window(&parent).xdg_toplevel.clone();
+    f.client(id).window(&dialog).set_parent(Some(&parent_top));
+    f.client(id).window(&dialog).commit();
+    f.double_roundtrip(id);
+    assert_eq!(
+        f.hecate().hecate.wm.window_rect(&dw).loc,
+        (40 + 200, 60 + 150).into()
+    );
+
+    // Once the dialog was moved, a new parent leaves it where it is.
+    f.hecate()
+        .do_action(Action::MoveTo(Position { x: 900, y: 500 }), Some(dw.clone()));
+    f.client(id).window(&dialog).set_parent(None);
+    f.client(id).window(&dialog).set_parent(Some(&parent_top));
+    f.client(id).window(&dialog).commit();
+    f.double_roundtrip(id);
+    assert_eq!(f.hecate().hecate.wm.window_rect(&dw).loc, (900, 500).into());
+}

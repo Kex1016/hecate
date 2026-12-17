@@ -1,0 +1,440 @@
+//! The dialogs, after the PortalDialogs and PortalControl boards: who asks (iris), for what
+//! (gold), a rose line saying what kind of question it is, the choices, and two answers.
+
+use haiiro_iced::iced;
+use haiiro_iced::{Frame, Ink, InkButton, ListRow, SettingRow, Toggle, hint, hr, seg};
+use iced::widget::{Space, column, container, row};
+use iced::{Element, Length};
+
+use super::chord::words;
+use super::question::{Access, Chooser, Kind, Question, Shortcuts, Wallpaper};
+use super::{Message, PREVIEW};
+use crate::core::panel::Ctx;
+
+fn say<'a>(words: impl Into<String>, ink: Ink) -> Element<'a, Message> {
+    haiiro_iced::body(words)
+        .ink(ink)
+        .wrap()
+        .width(Length::Fill)
+        .into()
+}
+
+fn note<'a>(words: impl Into<String>) -> Element<'a, Message> {
+    haiiro_iced::caption(words)
+        .ink(Ink::Subtle)
+        .wrap()
+        .width(Length::Fill)
+        .into()
+}
+
+/// "zen wants to use the camera." with an optional subtle line under it.
+fn who<'a>(app: &str, verb: &str, what: &str, sub: &str) -> Element<'a, Message> {
+    let mut c = column![haiiro_iced::rich([
+        seg(app.to_owned(), Ink::Iris),
+        seg(format!(" {verb} "), Ink::Text),
+        seg(what.to_owned(), Ink::Gold),
+        seg(".", Ink::Text),
+    ])]
+    .spacing(2.);
+    if !sub.is_empty() {
+        c = c.push(note(sub.to_owned()));
+    }
+    c.into()
+}
+
+fn info<'a>(head: impl Into<String>, rest: impl Into<String>, ink: Ink) -> Element<'a, Message> {
+    let line = haiiro_iced::rich([
+        seg(head.into(), ink),
+        seg("  ", Ink::Text),
+        seg(rest.into(), Ink::Subtle),
+    ]);
+    haiiro_iced::deco(container(line).padding([4., 12.]).width(Length::Fill))
+        .under(move |r, b| {
+            haiiro_iced::draw::rect(r, b, Ink::Surface.color());
+            haiiro_iced::draw::rect(r, iced::Rectangle { width: 3., ..b }, ink.color());
+        })
+        .into()
+}
+
+fn on_off<'a>(on: bool, f: impl Fn(bool) -> Message + 'a) -> Element<'a, Message> {
+    Toggle::new(on).words("on", "off").on_toggle(f).into()
+}
+
+fn buttons<'a>(yes: InkButton<'a, Message>, no: InkButton<'a, Message>, busy: bool) -> Element<'a, Message> {
+    let (yes, no) = if busy {
+        (yes.disabled(true), no.disabled(true))
+    } else {
+        (yes, no)
+    };
+    row![yes, no].spacing(8.).into()
+}
+
+pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool) -> Element<'a, Message> {
+    let frame = Frame::new().label(q.title()).gold();
+    match &q.kind {
+        Kind::Access(a) => access(q, a, frame),
+        Kind::Chooser(c) => chooser(q, c, frame),
+        Kind::Shortcuts(s) => shortcuts(q, s, frame),
+        Kind::Background(b) => {
+            let body = column![
+                say("A program is still running with no window.", Ink::Rose),
+                who(
+                    &q.app.name,
+                    "closed its last window and",
+                    "keeps running",
+                    &b.comment.to_lowercase()
+                ),
+                hr(),
+                SettingRow::new(format!("remember for {}", q.app.name))
+                    .first()
+                    .description(if b.remember {
+                        "the portal keeps this answer"
+                    } else {
+                        "only this time: asked again next time"
+                    })
+                    .control(on_off(b.remember, Message::Remember)),
+                buttons(
+                    InkButton::new("let it run").gold().on_press(Message::Yes),
+                    InkButton::new("close it").love().on_press(Message::No),
+                    busy
+                ),
+            ]
+            .spacing(12.);
+            frame
+                .width(600.)
+                .push(body)
+                .foot(hint("y", "let it run"))
+                .foot(hint("n", "close it"))
+                .foot(hint("r", "remember"))
+                .into()
+        }
+        Kind::Wallpaper(w) => wallpaper(q, w, ctx, frame, busy),
+        Kind::Remote(r) => super::remote::remote(q, r, frame),
+        Kind::Capture(c) => super::remote::capture(q, c, frame),
+    }
+}
+
+fn access<'a>(q: &'a Question, a: &'a Access, frame: Frame<'a, Message>) -> Element<'a, Message> {
+    let mut body = column![say("A program asks for something only you can give.", Ink::Rose)].spacing(12.);
+    let mut what = column![haiiro_iced::rich([
+        seg(q.app.name.clone(), Ink::Iris),
+        seg(" asks: ", Ink::Text),
+        seg(a.title.clone(), Ink::Gold),
+    ])]
+    .spacing(2.);
+    if !a.subtitle.is_empty() {
+        what = what.push(note(a.subtitle.clone()));
+    }
+    if !a.body.is_empty() {
+        what = what.push(say(a.body.clone(), Ink::Muted));
+    }
+    body = body.push(what);
+    if !a.choices.is_empty() {
+        body = body.push(hr());
+        for (i, c) in a.choices.iter().enumerate() {
+            let control: Element<'a, Message> = if c.options.is_empty() {
+                on_off(c.value == "true", move |on| Message::Choice(i, on.to_string()))
+            } else {
+                let selected = c.options.iter().position(|(id, _)| *id == c.value).unwrap_or(0);
+                let ids: Vec<String> = c.options.iter().map(|(id, _)| id.clone()).collect();
+                haiiro_iced::segmented(
+                    c.options.iter().map(|(_, l)| l.to_lowercase()),
+                    selected,
+                    move |n| Message::Choice(i, ids.get(n).cloned().unwrap_or_default()),
+                )
+            };
+            body = body.push(SettingRow::new(c.label.to_lowercase()).first().control(control));
+        }
+    }
+    body = body.push(buttons(
+        InkButton::new(a.grant.clone()).gold().on_press(Message::Yes),
+        InkButton::new(a.deny.clone()).love().on_press(Message::No),
+        false,
+    ));
+    frame
+        .width(600.)
+        .push(body)
+        .foot(hint("y", a.grant.clone()))
+        .foot(hint("n", a.deny.clone()))
+        .into()
+}
+
+fn chooser<'a>(q: &'a Question, c: &'a Chooser, frame: Frame<'a, Message>) -> Element<'a, Message> {
+    let kind = c
+        .filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_lowercase())
+        .filter(|e| e.len() <= 8)
+        .unwrap_or_else(|| c.content_type.clone());
+    let what = if c.filename.is_empty() {
+        c.uri.clone()
+    } else {
+        c.filename.clone()
+    };
+    let mut body = column![
+        say("Which program should open this?", Ink::Rose),
+        haiiro_iced::rich([
+            seg(what, Ink::Iris),
+            seg(format!("  {}", c.content_type), Ink::Subtle),
+            seg(format!(" · {} asks", q.app.name), Ink::Subtle),
+        ]),
+    ]
+    .spacing(12.);
+    if c.apps.is_empty() {
+        body = body.push(say("No installed program says it opens this.", Ink::Muted));
+    } else {
+        let rows = c.apps.iter().enumerate().map(|(i, app)| {
+            let meta = if app.default {
+                "the default".to_owned()
+            } else if app.last {
+                format!("used last for {kind}")
+            } else {
+                String::new()
+            };
+            let mut label = app.name.to_lowercase();
+            if !app.comment.is_empty() {
+                label = format!("{label}  {}", app.comment.to_lowercase());
+            }
+            let mut r = ListRow::new(label)
+                .leading(haiiro_iced::label(format!("{}", i + 1)).ink(Ink::Muted))
+                .selected(i == c.cursor)
+                .on_press(Message::Pick(i));
+            if !meta.is_empty() {
+                r = r.meta(meta);
+            }
+            r.into()
+        });
+        body = body.push(haiiro_iced::list(rows));
+    }
+    body = body
+        .push(hr())
+        .push(
+            SettingRow::new(format!("always use this for {kind}"))
+                .first()
+                .description("kept in ~/.config/hecate-mimeapps.list; the Nix defaults stay as they are")
+                .control(on_off(c.always, Message::Always)),
+        )
+        .push(row![
+            InkButton::new("open")
+                .gold()
+                .disabled(c.apps.is_empty())
+                .on_press(Message::Yes),
+            Space::new().width(8.),
+            InkButton::new("cancel").muted().on_press(Message::Cancel),
+        ]);
+    frame
+        .width(660.)
+        .push(body)
+        .foot(hint("j k", "row"))
+        .foot(hint("1-9", "pick"))
+        .foot(hint("a", "always"))
+        .foot(hint("enter", "open"))
+        .foot(hint("esc", "cancel"))
+        .into()
+}
+
+fn cell<'a>(e: impl Into<Element<'a, Message>>, width: f32) -> Element<'a, Message> {
+    container(e).width(width).into()
+}
+
+fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, frame: Frame<'a, Message>) -> Element<'a, Message> {
+    let n = s.rows.len();
+    let mut body = column![].spacing(12.);
+    if s.configure {
+        body = body.push(say(
+            "Change the keys this program gets while it is in the background.",
+            Ink::Rose,
+        ));
+    } else {
+        body = body
+            .push(say(
+                "A program wants keys that work while it is in the background.",
+                Ink::Rose,
+            ))
+            .push(who(
+                &q.app.name,
+                "asks for",
+                &format!("{n} global shortcut{}", if n == 1 { "" } else { "s" }),
+                "",
+            ));
+    }
+    let head = row![
+        cell(haiiro_iced::label("WHAT").ink(Ink::Subtle), 220.),
+        cell(haiiro_iced::label("IT ASKS FOR").ink(Ink::Subtle), 140.),
+        cell(haiiro_iced::label("YOU GIVE").ink(Ink::Subtle), 160.),
+    ]
+    .spacing(8.);
+    let mut table = column![head].spacing(2.);
+    for (i, r) in s.rows.iter().enumerate() {
+        let here = i == s.cursor;
+        let listening = here && s.listening;
+        let given: Element<'a, Message> = if listening {
+            haiiro_iced::body("press a chord…").ink(Ink::Gold).into()
+        } else if r.key.is_empty() {
+            haiiro_iced::body("none").ink(Ink::Subtle).into()
+        } else {
+            haiiro_iced::body(words(&r.key)).ink(Ink::Text).into()
+        };
+        let given = haiiro_iced::deco(container(given).padding([0., 8.])).under(move |rd, b| {
+            let ink = if listening { Ink::Gold } else { Ink::InkHairline };
+            haiiro_iced::draw::outline(rd, b, 1., ink.color());
+        });
+        let (state, ink) = if !r.error.is_empty() {
+            ("taken", Ink::Love)
+        } else if r.key.is_empty() {
+            ("left unbound", Ink::Subtle)
+        } else if r.changed {
+            ("yours now", Ink::Gold)
+        } else {
+            ("free", Ink::Foam)
+        };
+        let desc = if r.description.is_empty() {
+            r.id.clone()
+        } else {
+            r.description.to_lowercase()
+        };
+        let line = row![
+            cell(
+                haiiro_iced::body(desc).ink(if r.key.is_empty() { Ink::Subtle } else { Ink::Text }),
+                220.
+            ),
+            cell(haiiro_iced::body(words(&r.asked)).ink(Ink::Subtle), 140.),
+            cell(haiiro_iced::press(given).on_press(Message::Listen(i)), 160.),
+            container(haiiro_iced::body(state).ink(ink)).align_right(Length::Fill),
+        ]
+        .spacing(8.)
+        .align_y(iced::Alignment::Center);
+        let line = haiiro_iced::press(container(line).padding([3., 8.]).width(Length::Fill))
+            .on_press(Message::Row(i));
+        let line: Element<'a, Message> = if here {
+            haiiro_iced::deco(line)
+                .under(|rd, b| haiiro_iced::draw::rect(rd, b, Ink::Surface.color()))
+                .into()
+        } else {
+            line.into()
+        };
+        table = table.push(line);
+    }
+    body = body.push(table);
+    if let Some(r) = s.rows.get(s.cursor).filter(|r| !r.error.is_empty()) {
+        body = body.push(info(
+            r.error.clone(),
+            "press another chord in the field",
+            Ink::Love,
+        ));
+    }
+    let bound = s.bound();
+    let bind = if s.configure {
+        format!("keep {bound}")
+    } else {
+        format!("bind {bound}")
+    };
+    body = body.push(
+        row![
+            InkButton::new(bind).gold().on_press(Message::Yes),
+            InkButton::new(if s.configure {
+                "drop them all"
+            } else {
+                "none of them"
+            })
+            .love()
+            .on_press(Message::No),
+            container(note("change them later in Settings › shortcuts")).align_right(Length::Fill),
+        ]
+        .spacing(8.)
+        .align_y(iced::Alignment::Center),
+    );
+    frame
+        .width(700.)
+        .push(body)
+        .foot(hint("j k", "row"))
+        .foot(hint("enter", "then press the chord"))
+        .foot(hint("del", "leave unbound"))
+        .foot(hint("y", "bind"))
+        .foot(hint("n", "none"))
+        .into()
+}
+
+fn wallpaper<'a>(
+    q: &'a Question,
+    w: &'a Wallpaper,
+    ctx: &'a Ctx,
+    frame: Frame<'a, Message>,
+    busy: bool,
+) -> Element<'a, Message> {
+    let shown = if w.dither {
+        w.dithered.as_deref().unwrap_or(&w.path)
+    } else {
+        &w.path
+    };
+    let picture = iced::widget::image(iced::advanced::image::Handle::from_path(shown))
+        .width(PREVIEW.0)
+        .height(PREVIEW.1)
+        .content_fit(iced::ContentFit::Cover)
+        .filter_method(if w.dither {
+            iced::widget::image::FilterMethod::Nearest
+        } else {
+            iced::widget::image::FilterMethod::Linear
+        });
+    let picture = haiiro_iced::deco(container(picture).padding(1.))
+        .under(|r, b| haiiro_iced::draw::outline(r, b, 1., Ink::InkHairline.color()));
+    let mut places: Vec<String> = vec!["every screen".into()];
+    places.extend(w.outputs.iter().cloned());
+    let side = column![
+        who(
+            &q.app.name,
+            "wants to set",
+            &w.name,
+            if w.dither {
+                "shown dithered to haiiro, as it would be"
+            } else {
+                "shown as it is"
+            },
+        ),
+        SettingRow::new("where")
+            .first()
+            .control(haiiro_iced::segmented(places, w.place, Message::Place)),
+        SettingRow::new("dither to haiiro").control(on_off(w.dither, Message::Dither)),
+    ]
+    .spacing(8.)
+    .width(Length::Fill);
+    let mut body = column![
+        say("A program wants to change your background.", Ink::Rose),
+        row![picture, side].spacing(14.),
+    ]
+    .spacing(12.);
+    if ctx.config.background.mode != "wallpaper" {
+        body = body.push(info(
+            "your background is the blobs",
+            "this switches it to wallpaper mode",
+            Ink::Iris,
+        ));
+    } else if ctx.config.background.source != "folder" {
+        body = body.push(info(
+            "your wallpaper comes from an album",
+            "this sets one picture instead",
+            Ink::Iris,
+        ));
+    }
+    if w.set_on == "both" {
+        body = body.push(note("The lock screen keeps the blobs; only the desktop changes."));
+    }
+    if !w.error.is_empty() {
+        body = body.push(info("couldn't set it", w.error.clone(), Ink::Love));
+    }
+    body = body.push(buttons(
+        InkButton::new(if busy { "setting…" } else { "set it" })
+            .gold()
+            .on_press(Message::Yes),
+        InkButton::new("keep mine").muted().on_press(Message::No),
+        busy,
+    ));
+    frame
+        .width(660.)
+        .push(body)
+        .foot(hint("y", "set it"))
+        .foot(hint("n", "keep mine"))
+        .foot(hint("s", "screen"))
+        .foot(hint("d", "dither"))
+        .into()
+}

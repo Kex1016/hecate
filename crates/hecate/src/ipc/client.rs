@@ -126,6 +126,44 @@ pub enum MsgCommand {
     EventStream,
     /// Print key presses as hecate sees them, with the bind string to use
     Keys,
+    /// Print which kind of device is being used (keyboard, pointer, touch), as the shell's
+    /// gamepad mode sees it: no keys, at most one line per kind per 100 ms
+    Activity,
+    /// Hide the pointer until it next moves, clicks or scrolls
+    HidePointer,
+    /// Remote control sessions (the RemoteDesktop and InputCapture portals): who drives this
+    /// desktop or may take its input at a screen edge
+    Remote,
+    /// Shortcuts apps registered through the portal, or register some and print their
+    /// presses (`shortcuts listen Ctrl+Alt+P F13`)
+    Shortcuts {
+        #[command(subcommand)]
+        command: Option<ShortcutsCommand>,
+    },
+    /// The output state file's per-monitor-set profiles: show them, keep the outputs as they
+    /// are for the monitors connected now (`save`), or forget that (`reset`)
+    OutputProfiles {
+        #[command(subcommand)]
+        command: Option<OutputProfilesCommand>,
+    },
+    /// Make an output show another one's picture (`mirror HDMI-A-1 DP-1`), or its own desktop
+    /// again (`mirror HDMI-A-1 --off`). A runtime override: `output-profiles save` keeps it
+    Mirror {
+        /// The output that shows the picture
+        output: String,
+        /// The output whose picture it shows
+        #[arg(required_unless_present = "off", conflicts_with = "off")]
+        source: Option<String>,
+        /// Stop mirroring
+        #[arg(long)]
+        off: bool,
+        /// Stretch the picture to every edge instead of fitting it with black bars
+        #[arg(long, conflicts_with = "fit")]
+        stretch: bool,
+        /// Fit the whole picture with black bars where the shapes differ (the default)
+        #[arg(long)]
+        fit: bool,
+    },
     /// Reload the config file
     Reload,
     /// Validate a config file using the running compositor's parser
@@ -162,6 +200,10 @@ pub enum MsgCommand {
     },
     /// Connected clients
     Clients,
+    /// Who is capturing the screen or a window now
+    CaptureSessions,
+    /// End a capture session (ids from `capture-sessions`)
+    StopCapture { id: u64 },
     /// Globals hecate advertises
     Protocols,
     /// Focus a window
@@ -260,6 +302,37 @@ pub(crate) fn parse_virtual_mode(s: &str) -> Result<VirtualMode, String> {
         height: h as u32,
         refresh_mhz: mhz as u32,
     })
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ShortcutsCommand {
+    /// Every registered shortcut
+    List,
+    /// Register shortcuts for as long as this runs and print each press and release
+    Listen {
+        /// The owner to register under
+        #[arg(long, default_value = "hecate-msg")]
+        owner: String,
+        /// Key combos, e.g. `Ctrl+Alt+P`, `F13`
+        #[arg(required = true)]
+        keys: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OutputProfilesCommand {
+    /// The file, the monitors connected now and every profile
+    Status,
+    /// Keep the outputs as they are now as the profile of the monitors connected now
+    Save,
+    /// Forget the profile of the monitors connected now (or of `--monitor`s): back to the config
+    Reset {
+        /// A monitor of the profile to forget (`make model serial`, as `status` lists them)
+        #[arg(long = "monitor")]
+        monitors: Vec<String>,
+    },
+    /// Read the file again
+    Reload,
 }
 
 fn connect() -> anyhow::Result<UnixStream> {
@@ -411,6 +484,18 @@ fn print_details(d: &Value) {
         s(d, "inhibits_shortcuts")
     );
     println!("tearing:      {}", s(d, "tearing_requested"));
+    if let Some(fps) = d["frame_rate"].as_f64() {
+        println!("frame rate:   {fps:.0} fps");
+    }
+    println!(
+        "pointer lock: {}{}",
+        d["pointer_lock"].as_str().unwrap_or("allow"),
+        if d["pointer_lock_released"].as_bool() == Some(true) {
+            " (released until the next click)"
+        } else {
+            ""
+        }
+    );
     match d["matched_rules"].as_array() {
         Some(rules) if !rules.is_empty() => {
             println!("rules:");
@@ -420,6 +505,103 @@ fn print_details(d: &Value) {
         }
         _ => println!("rules:        none"),
     }
+}
+
+fn print_output_profiles(v: &Value) {
+    println!("file:      {}", v["path"].as_str().unwrap_or("off"));
+    if let Some(e) = v["error"].as_str() {
+        println!("error:     {e}");
+    }
+    let monitors: Vec<&str> = v["monitors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str())
+        .collect();
+    println!(
+        "connected: {}{}",
+        if monitors.is_empty() {
+            "-".into()
+        } else {
+            monitors
+                .iter()
+                .map(|m| format!("{m} ({})", v["connectors"][*m].as_str().unwrap_or("?")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+        if v["active"].as_bool() == Some(true) {
+            " — profile in force"
+        } else {
+            " — no profile, config values"
+        }
+    );
+    for p in v["profiles"].as_array().into_iter().flatten() {
+        let set: Vec<&str> = p["monitors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str())
+            .collect();
+        println!("profile [{}]", set.join(", "));
+        for (id, o) in p["outputs"].as_object().into_iter().flatten() {
+            println!("  {id}: {o}");
+        }
+    }
+}
+
+/// `shortcuts listen`: register, then print `Shortcut` events until interrupted.
+fn listen_shortcuts(owner: String, keys: Vec<String>, json: bool) -> anyhow::Result<()> {
+    let mut stream = connect()?;
+    let shortcuts = keys
+        .iter()
+        .map(|k| ipc::ShortcutRequest {
+            id: k.clone(),
+            key: k.clone(),
+            description: None,
+        })
+        .collect();
+    send(
+        &mut stream,
+        &Request::Shortcuts(ipc::Shortcuts::Register { owner, shortcuts }),
+    )?;
+    let mut reader = BufReader::new(stream);
+    let results = read_reply(&mut reader)?;
+    let mut bound = 0;
+    for r in results.as_array().into_iter().flatten() {
+        match r["error"].as_str() {
+            Some(e) => eprintln!("{}: {e}", s(r, "id")),
+            None => {
+                bound += 1;
+                eprintln!("{}: bound as {}", s(r, "id"), s(r, "key"));
+            }
+        }
+    }
+    if bound == 0 {
+        anyhow::bail!("nothing bound");
+    }
+    eprintln!("press them (Ctrl+C to stop)…");
+    for line in reader.lines() {
+        let line = line?;
+        if json {
+            println!("{line}");
+            continue;
+        }
+        let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+        let e = &v["Shortcut"];
+        if e.is_object() {
+            println!(
+                "{} {} at {} ms",
+                s(e, "id"),
+                if e["pressed"].as_bool() == Some(true) {
+                    "down"
+                } else {
+                    "up"
+                },
+                s(e, "time")
+            );
+        }
+    }
+    Ok(())
 }
 
 fn print_value_table(v: &Value) {
@@ -455,6 +637,11 @@ fn stream(req: Request, pretty: bool) -> anyhow::Result<()> {
                     body["workspaces"].as_array().map_or(0, |a| a.len())
                 ),
                 "OutputsChanged" => format!("{} outputs", body["outputs"].as_object().map_or(0, |a| a.len())),
+                "InputActivity" => s(body, "source"),
+                "CaptureSessionsChanged" => format!(
+                    "{} capture sessions",
+                    body["sessions"].as_array().map_or(0, |a| a.len())
+                ),
                 _ => body.to_string(),
             };
             println!("{name}: {summary}");
@@ -557,6 +744,16 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                         )
                     })
                     .unwrap_or_else(|| "-".into());
+                if let Some(m) = o.get("mirror").filter(|m| !m.is_null()) {
+                    println!(
+                        "{name}: {} {} | {mode} | mirrors {} ({})",
+                        s(o, "make"),
+                        s(o, "model"),
+                        s(m, "source"),
+                        s(m, "scaling")
+                    );
+                    continue;
+                }
                 println!(
                     "{name}{}{}: {} {} | {mode} | scale {} | {} | at {},{}",
                     if o["is_focused"].as_bool() == Some(true) {
@@ -705,6 +902,61 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
             eprintln!("press keys (Ctrl+C to stop)…");
             stream(Request::KeyStream, !json)?
         }
+        MsgCommand::Activity => stream(Request::InputActivityStream, !json)?,
+        MsgCommand::HidePointer => {
+            request(Request::HidePointer)?;
+        }
+        MsgCommand::Shortcuts { command } => match command.unwrap_or(ShortcutsCommand::List) {
+            ShortcutsCommand::List => out(request(Request::Shortcuts(ipc::Shortcuts::List))?, &|v| {
+                for sc in v.as_array().into_iter().flatten() {
+                    println!(
+                        "{:<24} {:<20} {:<20} {}{}",
+                        s(sc, "key"),
+                        s(sc, "owner"),
+                        s(sc, "id"),
+                        sc["description"].as_str().unwrap_or(""),
+                        if sc["shadowed"].as_bool() == Some(true) {
+                            " (a config bind takes it)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }),
+            ShortcutsCommand::Listen { owner, keys } => listen_shortcuts(owner, keys, json)?,
+        },
+        MsgCommand::OutputProfiles { command } => {
+            let req = match command.unwrap_or(OutputProfilesCommand::Status) {
+                OutputProfilesCommand::Status => ipc::OutputProfiles::Status,
+                OutputProfilesCommand::Save => ipc::OutputProfiles::Save,
+                OutputProfilesCommand::Reset { monitors } => ipc::OutputProfiles::Reset {
+                    monitors: (!monitors.is_empty()).then_some(monitors),
+                },
+                OutputProfilesCommand::Reload => ipc::OutputProfiles::Reload,
+            };
+            out(request(Request::OutputProfiles(req))?, &print_output_profiles)
+        }
+        MsgCommand::Mirror {
+            output,
+            source,
+            off,
+            stretch,
+            fit,
+        } => {
+            let scaling = if stretch {
+                Some(ipc::MirrorScaling::Stretch)
+            } else if fit {
+                Some(ipc::MirrorScaling::Fit)
+            } else {
+                None
+            };
+            let source = if off { None } else { source };
+            request(Request::Mirror {
+                output,
+                source,
+                scaling,
+            })?;
+        }
         MsgCommand::Reload => {
             request(Request::Reload)?;
         }
@@ -753,6 +1005,32 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                         _ => "yes".into(),
                     }
                 );
+            }
+            // Windows with something to say about the pointer: a lock, a confinement, a
+            // release waiting for a click, or a `deny` rule.
+            for w in v["windows"].as_array().into_iter().flatten() {
+                let flag = |k: &str| w[k].as_bool() == Some(true);
+                let rule = w["pointer_lock"].as_str().unwrap_or("allow");
+                let state = if flag("pointer_lock_released") {
+                    "released until the next click"
+                } else if flag("pointer_locked") {
+                    "locked"
+                } else if flag("pointer_confined") {
+                    "confined"
+                } else if rule == "deny" {
+                    "free"
+                } else {
+                    continue;
+                };
+                println!(
+                    "window {} ({}): pointer {state} | rule {rule}",
+                    s(w, "id"),
+                    w["app_id"].as_str().unwrap_or("-"),
+                );
+            }
+            match v["release_pointer_lock"].as_str() {
+                Some(keys) => println!("release pointer lock: {keys}"),
+                None => println!("release pointer lock: off (release_pointer_lock action only)"),
             }
         }),
         MsgCommand::Frames { output } => out(request(Request::Frames { output })?, &|v| {
@@ -875,6 +1153,71 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 );
             }
         }),
+        MsgCommand::Remote => out(request(Request::Remote(ipc::Remote::List))?, &|v| {
+            for r in v.as_array().into_iter().flatten() {
+                let kind = r["kind"].as_object().and_then(|k| k.iter().next());
+                let what = match kind {
+                    Some((k, caps)) => {
+                        let on: Vec<&str> = caps
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter(|(_, v)| v.as_bool() == Some(true))
+                            .map(|(n, _)| n.as_str())
+                            .collect();
+                        format!("{k} ({})", on.join(", "))
+                    }
+                    None => String::new(),
+                };
+                println!(
+                    "{:<6} {:<24} {:<34} ei: {}  barriers: {}{}{}",
+                    s(r, "id"),
+                    s(r, "app"),
+                    what,
+                    s(r, "eis"),
+                    r["barriers"].as_array().map_or(0, Vec::len),
+                    if r["enabled"].as_bool() == Some(true) {
+                        "  enabled"
+                    } else {
+                        ""
+                    },
+                    match r["active"].as_u64() {
+                        Some(a) => format!("  capturing ({a})"),
+                        None => String::new(),
+                    }
+                );
+            }
+        }),
+        MsgCommand::CaptureSessions => out(request(Request::CaptureSessions)?, &|v| {
+            for c in v.as_array().into_iter().flatten() {
+                let target = match c["target"].as_object().and_then(|t| t.iter().next()) {
+                    Some((kind, body)) => format!(
+                        "{kind} {}",
+                        body.as_object()
+                            .and_then(|b| b.values().next())
+                            .map(|v| v.to_string().trim_matches('"').to_string())
+                            .unwrap_or_default()
+                    ),
+                    None => s(c, "target"),
+                };
+                println!(
+                    "{:<6} {:<24} {:<20} {:<8} {}{}",
+                    s(c, "id"),
+                    s(c, "protocol"),
+                    target,
+                    s(&c["client"], "pid"),
+                    s(&c["client"], "executable"),
+                    if c["cursor"].as_bool() == Some(true) {
+                        "  (cursor)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }),
+        MsgCommand::StopCapture { id } => {
+            request(Request::StopCapture { id })?;
+        }
         MsgCommand::Protocols => out(request(Request::Protocols)?, &|v| {
             for p in v.as_array().into_iter().flatten() {
                 println!("{}", p.as_str().unwrap_or(""));

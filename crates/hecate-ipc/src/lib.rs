@@ -69,6 +69,311 @@ pub enum Request {
     LogLevel(String),
     EventStream,
     KeyStream,
+    /// Switches the connection to a stream of `InputActivity` events: which kind of input
+    /// device was used, never what was typed. At most one per source per 100 ms.
+    InputActivityStream,
+    /// Hide the pointer until it next moves (8 px), clicks, scrolls or a touch lands.
+    /// The shell sends it on entering gamepad mode.
+    HidePointer,
+    /// Who is capturing the screen or a window now (`Payload::CaptureSessions`).
+    CaptureSessions,
+    /// End a capture: an ext-image-copy-capture session gets `stopped`, a wlr-screencopy
+    /// client gets no more frames on that manager. An error for an unknown id.
+    StopCapture {
+        id: u64,
+    },
+    /// Shortcuts a client registers (the GlobalShortcuts portal): see [`Shortcuts`].
+    Shortcuts(Shortcuts),
+    /// The output state file (`$XDG_STATE_HOME/hecate/outputs.toml`) and its per-monitor-set
+    /// profiles: see [`OutputProfiles`].
+    OutputProfiles(OutputProfiles),
+    /// Make `output` mirror `source` (show its picture instead of a desktop of its own), or
+    /// with no `source` stop mirroring. A runtime override of `outputs.<output>.mirror` and
+    /// `mirror_scaling`: `output_profiles save` keeps it, `unset` drops it. An error for an
+    /// unknown output, an output mirroring itself or a loop of mirrors.
+    Mirror {
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scaling: Option<MirrorScaling>,
+    },
+    /// Remote control for the RemoteDesktop and InputCapture portals (Crossroads): see
+    /// [`Remote`].
+    Remote(Remote),
+}
+
+/// A request about remote control: someone else's keyboard and pointer driving this desktop
+/// (RemoteDesktop), or this desktop's keyboard and pointer handed to a program at a screen
+/// edge (InputCapture).
+///
+/// A connection opens at most one **session** with `open`, after the person allowed it; the
+/// session lives as long as that connection (Crossroads keeps one per portal session). Its
+/// news comes on that connection only, as [`Event::Remote`] lines between the replies. The
+/// input itself goes through hecate's EIS server (libei): `eis` on a **new** connection turns
+/// that connection into an EI connection for the session once `{"ok": {}}` has been read, and
+/// Crossroads hands it to the app (`ConnectToEIS`). Read that reply byte by byte: anything
+/// read past its newline belongs to the EI protocol.
+///
+/// Nothing remote happens while the session is locked: emulated input is dropped and the EIS
+/// devices are paused, an active capture ends and barriers don't fire. EIS input counts as
+/// virtual input: it is activity for idle, but never wakes the outputs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remote {
+    /// Open this connection's session. `app` is who asked (shown in logs and `list`).
+    /// Replies `{"session": <id>}`.
+    Open { app: String, kind: RemoteKind },
+    /// RemoteDesktop's `Notify*` methods, for apps that don't use EIS. No reply.
+    Input(RemoteInput),
+    /// Hand this connection to the EIS server for `session`: `{"ok": {}}`, then EI.
+    Eis { session: u64 },
+    /// InputCapture: replace the session's barriers. Each is checked against the outputs now:
+    /// it must lie on the outer edge of the union of the outputs, inside one output.
+    /// Setting barriers disables the session (the app calls `enable` again). Replies
+    /// `{"failed": [barrier ids]}`.
+    Barriers { barriers: Vec<Barrier> },
+    /// InputCapture: let the barriers fire.
+    Enable,
+    /// InputCapture: barriers stop firing; an active capture ends (no `deactivated`).
+    Disable,
+    /// InputCapture: end the capture `activation_id` (any, when absent), the pointer put at
+    /// `cursor` (global logical coordinates) when that is on an output.
+    Release {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activation_id: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<(f64, f64)>,
+    },
+    /// Every session: a list of [`RemoteSession`].
+    List,
+}
+
+/// What a remote session may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteKind {
+    /// RemoteDesktop: the app sends input (an EI sender), with these devices.
+    Desktop {
+        keyboard: bool,
+        pointer: bool,
+        touch: bool,
+    },
+    /// InputCapture: the app gets this desktop's input past a barrier (an EI receiver).
+    Capture { keyboard: bool, pointer: bool },
+}
+
+/// An InputCapture pointer barrier, in global logical coordinates, as the portal gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Barrier {
+    pub id: u32,
+    pub x1: i32,
+    pub y1: i32,
+    pub x2: i32,
+    pub y2: i32,
+}
+
+/// RemoteDesktop's `Notify*` input. Keys are evdev codes; positions are in the named output's
+/// logical coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteInput {
+    PointerMotion {
+        dx: f64,
+        dy: f64,
+    },
+    PointerAbsolute {
+        output: String,
+        x: f64,
+        y: f64,
+    },
+    Button {
+        button: u32,
+        pressed: bool,
+    },
+    /// Smooth scrolling; `finish` ends the scroll (a zero `axis_stop`).
+    Axis {
+        dx: f64,
+        dy: f64,
+        finish: bool,
+    },
+    /// Wheel clicks: axis 0 vertical, 1 horizontal.
+    AxisDiscrete {
+        axis: u32,
+        steps: i32,
+    },
+    Key {
+        key: u32,
+        pressed: bool,
+    },
+    /// A keysym: pressed through the key that types it in the current layout (Shift added
+    /// when it is on the second level). Unknown keysyms are dropped.
+    Keysym {
+        keysym: u32,
+        pressed: bool,
+    },
+    TouchDown {
+        output: String,
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchMotion {
+        output: String,
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchUp {
+        slot: u32,
+    },
+}
+
+/// A session, as `remote list` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteSession {
+    pub id: u64,
+    pub app: String,
+    pub kind: RemoteKind,
+    /// Live EI connections.
+    pub eis: usize,
+    /// InputCapture: barriers set, enabled, the active capture.
+    pub barriers: Vec<Barrier>,
+    pub enabled: bool,
+    pub active: Option<u32>,
+}
+
+/// What a remote session hears (on its own connection, as [`Event::Remote`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteEvent {
+    /// InputCapture: the pointer crossed `barrier_id` at `(x, y)`; input goes to the app.
+    Activated {
+        activation_id: u32,
+        barrier_id: u32,
+        x: f64,
+        y: f64,
+    },
+    /// InputCapture: the capture ended here (the release chord, the lock), pointer at `(x, y)`.
+    Deactivated { activation_id: u32, x: f64, y: f64 },
+    /// InputCapture: the barriers stopped firing. Not sent today: the lock only pauses them
+    /// with the devices, and Crossroads sends the portal's `Disabled` with `ZonesChanged`.
+    Disabled,
+    /// The outputs changed: the zones the barriers were set against are gone.
+    ZonesChanged,
+    /// hecate ended the session: the person took the keyboard and pointer back.
+    Closed { reason: String },
+}
+
+/// A request about client shortcuts.
+///
+/// A connection registers shortcuts under an `owner` (the portal uses its session handle),
+/// each with an `id` and a key combo. While they are registered, that connection, and only
+/// that one, gets a [`Event::Shortcut`] line when one is pressed and when it is released,
+/// between its replies (a reply is always `{"ok": ...}` or `{"error": ...}`, any other line is
+/// an event). Nothing else about the keyboard reaches it: not other keys, not what is typed,
+/// and nothing at all while the session is locked or a dialog has the keyboard to itself.
+/// The shortcuts go when the connection closes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shortcuts {
+    /// Replace this connection's shortcuts for `owner` with these. Replies with a
+    /// `ShortcutResult` per entry, in order: each is either bound or says why not; the
+    /// others still bind.
+    Register {
+        owner: String,
+        shortcuts: Vec<ShortcutRequest>,
+    },
+    /// Drop this connection's shortcuts for `owner`, or all of them.
+    Unregister {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
+    },
+    /// Every registered shortcut, of every connection: a list of `ClientShortcut`.
+    List,
+}
+
+/// A shortcut a client asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutRequest {
+    /// The client's name for it, sent back in `Shortcut` events.
+    pub id: String,
+    /// A key combo in the config's syntax: `Ctrl+Alt+P`, `Mod+F5`, `XF86AudioPlay`.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// What became of one `ShortcutRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutResult {
+    pub id: String,
+    /// The combo as hecate writes it, when it is bound.
+    pub key: Option<String>,
+    /// Why it isn't bound.
+    pub error: Option<String>,
+}
+
+/// A registered shortcut, as `shortcuts list` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientShortcut {
+    pub owner: String,
+    pub id: String,
+    pub key: String,
+    pub description: Option<String>,
+    /// The process that registered it, when known.
+    pub pid: Option<i32>,
+    /// A bind in the config took the combo after it was registered: the bind wins.
+    #[serde(default)]
+    pub shadowed: bool,
+}
+
+/// A request about the output state file.
+///
+/// The file keeps one **profile** per set of connected monitors (enabled or not), each monitor
+/// named by `make model serial`, never by connector. When a set appears its profile is laid
+/// over the config's `[outputs]` (which are only the defaults), and runtime overrides (`set`,
+/// wlr-output-management) go over both.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputProfiles {
+    /// The file, the monitors connected now and every profile: an `OutputProfilesStatus`.
+    Status,
+    /// Keep the outputs as they are now (mode, position, scale, transform, VRR, enabled,
+    /// focus at startup) as the profile of the monitors connected now, and drop the runtime
+    /// `outputs.<name>` overrides of those monitors, which the profile now holds.
+    Save,
+    /// Forget a profile (the one of the monitors connected now by default) and drop the
+    /// runtime overrides of those monitors: they go back to the config's values.
+    Reset {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        monitors: Option<Vec<String>>,
+    },
+    /// Read the file again.
+    Reload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputProfilesStatus {
+    /// Where the profiles are kept; None when the file is turned off (`output_state.enable`).
+    pub path: Option<String>,
+    /// The monitors connected now, sorted: the key of their profile.
+    pub monitors: Vec<String>,
+    /// Connector name per monitor connected now.
+    pub connectors: BTreeMap<String, String>,
+    /// Whether the monitors connected now have a profile, and it is applied.
+    pub active: bool,
+    pub profiles: Vec<OutputProfile>,
+    /// Why the file couldn't be read or written, if it couldn't.
+    pub error: Option<String>,
+}
+
+/// One profile: the settings of each monitor of a set, by monitor (not connector).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputProfile {
+    pub monitors: Vec<String>,
+    /// Per monitor, the same table as `[outputs."<name>"]` in the config.
+    pub outputs: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_identify_ms() -> u32 {
@@ -132,6 +437,10 @@ pub enum Payload {
     Strings(Vec<String>),
     Gaming(Gaming),
     Frames(Vec<FrameStats>),
+    CaptureSessions(Vec<CaptureSession>),
+    ShortcutResults(Vec<ShortcutResult>),
+    Shortcuts(Vec<ClientShortcut>),
+    OutputProfiles(OutputProfilesStatus),
     Value(serde_json::Value),
     Unit(Ack),
 }
@@ -183,6 +492,10 @@ pub struct Output {
     /// Set on virtual outputs only (`hecate msg output-virtual`).
     #[serde(rename = "virtual", default, skip_serializing_if = "Option::is_none")]
     pub virtual_info: Option<VirtualInfo>,
+    /// Set when the output mirrors another: it shows that output's picture, has no
+    /// `logical` area of its own and isn't a wl_output to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<OutputMirror>,
 }
 
 /// What `Output` says about a virtual output.
@@ -221,6 +534,25 @@ pub enum OutputVirtual {
     },
     /// The virtual outputs only: `Payload::Outputs`.
     List,
+}
+
+/// What a mirror output shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputMirror {
+    /// The output whose picture it shows.
+    pub source: String,
+    pub scaling: MirrorScaling,
+}
+
+/// How a mirror fits its source's picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorScaling {
+    /// The whole picture, as large as it goes, with black bars where the shapes differ.
+    #[default]
+    Fit,
+    /// The picture stretched to every edge.
+    Stretch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +686,16 @@ pub struct WindowDetails {
     pub inhibits_idle: bool,
     pub inhibits_shortcuts: bool,
     pub tearing_requested: bool,
+    /// The `pointer_lock` window rule in force: `"allow"` or `"deny"`.
+    #[serde(default)]
+    pub pointer_lock: String,
+    /// Its pointer lock was released (`release_pointer_lock`) until the next click in it.
+    #[serde(default)]
+    pub pointer_lock_released: bool,
+    /// Buffers it committed over the last second: its frame rate (a game's, or gamescope's
+    /// own). None before a second has passed since it was mapped.
+    #[serde(default)]
+    pub frame_rate: Option<f64>,
     /// Matched window rules: (index, the rule as JSON).
     pub matched_rules: Vec<(usize, serde_json::Value)>,
     /// A rule that would match this window, as TOML.
@@ -388,7 +730,8 @@ pub struct CursorPosition {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bind {
     pub key: String,
-    /// "base", "shell" or "config".
+    /// "base", "shell", "config", or "client" for a shortcut a client registered (its action
+    /// is `{"shortcut": {"owner": ..., "id": ...}}`).
     pub source: String,
     pub action: serde_json::Value,
     #[serde(default)]
@@ -428,10 +771,53 @@ pub struct ClientInfo {
     pub sandbox_engine: Option<String>,
 }
 
+/// A live screen or window capture (`capture_sessions`), for the bar's capture dot and Lens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureSession {
+    /// Stable for the session's life; `stop_capture` takes it.
+    pub id: u64,
+    pub protocol: CaptureProtocol,
+    pub target: CaptureTarget,
+    /// A cursor session: the pointer's position and image only, beside a frame session.
+    #[serde(default)]
+    pub cursor: bool,
+    /// The client capturing (pid and executable; the shell filters itself out by pid).
+    pub client: ClientInfo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureProtocol {
+    /// A session: lives until the client or `stop_capture` ends it.
+    ExtImageCopyCapture,
+    /// Frame by frame: listed while its client copied a frame in the last two seconds.
+    WlrScreencopy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureTarget {
+    Output {
+        name: String,
+    },
+    /// Part of an output (wlr-screencopy's capture_output_region).
+    Region {
+        output: String,
+    },
+    Window {
+        id: u64,
+    },
+    /// The window or output is gone; the session is about to stop.
+    Gone,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gaming {
     pub outputs: Vec<GamingOutput>,
     pub windows: Vec<GamingWindow>,
+    /// `gaming.release_pointer_lock`: the keys that release an active pointer lock, if any.
+    #[serde(default)]
+    pub release_pointer_lock: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -453,7 +839,16 @@ pub struct GamingWindow {
     pub tearing_requested: bool,
     pub pointer_locked: bool,
     pub pointer_confined: bool,
+    /// The `pointer_lock` window rule in force: `"allow"` or `"deny"`.
+    #[serde(default)]
+    pub pointer_lock: String,
+    /// Released (`release_pointer_lock`) until the next click in the window.
+    #[serde(default)]
+    pub pointer_lock_released: bool,
     pub fullscreen: bool,
+    /// Buffers committed over the last second (see `WindowDetails::frame_rate`).
+    #[serde(default)]
+    pub frame_rate: Option<f64>,
 }
 
 /// Frame timing of an output over the last few seconds of rendering.
@@ -589,6 +984,45 @@ pub enum Event {
     OverviewChanged {
         open: bool,
     },
+    /// The session lock (ext-session-lock) came on or went, whoever holds it. Part of the full
+    /// state a stream starts with. It stays on while a lock whose client died leaves the
+    /// session locked.
+    LockChanged {
+        locked: bool,
+    },
+    /// Input reached hecate, on an `input_activity_stream` connection only. Carries the kind
+    /// of device and nothing else: no key codes, symbols, positions or targets.
+    InputActivity {
+        source: InputSource,
+    },
+    /// The capture sessions changed (one started, stopped, or changed target). Part of the
+    /// full state a stream starts with.
+    CaptureSessionsChanged {
+        sessions: Vec<CaptureSession>,
+    },
+    /// A registered shortcut went down (`pressed`) or up, on the connection that registered
+    /// it only. `time` is the key event's time in milliseconds (CLOCK_MONOTONIC).
+    Shortcut {
+        owner: String,
+        id: String,
+        pressed: bool,
+        time: u64,
+    },
+    /// News of a remote session, on the connection that opened it only.
+    Remote {
+        session: u64,
+        event: RemoteEvent,
+    },
+}
+
+/// What kind of device an `InputActivity` event came from. Tablets and touchpad gestures
+/// count as `Pointer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSource {
+    Keyboard,
+    Pointer,
+    Touch,
 }
 
 /// One line on a `key_stream` connection.
@@ -626,6 +1060,97 @@ pub fn socket_path(runtime_dir: &str, wayland_display: &str, pid: u32) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_activity_shapes() {
+        assert_eq!(
+            serde_json::to_string(&Request::InputActivityStream).unwrap(),
+            r#""input_activity_stream""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::HidePointer).unwrap(),
+            r#""hide_pointer""#
+        );
+        let e = Event::InputActivity {
+            source: InputSource::Keyboard,
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"InputActivity":{"source":"keyboard"}}"#
+        );
+    }
+
+    #[test]
+    fn mirror_shapes() {
+        let r: Request =
+            serde_json::from_str(r#"{"mirror":{"output":"HDMI-A-1","source":"DP-1","scaling":"stretch"}}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::Mirror {
+                output: "HDMI-A-1".into(),
+                source: Some("DP-1".into()),
+                scaling: Some(MirrorScaling::Stretch),
+            }
+        );
+        let r: Request = serde_json::from_str(r#"{"mirror":{"output":"HDMI-A-1"}}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::Mirror {
+                output: "HDMI-A-1".into(),
+                source: None,
+                scaling: None,
+            }
+        );
+        let m = OutputMirror {
+            source: "DP-1".into(),
+            scaling: MirrorScaling::Fit,
+        };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"source":"DP-1","scaling":"fit"}"#
+        );
+    }
+
+    #[test]
+    fn portal_glue_shapes() {
+        let r: Request = serde_json::from_str(
+            r#"{"shortcuts":{"register":{"owner":"s","shortcuts":[{"id":"ptt","key":"F13"}]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            Request::Shortcuts(Shortcuts::Register {
+                owner: "s".into(),
+                shortcuts: vec![ShortcutRequest {
+                    id: "ptt".into(),
+                    key: "F13".into(),
+                    description: None,
+                }],
+            })
+        );
+        let r: Request = serde_json::from_str(r#"{"shortcuts":{"unregister":{}}}"#).unwrap();
+        assert_eq!(r, Request::Shortcuts(Shortcuts::Unregister { owner: None }));
+        let r: Request = serde_json::from_str(r#"{"shortcuts":"list"}"#).unwrap();
+        assert_eq!(r, Request::Shortcuts(Shortcuts::List));
+        let r: Request = serde_json::from_str(r#"{"output_profiles":"save"}"#).unwrap();
+        assert_eq!(r, Request::OutputProfiles(OutputProfiles::Save));
+        let r: Request = serde_json::from_str(r#"{"output_profiles":{"reset":{}}}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::OutputProfiles(OutputProfiles::Reset { monitors: None })
+        );
+        let e = Event::Shortcut {
+            owner: "s".into(),
+            id: "ptt".into(),
+            pressed: true,
+            time: 12,
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"Shortcut":{"owner":"s","id":"ptt","pressed":true,"time":12}}"#
+        );
+    }
 
     #[test]
     fn request_shapes() {
@@ -696,6 +1221,7 @@ mod tests {
             is_focused: false,
             usable_area: None,
             virtual_info: None,
+            mirror: None,
         };
         // A physical output has no `virtual` key, and an old reply without it still parses.
         let json = serde_json::to_value(&o).unwrap();

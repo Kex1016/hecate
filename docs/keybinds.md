@@ -42,7 +42,7 @@ nearest stacking equivalent or dropped.
 | `Mod+P`                      | `toggle_omnipresent`           | end-4 "pin" (Hyprland pin = visible on all workspaces) |
 | `Mod+Alt+Space`              | `toggle_always_on_top`         | end-4's float toggle slot; no floating/tiling split here |
 | `Mod+Shift+Alt+Q`            | `kill`                         | end-4 |
-| `Alt+Tab` / `Alt+Shift+Tab`  | `focus_next` / `focus_prev` (no OSD) | labwc |
+| `Alt+Tab` / `Alt+Shift+Tab`  | `alt_tab_next` / `alt_tab_prev` (the switcher, see config.md) | labwc, GNOME |
 | `Mod+Shift+Escape`           | `toggle_keybinds` (works while a game inhibits shortcuts) | labwc `ToggleKeybinds` |
 
 ### Workspaces
@@ -80,10 +80,10 @@ nearest stacking equivalent or dropped.
 
 ## shell (end-4 illogical-impulse)
 
-end-4 uses Hyprland `global` shortcuts (`quickshell:<name>`). On hecate
-each becomes a spawn of `hecate-shell-ipc shortcut trigger|press|release <name>`
-through the generic `shortcut` IPC target we add to the shell
-([shell.md](shell.md)); `hecate-shell-ipc shortcut list` prints every name.
+The profile comes from end-4's binds, which were Hyprland `global` shortcuts
+(`quickshell:<name>`). On hecate each is a spawn of
+`hecate-shell msg shortcut trigger|press|release <name>` through the shell's `shortcut`
+IPC target ([shell.md](shell.md)); `hecate-shell msg shortcut list` prints every name.
 Written below as `shell:<name>`. The profile lives in `nix/shell-binds.nix`
 and lands in the config as `shell_binds` (between the base binds and yours),
 so `hecate msg binds` shows each bind's layer.
@@ -103,10 +103,11 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+J`                      | `shell:barToggle`                       |
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
 | `Mod+Ctrl+T` / `Mod+Ctrl+Alt+T` | `shell:wallpaperSelectorToggle` / `wallpaperSelectorRandom` |
-| `Mod+Escape`                 | `shell:settingsToggle` (end4-pC README) |
-| `Mod+L`                      | lock (`hecate-shell-ipc lock activate`; works while locked) |
+| `Mod+Escape`                 | `shell:settingsToggle` (the settings dashboard); while a game locks the pointer, hecate takes it first to release the lock (`gaming.release_pointer_lock`); while a remote program has the keyboard and pointer (RemoteDesktop, InputCapture), it takes them back |
+| `Mod+L`                      | lock (`hecate-shell msg lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |
+| `Mod+Print`                  | `shell:padCapture` (whole screen: a GameSir pad's Capture arrives as Super+Print) |
 | `Mod+Shift+A`                | `shell:regionSearch` (Google Lens)      |
 | `Mod+Shift+X`                | `shell:regionOcr`                       |
 | `Mod+Shift+T`                | `shell:regionTranslate`                 |
@@ -121,9 +122,9 @@ so `hecate msg binds` shows each bind's layer.
 end-4's app launchers (`Mod+T`, `Mod+E`, `Mod+X`, `Mod+I`, ...)
 are left out of the shell profile; apps are personal.
 
-Not bound because end4-pC has no such shortcut: `Mod+Tab` (the workspace
-overview is off on hecate for now), `Mod+Slash` (end4-pC dropped ii's cheat
-sheet; the keybind list in its settings reads `hecate msg -j binds`),
+Not bound, because the shell has no such shortcut: `Mod+Tab` (the workspace
+overview is off on hecate for now), ii's cheat sheet (the keybind list in the
+settings reads `hecate msg -j binds`; `Mod+Slash` is the Claude ask),
 `Mod+Ctrl+Shift+D` and `Mod+Ctrl+P`.
 
 ## overview

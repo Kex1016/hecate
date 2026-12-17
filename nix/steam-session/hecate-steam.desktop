@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Steam (gamescope)
+GenericName=Games
+Comment=Steam's big-screen UI, fullscreen in gamescope
+Exec=@bin@
+Icon=steam
+Terminal=false
+Categories=Game;
+Keywords=steam;games;gamescope;big picture;deck;
+StartupNotify=false
+Actions=Stop;
+
+[Desktop Action Stop]
+Name=Stop the gamescope session
+Exec=@bin@ --stop

@@ -1,0 +1,240 @@
+//! What the updater reads out of `update-cakeos`: the `check --json` answer, the age of a
+//! commit, and the stages and progress in the `apply` log. No I/O, so it is all testable.
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Commit {
+    #[serde(default)]
+    pub sha: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub date: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Status {
+    #[serde(default)]
+    pub installed: Option<String>,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub latest: Option<String>,
+    /// `None`: the installed version is unknown (updating records it).
+    #[serde(default)]
+    pub behind: Option<i64>,
+    #[serde(default)]
+    pub commits: Vec<Commit>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Status {
+    /// What `update-cakeos check --json` printed; an unreadable answer is an error status.
+    pub fn parse(text: Option<&str>) -> Status {
+        match text.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => {
+                serde_json::from_str(t).unwrap_or_else(|_| Status::failed("Couldn't read the update check"))
+            }
+            None => Status::failed("Couldn't run the update check"),
+        }
+    }
+
+    pub fn failed(why: &str) -> Status {
+        Status {
+            error: Some(why.to_owned()),
+            ..Status::default()
+        }
+    }
+}
+
+/// Seconds since the epoch of `2025-01-02T03:04:05Z` (any `+00:00` or fraction is ignored; the
+/// API only sends UTC).
+pub fn parse_iso(iso: &str) -> Option<i64> {
+    let (date, time) = iso.split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let time = time.trim_end_matches('Z');
+    let time = time.split(['+', '.']).next()?;
+    let mut t = time.split(':').map(|n| n.parse::<i64>().ok());
+    let (h, mi, s) = (t.next()??, t.next()??, t.next().flatten().unwrap_or(0));
+    // days from civil (Howard Hinnant)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + s)
+}
+
+/// `5m`, `2h`, `5d`: how long ago a commit landed.
+pub fn ago(iso: &str, now_s: i64) -> String {
+    let Some(then) = parse_iso(iso) else {
+        return String::new();
+    };
+    let minutes = ((now_s - then) / 60).max(0);
+    if minutes < 60 {
+        format!("{minutes}m")
+    } else if minutes < 60 * 24 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{}d", minutes / (60 * 24))
+    }
+}
+
+/// The log of one `apply`, trimmed to its last 400 lines.
+#[derive(Debug, Clone, Default)]
+pub struct Log {
+    pub lines: Vec<String>,
+    /// The last `==> ` line, which names what it is doing.
+    pub status: String,
+}
+
+const LIMIT: usize = 400;
+
+impl Log {
+    pub fn push(&mut self, line: String) {
+        if let Some(s) = line.strip_prefix("==> ") {
+            self.status = s.to_owned();
+        }
+        self.lines.push(line);
+        if self.lines.len() > LIMIT {
+            self.lines.drain(..self.lines.len() - LIMIT);
+        }
+    }
+
+    pub fn build_started(&self) -> bool {
+        self.lines.iter().any(|l| l.starts_with("==> Rebuilding"))
+    }
+
+    pub fn rebuild_done(&self) -> bool {
+        self.lines.iter().any(|l| l.starts_with("==> Rebuild completed"))
+    }
+
+    /// From "these 12 derivations will be built".
+    pub fn drv_total(&self) -> usize {
+        self.lines
+            .iter()
+            .find_map(|l| {
+                let rest = l.strip_prefix("these ")?;
+                let (n, tail) = rest.split_once(' ')?;
+                let tail = tail.strip_prefix("derivation")?;
+                tail.trim_start_matches('s')
+                    .trim_start()
+                    .starts_with("will be built")
+                    .then(|| n.parse().ok())?
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn drv_done(&self) -> usize {
+        if self.drv_total() == 0 {
+            return 0;
+        }
+        self.lines.iter().filter(|l| l.starts_with("building '")).count()
+    }
+
+    /// sudo refused the password.
+    pub fn wrong_password(&self) -> bool {
+        self.lines.iter().any(|l| {
+            let l = l.to_lowercase();
+            l.contains("incorrect password")
+                || l.contains("try again")
+                || l.contains("no password was provided")
+        })
+    }
+
+    /// The last thing that went wrong: a `!!! ` line or `error:`.
+    pub fn error(&self) -> Option<String> {
+        self.lines.iter().rev().find_map(|l| {
+            if let Some(e) = l.strip_prefix("!!! ") {
+                Some(e.to_owned())
+            } else if l.to_lowercase().starts_with("error:") {
+                Some(l.clone())
+            } else {
+                None
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_check() {
+        let s = Status::parse(Some(
+            r#"{"installed":"abcdef123","branch":"main","latest":"fedcba987","behind":2,"commits":[{"sha":"fedcba987","subject":"fix","author":"x","date":"2025-01-02T03:04:05Z"}]}"#,
+        ));
+        assert_eq!((s.behind, s.commits.len()), (Some(2), 1));
+        let unknown = Status::parse(Some(r#"{"branch":"main","behind":null,"commits":[]}"#));
+        assert_eq!(unknown.behind, None);
+        assert_eq!(
+            Status::parse(Some(r#"{"error":"offline"}"#)).error.as_deref(),
+            Some("offline")
+        );
+        assert!(Status::parse(Some("garbage")).error.is_some());
+        assert!(Status::parse(None).error.is_some());
+    }
+
+    #[test]
+    fn dates_and_ages() {
+        assert_eq!(parse_iso("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(parse_iso("2024-02-29T12:30:15+00:00"), Some(1_709_209_815));
+        assert_eq!(parse_iso("nope"), None);
+        let then = parse_iso("2025-01-02T03:04:05Z").unwrap();
+        assert_eq!(ago("2025-01-02T03:04:05Z", then + 5 * 60), "5m");
+        assert_eq!(ago("2025-01-02T03:04:05Z", then + 3 * 3600 + 10), "3h");
+        assert_eq!(ago("2025-01-02T03:04:05Z", then + 5 * 86400), "5d");
+        assert_eq!(ago("2025-01-02T03:04:05Z", then - 100), "0m");
+    }
+
+    #[test]
+    fn follows_the_log() {
+        let mut log = Log::default();
+        for l in [
+            "==> Syncing",
+            "==> Rebuilding the system",
+            "these 3 derivations will be built:",
+            "building '/nix/store/a.drv'...",
+            "building '/nix/store/b.drv'...",
+        ] {
+            log.push(l.to_owned());
+        }
+        assert!(log.build_started() && !log.rebuild_done());
+        assert_eq!((log.drv_total(), log.drv_done()), (3, 2));
+        assert_eq!(log.status, "Rebuilding the system");
+        log.push("this derivation will be built:".into());
+        log.push("==> Rebuild completed".into());
+        assert!(log.rebuild_done());
+        let mut one = Log::default();
+        one.push("these 1 derivation will be built:".into());
+        assert_eq!(one.drv_total(), 1);
+    }
+
+    #[test]
+    fn spots_a_wrong_password_and_the_error() {
+        let mut log = Log::default();
+        log.push("Sorry, try again.".into());
+        assert!(log.wrong_password());
+        let mut log = Log::default();
+        log.push("!!! the build broke".into());
+        log.push("error: builder failed".into());
+        assert_eq!(log.error().as_deref(), Some("error: builder failed"));
+        log.push("!!! disk full".into());
+        assert_eq!(log.error().as_deref(), Some("disk full"));
+    }
+
+    #[test]
+    fn the_log_keeps_its_last_400_lines() {
+        let mut log = Log::default();
+        for i in 0..450 {
+            log.push(format!("line {i}"));
+        }
+        assert_eq!((log.lines.len(), log.lines[0].as_str()), (400, "line 50"));
+    }
+}

@@ -83,6 +83,21 @@ let
       )
     )
     ++ (cfg.settings.layer_rules or [ ]);
+  steamSession = cfg.gaming.steamSession.enable;
+  # Steam's big-screen UI in gamescope (nix/steam-session): a plain fullscreen window, no frame,
+  # no open animation, tearing allowed. First, so `settings.window_rules` can override it.
+  windowRules =
+    lib.optional steamSession {
+      match.app_id = "gamescope";
+      fullscreen = true;
+      border = {
+        width = 0;
+        radius = 0;
+      };
+      no_animations = true;
+      tearing = true;
+    }
+    ++ (cfg.settings.window_rules or [ ]);
   # Included in this order, later wins: what the shell's settings page writes (shell.toml),
   # then yours. The colours are haiiro's and fixed, so nothing is generated from the wallpaper.
   includes =
@@ -101,9 +116,10 @@ let
       }
     ) cfg.settings
     // lib.optionalAttrs (layerRules != [ ]) { layer_rules = layerRules; }
+    // lib.optionalAttrs (windowRules != [ ]) { window_rules = windowRules; }
     // lib.optionalAttrs (includes != [ ]) { include = includes; }
   );
-  dots = "${self}/shell/dots-hyprland/dots/.config";
+  dots = ./dotfiles;
   validated = pkgs.runCommand "hecate-config-validated.toml" { } ''
     ${lib.getExe cfg.package} validate ${configFile}
     cp ${configFile} $out
@@ -114,6 +130,11 @@ in
     (lib.mkRemovedOptionModule [ "wayland" "windowManager" "hecate" "shell" "theming" "borders" ] ''
       The shell no longer colours borders from the wallpaper (matugen is gone): haiiro's frame
       colours are fixed, and `settings.border.color` overrides them.
+    '')
+    (lib.mkRemovedOptionModule [ "wayland" "windowManager" "hecate" "shell" "native" "enable" ] ''
+      The native shell is the only shell now (the QML shell, Quickshell and `nativeShell.panels`
+      are gone), so there is nothing to switch. Remove the option; to run no shell, turn
+      `shell.enable` off.
     '')
   ];
 
@@ -172,8 +193,25 @@ in
       '';
     };
 
+    gaming.steamSession = {
+      enable = lib.mkEnableOption ''
+        `hecate-steam`: Steam's big-screen UI fullscreen in gamescope on the output you are on,
+        started from the launcher ("Steam (gamescope)") or `hecate-steam --run <appid>`. It
+        needs `programs.hecate.gaming.enable` and Steam (`programs.steam.enable`) on the system
+      '';
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam.override {
+          hecate = cfg.package;
+        };
+        defaultText = lib.literalExpression "inputs.hecate.packages.\${system}.hecate-steam";
+        description = "The hecate-steam package.";
+      };
+    };
+
     shell = {
-      enable = lib.mkEnableOption "the bundled desktop shell (end-4's illogical-impulse, end4-pC)";
+      enable = lib.mkEnableOption "the bundled desktop shell (hecate-shell: bar, launcher, panels, lock screen, desktop widgets)";
 
       package = lib.mkOption {
         type = lib.types.package;
@@ -197,6 +235,14 @@ in
         defaultText = lib.literalExpression "shell.package with hecate and extraPackages on PATH";
         description = "The shell package actually installed.";
       };
+
+      portalServices.enable = lib.mkEnableOption ''
+        the shell's panels for the portal services: Crossroads' dialogs (access, open with,
+        shortcuts), the Bluetooth pairing agent, removable drives (auto-mount toast and LUKS
+        prompt), the pad's on-screen keyboard and Wisp's Game Mode overlay. Pair it with
+        `programs.hecate.crossroads.enable`. Off, those panels stay out of the run (Reliquary,
+        Lens and Memento replace what cliphist, wf-recorder and the capture list did, so they
+        always run)'';
 
       keybinds = lib.mkOption {
         type = lib.types.bool;
@@ -284,8 +330,8 @@ in
         );
         default = [ "fuzzel" ];
         description = ''
-          illogical-impulse dotfiles to install into `~/.config`: fuzzel (in haiiro colours, the
-          screen-share picker when the shell is not running) and fish. kitty, foot, GTK and Qt
+          dotfiles (nix/dotfiles) to install into `~/.config`: fuzzel (in haiiro colours) and
+          fish. kitty, foot, GTK and Qt
           get the haiiro templates instead (`theming.apps`, `theming.qt`).
         '';
       };
@@ -297,24 +343,6 @@ in
       {
         xdg.configFile."hecate/config.toml".source = if cfg.validate then validated else configFile;
 
-        # xdg-desktop-portal-wlr asks which output to share through a chooser. Its default looks
-        # for slurp, wofi or bemenu on the PATH of a systemd user service, which has none of
-        # them, so screen sharing failed. Pin a picker instead: the shell's (screens and windows,
-        # with previews) when it runs, else fuzzel (screens only).
-        xdg.configFile."xdg-desktop-portal-wlr/hecate".text =
-          if shellCfg.enable then
-            ''
-              [screencast]
-              chooser_type=simple
-              chooser_cmd=${shellCfg.finalPackage}/bin/hecate-share-picker
-            ''
-          else
-            ''
-              [screencast]
-              chooser_type=dmenu
-              chooser_cmd=${lib.getExe pkgs.fuzzel} --dmenu --prompt "Share which screen? "
-            '';
-
         systemd.user.targets.hecate-session = lib.mkIf cfg.systemd.enable {
           Unit = {
             Description = "hecate compositor session";
@@ -324,6 +352,10 @@ in
           };
         };
       }
+
+      (lib.mkIf steamSession {
+        home.packages = [ cfg.gaming.steamSession.package ];
+      })
 
       (lib.mkIf shellCfg.enable {
         home.packages = [
@@ -345,11 +377,7 @@ in
         ];
         fonts.fontconfig.enable = true;
 
-        # `qs -c end4-pC` (used by the shell itself) finds the config here.
-        xdg.configFile = {
-          "quickshell/end4-pC".source = "${shellCfg.finalPackage}/${shellCfg.finalPackage.config}";
-        }
-        // lib.genAttrs' shellCfg.dotfiles (
+        xdg.configFile = lib.genAttrs' shellCfg.dotfiles (
           name:
           lib.nameValuePair name {
             source = "${dots}/${name}";
@@ -357,15 +385,18 @@ in
           }
         );
 
+        # The shell: one process draws every panel and answers `hecate-shell msg`. It reads
+        # ~/.config/illogical-impulse/config.json.
         systemd.user.services.hecate-shell = {
           Unit = {
-            Description = "hecate desktop shell (end4-pC)";
+            Description = "hecate desktop shell";
             PartOf = [ "graphical-session.target" ];
             After = [ "graphical-session.target" ];
             ConditionEnvironment = "WAYLAND_DISPLAY";
           };
           Service = {
-            ExecStart = lib.getExe shellCfg.finalPackage;
+            ExecStart = "${shellCfg.finalPackage}/bin/hecate-shell";
+            Environment = lib.optional (!shellCfg.portalServices.enable) "HECATE_SHELL_PANELS_OFF=portal,pairing,devices,osk,wisp";
             Restart = "on-failure";
             RestartSec = 1;
           };

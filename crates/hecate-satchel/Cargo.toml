@@ -1,0 +1,61 @@
+[package]
+name = "hecate-satchel"
+description = "Satchel, hecate's file manager: the engine and the model behind the UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Fault points in the engine's file operations, for tests of other crates (the engine's own
+# tests always have them).
+fault-injection = []
+
+[[bin]]
+name = "hecate-satchel"
+path = "src/main.rs"
+
+[dependencies]
+# The app (src/main.rs, ui/, preview/, dnd/): the kit, the embedded editor and viewer, and the
+# data device beside winit (route (b), decided 2026-12-12).
+haiiro-iced = { path = "../haiiro-iced" }
+hecate-scribe = { path = "../hecate-scribe" }
+hecate-scry = { path = "../hecate-scry" }
+hecate-trash = { path = "../hecate-trash" }
+hecate-mpv = { path = "../hecate-mpv" }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+futures = "0.3"
+unicode-width = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Single instance and org.freedesktop.FileManager1 (src/dbus), drives through UDisks2.
+zbus = "5"
+hecate-preview = { path = "../hecate-preview", default-features = false, features = ["mime"] }
+libc = "0.2"
+notify = { version = "8", default-features = false }
+percent-encoding = "2"
+rustix = { version = "1", features = ["fs", "process", "system"] }
+thiserror.workspace = true
+tracing.workspace = true
+hecate-keys = { path = "../hecate-keys" }
+hecate-satchel-helper = { path = "helper" }
+serde.workspace = true
+serde_json.workspace = true
+toml = "0.9"
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+xattr = "1"
+gix = { version = "0.91", default-features = false, features = ["status", "index", "dirwalk", "excludes", "sha1", "revision", "interrupt", "parallel"] }
+sha1 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["aes256", "compress", "bzip2", "deflate", "ppmd"] }
+
+[dev-dependencies]
+tempfile = "3"
+hecate-satchel-helper = { path = "helper", features = ["testing"] }

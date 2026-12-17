@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Steam runs its helpers through `pkexec --disable-internal-agent <helper>`. They are the shims
+# in this directory (nothing here needs root), so run them as the user.
+args=()
+for a in "$@"; do
+    [ "$a" = --disable-internal-agent ] || args+=("$a")
+done
+[ ${#args[@]} -gt 0 ] || exit 1
+# Steam names helpers by absolute SteamOS path; ours are on PATH.
+args[0]=${args[0]##*/}
+exec "${args[@]}"

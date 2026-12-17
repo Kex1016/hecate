@@ -8,22 +8,29 @@ Nix attrsets.
 
 ```
 packages.<system>.default        hecate (compositor + `msg` CLI)
-packages.<system>.hecate-shell   bundled end4-pC shell, wrapped with QuickShell, Qt modules, tools, Python env
+packages.<system>.hecate-shell   the shell (`hecate-shell`), wrapped with the tools it runs and its fonts
+packages.<system>.hecate-shell-native   the native shell binary on its own
+packages.<system>.hecate-ocr     the screen translator's OCR (`hecate-ocr`, PaddleOCR on ONNX Runtime)
+packages.<system>.hecate-ocr-models   the PaddleOCR models it reads with (fixed-output fetches)
+packages.<system>.hecate-memento   Memento, the screen recorder the shell runs (GStreamer, VA-API or x264)
+packages.<system>.hecate-deps, hecate-shell-deps, hecate-ocr-deps, hecate-workspace-deps
+                                 crane's dependency builds: compositor, native shell, OCR, whole workspace
 overlays.default                 pkgs.hecate, pkgs.hecate-shell
 nixosModules.default             programs.hecate
 homeManagerModules.default       wayland.windowManager.hecate
 devShells.<system>.default       rust toolchain, rust-analyzer, deps, wayland-info, foot, xwayland-satellite
-checks.<system>.*                hecate, hecate-shell, clippy, fmt, test, hm (Home Manager build
-                                 with the shell, config validated), keybind-docs, vm, vm-shell
+checks.<system>.*                hecate, hecate-shell, hecate-shell-native, hecate-ocr, clippy, fmt, test, shell-claude-bridge,
+                                 hm (Home Manager build with the shell, config validated), keybind-docs, vm,
+                                 vm-native-shell
 formatter.<system>               nixfmt
 ```
 
 Systems: `x86_64-linux`, `aarch64-linux`.
 
-Inputs: `nixpkgs` (unstable; QuickShell comes from there), `crane` (incremental Rust
-builds, cached deps) and `home-manager` (only for the `hm` and `vm-shell` checks; it follows
-`nixpkgs`). The shell sources aren't inputs: they're vendored under `shell/` (see
-[shell.md](shell.md#repo-layout)). No flake-utils; a small `forAllSystems` helper is enough.
+Inputs: `nixpkgs` (unstable), `crane` (incremental Rust builds, cached deps) and
+`home-manager` (only for the `hm` check; it follows `nixpkgs`). The shell is the
+`hecate-shell` crate in this workspace (see [shell.md](shell.md)). No flake-utils; a small
+`forAllSystems` helper is enough.
 
 ## Package
 
@@ -55,10 +62,12 @@ Does:
 - `services.displayManager.sessionPackages = [ cfg.package ]`
 - `hardware.graphics.enable = true`
 - `security.polkit.enable = true`, `programs.dconf.enable = true`
-- `xdg.portal`: enable, `extraPortals = [ xdg-desktop-portal-wlr xdg-desktop-portal-gtk ]`,
+- `xdg.portal`: enable, `extraPortals = [ hecate-crossroads xdg-desktop-portal-gtk ]`,
   `configPackages = [ cfg.package ]`. The shipped `hecate-portals.conf`:
-  `default=gtk`, `ScreenCast=wlr`, `Screenshot=wlr`,
-  `Secret=gnome-keyring`.
+  `default=hecate;gtk` (Crossroads first: Settings, Inhibit, Notification, AppChooser, Access,
+  GlobalShortcuts, Background, Wallpaper, `ScreenCast` and `Screenshot` through Lens, and
+  `RemoteDesktop`, `InputCapture` and `Clipboard` through hecate's EIS server),
+  `Secret=gnome-keyring`, `Print` and `Email` from GTK.
   (`xdg-desktop-portal-gnome` won't work: it needs Mutter's D-Bus
   screencast API, which niri emulates and we don't.)
 - Optional `programs.hecate.shell.enable`: system-side needs of the
@@ -117,6 +126,12 @@ so `nixos-option` and editor completion work in Nix too.
   Manager module adds them to the shell's font fallbacks.
 - `packages.<system>.hecate-mcp`: the MCP server alone, with `grim` and
   `notify-send` on its `PATH`. See [hecate-mcp.md](hecate-mcp.md).
+- `packages.<system>.hecate-ocr` (from `nix/ocr.nix`): `hecate-ocr [--lang <iso>] [--text]
+  <image|->`, the screen translator's and region tool's OCR. It links nixpkgs' `onnxruntime`
+  (the `ort` crate with `ORT_LIB_LOCATION`, nothing downloaded at build time) and has the
+  models' directory (`hecate-ocr-models`, `nix/ocr-models.nix`: PP-OCRv6 small, and the
+  PP-OCRv5 Korean, Cyrillic, Arabic, Thai and Devanagari recognizers, about 74 MB) baked in;
+  `HECATE_OCR_MODELS` overrides it at run time.
 - `wayland.windowManager.hecate.shell.blobs.resume` (default
   `/run/hecate-greetd/blobs.json`): where the blob background carries on
   from at startup. `null` leaves it out.
@@ -240,22 +255,17 @@ the system (see below).
 
 What `hecate-shell` is (`nix/shell-package.nix`):
 
-- `share/hecate-shell/end4-pC/`: the patched QML tree from `shell/end4-pC`,
-  read-only in the store. The Nix build disables the self-updater.
-- `bin/hecate-shell`: runs `qs -c end4-pC` (the HM module links the config into
-  `~/.config/quickshell`) or `qs -p <store path>`; `bin/hecate-shell-ipc` calls into
-  the running shell. Both go through a wrapper built from
-  dots-hyprland's `sdata/dist-nix/home-manager/quickshell.nix`:
-  `wrapQtAppsHook` with qt5compat, qtdeclarative, qtimageformats,
-  qtmultimedia, qtpositioning, qtquicktimeline, qtsensors, qtsvg,
-  qtvirtualkeyboard, qtwayland, kirigami, syntax-highlighting.
-- Runtime `PATH` from `sdata/deps-info.md` (see `nix/shell-package.nix` for the list as it is): cliphist, wl-clipboard,
-  grim, slurp, wf-recorder, tesseract, translate-shell, jq, curl, wget, bc,
-  brightnessctl, ddcutil, playerctl, cava, pavucontrol-qt, wlsunset,
-  hyprpicker, fuzzel, ydotool, libnotify, xdg-user-dirs, geoclue2 demo
-  agent, plus `hecate` itself for `hecate msg`.
-- Python env from `sdata/uv/requirements.in`, all from nixpkgs, behind a small
-  `bin/activate` so the shell's `$ILLOGICAL_IMPULSE_VIRTUAL_ENV` scripts work unchanged.
+- `bin/hecate-shell`: the native shell (`crates/hecate-shell`, built by
+  `nix/shell-native.nix` from its own crane dependency build, so the compositor never waits
+  for iced and wgpu), wrapped with the commands it runs on its `PATH` and
+  `HAIIRO_FONTS_DIR`. `hecate-shell msg <target> <function>` calls it.
+- `share/hecate-shell/scripts`: the scripts it runs (`crates/hecate-shell/scripts`), also
+  `passthru.scripts`.
+- Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
+  text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
+  pavucontrol, ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard, cliphist,
+  fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset, cava,
+  icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into
   `home.packages` (and system-wide with the NixOS module's `fonts.enable`) for every other
   program.
@@ -264,9 +274,9 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 
 What the HM module does with it:
 
-- `systemd.user.services.hecate-shell`: `ExecStart=hecate-shell`,
-  `WantedBy=hecate-session.target`, `PartOf=graphical-session.target` (so it stops when
-  hecate exits), restart on failure.
+- `systemd.user.services.hecate-shell` (`ExecStart=hecate-shell`),
+  `WantedBy=hecate-session.target`, `PartOf=graphical-session.target` (so it stops when hecate
+  exits), restarted on failure. One process draws every panel.
 - Adds the shell keybind profile to the generated hecate config (your own
   `settings.binds` still win).
 - Adds `include = [ "shell.toml" ]` so the shell's settings UI can write
@@ -276,9 +286,11 @@ What the HM module does with it:
   (see Fixed haiiro templates).
 - Leaves mutable shell state alone: `~/.config/illogical-impulse/`
   (`config.json`, written by the settings UI), `~/.local/state/quickshell`,
-  `~/.cache/quickshell`.
-- Needs from the NixOS side: PAM entry for the QuickShell lock screen
-  (`security.pam.services.quickshell`), `services.geoclue2`, `hardware.i2c` for
+  `~/.cache/quickshell`. The directory names are the old shell's, kept so settings and state
+  carry over.
+- Needs from the NixOS side: PAM entries for the lock screen
+  (`security.pam.services.hecate-shell`, and `hecate-shell-fingerprint` with fprintd),
+  `services.geoclue2`, `hardware.i2c` for
   ddcutil, `services.upower`, `networking.networkmanager`, `hardware.bluetooth`,
   ydotool and gnome-keyring. The NixOS module's `programs.hecate.shell.enable` turns
   these on (as defaults you can override).
@@ -306,3 +318,7 @@ socket, run `wayland-info` and assert the expected globals are present,
 `hecate msg outputs`, start an X11 client to exercise satellite, start
 `hecate-shell`, check its bar's layer surface exists (`hecate msg -j
 layers`), take a screenshot with `grim`.
+
+`vm-native-shell` (`nix/tests/vm-native-shell.nix`) is the shell's own end-to-end test: the
+packaged shell on a headless hecate in a VM, every panel opened, driven and screenshotted. See
+[shell.md](shell.md#running-and-testing).

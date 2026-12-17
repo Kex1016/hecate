@@ -2,6 +2,8 @@
 
 pub mod gestures;
 pub mod grabs;
+pub mod pointer_lock;
+pub mod shortcuts;
 pub mod tablet;
 pub mod touch;
 
@@ -123,6 +125,14 @@ enum KeyResult {
     CancelPick,
     /// A press while the overview is open: its key, modifiers and typed character.
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
+    /// A press that drives the open Alt+Tab switcher.
+    AltTab(crate::alttab::Key),
+    /// A press of a client's shortcut (index into the registered list).
+    ShortcutDown(usize),
+    /// The release of a key whose press was a client's shortcut.
+    ShortcutUp,
+    /// The release chord while RemoteDesktop sessions run: take the input back.
+    TakeBack,
 }
 
 impl State {
@@ -131,6 +141,26 @@ impl State {
         if let Some(origin) = self.classify_wake_input(&event) {
             self.on_user_input(origin);
         }
+        let mut seen = crate::ipc::activity::Seen::of(&event);
+        // Like `key_stream`: a key typed on the lock screen or into an exclusive-keyboard
+        // layer surface (the polkit dialog) may be a password, and even a content-free
+        // activity event would give away its timing. Decided before the key is handled, so
+        // the Enter that unlocks or closes the dialog stays quiet too.
+        if seen.is_some_and(|s| self.activity_is_private(s)) {
+            seen = None;
+        }
+        // InputCapture: while an app has the input, it goes there and nowhere else
+        if self.hecate.remote.capturing() && self.capture_input(&event) {
+            return;
+        }
+        let before = self.hecate.pointer_location;
+        self.dispatch_input_event(event);
+        if let Some(seen) = seen {
+            self.note_input_activity(seen, before);
+        }
+    }
+
+    fn dispatch_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
             InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),
@@ -267,7 +297,7 @@ impl State {
         }
     }
 
-    fn modifiers_now(&self) -> Modifiers {
+    pub(crate) fn modifiers_now(&self) -> Modifiers {
         let kb = self.hecate.seat.get_keyboard().unwrap();
         Modifiers::from_xkb(&kb.modifier_state())
     }
@@ -298,19 +328,55 @@ impl State {
         let raw_code = keycode.raw();
         let inhibited = self.shortcuts_inhibited();
         let locked = self.hecate.wm.is_locked();
+        // What is typed on the lock screen or into an exclusive-keyboard layer surface (the
+        // polkit dialog) is a password: `hecate msg keys` gets nothing for it.
+        // A key pressed then stays private until its release, which can come after the unlock
+        // or after the dialog closed (R4 #18: the password's last key and Enter).
+        let held_private = !pressed && self.hecate.private_keys.contains(&raw_code);
+        let private = locked || self.keyboard_on_exclusive_layer() || held_private;
+        if pressed && private {
+            self.hecate.private_keys.push(raw_code);
+        } else if !pressed {
+            self.hecate.private_keys.retain(|k| *k != raw_code);
+        }
         let keybinds_enabled = self.hecate.keybinds_enabled;
         let mod_key = self.hecate.mod_key;
         let binds = self.hecate.binds.clone();
         let was_suppressed = self.hecate.suppressed_keys.contains(&raw_code);
         let pending_tap = self.hecate.pending_mod_tap.take();
+        // The pointer-lock release: ahead of every bind, but only while a lock is active, so
+        // its keys (Mod+Escape) keep their bind the rest of the time. Works while a game
+        // inhibits shortcuts, since that is when it's needed.
+        // RemoteDesktop: the same chord ends every remote session, ahead of everything else
+        let take_back_combo = if !locked && self.hecate.remote.has_desktop() {
+            self.remote_release_combo()
+        } else {
+            None
+        };
+        let release_combo = if locked || !self.pointer_constraint_active() {
+            None
+        } else {
+            self.release_pointer_lock_combo()
+        };
 
         let picking = self.has_pending_pick();
         // Not while a layer surface has the keyboard to itself: what is typed into a polkit
         // prompt is that prompt's alone, even before the overview has closed for it.
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
+        let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
+        // Client shortcuts: only while nothing private, modal or inhibiting has the keys.
+        let shortcuts = self.hecate.ipc.as_ref().map(|s| &s.shortcuts);
+        let shortcut_held = !pressed && shortcuts.is_some_and(|s| s.is_held(raw_code));
+        let shortcuts_live = pressed
+            && !private
+            && !overview
+            && !alt_tab
+            && keybinds_enabled
+            && !inhibited
+            && shortcuts.is_some_and(|s| !s.is_empty());
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
-        let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |_, mods, handle| {
+        let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |st, mods, handle| {
             let modifiers = Modifiers::from_xkb(mods);
             {
                 let sym = handle
@@ -334,6 +400,11 @@ impl State {
                     bind: combo.to_string(),
                     fired: None,
                 });
+            }
+            if shortcut_held {
+                // Its press went to a client's shortcut: so does its release, whatever the
+                // modifiers are now.
+                return FilterResult::Intercept(KeyResult::ShortcutUp);
             }
             if picking {
                 if pressed && handle.modified_sym() == smithay::input::keyboard::Keysym::Escape {
@@ -386,6 +457,30 @@ impl State {
                 return FilterResult::Intercept(KeyResult::Vt(vt));
             }
 
+            if let Some(c) = &take_back_combo
+                && c.trigger == Trigger::Keysym(sym)
+                && c.modifiers.resolve(mod_key) == modifiers
+            {
+                return FilterResult::Intercept(KeyResult::TakeBack);
+            }
+
+            if let Some(c) = &release_combo
+                && c.trigger == Trigger::Keysym(sym)
+                && c.modifiers.resolve(mod_key) == modifiers
+            {
+                return FilterResult::Intercept(KeyResult::Bind(
+                    BindValue {
+                        action: Some(Action::ReleasePointerLock),
+                        ..Default::default()
+                    },
+                    true,
+                ));
+            }
+
+            if alt_tab && let Some(k) = crate::alttab::key_for(handle.modified_sym(), modifiers) {
+                return FilterResult::Intercept(KeyResult::AltTab(k));
+            }
+
             for b in &binds {
                 if b.combo.trigger != Trigger::Keysym(sym) {
                     continue;
@@ -422,6 +517,15 @@ impl State {
                 }
                 return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), true));
             }
+            if shortcuts_live
+                && let Some(idx) = st
+                    .hecate
+                    .ipc
+                    .as_ref()
+                    .and_then(|s| s.shortcuts.find(sym, modifiers, mod_key))
+            {
+                return FilterResult::Intercept(KeyResult::ShortcutDown(idx));
+            }
             if overview {
                 let modified = handle.modified_sym();
                 return FilterResult::Intercept(KeyResult::Overview(
@@ -447,7 +551,7 @@ impl State {
             }
         };
 
-        if let Some(mut report) = key_report {
+        if let Some(mut report) = key_report.filter(|_| !private) {
             if let Some(KeyResult::Bind(value, _)) = &result {
                 report.fired = value
                     .action
@@ -509,6 +613,39 @@ impl State {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.overview_key(sym, mods, text);
             }
+            Some(KeyResult::AltTab(k)) => {
+                // Its release is swallowed too.
+                self.hecate.suppressed_keys.push(raw_code);
+                self.alt_tab_key(k);
+            }
+            Some(KeyResult::ShortcutDown(idx)) => {
+                self.hecate.pending_mod_tap = None;
+                let time = time.micros() / 1000;
+                let sent = self
+                    .hecate
+                    .ipc
+                    .as_mut()
+                    .and_then(|s| s.shortcuts.press(idx, raw_code, time));
+                if let Some((to, event)) = sent {
+                    self.ipc_send_to(to, &event);
+                }
+            }
+            Some(KeyResult::ShortcutUp) => {
+                let time = time.micros() / 1000;
+                let sent = self
+                    .hecate
+                    .ipc
+                    .as_mut()
+                    .and_then(|s| s.shortcuts.release_key(raw_code, time));
+                if let Some((to, event)) = sent {
+                    self.ipc_send_to(to, &event);
+                }
+            }
+            Some(KeyResult::TakeBack) => {
+                self.hecate.suppressed_keys.push(raw_code);
+                self.hecate.pending_mod_tap = None;
+                self.remote_take_back();
+            }
             Some(KeyResult::CancelPick) => {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.finish_picks(true);
@@ -532,6 +669,11 @@ impl State {
         {
             let (_, action) = self.hecate.transparent_holds.remove(pos);
             self.do_action(action, None);
+        }
+
+        // The modifiers that opened the Alt+Tab switcher are up: switch.
+        if !pressed {
+            self.alt_tab_check_hold();
         }
     }
 
@@ -627,7 +769,7 @@ impl State {
         out
     }
 
-    fn clamp_to_outputs(
+    pub(crate) fn clamp_to_outputs(
         &self,
         old: Point<f64, Logical>,
         mut new: Point<f64, Logical>,
@@ -648,6 +790,20 @@ impl State {
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+        // an InputCapture barrier: this motion starts the capture instead
+        if self.capture_check(event.delta()) {
+            return;
+        }
+        self.pointer_motion(event.delta(), event.delta_unaccel(), Event::time(&event));
+    }
+
+    /// Relative pointer motion, from any input backend.
+    pub fn pointer_motion(
+        &mut self,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        time: smithay::backend::input::InputTime,
+    ) {
         if self.hecate.wm.outputs().next().is_none() {
             return;
         }
@@ -657,7 +813,7 @@ impl State {
 
         // The overview takes the pointer: no constraints, no client focus.
         if self.hecate.overview.open {
-            let new_pos = self.clamp_to_outputs(pos, pos + event.delta());
+            let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
             return;
         }
@@ -691,9 +847,9 @@ impl State {
             });
         }
         let rel = RelativeMotionEvent {
-            delta: event.delta(),
-            delta_unaccel: event.delta_unaccel(),
-            time: event.time(),
+            delta,
+            delta_unaccel,
+            time,
         };
         if locked {
             pointer.relative_motion(self, focus.clone(), &rel);
@@ -701,7 +857,7 @@ impl State {
             return;
         }
 
-        let new_pos = self.clamp_to_outputs(pos, pos + event.delta());
+        let new_pos = self.clamp_to_outputs(pos, pos + delta);
         let under = self.contents_under(new_pos);
 
         if let Some((surface, origin, region)) = confined {
@@ -722,7 +878,7 @@ impl State {
             &MotionEvent {
                 location: new_pos,
                 serial,
-                time: event.time(),
+                time,
             },
         );
         pointer.relative_motion(self, under.surface, &rel);
@@ -801,6 +957,9 @@ impl State {
         let Some(focus) = pointer.current_focus() else {
             return;
         };
+        if !self.constraint_allowed(&focus) {
+            return;
+        }
         let pos = pointer.current_location();
         let origin = self.contents_under(pos).surface.map(|(_, o)| o);
         with_pointer_constraint(&focus, &pointer, |c| {
@@ -857,9 +1016,17 @@ impl State {
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+        self.pointer_button(event.button_code(), event.state(), Event::time(&event));
+    }
+
+    /// A pointer button, from any input backend.
+    pub fn pointer_button(
+        &mut self,
+        button: u32,
+        state: ButtonState,
+        time: smithay::backend::input::InputTime,
+    ) {
         let serial = SERIAL_COUNTER.next_serial();
-        let button = event.button_code();
-        let state = event.state();
         let pointer = self.hecate.seat.get_pointer().unwrap();
 
         if state == ButtonState::Pressed && self.has_pending_pick() {
@@ -870,6 +1037,15 @@ impl State {
 
         if self.overview_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
+        }
+        if self.alt_tab_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
+
+        // A click in a window whose lock was released hands the lock back.
+        if state == ButtonState::Pressed && self.hecate.pointer_lock_released.is_some() {
+            let under = self.contents_under(pointer.current_location());
+            self.rearm_pointer_lock(under.surface.as_ref().map(|(s, _)| s));
         }
 
         if state == ButtonState::Pressed && self.hecate.focus_grab_state.is_active() {
@@ -939,7 +1115,7 @@ impl State {
                     button,
                     state,
                     serial,
-                    time: event.time(),
+                    time,
                 },
             );
             pointer.frame(self);
@@ -952,7 +1128,7 @@ impl State {
                 button,
                 state,
                 serial,
-                time: event.time(),
+                time,
             },
         );
         pointer.frame(self);

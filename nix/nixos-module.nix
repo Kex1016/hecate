@@ -10,6 +10,16 @@ let
   cfg = config.programs.hecate;
 in
 {
+  # Steam's gamepad UI in gamescope (G9) and Decky Loader for it (programs.hecate.gaming.decky).
+  imports = [
+    (import ./steam-session/nixos.nix self)
+    ./decky/module.nix
+    # Scribe and its save-as-root helper (programs.hecate.scribe).
+    (import ./scribe-module.nix self)
+    # Wisp and its privileged helper (programs.hecate.wisp).
+    (import ./wisp-module.nix self)
+  ];
+
   options.programs.hecate = {
     enable = lib.mkEnableOption "the hecate Wayland compositor";
 
@@ -37,6 +47,41 @@ in
         program can use the shell's faces.
       '';
     };
+
+    distroLogo = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = lib.literalExpression "./my-distro-logo.png";
+      description = ''
+        The logo of the distribution hecate runs on, as a PNG drawn at 1x on a pixel grid (the
+        shell scales it by whole multiples only). Installed as /etc/hecate/distro-logo.png: the
+        bundled shell shows it at the head of Settings › about, in place of hecate's moon, and
+        bottom left on the login screen. Unset, the shell shows only hecate's own mark.
+      '';
+    };
+
+    satchel = {
+      enable = lib.mkEnableOption ''
+        Satchel, the file manager, with its admin helper (copy into, rename, delete, chmod and
+        chown root's files after a polkit password prompt)
+      '';
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-satchel;
+        defaultText = lib.literalExpression "inputs.hecate.packages.\${system}.hecate-satchel";
+        description = "The Satchel package.";
+      };
+      fileManager1 = lib.mkEnableOption ''
+        Satchel as the session's org.freedesktop.FileManager1 when no file manager runs ("show
+        in folder" in browsers, Steam's "browse local files"). Leave off while another file
+        manager that ships its own activation file (Dolphin) is installed: two clash
+      '';
+    };
+
+    crossroads.enable = lib.mkEnableOption ''
+      Crossroads, hecate's xdg-desktop-portal backend (file chooser through Satchel, screen
+      cast and screenshots through Lens, settings, shortcuts, remote input). Off, portals stay
+      as before: GTK, and wlr for screens'';
 
     shell.enable = lib.mkEnableOption ''
       the system services the bundled shell relies on (lock screen PAM, geoclue, upower,
@@ -66,13 +111,46 @@ in
 
         xdg.portal = {
           enable = lib.mkDefault true;
-          extraPortals = [
-            pkgs.xdg-desktop-portal-wlr
-            pkgs.xdg-desktop-portal-gtk
+          extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+          # the package's own file is not at the portal path (nix/package.nix): this picks one
+          configPackages = [
+            (pkgs.runCommand "hecate-portals" { } ''
+              install -Dm644 ${cfg.package}/share/hecate/hecate-portals-${
+                if cfg.crossroads.enable then "crossroads" else "gtk"
+              }.conf \
+                $out/share/xdg-desktop-portal/hecate-portals.conf
+            '')
           ];
-          configPackages = [ cfg.package ];
         };
       }
+
+      (lib.mkIf cfg.crossroads.enable {
+        xdg.portal = {
+          # Crossroads (resources/hecate-portals-crossroads.conf says what it answers)
+          extraPortals = [ self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-crossroads ];
+        };
+      })
+
+      (lib.mkIf cfg.satchel.enable {
+        environment.systemPackages = [ cfg.satchel.package ];
+        # the helper's system bus service and policy, its unit, and (through the system
+        # profile) its polkit actions
+        services.dbus.packages = [
+          cfg.satchel.package
+        ]
+        ++ lib.optional cfg.satchel.fileManager1 (
+          pkgs.runCommand "hecate-satchel-filemanager1" { } ''
+            mkdir -p $out/share/dbus-1/services
+            ln -s ${cfg.satchel.package}/share/hecate-satchel/dbus-1/services/org.freedesktop.FileManager1.service \
+              $out/share/dbus-1/services/
+          ''
+        );
+        systemd.packages = [ cfg.satchel.package ];
+      })
+
+      (lib.mkIf (cfg.distroLogo != null) {
+        environment.etc."hecate/distro-logo.png".source = cfg.distroLogo;
+      })
 
       (lib.mkIf cfg.fonts.enable {
         fonts.packages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.haiiro-fonts ];
@@ -80,8 +158,15 @@ in
       })
 
       (lib.mkIf cfg.shell.enable {
-        # QuickShell's lock screen authenticates through PAM.
-        security.pam.services.quickshell = { };
+        # The lock screen (hecate-shell's `lock` panel): passwords here, fingerprints in
+        # a conversation of their own below, so no fingerprint step blocks the password prompt.
+        security.pam.services.hecate-shell.fprintAuth = false;
+        security.pam.services.hecate-shell-fingerprint = lib.mkIf config.services.fprintd.enable {
+          text = ''
+            auth sufficient ${config.services.fprintd.package}/lib/security/pam_fprintd.so
+            auth required pam_deny.so
+          '';
+        };
         services.geoclue2.enable = lib.mkDefault true;
         services.upower.enable = lib.mkDefault true;
         networking.networkmanager.enable = lib.mkDefault true;
