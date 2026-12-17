@@ -104,6 +104,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
 | `Mod+Ctrl+T` / `Mod+Ctrl+Alt+T` | `shell:wallpaperSelectorToggle` / `wallpaperSelectorRandom` |
 | `Mod+Escape`                 | `shell:settingsToggle` (the settings dashboard); while a game locks the pointer, hecate takes it first to release the lock (`gaming.release_pointer_lock`); while a remote program has the keyboard and pointer (RemoteDesktop, InputCapture), it takes them back |
+| `Mod+T`                      | `shell:tailscaleToggle` (Ley's VPN page: Tailscale machines, exit node, `s` ssh) |
 | `Mod+L`                      | lock (`hecate-shell msg lock activate`; works while locked) |
 | `Mod+F` / `Mod+D`            | `toggle_fullscreen` / `toggle_maximize` (see conflicts) |
 | `Mod+Shift+S`, `Print`       | `shell:regionScreenshot`                |
@@ -119,7 +120,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Shift+N` / `B` / `P` / `M` | media next / previous / play-pause / mute |
 | `Mod+Alt+M`                  | mic mute                                |
 
-end-4's app launchers (`Mod+T`, `Mod+E`, `Mod+X`, `Mod+I`, ...)
+end-4's app launchers (`Mod+E`, `Mod+X`, `Mod+I`, ...)
 are left out of the shell profile; apps are personal.
 
 Not bound, because the shell has no such shortcut: `Mod+Tab` (the workspace
@@ -168,7 +169,7 @@ Resolution in the last column, **agreed in round 3**.
 | `Mod+S` | | Hyprland scratchpad | `hyprcap` screenshot | **personal**: map to `shell:regionScreenshot` (no scratchpad in hecate) |
 | `Mod+B` | | left sidebar (alias) | browser | **personal** (drop the alias, `Mod+A` remains) |
 | `Mod+X` | | text editor | session menu | **personal**: `shell:sessionToggle` |
-| `Mod+T` | | terminal | file manager | **personal** |
+| `Mod+T` | | terminal | file manager | **shell** (Tailscale, Ley's VPN page); a personal bind still wins |
 | `Mod+E` | | file manager | editor (codium) | **personal** |
 | `Mod+I` | workspace prev | settings app | | **base** (`Mod+I` workspace prev); settings via `Mod+Escape` |
 | `Mod+C` | center window | VS Code | | **base** (your editor is on `Mod+E`) |
@@ -179,7 +180,7 @@ Resolution in the last column, **agreed in round 3**.
 | bind | action |
 | ---- | ------ |
 | `Mod+Return` | `spawn kitty` |
-| `Mod+T` / `Mod+B` / `Mod+E` | `nautilus` / `zen-beta` / `codium` |
+| `Mod+B` / `Mod+E` | `zen-beta` / `codium` |
 | `Mod+S` | `shell:regionScreenshot` |
 | `Mod+X` | `shell:sessionToggle` |
 | `Mod+Backspace` | `loginctl lock-session` |

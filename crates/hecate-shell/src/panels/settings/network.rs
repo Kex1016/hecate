@@ -211,6 +211,8 @@ pub struct Ley {
     pub shown: Option<LeyPage>,
     /// The shell is in pad mode: text fields open the on-screen keyboard.
     pub pad_mode: bool,
+    /// `apps.terminal`, for `ssh` on a Tailscale machine.
+    pub terminal: String,
 }
 
 impl Default for Ley {
@@ -232,6 +234,7 @@ impl Default for Ley {
             menu: None,
             shown: None,
             pad_mode: false,
+            terminal: String::new(),
         }
     }
 }
@@ -527,6 +530,7 @@ impl Ley {
                     act('l', "lan access"),
                     act('y', "copy address"),
                     act('Y', "copy name"),
+                    act('s', "ssh"),
                     act('i', "import"),
                     act('a', "new wireguard"),
                     act('e', "edit"),
@@ -921,6 +925,24 @@ impl Ley {
 
     // ── vpn ──────────────────────────────────────────────────────────────────────────
 
+    /// Where `s` connects for a Tailscale machine: its MagicDNS name (else its host name), or
+    /// why it can't (this machine, offline). Tailscale SSH and the tailnet policy decide the
+    /// rest; a refusal shows in the terminal.
+    pub fn ssh_target(&self, p: &tailscale::Peer) -> Result<String, String> {
+        if self.ts.me.as_ref().is_some_and(|me| me.id == p.id) {
+            return Err("that's this machine".into());
+        }
+        if !p.online {
+            return Err(format!("{} is offline", p.name));
+        }
+        let host = p.dns_name.trim_end_matches('.');
+        Ok(if host.is_empty() {
+            p.name.clone()
+        } else {
+            host.to_owned()
+        })
+    }
+
     fn vpn_act(&mut self, c: char) -> Task<LeyMsg> {
         let row = self.row(LeyPage::Vpn);
         let peers: Vec<tailscale::Peer> = if self.ts_shown() {
@@ -974,6 +996,20 @@ impl Ley {
                         crate::panels::common::copy_text(&what);
                         self.say(format!("copied {what}"), Ink::Foam);
                     }
+                }
+                Task::none()
+            }
+            's' => {
+                match peer.as_ref().map(|p| self.ssh_target(p)) {
+                    Some(Ok(host)) => {
+                        super::about::open_terminal(
+                            &self.terminal,
+                            &format!("exec ssh {}", crate::panels::launcher::apps::quote(&host)),
+                        );
+                        self.say(format!("ssh {host}"), Ink::Foam);
+                    }
+                    Some(Err(why)) => self.say(why, Ink::Gold),
+                    None => {}
                 }
                 Task::none()
             }
@@ -3029,6 +3065,37 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_goes_to_the_magicdns_name_of_another_online_machine() {
+        let peer = |id: &str, name: &str, dns: &str, online: bool| tailscale::Peer {
+            id: id.into(),
+            name: name.into(),
+            dns_name: dns.into(),
+            online,
+            ..Default::default()
+        };
+        let ley = Ley {
+            ts: Arc::new(tailscale::State {
+                me: Some(peer("n1", "laptop", "laptop.tail1.ts.net.", true)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            ley.ssh_target(&peer("n2", "universe", "universe.tail1.ts.net.", true)),
+            Ok("universe.tail1.ts.net".into())
+        );
+        assert_eq!(ley.ssh_target(&peer("n3", "nas", "", true)), Ok("nas".into()));
+        assert!(
+            ley.ssh_target(&peer("n2", "universe", "universe.tail1.ts.net.", false))
+                .is_err()
+        );
+        assert!(
+            ley.ssh_target(&peer("n1", "laptop", "laptop.tail1.ts.net.", true))
+                .is_err()
+        );
+    }
 
     #[test]
     fn bands_and_channels() {
