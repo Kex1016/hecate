@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Mod+T` opens the shell's settings on Ley's VPN page (Tailscale), and closes it there; `s` on a
+  tailnet machine's row opens `ssh <its MagicDNS name>` in the terminal.
+- A virtual output is no monitor for output profiles: adding one for a stream no longer puts
+  another profile in force under the monitors, and `output-profiles save` leaves it out.
+- `notify_activity` (the shell's pad) no longer lights the monitors while a virtual output added
+  with every monitor off is streaming; the pad may be the stream's own.
 - haiiro templates for zellij (`nix/haiiro/zellij/haiiro.kdl`: the themes `haiiro` and
   `haiiro-legacy`) and starship (`nix/haiiro/starship/starship.nix`: the `@ ~/path » ` prompt
   line). The module doesn't install them; see `docs/nix.md`.
