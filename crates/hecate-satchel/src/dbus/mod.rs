@@ -126,6 +126,16 @@ trait Running {
 
 /// Hands `start` to a running Satchel: `Ok(true)` when one took it (this process can exit).
 /// Never starts one through D-Bus activation: only a name that has an owner counts.
+/// Whether another Satchel owns the name (and so the session and FileManager1).
+pub fn running() -> bool {
+    (|| -> zbus::Result<bool> {
+        let conn = Connection::session()?;
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+        Ok(dbus.name_has_owner(NAME.try_into()?)?)
+    })()
+    .unwrap_or(false)
+}
+
 pub fn hand_over(start: &Start) -> zbus::Result<bool> {
     use std::os::unix::ffi::OsStrExt;
     let conn = Connection::session()?;
