@@ -175,11 +175,18 @@ impl State {
     /// Resets ext-idle-notify's timers, so the shell's idle service starts over (lock, screen
     /// off, suspend), and turns outputs that `power_off_outputs` turned off back on, as any
     /// input does. While locked it wakes the screens and does nothing else.
+    ///
+    /// Except while a virtual output added with every monitor off is streaming (remote play):
+    /// the shell can't always tell the stream's own pad (Sunshine's uinput one, or Steam's
+    /// copy of it) from one at the desk, and a wake would light the monitors and end the
+    /// stream (`on_user_input` removes those outputs). A key or a click at the desk still does.
     pub fn notify_activity(&mut self) {
         self.hecate.idle_notifier_state.notify_activity(&self.hecate.seat);
+        if self.hecate.virtual_outputs.iter().any(|v| v.added_dark) {
+            return;
+        }
         if self.hecate.wake_outputs_on_input {
-            self.hecate.wake_outputs_on_input = false;
-            self.backend.set_outputs_powered(&mut self.hecate, true);
+            self.on_user_input(crate::input::InputOrigin::Physical);
             self.hecate.queue_redraw_all();
         }
     }

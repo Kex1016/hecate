@@ -92,14 +92,16 @@ Actions the shell needs that aren't window management (all go through
 `{"action": ...}` like everything else): `switch_keyboard_layout
 next|prev|<index>`, `set_cursor_theme <name> <size>` (re-exports
 `XCURSOR_*` and updates the default cursor), `power_off_outputs` /
-`power_on_outputs` (same effect as wlr-output-power; after `power_off_outputs`, physical input powers the outputs on again: a key, button, touch or wheel, a touchpad gesture starting (a finger resting counts), a pen coming into proximity, or 10 units of pointer motion within a second from one device (|dx| + |dy| of libinput's unaccelerated deltas, which for a mouse are its raw counts, the units cakeos-remote-root counts too; gamepads, which libinput doesn't handle, are the one source only that watcher sees). Devices under `/sys/devices/virtual/input/` (uinput) never wake them, and a device whose path can't be resolved counts as physical. A wake also removes the virtual outputs that were added while every monitor was off, which puts their windows back; one added with a monitor on stays), `focus_output
+`power_on_outputs` (same effect as wlr-output-power; after `power_off_outputs`, physical input powers the outputs on again: a key, button, touch or wheel, a touchpad gesture starting (a finger resting counts), a pen coming into proximity, or 10 units of pointer motion within a second from one device (|dx| + |dy| of libinput's unaccelerated deltas, which for a mouse are its raw counts, the units cakeos-remote-root counts too; gamepads, which libinput doesn't handle, count through `notify_activity` below). Devices under `/sys/devices/virtual/input/` (uinput) never wake them, and a device whose path can't be resolved counts as physical. A wake also removes the virtual outputs that were added while every monitor was off, which puts their windows back; one added with a monitor on stays), `focus_output
 <name>`, `move_cursor <x> <y>`, `release_pointer_lock` (frees the pointer
 from the lock or confinement of the window under it until the next click
 there; `gaming.release_pointer_lock`, Mod+Escape, does the same),
 `notify_activity` (counts as user activity for input hecate doesn't see,
 the shell's pad service sends it at most once a second while a pad is used:
 ext-idle-notify's timers start over and outputs `power_off_outputs` turned
-off come back on; it never unlocks anything).
+off come back on, unless a virtual output added while every monitor was
+off is streaming: a pad the shell sees may be the stream's own, so it
+never ends the stream; it never unlocks anything).
 
 `{"window": ...}` and `"gaming"` also give each window's `frame_rate`: the
 buffers its main surface committed over the last second (a game's frame

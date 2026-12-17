@@ -355,9 +355,13 @@ impl State {
         if self.hecate.output_profiles.heads_serial == Some(serial) {
             return;
         }
+        // Monitors only: a virtual output (a stream) is no monitor, and counting it would
+        // put another profile in force under the physical monitors while it streams.
+        let virtuals = &self.hecate.virtual_outputs;
         let heads: Vec<_> = ps
             .heads()
             .iter()
+            .filter(|h| !virtuals.has_name(&h.name))
             .map(|h| (h.name.clone(), h.make.clone(), h.model.clone(), h.serial.clone()))
             .collect();
         self.hecate.output_profiles.heads_serial = Some(serial);
@@ -415,7 +419,8 @@ impl State {
                 if self.hecate.output_profiles.path.is_none() {
                     return Reply::error("the output state file is off (output_state.enable)");
                 }
-                let heads = self.backend.heads(&self.hecate);
+                let mut heads = self.backend.heads(&self.hecate);
+                heads.retain(|h| !self.hecate.virtual_outputs.has_name(&h.name));
                 if heads.is_empty() {
                     return Reply::error("no monitors connected");
                 }

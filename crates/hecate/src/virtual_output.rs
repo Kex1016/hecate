@@ -95,6 +95,11 @@ impl VirtualOutputs {
         self.list.iter_mut().find(|v| v.output.name() == name)
     }
 
+    /// Whether a virtual output has this name (a wlr-output-management head's name).
+    pub fn has_name(&self, name: &str) -> bool {
+        self.list.iter().any(|v| v.output.name() == name)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &VirtualOutput> {
         self.list.iter()
     }

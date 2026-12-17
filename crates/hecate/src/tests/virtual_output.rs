@@ -1828,3 +1828,25 @@ fn new_stream_keeps_parked_homes() {
     ok(f.hecate().ipc_request(remove("stream", false)));
     assert_eq!(spot(&mut f, &w1), before);
 }
+
+/// The shell's pad activity (`notify_activity`) never ends a stream: the pad may be the
+/// stream's own. Without a stream it wakes the monitors as before.
+#[test]
+fn notify_activity_keeps_a_dark_stream() {
+    let mut f = manual();
+    let monitor = f.add_output("headless-1", (1920, 1080));
+    f.hecate().do_action(Action::PowerOffOutputs, None);
+    f.hecate()
+        .virtual_output_add("stream", 1280, 720, 60_000)
+        .unwrap();
+    assert!(f.hecate().hecate.virtual_outputs.iter().any(|v| v.added_dark));
+
+    f.hecate().do_action(Action::NotifyActivity, None);
+    assert!(f.hecate().hecate.output_state[&monitor].powered_off);
+    assert!(f.hecate().hecate.virtual_outputs.has_name("stream"));
+    assert!(f.hecate().hecate.wake_outputs_on_input);
+
+    assert!(f.hecate().virtual_output_remove("stream"));
+    f.hecate().do_action(Action::NotifyActivity, None);
+    assert!(!f.hecate().hecate.output_state[&monitor].powered_off);
+}
