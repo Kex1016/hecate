@@ -1,27 +1,32 @@
-//! The dashboard's home page (`DashHome.qml` and its tiles): the host name as a display title,
-//! the narrator's line, the clock, then the stat panel: system, resources, network and weather
-//! on top; now playing, the month, todo and updates under them.
+//! The dashboard's home page, in blocks: the host name as a display title with the narrator's
+//! line and the clock above four columns of filled blocks (surface, hard base shadow, no
+//! outline), each labelled with the command that would print it. `» fastfetch` carries the
+//! system's marks: the distribution's logo beside hecate's moon, or the moon alone.
 //!
 //! Resources and network are read from `/proc` and `/sys` once a second while the page is
-//! shown. The month and the todo list are the QML services' own files. The weather tile has no
-//! service behind it yet (the weather fetch is still QML's).
+//! shown. The month and the todo list are the QML services' own files. The weather is the
+//! widgets' fetch, behind the same switch (`bar.weather.enable` and a city).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use haiiro_iced::iced;
-use haiiro_iced::shell::{Day, calendar, heading};
-use haiiro_iced::slider::{Job, progress};
+use haiiro_iced::pixel;
+use haiiro_iced::shell::{Day, calendar};
+use haiiro_iced::text::{display, rich_role, seg};
 use haiiro_iced::tokens::{CH, Role};
-use haiiro_iced::{Ink, InkButton, Toggle, caption, deco, draw, text};
-use iced::widget::{Column, Row, Space, column, container, mouse_area, row};
-use iced::{Alignment, Element, Length, Padding};
+use haiiro_iced::{Ink, InkButton, deco, draw, free, text};
+use iced::widget::{Column, Space, column, container, mouse_area, row};
+use iced::{Alignment, Element, Length, Padding, Rectangle};
 use serde_json::Value;
 
 use super::{Message, Settings, calendars};
 use crate::core::panel::Ctx;
 use crate::panels::bar::fmt::{self, Now};
 use crate::panels::bar::resources;
-use crate::services::mpris::Playback;
+use crate::panels::distro_logo;
+use crate::panels::widgets::sources::Weather;
+use crate::panels::widgets::time::{self as wtime, Local};
+use crate::services::mpris::Player;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TodoItem {
@@ -41,16 +46,23 @@ pub struct Data {
     pub down: f64,
     pub up: f64,
     pub history: Vec<f64>,
+    pub up_history: Vec<f64>,
     net_prev: Option<(u64, u64, Option<Instant>)>,
     pub iface: String,
     pub uptime: u64,
     pub todo: Vec<TodoItem>,
     /// `YYYY-MM-DD` of every shown event.
     pub event_days: Vec<String>,
-    /// (title, artist, playing)
-    pub playing: Option<(String, String, bool)>,
+    /// The player the media panel would show.
+    pub player: Option<Player>,
     pub notifications: usize,
+    pub weather: Option<Weather>,
+    /// When the weather was last asked for.
+    pub weather_at: Option<Instant>,
 }
+
+/// How long a fetched weather stands before the home asks again.
+pub const WEATHER_EVERY: Duration = Duration::from_secs(15 * 60);
 
 fn net_totals(dev: &str) -> (u64, u64) {
     let (mut rx, mut tx) = (0u64, 0u64);
@@ -111,7 +123,24 @@ fn default_iface() -> String {
         .unwrap_or_default()
 }
 
+/// Seconds of network history: one 8px column each.
+const HISTORY: usize = 30;
+
 impl Data {
+    /// Whether the weather should be fetched now: it's switched on and the last ask is older
+    /// than [`WEATHER_EVERY`]. Marks the ask, so a second call right after says no.
+    pub fn weather_due(&mut self, on: bool) -> bool {
+        if !on {
+            self.weather = None;
+            return false;
+        }
+        if self.weather_at.is_some_and(|t| t.elapsed() < WEATHER_EVERY) {
+            return false;
+        }
+        self.weather_at = Some(Instant::now());
+        true
+    }
+
     /// Reads what changes every second.
     pub fn tick(&mut self) {
         if let Ok(stat) = std::fs::read_to_string("/proc/stat")
@@ -141,8 +170,11 @@ impl Data {
                 self.down = (rx.saturating_sub(prx)) as f64 / dt;
                 self.up = (tx.saturating_sub(ptx)) as f64 / dt;
                 self.history.push(self.down);
-                if self.history.len() > 22 {
-                    self.history.remove(0);
+                self.up_history.push(self.up);
+                for h in [&mut self.history, &mut self.up_history] {
+                    if h.len() > HISTORY {
+                        h.remove(0);
+                    }
                 }
             }
             self.net_prev = Some((rx, tx, Some(now)));
@@ -256,50 +288,70 @@ pub fn narration(who: &str, hour: u32, notifications: usize) -> String {
     format!("{}, {who}. The machine hums; {waits}", greeting(hour))
 }
 
-fn tile<'a>(
-    title: &str,
-    sub: String,
-    body: Element<'a, Message>,
-    portion: u16,
-    msg: Option<Message>,
-) -> Element<'a, Message> {
-    let mut head = Row::new()
-        .spacing(8.)
-        .align_y(Alignment::Center)
-        .push(text(Role::HeadingSm, title.to_owned()));
-    if !sub.is_empty() {
-        head = head.push(caption(sub).ink(Ink::InkMuted));
-    }
-    let inner = column![head, body].spacing(8.).height(Length::Fill);
-    let t = deco(inner)
-        .width(Length::FillPortion(portion))
-        .height(Length::Fill)
-        .padding(16.)
-        .over(|r, b| draw::outline(r, b, 1., Ink::Text));
-    match msg {
-        Some(m) => mouse_area(t).on_press(m).into(),
-        None => t.into(),
-    }
-}
+/// The shadow under a block, as the free widgets' art (`shadow-title`).
+const SHADOW: f32 = 8.;
 
-fn kv<'a>(label: &str, value: String, ink: Ink) -> Element<'a, Message> {
-    column![
-        text(Role::Label, label.to_owned()).ink(Ink::InkMuted),
-        text(Role::ValueLg, value).ink(ink),
-    ]
-    .into()
+/// A block: a surface fill on an 8px hard base shadow, no outline, the command that would
+/// print it as its label (`» htop`). A message makes the whole block a button.
+fn block<'a>(
+    label: impl Into<String>,
+    mark: Option<&str>,
+    body: Element<'a, Message>,
+    msg: Option<Message>,
+    fill: bool,
+) -> Element<'a, Message> {
+    let mut head = Vec::new();
+    if let Some(m) = mark {
+        head.push(seg(format!("{m} "), Ink::Iris));
+    }
+    head.push(seg("» ", Ink::Rose));
+    head.push(seg(label.into(), Ink::Subtle));
+    let inner = column![rich_role(Role::Caption, head), body].spacing(8.);
+    let b = deco(inner)
+        .width(Length::Fill)
+        .height(if fill { Length::Fill } else { Length::Shrink })
+        .padding(Padding {
+            top: 24.,
+            right: 28. + SHADOW,
+            bottom: 24. + SHADOW,
+            left: 28.,
+        })
+        .fg(Ink::Text)
+        .under(|r, b| {
+            let w = b.width - SHADOW;
+            let h = b.height - SHADOW;
+            draw::rect(
+                r,
+                Rectangle {
+                    x: b.x + SHADOW,
+                    y: b.y + SHADOW,
+                    width: w,
+                    height: h,
+                },
+                Ink::Base,
+            );
+            draw::rect(
+                r,
+                Rectangle {
+                    x: b.x,
+                    y: b.y,
+                    width: w,
+                    height: h,
+                },
+                Ink::Surface,
+            );
+        });
+    match msg {
+        Some(m) => mouse_area(b).on_press(m).into(),
+        None => b.into(),
+    }
 }
 
 pub fn view<'a>(s: &'a Settings, _ctx: &'a Ctx) -> Element<'a, Message> {
     let d = &s.home_data;
     let now = Now::local();
-    let who = {
-        let n = s.get("profile.displayName");
-        match n.as_str() {
-            Some(n) if !n.is_empty() => n.to_owned(),
-            _ => s.info.username.clone(),
-        }
-    };
+    let local = Local::now();
+    let who = who(s);
     let host = if s.info.hostname.is_empty() {
         "hecate".to_owned()
     } else {
@@ -307,91 +359,216 @@ pub fn view<'a>(s: &'a Settings, _ctx: &'a Ctx) -> Element<'a, Message> {
     };
     let clock_format = fmt::clock_format(s.get("time.format").as_str().unwrap_or("hh:mm"), false);
     let time = fmt::qt_format(&now, &clock_format);
-    let date = fmt::qt_format(&now, "ddd d MMM yyyy").to_lowercase();
-    let header = row![
-        column![
-            haiiro_iced::shell::display_title(host, 120.),
-            haiiro_iced::body(narration(&who, now.hour, d.notifications))
-                .ink(Ink::Rose)
-                .truncate()
-                .width(Length::Fill),
+
+    let left = column![
+        free(Role::Caption, "» hostname").ink(Ink::Subtle),
+        display(host, 120.).shadow(SHADOW),
+        row![
+            free(Role::Nav, narration(&who, now.hour, d.notifications)).ink(Ink::Rose),
+            pixel::shape(8., 16., |r, b| draw::rect(r, b, Ink::Rose)),
         ]
         .spacing(8.)
-        .width(Length::Fill),
-        column![text(Role::Nav, time), text(Role::Body, date).ink(Ink::Muted)].align_x(Alignment::End),
-        logo(),
+        .align_y(Alignment::Center),
     ]
-    .spacing(24.)
-    .align_y(Alignment::End);
+    .spacing(10.)
+    .width(Length::Fill);
+    let right = column![
+        free(Role::Caption, "» date").ink(Ink::Subtle),
+        display(time, 120.).shadow(SHADOW),
+        haiiro_iced::text::rich_role(
+            Role::Nav,
+            [
+                seg(format!("{} ", local.weekday_name()), Ink::Text),
+                seg(local.day.to_string(), Ink::Pine),
+                seg(format!(" {}", local.month_name()), Ink::Text),
+            ],
+        ),
+        pixel::day_ruler(now.hour as usize, false),
+        free(Role::Caption, week_line(&local)).ink(Ink::Subtle),
+    ]
+    .spacing(8.)
+    .align_x(Alignment::End);
+    let header = row![left, right].spacing(48.).align_y(Alignment::End);
 
-    let top = Row::new()
-        .push(tile(
-            "system",
-            String::new(),
-            system(s),
-            2,
-            Some(Message::Open("about")),
-        ))
-        .push(tile("resources", String::new(), resources_tile(d), 2, None))
-        .push(tile("network", network_sub(d), network(d), 2, None))
-        .push(tile(
-            "weather",
-            String::new(),
-            weather(s),
-            2,
-            Some(Message::Open("services")),
-        ))
-        .height(Length::FillPortion(1));
-    let bottom = Row::new()
-        .push(tile(
-            "now playing",
-            String::new(),
-            playing(d),
-            3,
-            Some(Message::OpenPanel("media")),
-        ))
-        .push(tile(
-            "calendar",
-            String::new(),
-            month(s, &now),
-            2,
-            Some(Message::Open("calendars")),
-        ))
-        .push(tile("todo", todo_sub(d), todo(d), 1, None))
-        .push(tile("updates", updates_badge(s), updates(s), 2, None))
-        .height(Length::FillPortion(1));
-    let panel = deco(column![top, bottom].width(Length::Fill).height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .under(|r, b| draw::rect(r, b, Ink::Surface));
-    column![header, panel].spacing(18.).height(Length::Fill).into()
+    let col = |parts: Vec<Element<'a, Message>>, portion: u16| -> Element<'a, Message> {
+        Column::with_children(parts)
+            .spacing(32.)
+            .width(Length::FillPortion(portion))
+            .height(Length::Fill)
+            .into()
+    };
+    let body = row![
+        col(
+            vec![
+                block(
+                    "fastfetch",
+                    None,
+                    fastfetch(s),
+                    Some(Message::Open("about")),
+                    false
+                ),
+                block("weather", None, weather(s), Some(Message::Open("services")), true),
+            ],
+            12
+        ),
+        col(
+            vec![
+                block("htop", None, htop(d), None, false),
+                block(
+                    format!("net: {}", if d.iface.is_empty() { "offline" } else { &d.iface }),
+                    None,
+                    network(d),
+                    None,
+                    false
+                ),
+                block(
+                    if s.cakeos_installed {
+                        "git log --graph"
+                    } else {
+                        "updates"
+                    },
+                    None,
+                    updates(s),
+                    None,
+                    true
+                ),
+            ],
+            10
+        ),
+        col(
+            vec![
+                block(
+                    d.player
+                        .as_ref()
+                        .map(|p| p.short_name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "media".into()),
+                    Some("♪"),
+                    playing(d),
+                    Some(Message::OpenPanel("media")),
+                    false
+                ),
+                block("vim ~/todo.md", None, todo(d), None, true),
+            ],
+            10
+        ),
+        col(
+            vec![block(
+                "cal",
+                None,
+                month(s, &now),
+                Some(Message::Open("calendars")),
+                true
+            )],
+            9
+        ),
+    ]
+    .spacing(32.)
+    .height(Length::Fill);
+    column![header, body].spacing(40.).height(Length::Fill).into()
 }
 
-fn logo<'a>() -> Element<'a, Message> {
-    deco(container(text(Role::Body, "灰色").ink(Ink::Pine)).padding(20.))
-        .under(|r, b| draw::rect(r, b, Ink::Base))
-        .over(|r, b| draw::outline(r, b, 2., Ink::Pine))
-        .into()
-}
-
-fn system<'a>(s: &'a Settings) -> Element<'a, Message> {
-    let d = &s.home_data;
-    let who = match s.get("profile.displayName").as_str() {
+fn who(s: &Settings) -> String {
+    match s.get("profile.displayName").as_str() {
         Some(n) if !n.is_empty() => n.to_owned(),
         _ => s.info.username.clone(),
+    }
+}
+
+fn week_line(n: &Local) -> String {
+    format!(
+        "week {} · day {} of {}",
+        n.iso_week(),
+        n.day_of_year(),
+        n.days_in_year()
+    )
+}
+
+/// The eight inks, fastfetch's colour blocks.
+const INKS: [Ink; 8] = [
+    Ink::Muted,
+    Ink::Love,
+    Ink::Gold,
+    Ink::Rose,
+    Ink::Pine,
+    Ink::Foam,
+    Ink::Iris,
+    Ink::Text,
+];
+
+fn swatch<'a>() -> Element<'a, Message> {
+    pixel::shape(8. * 16. + 7. * 4. + 2., 18., |r, b| {
+        for (i, ink) in INKS.iter().enumerate() {
+            let x = b.x.round() + i as f32 * 20.;
+            let y = b.y.round();
+            draw::rect(
+                r,
+                Rectangle {
+                    x: x + 2.,
+                    y: y + 2.,
+                    width: 16.,
+                    height: 16.,
+                },
+                Ink::Base,
+            );
+            draw::rect(
+                r,
+                Rectangle {
+                    x,
+                    y,
+                    width: 16.,
+                    height: 16.,
+                },
+                *ink,
+            );
+        }
+    })
+}
+
+/// `» fastfetch`: the system's marks, then its lines. With a distribution's logo the logo is
+/// the art and hecate's moon sits beside the wordmark; without one the moon is the art.
+fn fastfetch<'a>(s: &'a Settings) -> Element<'a, Message> {
+    let d = &s.home_data;
+    let moon = distro_logo::moon();
+    let (art, mark): (Element<'a, Message>, Element<'a, Message>) = match distro_logo::distro() {
+        Some(logo) => (
+            distro_logo::view(logo, distro_logo::scale_for(logo, 240., 8)),
+            row![distro_logo::view(moon, 4), display("hecate", 64.).shadow(SHADOW)]
+                .spacing(16.)
+                .align_y(Alignment::Center)
+                .into(),
+        ),
+        None => (
+            container(distro_logo::view(moon, 8))
+                .padding(Padding {
+                    top: 28.,
+                    ..Padding::ZERO
+                })
+                .into(),
+            display("hecate", 64.).shadow(SHADOW).into(),
+        ),
     };
-    let up = format!("up {}", fmt::duration(d.uptime as i64).replace(", ", " "));
+    let on: Element<'a, Message> = if s.info.distro.is_empty() {
+        Space::new().height(0).into()
+    } else {
+        rich_role(
+            Role::Code,
+            [seg("on ", Ink::Subtle), seg(s.info.distro.clone(), Ink::Gold)],
+        )
+    };
+    let up = fmt::duration(d.uptime as i64).replace(", ", " ");
     let rows: Vec<(&str, String)> = vec![
-        ("os", s.info.distro.clone()),
+        ("user", who(s)),
         ("kernel", s.info.kernel.clone()),
         ("shell", s.info.shell.clone()),
         ("pkgs", s.info.packages.clone()),
+        ("up", up),
     ];
-    let mut col = Column::new().spacing(4.);
+    let mut kv = Column::new().spacing(2.);
     for (k, v) in rows {
-        col = col.push(
+        kv = kv.push(
             row![
-                container(text(Role::Label, k.to_owned()).ink(Ink::InkMuted)).width(Length::Fixed(CH * 7.)),
+                container(text(Role::Code, k.to_owned()).ink(Ink::Subtle)).width(Length::Fixed(CH * 7.)),
                 text(Role::Code, if v.is_empty() { "…".to_owned() } else { v })
                     .truncate()
                     .width(Length::Fill),
@@ -399,18 +576,11 @@ fn system<'a>(s: &'a Settings) -> Element<'a, Message> {
             .spacing(12.),
         );
     }
-    column![
-        row![
-            haiiro_iced::dith(haiiro_iced::Dith::Pine).width(48.).height(48.),
-            column![
-                text(Role::ValueLg, who).ink(Ink::Pine),
-                caption(up).ink(Ink::Muted)
-            ],
-        ]
-        .spacing(12.),
-        col,
+    row![
+        art,
+        column![mark, on, kv, swatch()].spacing(8.).width(Length::Fill)
     ]
-    .spacing(8.)
+    .spacing(32.)
     .into()
 }
 
@@ -423,106 +593,153 @@ fn gib(kb: u64) -> String {
     }
 }
 
-fn resources_tile<'a>(d: &Data) -> Element<'a, Message> {
-    let frac = |used: u64, total: u64| {
-        if total == 0 {
-            0.0
-        } else {
-            (used as f32 / total as f32).clamp(0.0, 1.0)
-        }
-    };
-    let mut bars: Vec<Element<'a, Message>> = vec![
-        progress(
-            "cpu",
-            format!("{}%", (d.cpu * 100.0).round() as i64),
-            Job::Running(d.cpu as f32),
-        ),
-        progress(
-            "ram",
-            format!(
-                "{} / {}G",
-                gib(d.mem_used),
-                (d.mem_total as f64 / 1_048_576.0).round() as i64
-            ),
-            Job::Running(frac(d.mem_used, d.mem_total)),
-        ),
-    ];
-    if let Some(g) = d.gpu_busy {
-        bars.push(progress("gpu", format!("{g}%"), Job::Running(g as f32 / 100.0)));
+fn frac(used: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (used as f32 / total as f32).clamp(0.0, 1.0)
     }
-    bars.push(progress(
-        "disk /",
+}
+
+/// `» htop`: htop's own bars in text, the disk in gold once it is over 80%.
+fn htop<'a>(d: &Data) -> Element<'a, Message> {
+    let line = |name: &str, value: f32, words: String, ink: Ink| -> Element<'a, Message> {
+        row![
+            container(text(Role::Code, name.to_owned()).ink(Ink::Subtle)).width(Length::Fixed(CH * 5.)),
+            pixel::text_bar(value, 24, ink),
+            text(Role::Code, words).ink(ink),
+        ]
+        .spacing(CH)
+        .into()
+    };
+    let disk = frac(d.disk_used, d.disk_total);
+    let mut col = Column::new().spacing(4.);
+    col = col.push(line(
+        "cpu",
+        d.cpu as f32,
+        format!("{}%", (d.cpu * 100.0).round() as i64),
+        Ink::Foam,
+    ));
+    col = col.push(line(
+        "ram",
+        frac(d.mem_used, d.mem_total),
+        format!(
+            "{} / {}G",
+            gib(d.mem_used),
+            (d.mem_total as f64 / 1_048_576.0).round() as i64
+        ),
+        Ink::Foam,
+    ));
+    if let Some(g) = d.gpu_busy {
+        col = col.push(line("gpu", g as f32 / 100.0, format!("{g}%"), Ink::Foam));
+    }
+    col.push(line(
+        "disk",
+        disk,
         format!(
             "{} / {}G",
             (d.disk_used as f64 / 1_048_576.0).round() as i64,
             (d.disk_total as f64 / 1_048_576.0).round() as i64
         ),
-        Job::Running(frac(d.disk_used, d.disk_total)),
-    ));
-    haiiro_iced::progress_stack(bars)
+        if disk > 0.8 { Ink::Gold } else { Ink::Foam },
+    ))
+    .into()
 }
 
-fn network_sub(d: &Data) -> String {
-    if d.iface.is_empty() {
-        "offline".into()
-    } else {
-        d.iface.clone()
-    }
+/// The last minute of traffic, each series scaled to its own peak.
+fn scaled(h: &[f64]) -> Vec<f32> {
+    let max = h.iter().copied().fold(1.0, f64::max);
+    h.iter().map(|v| (v / max) as f32).collect()
+}
+
+/// [`scaled`], padded on the left with empty seconds so the spark is always [`HISTORY`] wide.
+fn padded(h: &[f64]) -> Vec<f32> {
+    let mut v = vec![0.; HISTORY.saturating_sub(h.len())];
+    v.extend(scaled(h));
+    v
 }
 
 fn network<'a>(d: &Data) -> Element<'a, Message> {
-    let max = d.history.iter().copied().fold(1.0, f64::max);
-    let spark: String = d
-        .history
-        .iter()
-        .map(|v| ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][((v / max) * 7.0).round().clamp(0.0, 7.0) as usize])
-        .collect();
     column![
-        row![
-            kv("down", rate(d.down), Ink::Foam),
-            kv("up", rate(d.up), Ink::Iris)
-        ]
-        .spacing(24.),
-        text(Role::Body, spark).ink(Ink::Foam),
+        text(Role::Code, format!("↓ {}", rate(d.down))).ink(Ink::Foam),
+        pixel::mirror(padded(&d.history), padded(&d.up_history)),
+        text(Role::Code, format!("↑ {}", rate(d.up))).ink(Ink::Iris),
     ]
-    .spacing(8.)
+    .spacing(6.)
     .into()
 }
 
 fn weather<'a>(s: &'a Settings) -> Element<'a, Message> {
     let on = s.get("bar.weather.enable").as_bool().unwrap_or(false);
-    haiiro_iced::body(if on {
-        "The weather is fetched by the QML shell for now."
-    } else {
-        "Weather is off. Turn it on in settings › services."
-    })
-    .ink(Ink::Rose)
-    .wrap()
-    .width(Length::Fill)
-    .into()
-}
-
-fn playing<'a>(d: &Data) -> Element<'a, Message> {
-    match &d.playing {
-        Some((title, artist, on)) => column![
-            text(Role::Body, title.clone())
-                .ink(Ink::Text)
-                .truncate()
-                .width(Length::Fill),
-            text(Role::Code, artist.clone())
-                .ink(Ink::Muted)
-                .truncate()
-                .width(Length::Fill),
-            caption(if *on { "playing" } else { "paused" }).ink(Ink::Foam),
-        ]
-        .spacing(4.)
+    match &s.home_data.weather {
+        Some(w) => {
+            let mut col = Column::new().spacing(8.).push(
+                row![
+                    display(format!("{}°", w.temp), 96.).shadow(SHADOW),
+                    text(Role::Body, w.description.clone()).ink(Ink::Foam),
+                ]
+                .spacing(16.)
+                .align_y(Alignment::End),
+            );
+            if !w.hourly.is_empty() {
+                col = col.push(pixel::rain(w.hourly.clone()));
+            }
+            col.into()
+        }
+        None => haiiro_iced::body(if on {
+            "No weather yet."
+        } else {
+            "Weather is off. Turn it on in settings › services."
+        })
+        .ink(Ink::Rose)
+        .wrap()
+        .width(Length::Fill)
         .into(),
-        None => haiiro_iced::body("Nothing is playing.").ink(Ink::Rose).into(),
     }
 }
 
+fn mm_ss(us: i64) -> String {
+    let s = (us / 1_000_000).max(0);
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn playing<'a>(d: &Data) -> Element<'a, Message> {
+    let Some(p) = d.player.as_ref().filter(|p| !p.track.title.is_empty()) else {
+        return haiiro_iced::body("Nothing is playing.").ink(Ink::Rose).into();
+    };
+    let pos = p.position_at(wtime::now_ms());
+    let len = p.track.length;
+    let fraction = if len > 0 { pos as f32 / len as f32 } else { 0. };
+    let state = if p.is_playing() { "playing" } else { "paused" };
+    let times = if len > 0 {
+        format!("{state} · {} / {}", mm_ss(pos), mm_ss(len))
+    } else {
+        state.to_owned()
+    };
+    row![
+        haiiro_iced::free_art(haiiro_iced::checker(Ink::Muted, Ink::Base).size(112., 112.).big()),
+        column![
+            text(Role::Nav, p.track.title.clone())
+                .truncate()
+                .width(Length::Fill),
+            text(Role::Code, p.track.artist.clone())
+                .ink(Ink::Foam)
+                .truncate()
+                .width(Length::Fill),
+            container(pixel::playline(fraction)).padding(Padding {
+                top: 6.,
+                ..Padding::ZERO
+            }),
+            text(Role::Caption, times).ink(Ink::Subtle),
+        ]
+        .spacing(4.)
+        .width(Length::Fill),
+    ]
+    .spacing(16.)
+    .into()
+}
+
 fn month<'a>(s: &'a Settings, now: &Now) -> Element<'a, Message> {
-    let _ = s;
     let grid = fmt::month_grid(now.year, now.month);
     let days: Vec<(String, Day)> = grid
         .iter()
@@ -544,89 +761,148 @@ fn month<'a>(s: &'a Settings, now: &Now) -> Element<'a, Message> {
             (d.to_string(), kind)
         })
         .collect();
-    calendar(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"], days)
-}
-
-fn todo_sub(d: &Data) -> String {
-    if d.todo.is_empty() {
-        String::new()
-    } else {
-        format!("{} / {}", d.todo.iter().filter(|t| t.done).count(), d.todo.len())
-    }
+    let local = Local::now();
+    column![
+        rich_role(
+            Role::Nav,
+            [
+                seg(format!("{} ", local.month_name()), Ink::Text),
+                seg(now.year.to_string(), Ink::Subtle),
+            ],
+        ),
+        calendar(["mo", "tu", "we", "th", "fr", "sa", "su"], days),
+    ]
+    .spacing(12.)
+    .into()
 }
 
 fn todo<'a>(d: &Data) -> Element<'a, Message> {
     if d.todo.is_empty() {
         return haiiro_iced::body("Nothing to do.").ink(Ink::Rose).into();
     }
-    let mut col = Column::new().spacing(4.);
-    for (i, t) in d.todo.iter().take(5).enumerate() {
+    let mut col = Column::new().spacing(2.);
+    for (i, t) in d.todo.iter().take(6).enumerate() {
         col = col.push(
-            Toggle::new(t.done)
-                .words(t.content.clone(), t.content.clone())
-                .on_toggle(move |_| Message::FlipTodo(i)),
+            row![
+                container(text(Role::Caption, (i + 1).to_string()).ink(Ink::HighlightHigh))
+                    .width(Length::Fixed(CH * 2.))
+                    .align_x(Alignment::End),
+                pixel::todo(t.content.clone(), t.done, Message::FlipTodo(i)),
+            ]
+            .spacing(10.)
+            .align_y(Alignment::Center),
         );
     }
-    col.into()
-}
-
-fn updates_badge(s: &Settings) -> String {
-    let b = s.behind();
-    if b > 0 { b.to_string() } else { String::new() }
+    let done = d.todo.iter().filter(|t| t.done).count();
+    col.push(text(Role::Body, "~").ink(Ink::Pine))
+        .push(text(Role::Caption, format!("{done} of {}", d.todo.len())).ink(Ink::Subtle))
+        .into()
 }
 
 fn updates<'a>(s: &'a Settings) -> Element<'a, Message> {
     let status = s.cakeos.as_ref();
     let mut col = Column::new().spacing(4.);
-    if let Some(commits) = status.and_then(|c| c.get("commits")).and_then(Value::as_array) {
-        for c in commits.iter().take(3) {
-            let sha: String = c
-                .get("sha")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .chars()
-                .take(7)
-                .collect();
-            let subject = c.get("subject").and_then(Value::as_str).unwrap_or("").to_owned();
-            col = col.push(
-                row![
-                    text(Role::Code, sha).ink(Ink::Gold),
-                    text(Role::Code, subject).truncate().width(Length::Fill)
-                ]
-                .spacing(CH),
-            );
-        }
-    }
-    let empty = status
+    let commits = status
         .and_then(|c| c.get("commits"))
         .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty);
-    if empty {
-        let words = if !s.cakeos_installed {
-            "Updates come from your system's package manager."
-        } else if status.and_then(|c| c.get("error")).is_some() {
-            "The update check failed. Try again from the updater."
-        } else {
-            "CakeOS is up to date."
-        };
-        col = col.push(haiiro_iced::body(words).ink(Ink::Rose).wrap().width(Length::Fill));
+        .filter(|c| !c.is_empty());
+    match commits {
+        Some(commits) => {
+            for c in commits.iter().take(4) {
+                let sha: String = c
+                    .get("sha")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(7)
+                    .collect();
+                let subject = c.get("subject").and_then(Value::as_str).unwrap_or("").to_owned();
+                col = col.push(
+                    row![
+                        text(Role::Code, "*").ink(Ink::Rose),
+                        text(Role::Code, sha).ink(Ink::Gold),
+                        text(Role::Code, subject).truncate().width(Length::Fill)
+                    ]
+                    .spacing(CH),
+                );
+            }
+            if let Some(installed) = status.and_then(|c| c.get("installed")).and_then(Value::as_str) {
+                col = col.push(text(Role::Code, "|").ink(Ink::Subtle)).push(
+                    row![
+                        text(Role::Code, "*").ink(Ink::Pine),
+                        text(Role::Code, installed.chars().take(7).collect::<String>()).ink(Ink::Pine),
+                        text(Role::Code, "installed").ink(Ink::Subtle),
+                    ]
+                    .spacing(CH),
+                );
+            }
+        }
+        None => {
+            let words = if !s.cakeos_installed {
+                "Updates come from your system's package manager."
+            } else if status.and_then(|c| c.get("error")).is_some() {
+                "The update check failed. Try again from the updater."
+            } else {
+                "CakeOS is up to date."
+            };
+            col = col.push(haiiro_iced::body(words).ink(Ink::Rose).wrap().width(Length::Fill));
+        }
     }
-    let mut buttons = Row::new().spacing(8.);
     if s.cakeos_installed {
-        buttons = buttons.push(
-            InkButton::new(if s.behind() > 0 { "open updater" } else { "check" })
-                .ink(if s.behind() > 0 { Ink::C3 } else { Ink::C1 })
-                .on_press(Message::OpenPanel("updater")),
+        let behind = s.behind();
+        col = col.push(Space::new().height(4)).push(
+            InkButton::new(if behind > 0 {
+                format!("open updater · {behind}")
+            } else {
+                "check".to_owned()
+            })
+            .ink(if behind > 0 { Ink::C3 } else { Ink::C1 })
+            .on_press(Message::OpenPanel("updater")),
         );
     }
-    column![col, Space::new().height(Length::Fill), buttons]
-        .spacing(8.)
-        .height(Length::Fill)
-        .into()
+    col.into()
 }
 
-#[allow(dead_code)]
-fn unused(_: Padding) {
-    let _ = heading::<Message>("", true);
-    let _ = Playback::Playing;
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    #[test]
+    fn weather_is_asked_once_per_window_and_never_when_off() {
+        let mut d = Data::default();
+        assert!(!d.weather_due(false), "off: never fetched");
+        assert!(d.weather_due(true), "on: the first ask goes out");
+        assert!(!d.weather_due(true), "a second ask right after waits");
+        d.weather_at = Some(Instant::now() - WEATHER_EVERY - Duration::from_secs(1));
+        assert!(d.weather_due(true), "after the window it asks again");
+    }
+
+    #[test]
+    fn switching_the_weather_off_drops_what_was_shown() {
+        let mut d = Data {
+            weather: Some(Weather::default()),
+            ..Data::default()
+        };
+        assert!(!d.weather_due(false));
+        assert!(d.weather.is_none());
+    }
+
+    #[test]
+    fn traffic_is_scaled_to_its_own_peak() {
+        assert_eq!(scaled(&[0., 512., 1024.]), vec![0., 0.5, 1.]);
+        assert_eq!(scaled(&[]), Vec::<f32>::new());
+        assert_eq!(
+            scaled(&[0.5]),
+            vec![0.5],
+            "under one byte a second stays under the floor of 1"
+        );
+    }
+
+    #[test]
+    fn the_spark_is_always_a_full_minute_wide() {
+        assert_eq!(padded(&[]).len(), HISTORY);
+        let p = padded(&[2., 4.]);
+        assert_eq!(p.len(), HISTORY);
+        assert_eq!(&p[HISTORY - 2..], &[0.5, 1.]);
+    }
 }

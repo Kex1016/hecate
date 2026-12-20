@@ -110,6 +110,8 @@ pub enum Message {
     Open(&'static str),
     FlipTodo(usize),
     Tick,
+    /// The home's weather, fetched as the widgets fetch theirs.
+    Weather(Option<crate::panels::widgets::sources::Weather>),
     Mpris(Arc<crate::services::mpris::State>),
     Notifications(Arc<crate::services::notifications::State>),
     Scrolled(f32, f32),
@@ -487,8 +489,15 @@ impl Settings {
         } else {
             Task::none()
         };
+        let home = if self.home {
+            self.home_data.refresh(&self.accounts);
+            self.fetch_weather(ctx)
+        } else {
+            Task::none()
+        };
         Task::batch([
             start,
+            home,
             self.fetch_hecate(),
             self.fetch_info(),
             shortcuts::fetch(),
@@ -616,8 +625,25 @@ impl Settings {
         self.query.clear();
         if home {
             self.home_data.refresh(&self.accounts);
+            return self.fetch_weather(ctx);
         }
         Task::none()
+    }
+
+    /// The home's weather, behind the widgets' switch (`bar.weather.enable` and a city), at
+    /// most every [`home::WEATHER_EVERY`].
+    fn fetch_weather(&mut self, ctx: &Ctx) -> Task<Message> {
+        if !self
+            .home_data
+            .weather_due(crate::panels::widgets::weather_on(ctx))
+        {
+            return Task::none();
+        }
+        let w = &ctx.config.bar.weather;
+        Task::perform(
+            crate::panels::widgets::sources::weather(w.city.clone(), None, w.use_uscs),
+            Message::Weather,
+        )
     }
 
     fn select(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
@@ -1811,17 +1837,18 @@ impl Settings {
             Message::Tick => {
                 if self.open && self.home {
                     self.home_data.tick();
+                    return self.fetch_weather(ctx);
                 }
                 Task::none()
             }
             Message::Mpris(state) => {
-                self.home_data.playing = state.active().map(|p| {
-                    (
-                        p.track.title.clone(),
-                        p.track.artist.clone(),
-                        p.playback == crate::services::mpris::Playback::Playing,
-                    )
-                });
+                self.home_data.player = state.active().cloned();
+                Task::none()
+            }
+            Message::Weather(w) => {
+                if w.is_some() {
+                    self.home_data.weather = w;
+                }
                 Task::none()
             }
             Message::Notifications(state) => {
