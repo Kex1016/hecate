@@ -412,3 +412,12 @@ Under `wayland.windowManager.hecate.shell` (`nix/hm-module.nix`):
 ## Not done yet
 
 - Gamepad mode is planned, not built. It is a separate part of the plan.
+
+## Portal services and apps
+
+The portal and capture services, and the apps that share the shell's code, are described in their
+own pages: [portal.md](portal.md) (Crossroads, Lens, Memento, idle rules, drives, Orrery),
+[satchel.md](satchel.md) (the file manager) and [apps.md](apps.md) (Scribe, Wisp, Ley, Scry). The
+shell's panels for those are the ones listed above (`reliquary`, `lens`, `wisp`, `share`, and the
+portal dialogs). The portal panels are only started when `shell.portalServices` is on; that
+switch is set by cakeos (T2), not in hecate.
