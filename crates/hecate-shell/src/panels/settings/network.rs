@@ -936,11 +936,13 @@ impl Ley {
             return Err(format!("{} is offline", p.name));
         }
         let host = p.dns_name.trim_end_matches('.');
-        Ok(if host.is_empty() {
-            p.name.clone()
-        } else {
-            host.to_owned()
-        })
+        let host = if host.is_empty() { p.name.as_str() } else { host };
+        // the host name is the other machine's choice: ssh would read "-o..." as an option
+        // (the command also passes `--`)
+        if host.starts_with('-') {
+            return Err(format!("{host} isn't a host name ssh can take"));
+        }
+        Ok(host.to_owned())
     }
 
     fn vpn_act(&mut self, c: char) -> Task<LeyMsg> {
@@ -1004,7 +1006,7 @@ impl Ley {
                     Some(Ok(host)) => {
                         super::about::open_terminal(
                             &self.terminal,
-                            &format!("exec ssh {}", crate::panels::launcher::apps::quote(&host)),
+                            &format!("exec ssh -- {}", crate::panels::launcher::apps::quote(&host)),
                         );
                         self.say(format!("ssh {host}"), Ink::Foam);
                     }
@@ -3087,6 +3089,11 @@ mod tests {
             Ok("universe.tail1.ts.net".into())
         );
         assert_eq!(ley.ssh_target(&peer("n3", "nas", "", true)), Ok("nas".into()));
+        assert!(
+            ley.ssh_target(&peer("n4", "-oProxyCommand=touch$IFS/tmp/x", "", true))
+                .is_err(),
+            "a peer-chosen name that ssh would read as an option is refused"
+        );
         assert!(
             ley.ssh_target(&peer("n2", "universe", "universe.tail1.ts.net.", false))
                 .is_err()
