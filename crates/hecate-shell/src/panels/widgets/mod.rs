@@ -537,7 +537,7 @@ impl Widgets {
     }
 }
 
-fn weather_on(ctx: &Ctx) -> bool {
+pub(crate) fn weather_on(ctx: &Ctx) -> bool {
     ctx.config.bar.weather.enable && !ctx.config.bar.weather.city.trim().is_empty()
 }
 
