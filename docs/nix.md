@@ -263,7 +263,7 @@ What `hecate-shell` is (`nix/shell-package.nix`):
   `passthru.scripts`.
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
   text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
-  pavucontrol, ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard, cliphist,
+  pavucontrol, ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard,
   fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset, cava,
   icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into

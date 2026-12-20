@@ -108,7 +108,8 @@ pub enum Message {
     AppleTick,
     ClaudeTick,
     Notifs(Arc<crate::services::notifications::State>),
-    ClipPoll,
+    /// Reliquary's history changed (or the clipboard card just came in).
+    ClipState(Arc<crate::services::clipboard::State>),
     ClearDigest(Vec<u32>),
     CopyText(String),
     Art(String, Option<Handle>),
@@ -330,7 +331,10 @@ impl Widgets {
             self.claude.reload_flat();
         }
         if self.shown("claudeClipboard") {
-            t.push(Task::done(Message::ClipPoll));
+            use crate::services::{Handle, clipboard::Clipboard};
+            if Handle::<Clipboard>::is_running() {
+                t.push(Task::done(Message::ClipState(Handle::<Clipboard>::get().state())));
+            }
         }
         if self.any(&["weather", "sky", "narrator", "clock"])
             && self.data.weather.is_none()
@@ -832,9 +836,20 @@ impl Panel for Widgets {
                 common::copy_text(&t);
                 Task::none()
             }
-            Message::ClipPoll => Task::perform(claude::clip_latest(), |e| {
-                Message::Claude(claude::Msg::ClipEntry(e))
-            }),
+            Message::ClipState(state) => {
+                let newest = claude::newest(&state);
+                let id = newest.map(|e| e.id);
+                if id == self.claude.clip_id {
+                    return Task::none();
+                }
+                self.claude.clip_id = id;
+                match newest {
+                    Some(e) => Task::perform(claude::clip_read(e.clone()), |e| {
+                        Message::Claude(claude::Msg::ClipEntry(e))
+                    }),
+                    None => Task::done(Message::Claude(claude::Msg::ClipEntry(None))),
+                }
+            }
             Message::Transport(c) => {
                 services::hub::Handle::<mpris::Mpris>::get().send(c);
                 Task::none()
@@ -1066,11 +1081,13 @@ impl Panel for Widgets {
         if self.shown("claudeBrief") {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClaudeTick));
         }
-        if self.shown("claudeClipboard") {
-            subs.push(
-                Subscription::run_with((), claude::clip_watch)
-                    .map(|e| Message::Claude(claude::Msg::ClipEntry(e))),
-            );
+        // The clipboard card follows Reliquary's history. The service is only joined once it
+        // runs (Reliquary starts it after the lock state is known), never started here.
+        if self.shown("claudeClipboard")
+            && crate::core::services_may_start(&ctx.compositor)
+            && services::hub::Handle::<crate::services::clipboard::Clipboard>::is_running()
+        {
+            subs.push(services::watch::<crate::services::clipboard::Clipboard>(ctx).map(Message::ClipState));
         }
         if self.shown("applePhotos") {
             subs.push(self.photos.subscription(ctx).map(Message::Photos));

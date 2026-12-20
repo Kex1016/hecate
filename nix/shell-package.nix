@@ -65,7 +65,6 @@ let
       grim
       swappy
       wl-clipboard
-      cliphist
       # the launcher's / (files under ~)
       fd
       # widgets and tools

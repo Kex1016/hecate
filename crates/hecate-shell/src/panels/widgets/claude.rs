@@ -326,51 +326,38 @@ pub struct Clip {
     pub body: String,
 }
 
-/// `cliphist list`'s first line, decoded when it is text.
-/// The clipboard's newest entry now and then, sent only when it changed: every message
-/// redraws the desk, so a poll that finds the same entry stays quiet.
-pub fn clip_watch(_: &()) -> impl futures::Stream<Item = Option<Clip>> + use<> {
-    iced::stream::channel(
-        1,
-        async move |mut out: futures::channel::mpsc::Sender<Option<Clip>>| {
-            use futures::SinkExt;
-            let mut last: Option<Option<Clip>> = None;
-            loop {
-                let now = clip_latest().await;
-                if last.as_ref() != Some(&now) {
-                    last = Some(now.clone());
-                    if out.send(now).await.is_err() {
-                        return;
-                    }
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            }
-        },
-    )
+/// The newest entry in Reliquary's history, if any (entries are newest first).
+pub fn newest(state: &crate::services::clipboard::State) -> Option<&crate::services::clipboard::EntryInfo> {
+    state.entries.first()
 }
 
-pub async fn clip_latest() -> Option<Clip> {
+/// The newest clipboard entry, read from Reliquary's history (its file, never a process).
+/// The service never keeps secrets, so the card can't show one either.
+pub async fn clip_read(entry: crate::services::clipboard::EntryInfo) -> Option<Clip> {
+    use crate::services::clipboard::store::Kind;
+    if entry.kind == Kind::Image {
+        return Some(Clip {
+            image: true,
+            body: String::new(),
+        });
+    }
     crate::services::hub::runtime()
-        .spawn(async {
-            use tokio::process::Command;
-            let list = Command::new("cliphist").arg("list").output().await.ok()?;
-            let list = String::from_utf8_lossy(&list.stdout).into_owned();
-            let entry = list.lines().next()?.to_owned();
-            if crate::panels::launcher::sources::clip_image(&entry).is_some() {
-                return Some(Clip {
-                    image: true,
-                    body: String::new(),
-                });
-            }
-            let id = crate::panels::launcher::sources::clip_id(&entry).to_owned();
-            let out = Command::new("cliphist")
-                .arg("decode")
-                .arg(id)
-                .output()
-                .await
+        .spawn_blocking(move || {
+            use std::io::Read;
+            // 4000 characters are at most 16000 bytes of UTF-8
+            let mut buf = Vec::new();
+            std::fs::File::open(&entry.path)
+                .and_then(|f| f.take(16_000).read_to_end(&mut buf))
                 .ok()?;
-            let body: String = String::from_utf8_lossy(&out.stdout).chars().take(4000).collect();
-            Some(Clip { image: false, body })
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            let text = match entry.kind {
+                Kind::Uris => crate::services::clipboard::select::uri_names(&text).join("\n"),
+                _ => text,
+            };
+            Some(Clip {
+                image: false,
+                body: text.chars().take(4000).collect(),
+            })
         })
         .await
         .ok()
@@ -388,6 +375,9 @@ pub struct State {
     pub clip: Run,
     pub clip_action: String,
     pub clip_entry: Option<Clip>,
+    /// Reliquary's id of the entry in `clip_entry`, so a history change that keeps the newest
+    /// entry doesn't read it again.
+    pub clip_id: Option<u64>,
     pub settings: Run,
     pub flat: std::collections::BTreeMap<String, Value>,
     pub prompt: String,
