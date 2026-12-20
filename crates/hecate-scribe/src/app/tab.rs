@@ -85,7 +85,19 @@ impl Tab {
         let exists = std::fs::symlink_metadata(path).is_ok();
         let (editor, disk) = if exists {
             match Editor::open(path, keys) {
-                Ok(e) => (e, OnDisk::read(path)),
+                Ok(e) => {
+                    // what the text is, in the bytes a save would write: a file the editor
+                    // reads differently than it writes just isn't recognised (the old check)
+                    let disk = OnDisk::read(path);
+                    let disk = match disk {
+                        Some(d) if d.size <= save::HASH_MAX => match e.document().to_bytes() {
+                            Ok(b) => Some(d.with_text(&b)),
+                            Err(_) => Some(d),
+                        },
+                        d => d,
+                    };
+                    (e, disk)
+                }
                 Err(OpenError::Binary { size, hex }) => return Err(Refusal::Binary { size, hex }),
                 Err(e) => return Err(Refusal::Other(format!("{}: {e}", path.display()))),
             }

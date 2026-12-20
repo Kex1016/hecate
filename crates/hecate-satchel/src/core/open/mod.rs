@@ -120,6 +120,9 @@ pub fn default_parents(mime: &str) -> Vec<String> {
     out
 }
 
+/// Scribe's desktop entry: what Satchel opens text with by default.
+pub const SCRIBE: &str = "moe.haiiro.scribe.desktop";
+
 type Parents = Box<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
 pub struct Opener {
@@ -149,9 +152,11 @@ impl Opener {
     /// Reads the installed applications and every `mimeapps.list`. Scans a few hundred small
     /// files: call it off the UI thread and keep the result.
     pub fn new(dirs: &Dirs, env: &dyn Fn(&str) -> Option<OsString>, parents: Parents) -> Opener {
+        let mut mimeapps = MimeApps::load(dirs, env);
+        mimeapps.prefer_for_text(SCRIBE);
         Opener {
             apps: AppIndex::scan(&dirs.data_dirs(env)),
-            mimeapps: MimeApps::load(dirs, env),
+            mimeapps,
             parents,
             terminal: Terminal::detect(env),
         }

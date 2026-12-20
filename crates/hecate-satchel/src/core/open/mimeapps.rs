@@ -90,6 +90,9 @@ pub fn cascade_paths(dirs: &Dirs, env: &dyn Fn(&str) -> Option<OsString>) -> Vec
 #[derive(Clone, Debug, Default)]
 pub struct MimeApps {
     files: Vec<MimeAppsFile>,
+    /// Satchel's own choice for text (Scribe): ahead of `mimeapps.list`, behind anything
+    /// "always open with" put in `hecate-mimeapps.list`.
+    text_editor: Option<String>,
 }
 
 /// What a type can be opened with, in the three tiers `O` shows.
@@ -112,11 +115,35 @@ impl MimeApps {
                 Some(MimeAppsFile::parse(&p, &text))
             })
             .collect();
-        MimeApps { files }
+        MimeApps {
+            files,
+            text_editor: None,
+        }
     }
 
     pub fn from_files(files: Vec<MimeAppsFile>) -> MimeApps {
-        MimeApps { files }
+        MimeApps {
+            files,
+            text_editor: None,
+        }
+    }
+
+    /// Opens text (`text/plain` and every type under it) with `id` when it is installed and
+    /// `hecate-mimeapps.list` names nothing for the type.
+    pub fn prefer_for_text(&mut self, id: impl Into<String>) {
+        self.text_editor = Some(id.into());
+    }
+
+    /// Whether Satchel's own file (`hecate-mimeapps.list`) sets a default for one of `types`.
+    fn own_default(&self, types: &[&str], installed: &dyn Fn(&str) -> bool) -> bool {
+        self.files
+            .iter()
+            .filter(|f| f.path.file_name().is_some_and(|n| n == WRITE_FILE))
+            .any(|f| {
+                types
+                    .iter()
+                    .any(|m| MimeAppsFile::ids(&f.defaults, m).iter().any(|id| installed(id)))
+            })
     }
 
     /// The ids that may open `mime`, tiers merged: defaults, added associations, declared types
@@ -135,6 +162,16 @@ impl MimeApps {
             for f in &self.files {
                 removed.extend(MimeAppsFile::ids(&f.removed, m).iter().cloned());
             }
+        }
+        // Text opens in Satchel's own editor unless the user picked something in Satchel.
+        if let Some(id) = &self.text_editor
+            && lookups.contains(&"text/plain")
+            && installed(id)
+            && !removed.contains(id)
+            && !self.own_default(&lookups, &installed)
+        {
+            seen.insert(id.clone());
+            out.defaults.push(id.clone());
         }
         // A default is not removable by a file below it, but a removal above it wins; applying
         // every removal to every tier is the simple reading of that.
@@ -384,6 +421,36 @@ mod tests {
         let c = m.candidates("image/png", &[], &index());
         assert!(c.defaults.is_empty());
         assert_eq!(c.others, ["scry.desktop"]);
+    }
+
+    #[test]
+    fn text_opens_in_the_preferred_editor_unless_satchel_was_told_otherwise() {
+        let hm = "[Default Applications]\ntext/x-rust=nvim.desktop;\ntext/plain=nvim.desktop;\n";
+        let types = vec!["text/x-rust".to_string(), "text/plain".to_string()];
+        let mut m = MimeApps::from_files(vec![file("hm", hm)]);
+        m.prefer_for_text("mixer.desktop");
+        let c = m.candidates("text/x-rust", &types, &index());
+        assert_eq!(c.defaults, ["mixer.desktop", "nvim.desktop"]);
+        // not text: untouched
+        assert_eq!(
+            m.candidates("image/png", &[], &index()).defaults,
+            Vec::<String>::new()
+        );
+        // "always open with" in Satchel wins
+        let mut m = MimeApps::from_files(vec![
+            file(WRITE_FILE, "[Default Applications]\ntext/x-rust=zen.desktop;\n"),
+            file("hm", hm),
+        ]);
+        m.prefer_for_text("mixer.desktop");
+        let c = m.candidates("text/x-rust", &types, &index());
+        assert_eq!(c.defaults, ["zen.desktop", "nvim.desktop"]);
+        // not installed: the usual default
+        let mut m = MimeApps::from_files(vec![file("hm", hm)]);
+        m.prefer_for_text("ghost.desktop");
+        assert_eq!(
+            m.candidates("text/x-rust", &types, &index()).defaults,
+            ["nvim.desktop"]
+        );
     }
 
     #[test]

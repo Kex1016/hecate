@@ -337,6 +337,9 @@ pub struct App {
     pub skip_cwd_file: bool,
     /// The open tabs, kept for the next start.
     pub session: hecate_satchel::core::state::Session,
+    /// Whether this window writes the session: the one that would own the name, not a second
+    /// window started beside it.
+    pub keeps_session: bool,
     /// The session bus names, when this is the single instance.
     pub service: Option<crate::dbus::Service>,
     /// The drives goto lists (udisks).
@@ -506,6 +509,7 @@ impl App {
             cwd_file: start.cwd_file.clone(),
             skip_cwd_file: false,
             session,
+            keeps_session: start.single_instance,
             service: None,
             pending_spot: false,
             drives: Vec::new(),

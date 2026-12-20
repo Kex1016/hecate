@@ -145,14 +145,22 @@ fn main() -> std::process::ExitCode {
     start.restore = args.path.is_none() && args.chooser_file.is_none();
     start.chooser_file = args.chooser_file.clone();
     start.cwd_file = args.cwd_file.clone();
-    if !args.own_process() {
-        match dbus::hand_over(&start) {
-            Ok(true) => return std::process::ExitCode::SUCCESS,
-            Ok(false) => {}
-            Err(e) => tracing::debug!("no running Satchel to hand over to: {e}"),
+    // A plain start (the launcher, no folder named) is a window of its own, as in Dolphin; a
+    // folder or file to show goes to the running Satchel as a tab.
+    let plain = args.path.is_none() && !args.own_process();
+    if plain && dbus::running() {
+        start.restore = false;
+        start.single_instance = false;
+    } else {
+        if !args.own_process() {
+            match dbus::hand_over(&start) {
+                Ok(true) => return std::process::ExitCode::SUCCESS,
+                Ok(false) => {}
+                Err(e) => tracing::debug!("no running Satchel to hand over to: {e}"),
+            }
         }
+        start.single_instance = !args.own_process();
     }
-    start.single_instance = !args.own_process();
     match ui::run(start, None) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

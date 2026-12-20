@@ -100,7 +100,8 @@ pub struct PreviewConfig {
     pub max_text_bytes: u64,
     /// Thumbnails and image previews on local disks.
     pub thumbnails: bool,
-    /// Thumbnails and sniffing on remote (GVfs) mounts, off by default.
+    /// Thumbnails, sniffing and reading ahead on remote mounts (GVfs, rclone, NFS...), off by
+    /// default. The file under the cursor previews either way.
     pub remote: bool,
     /// Draw stills dithered to haiiro instead of in colour.
     pub dither: bool,

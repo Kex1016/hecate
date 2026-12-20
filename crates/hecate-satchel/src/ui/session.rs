@@ -80,7 +80,7 @@ impl App {
 
     /// Records the open tabs, for the next start.
     pub fn save_session(&mut self) {
-        if self.chooser_file.is_some() || self.chooser.is_some() {
+        if self.chooser_file.is_some() || self.chooser.is_some() || !self.keeps_session {
             return;
         }
         let tabs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| on_disk(&t.cwd)).collect();

@@ -435,21 +435,10 @@ async fn load(conn: &Connection) -> zbus::Result<Known> {
 async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
-    let mut changes = dbus::properties_changed(&conn, "/org/bluez").await?;
-    let mut added = dbus::signals(
-        &conn,
-        "/",
-        "org.freedesktop.DBus.ObjectManager",
-        "InterfacesAdded",
-    )
-    .await?;
-    let mut removed = dbus::signals(
-        &conn,
-        "/",
-        "org.freedesktop.DBus.ObjectManager",
-        "InterfacesRemoved",
-    )
-    .await?;
+    // One stream, so BlueZ's signals are handled in the order it sent them: a device's
+    // PropertiesChanged after its InterfacesAdded, never before (where it would be dropped, or
+    // overwritten by that signal's older values).
+    let mut signals = dbus::all_signals(&conn, DEST, "/").await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
     // The pairing agent, on a connection of its own (see `agent`).
@@ -485,32 +474,40 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
                     io.state.modify(|s| *s = State { status: Status::Unavailable("bluetoothd is not running".into()), ..Default::default() });
                 }
             }
-            Some(c) = changes.next() => {
-                let path = c.path.as_str();
-                match c.iface.as_str() {
-                    ADAPTER => if let Some(a) = known.adapters.get_mut(path) { a.merge(&c.changed) },
-                    DEVICE | BATTERY => if let Some(d) = known.devices.get_mut(path) {
-                        d.merge(&c.changed);
-                        questions.rename(path, &d.name);
-                        // Paired: shown codes and questions about pairing it are done.
-                        if c.changed.bool("Paired") == Some(true) {
-                            questions.done(path, tokio::time::Instant::now());
+            Some(m) = signals.next() => {
+                let iface = m.header().interface().map(|i| i.to_string()).unwrap_or_default();
+                let member = m.header().member().map(|i| i.to_string()).unwrap_or_default();
+                match (iface.as_str(), member.as_str()) {
+                    ("org.freedesktop.DBus.Properties", "PropertiesChanged") => {
+                        let Some(c) = dbus::prop_change(&m) else { continue };
+                        let path = c.path.as_str();
+                        match c.iface.as_str() {
+                            ADAPTER => if let Some(a) = known.adapters.get_mut(path) { a.merge(&c.changed) },
+                            DEVICE | BATTERY => if let Some(d) = known.devices.get_mut(path) {
+                                d.merge(&c.changed);
+                                questions.rename(path, &d.name);
+                                // Paired: shown codes and questions about pairing it are done.
+                                if c.changed.bool("Paired") == Some(true) {
+                                    questions.done(path, tokio::time::Instant::now());
+                                }
+                            },
+                            _ => continue,
                         }
-                    },
-                    _ => continue,
-                }
-                publish(io, &known);
-            }
-            Some(m) = added.next() => {
-                if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, BTreeMap<String, Props>)>() {
-                    known.add(path.as_str(), &ifaces);
-                    publish(io, &known);
-                }
-            }
-            Some(m) = removed.next() => {
-                if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, Vec<String>)>() {
-                    known.remove(path.as_str(), &ifaces);
-                    publish(io, &known);
+                        publish(io, &known);
+                    }
+                    ("org.freedesktop.DBus.ObjectManager", "InterfacesAdded") => {
+                        if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, BTreeMap<String, Props>)>() {
+                            known.add(path.as_str(), &ifaces);
+                            publish(io, &known);
+                        }
+                    }
+                    ("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved") => {
+                        if let Ok((path, ifaces)) = m.body().deserialize::<(OwnedObjectPath, Vec<String>)>() {
+                            known.remove(path.as_str(), &ifaces);
+                            publish(io, &known);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Some((path, result)) = done_rx.recv() => {
