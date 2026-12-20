@@ -33,6 +33,7 @@ mod screencopy;
 mod shortcuts;
 mod splash;
 mod sync;
+mod virtual_output;
 mod windows;
 mod workspaces;
 mod xwayland;

@@ -158,6 +158,18 @@ impl Backend {
 
     /// Render an output. Returns whether a frame was submitted.
     pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> bool {
+        if crate::virtual_output::is_virtual(output) {
+            // Same rule as a real output: nothing is drawn while another session owns the GPU.
+            if let Backend::Tty(b) = self
+                && !b.session_active()
+            {
+                return false;
+            }
+            // Without a renderer (headless tests) the clock still paces it.
+            return self
+                .with_renderer(|r| crate::virtual_output::render(hecate, r, output))
+                .unwrap_or(true);
+        }
         match self {
             Backend::Tty(b) => b.render(hecate, output),
             Backend::Winit(b) => b.render(hecate, output),
@@ -165,9 +177,14 @@ impl Backend {
         }
     }
 
-    /// Whether submitted frames complete asynchronously (vblank events).
-    pub fn waits_for_vblank(&self) -> bool {
-        matches!(self, Backend::Tty(_))
+    /// Whether frames submitted to `output` complete asynchronously (a vblank event, or a
+    /// virtual output's clock tick).
+    pub fn waits_for_vblank(&self, output: &Output) -> bool {
+        match self {
+            Backend::Tty(_) => true,
+            Backend::Headless(_) => crate::virtual_output::is_virtual(output),
+            Backend::Winit(_) => false,
+        }
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
@@ -200,6 +217,10 @@ impl Backend {
 
     /// Power an output off (DPMS) or on, and tell output-power clients. Its mirrors follow.
     pub fn set_output_powered(&mut self, hecate: &mut Hecate, output: &Output, on: bool) {
+        // A virtual output is always on: turning screens off must not blank a stream.
+        if crate::virtual_output::is_virtual(output) {
+            return;
+        }
         for mirror in hecate.mirrors_of(output) {
             self.set_output_powered(hecate, &mirror, on);
         }
@@ -214,6 +235,7 @@ impl Backend {
             b.set_output_powered(hecate, output, on);
         }
         hecate.output_power_state.mode_changed(output, on);
+        hecate.update_pointer_bars();
         if on {
             hecate.queue_redraw(output);
         }
@@ -275,17 +297,27 @@ impl Backend {
         }
     }
 
-    /// All connected monitors, including disabled ones.
+    /// All connected monitors, including disabled ones, then the virtual outputs.
     pub fn heads(&self, hecate: &Hecate) -> Vec<HeadInfo> {
-        match self {
+        let mut heads = match self {
             Backend::Tty(b) => b.heads(hecate),
-            Backend::Winit(_) => hecate
-                .wm
-                .outputs()
-                .map(|o| HeadInfo::from_output(o, &hecate.config, false))
-                .collect(),
+            // Every `wm` output; virtual ones are refused when nested.
+            Backend::Winit(_) => {
+                return hecate
+                    .wm
+                    .outputs()
+                    .map(|o| HeadInfo::from_output(o, &hecate.config, false))
+                    .collect();
+            }
             Backend::Headless(b) => b.heads(hecate),
-        }
+        };
+        heads.extend(
+            hecate
+                .virtual_outputs
+                .iter()
+                .map(|v| HeadInfo::from_output(&v.output, &hecate.config, false)),
+        );
+        heads
     }
 
     /// Gamma ramp length per channel, or None if gamma can't be set on this output.
@@ -375,10 +407,14 @@ impl Hecate {
                 .and_then(|o| o.position)
                 .is_none()
         {
-            // Place to the right of existing outputs.
+            // Place to the right of existing outputs. A monitor ignores virtual outputs, so
+            // one that comes back after an unplug (or a deep-sleep HPD drop) lands where it
+            // was; `on_monitors_added` moves virtual outputs out of its way.
+            let monitor = !crate::virtual_output::is_virtual(output);
             let x = self
                 .wm
                 .outputs()
+                .filter(|o| !monitor || !crate::virtual_output::is_virtual(o))
                 .map(|o| {
                     let g = crate::wm::Wm::output_geometry(o);
                     g.loc.x + g.size.w
@@ -389,6 +425,9 @@ impl Hecate {
         }
         let config = self.config.clone();
         self.wm.add_output(output.clone(), &config);
+        if !crate::virtual_output::is_virtual(output) {
+            self.virtual_outputs.monitors_added.push(output.clone());
+        }
         if self
             .config
             .outputs
