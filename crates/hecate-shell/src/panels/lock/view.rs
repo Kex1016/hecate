@@ -910,16 +910,18 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
                 shell.capture_event();
             }
             _ => {
-                match event {
-                    Event::Touch(touch::Event::FingerPressed { .. }) => shell.publish(Message::Touch(true)),
-                    Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
-                        shell.publish(Message::Touch(false));
-                    }
-                    _ => {}
+                if let Event::Touch(touch::Event::FingerPressed { .. }) = event {
+                    shell.publish(Message::Touch(true));
                 }
                 self.content
                     .as_widget_mut()
                     .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+                // after what it was on: a button answers as the finger is lifted
+                if let Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) =
+                    event
+                {
+                    shell.publish(Message::Touch(false));
+                }
             }
         }
     }

@@ -6,12 +6,18 @@
 //! stick) walks the [`Spot`]s: the users, the password, the session, the power buttons. A key on a
 //! real keyboard puts it all away.
 //!
+//! Steam's desktop layout turns a pad into a keyboard and a mouse as well, so each press also comes
+//! as a key or a click. Those within [`ECHO`] of a pad's button are that press again, not a hand.
+//!
 //! [`Entry`] only says what was meant ([`Do`]); the screen does it with the same code its keys
 //! run, so nothing logs in or unlocks another way.
 
 use std::time::Instant;
 
+use haiiro_iced::iced::keyboard::key::Physical;
 use haiiro_iced::pad::{self, Cmd, Dir, Input, Kind, keyboard};
+
+pub use crate::services::gamepad::mode::ECHO;
 
 /// What the person has their hands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -66,6 +72,10 @@ pub struct Entry {
     pub spot: Spot,
     keyboard: keyboard::Keyboard,
     nav: pad::Pad,
+    /// When a pad's button last went down or up.
+    heard: Option<Instant>,
+    /// The key that came with it, until it goes up: Backspace repeats for as long as it is held.
+    echo: Option<Physical>,
 }
 
 impl Entry {
@@ -98,6 +108,42 @@ impl Entry {
     pub fn typed(&mut self) {
         self.away();
         self.way = Way::Keys;
+    }
+
+    /// A pad's input, before anything else is made of it. A stick doesn't count: one that drifts
+    /// would keep the keyboard out.
+    pub fn hears(&mut self, input: Input, at: Instant) {
+        if matches!(input, Input::Pressed(_) | Input::Released(_)) {
+            self.heard = Some(at);
+        }
+    }
+
+    /// Whether a click now is a pad's press again.
+    pub fn echoes(&self) -> bool {
+        self.heard.is_some_and(|at| at.elapsed() < ECHO)
+    }
+
+    /// Whether this key is.
+    pub fn echoes_key(&mut self, key: &Physical) -> bool {
+        if self.echoes() {
+            self.echo = Some(*key);
+        }
+        self.echo == Some(*key)
+    }
+
+    pub fn key_up(&mut self, key: &Physical) {
+        self.echo.take_if(|k| k == key);
+    }
+
+    /// The keys that are down go up elsewhere.
+    pub fn keys_left(&mut self) {
+        self.echo = None;
+    }
+
+    /// Tests: pretend the pad was last heard `ago`.
+    #[cfg(test)]
+    pub fn pad_was(&mut self, ago: std::time::Duration) {
+        self.heard = Instant::now().checked_sub(ago);
     }
 
     /// The keyboard goes and the pad is back on the password (another user, a new lock).

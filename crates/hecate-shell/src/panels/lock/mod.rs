@@ -120,6 +120,26 @@ pub enum Message {
     SnoozeAlarm,
 }
 
+impl Message {
+    /// Sent by something on the screen that was clicked or touched.
+    fn is_press(&self) -> bool {
+        matches!(
+            self,
+            Message::Arm(_)
+                | Message::Suspend
+                | Message::Media(_)
+                | Message::MuteMicrophones
+                | Message::PickUser(_)
+                | Message::PickSession(_)
+                | Message::Field
+                | Message::Tap(_)
+                | Message::OpenAccess
+                | Message::Access(_)
+                | Message::SnoozeAlarm
+        )
+    }
+}
+
 /// The fingerprint conversation.
 #[derive(Default)]
 struct Finger {
@@ -279,7 +299,8 @@ impl Lock {
 
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
-        if !press.counts(&mut self.down) || self.alarm_key(&press) {
+        let counts = press.counts(&mut self.down);
+        if !counts || self.entry.echoes_key(&press.physical) || self.alarm_key(&press) {
             return Task::none();
         }
         let m = press.modifiers;
@@ -344,13 +365,22 @@ impl Lock {
             // Esc's first answer is an alarm's.
             Do::Back if self.snooze_alarm() => Effect::None,
             Do::Back => self.back(),
-            Do::Power(0) => return self.update(Message::Suspend, ctx),
-            Do::Power(1) => return self.update(Message::Arm(Target::Reboot), ctx),
-            Do::Power(_) => return self.update(Message::Arm(Target::Poweroff), ctx),
+            Do::Power(0) => return suspend(),
+            Do::Power(1) => return self.power(Target::Reboot, ctx),
+            Do::Power(_) => return self.power(Target::Poweroff, ctx),
             // One user, one session.
             Do::User(_) | Do::Session(_) => Effect::None,
         };
         self.then(effect, ctx)
+    }
+
+    fn power(&mut self, target: Target, ctx: &Ctx) -> Task<Message> {
+        if !ctx.config.lock.security.require_password_to_power {
+            // `requirePasswordToPower` off: the button does it at once, as in QML.
+            return self.unlocked(target, false, None, ctx);
+        }
+        self.auth.arm(target);
+        self.restart_clear_timer()
     }
 
     /// The microphones a program hears now, to mute. Nothing here lets one hear again.
@@ -651,6 +681,11 @@ fn portrait(home: PathBuf) -> Task<Option<Portrait>> {
     )
 }
 
+fn suspend() -> Task<Message> {
+    crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
+    Task::none()
+}
+
 /// The pad's kind, for the glyphs on the keyboard.
 fn pad_kind(pad: gamepad::PadId) -> haiiro_iced::pad::Kind {
     use crate::services::Handle;
@@ -827,6 +862,9 @@ impl Panel for Lock {
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        if message.is_press() && !self.touching && self.entry.echoes() {
+            return Task::none();
+        }
         match message {
             Message::Key(press) => {
                 if !self.want {
@@ -879,18 +917,8 @@ impl Panel for Lock {
                 self.now = Now::local();
                 Task::none()
             }
-            Message::Arm(target) => {
-                if !ctx.config.lock.security.require_password_to_power {
-                    // `requirePasswordToPower` off: the button does it at once, as in QML.
-                    return self.unlocked(target, false, None, ctx);
-                }
-                self.auth.arm(target);
-                self.restart_clear_timer()
-            }
-            Message::Suspend => {
-                crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
-                Task::none()
-            }
+            Message::Arm(target) => self.power(target, ctx),
+            Message::Suspend => suspend(),
             Message::Media(cmd) => {
                 crate::services::Handle::<mpris::Mpris>::get().send(cmd);
                 Task::none()
@@ -941,10 +969,12 @@ impl Panel for Lock {
             }
             Message::KeyboardMoved => {
                 self.down.clear();
+                self.entry.keys_left();
                 Task::none()
             }
             Message::KeyUp(key) => {
                 self.down.release(&key);
+                self.entry.key_up(&key);
                 Task::none()
             }
             // The greeter's; the lock has none.
@@ -971,6 +1001,7 @@ impl Panel for Lock {
                 }
                 self.entry.set_kind(pad_kind(ev.pad));
                 let input = crate::panels::pad::kit_input(ev.input);
+                self.entry.hears(input, ev.at);
                 let meant = self.entry.pad(input, ev.at, Reach::default());
                 Task::batch(
                     meant

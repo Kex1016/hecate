@@ -1008,3 +1008,82 @@ fn esc_leaves_a_question_and_the_password_starts_over() {
     assert_eq!(*fake.started.lock().unwrap(), 2);
     let _ = std::fs::remove_file(&lock.flag);
 }
+
+#[test]
+fn what_steam_makes_of_a_pad_press_is_not_a_key_or_a_click() {
+    use gamepad::Button as B;
+    let (mut lock, fake, sent) = ringing_lock("steam", 1);
+    let ctx = ctx();
+    pad(&mut lock, B::Menu, &ctx);
+    pad(&mut lock, B::A, &ctx);
+    // the same presses again, as Steam's desktop layout types and clicks them
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    tap(&mut lock, Key::Named(Named::Escape), None, &ctx);
+    let _ = lock.update(Message::Arm(Target::Reboot), &ctx);
+    let _ = lock.update(Message::SnoozeAlarm, &ctx);
+    assert_eq!((lock.entry.way, lock.auth.target), (Way::Pad, Target::Unlock));
+    assert!(lock.entry.keyboard().is_open());
+    assert_eq!(*fake.started.lock().unwrap(), 0);
+    assert_eq!(snoozed(&sent), Vec::<u64>::new());
+    // Backspace repeats while it is held: the echo of a long press is still one
+    let back = Key::Named(Named::Backspace);
+    pad(&mut lock, B::LB, &ctx);
+    let _ = lock.update(press(back.clone(), None), &ctx);
+    lock.entry.pad_was(entry::ECHO);
+    let _ = lock.update(press(back.clone(), None), &ctx);
+    assert_eq!((lock.entry.way, lock.auth.typed.as_str()), (Way::Pad, "d"));
+    let _ = lock.update(Message::KeyUp(view::physical(&back)), &ctx);
+    // and a hand on the keyboard is one again
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    assert_eq!((lock.entry.way, lock.auth.typed.as_str()), (Way::Keys, "da"));
+    pad(&mut lock, B::A, &ctx);
+    finger(&mut lock, Message::SnoozeAlarm, &ctx);
+    assert_eq!(snoozed(&sent), [1], "a finger is a hand at any time");
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+/// The kit's buttons answer a finger when it is lifted, so the screen hears that it has gone after
+/// them: a finger that wakes the screens, or lands while a pad is used, is known to the end.
+#[test]
+fn a_finger_is_down_until_what_it_was_on_has_answered() {
+    use haiiro_iced::iced;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{Layout, Shell, clipboard, layout, widget::Tree};
+    use iced::widget::{Space, mouse_area};
+    use iced::{Element, Event, Point, Rectangle, Size, mouse::Cursor, touch};
+    let new = <iced::Renderer as Headless>::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let size = Size::new(40., 40.);
+    let button: Element<'_, Message> = mouse_area(Space::new().width(40.).height(40.))
+        .on_release(Message::Suspend)
+        .into();
+    let mut root: Element<'_, Message> = view::KeyTrap::new(button).into();
+    let mut tree = Tree::new(&root);
+    let node = root
+        .as_widget_mut()
+        .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    let (id, position) = (touch::Finger(0), Point::new(20., 20.));
+    let mut said = Vec::new();
+    for event in [
+        touch::Event::FingerPressed { id, position },
+        touch::Event::FingerLifted { id, position },
+    ] {
+        root.as_widget_mut().update(
+            &mut tree,
+            &Event::Touch(event),
+            Layout::new(&node),
+            Cursor::Available(position),
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut said),
+            &Rectangle::with_size(size),
+        );
+    }
+    assert!(
+        matches!(
+            said[..],
+            [Message::Touch(true), Message::Suspend, Message::Touch(false)]
+        ),
+        "{said:?}"
+    );
+}
