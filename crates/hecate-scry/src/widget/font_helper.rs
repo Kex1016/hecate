@@ -21,8 +21,10 @@ const MEMORY: u64 = 768 << 20;
 const CPU_SECONDS: u64 = 10;
 /// How long one answer may take.
 const WAIT: Duration = Duration::from_secs(6);
-/// The biggest answer: a full page of glyphs and five long lines are far less.
-const MAX_ANSWER: u64 = 192 << 20;
+/// The biggest answer: five lines at their widest and a full board of letters stay under it.
+const MAX_ANSWER: u64 = 96 << 20;
+/// How many times its size a letter's picture may be wide.
+const CELL_WIDE: f32 = 3.0;
 /// Before the answer, so that nothing printed on the way is taken for it.
 const MARK: &[u8] = b"\0hecate-font\0";
 
@@ -209,17 +211,21 @@ pub(super) fn pictures(
     stop: &AtomicBool,
 ) -> Result<Vec<Option<Bitmap>>, String> {
     match exchange(ask, data, stop)? {
-        (Header::Pictures(sizes), mut bytes) => {
+        (Header::Pictures(sizes), bytes) => {
             let mut found = Vec::with_capacity(sizes.len());
+            let mut at = 0;
             for size in sizes {
                 found.push(match size {
                     Some((width, height)) => {
                         let length = width as usize * height as usize * 4;
-                        if length == 0 || length > bytes.len() {
+                        let own = bytes.get(at..).and_then(|rest| rest.get(..length));
+                        let Some(own) = own.filter(|_| length > 0) else {
                             return Err(TOO_MUCH.into());
-                        }
-                        let rest = bytes.split_off(length);
-                        let rgba = std::mem::replace(&mut bytes, rest);
+                        };
+                        at += length;
+                        // a copy of its own: splitting the answer would leave each picture
+                        // holding the memory of all that follow it
+                        let rgba = own.to_vec();
                         Some(Bitmap { width, height, rgba })
                     }
                     None => None,
@@ -324,7 +330,12 @@ fn answer(ask: Ask, data: Arc<Vec<u8>>) -> (Header, Vec<Bitmap>) {
             };
             let mut drawn: Vec<Option<Bitmap>> =
                 rows.iter().map(|(px, words)| pen.draw(words, *px, ink)).collect();
-            drawn.extend(cells.iter().map(|c| pen.draw(&c.to_string(), cell, ink)));
+            let widest = (cell * CELL_WIDE).ceil() as u32;
+            drawn.extend(
+                cells
+                    .iter()
+                    .map(|c| pen.draw_in(&c.to_string(), cell, ink, widest)),
+            );
             shown(drawn)
         }
         Ask::Thumbnail { width, height } => match font::card(data, width, height) {

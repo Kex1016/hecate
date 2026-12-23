@@ -322,6 +322,11 @@ impl Pen {
     /// One line at `px` pixels in the colour `rgb`; `None` for no text. A line wider than
     /// [`MAX_PICTURE`] is cut there.
     pub fn draw(&mut self, text: &str, px: f32, rgb: u32) -> Option<Bitmap> {
+        self.draw_in(text, px, rgb, MAX_PICTURE)
+    }
+
+    /// [`Pen::draw`], cut at `widest` pixels.
+    pub(super) fn draw_in(&mut self, text: &str, px: f32, rgb: u32, widest: u32) -> Option<Bitmap> {
         if text.is_empty() {
             return None;
         }
@@ -339,7 +344,7 @@ impl Pen {
         // Room for ink that hangs out past its advance (italics, black letter).
         let pad = (px / 8.0).ceil();
         let wide = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
-        let width = ((wide + 2.0 * pad).ceil() as u32).clamp(1, MAX_PICTURE);
+        let width = ((wide + 2.0 * pad).ceil() as u32).clamp(1, widest.clamp(1, MAX_PICTURE));
         let height = line as u32;
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         let [_, r, g, b] = rgb.to_be_bytes();

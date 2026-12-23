@@ -96,3 +96,43 @@ fn a_font_that_reads_but_cannot_be_drawn_says_so() {
     };
     assert_eq!(pictures(&ask, data, &go()).err().as_deref(), Some(CANNOT_DRAW));
 }
+
+/// Jacquard with every letter as wide as a font can say.
+fn wide() -> Arc<Vec<u8>> {
+    let mut data = JACQUARD.to_vec();
+    let word = |d: &[u8], at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    let half = |d: &[u8], at: usize| u16::from_be_bytes([d[at], d[at + 1]]) as usize;
+    let table = |d: &[u8], tag: &[u8]| {
+        (0..half(d, 4))
+            .map(|t| 12 + 16 * t)
+            .find(|&r| &d[r..r + 4] == tag)
+            .map(|r| word(d, r + 8))
+            .unwrap()
+    };
+    let metrics = half(&data, table(&data, b"hhea") + 34);
+    let hmtx = table(&data, b"hmtx");
+    for m in 0..metrics {
+        data[hmtx + 4 * m..hmtx + 4 * m + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+    }
+    Arc::new(data)
+}
+
+/// A page is many pictures: each may hold only its own, or a wide face takes gigabytes.
+#[test]
+fn a_picture_holds_no_more_than_itself() {
+    let ask = Ask::Draw {
+        rows: vec![(96.0, "Sphinx of black quartz".into()); 3],
+        cells: "ABCDEFGH".chars().collect(),
+        cell: 44.0,
+        ink: 0xe0def4,
+    };
+    let drawn = pictures(&ask, wide(), &go()).unwrap();
+    for b in drawn.iter().flatten() {
+        assert_eq!(b.rgba.capacity(), b.rgba.len(), "{}x{}", b.width, b.height);
+    }
+    // a letter's cell is a few letters wide at most, whatever the face says
+    for b in drawn[3..].iter().flatten() {
+        assert!(b.width <= 44 * 3, "{}", b.width);
+    }
+    assert!(drawn[3].is_some());
+}
