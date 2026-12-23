@@ -206,7 +206,9 @@ Switch name in brackets where it differs from the panel's module.
   Game Mode off; cava stops writing after a second of silence.
 - **eq** (`equalizer`): the equalizer, driving EasyEffects through `scripts/eq/equalizer.sh`.
   Auto mode keeps running while its window is closed.
-- **updater** (`cakeosUpdater`): what is new upstream, then apply through `update-cakeos`.
+- **updater** (`cakeosUpdater`): what is new upstream, then apply through `update-cakeos` (on
+  Arch, how many packages wait). Flatpak apps and device firmware are listed where `flatpak` and
+  `fwupdmgr` are installed, each updated on its own.
 - **widgets** (`background`): the desktop layer: the wallpaper, and the desktop widgets (free
   or in windows), the iCloud Photos widget among them.
 - **wallpapers** (`wallpapers`): the wallpaper selector (`wallpaperSelector`, one folder,

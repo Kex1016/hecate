@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The updater lists Flatpak apps and device firmware beside the system, each with its own update.
+  An app whose new version asks for more waits for its own yes, and so does firmware, which can't
+  be taken back. The bar counts all three.
+- Scry shows font files (ttf, otf and collections): sample sizes drawn by the file itself, every
+  glyph, your own line, three backgrounds and what the font covers. Satchel's preview shows them
+  too.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
