@@ -91,6 +91,14 @@ in
   };
   "Mod+Ctrl+R" = sh "systemctl --user restart hecate-shell";
 
+  # Settings › power decides what it does. Until that is changed logind handles the button, and
+  # without this bind it goes on doing so (services/login/buttons.rs).
+  "XF86PowerOff" = {
+    signal = "power-button";
+    allow_when_locked = true;
+    allow_when_inhibited = true;
+  };
+
   # Window keys that the shell profile reassigns (docs/keybinds.md, conflicts).
   "Mod+F" = "toggle_fullscreen";
   "Mod+D" = "toggle_maximize";
