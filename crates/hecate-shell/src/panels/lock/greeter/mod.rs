@@ -300,7 +300,7 @@ impl Greeter {
     /// Another user: the conversation in flight ends, and the supervisor gives hecate their
     /// keyboard and monitors.
     fn select(&mut self, name: &str) {
-        if self.leave != Leave::No {
+        if self.leave != Leave::No || !self.can_pick() {
             return;
         }
         if name == OTHER {
@@ -375,6 +375,34 @@ impl Greeter {
         self.entry.again();
     }
 
+    /// Whether there is another user or session to pick. A question belongs to the login it
+    /// interrupts, so not while one is asked. What is drawn, the keys and the pad all go by this.
+    fn can_pick(&self) -> bool {
+        self.auth.ask.is_none()
+    }
+
+    /// A name is typed, and Enter would go on to the password.
+    fn has_name(&self) -> bool {
+        self.naming && !self.user.trim().is_empty()
+    }
+
+    /// Tab is on to the next field where there is one, or the password after it would be typed
+    /// into this one, in the clear if it is a name. Otherwise it is on to the next user.
+    fn tab(&mut self, back: bool) -> Effect {
+        if !self.can_pick() {
+            self.access.button = false;
+            if back || self.auth.typed.is_empty() {
+                return Effect::None;
+            }
+            return self.submit();
+        }
+        if self.has_name() && !back && !self.access.button {
+            return self.submit();
+        }
+        self.cycle(if back { -1 } else { 1 });
+        Effect::None
+    }
+
     /// What Tab goes through: the users, "other…", and the accessibility button.
     fn cycle(&mut self, step: isize) {
         let users = &self.choices.users;
@@ -397,7 +425,7 @@ impl Greeter {
 
     fn cycle_session(&mut self, step: isize) {
         let sessions = &self.choices.sessions;
-        if sessions.len() < 2 || self.leave != Leave::No {
+        if sessions.len() < 2 || self.leave != Leave::No || !self.can_pick() {
             return;
         }
         let n = sessions.len() as isize;
@@ -467,7 +495,8 @@ impl Greeter {
 
     fn key(&mut self, press: KeyPress) -> Task<Message> {
         let counts = press.counts(&mut self.down);
-        if self.leave != Leave::No || !counts || self.wakes() {
+        let echo = self.entry.echoes_key(&press.physical);
+        if self.leave != Leave::No || !counts || echo || self.wakes() {
             return Task::none();
         }
         let m = press.modifiers;
@@ -492,10 +521,7 @@ impl Greeter {
             }
         }
         let effect = match press.key.as_ref() {
-            Key::Named(Named::Tab) => {
-                self.cycle(if m.shift() { -1 } else { 1 });
-                Effect::None
-            }
+            Key::Named(Named::Tab) => self.tab(m.shift()),
             Key::Named(Named::Escape) if self.preview => {
                 tracing::info!("greeter: preview closed");
                 std::process::exit(0);
@@ -604,7 +630,7 @@ impl Greeter {
                 self.cycle_session(step);
                 Effect::None
             }
-            Do::Power(0) => return self.view_message(LockMessage::Suspend),
+            Do::Power(0) => return self.suspend(),
             Do::Power(1) => return self.power(Target::Reboot),
             Do::Power(_) => return self.power(Target::Poweroff),
         };
@@ -613,6 +639,7 @@ impl Greeter {
 
     fn pad(&mut self, ev: gamepad::PadEvent) -> Task<Message> {
         let input = crate::panels::pad::kit_input(ev.input);
+        self.entry.hears(input, ev.at);
         // a stick at rest wakes nothing
         let press = matches!(input, haiiro_iced::pad::Input::Pressed(_));
         if self.leave != Leave::No || (press && self.wakes()) {
@@ -620,7 +647,7 @@ impl Greeter {
         }
         self.entry.set_kind(pad_kind(ev.pad));
         let users = self.choices.users.len();
-        let reach = if self.auth.ask.is_some() {
+        let reach = if !self.can_pick() {
             Reach::default()
         } else {
             Reach {
@@ -749,6 +776,13 @@ impl Greeter {
         Task::none()
     }
 
+    fn suspend(&self) -> Task<Message> {
+        if self.leave == Leave::No {
+            let _ = super::suspend();
+        }
+        Task::none()
+    }
+
     /// Everything the screen shows.
     pub fn shown(&self, ctx: &Ctx) -> view::Shown {
         let words = words::of(&self.auth);
@@ -779,7 +813,7 @@ impl Greeter {
             } else {
                 "enter to log in"
             }];
-            if !users.is_empty() {
+            if !users.is_empty() && !self.has_name() {
                 keys.push("tab: user");
             }
             if sessions.len() > 1 && !self.naming {
@@ -859,8 +893,7 @@ impl Greeter {
             senses: Vec::new(),
             can_mute: false,
             reduced_motion: common::reduced_motion(ctx),
-            // A question belongs to the login it interrupts: nothing else to pick meanwhile.
-            users: if users.is_empty() || words.asks {
+            users: if users.is_empty() || !self.can_pick() {
                 Vec::new()
             } else {
                 let other = Pick {
@@ -880,7 +913,7 @@ impl Greeter {
                     .chain([other])
                     .collect()
             },
-            sessions: if sessions.len() > 1 && !words.asks {
+            sessions: if sessions.len() > 1 && self.can_pick() {
                 sessions
                     .iter()
                     .map(|s| Pick {
@@ -900,6 +933,9 @@ impl Greeter {
     }
 
     fn view_message(&mut self, m: LockMessage) -> Task<Message> {
+        if m.is_press() && !self.touching && self.entry.echoes() {
+            return Task::none();
+        }
         match &m {
             LockMessage::Key(_) | LockMessage::KeyUp(_) | LockMessage::KeyboardMoved => {}
             LockMessage::Touch(on) => {
@@ -915,10 +951,12 @@ impl Greeter {
             LockMessage::Key(press) => self.key(press),
             LockMessage::KeyboardMoved => {
                 self.down.clear();
+                self.entry.keys_left();
                 Task::none()
             }
             LockMessage::KeyUp(key) => {
                 self.down.release(&key);
+                self.entry.key_up(&key);
                 Task::none()
             }
             LockMessage::Field => {
@@ -951,18 +989,14 @@ impl Greeter {
                 Task::none()
             }
             LockMessage::PickSession(id) => {
-                if self.leave == Leave::No && self.choices.sessions.iter().any(|s| s.id == id) {
+                let free = self.leave == Leave::No && self.can_pick();
+                if free && self.choices.sessions.iter().any(|s| s.id == id) {
                     self.session = id;
                 }
                 Task::none()
             }
             LockMessage::Arm(target) => self.power(target),
-            LockMessage::Suspend => {
-                if self.leave == Leave::No {
-                    crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
-                }
-                Task::none()
-            }
+            LockMessage::Suspend => self.suspend(),
             _ => Task::none(),
         }
     }

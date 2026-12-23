@@ -842,3 +842,98 @@ fn the_screen_draws_in_every_layout() {
     r.pad(gamepad::Button::A);
     draw(&r);
 }
+
+#[test]
+fn tab_after_a_typed_name_goes_on_to_the_password() {
+    let unlisted = Choices {
+        list_users: false,
+        ..two_users()
+    };
+    for (what, choices) in [("no list", unlisted), ("a list", two_users())] {
+        let mut r = Rig::with(false, choices);
+        r.view(LockMessage::PickUser(String::new()));
+        r.type_word("majo");
+        r.named(Named::Tab);
+        r.type_word("hunter2");
+        let shown = r.shown();
+        assert_eq!(
+            (shown.prompt.as_str(), shown.secret, shown.typed.as_str()),
+            ("password", true, "*******"),
+            "{what}: never in the clear"
+        );
+        r.enter();
+        let start = r.sup.expect();
+        assert_eq!(
+            (&start["type"], &start["user"]),
+            (&json!("start"), &json!("majo")),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_question_has_tab_to_itself_and_no_other_user_or_session() {
+    let mut r = Rig::new(false);
+    r.type_word("old");
+    r.enter();
+    let id = r.sup.expect()["id"].as_u64().unwrap();
+    r.say(password_prompt(id));
+    assert_eq!(r.sup.expect()["type"], "answer");
+    // nothing asked yet, and still a question of this login once it was answered
+    for ask in ["New password: ", "Retype new password: "] {
+        r.say(Down::Prompt {
+            id,
+            text: ask.into(),
+            secret: true,
+        });
+        r.named(Named::Tab);
+        r.sup.quiet();
+        r.type_word("brandnew");
+        r.key(Key::Character("s".into()), Some("s"), Modifiers::CTRL);
+        r.key(Key::Named(Named::Tab), None, Modifiers::SHIFT);
+        r.view(LockMessage::PickUser("guest".into()));
+        r.view(LockMessage::PickSession("plasma".into()));
+        assert_eq!(r.shown().typed, "********", "{ask}");
+        r.named(Named::Tab);
+        assert_eq!(r.sup.expect()["text"], "brandnew", "{ask}");
+        r.named(Named::Tab);
+        assert_eq!(
+            (r.greeter.user.as_str(), r.greeter.session.as_str()),
+            ("cakes", "hecate")
+        );
+        assert!(r.shown().asks && !r.greeter.access.button);
+    }
+    r.sup.quiet();
+}
+
+#[test]
+fn what_steam_makes_of_a_pad_press_is_not_a_key_or_a_click() {
+    use gamepad::Button as B;
+    let mut r = Rig::new(false);
+    r.pad(B::Menu);
+    r.enter();
+    assert_eq!(r.greeter.entry.way, Way::Pad, "enter came with the press");
+    r.sup.quiet();
+    r.pad(B::A);
+    r.enter();
+    r.view(LockMessage::PickUser("guest".into()));
+    r.view(LockMessage::PickSession("plasma".into()));
+    assert_eq!(
+        (r.greeter.user.as_str(), r.greeter.session.as_str()),
+        ("cakes", "hecate")
+    );
+    assert!(r.greeter.entry.keyboard().is_open());
+    r.pad(B::LB);
+    r.type_word("x");
+    assert_eq!(r.greeter.auth.typed.as_str(), "d");
+    r.sup.quiet();
+    // a finger is a hand, whatever the pad does
+    r.tap(LockMessage::PickUser("guest".into()));
+    assert_eq!(r.sup.expect(), json!({ "type": "select", "user": "guest" }));
+    // nor does the press that woke the screens come again as Enter
+    r.idle(true);
+    r.idle(false);
+    r.pad(B::A);
+    r.enter();
+    r.sup.quiet();
+}
