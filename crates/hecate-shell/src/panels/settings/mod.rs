@@ -1473,8 +1473,18 @@ pub fn parse_alias(text: &str) -> Option<(String, String)> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        }) => {
+            let captured = status == event::Status::Captured;
+            // D twice forgets a network, a VPN or a device: holding it isn't pressing it twice.
+            if repeat && !captured && matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("d")) {
+                return None;
+            }
+            Some(Message::Key(key, modifiers, captured))
         }
         _ => None,
     }

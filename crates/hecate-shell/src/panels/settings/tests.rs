@@ -329,3 +329,30 @@ fn the_recording_page_estimates_the_replay_buffer_from_its_edits() {
     assert_eq!(p.screen_record().codec, "av1");
     assert_eq!(p.meta(model::page_by_id("recording").unwrap()), "av1");
 }
+
+#[test]
+fn a_held_d_is_one_d() {
+    use iced::keyboard::key::{Code, Physical};
+    let press = |c: &str, repeat: bool, status: event::Status| {
+        super::keys(
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: Physical::Code(Code::KeyD),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::SHIFT,
+                text: None,
+                repeat,
+            }),
+            status,
+            iced::window::Id::unique(),
+        )
+    };
+    use event::Status::{Captured, Ignored};
+    assert!(press("d", false, Ignored).is_some());
+    assert!(press("d", true, Ignored).is_none());
+    assert!(press("D", true, Ignored).is_none());
+    // In a text field it is only a letter, and moving with a held key still works.
+    assert!(press("D", true, Captured).is_some());
+    assert!(press("j", true, Ignored).is_some());
+}
