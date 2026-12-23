@@ -15,6 +15,7 @@ use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, anyhow, ensure};
 use smithay::reexports::calloop::channel::{self, Sender};
@@ -53,6 +54,25 @@ pub struct Satellite {
 impl Satellite {
     pub fn display_name(&self) -> &str {
         &self.x11.display_name
+    }
+}
+
+/// Process ids of the running xwayland-satellites, so their windows are known to be X11.
+/// A set, because one left running by `teardown_xwayland` outlives `Satellite`.
+#[derive(Debug, Clone, Default)]
+pub struct SatellitePids(Arc<Mutex<Vec<i32>>>);
+
+impl SatellitePids {
+    pub fn contains(&self, pid: i32) -> bool {
+        self.0.lock().unwrap().contains(&pid)
+    }
+
+    pub(crate) fn add(&self, pid: i32) {
+        self.0.lock().unwrap().push(pid);
+    }
+
+    fn remove(&self, pid: i32) {
+        self.0.lock().unwrap().retain(|p| *p != pid);
     }
 }
 
@@ -300,11 +320,14 @@ impl State {
             });
         }
         let to_main = s.to_main.clone();
+        let pids = self.hecate.satellite_pids.clone();
         let res = std::thread::Builder::new()
             .name("satellite".into())
             .spawn(move || {
                 match command.spawn() {
                     Ok(mut child) => {
+                        let pid = child.id() as i32;
+                        pids.add(pid);
                         drop((abstract_fd, unix_fd));
                         forward_output(child.stdout.take());
                         forward_output(child.stderr.take());
@@ -312,6 +335,7 @@ impl State {
                             Ok(status) => tracing::info!("xwayland-satellite exited: {status}"),
                             Err(err) => tracing::warn!("error waiting for xwayland-satellite: {err}"),
                         }
+                        pids.remove(pid);
                     }
                     Err(err) => tracing::warn!("error starting xwayland-satellite: {err}"),
                 }

@@ -302,8 +302,19 @@ pub fn apply(state: &mut State, who: Who, event: Event, now: Instant, serial: u6
             None
         }
         (Who::Recording, Event::Stopped { path, seconds, bytes }) => {
-            state.recording = None;
-            let path = path.filter(|_| bytes > 0)?;
+            // told to stop before the first frame, so there is no file
+            let too_early = state
+                .recording
+                .take()
+                .is_some_and(|r| r.phase == Phase::Stopping && r.started.is_none());
+            let Some(path) = path.filter(|_| bytes > 0) else {
+                return too_early.then(|| Note {
+                    summary: "nothing was recorded".into(),
+                    body: "stopped before the recording started".into(),
+                    path: None,
+                    critical: false,
+                });
+            };
             push_saved(
                 state,
                 Saved {
@@ -592,6 +603,11 @@ impl Runner {
                     && who == Who::Replay
                 {
                     self.replay_tries = 0;
+                }
+                // done with this Memento, which may take a moment to exit: don't let it hold up
+                // the next recording
+                if who == Who::Recording && matches!(event, Event::Stopped { .. }) {
+                    self.rec = None;
                 }
                 self.serial += 1;
                 let serial = self.serial;

@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "smithay::input::keyboard::KeyboardHandle::set_focus", reason = "aborts the session when the focused client is dying; use State::set_keyboard_focus" },
+]

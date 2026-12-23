@@ -1143,8 +1143,7 @@ impl State {
                 .map(|l| l.wl_surface().clone())
         });
         if let Some(s) = target {
-            let kb = self.hecate.seat.get_keyboard().unwrap();
-            kb.set_focus(self, Some(s), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(s), SERIAL_COUNTER.next_serial());
         }
     }
 

@@ -530,17 +530,17 @@ impl State {
     }
 
     /// Remote input is activity (ext-idle-notify), but virtual: it never wakes the outputs.
-    fn remote_activity(&mut self) {
+    pub(crate) fn remote_activity(&mut self) {
         self.hecate.idle_notifier_state.notify_activity(&self.hecate.seat);
     }
 
-    fn remote_motion(&mut self, dx: f64, dy: f64, time: InputTime) {
+    pub(crate) fn remote_motion(&mut self, dx: f64, dy: f64, time: InputTime) {
         self.remote_activity();
         let d = Point::from((dx, dy));
         self.pointer_motion(d, d, time);
     }
 
-    fn remote_move_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+    pub(crate) fn remote_move_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         if self.hecate.wm.output_at(pos).is_none() {
             return;
         }

@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,15 +9,13 @@ use super::*;
 fn fake(dir: &Path) -> (PathBuf, PathBuf) {
     let bin = dir.join("hecate-greetd");
     let log = dir.join("log");
-    std::fs::write(
+    crate::services::testing::write_script(
         &bin,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf '{{\"shared\": true}}'\n",
             log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (bin, log)
 }
 
@@ -122,8 +119,7 @@ fn a_failed_sync_says_why() {
     rt.block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("hecate-greetd");
-        std::fs::write(&bin, "#!/bin/sh\necho 'not set up for you' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::services::testing::write_script(&bin, "#!/bin/sh\necho 'not set up for you' >&2\nexit 1\n");
         let (tx, mut rx) = watch::channel(Arc::new(State::default()));
         let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(syncer(

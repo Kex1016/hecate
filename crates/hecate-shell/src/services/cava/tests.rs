@@ -31,16 +31,13 @@ fn silence_is_a_flat_row() {
 /// A stand-in cava: writes its pid, prints the given frames, then waits to be killed.
 fn fake(dir: &std::path::Path, frames: &str) -> std::ffi::OsString {
     let bin = dir.join("cava");
-    std::fs::write(
+    crate::services::testing::write_script(
         &bin,
-        format!(
+        &format!(
             "#!/bin/sh\n[ \"$1\" = -p ] && [ -f \"$2\" ] || exit 3\necho $$ > {pid}\nprintf '{frames}'\nexec sleep 600\n",
             pid = dir.join("pid").display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     bin.into_os_string()
 }
 
