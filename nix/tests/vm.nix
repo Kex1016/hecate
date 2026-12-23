@@ -16,19 +16,9 @@ pkgs.testers.runNixOSTest {
       };
       environment.systemPackages = [
         pkgs.wayland-utils
-        pkgs.quickshell
+        # A small layer-shell client that isn't ours: one background surface per output.
+        pkgs.swaybg
       ];
-      # A plain QuickShell bar: one layer-shell PanelWindow with an exclusive zone.
-      environment.etc."qs-test/shell.qml".text = ''
-        import Quickshell
-        import QtQuick
-
-        PanelWindow {
-          anchors { top: true; left: true; right: true }
-          implicitHeight: 30
-          Text { text: "hecate" }
-        }
-      '';
       systemd.user.services.hecate-headless = {
         description = "hecate (headless, for testing)";
         environment = {
@@ -80,20 +70,19 @@ pkgs.testers.runNixOSTest {
       ]:
           assert wanted in info, f"missing global {wanted}"
 
-      # QuickShell maps its bar as a layer surface.
+      # swaybg maps a layer surface, in the namespace "wallpaper".
       sock = "$(ls /run/user/1000/hecate.*.sock | head -1)"
       disp = "$(basename $(ls /run/user/1000/wayland-? | head -1))"
       # systemd-run doesn't pass our environment to the unit; hand it over explicitly.
       machine.succeed(as_alice(
-          f"systemd-run --user --unit qs-test -E WAYLAND_DISPLAY={disp} -E QT_QPA_PLATFORM=wayland "
-          "-E QT_QUICK_BACKEND=software quickshell -p /etc/qs-test/shell.qml"
+          f"systemd-run --user --unit layer-test -E WAYLAND_DISPLAY={disp} swaybg -c '#191724'"
       ))
       try:
           machine.wait_until_succeeds(
-              as_alice(f"HECATE_SOCKET={sock} hecate msg --json layers | grep -q quickshell"), timeout=90
+              as_alice(f"HECATE_SOCKET={sock} hecate msg --json layers | grep -q wallpaper"), timeout=90
           )
       except Exception:
-          print(machine.execute(as_alice("journalctl --user -u qs-test --no-pager | tail -50"))[1])
+          print(machine.execute(as_alice("journalctl --user -u layer-test --no-pager | tail -50"))[1])
           print(machine.execute(as_alice(f"HECATE_SOCKET={sock} hecate msg --json layers"))[1])
           raise
 
