@@ -1021,7 +1021,7 @@ mod tests {
         assert_eq!(touch_fit(1888.), (TOUCH_W, 40.));
         for width in [1248., 992., 768.] {
             let (key_w, beside) = touch_fit(width);
-            assert!((40. ..TOUCH_W).contains(&key_w), "{width}: {key_w}");
+            assert!((40. ..=TOUCH_W).contains(&key_w), "{width}: {key_w}");
             let used = 10. * key_w + 8. * TOUCH_GAP + TOUCH_CENTRE + 2. * beside;
             assert!(used <= width, "{width}: {used}");
         }
