@@ -326,10 +326,10 @@ impl Portal {
             Kind::Shortcuts(s) if plain => {
                 if down {
                     s.cursor = (s.cursor + 1).min(s.rows.len().saturating_sub(1));
-                    return follow(s.cursor);
+                    return follow(MIDDLE, s.cursor);
                 } else if up {
                     s.cursor = s.cursor.saturating_sub(1);
-                    return follow(s.cursor);
+                    return follow(MIDDLE, s.cursor);
                 } else if enter && !s.rows.is_empty() {
                     s.listening = true;
                 } else if matches!(key, Key::Named(Named::Delete | Named::Backspace)) {
@@ -349,14 +349,14 @@ impl Portal {
             Kind::Chooser(c) if plain => {
                 if down {
                     c.cursor = (c.cursor + 1).min(c.apps.len().saturating_sub(1));
-                    return follow(c.cursor);
+                    return follow(LIST, c.cursor);
                 } else if up {
                     c.cursor = c.cursor.saturating_sub(1);
-                    return follow(c.cursor);
+                    return follow(LIST, c.cursor);
                 } else if let Some(n) = ch.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) {
                     if n <= c.apps.len() {
                         c.cursor = n - 1;
-                        return follow(c.cursor);
+                        return follow(LIST, c.cursor);
                     }
                 } else if ch == "a" {
                     c.always = !c.always;
@@ -452,10 +452,11 @@ impl Portal {
     }
 }
 
-/// Scrolls the list so the row `cursor` is in it, a row above where there is one.
-fn follow<M: 'static>(cursor: usize) -> Task<M> {
+/// Scrolls `id` so the row `cursor` is in view, a row above where there is one. In the
+/// dialog's body the rows start a few lines down, so the row lands that much lower.
+fn follow<M: 'static>(id: &'static str, cursor: usize) -> Task<M> {
     iced::widget::operation::scroll_to(
-        iced::widget::Id::new(LIST),
+        iced::widget::Id::new(id),
         iced::widget::operation::AbsoluteOffset {
             x: 0.,
             y: cursor.saturating_sub(1) as f32 * ROW,

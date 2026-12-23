@@ -107,7 +107,7 @@ pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool, asked: u64, seen: b
     let parts = match &q.kind {
         Kind::Access(a) => access(q, a),
         Kind::Chooser(c) => chooser(q, c, tallest),
-        Kind::Shortcuts(s) => shortcuts(q, s, tallest),
+        Kind::Shortcuts(s) => shortcuts(q, s),
         Kind::Background(b) => {
             let body = column![
                 say("A program is still running with no window.", Ink::Rose),
@@ -288,7 +288,7 @@ fn cell<'a>(e: impl Into<Element<'a, Message>>, width: f32) -> Element<'a, Messa
     container(e).width(width).into()
 }
 
-fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, tallest: f32) -> Parts<'a> {
+fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts) -> Parts<'a> {
     let n = s.rows.len();
     let mut body = column![].spacing(12.);
     if s.configure {
@@ -366,7 +366,8 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, tallest: f32) -> Parts<'a> {
         };
         table = table.push(line);
     }
-    body = body.push(column![head, capped(table, super::LIST, tallest)].spacing(2.));
+    // no scroll of their own: a yes binds every row, so the end of the body waits for them all
+    body = body.push(column![head, table].spacing(2.));
     if let Some(r) = s.rows.get(s.cursor).filter(|r| !r.error.is_empty()) {
         body = body.push(info(
             r.error.clone(),
