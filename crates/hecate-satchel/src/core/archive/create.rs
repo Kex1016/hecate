@@ -143,7 +143,7 @@ pub(crate) fn add_tree(
         // O_NOFOLLOW: a file swapped for a link since the walk is not read through
         let mut f = match fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(src)
         {
             Ok(f) => f,
@@ -228,9 +228,9 @@ impl Compress {
                 "name it .zip, .tar.gz, .tar.xz, .tar.zst, .tar.bz2, .tar.lz4, .tar or .7z",
             ));
         };
-        let (bytes, files) = measure(&task.ctx, &self.sources)?;
-        task.ctx.progress.bytes_total.store(bytes, Ordering::Relaxed);
-        task.ctx.progress.files_total.store(files, Ordering::Relaxed);
+        let all = measure(&task.ctx, &self.sources)?;
+        task.ctx.progress.bytes_total.store(all.bytes, Ordering::Relaxed);
+        task.ctx.progress.files_total.store(all.files, Ordering::Relaxed);
 
         let root = Beneath::open(parent)?;
         let fd = root.root();
