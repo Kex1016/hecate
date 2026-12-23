@@ -105,14 +105,6 @@ impl Nix {
         &self.extra
     }
 
-    #[cfg(test)]
-    pub(super) fn of(toml: &str) -> Nix {
-        Nix {
-            under: toml::from_str(toml).unwrap(),
-            over: Value::Null,
-        }
-    }
-
     fn read_from(main: &Path, ours: &Path, store: &Path) -> Nix {
         let mut nix = Nix {
             under: Value::Object(Map::new()),
