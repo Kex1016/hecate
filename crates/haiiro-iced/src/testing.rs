@@ -166,6 +166,16 @@ pub(crate) fn press(key: Key, text: Option<&str>) -> Event {
     })
 }
 
+pub(crate) fn release(key: keyboard::key::Named) -> Event {
+    Event::Keyboard(keyboard::Event::KeyReleased {
+        key: Key::Named(key),
+        modified_key: Key::Named(key),
+        physical_key: Physical::Unidentified(NativeCode::Unidentified),
+        location: Location::Standard,
+        modifiers: Modifiers::empty(),
+    })
+}
+
 pub(crate) fn named(key: keyboard::key::Named) -> Event {
     press(Key::Named(key), None)
 }

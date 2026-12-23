@@ -476,6 +476,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         shell: &mut Shell<'_, M>,
         _: &Rectangle,
     ) {
+        crate::held::watch(event);
         let state = tree.state.downcast_mut::<State>();
         state.last_value_len = self.value.len();
         state.edit.clamp(&self.value);
@@ -628,7 +629,9 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         if self.multiline() && self.editable() {
                             changed = edit::replace(&mut value, e, "\n", self.filter, self.max_len, true);
                         } else if let Some(m) = &self.on_submit {
-                            shell.publish(m.clone());
+                            if crate::held::fresh(key) {
+                                shell.publish(m.clone());
+                            }
                         } else {
                             handled = false;
                         }
