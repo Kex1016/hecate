@@ -28,6 +28,16 @@ impl Algo {
         }
     }
 
+    /// As the keymap writes it, and as `<id>sum` is called.
+    pub fn id(self) -> &'static str {
+        match self {
+            Algo::Md5 => "md5",
+            Algo::Sha1 => "sha1",
+            Algo::Sha256 => "sha256",
+            Algo::Sha512 => "sha512",
+        }
+    }
+
     /// The algorithm whose hex digest is `hex.len()` characters, as in a pasted checksum
     /// (SHA-256 first for none: lengths are unique).
     pub fn from_hex_len(len: usize) -> Option<Algo> {

@@ -241,7 +241,7 @@ impl App {
             }
             Col::Preview => {
                 if let Some(s) = &self.spot {
-                    return s.view(self.rows());
+                    return s.view(self.spot_fields(), self.rows());
                 }
                 match &self.preview.shown {
                     Shown::Folder(l) => {

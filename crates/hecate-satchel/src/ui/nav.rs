@@ -588,6 +588,13 @@ impl App {
                 self.tabs[self.active].parent_offset = o;
             }
         }
+        // what the spot shows changes under it (a `chmod`, a write)
+        if let Some(s) = &self.spot
+            && let Some(row) = self.row_at(&s.loc).filter(|r| r.entry != s.row.entry).cloned()
+            && let Some(s) = &mut self.spot
+        {
+            s.row = row;
+        }
         let task = self.settle_preview(rows, off);
         self.settle_watch();
         self.evict();

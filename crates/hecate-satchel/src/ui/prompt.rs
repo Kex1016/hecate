@@ -337,6 +337,8 @@ pub enum PickFor {
     Run { path: PathBuf, mime: String },
     /// `'`: a mark to jump to (items are the letters).
     Mark,
+    /// The spot's checksum: which kind.
+    Sum,
 }
 
 #[derive(Clone, Debug)]

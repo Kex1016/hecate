@@ -9,6 +9,7 @@ use haiiro_iced::iced::{Point, Task, clipboard, window};
 use hecate_keys::{Key, KeyCode, Outcome};
 
 use hecate_satchel::core::keys::{Command, CopyWhat, InputMove, JumpKind, MarkOp, Move, SearchVia, State};
+use hecate_satchel::core::meta::Algo;
 use hecate_satchel::core::ops::{Choice, Resolution};
 use hecate_satchel::core::search::{self, NameFilter, next_match};
 use hecate_satchel::core::tasks::{Job, LinkKind};
@@ -134,6 +135,12 @@ impl App {
             Message::MenuPick(i) => self.menu_pick(i),
             Message::MenuClose => {
                 self.close_menu();
+                Task::none()
+            }
+            Message::MenuStep(by) => {
+                if let Some(m) = &mut self.menu {
+                    m.step(by);
+                }
                 Task::none()
             }
             Message::TabClick(i) => {
@@ -278,17 +285,11 @@ impl App {
             Event::Free { path, free } => {
                 self.free.insert(path, free);
             }
-            Event::Checksum { loc, sum } => {
-                if let Some(s) = &mut self.spot
-                    && s.loc == loc
+            Event::Spot { id, fact } => {
+                if let Some(s) = self.spot.as_mut().filter(|s| s.id == id)
+                    && let Err(e) = s.learn(fact)
                 {
-                    match sum {
-                        Ok(h) => s.checksum = Some(Some(h)),
-                        Err(e) => {
-                            s.checksum = None;
-                            self.say(e, true);
-                        }
-                    }
+                    self.say(e, true);
                 }
             }
             Event::Wl(e) => return self.on_wl(e),
@@ -1111,12 +1112,19 @@ impl App {
         });
     }
 
-    fn input_command(&mut self, c: Command) -> Task<Message> {
+    pub(super) fn input_command(&mut self, c: Command) -> Task<Message> {
         let templates = match &self.prompt {
             Some(Prompt::Input {
                 purpose: InputFor::Create { .. },
                 ..
             }) if c == Command::Complete => self.templates(),
+            _ => Vec::new(),
+        };
+        let actions = match &self.prompt {
+            Some(Prompt::Input {
+                purpose: InputFor::Shell { .. },
+                ..
+            }) if c == Command::Complete => self.actions_for(&self.targets()),
             _ => Vec::new(),
         };
         let Some(Prompt::Input {
@@ -1204,7 +1212,12 @@ impl App {
                     }
                     return Task::none();
                 }
-                if completions.is_empty() {
+                if completions.is_empty() && matches!(purpose, InputFor::Shell { .. }) {
+                    let typed = line.text.to_lowercase();
+                    *completions = actions;
+                    completions.retain(|a| a.to_lowercase().starts_with(&typed));
+                    *comp = None;
+                } else if completions.is_empty() {
                     *completions = complete(&line.text, cwd.as_deref(), &home, purpose);
                     *comp = None;
                 }
@@ -1314,7 +1327,8 @@ impl App {
             InputFor::Find { .. } | InputFor::Filter { .. } => Ok(()),
             InputFor::Search(via) => self.start_search(via, &text),
             InputFor::Shell { block } => {
-                if !text.trim().is_empty() {
+                // the name of an `[[action]]`, as Tab completes it, or a line for the shell
+                if !text.trim().is_empty() && !self.run_action(text.trim()) {
                     self.shell(&text, block);
                 }
                 Ok(())
@@ -1415,7 +1429,7 @@ impl App {
         if let Some(s) = &mut self.spot
             && let Some(p) = s.path()
         {
-            s.meta = hecate_satchel::core::meta::read(&p).ok();
+            s.ask_meta(p);
         }
     }
 
@@ -1568,6 +1582,7 @@ impl App {
     }
 
     fn spot_command(&mut self, c: Command) -> Task<Message> {
+        let facts = self.spot_fields();
         let Some(s) = &mut self.spot else {
             return Task::none();
         };
@@ -1575,8 +1590,7 @@ impl App {
         match c {
             Command::Close { .. } | Command::Escape { .. } | Command::Spot => self.spot = None,
             Command::Arrow(m) => {
-                let n = s.fields().len();
-                s.cursor = moved(s.cursor, m, n, 20);
+                s.cursor = moved(s.cursor, m, facts.len(), 20);
             }
             Command::Swipe(n) => {
                 let c = self.tab().cursor as i64 + n as i64;
@@ -1584,7 +1598,7 @@ impl App {
                 self.open_spot();
             }
             Command::Copy(_) => {
-                if let Some(v) = s.cell() {
+                if let Some((_, v, _)) = facts.into_iter().nth(s.cursor) {
                     self.say("copied", false);
                     return clipboard::write(v);
                 }
@@ -1627,28 +1641,9 @@ impl App {
                     Err(e) => self.say(format!("rating: {e}"), true),
                 }
             }
-            Command::Checksum => {
-                if s.row.is_dir() {
-                    self.say("checksums are for files", false);
-                    return Task::none();
-                }
-                s.checksum = Some(None);
-                let loc = s.loc.clone();
-                let p = path.unwrap();
-                std::thread::Builder::new()
-                    .name("satchel-sum".into())
-                    .spawn(move || {
-                        let st = hecate_satchel::core::meta::Checksum::default();
-                        let sum = hecate_satchel::core::meta::file_digest(
-                            &p,
-                            hecate_satchel::core::meta::Algo::Sha256,
-                            &st,
-                        )
-                        .map_err(|e| format!("sha256: {e}"));
-                        bus::send(Event::Checksum { loc, sum });
-                    })
-                    .ok();
-            }
+            Command::Checksum(_) if s.row.is_dir() => self.say("checksums are for files", false),
+            Command::Checksum(None) => self.ask_checksum(),
+            Command::Checksum(Some(algo)) => s.checksum(algo),
             _ => {}
         }
         Task::none()
@@ -1659,6 +1654,40 @@ impl App {
             (Some(l), Some(r)) => self.spot = Some(Spot::new(l, r)),
             _ => self.spot = None,
         }
+    }
+
+    /// The checksum of the cursor's file, in the spot.
+    pub fn checksum(&mut self, algo: Algo) {
+        if self.spot.is_none() {
+            self.open_spot();
+        }
+        let _ = self.spot_command(Command::Checksum(Some(algo)));
+    }
+
+    /// The spot's lines: its own, and what the app knows about the file already.
+    pub fn spot_fields(&self) -> Vec<spot::Field> {
+        let Some(s) = &self.spot else {
+            return Vec::new();
+        };
+        let path = s.path();
+        let git = path.as_deref().and_then(|p| {
+            let st = self.git.get(p.parent()?)?;
+            Some(format!("{} on {}", st.flags(p).words(), st.branch))
+        });
+        let opens_in = (!s.row.is_dir())
+            .then_some(self.opener.as_ref())
+            .flatten()
+            .and_then(|o| {
+                let c = o.candidates(&s.row.mime);
+                let id = c.defaults.first().or(c.others.first())?;
+                Some(o.apps.get(id).map_or_else(|| id.clone(), |a| a.name.clone()))
+            });
+        let media = if path.is_some() && self.scry.path() == path.as_deref() {
+            spot::media(&self.scry.info())
+        } else {
+            Vec::new()
+        };
+        s.fields(spot::Around { git, opens_in, media })
     }
 
     fn move_cursor(&mut self, m: Move) {
@@ -1919,7 +1948,13 @@ impl App {
                 ..
             } => {
                 if interactive {
-                    self.prompt = Some(Prompt::input(InputFor::Shell { block }, command));
+                    let mut p = Prompt::input(InputFor::Shell { block }, command);
+                    if let Prompt::Input { note, .. } = &mut p
+                        && !self.actions_for(&self.targets()).is_empty()
+                    {
+                        *note = Some("Tab picks one of your actions".into());
+                    }
+                    self.prompt = Some(p);
                 } else {
                     self.shell(&command, block);
                 }
@@ -1990,6 +2025,27 @@ impl App {
                 }
             }
             C::Help => self.open_help("mgr"),
+            C::Extract { to: false } => self.extract_here(),
+            C::Extract { to: true } => self.ask_extract_to(),
+            C::Compress => self.ask_compress(),
+            C::View => self.view_in_scry(),
+            C::Wallpaper => self.set_wallpaper(),
+            C::Template => self.new_from_template(),
+            C::Action(name) => {
+                if !self.run_action(&name) {
+                    self.say(format!("there is no action called {name}"), true);
+                }
+            }
+            C::Checksum(algo) => {
+                let file = self.cursor_row().is_some_and(|r| !r.is_dir());
+                match algo {
+                    _ if !file || self.cursor_loc().is_none_or(|l| l.as_local().is_none()) => {
+                        self.say("checksums are for files on disk", false);
+                    }
+                    Some(a) => self.checksum(a),
+                    None => self.ask_checksum(),
+                }
+            }
             C::Reload => {
                 let cwd = self.tab().cwd.clone();
                 self.reload(&cwd);
@@ -2061,7 +2117,11 @@ impl App {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
-            CopyWhat::Cell => self.spot.as_ref().and_then(Spot::cell).unwrap_or_default(),
+            CopyWhat::Cell => {
+                let at = self.spot.as_ref().map_or(0, |s| s.cursor);
+                let cell = self.spot_fields().into_iter().nth(at);
+                cell.map(|(_, v, _)| v).unwrap_or_default()
+            }
         };
         if text.is_empty() {
             return Task::none();

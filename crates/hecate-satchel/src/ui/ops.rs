@@ -2,6 +2,7 @@
 //! rename, archives (extract, compress, change in place), opening files, the editor, the
 //! terminal and shell commands.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +12,7 @@ use haiiro_iced::iced::{Point, Task};
 
 use hecate_satchel::core::archive::{self, Archives, Compress, CompressOpts, Edit, Extract, Selection};
 use hecate_satchel::core::clipboard::{ClipFiles, ClipOp};
+use hecate_satchel::core::meta::Algo;
 use hecate_satchel::core::open::{Decision, FileRef, RunKind, shell_command};
 use hecate_satchel::core::ops::CopyOpts;
 use hecate_satchel::core::tasks::{Job, LinkKind};
@@ -20,6 +22,7 @@ use super::bus;
 use super::menu::{self, Act, DropAct, Item, Menu};
 use super::prompt::{ConfirmFor, InputFor, PickFor, PickItem, Prompt};
 use super::{App, Event, Message, Yank};
+use crate::preview::{self, Plan};
 use hecate_satchel::core::keys::Command as Cmd;
 
 /// Builds an archive job again (after the password was asked for).
@@ -40,7 +43,7 @@ pub fn detach(children: Vec<Child>) {
         .ok();
 }
 
-fn spawn_detached(mut c: Command) -> std::io::Result<()> {
+pub(super) fn spawn_detached(mut c: Command) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     c.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -58,7 +61,7 @@ fn in_archive(loc: &Loc) -> Option<(Loc, PathBuf)> {
     }
 }
 
-fn locals(locs: &[Loc]) -> Option<Vec<PathBuf>> {
+pub(super) fn locals(locs: &[Loc]) -> Option<Vec<PathBuf>> {
     locs.iter().map(|l| l.as_local().map(Path::to_path_buf)).collect()
 }
 
@@ -71,14 +74,12 @@ impl App {
         let t = self.tab();
         let mut sel: Vec<Loc> = t.selected.iter().cloned().collect();
         if let (Some(range), Some((_, unset)), Some(f)) = (t.visual_range(), t.visual, self.current()) {
-            for i in range {
-                if let Some(l) = f.loc_of(i) {
-                    if unset {
-                        sel.retain(|s| *s != l);
-                    } else if !sel.contains(&l) {
-                        sel.push(l);
-                    }
-                }
+            // a set, or a big folder selected whole takes the square of its size
+            let range: HashSet<Loc> = range.filter_map(|i| f.loc_of(i)).collect();
+            if unset {
+                sel.retain(|s| !range.contains(s));
+            } else {
+                sel.extend(range.into_iter().filter(|l| !t.selected.contains(l)));
             }
         }
         if sel.is_empty() {
@@ -725,24 +726,35 @@ impl App {
     }
 
     pub fn picked(&mut self, purpose: PickFor, value: String) -> Task<Message> {
-        let Some(opener) = self.opener.clone() else {
-            return Task::none();
-        };
+        let opener = self.opener.clone();
         match purpose {
             PickFor::OpenWith { files } => {
+                let Some(opener) = opener else {
+                    return Task::none();
+                };
                 let cwd = self.tab().cwd.as_local().map(Path::to_path_buf);
                 match opener.launch(&value, &files, cwd.as_deref()) {
                     Ok(c) => detach(c),
                     Err(e) => self.say(e.to_string(), true),
                 }
             }
-            PickFor::Run { path, mime } => match value.as_str() {
-                "run" | "terminal" => match opener.run(&path, value == "terminal") {
-                    Ok(c) => detach(vec![c]),
-                    Err(e) => self.say(e.to_string(), true),
-                },
-                _ => self.pick_app(&opener, &mime, vec![path]),
-            },
+            PickFor::Run { path, mime } => {
+                let Some(opener) = opener else {
+                    return Task::none();
+                };
+                match value.as_str() {
+                    "run" | "terminal" => match opener.run(&path, value == "terminal") {
+                        Ok(c) => detach(vec![c]),
+                        Err(e) => self.say(e.to_string(), true),
+                    },
+                    _ => self.pick_app(&opener, &mime, vec![path]),
+                }
+            }
+            PickFor::Sum => {
+                if let Some(algo) = Algo::ALL.into_iter().find(|a| a.id() == value) {
+                    self.checksum(algo);
+                }
+            }
             PickFor::Mark => {
                 if let Some(p) = value.chars().next().and_then(|c| self.marks_file.get(c)) {
                     self.cd(Loc::Local(p));
@@ -829,10 +841,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let path_var = std::env::var_os("PATH");
-        if hecate_satchel::core::open::terminal::which("hecate-scribe".as_ref(), path_var.as_deref())
-            .is_some()
-        {
+        if super::actions::installed("hecate-scribe") {
             let mut c = Command::new("hecate-scribe");
             c.args(&paths);
             if let Err(e) = spawn_detached(c) {
@@ -855,15 +864,18 @@ impl App {
 
     /// `T`: a terminal in this folder.
     pub fn terminal(&mut self) {
-        let Some(dir) = self.tab().cwd.as_local().map(Path::to_path_buf) else {
-            self.say("a terminal opens in folders on disk", false);
-            return;
-        };
+        match self.tab().cwd.as_local().map(Path::to_path_buf) {
+            Some(dir) => self.terminal_in(&dir),
+            None => self.say("a terminal opens in folders on disk", false),
+        }
+    }
+
+    fn terminal_in(&mut self, dir: &Path) {
         let Some(t) = self.opener.as_ref().and_then(|o| o.terminal()) else {
             self.say("no terminal found (set $TERMINAL)", true);
             return;
         };
-        if let Err(e) = spawn_detached(t.command(Some(&dir), None)) {
+        if let Err(e) = spawn_detached(t.command(Some(dir), None)) {
             self.say(format!("terminal: {e}"), true);
         }
     }
@@ -896,13 +908,22 @@ impl App {
         }
     }
 
+    /// An archive on disk, by its name or its type.
+    fn is_archive(&self, loc: &Loc) -> bool {
+        matches!(loc, Loc::Local(_))
+            && self
+                .row_at(loc)
+                .is_some_and(|r| archive::is_archive_name(r.name()) || archive::is_archive_mime(&r.mime))
+    }
+
     pub fn extract_here(&mut self) {
-        let locs = self.targets();
+        let mut locs = self.targets();
+        locs.retain(|l| self.is_archive(l));
+        if locs.is_empty() {
+            self.say("there is no archive to extract here", false);
+        }
         for l in locs {
             let Loc::Local(p) = &l else { continue };
-            if !archive::is_archive_name(p.as_os_str()) {
-                continue;
-            }
             let path = p.clone();
             let make: Retry =
                 Box::new(move |arcs| Job::Custom(Box::new(Extract::here(arcs.clone(), path.clone()))));
@@ -919,6 +940,38 @@ impl App {
         let id = self.submit(make(&self.archives));
         self.retry.insert(id, (archive, make));
         Ok(())
+    }
+
+    /// Asks where to extract the archive to.
+    pub fn ask_extract_to(&mut self) {
+        let Some(l) = self.targets().into_iter().find(|l| self.is_archive(l)) else {
+            self.say("there is no archive to extract here", false);
+            return;
+        };
+        let stem = l
+            .name()
+            .map(archive::stem)
+            .map(|s| super::fmt::name(&s))
+            .unwrap_or_default();
+        self.prompt = Some(Prompt::input(InputFor::ExtractTo(l), stem));
+    }
+
+    /// Asks what to call the archive of the files.
+    pub fn ask_compress(&mut self) {
+        let Some(paths) = locals(&self.targets()).filter(|p| !p.is_empty()) else {
+            self.say("only files on disk can be compressed", false);
+            return;
+        };
+        let base = if paths.len() == 1 {
+            paths[0].file_name().map(super::fmt::name).unwrap_or_default()
+        } else {
+            "archive".into()
+        };
+        let mut p = Prompt::input(InputFor::Compress(paths), format!("{base}.tar.zst"));
+        if let Prompt::Input { line, .. } = &mut p {
+            line.cursor = base.len();
+        }
+        self.prompt = Some(p);
     }
 
     pub fn compress(&mut self, sources: Vec<PathBuf>, name: &str) -> Result<(), String> {
@@ -1030,6 +1083,12 @@ impl App {
                 )
                 .enabled(local && writable),
             );
+            if local && !self.templates().is_empty() {
+                items.push(
+                    Item::new("new from a template...", k("template"), Act::Cmd(Cmd::Template))
+                        .enabled(writable),
+                );
+            }
             items.push(
                 Item::new(
                     "paste",
@@ -1066,13 +1125,13 @@ impl App {
             let one = targets.len() == 1;
             let row = self.row_at(&targets[0]).cloned();
             let is_dir = row.as_ref().is_some_and(|r| r.is_dir());
-            let is_archive = one
-                && matches!(targets[0], Loc::Local(_))
-                && row
-                    .as_ref()
-                    .is_some_and(|r| archive::is_archive_name(r.name()) || archive::is_archive_mime(&r.mime));
+            let archives = targets.iter().all(|l| self.is_archive(l));
+            let shows_as = |plan: Plan| {
+                let is = |l: &Loc, r| matches!(l, Loc::Local(_)) && preview::plan(l, r) == plan;
+                targets.iter().all(|l| self.row_at(l).is_some_and(|r| is(l, r)))
+            };
             title = if one {
-                row.map(|r| r.shown).unwrap_or_default()
+                row.as_ref().map(|r| r.shown.clone()).unwrap_or_default()
             } else {
                 super::fmt::items(targets.len())
             };
@@ -1089,8 +1148,24 @@ impl App {
                 )
                 .enabled(!is_dir),
             );
+            if shows_as(Plan::Text) {
+                items.push(Item::new("open in scribe", k("edit"), Act::Cmd(Cmd::Edit)));
+            }
+            if shows_as(Plan::Media) {
+                items.push(Item::new("open in scry", k("view"), Act::Cmd(Cmd::View)));
+            }
             if is_dir {
                 items.push(Item::new("open in a new tab", "", Act::NewTab));
+            }
+            if let (true, Loc::Local(p)) = (one, &targets[0]) {
+                let dir = if is_dir { Some(p.as_path()) } else { p.parent() };
+                if let Some(d) = dir {
+                    items.push(Item::new(
+                        "show in a terminal",
+                        "",
+                        Act::TerminalIn(d.to_path_buf()),
+                    ));
+                }
             }
             items.push(Item::new("yank (copy)", k("yank"), Act::Cmd(Cmd::Yank { cut: false })).rule());
             items.push(Item::new("cut", k("yank --cut"), Act::Cmd(Cmd::Yank { cut: true })).enabled(local));
@@ -1117,12 +1192,34 @@ impl App {
                 .enabled(one && local && writable)
                 .rule(),
             );
-            if is_archive {
-                items.push(Item::new("extract here", "", Act::ExtractHere).rule());
-                items.push(Item::new("extract to...", "", Act::ExtractTo));
-            } else if local {
-                items.push(Item::new("compress...", "", Act::Compress).rule());
+            let mut tools = Vec::new();
+            if archives {
+                let to = |to| Act::Cmd(Cmd::Extract { to });
+                tools.push(Item::new("extract here", k("extract"), to(false)));
+                if one {
+                    tools.push(Item::new("extract to...", k("extract --to"), to(true)));
+                }
             }
+            if local {
+                tools.push(Item::new("compress...", k("compress"), Act::Cmd(Cmd::Compress)));
+            }
+            if one && row.as_ref().is_some_and(super::actions::can_be_wallpaper) && local {
+                tools.push(Item::new(
+                    "set as wallpaper",
+                    k("wallpaper"),
+                    Act::Cmd(Cmd::Wallpaper),
+                ));
+            }
+            // the user's own, `[[action]]` in the config
+            for (n, name) in self.actions_for(&targets).into_iter().enumerate() {
+                let key = k(&format!("action \"{name}\""));
+                let item = Item::new(name.clone(), key, Act::Cmd(Cmd::Action(name)));
+                tools.push(if n == 0 { item.rule() } else { item });
+            }
+            if let Some(first) = tools.first_mut() {
+                first.rule = true;
+            }
+            items.append(&mut tools);
             items.push(
                 Item::new(
                     "copy the path",
@@ -1131,6 +1228,13 @@ impl App {
                 )
                 .rule(),
             );
+            if one && local && !is_dir {
+                items.push(Item::new(
+                    "checksums...",
+                    k("checksum --pick"),
+                    Act::Cmd(Cmd::Checksum(None)),
+                ));
+            }
             items.push(Item::new("properties", k("spot"), Act::Cmd(Cmd::Spot)).enabled(one));
             items.push(
                 Item::new(
@@ -1174,34 +1278,8 @@ impl App {
                 self.new_tab(loc);
                 Task::none()
             }
-            Act::ExtractHere => {
-                self.extract_here();
-                Task::none()
-            }
-            Act::ExtractTo => {
-                if let Some(l) = self.targets().first().cloned() {
-                    let stem = l
-                        .name()
-                        .map(archive::stem)
-                        .map(|s| super::fmt::name(&s))
-                        .unwrap_or_default();
-                    self.prompt = Some(Prompt::input(InputFor::ExtractTo(l), stem));
-                }
-                Task::none()
-            }
-            Act::Compress => {
-                if let Some(paths) = locals(&self.targets()) {
-                    let base = if paths.len() == 1 {
-                        paths[0].file_name().map(super::fmt::name).unwrap_or_default()
-                    } else {
-                        "archive".into()
-                    };
-                    let mut p = Prompt::input(InputFor::Compress(paths), format!("{base}.tar.zst"));
-                    if let Prompt::Input { line, .. } = &mut p {
-                        line.cursor = base.len();
-                    }
-                    self.prompt = Some(p);
-                }
+            Act::TerminalIn(dir) => {
+                self.terminal_in(&dir);
                 Task::none()
             }
             Act::Drop(d) => {

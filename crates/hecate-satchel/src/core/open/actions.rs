@@ -21,12 +21,20 @@ pub struct Subject<'a> {
 /// Does the action apply to this file? With no `match` it applies to every file; with both
 /// `mime` and `glob`, either is enough.
 pub fn applies(action: &UserAction, file: Subject<'_>) -> bool {
+    applies_to_all(action, [file])
+}
+
+/// Does the action apply to every one of these files?
+pub fn applies_to_all<'a>(action: &UserAction, files: impl IntoIterator<Item = Subject<'a>>) -> bool {
     let rule = &action.r#match;
     if rule.mime.is_empty() && rule.glob.is_empty() {
         return true;
     }
-    rule.mime.iter().any(|p| mime_matches(p, file.mime))
-        || rule.glob.iter().any(|g| glob_matches(g, file.path))
+    // compiled once: a selection can be a whole big folder
+    let globs: Vec<Glob> = rule.glob.iter().filter_map(|g| Glob::new(g)).collect();
+    files
+        .into_iter()
+        .all(|f| rule.mime.iter().any(|p| mime_matches(p, f.mime)) || globs.iter().any(|g| g.matches(f.path)))
 }
 
 fn mime_matches(pattern: &str, mime: &str) -> bool {
@@ -36,16 +44,27 @@ fn mime_matches(pattern: &str, mime: &str) -> bool {
     }
 }
 
-fn glob_matches(glob: &str, path: &Path) -> bool {
-    // A glob with no `/` matches the file name (`*.png`); with one it matches the whole path.
-    let Ok(g) = globset::GlobBuilder::new(glob).literal_separator(true).build() else {
-        return false;
-    };
-    let m = g.compile_matcher();
-    if glob.contains('/') {
-        m.is_match(path)
-    } else {
-        path.file_name().is_some_and(|n| m.is_match(n))
+struct Glob {
+    matcher: globset::GlobMatcher,
+    whole_path: bool,
+}
+
+impl Glob {
+    /// A glob with no `/` matches the file name (`*.png`); with one it matches the whole path.
+    fn new(glob: &str) -> Option<Glob> {
+        let g = globset::GlobBuilder::new(glob).literal_separator(true).build();
+        Some(Glob {
+            matcher: g.ok()?.compile_matcher(),
+            whole_path: glob.contains('/'),
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        if self.whole_path {
+            self.matcher.is_match(path)
+        } else {
+            path.file_name().is_some_and(|n| self.matcher.is_match(n))
+        }
     }
 }
 
@@ -171,6 +190,23 @@ mod tests {
         assert!(!applies(
             &action("x", ActionMode::Each, &["imag/*"], &[]),
             imgtype
+        ));
+    }
+
+    #[test]
+    fn a_selection_must_match_as_a_whole() {
+        let png = action("x", ActionMode::Each, &["image/*"], &["*.svg"]);
+        let f = |path: &'static str, mime| Subject {
+            path: Path::new(path),
+            mime,
+        };
+        assert!(applies_to_all(
+            &png,
+            [f("/a.png", "image/png"), f("/b.svg", "text/xml")]
+        ));
+        assert!(!applies_to_all(
+            &png,
+            [f("/a.png", "image/png"), f("/b.txt", "text/plain")]
         ));
     }
 

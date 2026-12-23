@@ -6,6 +6,7 @@
 //! - `ops.rs`: what turns into tasks (paste, trash, rename, archives, open);
 //! - `view.rs`: the header, the columns, the status and prompt lines, overlays.
 
+mod actions;
 pub mod bulk;
 pub mod bus;
 pub mod connect;
@@ -127,9 +128,10 @@ pub enum Event {
         path: PathBuf,
         free: u64,
     },
-    Checksum {
-        loc: Loc,
-        sum: Result<String, String>,
+    /// Something the open spot asked for (`id` says which spot).
+    Spot {
+        id: u64,
+        fact: spot::Fact,
     },
     Wl(WlEvent),
     Notice(String, bool),
@@ -190,6 +192,8 @@ pub enum Message {
     MenuHover(usize),
     MenuPick(usize),
     MenuClose,
+    /// The wheel over a menu that doesn't fit the window.
+    MenuStep(i32),
     TabClick(usize),
     Tick,
     CloseRequested,

@@ -82,6 +82,8 @@ impl Rig {
         self.until("the tasks end", |a| {
             a.sched.tasks().is_empty() && a.tasks.values().all(super::ops::is_over)
         });
+        // a quick one can start and end between the last pump and the look above
+        self.pump();
     }
 
     /// Presses keys, as the keymap writes them: `g E`, `<Enter>`.
