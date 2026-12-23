@@ -731,6 +731,11 @@ pub fn pads() -> impl futures::Stream<Item = evdev::Input> {
     use futures::SinkExt;
     iced::stream::channel(64, async move |mut out| {
         let mut rx = evdev::subscribe();
+        // The shell menu's reader is usually running already and only tells of pads that come and
+        // go, so the ones that are there come from here.
+        if out.send(evdev::Input::Pads(evdev::pad_nodes())).await.is_err() {
+            return;
+        }
         loop {
             match rx.recv().await {
                 Ok(i) => {
@@ -886,6 +891,16 @@ mod tests {
         assert!(s.pads.learn.is_none(), "still waiting after the unlock");
         ctx.locking = false;
         assert!(s.pad_listens(&ctx));
+    }
+
+    #[tokio::test]
+    async fn the_page_hears_of_pads_that_were_there_before_it() {
+        use futures::StreamExt;
+        // the shell menu's reader has already told of them
+        let _menu = evdev::subscribe();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), Box::pin(pads()).next()).await;
+        assert!(matches!(first, Ok(Some(evdev::Input::Pads(_)))), "{first:?}");
     }
 
     #[test]
