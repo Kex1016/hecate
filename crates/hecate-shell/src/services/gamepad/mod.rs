@@ -144,16 +144,21 @@ static BLOCKED: AtomicBool = AtomicBool::new(false);
 /// changed; the service hears only real changes.
 pub fn block(who: &'static str, on: bool) {
     let mut b = BLOCKERS.lock().unwrap_or_else(|e| e.into_inner());
-    let before = !b.is_empty();
-    b.retain(|w| *w != who);
-    if on {
-        b.push(who);
-    }
-    let after = !b.is_empty();
+    let (before, after) = count_blocker(&mut b, who, on);
     BLOCKED.store(after, Ordering::SeqCst);
     if before != after && Handle::<Gamepad>::is_running() {
         Handle::<Gamepad>::get().send(Command::Blocked(after));
     }
+}
+
+/// Adds or takes `who` in `blockers`: whether anyone blocked before, and whether anyone does now.
+fn count_blocker(blockers: &mut Vec<&'static str>, who: &'static str, on: bool) -> (bool, bool) {
+    let before = !blockers.is_empty();
+    blockers.retain(|w| *w != who);
+    if on {
+        blockers.push(who);
+    }
+    (before, !blockers.is_empty())
 }
 
 /// Whether the pad is blocked now (see [`block`]).

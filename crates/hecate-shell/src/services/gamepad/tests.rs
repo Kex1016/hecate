@@ -1166,15 +1166,17 @@ fn blocked_pad_never_enters_pad_mode() {
 
 #[test]
 fn blockers_are_counted() {
-    // the lock and the polkit dialog block on their own; the pad is free once both let go
-    super::block("test-a", true);
-    super::block("test-b", true);
-    super::block("test-a", true);
-    assert!(super::blocked());
-    super::block("test-a", false);
-    assert!(super::blocked());
-    super::block("test-b", false);
-    assert!(!super::blocked());
+    // the lock and the polkit dialog block on their own; the pad is free once both let go. On a
+    // list of its own: other tests block the pad for real at the same time.
+    let mut list = Vec::new();
+    let mut count = |who, on| super::count_blocker(&mut list, who, on);
+    assert_eq!(count("a", true), (false, true));
+    assert_eq!(count("b", true), (true, true));
+    assert_eq!(count("a", true), (true, true));
+    assert_eq!(count("a", false), (true, true));
+    assert_eq!(count("a", false), (true, true));
+    assert_eq!(count("b", false), (true, false));
+    assert_eq!(count("b", false), (false, false));
 }
 
 #[test]
