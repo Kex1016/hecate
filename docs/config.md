@@ -308,7 +308,9 @@ the blobs afresh.
 ## Accessibility
 
 Everything here is off by default, and no hidden key turns any of it on. It works on the lock
-screen too, except that the lock lets go of every modifier sticky keys hold.
+screen too, except that the lock and password prompts let go of every modifier sticky keys hold. A
+slow key only counts in the window it was pressed in, and its bar names the key only if it types
+nothing.
 
 ```toml
 [accessibility.zoom]

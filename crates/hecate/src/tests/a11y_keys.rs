@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::backend::input::{InputTime, KeyState};
+use smithay::backend::input::{InputEvent, InputTime, KeyState};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 use wayland_client::WEnum;
@@ -11,10 +11,11 @@ use wayland_client::protocol::{wl_keyboard, wl_pointer};
 
 use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
 use super::fixture::Fixture;
-use super::remote::{physical_key, physical_motion};
+use super::remote::{Fake, Finger, physical_key, physical_motion};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const A: u32 = 30;
+const ENTER: u32 = 28;
 const C: u32 = 46;
 const CTRL: u32 = 29;
 const SHIFT: u32 = 42;
@@ -27,6 +28,7 @@ const KP_DOT: u32 = 83;
 const KP_MINUS: u32 = 74;
 
 const STICKY: &str = "[accessibility.sticky_keys]\nenable = true\n";
+const SLOW: &str = "[accessibility.slow_keys]\nenable = true\ndelay_ms = 80\n";
 const MOUSE: &str = "[accessibility.mouse_keys]\nenable = true\n";
 
 /// One focused window.
@@ -86,6 +88,10 @@ fn stuck(f: &mut Fixture) -> (String, String) {
 }
 
 fn exclusive_layer(f: &mut Fixture) -> ClientId {
+    exclusive_layer_surface(f).0
+}
+
+fn exclusive_layer_surface(f: &mut Fixture) -> (ClientId, WlSurface) {
     let id = f.add_client();
     let layer = f.client(id).create_layer(None, Layer::Overlay, "polkit");
     let surface = layer.surface.clone();
@@ -101,7 +107,7 @@ fn exclusive_layer(f: &mut Fixture) -> ClientId {
     layer.set_size(200, 100);
     layer.ack_last_and_commit();
     f.double_roundtrip(id);
-    id
+    (id, surface)
 }
 
 #[test]
@@ -232,6 +238,53 @@ fn the_lock_lets_go_of_modifiers() {
 }
 
 #[test]
+fn a_password_prompt_lets_go_of_modifiers() {
+    let (mut f, id, s) = setup(STICKY);
+    tap(&mut f, CTRL);
+    tap(&mut f, SHIFT);
+    tap(&mut f, SHIFT);
+    assert_eq!(stuck(&mut f), ("ctrl".into(), "shift".into()));
+    let (prompt, surface) = exclusive_layer_surface(&mut f);
+    assert_eq!(stuck(&mut f), ("".into(), "".into()));
+    assert!(f.hecate().modifiers_now().is_empty());
+    typed(&mut f, prompt, &surface);
+    tap(&mut f, A);
+    assert_eq!(typed(&mut f, prompt, &surface), ["+30", "-30"], "not a capital");
+
+    // Nor do the prompt's go on to the desktop.
+    tap(&mut f, SHIFT);
+    assert_eq!(stuck(&mut f).0, "shift");
+    f.kill_client(prompt);
+    assert_eq!(stuck(&mut f), ("".into(), "".into()));
+    typed(&mut f, id, &s);
+    tap(&mut f, A);
+    assert_eq!(typed(&mut f, id, &s), ["+30", "-30"]);
+}
+
+#[test]
+fn a_modifier_held_for_a_finger_doesnt_stick() {
+    let (mut f, ..) = setup(STICKY);
+    let finger = |f: &mut Fixture, down: bool| {
+        let event = if down {
+            InputEvent::TouchDown { event: Finger }
+        } else {
+            InputEvent::TouchUp { event: Finger }
+        };
+        f.hecate().process_input_event::<Fake>(event);
+    };
+    physical_key(&mut f, SHIFT, true);
+    finger(&mut f, true);
+    finger(&mut f, false);
+    physical_key(&mut f, SHIFT, false);
+    assert_eq!(stuck(&mut f), ("".into(), "".into()));
+    // One that waits for the next key was for the tap, as for a click.
+    tap(&mut f, SHIFT);
+    finger(&mut f, true);
+    finger(&mut f, false);
+    assert_eq!(stuck(&mut f), ("".into(), "".into()));
+}
+
+#[test]
 fn turning_sticky_keys_off_lets_go() {
     let (mut f, id, s) = setup(STICKY);
     tap(&mut f, CTRL);
@@ -241,7 +294,7 @@ fn turning_sticky_keys_off_lets_go() {
 
 #[test]
 fn a_slow_key_counts_once_held() {
-    let (mut f, id, s) = setup("[accessibility.slow_keys]\nenable = true\ndelay_ms = 80\n");
+    let (mut f, id, s) = setup(SLOW);
     tap(&mut f, A);
     wait(&mut f, 120);
     assert!(typed(&mut f, id, &s).is_empty(), "too short");
@@ -250,7 +303,7 @@ fn a_slow_key_counts_once_held() {
     physical_key(&mut f, A, true);
     wait(&mut f, 20);
     let slow = f.hecate().hecate.a11y_keys.slow_key().unwrap();
-    assert_eq!(slow.cap.as_deref(), Some("a"));
+    assert_eq!(slow.cap, None, "it may be a letter of a password");
     assert!(typed(&mut f, id, &s).is_empty(), "not yet");
     wait(&mut f, 90);
     assert_eq!(typed(&mut f, id, &s), ["+30"], "while it is still down");
@@ -260,7 +313,7 @@ fn a_slow_key_counts_once_held() {
 
 #[test]
 fn a_slow_key_pressed_before_a_password_prompt_is_not_typed_into_it() {
-    let (mut f, id, s) = setup("[accessibility.slow_keys]\nenable = true\ndelay_ms = 80\n");
+    let (mut f, id, s) = setup(SLOW);
     physical_key(&mut f, A, true);
     let prompt = exclusive_layer(&mut f);
     wait(&mut f, 120);
@@ -271,8 +324,97 @@ fn a_slow_key_pressed_before_a_password_prompt_is_not_typed_into_it() {
     assert!(pressed.is_empty(), "{pressed:?}");
 
     // In the prompt itself the bar doesn't say which key it is.
-    physical_key(&mut f, A, true);
+    physical_key(&mut f, SHIFT, true);
     assert_eq!(f.hecate().hecate.a11y_keys.slow_key().unwrap().cap, None);
+}
+
+#[test]
+fn the_bar_names_only_keys_that_type_nothing() {
+    let (mut f, ..) = setup(SLOW);
+    let mut cap = |key: u32| {
+        physical_key(&mut f, key, true);
+        let cap = f.hecate().hecate.a11y_keys.slow_key().unwrap().cap;
+        physical_key(&mut f, key, false);
+        cap
+    };
+    assert_eq!(cap(SHIFT).as_deref(), Some("shift"));
+    assert_eq!(cap(ENTER).as_deref(), Some("return"));
+    assert_eq!(cap(103).as_deref(), Some("up"));
+    for (key, what) in [
+        (A, "a letter"),
+        (4, "a digit"),
+        (57, "space"),
+        (KP_6, "the keypad"),
+    ] {
+        assert_eq!(cap(key), None, "{what}");
+    }
+}
+
+/// A prompt can go and another come up while a key is on its way.
+#[test]
+fn a_slow_key_counts_only_in_the_prompt_it_was_pressed_in() {
+    let (mut f, ..) = setup(SLOW);
+    let first = exclusive_layer(&mut f);
+    physical_key(&mut f, ENTER, true);
+    wait(&mut f, 20);
+    f.kill_client(first);
+    let (second, surface) = exclusive_layer_surface(&mut f);
+    assert!(f.hecate().keyboard_on_exclusive_layer());
+    typed(&mut f, second, &surface);
+    wait(&mut f, 120);
+    physical_key(&mut f, ENTER, false);
+    assert!(typed(&mut f, second, &surface).is_empty());
+    physical_key(&mut f, ENTER, true);
+    wait(&mut f, 120);
+    assert_eq!(
+        typed(&mut f, second, &surface),
+        ["+28"],
+        "pressed again, it counts"
+    );
+}
+
+#[test]
+fn how_long_a_slow_key_was_held_is_the_keyboards_word() {
+    let (mut f, id, s) = setup(SLOW);
+    let key = |f: &mut Fixture, at: u32, state| {
+        f.hecate()
+            .on_key((A + 8).into(), state, InputTime::from_millis(1_000_000 + at));
+    };
+    key(&mut f, 0, KeyState::Pressed);
+    // hecate is busy, and reads the release late.
+    std::thread::sleep(Duration::from_millis(120));
+    key(&mut f, 20, KeyState::Released);
+    assert!(typed(&mut f, id, &s).is_empty(), "held for 20 ms");
+    key(&mut f, 500, KeyState::Pressed);
+    key(&mut f, 600, KeyState::Released);
+    assert_eq!(typed(&mut f, id, &s), ["+30", "-30"], "held for 100 ms");
+}
+
+/// The release of a key held then goes to the app that captures the input.
+#[test]
+fn a_key_whose_release_went_elsewhere_works_the_next_time() {
+    let toml = format!("{SLOW}{STICKY}{MOUSE}");
+    let (mut f, id, s) = setup(&toml);
+    for key in [A, KP_6] {
+        physical_key(&mut f, key, true);
+        if key == KP_6 {
+            wait(&mut f, 120);
+        }
+        f.hecate().a11y_let_go();
+    }
+    typed(&mut f, id, &s);
+    physical_key(&mut f, A, true);
+    wait(&mut f, 120);
+    physical_key(&mut f, A, false);
+    assert_eq!(typed(&mut f, id, &s), ["+30", "-30"]);
+
+    physical_key(&mut f, KP_6, true);
+    wait(&mut f, 120);
+    physical_key(&mut f, KP_6, false);
+    f.dispatch();
+    let at = f.hecate().hecate.pointer_location;
+    wait(&mut f, 80);
+    assert_eq!(f.hecate().hecate.pointer_location, at, "the pointer stops");
 }
 
 #[test]

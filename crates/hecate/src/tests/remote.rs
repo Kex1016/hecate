@@ -129,6 +129,42 @@ impl si::PointerAxisEvent<Fake> for Wheel {
     }
 }
 
+/// A finger in the middle of the screen.
+pub(super) struct Finger;
+
+impl Event<Fake> for Finger {
+    fn time(&self) -> InputTime {
+        InputTime::now()
+    }
+    fn device(&self) -> FakeDevice {
+        FakeDevice
+    }
+}
+
+impl si::TouchEvent<Fake> for Finger {
+    fn slot(&self) -> si::TouchSlot {
+        Some(0).into()
+    }
+}
+
+impl si::AbsolutePositionEvent<Fake> for Finger {
+    fn x(&self) -> f64 {
+        0.5
+    }
+    fn y(&self) -> f64 {
+        0.5
+    }
+    fn x_transformed(&self, width: i32) -> f64 {
+        width as f64 / 2.
+    }
+    fn y_transformed(&self, height: i32) -> f64 {
+        height as f64 / 2.
+    }
+}
+
+impl si::TouchDownEvent<Fake> for Finger {}
+impl si::TouchUpEvent<Fake> for Finger {}
+
 impl InputBackend for Fake {
     type Device = FakeDevice;
     type KeyboardKeyEvent = Key;
@@ -144,8 +180,8 @@ impl InputBackend for Fake {
     type GesturePinchEndEvent = UnusedEvent;
     type GestureHoldBeginEvent = UnusedEvent;
     type GestureHoldEndEvent = UnusedEvent;
-    type TouchDownEvent = UnusedEvent;
-    type TouchUpEvent = UnusedEvent;
+    type TouchDownEvent = Finger;
+    type TouchUpEvent = Finger;
     type TouchMotionEvent = UnusedEvent;
     type TouchCancelEvent = UnusedEvent;
     type TouchFrameEvent = UnusedEvent;
