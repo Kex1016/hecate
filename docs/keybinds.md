@@ -104,6 +104,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Super_L`, `Super_R` (hold)  | press/release `shell:workspaceNumber` (shows workspace numbers) |
 | `Mod+V`                      | `shell:overviewClipboardToggle`         |
 | `Alt+Tab` / `Alt+Shift+Tab`  | shell Alt+Tab switcher: `signal` `alt-tab-next` / `alt-tab-prev` |
+| `XF86PowerOff`               | Settings › power (`signal` `power-button`); logind handles the button until it is changed there |
 | `Alt_L`, `Alt_R` (release)   | `signal` `alt-tab-commit`: switch to the selected window (transparent) |
 | `Alt+Escape`                 | `signal` `alt-tab-cancel`: close the switcher |
 | `Mod+Period`                 | `shell:overviewEmojiToggle`             |
