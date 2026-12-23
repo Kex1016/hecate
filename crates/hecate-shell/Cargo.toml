@@ -32,6 +32,7 @@ hecate-wisp = { path = "../hecate-wisp" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml = "0.9"
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

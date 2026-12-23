@@ -13,7 +13,7 @@ use iced::{Alignment, Element, Length, Padding};
 use super::items::{Btn, Control, Entry, Setting};
 use super::model::{self, Body, Group, Page};
 use super::network::LeyPage;
-use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, RAIL_SCROLL, Settings, Zone, home, search};
+use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, RAIL_SCROLL, Settings, Zone, home, search, source};
 use crate::core::panel::Ctx;
 use crate::panels::{common, distro_logo, pad};
 
@@ -234,6 +234,9 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         for (k, d) in hints {
             f = f.foot(hint(*k, *d));
         }
+        if s.zone == Zone::Page && s.setting(&s.cursor).is_some_and(|row| row.reset.is_some()) {
+            f = f.foot(hint("x", "back to nix"));
+        }
         f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
         f = match page.body {
             Body::Slot(id) if s.slots.draws(id) => f.push(s.slots.view(id, s, ctx).map(Message::Slot)),
@@ -375,6 +378,15 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         haiiro_iced::rich(set.name_segs.iter().map(|(t, i)| haiiro_iced::seg(t.clone(), *i)))
     };
     let _ = dim;
+    let name = match set.mark {
+        Some(mark) => Row::new()
+            .spacing(8.)
+            .align_y(Alignment::Center)
+            .push(name)
+            .push(source::badge(mark))
+            .into(),
+        None => name,
+    };
     let mut left = Column::new().spacing(2.).width(Length::Fill).push(name);
     if !set.desc.is_empty() {
         left = left.push(
