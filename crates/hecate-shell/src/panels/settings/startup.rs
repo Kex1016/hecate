@@ -16,7 +16,7 @@ use crate::core::panel::Ctx;
 
 mod logic;
 
-use logic::{Item, Origin};
+use logic::{Item, Origin, Stuck};
 
 section! {
     /// The shell's own settings for this page (`startupApps`).
@@ -94,13 +94,18 @@ impl State {
         let words = if item.on { "on" } else { "off" };
         let ctl = match item.origin {
             Origin::Nix => Control::Info { text: words.into() },
-            Origin::Added => Control::Buttons {
-                lead: Some((words.into(), if item.on { Ink::Foam } else { Ink::Subtle })),
-                buttons: vec![
-                    btn(if item.on { "turn off" } else { "turn on" }, Ink::Text),
-                    btn("remove", Ink::Love),
-                ],
-            },
+            Origin::Added => {
+                let mut buttons = vec![btn("remove", Ink::Love)];
+                if item.stuck.is_none() {
+                    let flip = if item.on { "turn off" } else { "turn on" };
+                    buttons.insert(0, btn(flip, Ink::Text));
+                }
+                Control::Buttons {
+                    lead: Some((words.into(), if item.on { Ink::Foam } else { Ink::Subtle })),
+                    buttons,
+                }
+            }
+            Origin::System | Origin::Own if item.stuck.is_some() => Control::Info { text: words.into() },
             Origin::System | Origin::Own => Control::Toggle {
                 on: item.on,
                 on_text: "on".into(),
@@ -123,7 +128,13 @@ impl State {
             Origin::Own => "your own file",
             Origin::Nix => "set by your Nix config",
         };
-        self.say(&mut s, &item.id, format!("{} · {from}", item.command));
+        let desc = match item.stuck {
+            None => format!("{} · {from}", item.command),
+            Some(Stuck::NoProgram) => format!("{} · program not found", item.command),
+            Some(Stuck::Gone) => "no longer installed".to_owned(),
+            Some(Stuck::ShippedOff) => format!("{} · shipped turned off", item.command),
+        };
+        self.say(&mut s, &item.id, desc);
         Entry::Setting(Box::new(s))
     }
 
@@ -144,7 +155,7 @@ impl State {
         find.desc = if !self.query.trim().is_empty() && found.is_empty() {
             "No app matches, or it already starts.".into()
         } else {
-            "Adds a copy of its desktop file.".into()
+            "It follows the app's updates.".into()
         };
         let mut out = vec![Entry::Section("add one".into()), Entry::Setting(Box::new(find))];
         for app in found {
@@ -215,11 +226,16 @@ impl Slot for State {
         let (id, written) = if let Some(id) = key.strip_prefix(ITEM) {
             let written = match what {
                 Use::Toggle(on) => logic::set_on(env, id, on),
-                Use::Press(0) => {
-                    let on = data.items.iter().any(|i| i.id == id && i.on);
-                    logic::set_on(env, id, !on)
+                Use::Press(button) => {
+                    let Some(item) = data.items.iter().find(|i| i.id == id) else {
+                        return Task::none();
+                    };
+                    // a stuck entry has the remove button alone
+                    match button {
+                        0 if item.stuck.is_none() => logic::set_on(env, id, !item.on),
+                        _ => logic::remove(env, id),
+                    }
                 }
-                Use::Press(1) => logic::remove(env, id),
                 _ => return Task::none(),
             };
             (id, written)

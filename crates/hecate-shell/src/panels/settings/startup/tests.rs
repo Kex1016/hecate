@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::super::defaults::entries::testing::{env, from_nix, write};
+use super::super::defaults::entries::testing::{env, from_nix, program, write};
 use super::super::source::Mark;
 use super::*;
 use crate::config::Config;
@@ -23,6 +23,8 @@ fn system(root: &Path) -> Env {
         &env.xdg.config_dirs[0].join("autostart/nm.desktop"),
         "[Desktop Entry]\nType=Application\nName=Network\nExec=nm-applet\n",
     );
+    program(root, "nm-applet");
+    program(root, "notes");
     write(
         &root.join("share/applications/notes.desktop"),
         "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes\n",

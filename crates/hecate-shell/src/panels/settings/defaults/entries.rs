@@ -86,11 +86,14 @@ pub struct Entry {
     pub added: bool,
     /// Written by the startup apps page: it only turns the system's entry off.
     pub over: bool,
+    /// Written by the startup apps page when an added app is turned off: its desktop file.
+    pub app: String,
 }
 
 /// The startup apps page's own marks in a file.
 pub const ADDED_KEY: &str = "X-Hecate-Added";
 pub const OVERRIDE_KEY: &str = "X-Hecate-Override";
+pub const APP_KEY: &str = "X-Hecate-App";
 
 impl Entry {
     pub fn parse(env: &Env, id: &str, path: &Path, text: &str) -> Option<Entry> {
@@ -121,6 +124,7 @@ impl Entry {
             skip: truthy("X-systemd-skip"),
             added: truthy(ADDED_KEY),
             over: truthy(OVERRIDE_KEY),
+            app: string(APP_KEY),
         })
     }
 
@@ -235,6 +239,14 @@ pub(crate) mod testing {
         write(&real, text);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(real, path).unwrap();
+    }
+
+    /// A program on the pretend `PATH`.
+    pub fn program(root: &Path, name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("bin").join(name);
+        write(&path, "");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     pub fn app(root: &Path, id: &str, name: &str, mime: &str) {

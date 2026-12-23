@@ -1,8 +1,14 @@
 //! XDG autostart entries as systemd's generator reads them: what starts at login, and the
 //! writes that turn one off, on, add it or take it away.
 //!
-//! A file in `~/.config/autostart` stands in for the system's file of the same name. It is
-//! never written over a link into the Nix store.
+//! A file in `~/.config/autostart` stands in for the system's file of the same name. systemd
+//! reads it only if it is, or leads to, a regular file: a link to `/dev/null` or to nothing is
+//! skipped, an empty file turns the entry off.
+//!
+//! An added app is a link to its desktop file in a profile, so it follows updates: a copy
+//! would keep naming the program of the day it was made by its store path. Turned off, the
+//! link becomes a small file that remembers where it led. Nothing is written over a link into
+//! the Nix store.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +18,9 @@ use hecate_mimeapps::ini::Ini;
 use hecate_mimeapps::{WriteError, write_atomic, write_target};
 
 use crate::panels::launcher::apps::exec_argv;
-use crate::panels::settings::defaults::entries::{ADDED_KEY, Entry, Env, GROUP, OVERRIDE_KEY, read_text};
+use crate::panels::settings::defaults::entries::{
+    ADDED_KEY, APP_KEY, Entry, Env, GROUP, OVERRIDE_KEY, read_text,
+};
 use crate::panels::settings::source::Mark;
 
 /// Who put an entry there.
@@ -28,6 +36,17 @@ pub enum Origin {
     Nix,
 }
 
+/// Why an entry can't be turned off or on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stuck {
+    /// Its program is not there, so nothing starts.
+    NoProgram,
+    /// An added app that is no longer installed.
+    Gone,
+    /// Shipped turned off, and a copy turned on would go stale: it names a store path.
+    ShippedOff,
+}
+
 /// One program that starts at login, or would if it were on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -38,6 +57,7 @@ pub struct Item {
     pub command: String,
     pub on: bool,
     pub origin: Origin,
+    pub stuck: Option<Stuck>,
     pub mark: Option<Mark>,
     /// Whether deleting your file puts the system's entry back.
     pub resettable: bool,
@@ -47,28 +67,57 @@ pub struct Item {
 struct Files {
     /// Where yours is, or would be.
     path: PathBuf,
+    /// Yours is one systemd reads, or the page's own link.
     mine: bool,
-    /// Yours, if it can be read; a link to `/dev/null` can't, and masks the system's.
+    /// The page's link to an installed app: where it leads.
+    link: Option<PathBuf>,
     user: Option<Entry>,
     system: Option<Entry>,
+    /// The installed app an added entry that is off stands for.
+    app: Option<Entry>,
+}
+
+/// Where the link at `path` leads, if it is one the page makes: to the desktop file of this id
+/// in an `applications` directory outside the store.
+fn page_link(env: &Env, path: &Path, id: &str) -> Option<PathBuf> {
+    let target = std::fs::read_link(path).ok()?;
+    if !target.is_absolute() || target.starts_with(&env.store) {
+        return None;
+    }
+    let names_it = target.ancestors().any(|dir| {
+        dir.file_name().is_some_and(|n| n == "applications")
+            && target
+                .strip_prefix(dir)
+                .is_ok_and(|rel| rel.to_string_lossy().replace('/', "-") == id)
+    });
+    names_it.then_some(target)
 }
 
 impl Files {
     fn read(env: &Env, id: &str) -> Files {
         let path = env.xdg.config_home.join("autostart").join(id);
-        let mine = path.symlink_metadata().is_ok();
         let system = env
             .xdg
             .config_dirs
             .iter()
             .map(|d| d.join("autostart").join(id))
-            .find(|p| p.symlink_metadata().is_ok())
+            .find(|p| p.is_file())
             .and_then(|p| Entry::read(env, id, &p));
+        let link = page_link(env, &path, id);
+        // a link of the page's to an app that is gone is skipped: the system's decides then
+        let mine = path.is_file() || (link.is_some() && system.is_none());
+        let user = Entry::read(env, id, &path);
+        let app = user
+            .as_ref()
+            .filter(|u| u.added && u.exec.is_empty() && !u.app.is_empty())
+            .and_then(|u| Entry::read(env, id, Path::new(&u.app)));
         Files {
-            user: Entry::read(env, id, &path),
             path,
             mine,
+            link,
+            user,
             system,
+            app,
         }
     }
 
@@ -81,22 +130,26 @@ impl Files {
         }
     }
 
-    /// The entry that says what the program is: yours, unless it only turns the other off.
+    /// The page added it.
+    fn added(&self) -> bool {
+        (self.mine && self.link.is_some()) || self.user.as_ref().is_some_and(|u| u.added)
+    }
+
+    /// The entry that says what the program is: yours, unless it only turns another off.
     fn subject(&self) -> Option<&Entry> {
         match &self.user {
             Some(u) if !u.exec.is_empty() => Some(u),
+            Some(u) if u.added && !u.app.is_empty() => self.app.as_ref(),
             _ => self.system.as_ref(),
         }
     }
 
     fn on(&self, env: &Env) -> bool {
-        self.winner().is_some_and(|e| !e.hidden && startable(env, e))
+        self.winner().is_some_and(|e| !e.hidden && starts(env, e))
     }
 
     fn system_on(&self, env: &Env) -> bool {
-        self.system
-            .as_ref()
-            .is_some_and(|e| !e.hidden && startable(env, e))
+        self.system.as_ref().is_some_and(|e| !e.hidden && starts(env, e))
     }
 
     /// Yours only says "off" (or "on") about the system's.
@@ -104,14 +157,46 @@ impl Files {
         self.system.is_some() && self.user.as_ref().is_some_and(|u| u.over || u.exec.is_empty())
     }
 
+    /// Home Manager's, or anything else that leads into the store and is not the page's link.
+    fn is_nix(&self, env: &Env) -> bool {
+        self.link.is_none() && env.in_store(&self.path)
+    }
+
+    /// Whether adding an app here would lose a file that is not the page's.
+    fn taken(&self, env: &Env) -> bool {
+        if self.link.is_some() || !self.path.exists() || !self.path.is_file() {
+            return false;
+        }
+        self.is_nix(env) || self.user.as_ref().is_none_or(|u| !u.added && !u.exec.is_empty())
+    }
+
     fn item(&self, env: &Env, id: &str) -> Option<Item> {
-        let subject = self.subject().filter(|e| startable(env, e))?;
+        let from_nix = self.mine && self.is_nix(env);
+        let Some(subject) = self.subject() else {
+            // an added app that was uninstalled stays listed, so it can be taken away
+            return (self.added() && self.mine).then(|| Item {
+                id: id.to_owned(),
+                name: self
+                    .user
+                    .as_ref()
+                    .map_or(id.trim_end_matches(".desktop"), Entry::title)
+                    .to_owned(),
+                command: String::new(),
+                on: false,
+                origin: Origin::Added,
+                stuck: Some(Stuck::Gone),
+                mark: None,
+                resettable: false,
+            });
+        };
+        if !startable(env, subject) {
+            return None;
+        }
         let on = self.on(env);
-        let from_nix = self.mine && env.in_store(&self.path);
         let system_from_nix = self.system.as_ref().is_some_and(|s| env.in_store(&s.path));
         let origin = if from_nix {
             Origin::Nix
-        } else if self.user.as_ref().is_some_and(|u| u.added) {
+        } else if self.added() {
             Origin::Added
         } else if self.mine && !self.only_overrides() {
             Origin::Own
@@ -122,12 +207,17 @@ impl Files {
             Some(Mark::NixOnly)
         } else if !system_from_nix {
             None
-        } else if !self.mine {
-            Some(Mark::Nix)
-        } else if on != self.system_on(env) {
+        } else if self.mine && on != self.system_on(env) {
             Some(Mark::Yours)
         } else {
             Some(Mark::Nix)
+        };
+        let stuck = if !program_exists(env, subject) {
+            Some(Stuck::NoProgram)
+        } else if !self.mine && subject.hidden && names_store(env, subject) {
+            Some(Stuck::ShippedOff)
+        } else {
+            None
         };
         Some(Item {
             id: id.to_owned(),
@@ -135,19 +225,36 @@ impl Files {
             command: command(subject),
             on,
             origin,
-            resettable: mark == Some(Mark::Yours) && self.only_overrides(),
+            stuck,
+            resettable: mark == Some(Mark::Yours) && self.only_overrides() && !self.added(),
             mark,
         })
     }
 }
 
-/// Whether systemd would make a unit of it for this session, `Hidden` aside.
+/// Whether systemd would make a unit of it for this session, `Hidden` and its program aside.
 fn startable(env: &Env, e: &Entry) -> bool {
     e.kind == "Application"
         && !e.exec.is_empty()
         && !e.skip
         && e.shown_here(env)
         && (e.try_exec.is_empty() || runnable(env, &e.try_exec))
+}
+
+/// Whether the program `Exec` names is there: systemd makes no unit without it.
+fn program_exists(env: &Env, e: &Entry) -> bool {
+    exec_argv(&e.exec, &e.name, "", &e.path)
+        .first()
+        .is_some_and(|p| runnable(env, p))
+}
+
+/// `Hidden` aside, whether it would start.
+fn starts(env: &Env, e: &Entry) -> bool {
+    startable(env, e) && program_exists(env, e)
+}
+
+fn names_store(env: &Env, e: &Entry) -> bool {
+    e.exec.contains(&*env.store.to_string_lossy())
 }
 
 fn runnable(env: &Env, program: &str) -> bool {
@@ -200,30 +307,61 @@ pub fn list(env: &Env) -> Vec<Item> {
     out
 }
 
-fn save(env: &Env, path: &Path, text: &str) -> Result<(), WriteError> {
-    let target = write_target(path, &env.store)?;
-    write_atomic(&target, text.as_bytes()).map_err(|source| WriteError::Io {
-        path: target.clone(),
+fn io(path: &Path, source: std::io::Error) -> WriteError {
+    WriteError::Io {
+        path: path.to_path_buf(),
         source,
-    })
+    }
+}
+
+fn refused(path: &Path, why: &str) -> WriteError {
+    io(path, std::io::Error::other(why.to_owned()))
+}
+
+/// Writes your file. The page's own link, and a link systemd skips, are replaced; any other
+/// link is written through, and one into the store is left alone.
+fn save(env: &Env, path: &Path, text: &str) -> Result<(), WriteError> {
+    let link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    let replace = link
+        && (!path.is_file()
+            || path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|id| page_link(env, path, id).is_some()));
+    let target = if replace {
+        path.to_path_buf()
+    } else {
+        write_target(path, &env.store)?
+    };
+    write_atomic(&target, text.as_bytes()).map_err(|e| io(&target, e))
+}
+
+/// Puts a link to `target` at `path`, over a file of the page's or one systemd skips.
+fn link(path: &Path, target: &Path) -> Result<(), WriteError> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            io(path, e)
+        })
 }
 
 fn delete(env: &Env, path: &Path) -> Result<(), WriteError> {
     if env.in_store(path) {
         return Err(WriteError::Managed(path.to_path_buf()));
     }
-    std::fs::remove_file(path).map_err(|source| WriteError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    std::fs::remove_file(path).map_err(|e| io(path, e))
 }
 
 /// `source`'s text with the keys in `set` set to `true` and those in `drop` gone.
 fn edited(source: &Path, set: &[&str], drop: &[&str]) -> Result<String, WriteError> {
-    let text = read_text(source).ok_or_else(|| WriteError::Io {
-        path: source.to_path_buf(),
-        source: std::io::Error::other("can't be read"),
-    })?;
+    let text = read_text(source).ok_or_else(|| refused(source, "can't be read"))?;
     let mut ini = Ini::parse(&text);
     let group = ini.group_mut(GROUP);
     for key in drop {
@@ -235,27 +373,60 @@ fn edited(source: &Path, set: &[&str], drop: &[&str]) -> Result<String, WriteErr
     Ok(ini.write())
 }
 
+/// A file that only turns an entry off.
+fn off_file(name: &str, extra: &str) -> String {
+    let name = name.replace('\n', " ");
+    format!("[{GROUP}]\nType=Application\nName={name}\nHidden=true\n{extra}")
+}
+
+/// A copy of the system's entry, turned on.
+fn copy_on(env: &Env, path: &Path, system: &Entry) -> Result<(), WriteError> {
+    if names_store(env, system) {
+        return Err(refused(
+            &system.path,
+            "ships turned off and names a store path, so turn it on in your Nix config",
+        ));
+    }
+    let text = edited(&system.path, &[OVERRIDE_KEY], &["Hidden"])?;
+    save(env, path, &text)
+}
+
 /// Turns the program on or off for the next login.
 pub fn set_on(env: &Env, id: &str, on: bool) -> Result<(), WriteError> {
     let files = Files::read(env, id);
     if files.on(env) == on {
         return Ok(());
     }
-    if files.mine && env.in_store(&files.path) {
+    if files.mine && files.is_nix(env) {
         return Err(WriteError::Managed(files.path));
     }
+    let name = files.subject().map_or(id, Entry::title).to_owned();
     if !on {
+        if files.mine
+            && let Some(target) = &files.link
+        {
+            let text = off_file(
+                &name,
+                &format!("{ADDED_KEY}=true\n{APP_KEY}={}\n", target.display()),
+            );
+            return save(env, &files.path, &text);
+        }
         let text = match &files.user {
-            Some(_) => edited(&files.path, &["Hidden"], &[])?,
-            None => {
-                let name = files.subject().map(|e| e.title().replace('\n', " "));
-                format!(
-                    "[{GROUP}]\nType=Application\nName={}\nHidden=true\n{OVERRIDE_KEY}=true\n",
-                    name.unwrap_or_default()
-                )
-            }
+            Some(_) if files.mine => edited(&files.path, &["Hidden"], &[])?,
+            _ => off_file(&name, &format!("{OVERRIDE_KEY}=true\n")),
         };
         return save(env, &files.path, &text);
+    }
+    if let Some(user) = files
+        .user
+        .as_ref()
+        .filter(|u| u.exec.is_empty() && !u.app.is_empty())
+        && user.added
+    {
+        if files.app.is_none() {
+            return Err(refused(&files.path, "the app is no longer installed"));
+        }
+        return link(&files.path, Path::new(&user.app));
     }
     if let Some(system) = &files.system
         && (!files.mine || files.only_overrides())
@@ -264,8 +435,7 @@ pub fn set_on(env: &Env, id: &str, on: bool) -> Result<(), WriteError> {
             delete(env, &files.path)?;
         }
         if system.hidden {
-            let text = edited(&system.path, &[OVERRIDE_KEY], &["Hidden"])?;
-            save(env, &files.path, &text)?;
+            copy_on(env, &files.path, system)?;
         }
         return Ok(());
     }
@@ -273,14 +443,39 @@ pub fn set_on(env: &Env, id: &str, on: bool) -> Result<(), WriteError> {
     save(env, &files.path, &text)
 }
 
-/// Makes an installed app start at login: a copy of its desktop file.
+/// The path to `file` that follows updates: itself, unless it is in the store, then the same
+/// desktop file in a data directory that isn't.
+fn lasting(env: &Env, file: &Path) -> Option<PathBuf> {
+    if !file.starts_with(&env.store) {
+        return Some(file.to_path_buf());
+    }
+    let apps = file
+        .ancestors()
+        .find(|d| d.file_name().is_some_and(|n| n == "applications"))?;
+    let rel = file.strip_prefix(apps).ok()?;
+    std::iter::once(&env.xdg.data_home)
+        .chain(&env.xdg.data_dirs)
+        .map(|d| d.join("applications").join(rel))
+        .find(|p| !p.starts_with(&env.store) && p.is_file())
+}
+
+/// Makes an installed app start at login: a link to its desktop file.
 pub fn add(env: &Env, app: &Entry) -> Result<(), WriteError> {
     let files = Files::read(env, &app.id);
-    if files.item(env, &app.id).is_some() {
+    if files.item(env, &app.id).is_some_and(|i| i.stuck.is_none()) {
         return set_on(env, &app.id, true);
     }
-    if files.mine && env.in_store(&files.path) {
-        return Err(WriteError::Managed(files.path));
+    if files.taken(env) {
+        return Err(refused(&files.path, "you already have a file of that name"));
+    }
+    if let Some(target) = lasting(env, &app.path) {
+        return link(&files.path, &target);
+    }
+    if names_store(env, app) {
+        return Err(refused(
+            &app.path,
+            "is only in the store, so a copy would go stale",
+        ));
     }
     let text = edited(&app.path, &[ADDED_KEY], &["Hidden", "NoDisplay"])?;
     save(env, &files.path, &text)
@@ -289,7 +484,10 @@ pub fn add(env: &Env, app: &Entry) -> Result<(), WriteError> {
 /// Takes away an entry the page added.
 pub fn remove(env: &Env, id: &str) -> Result<(), WriteError> {
     let files = Files::read(env, id);
-    if files.user.as_ref().is_some_and(|u| u.added) {
+    if files.link.is_some() {
+        // the link goes, never what it leads to
+        std::fs::remove_file(&files.path).map_err(|e| io(&files.path, e))?;
+    } else if files.added() {
         delete(env, &files.path)?;
     }
     Ok(())
@@ -298,7 +496,7 @@ pub fn remove(env: &Env, id: &str) -> Result<(), WriteError> {
 /// Takes your change to a system entry back.
 pub fn reset(env: &Env, id: &str) -> Result<(), WriteError> {
     let files = Files::read(env, id);
-    if files.mine && files.only_overrides() {
+    if files.mine && !files.added() && files.only_overrides() {
         delete(env, &files.path)?;
     }
     Ok(())
@@ -317,9 +515,10 @@ pub fn matches<'a>(
         return Vec::new();
     }
     apps.iter()
-        .filter(|a| !a.no_display && !a.terminal && startable(env, a))
+        .filter(|a| !a.no_display && !a.terminal && starts(env, a))
         .filter(|a| !listed.iter().any(|i| i.id == a.id))
         .filter(|a| a.title().to_lowercase().contains(&query) || a.id.to_lowercase().contains(&query))
+        .filter(|a| !Files::read(env, &a.id).taken(env))
         .take(most)
         .collect()
 }

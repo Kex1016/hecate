@@ -1,8 +1,16 @@
 use super::*;
 use crate::panels::settings::defaults::entries::apps;
-use crate::panels::settings::defaults::entries::testing::{env, from_nix, write};
+use crate::panels::settings::defaults::entries::testing::{env, from_nix, program, write};
 
 const NM: &str = "[Desktop Entry]\nType=Application\nName=Network\nExec=nm-applet --indicator %U\n";
+
+/// The pretend system with the programs the tests' entries name.
+fn pretend(root: &Path) -> Env {
+    for name in ["nm-applet", "notes", "n", "l"] {
+        program(root, name);
+    }
+    env(root)
+}
 
 fn system(env: &Env, id: &str, text: &str) {
     // /etc/xdg on NixOS is links into the store
@@ -27,7 +35,7 @@ fn state(env: &Env) -> (bool, Option<Mark>, bool) {
 #[test]
 fn a_system_entry_goes_off_on_and_back() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     system(&env, "nm.desktop", NM);
     assert_eq!(state(&env), (true, Some(Mark::Nix), false));
     assert_eq!(one(&env).command, "nm-applet --indicator");
@@ -51,7 +59,7 @@ fn a_system_entry_goes_off_on_and_back() {
 #[test]
 fn an_entry_the_system_ships_off_can_be_turned_on() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     system(&env, "nm.desktop", &format!("{NM}Hidden=true\n"));
     assert_eq!(state(&env), (false, Some(Mark::Nix), false));
     set_on(&env, "nm.desktop", true).unwrap();
@@ -63,7 +71,7 @@ fn an_entry_the_system_ships_off_can_be_turned_on() {
 #[test]
 fn your_own_file_keeps_its_lines_and_is_never_deleted_by_a_toggle() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     system(&env, "nm.desktop", NM);
     write(
         &mine(&env, "nm.desktop"),
@@ -85,7 +93,7 @@ fn your_own_file_keeps_its_lines_and_is_never_deleted_by_a_toggle() {
 #[test]
 fn home_managers_files_are_left_alone() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     system(&env, "nm.desktop", NM);
     let hidden = "[Desktop Entry]\nHidden=true\n";
     from_nix(&env, &mine(&env, "nm.desktop"), hidden);
@@ -103,7 +111,7 @@ fn home_managers_files_are_left_alone() {
 #[test]
 fn what_systemd_would_not_start_is_not_listed() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     let entry = |extra: &str| format!("{NM}{extra}\n");
     system(&env, "gnome.desktop", &entry("OnlyShowIn=GNOME;"));
     system(&env, "skip.desktop", &entry("X-systemd-skip=true"));
@@ -117,27 +125,133 @@ fn what_systemd_would_not_start_is_not_listed() {
     write(&mine(&env, "notes.txt"), NM);
     assert_eq!(list(&env), []);
 
-    let program = t.path().join("bin/there");
-    write(&program, "");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program(t.path(), "there");
     system(&env, "there.desktop", &entry("TryExec=there"));
     assert_eq!(one(&env).id, "there.desktop");
 }
 
 #[test]
-fn a_file_masked_with_dev_null_is_off() {
+fn only_a_file_systemd_reads_stands_in() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     system(&env, "nm.desktop", NM);
     std::fs::create_dir_all(mine(&env, "x").parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink("/dev/null", mine(&env, "nm.desktop")).unwrap();
+    // skipped by systemd: the system's entry still starts
+    for target in ["/dev/null", "/nowhere"] {
+        std::os::unix::fs::symlink(target, mine(&env, "nm.desktop")).unwrap();
+        assert!(one(&env).on, "{target}");
+        set_on(&env, "nm.desktop", false).unwrap();
+        assert!(!one(&env).on, "{target}");
+        assert!(mine(&env, "nm.desktop").symlink_metadata().unwrap().is_file());
+        std::fs::remove_file(mine(&env, "nm.desktop")).unwrap();
+    }
+    // an empty file does turn it off
+    write(&mine(&env, "nm.desktop"), "");
     assert!(!one(&env).on);
+}
+
+/// An app as a profile holds it: a link into the store, under a data directory that isn't.
+fn installed(t: &Path, env: &Env, version: &str) -> PathBuf {
+    let real = env.store.join(version).join("notes.desktop");
+    let bin = env.store.join(version).join("notes");
+    write(&bin, "");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        &real,
+        &format!(
+            "[Desktop Entry]\nType=Application\nName=Notes\nExec={} %F\n",
+            bin.display()
+        ),
+    );
+    let profile = t.join("share/applications/notes.desktop");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&profile);
+    std::os::unix::fs::symlink(real, &profile).unwrap();
+    profile
+}
+
+#[test]
+fn an_added_app_follows_updates_and_says_when_it_is_gone() {
+    let t = tempfile::tempdir().unwrap();
+    let env = pretend(t.path());
+    let profile = installed(t.path(), &env, "v1");
+    add(&env, &apps(&env)[0]).unwrap();
+    assert_eq!(std::fs::read_link(mine(&env, "notes.desktop")).unwrap(), profile);
+    assert_eq!((one(&env).on, one(&env).origin), (true, Origin::Added));
+
+    // a rebuild, and the old version collected
+    installed(t.path(), &env, "v2");
+    std::fs::remove_dir_all(env.store.join("v1")).unwrap();
+    assert!(one(&env).on);
+    assert!(one(&env).command.contains("v2"), "{}", one(&env).command);
+
+    set_on(&env, "notes.desktop", false).unwrap();
+    assert_eq!((one(&env).on, one(&env).origin), (false, Origin::Added));
+    set_on(&env, "notes.desktop", true).unwrap();
+    assert!(one(&env).on);
+    // the profile's own link was never touched
+    assert!(profile.symlink_metadata().unwrap().is_symlink());
+
+    std::fs::remove_file(&profile).unwrap();
+    let gone = one(&env);
+    assert_eq!((gone.on, gone.stuck), (false, Some(Stuck::Gone)));
+    remove(&env, "notes.desktop").unwrap();
+    assert_eq!(list(&env), []);
+}
+
+#[test]
+fn an_entry_whose_program_is_gone_does_not_start() {
+    let t = tempfile::tempdir().unwrap();
+    let env = pretend(t.path());
+    write(
+        &mine(&env, "old.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Old\nExec=/nix/store/gone/bin/old\n",
+    );
+    assert_eq!((one(&env).on, one(&env).stuck), (false, Some(Stuck::NoProgram)));
+}
+
+#[test]
+fn a_shipped_off_entry_naming_the_store_is_left_off() {
+    let t = tempfile::tempdir().unwrap();
+    let env = pretend(t.path());
+    let bin = env.store.join("x/nm");
+    write(&bin, "");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    system(
+        &env,
+        "nm.desktop",
+        &format!(
+            "[Desktop Entry]\nType=Application\nName=N\nExec={}\nHidden=true\n",
+            bin.display()
+        ),
+    );
+    assert_eq!(one(&env).stuck, Some(Stuck::ShippedOff));
+    assert!(set_on(&env, "nm.desktop", true).is_err());
+    assert!(!mine(&env, "nm.desktop").exists());
+}
+
+#[test]
+fn a_file_of_your_own_is_not_replaced_by_adding() {
+    let t = tempfile::tempdir().unwrap();
+    let env = pretend(t.path());
+    write(
+        &t.path().join("share/applications/notes.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes\n",
+    );
+    let own = "[Desktop Entry]\nType=Application\nName=Mine\nExec=notes --mine\nOnlyShowIn=KDE;\n";
+    write(&mine(&env, "notes.desktop"), own);
+    assert_eq!(list(&env), []);
+    let installed = apps(&env);
+    assert!(matches(&env, &installed, &[], "notes", 8).is_empty());
+    assert!(add(&env, &installed[0]).is_err());
+    remove(&env, "notes.desktop").unwrap();
+    assert_eq!(std::fs::read_to_string(mine(&env, "notes.desktop")).unwrap(), own);
 }
 
 #[test]
 fn an_added_app_can_be_turned_off_and_removed() {
     let t = tempfile::tempdir().unwrap();
-    let env = env(t.path());
+    let env = pretend(t.path());
     write(
         &t.path().join("share/applications/notes.desktop"),
         "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %F\n\n[Desktop Action new]\nName=New\n",
@@ -155,8 +269,8 @@ fn an_added_app_can_be_turned_off_and_removed() {
     add(&env, found[0]).unwrap();
     let item = one(&env);
     assert_eq!((item.on, item.origin, item.mark), (true, Origin::Added, None));
-    let text = std::fs::read_to_string(mine(&env, "notes.desktop")).unwrap();
-    assert!(text.contains("[Desktop Action new]"), "{text}");
+    let link = std::fs::read_link(mine(&env, "notes.desktop")).unwrap();
+    assert_eq!(link, t.path().join("share/applications/notes.desktop"));
     assert!(matches(&env, &installed, &list(&env), "note", 8).is_empty());
 
     set_on(&env, "notes.desktop", false).unwrap();
