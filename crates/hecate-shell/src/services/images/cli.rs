@@ -94,39 +94,37 @@ fn thumbgen(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let w = |e: std::io::Error| e.to_string();
 
     // one path: a folder's name may have spaces
-    for dir in [PathBuf::from(dir)] {
-        if !dir.is_dir() {
-            return Err(format!(
-                "{} doesn't exist or isn't a valid directory!",
-                dir.display()
-            ));
-        }
-        let mut files = thumbs::list_files(&dir, recursive).map_err(w)?;
-        writeln!(
-            out,
-            "Found {} files in the directory: {}",
-            files.len(),
+    let dir = PathBuf::from(dir);
+    if !dir.is_dir() {
+        return Err(format!(
+            "{} doesn't exist or isn't a valid directory!",
             dir.display()
-        )
-        .map_err(w)?;
-        if only_images {
-            files = thumbs::only_images(files);
-            writeln!(out, "Found {} images", files.len()).map_err(w)?;
+        ));
+    }
+    let mut files = thumbs::list_files(&dir, recursive).map_err(w)?;
+    writeln!(
+        out,
+        "Found {} files in the directory: {}",
+        files.len(),
+        dir.display()
+    )
+    .map_err(w)?;
+    if only_images {
+        files = thumbs::only_images(files);
+        writeln!(out, "Found {} images", files.len()).map_err(w)?;
+    }
+    let mut write_err = None;
+    thumbs::thumbnail_files(&root, size, &files, workers, |done, total, file| {
+        if machine {
+            write_err = write_err
+                .take()
+                .or(writeln!(out, "PROGRESS {done}/{total} FILE {}", file.display())
+                    .and_then(|_| out.flush())
+                    .err());
         }
-        let mut write_err = None;
-        thumbs::thumbnail_files(&root, size, &files, workers, |done, total, file| {
-            if machine {
-                write_err =
-                    write_err
-                        .take()
-                        .or(writeln!(out, "PROGRESS {done}/{total} FILE {}", file.display())
-                            .and_then(|_| out.flush())
-                            .err());
-            }
-        });
-        if let Some(e) = write_err {
-            return Err(e.to_string());
-        }
+    });
+    if let Some(e) = write_err {
+        return Err(e.to_string());
     }
     writeln!(out, "Thumbnail Generation Completed!").map_err(w)
 }
