@@ -107,6 +107,11 @@ hecate's own socket and event stream are described in [ipc.md](ipc.md).
   config has no panel list: the old `nativeShell.panels` key is ignored.
 - **Settings page**: the shell's own settings writes the same keys. Rows that belong to hecate
   go to `~/.config/hecate/shell.json` and `shell.toml` instead.
+- **Keybinds**: Settings › keybinds lists every bind with where it comes from, and changes them.
+  Its changes go to `~/.config/hecate/keybinds.toml`, only the binds that differ from Nix;
+  deleting the file undoes them all. A change hecate refuses is taken back. The file is apart from
+  `shell.toml` so that a rollback to an older hecate leaves it unread
+  (`panels/settings/keybinds.rs`; the model is `panels/keys/binds.rs`).
 
 ## Panels
 
@@ -146,6 +151,10 @@ Switch name in brackets where it differs from the panel's module.
   500 ms after it opens (a key held down since before, or repeating, never acts). It shows
   nothing, runs no previews and answers no IPC while the screen is locked, and keeps no list of
   files after it closes. No pad layout.
+- **keys** (`keys`, IPC `keys`): the cheat sheet (Mod+F1): every bind by family, the ones that
+  don't work left out. Typing searches, Tab finds a bind by pressing its keys, Enter opens
+  Settings › keybinds. It also shows a note while another program reads the keyboard through
+  hecate's `chord` request. A new action needs a line in `panels/keys/names.rs` (a test says so).
 - **wisp** (`wisp`, IPC `wisp`): Wisp's Game Mode overlay (the process monitor's compact view).
   `wisp toggle` puts it in a corner of the focused output: CPU and GPU load and temperature,
   RAM and VRAM, the focused window's frame rate (the compositor counts commits on demand,
