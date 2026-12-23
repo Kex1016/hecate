@@ -88,6 +88,12 @@ impl Table {
 
     /// `pid` and every process below it.
     pub fn subtree(&self, pid: i32) -> BTreeSet<i32> {
+        self.subtree_without(pid, |_| false)
+    }
+
+    /// `pid` and every process below it, leaving out each one `cut` names with all below it
+    /// (`pid` itself always stays).
+    pub fn subtree_without(&self, pid: i32, cut: impl Fn(i32) -> bool) -> BTreeSet<i32> {
         let mut children: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
         for p in self.procs.values() {
             children.entry(p.ppid).or_default().push(p.pid);
@@ -95,7 +101,8 @@ impl Table {
         let mut out = BTreeSet::new();
         let mut stack = vec![pid];
         while let Some(p) = stack.pop() {
-            if out.insert(p)
+            if (p == pid || !cut(p))
+                && out.insert(p)
                 && let Some(c) = children.get(&p)
             {
                 stack.extend(c);

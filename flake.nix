@@ -216,6 +216,8 @@
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
           hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
+          # The session wiring: portal backends and the power daemon, by evaluation only.
+          session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
@@ -269,6 +271,8 @@
           # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
           vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
           vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
+          # XDG autostart in the session, after the tray.
+          vm-session = import ./nix/tests/vm-session.nix { inherit self pkgs; };
           # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.

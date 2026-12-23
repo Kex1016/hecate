@@ -353,7 +353,8 @@ impl State {
         } else {
             None
         };
-        let release_combo = if locked || !self.pointer_constraint_active() {
+        let held = self.pointer_constraint_active() || self.pointer_held_by_warps().is_some();
+        let release_combo = if locked || !held {
             None
         } else {
             self.release_pointer_lock_combo()

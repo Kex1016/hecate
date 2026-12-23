@@ -21,8 +21,9 @@ use crate::state::State;
 pub const SIZES: [i32; 3] = [16, 32, 48];
 /// Bigger pictures are kept at this size.
 const KEPT: i32 = 48;
-/// A picture with a longer edge is not read at all.
-const MAX_EDGE: i32 = 1024;
+/// Of a picture with a longer edge only every second, third, ... pixel is read, so an icon costs
+/// the same however big it is: clients choose the size, and the compositor waits for this.
+const READ: i32 = 4 * KEPT;
 
 /// A square picture, premultiplied ARGB in memory order (B, G, R, A).
 #[derive(Debug, PartialEq)]
@@ -72,7 +73,7 @@ impl XdgToplevelIconHandler for State {
 fn best_buffer(buffers: &[(WlBuffer, i32)]) -> Option<&WlBuffer> {
     let edge = |b: &WlBuffer| with_buffer_contents(b, |_, _, data| data.width).unwrap_or(0);
     let mut sized: Vec<_> = buffers.iter().map(|(b, _)| (edge(b), b)).collect();
-    sized.retain(|(edge, _)| (1..=MAX_EDGE).contains(edge));
+    sized.retain(|(edge, _)| *edge > 0);
     sized.sort_by_key(|(edge, _)| *edge);
     sized
         .iter()
@@ -100,13 +101,17 @@ impl Icon {
                 Format::Xbgr8888 => (true, true),
                 _ => return None,
             };
-            let mut pixels = vec![0u8; row * edge];
-            for (y, to) in pixels.chunks_exact_mut(row).enumerate() {
-                // SAFETY: the row was checked above to lie within the pool's `len` bytes, and
-                // the client's memory is only copied from, never borrowed.
-                unsafe { std::ptr::copy_nonoverlapping(ptr.add(offset + y * stride), to.as_mut_ptr(), row) };
-            }
-            for px in pixels.as_chunks_mut::<4>().0 {
+            let step = edge.div_ceil(READ as usize);
+            let read = edge / step;
+            let mut pixels = vec![0u8; read * read * 4];
+            for (i, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % read * step, i / read * step);
+                // SAFETY: `x` and `y` are below `edge`, and every row was checked above to lie
+                // within the pool's `len` bytes. The client's memory is only copied from, never
+                // borrowed.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(ptr.add(offset + y * stride + x * 4), px.as_mut_ptr(), 4)
+                };
                 if swap {
                     px.swap(0, 2);
                 }
@@ -114,7 +119,7 @@ impl Icon {
                     px[3] = 255;
                 }
             }
-            Some((data.width, pixels))
+            Some((read as i32, pixels))
         })
         .ok()??;
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
