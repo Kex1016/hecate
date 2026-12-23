@@ -85,7 +85,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         );
     }
     wayland_reachable()?;
-    let fonts = haiiro_iced::fonts::files();
+    let fonts = haiiro_iced::fonts::load();
     if !fonts.missing.is_empty() {
         tracing::warn!("haiiro fonts missing: {}", fonts.missing.join(", "));
     }
@@ -119,11 +119,8 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         shell_broadcast: broadcast,
         ..Default::default()
     });
-    if !fonts.fonts.is_empty() {
+    if !fonts.files.is_empty() {
         app = app.default_font(haiiro_iced::fonts::MONO);
-    }
-    for font in fonts.fonts {
-        app = app.font(font);
     }
     app.run().map_err(|e| anyhow::anyhow!("{e}"))
 }
