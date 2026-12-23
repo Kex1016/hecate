@@ -9,6 +9,7 @@ use super::reminders::{Lead, Reminder, clean, markup_safe};
 use super::*;
 use crate::panels::widgets::time::{DAY, HOUR, Local};
 use crate::services::apple::calendars::Event;
+use crate::services::idle::{Source, holding};
 
 const MIN: Ms = 60_000;
 
@@ -204,6 +205,29 @@ fn a_clock_that_was_ahead_and_is_put_right_owes_the_alarm_again() {
 }
 
 #[test]
+fn a_clock_behind_for_a_while_does_not_lose_an_alarm_not_yet_due() {
+    // set at 22:00 for 20:00 the next day; the clock is then five hours behind for a moment
+    let (mut e, id) = engine(alarm(20, 0, 0), at(0, 22, 0));
+    e.step(at(0, 17, 0), None, &cfg());
+    assert_eq!(e.step(at(0, 22, 5), None, &cfg()), []);
+    assert!(e.alarms[0].on && e.memory.missed.is_empty());
+    assert_eq!(e.step(at(1, 20, 0), None, &cfg()), [Out::Rang(id)]);
+}
+
+#[test]
+fn a_clock_behind_for_a_while_does_not_call_an_answered_alarm_missed() {
+    for days in [EVERY_DAY, 0] {
+        let (mut e, id) = engine(alarm(7, 0, days), at(0, 22, 0));
+        e.step(at(1, 7, 0), None, &cfg());
+        e.stop(id);
+        e.step(at(1, 5, 0), None, &cfg());
+        assert_eq!(e.step(at(1, 9, 0), None, &cfg()), [], "days {days}");
+        assert!(e.memory.missed.is_empty(), "days {days}");
+        assert_eq!(e.alarms[0].on, days != 0, "days {days}");
+    }
+}
+
+#[test]
 fn an_alarm_ringing_when_the_clock_is_put_back_is_not_left_ringing() {
     let (mut e, id) = engine(alarm(7, 0, 0), at(0, 22, 0));
     assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)]);
@@ -265,6 +289,85 @@ fn days_read_the_way_the_board_writes_them() {
     assert_eq!(day_word(at(0, 23, 0), at(0, 1, 0)), "today");
 }
 
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+/// The quick panel is at the same corner and shows the alarm itself.
+#[test]
+fn the_ringing_window_stays_away_while_the_quick_panel_is_open() {
+    use crate::core::panel::{Ctx, Panel};
+    let ctx = Ctx::new(Default::default());
+    let mut target = Target::default();
+    let ringing = State {
+        ringing: vec![super::engine::Ring {
+            id: 1,
+            ..Default::default()
+        }],
+        ..State::default()
+    };
+    let _ = target.update(super::window::Message::State(Arc::new(ringing)), &ctx);
+    assert_eq!(target.surfaces(&ctx).len(), 1);
+    face::quick_panel(true);
+    assert!(target.surfaces(&ctx).is_empty());
+    assert_eq!(face::ringing_height(), 0);
+    face::quick_panel(false);
+    assert_eq!(target.surfaces(&ctx).len(), 1);
+}
+
+// ── sound ───────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_shared_screen_is_as_quiet_as_do_not_disturb() {
+    use crate::services::notifications::State as Server;
+    let seen = Server {
+        screen_seen: true,
+        ..Server::default()
+    };
+    let dnd = Server {
+        silent: true,
+        ..Server::default()
+    };
+    assert!(hushed(false, Some(&seen)));
+    assert!(hushed(false, Some(&dnd)));
+    assert!(hushed(true, None));
+    assert!(!hushed(false, Some(&Server::default())));
+    assert!(!hushed(false, None));
+}
+
+#[test]
+fn a_reminder_is_heard_only_where_its_notification_would_be() {
+    use crate::services::notifications::rules::{AppRule, FOREVER, Rules, key};
+    let mut rules = Rules::new(&crate::config::Config::default());
+    let app = "remind: Work";
+    assert!(heard(&rules, app, false, 0));
+    assert!(!heard(&rules, app, true, 0));
+    let own = |rules: &mut Rules, rule| rules.apps.insert(key(app), rule);
+    for rule in [
+        AppRule {
+            sound: Some(false),
+            ..AppRule::default()
+        },
+        AppRule {
+            popups: Some(false),
+            ..AppRule::default()
+        },
+        AppRule {
+            muted: Some(FOREVER),
+            ..AppRule::default()
+        },
+    ] {
+        own(&mut rules, rule);
+        assert!(!heard(&rules, app, false, 0));
+    }
+    own(
+        &mut rules,
+        AppRule {
+            through: Some(true),
+            ..AppRule::default()
+        },
+    );
+    assert!(heard(&rules, app, true, 0));
+}
+
 // ── reminders ───────────────────────────────────────────────────────────────────────────────
 
 fn step(e: &mut Engine, now: Ms, events: &[Event], cfg: &Config) -> Vec<Out> {
@@ -290,6 +393,15 @@ fn a_clock_that_was_ahead_and_is_put_right_owes_the_reminder_again() {
     assert_eq!(step(&mut e, at(0, 8, 0), &events, &cfg()), []);
     let out = step(&mut e, at(0, 8, 20), &events, &cfg());
     assert!(matches!(out[..], [Out::Remind(_)]), "{out:?}");
+}
+
+#[test]
+fn a_clock_behind_for_a_while_does_not_call_a_given_reminder_missed() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    step(&mut e, at(0, 8, 20), &events, &cfg());
+    assert_eq!(step(&mut e, at(0, 6, 0), &events, &cfg()), []);
+    assert_eq!(step(&mut e, at(0, 9, 0), &events, &cfg()), []);
 }
 
 #[test]
@@ -572,11 +684,19 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
         }
     };
     wait(&mut rx, |s| s.ringing.len() == 1).await;
+    // the computer must not go to sleep over it, nor over its snooze
+    assert!(holding(Source::Alarm));
+    assert!(load::<Memory>(&paths.memory).rang.contains_key(&1));
+    commands.send(Command::Snooze(1)).unwrap();
+    wait(&mut rx, |s| s.snoozed.len() == 1).await;
+    assert!(holding(Source::Alarm));
     commands.send(Command::Stop(1)).unwrap();
+    commands.send(Command::Toggle(1)).unwrap();
+    wait(&mut rx, |s| s.snoozed.is_empty()).await;
+    assert!(!holding(Source::Alarm));
     wait(&mut rx, |s| s.ready && s.ringing.is_empty()).await;
     let memory: Memory = load(&paths.memory);
-    assert!(memory.ringing.is_empty());
-    assert!(memory.rang.contains_key(&1));
+    assert!(memory.ringing.is_empty() && memory.snoozed.is_empty());
     drop(commands);
     tokio::time::timeout(Duration::from_secs(20), task)
         .await
@@ -585,32 +705,57 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-const ZONE_CHILD: &str = "HECATE_SCHEDULE_ZONE_CHILD";
+const OWN_PROCESS: &str = "HECATE_SCHEDULE_OWN_PROCESS";
 
-/// The service sleeps until a time of day, which the zone decides as much as the clock does.
-#[test]
-fn a_new_time_zone_is_heeded_at_once() {
-    if std::env::var_os(ZONE_CHILD).is_some() {
-        return;
+/// For a test of a time zone: changing `TZ` here would change it under every other test. Runs
+/// the test `name` again in a process of its own with that zone, and is true in that one.
+fn own_process(name: &str, zone: &str) -> bool {
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return true;
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "services::schedule::tests::a_new_time_zone_is_heeded_at_once_child",
+            &format!("services::schedule::tests::{name}"),
             "--test-threads=1",
         ])
-        .env(ZONE_CHILD, "1")
-        .env("TZ", "UTC0")
+        .env(OWN_PROCESS, "1")
+        .env("TZ", zone)
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    false
 }
 
-/// Does nothing unless [`a_new_time_zone_is_heeded_at_once`] started it.
+/// Central Europe: back an hour at 03:00 on 25 October 2026, so 02:30 comes twice.
+const CET: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+
+#[test]
+fn an_alarm_in_the_hour_the_clocks_repeat_rings_once() {
+    if !own_process("an_alarm_in_the_hour_the_clocks_repeat_rings_once", CET) {
+        return;
+    }
+    let utc = |s: &str| crate::panels::widgets::sources::parse_iso(s).unwrap();
+    let (first, second) = (utc("2026-10-25T00:30:00Z"), utc("2026-10-25T01:30:00Z"));
+    let tomorrow = utc("2026-10-26T01:30:00Z");
+    let (mut e, id) = engine(alarm(2, 30, EVERY_DAY), first - 12 * HOUR);
+    assert_eq!(e.next_alarm(first - HOUR).map(|n| n.0), Some(first));
+    assert_eq!(e.step(first, None, &cfg()), [Out::Rang(id)]);
+    e.stop(id);
+    assert_eq!(e.next_alarm(first + MIN).map(|n| n.0), Some(tomorrow));
+    assert_eq!(e.step(second, None, &cfg()), []);
+    assert_eq!(e.step(tomorrow, None, &cfg()), [Out::Rang(id)]);
+    // one set between the two passes means the second
+    let (mut e, id) = engine(alarm(2, 30, 0), second - 20 * MIN);
+    assert_eq!(e.next_alarm(second - 20 * MIN).map(|n| n.0), Some(second));
+    assert_eq!(e.step(second, None, &cfg()), [Out::Rang(id)]);
+}
+
+/// The service sleeps until a time of day, which the zone decides as much as the clock does.
 #[tokio::test]
-async fn a_new_time_zone_is_heeded_at_once_child() {
-    if std::env::var_os(ZONE_CHILD).is_none() {
+async fn a_new_time_zone_is_heeded_at_once() {
+    if !own_process("a_new_time_zone_is_heeded_at_once", "UTC0") {
         return;
     }
     let dir = std::env::temp_dir().join(format!("hecate-schedule-zone-{}", std::process::id()));

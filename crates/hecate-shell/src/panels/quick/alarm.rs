@@ -179,18 +179,26 @@ impl Alarms {
         }
     }
 
-    fn list<'a>(&'a self, config: &'a Config, now: Ms) -> Element<'a, Message> {
-        let s = &self.state;
-        let mut top = Column::new().spacing(8.);
-        if let Some(r) = s.ringing.first() {
-            top = top.push(ringing_window(
+    /// The window of the alarm that rings, to answer it from inside the panel.
+    pub fn ringing<'a>(&'a self, config: &'a Config, now: Ms) -> Option<Element<'a, Message>> {
+        let ringing = &self.state.ringing;
+        ringing.first().map(|r| {
+            ringing_window(
                 r,
-                s.ringing.len() - 1,
+                ringing.len() - 1,
                 now,
                 &config.schedule,
                 Message::Snooze(r.id),
                 Message::Stop(r.id),
-            ));
+            )
+        })
+    }
+
+    fn list<'a>(&'a self, config: &'a Config, now: Ms) -> Element<'a, Message> {
+        let s = &self.state;
+        let mut top = Column::new().spacing(8.);
+        if let Some(window) = self.ringing(config, now) {
+            top = top.push(window);
         } else if let Some((at, label)) = next(s, now) {
             let l = crate::panels::widgets::time::Local::at(at);
             top = top.push(

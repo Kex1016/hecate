@@ -166,6 +166,12 @@ pub fn hold(source: Source, on: bool) {
     });
 }
 
+/// Whether [`hold`] has `source` on.
+#[cfg(test)]
+pub fn holding(source: Source) -> bool {
+    shell().borrow().holds & source.bit() != 0
+}
+
 /// The session lock came on or went, as the compositor reports it (`LockChanged`: on means
 /// every output shows the lock).
 pub fn set_locked(on: bool) {

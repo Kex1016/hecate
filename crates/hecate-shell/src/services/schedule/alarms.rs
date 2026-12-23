@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::panels::widgets::time::{Local, Ms};
+use crate::panels::widgets::time::{HOUR, Local, Ms};
 
 /// The short names of the days, Monday first.
 pub const DAYS: [&str; 7] = ["mo", "tu", "we", "th", "fr", "sa", "su"];
@@ -55,15 +55,36 @@ impl Alarm {
     pub fn next_after(&self, after: Ms) -> Option<Ms> {
         let from = Local::at(after);
         (0..=7).find_map(|d| {
-            let at = Local::make(
+            let at = self.the_one_meant(Local::make(
                 from.year,
                 from.month as i32,
                 from.day as i32 + d,
                 self.hour.min(23) as i32,
                 self.minute.min(59) as i32,
-            );
+            ));
             (at > after && self.rings_on(Local::at(at).weekday)).then_some(at)
         })
+    }
+
+    /// The clocks going back bring a time of day round twice: the first counts, and the
+    /// second only for an alarm set after the first had passed.
+    fn the_one_meant(&self, at: Ms) -> Ms {
+        let reads = |t: Ms| {
+            let l = Local::at(t);
+            (l.day, l.hour, l.minute)
+        };
+        // an hour nearly everywhere; Lord Howe Island moves by half of one
+        for step in [HOUR, HOUR / 2] {
+            let (first, second) = if reads(at - step) == reads(at) {
+                (at - step, at)
+            } else if reads(at + step) == reads(at) {
+                (at, at + step)
+            } else {
+                continue;
+            };
+            return if self.since < first { first } else { second };
+        }
+        at
     }
 
     /// The last time it was due in `(after, now]`.

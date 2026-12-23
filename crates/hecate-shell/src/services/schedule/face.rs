@@ -14,6 +14,8 @@ pub struct Face {
     pub next: Option<(Ms, String)>,
     /// The height the ringing window takes under the bar, its gap included; 0 when none shows.
     pub ringing: u32,
+    /// The quick panel is open: it shows a ringing alarm itself, where the window would be.
+    pub panel: bool,
 }
 
 fn channel() -> &'static watch::Sender<Face> {
@@ -31,13 +33,18 @@ pub(super) fn publish(change: impl FnOnce(&mut Face)) {
     });
 }
 
+pub(crate) fn quick_panel(open: bool) {
+    publish(|f| f.panel = open);
+}
+
 pub fn face() -> Face {
     channel().borrow().clone()
 }
 
 /// How far down the other things at the top right have to start while an alarm rings.
 pub fn ringing_height() -> u32 {
-    channel().borrow().ringing
+    let face = channel().borrow();
+    if face.panel { 0 } else { face.ringing }
 }
 
 /// Every [`Face`] from now on, the current one first. It starts nothing.
@@ -58,7 +65,7 @@ fn asked() -> &'static Mutex<Option<Ms>> {
     &DAY
 }
 
-pub(super) fn ask_for_day(at: Ms) {
+pub(crate) fn ask_for_day(at: Ms) {
     *asked().lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
 }
 

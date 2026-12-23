@@ -66,3 +66,68 @@ fn night_schedule_follows_the_clock() {
     s.reset();
     assert_eq!(s.tick(721, true, true, "19:00", "06:30"), Some(false));
 }
+
+/// A reminder's "open" asks for a day and then for the calendar tab, whether or not the panel
+/// is up already.
+#[test]
+fn a_day_asked_for_is_shown_when_the_panel_is_open_already() {
+    use crate::core::panel::{Ctx, Panel};
+
+    let mut panel = Quick {
+        open: true,
+        ..Quick::default()
+    };
+    let ctx = Ctx::new(Default::default());
+    crate::services::schedule::face::ask_for_day(crate::panels::widgets::time::Local::make(
+        2027, 2, 14, 12, 0,
+    ));
+    let call = crate::ipc::Call::new("quickPanel", "tab", &["calendar"])
+        .check()
+        .unwrap();
+    let _ = panel.ipc(&call, &ctx);
+    assert_eq!(panel.asked_day, Some((2027, 2, 14)));
+    assert_eq!(panel.cal, (2027, 2));
+}
+
+#[test]
+fn closing_the_panel_gives_the_ringing_window_its_corner_back() {
+    use crate::core::panel::{Ctx, Panel};
+    use crate::services::schedule::face;
+
+    let mut panel = Quick {
+        open: true,
+        ..Quick::default()
+    };
+    face::quick_panel(true);
+    let call = crate::ipc::Call::new("sidebarRight", "close", &[])
+        .check()
+        .unwrap();
+    let _ = panel.ipc(&call, &Ctx::new(Default::default()));
+    assert!(!face::face().panel);
+}
+
+/// With larger text the panel scrolls at a fixed height: a ringing alarm on top must not take it
+/// from the rest.
+#[test]
+fn a_ringing_alarm_has_room_of_its_own_in_a_panel_that_scrolls() {
+    use crate::services::schedule::{Config, Ring, ringing_window};
+    use haiiro_iced::iced::advanced::{layout::Limits, renderer::Headless, widget::Tree};
+    use haiiro_iced::iced::{self, Size};
+
+    let new = <iced::Renderer as Headless>::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let ring = Ring {
+        id: 1,
+        label: "take the bread out".into(),
+        hour: 7,
+        minute: 0,
+        sound: String::new(),
+        at: 0,
+    };
+    let mut window = ringing_window(&ring, 2, 5000, &Config::default(), (), ());
+    let mut tree = Tree::new(&window);
+    let limits = Limits::new(Size::ZERO, Size::new(view::WIDTH - 40., f32::INFINITY));
+    let node = window.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let height = node.size().height;
+    assert!(height + 14. <= view::RINGING, "{height}");
+}

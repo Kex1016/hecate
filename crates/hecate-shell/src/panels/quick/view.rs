@@ -34,9 +34,17 @@ const FULL: f32 = 880.;
 /// The scrollbar's room beside the panel when it does.
 const BAR_ROOM: f32 = 10.;
 
-/// Whether the panel has to scroll on a screen `room` units high.
-fn scrolls(room: f32, scale: f32) -> bool {
-    scale > 1. && room < FULL
+/// What a ringing alarm's window adds to it, with the gap below.
+pub(super) const RINGING: f32 = 150.;
+
+/// The height the panel lays out in, `ringing` or not.
+fn full(ringing: bool) -> f32 {
+    if ringing { FULL + RINGING } else { FULL }
+}
+
+/// Whether a panel `full` units high has to scroll on a screen with `room` units.
+fn scrolls(room: f32, full: f32, scale: f32) -> bool {
+    scale > 1. && room < full
 }
 
 pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
@@ -44,18 +52,27 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
         Some(kind) => lists::view(q, kind, ctx),
         None => main(q, ctx),
     };
-    let panel = Frame::new()
+    // the ringing window keeps out of the panel's way, so the panel shows it; the alarm tab
+    // has it already
+    let ringing = (q.tab != super::Tab::Timer || q.timer_mode != super::ALARM_MODE)
+        .then(|| q.alarms.ringing(&ctx.config, q.now_ms))
+        .flatten()
+        .map(|w| w.map(Message::Alarm));
+    let mut panel = Frame::new()
         .label("hecate: ~/quick")
         .width(WIDTH)
         .height(Length::Fill)
         .gap(14.)
-        .push(header(q))
-        .push(chips(q))
-        .push(body)
-        .push(tabs(q, ctx));
+        .push(header(q));
+    let rings = ringing.is_some();
+    if let Some(window) = ringing {
+        panel = panel.push(window);
+    }
+    let panel = panel.push(chips(q)).push(body).push(tabs(q, ctx));
     let room = crate::panels::session::screen(ctx).1 - crate::panels::pad::bar_height(ctx) - 2. * GAP;
-    let panel: Element<'a, Message> = if scrolls(room, haiiro_iced::access::scale()) {
-        scroll(container(panel).height(FULL).padding(Padding {
+    let full = full(rings);
+    let panel: Element<'a, Message> = if scrolls(room, full, haiiro_iced::access::scale()) {
+        scroll(container(panel).height(full).padding(Padding {
             right: BAR_ROOM,
             ..Padding::ZERO
         }))
