@@ -462,7 +462,6 @@ const BAR: [&[Item]; 2] = [
 ];
 
 const WALLPAPER: &[When] = &[When::Is("background.mode", "wallpaper")];
-const CLOCK_ON: &[When] = &[When::Not("background.clock.style", "none")];
 
 const DESKTOP: [&[Item]; 2] = [
     &[
@@ -480,11 +479,8 @@ const DESKTOP: [&[Item]; 2] = [
             .desc("Wallpaper only. Also Mod+Ctrl+T.")
             .when(WALLPAPER),
         section("desktop clock"),
-        choice("style", "background.clock.style", &["display", "vga", "none"])
-            .desc("display: Jacquard 24 at 150px. vga: the bitmap face at 32px."),
         toggle("narration line", "background.clock.narration")
-            .desc("The rose sentence under the clock (weather, battery, what's next).")
-            .when(CLOCK_ON),
+            .desc("The rose sentence under the clock (weather, battery, what's next)."),
     ],
     &[
         section("lock screen"),
@@ -498,7 +494,6 @@ const DESKTOP: [&[Item]; 2] = [
             Num::new(1.0, 30.0).div(1000.0).unit("s"),
         ),
         toggle("silent in fullscreen", "notifications.silentInFullscreen"),
-        toggle("sounds", "notifications.sounds"),
         section("time"),
         choice_l("clock", "time.format", &["hh:mm", "h:mm ap"], &["24h", "12h"]),
         toggle("seconds in the bar", "time.secondPrecision"),
@@ -991,7 +986,7 @@ pub const PAGES: &[Page] = &[
             Body::Displays,
         )
     },
-    super::keyboards::PAGE,
+    super::keyboard_page::PAGE,
     super::pointer::PAGE,
     super::pointer::TABLET,
     super::accessibility::PAGE,

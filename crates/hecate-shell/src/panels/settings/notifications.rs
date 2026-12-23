@@ -10,7 +10,6 @@ section! {
         /// Milliseconds.
         timeout: i64 = 5000,
         silent_in_fullscreen: bool = true,
-        sounds: bool = false,
     }
 }
 

@@ -21,7 +21,9 @@ mod hecate;
 mod home;
 mod items;
 pub mod keybinds;
-pub mod keyboards;
+// `keyboard` in this module is iced's
+#[path = "keyboard.rs"]
+pub mod keyboard_page;
 pub mod model;
 pub mod network;
 pub mod notifications;
@@ -558,6 +560,7 @@ impl Settings {
         } else {
             t
         };
+        let t = Task::batch([t, self.follow_rail()]);
         // Ley's pages take the keys straight away: what was asked for is on them
         self.zone = if self.ley_page().is_some() {
             Zone::Page
@@ -751,15 +754,22 @@ impl Settings {
         let i = pages.iter().position(|p| p.id == self.page).unwrap_or(0) as i32;
         let next = (i + dir).clamp(0, pages.len() as i32 - 1) as usize;
         let id = pages[next].id;
-        // as far down the rail's list as the page is among the pages, which keeps it in view
-        let follow = iced::widget::operation::snap_to(
+        let select = self.select(id, ctx);
+        Task::batch([self.follow_rail(), select])
+    }
+
+    /// Scrolls the rail as far down its list as the page is among the pages, which keeps it
+    /// in view.
+    fn follow_rail(&self) -> Task<Message> {
+        let pages = self.pages();
+        let at = pages.iter().position(|p| p.id == self.page).unwrap_or(0);
+        iced::widget::operation::snap_to(
             iced::widget::Id::new(RAIL_SCROLL),
             iced::widget::scrollable::RelativeOffset {
                 x: 0.,
-                y: next as f32 / (pages.len() - 1).max(1) as f32,
+                y: at as f32 / (pages.len() - 1).max(1) as f32,
             },
-        );
-        Task::batch([follow, self.select(id, ctx)])
+        )
     }
 
     fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
@@ -802,6 +812,7 @@ impl Settings {
         };
         self.query.clear();
         let mut tasks = vec![self.select(hit.page, ctx)];
+        tasks.push(self.follow_rail());
         self.zone = Zone::Page;
         let ids = self.walk_ids();
         let target = if hit.is_page {
@@ -816,7 +827,11 @@ impl Settings {
         };
         match target {
             Some(id) => tasks.push(self.focus_row(&id, ctx)),
-            None => self.zone = Zone::Rail,
+            // a page that draws itself has no rows and still takes the keys
+            None if !self.slot_page().is_some_and(|id| self.slots.draws(id)) => {
+                self.zone = Zone::Rail;
+            }
+            None => {}
         }
         Task::batch(tasks)
     }
@@ -1050,7 +1065,7 @@ impl Settings {
     }
 
     /// ← → on a spin, or a click on its arrow.
-    fn step(&mut self, id: &str, _sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
+    fn step(&mut self, id: &str, sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
         let Some(s) = self.setting(id) else {
             return Task::none();
         };
@@ -1063,7 +1078,7 @@ impl Settings {
             return tail;
         }
         if let Op::Slot(key) = &s.op {
-            return Task::batch([tail, self.use_slot_row(key, Use::Step(dir), ctx)]);
+            return Task::batch([tail, self.use_slot_row(key, Use::Step(dir, sub), ctx)]);
         }
         let Some((from, to, _)) = s.range else {
             return tail;
@@ -1930,6 +1945,12 @@ impl Settings {
                         self.edit = Some((id, String::new()));
                         t
                     }
+                    // the page says what the field holds now; keeping the edit would send
+                    // the text again on leaving the row
+                    Op::Slot(_) => {
+                        self.edit = None;
+                        self.commit_text(&id, &text, ctx)
+                    }
                     _ => {
                         let t = self.commit_text(&id, &text, ctx);
                         self.edit = Some((id, text));
@@ -1946,6 +1967,7 @@ impl Settings {
                         Task::none()
                     }
                     Op::CalSubmit => self.submit_form(),
+                    Op::Slot(key) => self.use_slot_row(&key, Use::Press(0), ctx),
                     _ => Task::none(),
                 }
             }

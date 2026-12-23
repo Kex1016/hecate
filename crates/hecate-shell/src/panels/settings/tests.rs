@@ -1,7 +1,7 @@
 //! Tests of the settings panel: that the pages are the old QML app's (names and keys, frozen), that every key
 //! exists, and that what the panel writes lands in the same files as before.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -59,6 +59,8 @@ const DROPPED: &[(&str, &str, &str)] = &[
         "bar.autoHide.showWhenPressingSuper.enable",
     ),
     ("Desktop", "corner", "background.clock.corner"),
+    ("Desktop", "sounds", "notifications.sounds"),
+    ("Desktop", "style", "background.clock.style"),
     ("General", "battery sounds", "sounds.battery"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
@@ -211,8 +213,8 @@ fn every_key_a_page_writes_has_a_default() {
             let is_key = !rest.is_empty()
                 && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
                 && sections.contains_key(head)
-                // `calendars.toml` is a file
-                && !matches!(rest.last(), Some(&("toml" | "json")));
+                // `calendars.toml` and `keyboard.rs` are files
+                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
             if is_key {
                 assert!(
                     hecate::lookup(&defaults, literal).is_some(),
@@ -278,24 +280,97 @@ fn snake(word: &str) -> String {
     out
 }
 
-/// Whether one file's code reads `key`: as the literal, as `parent.field`, or as `.field` in a
-/// file that has the parent at hand under its name (`let t = &config.tray; t.monochrome_icons`,
-/// or a `&config::Protection` passed in).
-fn reads(text: &str, key: &str) -> bool {
-    let ends = |needle: &str| {
-        text.match_indices(needle).any(|(i, _)| {
-            !text[i + needle.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        })
-    };
+/// Whether `code` reads `key` by name: as the literal, or as `parent.field`, where the parent
+/// is the section of that name or a local called after it.
+fn reads(code: &str, key: &str) -> bool {
     let parts: Vec<String> = key.split('.').map(snake).collect();
     let (field, path) = parts.split_last().unwrap();
-    let parent = path.last().unwrap();
-    let lower = text.to_ascii_lowercase();
-    text.contains(&format!("\"{key}\""))
-        || ends(&format!(".{parent}.{field}"))
-        || (ends(&format!(".{field}"))
-            && (lower.contains(parent) || lower.contains(&parent.replace('_', ""))))
+    let needle = format!("{}.{field}", path.last().unwrap());
+    code.contains(&format!("\"{key}\"")) || has(code, &needle)
 }
+
+/// `needle` in `code` as whole names: not the tail or the start of a longer one.
+fn has(code: &str, needle: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices(needle).any(|(i, _)| {
+        (!needle.starts_with(word) || !code[..i].ends_with(word))
+            && !code[i + needle.len()..].starts_with(word)
+    })
+}
+
+/// Reads through a local name or a struct passed on: (key, file, the expression in it).
+const INDIRECT: &[(&str, &str, &str)] = &[
+    ("audio.protection.enable", "services/audio/model.rs", "c.enable"),
+    (
+        "audio.protection.maxAllowed",
+        "services/audio/model.rs",
+        "c.max_allowed",
+    ),
+    (
+        "background.widgets.screens",
+        "panels/widgets/state.rs",
+        "w.screens",
+    ),
+    (
+        "bar.resources.cpuWarningThreshold",
+        "panels/bar/mod.rs",
+        "warn.cpu_warning_threshold",
+    ),
+    (
+        "bar.resources.memoryWarningThreshold",
+        "panels/bar/mod.rs",
+        "warn.memory_warning_threshold",
+    ),
+    (
+        "bar.resources.swapWarningThreshold",
+        "panels/bar/mod.rs",
+        "warn.swap_warning_threshold",
+    ),
+    ("bar.weather.useUSCS", "panels/widgets/mod.rs", "w.use_uscs"),
+    (
+        "battery.automaticSuspend",
+        "services/upower.rs",
+        "c.automatic_suspend",
+    ),
+    ("battery.critical", "services/upower.rs", "c.critical"),
+    (
+        "regionSelector.targetRegions.windows",
+        "panels/region/mod.rs",
+        "cfg.windows",
+    ),
+    (
+        "screenRecord.clipsPath",
+        "services/recorder/options.rs",
+        "cfg.clips_path",
+    ),
+    ("screenRecord.codec", "services/recorder/options.rs", "cfg.codec"),
+    (
+        "screenRecord.container",
+        "services/recorder/options.rs",
+        "cfg.container",
+    ),
+    (
+        "screenRecord.frameRate",
+        "services/recorder/options.rs",
+        "cfg.frame_rate",
+    ),
+    (
+        "screenRecord.pointer",
+        "services/recorder/options.rs",
+        "cfg.pointer",
+    ),
+    (
+        "screenRecord.quality",
+        "services/recorder/options.rs",
+        "cfg.quality",
+    ),
+    (
+        "screenRecord.savePath",
+        "services/recorder/options.rs",
+        "cfg.save_path",
+    ),
+    ("tray.filterPassive", "services/tray/mod.rs", "c.filter_passive"),
+];
 
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
 const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
@@ -304,19 +379,20 @@ const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.
 #[test]
 fn every_rows_key_is_read_outside_the_config_and_the_settings() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let code: Vec<String> = sources(&src)
+    let code: BTreeMap<String, String> = sources(&src)
         .into_iter()
-        .filter(|(file, _)| {
-            let file = Path::new(file).strip_prefix(&src).unwrap();
-            !file.starts_with("config") && !file.starts_with("panels/settings")
+        .map(|(file, text)| {
+            let file = Path::new(&file).strip_prefix(&src).unwrap().display().to_string();
+            // one line, with `a\n    .b` as `a.b`
+            (
+                file,
+                text.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace(" .", "."),
+            )
         })
-        // one line, with `a\n    .b` as `a.b`
-        .map(|(_, text)| {
-            text.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .replace(" .", ".")
-        })
+        .filter(|(file, _)| !file.starts_with("config/") && !file.starts_with("panels/settings/"))
         .collect();
     let mut keys = BTreeSet::new();
     let ctx = ctx();
@@ -337,15 +413,22 @@ fn every_rows_key_is_read_outside_the_config_and_the_settings() {
     let unread: BTreeSet<&str> = keys
         .iter()
         .map(String::as_str)
-        .filter(|k| !code.iter().any(|text| reads(text, k)))
+        .filter(|k| !code.values().any(|text| reads(text, k)))
         .collect();
-    let known: BTreeSet<&str> = READ_BY_GREETD.iter().copied().collect();
+    let indirect: BTreeSet<&str> = INDIRECT.iter().map(|(k, ..)| *k).collect();
+    for (key, file, expr) in INDIRECT {
+        assert!(
+            code.get(*file).is_some_and(|text| has(text, expr)),
+            "{key}: {file} no longer has `{expr}`"
+        );
+    }
+    let known: BTreeSet<&str> = READ_BY_GREETD.iter().copied().chain(indirect).collect();
     let new: Vec<_> = unread.difference(&known).collect();
     let stale: Vec<_> = known.difference(&unread).collect();
     assert!(new.is_empty(), "rows nothing reads: {new:?}");
     assert!(
         stale.is_empty(),
-        "read now, or no row: take off the list: {stale:?}"
+        "read by name now, or no row: take off the list: {stale:?}"
     );
 }
 
@@ -481,9 +564,13 @@ fn a_slot_pages_rows_reach_it() {
     let _ = p.toggle("probe.toggle", &ctx);
     let _ = p.pick("probe.pick", 1, &ctx);
     let _ = p.step("probe.spin", 0, -1, &ctx);
+    let _ = p.step("probe.spin", 1, 1, &ctx);
     let _ = p.press("probe.buttons", 0, &ctx);
+    // Enter sends a slot's text once: leaving the row afterwards sends nothing
     p.edit = Some(("probe.text".into(), "hello".into()));
-    p.finish_edit(&ctx);
+    let _ = p.update(Message::Commit("probe.text".into()), &ctx);
+    let _ = p.toggle("probe.toggle", &ctx);
+    let _ = p.update(Message::Action(items::Op::Slot("link".into())), &ctx);
     let _ = p.update(Message::Slot(SlotMsg::Probe(ProbeMsg::Tick)), &ctx);
     assert_eq!(
         p.slots.probe.log,
@@ -491,13 +578,16 @@ fn a_slot_pages_rows_reach_it() {
             "shown",
             "toggle Toggle(true)",
             "pick Pick(1)",
-            "spin Step(-1)",
+            "spin Step(-1, 0)",
+            "spin Step(1, 1)",
             "buttons Press(0)",
             "text Text(\"hello\")",
+            "toggle Toggle(false)",
+            "link Press(0)",
             "Tick",
         ]
     );
-    assert!(p.slots.probe.on, "the state the page kept is still there");
+    assert!(!p.slots.probe.on, "the state the page kept is still there");
 }
 
 #[test]

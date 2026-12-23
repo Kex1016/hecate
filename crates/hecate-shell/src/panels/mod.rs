@@ -86,5 +86,9 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(keys::Keys::default()),
         Box::new(windows::Windows::default()),
         Box::new(window_menu::WindowMenu::default()),
+        Box::new(crate::services::privacy::Target::default()),
+        Box::new(crate::services::schedule::Target::default()),
+        Box::new(crate::services::health::Target::default()),
+        Box::new(crate::services::sunset::Target::default()),
     ]
 }

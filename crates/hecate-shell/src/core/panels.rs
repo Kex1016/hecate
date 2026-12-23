@@ -76,6 +76,16 @@ pub const PANELS: &[PanelName] = &[
     p("keys", "the keybind cheat sheet (not built yet)"),
     p("windowList", "the windows in the bar (not built yet)"),
     p("windowMenu", "a window's menu (not built yet)"),
+    p(
+        "privacy",
+        "the microphone and camera watch, a service (not built yet)",
+    ),
+    p("schedule", "reminders and alarms, a service (not built yet)"),
+    p(
+        "health",
+        "disk, drive, crash and sign-in notices, a service (not built yet)",
+    ),
+    p("sunset", "night light by sunset, a service (not built yet)"),
 ];
 
 /// Parts with no place in a normal run, or no surface.

@@ -113,7 +113,7 @@ section! {
         /// Removable drives.
         mounts: Mounts = Mounts::default(),
         // ── sections declared by the modules that own them ──
-        keyboard: crate::panels::settings::keyboards::Keyboard =
+        keyboard: crate::panels::settings::keyboard_page::Keyboard =
             Default::default(),
         pointer: crate::panels::settings::pointer::Pointer =
             Default::default(),
@@ -410,8 +410,6 @@ section! {
 
 section! {
     pub struct DesktopClock {
-        /// "display", "vga" or "none".
-        style: String = s("display"),
         /// The rose sentence under the clock.
         narration: bool = true,
     }

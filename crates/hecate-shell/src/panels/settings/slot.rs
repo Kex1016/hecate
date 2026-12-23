@@ -30,9 +30,12 @@ pub enum Use {
     Toggle(bool),
     /// A segment was picked.
     Pick(usize),
-    /// ← → or an arrow of a spin: -1 or 1.
-    Step(i32),
-    /// A button of a row of buttons.
+    /// ← → or an arrow of a spin: -1 or 1, and which spin of a pair (0 or 1).
+    Step(i32, u8),
+    /// A button of a row of buttons; 0 for one of an [`Entry::Actions`] row, whose own
+    /// `Op::Slot` key says which.
+    ///
+    /// [`Entry::Actions`]: super::items::Entry::Actions
     Press(usize),
     /// A text field was committed.
     Text(String),
@@ -272,7 +275,7 @@ macro_rules! slots {
 }
 
 slots! {
-    Keyboard: keyboard => super::keyboards::State,
+    Keyboard: keyboard => super::keyboard_page::State,
     Pointer: pointer => super::pointer::State,
     Tablet: tablet => super::pointer::Tablet,
     Keybinds: keybinds => super::keybinds::State,
