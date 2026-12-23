@@ -133,9 +133,38 @@ impl Settings {
     }
 }
 
+/// The parts of a dotted path. A part in double quotes may hold dots (a device's name), with
+/// `\"` and `\\` for a quote and a backslash.
+pub fn split_path(path: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut chars = path.chars();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted => quoted = false,
+            '"' if part.is_empty() => quoted = true,
+            '\\' if quoted => part.extend(chars.next()),
+            '.' if !quoted => parts.push(std::mem::take(&mut part)),
+            c => part.push(c),
+        }
+    }
+    parts.push(part);
+    parts
+}
+
+/// `name` as one part of a path, quoted when a dot or a quote would split it.
+pub fn segment(name: &str) -> String {
+    if name.contains(['.', '"']) {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        name.to_owned()
+    }
+}
+
 /// A dotted path into a JSON value; a part may hold a colon (`input.type:pointer.accel_profile`).
 pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.').try_fold(v, |o, k| o.get(k))
+    split_path(path).iter().try_fold(v, |o, k| o.get(k))
 }
 
 fn toml_key(k: &str) -> String {
@@ -164,7 +193,7 @@ fn js_json(v: &Value) -> String {
 pub fn to_toml(edits: &BTreeMap<String, Value>) -> String {
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (path, v) in edits {
-        let mut parts: Vec<String> = path.split('.').map(toml_key).collect();
+        let mut parts: Vec<String> = split_path(path).iter().map(|p| toml_key(p)).collect();
         let key = parts.pop().unwrap_or_default();
         sections
             .entry(parts.join("."))
@@ -353,4 +382,19 @@ pub async fn reload_in_runtime() -> (Value, Vec<Display>) {
         .spawn(reload())
         .await
         .unwrap_or((Value::Null, Vec::new()))
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_quoted_part_keeps_its_dots() {
+        for name in ["G Pro", "2.4G Mouse", "a \"b\" \\ c.d"] {
+            let path = format!("input.{}.tap", segment(name));
+            assert_eq!(split_path(&path), ["input", name, "tap"], "{path}");
+        }
+        let edits = BTreeMap::from([(format!("input.{}.tap", segment("2.4G Mouse")), Value::Bool(true))]);
+        assert!(to_toml(&edits).contains("[input.\"2.4G Mouse\"]\ntap = true"));
+    }
 }
