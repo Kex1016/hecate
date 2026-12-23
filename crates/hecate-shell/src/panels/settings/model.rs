@@ -410,8 +410,6 @@ const MINUTES: Num = Num::new(0.0, 240.0).div(60.0).unit("m").zero("never");
 
 const GENERAL: [&[Item]; 2] = [
     &[
-        section("you"),
-        text("name", "profile.displayName", "", 24).desc("What the dashboard and the narrator call you."),
         section("night light"),
         toggle("automatic", "light.night.automatic").desc("Warm the screens between the two times below."),
         text("from", "light.night.from", "", 6).when(&[When::On("light.night.automatic")]),
@@ -427,14 +425,6 @@ const GENERAL: [&[Item]; 2] = [
         number("low", "battery.low", Num::new(5.0, 50.0).unit("%")).desc("A warning at this charge."),
         number("critical", "battery.critical", Num::new(1.0, 25.0).unit("%")),
         toggle("suspend when critical", "battery.automaticSuspend"),
-        section("audio"),
-        toggle("volume protection", "audio.protection.enable").desc("Holds back sudden jumps in volume."),
-        number(
-            "loudest",
-            "audio.protection.maxAllowed",
-            Num::new(10.0, 100.0).step(5.0).unit("%"),
-        )
-        .when(&[When::On("audio.protection.enable")]),
     ],
 ];
 
@@ -488,14 +478,6 @@ const DESKTOP: [&[Item]; 2] = [
         section("lock screen"),
         toggle("lock on startup", "lock.launchOnStartup"),
         toggle("media controls", "lock.showMedia"),
-        choice("show notifications", "lock.notifications", &["none", "count", "all"]),
-        section("notifications"),
-        number(
-            "toast timeout",
-            "notifications.timeout",
-            Num::new(1.0, 30.0).div(1000.0).unit("s"),
-        ),
-        toggle("silent in fullscreen", "notifications.silentInFullscreen"),
         section("time"),
         choice_l("clock", "time.format", &["hh:mm", "h:mm ap"], &["24h", "12h"]),
         toggle("seconds in the bar", "time.secondPrecision"),

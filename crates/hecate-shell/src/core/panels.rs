@@ -73,13 +73,10 @@ pub const PANELS: &[PanelName] = &[
         "osk",
         "the pad's on-screen keyboard for other programs (View+Menu+X)",
     ),
-    p("keys", "the keybind cheat sheet (not built yet)"),
+    p("keys", "the keybind cheat sheet (Mod+F1)"),
     p("windowList", "the windows in the bar (not built yet)"),
     p("windowMenu", "a window's menu (not built yet)"),
-    p(
-        "privacy",
-        "the microphone and camera watch, a service (not built yet)",
-    ),
+    p("privacy", "who uses the microphone and the camera, a service"),
     p("schedule", "reminders and alarms, a service (not built yet)"),
     p(
         "health",
@@ -95,6 +92,7 @@ pub const OTHER: &[PanelName] = &[
         "a label per output, to check the core (HECATE_SHELL_PANELS=probe)",
     ),
     p("mpris", "the `mpris` IPC target, a service"),
+    p("audio", "the `audio` IPC target (the volume keys), a service"),
     p(
         "brightness",
         "the `brightness` IPC target and shortcuts, a service",
@@ -134,6 +132,22 @@ pub const OFF_ENV: &str = "HECATE_SHELL_PANELS_OFF";
 
 fn off_by_env(name: &str) -> bool {
     std::env::var(OFF_ENV).is_ok_and(|v| v.split(',').any(|n| n.trim() == name))
+}
+
+/// The panels a `$HECATE_SHELL_PANELS` list names. Never the greeter: it is a login screen, and
+/// in somebody's session nobody can log in on it (`hecate-shell greeter` runs it).
+pub fn listed(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            if *s == "greeter" {
+                tracing::warn!("the greeter only runs as `hecate-shell greeter`, left out");
+            }
+            *s != "greeter"
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn known(name: &str) -> bool {

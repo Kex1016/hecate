@@ -578,8 +578,8 @@ impl Hecate {
             .map_err(|e| anyhow::anyhow!("inserting timer: {e}"))?;
 
         let mod_key = backend.mod_key();
-        let binds = crate::config::load::resolved_binds(&config);
-        let mouse_binds = crate::config::load::resolved_mouse_binds(&config);
+        let binds = crate::config::load::resolved_binds(&config, mod_key);
+        let mouse_binds = crate::config::load::resolved_mouse_binds(&config, mod_key);
         let cursor_manager = CursorManager::new(&config.cursor.theme, config.cursor.size);
 
         Ok(Hecate {
@@ -891,9 +891,15 @@ impl Hecate {
         self.window_for_surface(&root)
     }
 
-    /// Run a command with the compositor's environment.
+    /// Run a command with the compositor's environment. Under the lock it has `HECATE_LOCKED=1` too,
+    /// so that a bind can do less there.
     pub fn spawn(&self, argv: &[String]) {
-        crate::utils::spawn(argv, self.socket_name.as_deref(), &self.config.environment);
+        let mut env = self.config.environment.clone();
+        env.remove("HECATE_LOCKED");
+        if self.wm.is_locked() {
+            env.insert("HECATE_LOCKED".into(), "1".into());
+        }
+        crate::utils::spawn(argv, self.socket_name.as_deref(), &env);
     }
 }
 

@@ -32,6 +32,7 @@ hecate-wisp = { path = "../hecate-wisp" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml = "0.9"
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -56,10 +57,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 md5 = "0.7"
 # launcher (N7): the web search URL, encoded as encodeURIComponent did
 percent-encoding = "2"
+# who uses the microphone and the camera (E2): PipeWire's graph, linked through hecate-lens already
+pipewire = { version = "0.9", features = ["v0_3_45"] }
 # lock (N13): passwords zeroed in memory
 zeroize = "1"
 # Ley (W1): WireGuard keys made and checked here, no wg binary
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+# the keyboard page asks a layout's keymap whether it types a to z
+xkbcommon = "0.9"
 # Ley (W2): a Wi-Fi network shared as a code a phone's camera joins from
 qrcode = { version = "0.14", default-features = false }
 # gamepad (G1): pads through SDL's mapping database, uinput test pads

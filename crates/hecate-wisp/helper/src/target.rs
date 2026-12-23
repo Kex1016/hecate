@@ -7,9 +7,10 @@
 //! helper opens `/proc/<pid>` and a pidfd for it, then reads `stat` through the directory
 //! descriptor (which belongs to the process it was opened for, and reads as `ESRCH` once that
 //! process is gone) and compares the start time. Signals go out through the pidfd, which can't
-//! reach any other process. `setpriority` and `ioprio_set` only take a pid, so for those the
-//! identity is checked again right before each call, and a pid reused in that window of
-//! microseconds is the one thing left; it takes a wrap of the whole pid space inside it.
+//! reach any other process. `setpriority` and `ioprio_set` only take a pid or a thread id, so
+//! for those the process and the thread (through the process's own `task` folder) are checked
+//! again right before each call, and an id reused in that window of microseconds is the one
+//! thing left; it takes a wrap of the whole pid space inside it.
 
 use std::ffi::CStr;
 use std::fs::File;
@@ -101,13 +102,19 @@ impl Verified {
     /// Checks that `target` is a live process of the kind this helper acts on and the one the
     /// caller meant.
     pub fn open(target: Target) -> Result<Self, TargetError> {
-        let Target { pid, start_time } = target;
+        let pid = target.pid;
         if pid <= 1 {
             return Err(TargetError::Refused(format!("pid {pid} is not offered")));
         }
         if pid == std::process::id() {
             return Err(TargetError::Refused("the helper does not act on itself".into()));
         }
+        Self::check(target)
+    }
+
+    /// [`Verified::open`] past the pids that are never offered.
+    fn check(target: Target) -> Result<Self, TargetError> {
+        let Target { pid, start_time } = target;
         let path = std::ffi::CString::new(format!("/proc/{pid}")).expect("no NUL in a number");
         // SAFETY: `path` is NUL-terminated.
         let dir = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
@@ -179,17 +186,29 @@ impl Verified {
         }
     }
 
-    /// The thread ids of the process: `setpriority` and `ioprio_set` act on one thread each.
-    fn tids(&self) -> Vec<u32> {
+    /// The process's name, as it gave it itself (`comm`): for people, never for a decision.
+    pub fn name(&self) -> Result<String, TargetError> {
+        Ok(self.stat()?.name)
+    }
+
+    /// The start time of thread `tid`, looked up inside this process's `task` folder: `None` for
+    /// a thread that has ended, whoever has its number now.
+    fn thread_start(&self, tid: u32) -> Option<u64> {
+        let path = std::ffi::CString::new(format!("task/{tid}/stat")).ok()?;
+        let st = parse_pid_stat(&read_at(self.dir.as_raw_fd(), &path).ok()?)?;
+        Some(st.start_time)
+    }
+
+    /// The threads of the process, each with its start time: `setpriority` and `ioprio_set` act
+    /// on one thread each.
+    fn threads(&self) -> Vec<(u32, u64)> {
         let dir = format!("/proc/self/fd/{}/task", self.dir.as_raw_fd());
-        let mut v: Vec<u32> = std::fs::read_dir(dir)
+        let mut v: Vec<(u32, u64)> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .filter_map(|tid| Some((tid, self.thread_start(tid)?)))
             .collect();
-        if v.is_empty() {
-            v.push(self.target.pid);
-        }
         v.sort_unstable();
         v
     }
@@ -227,9 +246,12 @@ impl Verified {
     fn each_thread(&self, mut f: impl FnMut(u32) -> io::Result<()>) -> Result<(), TargetError> {
         let mut done = 0;
         let mut first_err = None;
-        for tid in self.tids() {
-            // the identity again, right before the call that takes a bare number
+        for (tid, start) in self.threads() {
+            // both identities again, right before the call that takes a bare number
             self.recheck()?;
+            if self.thread_start(tid) != Some(start) {
+                continue;
+            }
             match f(tid) {
                 Ok(()) => done += 1,
                 // a thread that ended in between is not a failure of the others
@@ -259,4 +281,51 @@ fn gone_or(pid: u32, e: io::Error) -> TargetError {
 /// command line).
 pub fn start_time_of(pid: u32) -> Option<u64> {
     parse_pid_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?).map(|s| s.start_time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A thread of this process that ends when told to.
+    fn thread() -> (u32, mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (stop, wait) = mpsc::channel::<()>();
+        let (tell, tid) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            // SAFETY: gettid has no preconditions.
+            tell.send(unsafe { libc::gettid() } as u32).unwrap();
+            let _ = wait.recv();
+        });
+        (tid.recv().unwrap(), stop, h)
+    }
+
+    #[test]
+    fn a_thread_that_ended_since_the_listing_is_left_alone() {
+        let pid = std::process::id();
+        let me = Verified::check(Target {
+            pid,
+            start_time: start_time_of(pid).unwrap(),
+        })
+        .unwrap();
+        let mut mine: Vec<_> = (0..3).map(|_| Some(thread())).collect();
+        let tids: Vec<u32> = mine.iter().flatten().map(|t| t.0).collect();
+        let mut called = Vec::new();
+        me.each_thread(|tid| {
+            if tids.contains(&tid) {
+                called.push(tid);
+                // The others end: their numbers may be anybody's from here on.
+                for (other, stop, h) in mine.iter_mut().filter_map(|t| t.take_if(|t| t.0 != tid)) {
+                    drop(stop);
+                    h.join().unwrap();
+                    while me.thread_start(other).is_some() {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(called.len(), 1, "{called:?} of {tids:?}");
+    }
 }

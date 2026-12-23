@@ -3,6 +3,7 @@ use std::str::FromStr;
 use hecate_keys::Action;
 
 use crate::core::config::{Linemode, Linemode as LineMode, SortBy};
+use crate::core::meta::Algo;
 
 /// Why a command didn't parse.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +214,20 @@ pub enum Command {
     Connect,
     /// Empty every trash (asks first).
     EmptyTrash,
+    /// Extract the archives: here, or (`--to`) into a folder it asks for.
+    Extract {
+        to: bool,
+    },
+    /// Compress the files into an archive (asks for its name).
+    Compress,
+    /// Open pictures, video and sound in Scry.
+    View,
+    /// Make the picture the desktop's wallpaper.
+    Wallpaper,
+    /// A new file from one of `~/Templates`.
+    Template,
+    /// Run one of the user's `[[action]]` entries, by name.
+    Action(String),
 
     // tasks
     Inspect,
@@ -227,7 +242,8 @@ pub enum Command {
     Tag,
     Note,
     Rating(u8),
-    Checksum,
+    /// Read the file's checksum; `None` (`--pick`) asks which kind.
+    Checksum(Option<Algo>),
 
     // input
     InputMove(InputMove),
@@ -323,7 +339,37 @@ fn close(a: &Action) -> Res<Command> {
     })
 }
 
+/// `checksum` (SHA-256), `checksum md5`, or `checksum --pick` to be asked.
+fn checksum(a: &Action) -> Res<Command> {
+    only(a, &["pick"], 1)?;
+    if on(a, "pick")? {
+        return Ok(Command::Checksum(None));
+    }
+    let Some(name) = a.arg(0) else {
+        return Ok(Command::Checksum(Some(Algo::Sha256)));
+    };
+    match Algo::ALL.iter().find(|g| g.id() == name) {
+        Some(g) => Ok(Command::Checksum(Some(*g))),
+        None => invalid(format!("`checksum {name}` is not sha256, sha1, md5 or sha512")),
+    }
+}
+
 impl Command {
+    /// Whether holding its key runs it again and again. Moving about and editing a line do;
+    /// what starts a task, opens something or answers a prompt takes a press of its own.
+    #[allow(clippy::match_like_matches_macro)] // reads better in groups
+    pub fn repeats(&self) -> bool {
+        use Command::*;
+        match self {
+            Escape { .. } | Close { submit: false } => true,
+            Arrow(_) | Leave | Enter | Back | Forward | Seek(_) | Swipe(_) => true,
+            Toggle(_) | FindArrow { .. } | TabSwitch { .. } | TabSwap(_) => true,
+            InputMove(_) | InputWord(_) | Backspace | Delete | Kill(_) | PasteText => true,
+            Complete | InputUndo | InputRedo => true,
+            _ => false,
+        }
+    }
+
     /// Parses a `run` entry for a section.
     pub fn parse(section: &str, a: &Action) -> Result<Command, CommandError> {
         // yazi 26 can name another layer's command: `tasks:show`, `input:close --submit`.
@@ -649,6 +695,22 @@ impl Command {
             }
             "connect" => no_args(a, Connect)?,
             "empty_trash" => no_args(a, EmptyTrash)?,
+            "extract" => {
+                only(a, &["to"], 0)?;
+                Extract { to: on(a, "to")? }
+            }
+            "compress" => no_args(a, Compress)?,
+            "view" => no_args(a, View)?,
+            "wallpaper" => no_args(a, Wallpaper)?,
+            "template" => no_args(a, Template)?,
+            "action" => {
+                only(a, &[], 1)?;
+                match a.arg(0) {
+                    Some(name) => Action(name.to_string()),
+                    None => return invalid("`action` needs the name of an [[action]]"),
+                }
+            }
+            "checksum" => checksum(a)?,
             _ => return Err(CommandError::Unknown),
         };
         Ok(c)
@@ -704,7 +766,7 @@ impl Command {
                     n => return invalid(format!("a rating is 0 to 5, not {n}")),
                 }
             }
-            "checksum" => no_args(a, Command::Checksum)?,
+            "checksum" => checksum(a)?,
             "help" => no_args(a, Command::Help)?,
             _ => return Err(CommandError::Unknown),
         })

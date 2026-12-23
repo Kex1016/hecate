@@ -36,6 +36,7 @@ mod search;
 mod shortcuts;
 pub mod slot;
 pub mod sound;
+pub(crate) mod source;
 pub mod startup;
 pub mod user;
 mod view;
@@ -53,6 +54,7 @@ use iced::{Element, Subscription, Task, event};
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -70,6 +72,8 @@ pub use items::fmt_num;
 /// The one text field of the page being edited, and the grep prompt.
 pub const EDIT_ID: &str = "settings-edit";
 pub const GREP_ID: &str = "settings-grep";
+/// No widget has this id, so focusing it takes the focus from whatever has it.
+const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
 pub const RAIL_SCROLL: &str = "settings-rail";
 
@@ -106,6 +110,9 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(Key, keyboard::Modifiers, bool),
+    /// A key went down: a [`Message::Key`], unless it is a held D.
+    KeyDown(Key, keyboard::Modifiers, bool, keyboard::key::Physical, bool),
+    KeyUp(keyboard::key::Physical),
     Close,
     Closed,
     Go(bool),
@@ -196,6 +203,8 @@ pub struct Settings {
     pub clients: shortcuts::Clients,
     /// Ley: Settings › network and bluetooth.
     pub ley: network::Ley,
+    /// The keys that are down, for D twice.
+    held: Held,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
     /// The pages that live in their own modules.
@@ -247,6 +256,7 @@ impl Settings {
             pads: gamepad::Pads::default(),
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
+            held: Held::default(),
             orrery: orrery::Orrery::default(),
             slots: Slots::default(),
             pending: Vec::new(),
@@ -564,8 +574,10 @@ impl Settings {
             t
         };
         let t = Task::batch([t, self.follow_rail()]);
-        // Ley's pages take the keys straight away: what was asked for is on them
-        self.zone = if self.ley_page().is_some() {
+        self.query.clear();
+        // Ley's pages and the keybinds, which the cheat sheet leads to, take the keys straight
+        // away: what was asked for is on them
+        self.zone = if self.ley_page().is_some() || self.slot_page() == Some(SlotId::Keybinds) {
             Zone::Page
         } else {
             Zone::Rail
@@ -804,9 +816,21 @@ impl Settings {
     }
 
     fn back_to_rail(&mut self, ctx: &Ctx) -> Task<Message> {
+        let left = self.leave_field();
         self.finish_edit(ctx);
         self.zone = Zone::Rail;
-        Task::none()
+        left
+    }
+
+    /// Takes the keys back from the text field of the row the cursor is leaving: iced keeps a
+    /// field focused, and typing into it, until something else takes the focus.
+    fn leave_field(&self) -> Task<Message> {
+        match self.setting(&self.cursor) {
+            Some(s) if matches!(s.ctl, Control::Text { .. }) => {
+                iced::widget::operation::focus(iced::widget::Id::new(NO_FIELD))
+            }
+            _ => Task::none(),
+        }
     }
 
     fn start_search(&mut self, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -857,12 +881,14 @@ impl Settings {
     /// Puts the cursor on a row, committing what the last one was typing, and brings it into
     /// view.
     fn focus_row(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        let mut tasks = Vec::new();
         if self.cursor != id {
+            tasks.push(self.leave_field());
             self.finish_edit(ctx);
             self.sub = 0;
         }
         self.cursor = id.to_owned();
-        let mut tasks = vec![self.ensure_visible(id)];
+        tasks.push(self.ensure_visible(id));
         if let Some(s) = self.setting(id)
             && let Control::Text { value, .. } = &s.ctl
         {
@@ -1359,6 +1385,19 @@ impl Settings {
         }
     }
 
+    /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
+    /// it isn't pressing it twice.
+    fn new_press(
+        &mut self,
+        key: &Key,
+        captured: bool,
+        physical: &keyboard::key::Physical,
+        repeat: bool,
+    ) -> bool {
+        let new = self.held.press(physical, repeat);
+        new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+    }
+
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
         if !self.open {
             return Task::none();
@@ -1533,6 +1572,13 @@ impl Settings {
                 _ => Task::none(),
             };
         };
+        // `x` takes a row's change back to what the Nix config says
+        if matches!(key.as_ref(), Key::Character("x"))
+            && !mods.control()
+            && let Some(op) = s.reset.clone()
+        {
+            return self.update(Message::Action(op), ctx);
+        }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
         match (&s.ctl, key.as_ref()) {
@@ -1628,8 +1674,21 @@ pub fn parse_alias(text: &str) -> Option<(String, String)> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::KeyDown(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -1697,6 +1756,9 @@ impl Panel for Settings {
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        if ctx.locking {
+            self.pad_locked();
+        }
         match event {
             Event::Enabled(true) => self.start(ctx),
             Event::Enabled(false) => {
@@ -1738,8 +1800,10 @@ impl Panel for Settings {
             return countdown;
         }
         let mut subs = vec![countdown];
-        if self.pad_page_open() {
+        if self.pad_listens(ctx) {
             subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
+        }
+        if self.pad_page_open() {
             subs.push(
                 crate::services::watch::<crate::services::gamepad::Gamepad>(ctx).map(Message::PadService),
             );
@@ -1853,7 +1917,12 @@ impl Settings {
         self.sync(ctx);
         // the tester's holders and a remap in progress follow the page being shown
         self.pad_holders();
+        if ctx.locking {
+            self.pad_locked();
+        }
         match message {
+            // The forget button, focused, with Enter held: one press, not two.
+            Message::Ley(LeyMsg::Act('D')) if self.held.presses_buttons() => Task::none(),
             Message::Ley(msg) => self.ley(msg, ctx),
             Message::Slot(msg) => {
                 // the mouse on a page that draws itself: the page has the keys from now on
@@ -1886,6 +1955,16 @@ impl Settings {
                 t
             }
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::KeyDown(key, mods, captured, physical, repeat) => {
+                if !self.new_press(&key, captured, &physical, repeat) {
+                    return Task::none();
+                }
+                self.key(key, mods, captured, ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.held.release(&physical);
+                Task::none()
+            }
             Message::Close => self.set_open(false, ctx),
             Message::Closed => {
                 if !self.open {
@@ -2035,6 +2114,7 @@ impl Settings {
             }
             Message::Loaded(config, displays) => {
                 self.hecate.effective = config;
+                self.hecate.read_nix();
                 self.displays = displays;
                 Task::none()
             }

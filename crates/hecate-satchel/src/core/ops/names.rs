@@ -82,6 +82,16 @@ pub fn keep_both_on_disk(dir: &Path, name: &OsStr, is_dir: bool) -> PathBuf {
     keep_both(dir, name, is_dir, |p| p.symlink_metadata().is_ok())
 }
 
+/// `name` in `dir` when nothing has it, else the next number.
+pub fn free_on_disk(dir: &Path, name: &OsStr) -> PathBuf {
+    let plain = dir.join(name);
+    if plain.symlink_metadata().is_ok() {
+        keep_both_on_disk(dir, name, false)
+    } else {
+        plain
+    }
+}
+
 /// Lexically normalised: `.` dropped, `..` applied (no symlinks resolved).
 pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -146,6 +156,15 @@ mod tests {
         let long = "é".repeat(127) + ".txt"; // 254 + 4 bytes
         let out = kb(&long, false, &[]);
         assert!(out.len() <= 255 && out.ends_with(" (1).txt"), "{out}");
+    }
+
+    #[test]
+    fn a_free_name_gets_no_number() {
+        let d = tempfile::tempdir().unwrap();
+        let name = OsStr::new("Pasted text.txt");
+        assert_eq!(free_on_disk(d.path(), name), d.path().join(name));
+        std::fs::write(d.path().join(name), "").unwrap();
+        assert_eq!(free_on_disk(d.path(), name), d.path().join("Pasted text (1).txt"));
     }
 
     #[test]

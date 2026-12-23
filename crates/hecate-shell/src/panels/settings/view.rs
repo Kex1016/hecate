@@ -12,7 +12,7 @@ use iced::{Alignment, Element, Length, Padding};
 
 use super::items::{Btn, Control, Entry, Setting};
 use super::model::{self, Body, Line, Page};
-use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, RAIL_SCROLL, Settings, Zone, home, search};
+use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, RAIL_SCROLL, Settings, Zone, home, search, source};
 use crate::core::panel::Ctx;
 use crate::panels::{common, distro_logo, pad};
 
@@ -252,6 +252,9 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         for (k, d) in hints {
             f = f.foot(hint(*k, *d));
         }
+        if s.zone == Zone::Page && s.setting(&s.cursor).is_some_and(|row| row.reset.is_some()) {
+            f = f.foot(hint("x", "back to nix"));
+        }
         f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
         f = match page.body {
             Body::Slot(id) if s.slots.draws(id) => f.push(s.slots.view(id, s, ctx).map(Message::Slot)),
@@ -403,6 +406,16 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         );
     }
     let control = control(s, &set, selected);
+    // the mark sits at the row's right end, after the control
+    let control = match set.mark {
+        Some(mark) => Row::new()
+            .spacing(12.)
+            .align_y(Alignment::Center)
+            .push(control)
+            .push(source::badge(mark))
+            .into(),
+        None => control,
+    };
     let r = Row::new()
         .spacing(24.)
         .align_y(Alignment::Center)

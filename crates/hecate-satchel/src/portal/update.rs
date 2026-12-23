@@ -288,6 +288,7 @@ impl App {
 
     /// Enter: choose what the mode picks (`here`: folder mode's "the folder you are in").
     pub fn chooser_accept(&mut self, here: bool) -> Task<Message> {
+        self.osk_entered();
         let Some(c) = &self.chooser else {
             return Task::none();
         };

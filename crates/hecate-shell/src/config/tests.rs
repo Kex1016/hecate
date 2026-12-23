@@ -156,10 +156,10 @@ fn a_write_replaces_the_file_whole_and_keeps_links_and_modes() {
 }
 
 #[test]
-fn the_qml_mixer_script_reads_as_pavucontrol() {
+fn the_qml_mixer_script_reads_as_the_sound_page() {
     let dead = "~/.config/hypr/hyprland/scripts/launch_first_available.sh \"pavucontrol-qt\" \"pavucontrol\"";
     let s = store(json!({ "apps": { "volumeMixer": dead } }));
-    assert_eq!(s.config().apps.volume_mixer, "pavucontrol");
+    assert_eq!(s.config().apps.volume_mixer, "");
     assert_eq!(s.raw()["apps"]["volumeMixer"], dead, "the file is left as it is");
     let s = store(json!({ "apps": { "volumeMixer": "pwvucontrol" } }));
     assert_eq!(s.config().apps.volume_mixer, "pwvucontrol");
@@ -187,6 +187,8 @@ fn the_frozen_qml_era_file_reads_clean_and_writes_back_unchanged() {
     assert!(s.warnings().is_empty(), "{:?}", s.warnings());
     let mut expected = Config::default();
     expected.screen_record.save_path = "/home/alice/Videos".into();
+    // changed since on purpose: a new install names the apps, an old file keeps its count
+    expected.lock.notifications = "count".into();
     // Everything typed equals our defaults; the legacy keys sit in `extra`.
     let mut typed = (**s.config()).clone();
     strip_extra(&mut typed);

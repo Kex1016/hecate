@@ -33,6 +33,7 @@ use crate::core::ops::fault::Point;
 use crate::core::vfs::mounts::Mounts;
 use crate::core::vfs::{
     Backend, Cancel, Caps, Entry, Error, Extra, IoContext, Loc, Op, Result, WatchMode, list_local,
+    open_regular,
 };
 
 /// Putting things in the trash is `hecate-trash`'s (shared with Scry); its errors in ours.
@@ -139,7 +140,7 @@ fn trash_into(ctx: &Ctx, path: PathBuf, to: hecate_trash::Trash) -> Result<Trash
 /// The spec's `directorysizes` cache, so a trash listing can show folder sizes without a walk.
 fn record_dir_size(to: &hecate_trash::Trash, name: &OsStr, target: &Path) {
     let size = crate::core::ops::measure(&Ctx::new(), &[target.to_path_buf()])
-        .map(|(_, b)| b)
+        .map(|m| m.bytes)
         .unwrap_or(0);
     let mtime = to.info_mtime(name).unwrap_or(0);
     let line = format!("{size} {mtime} {}\n", percent_encode(name.as_bytes(), PATH));
@@ -346,7 +347,7 @@ fn empty_in(ctx: &Ctx, trashes: &[hecate_trash::Trash]) -> Result<()> {
 pub fn size() -> u64 {
     let paths: Vec<PathBuf> = list().into_iter().map(|e| e.item.file()).collect();
     crate::core::ops::measure(&Ctx::new(), &paths)
-        .map(|(_, b)| b)
+        .map(|m| m.bytes)
         .unwrap_or(0)
 }
 
@@ -426,7 +427,7 @@ impl Backend for TrashBackend {
     fn read(&self, loc: &Loc) -> Result<Box<dyn Read + Send>> {
         let real =
             Self::real(loc)?.ok_or_else(|| Error::unsupported(PathBuf::new(), "the trash is a folder"))?;
-        Ok(Box::new(fs::File::open(&real).ctx(Op::Open, &real)?))
+        Ok(Box::new(open_regular(&real).ctx(Op::Open, &real)?))
     }
 }
 

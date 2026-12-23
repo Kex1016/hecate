@@ -49,7 +49,8 @@ fn src_key(r: &model::Row) -> Option<&'static str> {
     }
 }
 
-/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone.
+/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone, or
+/// they moved to a page of their own.
 /// (page, name, key), as in the fixture.
 const DROPPED: &[(&str, &str, &str)] = &[
     ("Bar", "hide when not in use", "bar.autoHide.enable"),
@@ -59,9 +60,20 @@ const DROPPED: &[(&str, &str, &str)] = &[
         "bar.autoHide.showWhenPressingSuper.enable",
     ),
     ("Desktop", "corner", "background.clock.corner"),
+    ("Desktop", "show notifications", "lock.notifications"),
+    (
+        "Desktop",
+        "silent in fullscreen",
+        "notifications.silentInFullscreen",
+    ),
     ("Desktop", "sounds", "notifications.sounds"),
     ("Desktop", "style", "background.clock.style"),
+    ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
+    // on the page you
+    ("General", "name", "profile.displayName"),
+    ("General", "loudest", "audio.protection.maxAllowed"),
+    ("General", "volume protection", "audio.protection.enable"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
     ("Panels", "sloppy matching", "search.sloppy"),
@@ -212,9 +224,15 @@ fn every_key_a_page_writes_has_a_default() {
             let rest: Vec<_> = parts.collect();
             let is_key = !rest.is_empty()
                 && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
-                && sections.contains_key(head)
+                // a section with no keys of its own (`keyboard`) only names hecate's
+                && sections
+                    .get(head)
+                    .and_then(Value::as_object)
+                    .is_some_and(|o| !o.is_empty())
                 // `calendars.toml` and `keyboard.rs` are files
-                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
+                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
+                // a NixOS option the region page names
+                && literal != "time.timeZone";
             if is_key {
                 assert!(
                     hecate::lookup(&defaults, literal).is_some(),
@@ -300,12 +318,6 @@ fn has(code: &str, needle: &str) -> bool {
 
 /// Reads through a local name or a struct passed on: (key, file, the expression in it).
 const INDIRECT: &[(&str, &str, &str)] = &[
-    ("audio.protection.enable", "services/audio/model.rs", "c.enable"),
-    (
-        "audio.protection.maxAllowed",
-        "services/audio/model.rs",
-        "c.max_allowed",
-    ),
     (
         "background.widgets.screens",
         "panels/widgets/state.rs",
@@ -1029,6 +1041,23 @@ fn the_cakeos_section_shows_only_on_cakeos() {
 }
 
 #[test]
+fn open_keybinds_from_the_cheat_sheet_leaves_a_search_behind() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.open_page("general", &ctx);
+    press(&mut p, Key::Character("x".into()), &ctx);
+    assert_eq!((p.zone, p.query.as_str()), (Zone::Search, "x"));
+    // every key looks for hecate's socket again, and the page is only there under hecate
+    p.is_hecate = true;
+    let call = crate::ipc::Call::new("settings", "open", &["keybinds"])
+        .check()
+        .unwrap();
+    let _ = p.ipc(&call, &ctx);
+    assert_eq!(p.page, "keybinds");
+    assert_eq!((p.zone, p.query.as_str()), (Zone::Page, ""));
+}
+
+#[test]
 fn open_network_lands_on_wifi_with_the_keys() {
     let ctx = ctx();
     let mut p = Settings::new(ctx.config.clone());
@@ -1077,4 +1106,62 @@ fn the_recording_page_estimates_the_replay_buffer_from_its_edits() {
         .insert("screenRecord.codec".into(), serde_json::json!("av1"));
     assert_eq!(p.screen_record().codec, "av1");
     assert_eq!(p.meta(model::page_by_id("recording").unwrap()), "av1");
+}
+
+#[test]
+fn a_held_d_is_one_d() {
+    use iced::keyboard::key::{Code, Physical};
+    let press = |c: &str, repeat: bool, status: event::Status| {
+        super::keys(
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: Physical::Code(Code::KeyD),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::SHIFT,
+                text: None,
+                repeat,
+            }),
+            status,
+            iced::window::Id::unique(),
+        )
+    };
+    use event::Status::{Captured, Ignored};
+    let release = |c: &str| {
+        super::keys(
+            iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: Physical::Code(Code::KeyD),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::SHIFT,
+            }),
+            Ignored,
+            iced::window::Id::unique(),
+        )
+    };
+    // The toolkit's own repeats say `repeat: false`.
+    for repeat in [false, true] {
+        let mut s = Settings::new(Arc::new(Config::default()));
+        let mut new = |m: Option<Message>| {
+            let Some(Message::KeyDown(key, _, captured, physical, repeat)) = m else {
+                panic!("{m:?}")
+            };
+            s.new_press(&key, captured, &physical, repeat)
+        };
+        assert!(new(press("D", false, Ignored)));
+        assert!(!new(press("D", repeat, Ignored)), "held ({repeat})");
+        assert!(!new(press("d", repeat, Ignored)), "held, Shift let go ({repeat})");
+        // In a text field it is only a letter, and moving with a held key still works.
+        assert!(new(press("D", repeat, Captured)));
+        assert!(new(press("j", repeat, Ignored)));
+        let Some(Message::KeyUp(d)) = release("D") else {
+            panic!()
+        };
+        s.held.release(&d);
+        let Some(Message::KeyDown(key, _, captured, physical, repeat)) = press("D", false, Ignored) else {
+            panic!()
+        };
+        assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
+    }
 }
