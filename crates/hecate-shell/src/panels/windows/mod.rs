@@ -192,6 +192,12 @@ impl List {
         }
     }
 
+    /// A middle click on an app closes its window, unless the app looks closed: nobody would see
+    /// the one on another workspace go.
+    pub fn middle_clicked(e: &Entry) -> Option<Message> {
+        e.current().filter(|_| e.here).map(|w| Message::Close(w.id))
+    }
+
     /// Scrolling over an app: a window further for every step.
     pub fn turn(&mut self, e: &Entry, steps: f32) -> Option<Message> {
         if self.turned * steps < 0. {

@@ -306,6 +306,10 @@ fn what_is_shown_fits() {
 fn cut_titles_say_so() {
     assert_eq!(model::cut("configuration.nix", 17), "configuration.nix");
     assert_eq!(model::cut("nvim: configuration.nix", 9), "nvim:...");
+    // a letter of these scripts is two cells wide
+    assert_eq!(model::cut("日本語の題名", 12), "日本語の題名");
+    assert_eq!(model::cut("日本語の題名", 11), "日本語の...");
+    assert_eq!(model::cut("日本語の題名", 10), "日本語...");
 }
 
 #[test]
@@ -382,4 +386,79 @@ fn the_menus_first_rows() {
     all[1].app = Some(Arc::new(firefox));
     assert_eq!(rows(&all[1]), ["new window", "new private window"]);
     assert_eq!(rows(&all[2]), ["open"]);
+}
+
+#[test]
+fn a_wide_title_takes_the_room_it_needs() {
+    let c = state(&[(1, "kitty", "日本語の題名です", 1, 9)]);
+    let all = list(&c, &[], false);
+    assert_eq!(fit(&all, &[0], true, 500.).title, 16);
+    assert_eq!(fit(&all, &[0], true, 36. + 8. + 80.).title, 10);
+}
+
+/// The rule keeps a window out of every list of windows.
+#[test]
+fn windows_with_skip_taskbar_are_left_out() {
+    let mut c = state(&[
+        (1, "kitty", "a", 1, 1),
+        (2, "kitty", "b", 1, 2),
+        (3, "steam", "s", 1, 3),
+    ]);
+    for w in &mut c.windows[1..] {
+        w.skip_taskbar = true;
+    }
+    let all = list(&c, &["steam"], false);
+    assert_eq!(keys(&all), ["kitty", "steam"]);
+    assert_eq!(all[0].windows.len(), 1);
+    assert!(all[1].windows.is_empty(), "a pin looks closed");
+}
+
+/// A window that is only open on another workspace isn't seen, so a middle click on its dimmed
+/// pin leaves it alone.
+#[test]
+fn a_middle_click_closes_only_what_is_shown() {
+    let c = state(&[(1, "kitty", "a", 2, 1), (2, "steam", "s", 1, 2)]);
+    let all = list(&c, &["kitty"], true);
+    assert_eq!(keys(&all), ["steam", "kitty"]);
+    let closes = |e: &Entry| match List::middle_clicked(e) {
+        Some(Message::Close(id)) => Some(id),
+        _ => None,
+    };
+    assert_eq!(closes(&all[0]), Some(2));
+    assert_eq!(closes(&all[1]), None);
+}
+
+/// However many actions an app has, its menu fits, with the pin and "close" in it.
+#[test]
+fn a_long_menu_fits_the_screen() {
+    let c = state(&[(1, "kitty", "a", 1, 1)]);
+    let mut e = list(&c, &[], false).remove(0);
+    let mut app = (*e.app.clone().unwrap()).clone();
+    app.actions = vec![Action::default(); 40];
+    e.app = Some(Arc::new(app));
+    let height = |room| super::view::menu_height(&e, room);
+    assert_eq!(height(9000.), 41. * 28. + 13. + 2. * 28. + 8.);
+    for room in [344., 500., 1040.] {
+        assert!(height(room) <= room, "{room}: {}", height(room));
+        assert!(height(room) > room - 28., "{room}: no row more would fit");
+    }
+}
+
+/// Any window can call itself what it likes: only an installed app's entry names a file.
+#[test]
+fn an_app_id_is_never_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("icon.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+        .save(&file)
+        .unwrap();
+    let path = file.to_str().unwrap();
+    let mut entry = app("one", "one");
+    entry.icon = path.to_owned();
+    assert!(super::icons::load(Some(&entry), "one", &[], true).is_some());
+    assert!(super::icons::load(None, path, &[], true).is_none());
+    // nor a way out of the theme
+    let dirs = [dir.path().join("share")];
+    assert!(super::icons::load(None, "../../icon", &dirs, true).is_none());
+    assert!(super::icons::load(None, "steam_app_/../../../icon", &dirs, true).is_none());
 }

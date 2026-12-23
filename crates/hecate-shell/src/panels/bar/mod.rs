@@ -525,6 +525,15 @@ fn screen_width(output: &Option<String>, ctx: &Ctx) -> Option<f32> {
     Some(haiiro_iced::access::px(logical.width as f32))
 }
 
+/// How high a menu under the bar of `output` can be.
+fn menu_room(output: &Option<String>, ctx: &Ctx) -> f32 {
+    let screen = output.as_ref().and_then(|o| ctx.compositor.outputs.get(o));
+    let logical = screen.and_then(|o| o.logical.as_ref());
+    logical.map_or(f32::INFINITY, |l| {
+        haiiro_iced::access::px(l.height as f32) - HEIGHT as f32 - GAP - NOTCH
+    })
+}
+
 /// Leaves out empty workspaces, from the end, until the strip is at most `width` wide: on a small
 /// screen with larger text the window list had no room left at all.
 fn make_room(cells: &mut Vec<(u64, u8, String, kit::Ws)>, width: f32) {
@@ -1051,7 +1060,8 @@ impl Bar {
             Seg::AppMenu(key) => {
                 let e = self.list.entry(ctx, open.output.as_deref(), key);
                 // no frame around it, so none of its 40 px
-                let h = e.as_ref().map_or(0., windows::view::menu_height) - 40.;
+                let room = menu_room(&open.output, ctx);
+                let h = e.map_or(0., |e| windows::view::menu_height(&e, room)) - 40.;
                 (windows::view::MENU, h.max(0.))
             }
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
@@ -1588,7 +1598,7 @@ impl Bar {
             _ => None,
         };
         let frame: Element<'a, Message> = if let Some(e) = menu {
-            self.list.menu(&e)
+            self.list.menu(&e, menu_room(&open.output, ctx))
         } else {
             let (w, _) = self.popup_size(open, ctx);
             let (label, tone, body) = self.popup_body(open, ctx);
@@ -2360,7 +2370,7 @@ impl Bar {
                 };
                 let message = match button {
                     mouse::Button::Left => self.list.clicked(&e),
-                    mouse::Button::Middle => e.current().map(|w| windows::Message::Close(w.id)),
+                    mouse::Button::Middle => windows::List::middle_clicked(&e),
                     // nothing to say about a window that names no app, but it can be closed
                     _ => return self.open_popup(output, Seg::AppMenu(key)),
                 };
