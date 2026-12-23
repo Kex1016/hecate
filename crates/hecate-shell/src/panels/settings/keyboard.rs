@@ -6,9 +6,13 @@
 #[path = "keyboard/xkb.rs"]
 mod xkb;
 
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+
 use haiiro_iced::Ink;
 use haiiro_iced::iced::Task;
 use serde_json::{Value, json};
+use xkbcommon::xkb as xkbc;
 
 use super::Settings;
 use super::items::{Column, Entry, json_num};
@@ -296,8 +300,8 @@ impl State {
         }
         if !layouts.is_empty() && !layouts.iter().any(|(code, variant)| types_latin(code, variant)) {
             out.push(edit::note(
-                "No layout here types a to z, so letter shortcuts stop working and a Latin password \
-                 can't be typed at login. Keep one, such as us.",
+                "No layout here types all of a to z, so some letter shortcuts won't work and a \
+                 Latin password may not be typeable at login. Keep one, such as us.",
                 Ink::Gold,
             ));
         }
@@ -475,15 +479,46 @@ fn sorted(options: &str) -> Vec<&str> {
     all
 }
 
-/// Layouts whose own letters are not the Latin ones.
-const NOT_LATIN: [&str; 30] = [
-    "af", "am", "ara", "bd", "bg", "bt", "by", "et", "ge", "gr", "il", "in", "iq", "ir", "kg", "kh", "kz",
-    "la", "lk", "mk", "mm", "mn", "mv", "np", "pk", "rs", "ru", "sy", "th", "ua",
-];
-
-/// Whether a layout types a to z.
+/// Whether a layout types a to z, asked of its keymap once.
 fn types_latin(code: &str, variant: &str) -> bool {
-    !NOT_LATIN.contains(&code) || variant.starts_with("latin") || variant == "eng"
+    thread_local! {
+        static SEEN: RefCell<HashMap<(String, String), bool>> = RefCell::default();
+    }
+    let layout = (code.to_owned(), variant.to_owned());
+    if let Some(known) = SEEN.with_borrow(|seen| seen.get(&layout).copied()) {
+        return known;
+    }
+    let types = compiled_types_latin(code, variant);
+    SEEN.with_borrow_mut(|seen| seen.insert(layout, types));
+    types
+}
+
+fn compiled_types_latin(code: &str, variant: &str) -> bool {
+    let context = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
+    // a layout xkbcommon can't compile is not one this page can judge
+    let Some(keymap) = xkbc::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        code,
+        variant,
+        None,
+        xkbc::KEYMAP_COMPILE_NO_FLAGS,
+    ) else {
+        return true;
+    };
+    let mut missing: BTreeSet<char> = ('a'..='z').collect();
+    keymap.key_for_each(|keymap, key| {
+        // as typed plain or with shift
+        for level in 0..keymap.num_levels_for_key(key, 0).min(2) {
+            for sym in keymap.key_get_syms_by_level(key, 0, level) {
+                if let Some(c) = char::from_u32(xkbc::keysym_to_utf32(*sym)) {
+                    missing.remove(&c);
+                }
+            }
+        }
+    });
+    missing.is_empty()
 }
 
 fn index_of(key: &str) -> Option<(&str, usize)> {

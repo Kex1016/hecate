@@ -3856,6 +3856,7 @@ dependencies = [
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "x25519-dalek",
+ "xkbcommon 0.9.0",
  "zbus",
  "zeroize",
 ]
