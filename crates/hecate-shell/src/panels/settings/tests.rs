@@ -70,6 +70,8 @@ const DROPPED: &[(&str, &str, &str)] = &[
     ("Desktop", "style", "background.clock.style"),
     ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
+    // on the page you
+    ("General", "name", "profile.displayName"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
     ("Panels", "sloppy matching", "search.sloppy"),
@@ -226,7 +228,9 @@ fn every_key_a_page_writes_has_a_default() {
                 && sections.contains_key(head)
                 && !compositor.contains(literal)
                 // `calendars.toml` and `keyboard.rs` are files
-                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
+                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
+                // a NixOS option the region page names
+                && literal != "time.timeZone";
             if is_key {
                 assert!(
                     hecate::lookup(&defaults, literal).is_some(),
