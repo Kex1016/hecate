@@ -477,6 +477,7 @@ fn print_details(d: &Value) {
         }
     );
     println!("decoration:   {}", s(d, "decoration"));
+    println!("tag:          {}", s(d, "tag"));
     println!("sandbox:      {}", s(d, "sandbox_engine"));
     println!(
         "inhibits:     idle={} shortcuts={}",
