@@ -6,7 +6,8 @@
   follows the pointer, the text cursor and the focus (`Mod+Alt+8`, `Mod+Alt+=`, `Mod+Alt+-`,
   `Mod+Alt` and the wheel), colour filters for three kinds of colour blindness, grey and inverted,
   and sticky, slow, bounce and mouse keys. All of it works on the lock screen. Actions
-  `toggle_zoom`, `zoom_in`, `zoom_out`, `zoom_to`; IPC event `AccessibilityChanged`.
+  `toggle_zoom`, `zoom_in`, `zoom_out`, `zoom_to`; IPC event `AccessibilityChanged`. The shell has
+  Settings › accessibility for them, and the bar shows what sticky keys hold down.
 - `cursor.hide_after_ms` works; it was read and ignored. `cursor.hide_while_typing` is new.
 - `allow_when_locked` and `allow_when_inhibited` work on wheel binds too.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
