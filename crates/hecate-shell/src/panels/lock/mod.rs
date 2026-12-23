@@ -411,7 +411,16 @@ impl Lock {
                 percent: b.percentage.round() as i64,
                 low: b.state != upower::Charge::Charging && b.percentage <= cfg.battery.low as f64,
             });
-        let notes = self.notes.as_ref().filter(|_| cfg.lock.notifications != "none");
+        let notes = self
+            .notes
+            .as_ref()
+            .map(|n| {
+                n.on_lock(
+                    &notifications::rules::Rules::new(cfg),
+                    crate::panels::widgets::time::now_ms(),
+                )
+            })
+            .unwrap_or_default();
         let hint = if self.auth.busy() {
             "checking…".to_owned()
         } else {
@@ -462,19 +471,8 @@ impl Lock {
                 .map(|n| crate::panels::bar::layout_code(n))
                 .unwrap_or_default(),
             battery,
-            unread: notes.map_or(0, |n| n.unread),
-            recent: notes
-                .filter(|_| cfg.lock.notifications == "all")
-                .map(|n| {
-                    n.list
-                        .iter()
-                        .rev()
-                        .take(3)
-                        .rev()
-                        .map(|n| format!("{}: {}", n.app_name, n.summary))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            unread: notes.more,
+            recent: notes.lines,
             reduced_motion: common::reduced_motion(ctx),
             users: Vec::new(),
             sessions: Vec::new(),
