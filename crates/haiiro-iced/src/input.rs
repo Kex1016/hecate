@@ -27,6 +27,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{column, container};
 use iced::{Color, Element, Event, Length, Padding, Point, Rectangle, Size, mouse, window};
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroizing;
 
 use crate::draw::{self, Renderer};
 use crate::edit::{self, Edit, Filter};
@@ -56,7 +57,9 @@ type OnInput<'a, M> = Box<dyn Fn(String) -> M + 'a>;
 
 /// A text field. See the module docs.
 pub struct TextInput<'a, M> {
-    value: String,
+    /// Wiped when it is dropped, as is every copy made on the way to `on_input`: it may be a
+    /// password. The string `on_input` gets is the app's to wipe.
+    value: Zeroizing<String>,
     placeholder: String,
     on_input: Option<OnInput<'a, M>>,
     on_submit: Option<M>,
@@ -81,7 +84,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
     /// A bare one-line field showing `value`.
     pub fn new(value: &str) -> Self {
         Self {
-            value: value.to_string(),
+            value: Zeroizing::new(value.to_string()),
             placeholder: String::new(),
             on_input: None,
             on_submit: None,
@@ -179,7 +182,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
         self
     }
 
-    /// Shows bullets in iris instead of the value.
+    /// Shows bullets in iris instead of the value, and of what an input method is composing.
     pub fn secret(mut self) -> Self {
         self.secret = true;
         self
@@ -370,7 +373,7 @@ pub struct State {
     scroll_x: f32,
     scroll_rows: usize,
     dragging: bool,
-    preedit: Option<(String, Option<Range<usize>>)>,
+    preedit: Option<(Zeroizing<String>, Option<Range<usize>>)>,
     last_value_len: usize,
 }
 
@@ -645,7 +648,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                             }
                         }
                         "v" if self.editable() => {
-                            if let Some(pasted) = clipboard.read(Kind::Standard) {
+                            if let Some(pasted) = clipboard.read(Kind::Standard).map(Zeroizing::new) {
                                 changed = edit::replace(
                                     &mut value,
                                     e,
@@ -683,7 +686,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         state.preedit = if content.is_empty() {
                             None
                         } else {
-                            Some((content.clone(), selection.clone()))
+                            Some((Zeroizing::new(content.clone()), selection.clone()))
                         };
                     }
                     input_method::Event::Commit(committed) => {
@@ -725,18 +728,12 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
             _ => {}
         }
         if changed {
-            let mut probe = Self::new(&value);
-            probe.look = self.look.clone();
-            probe.secret = self.secret;
-            probe.right = self.right;
-            probe.role = self.role;
-            probe.value = value.clone();
-            probe.follow(state, text);
             // The next event of this batch builds on it: a busy app gets several keys before
             // its next `view`, and each one starting from the old value kept only the last.
             self.value.clone_from(&value);
+            self.follow(state, text);
             if let Some(f) = &self.on_input {
-                shell.publish(f(value));
+                shell.publish(f(std::mem::take(&mut *value)));
             }
             shell.request_redraw();
         } else if moved {
@@ -901,6 +898,17 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 };
                 if preedit_here {
                     let (pre, pre_sel) = state.preedit.as_ref().unwrap();
+                    let shown = |s: &str| {
+                        if self.secret {
+                            BULLET.repeat(s.chars().count())
+                        } else {
+                            s.to_string()
+                        }
+                    };
+                    let caret_at = pre_sel
+                        .as_ref()
+                        .map(|r| shown(&pre[..edit::floor_boundary(pre, r.start)]));
+                    let pre = &shown(pre);
                     let c = state.edit.cursor;
                     shown_row(row.start, c, ox, renderer);
                     let px = x_of(c);
@@ -908,12 +916,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                     draw::line(renderer, pre, Point::new(px, y), fonts::MONO, size, color, clip);
                     draw::hline(renderer, px, y + self.line() - 2., pw, color);
                     shown_row(c, row.end, px + pw, renderer);
-                    let caret_at = pre_sel
-                        .as_ref()
-                        .map(|r| {
-                            crate::text::cells(&pre[..edit::floor_boundary(pre, r.start)]) as f32 * self.ch()
-                        })
-                        .unwrap_or(pw);
+                    let caret_at = caret_at.map_or(pw, |s| crate::text::cells(&s) as f32 * self.ch());
                     caret(renderer, self.role, Point::new(px + caret_at, y), self.ch(), None);
                 } else {
                     shown_row(row.start, row.end, ox, renderer);
@@ -1056,7 +1059,7 @@ pub fn area_with_meta<'a, M: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Ui, named, redraw, typed};
+    use crate::testing::{Ui, freed_with, named, press, redraw, typed};
 
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {
@@ -1131,6 +1134,60 @@ mod tests {
             ui.ime,
             Some(Rectangle::new(Point::new(9. + 5. * CH, 5.), Size::new(CH, 18.)))
         );
+    }
+
+    /// What a password field is given, typed into and hands on, over several views: no buffer goes
+    /// back to the allocator with the password still in it.
+    #[test]
+    fn a_secret_leaves_no_copies_in_freed_memory() {
+        let field = |value: &str| {
+            TextInput::new(value)
+                .id("field")
+                .on_input(Zeroizing::new)
+                .secret()
+        };
+        let paste = Event::Keyboard(match press(Key::Character("v".into()), None) {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                location,
+                ..
+            }) => keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                location,
+                modifiers: keyboard::Modifiers::CTRL,
+                text: None,
+                repeat: false,
+            },
+            _ => unreachable!(),
+        });
+        let mut ui = Ui::new(field(""));
+        ui.focus("field");
+        ui.copied(" battery staple hunter2");
+        let (copies, value) = freed_with("hunt", || {
+            let mut value = Zeroizing::new(String::new());
+            for batch in [
+                "hunter".chars().map(typed).collect::<Vec<_>>(),
+                vec![typed('2'), named(Named::Backspace), redraw()],
+                vec![paste, named(Named::Home), typed('x'), redraw()],
+                vec![named(Named::Backspace)],
+            ] {
+                if let Some(last) = ui.send(&batch).pop() {
+                    value = last;
+                }
+                ui.view(field(&value));
+            }
+            ui.view(field(""));
+            value
+        });
+        assert_eq!(*value, "hunter battery staple hunter2");
+        assert_eq!(copies, 0);
+
+        let (copies, ()) = freed_with("hunt", || drop(String::from("hunter2")));
+        assert_eq!(copies, 1, "the count sees a plain copy");
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! A window's worth of widgets without a window, for the kit's tests: lay an element out, run
 //! operations on it, and hand it events in batches the way the runtime does.
 
+use std::alloc::{GlobalAlloc, System};
+use std::cell::Cell;
+
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::advanced::widget::{self, Tree};
 use iced::advanced::{Layout, Shell, clipboard, input_method, layout};
@@ -10,6 +13,58 @@ use iced::{Element, Event, Pixels, Rectangle, Size, mouse, window};
 
 use crate::draw::Renderer;
 
+/// What the kit's tests allocate with: it sees every buffer as it is freed.
+struct Watch;
+
+thread_local! {
+    static LOOKING_FOR: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static FOUND: Cell<usize> = const { Cell::new(0) };
+}
+
+#[global_allocator]
+static WATCH: Watch = Watch;
+
+// SAFETY: the system's allocator does the work; `realloc` is the default one, which copies to a
+// new buffer and frees the old one here.
+unsafe impl GlobalAlloc for Watch {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // Zeroed, so that `dealloc` never reads memory nobody wrote.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        if let Some(text) = LOOKING_FOR.get() {
+            let freed = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
+            if freed.windows(text.len()).any(|w| w == text.as_bytes()) {
+                FOUND.set(FOUND.get() + 1);
+            }
+        }
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// How many buffers `f` freed with `text` still in them, and what it returned.
+pub(crate) fn freed_with<T>(text: &'static str, f: impl FnOnce() -> T) -> (usize, T) {
+    FOUND.set(0);
+    LOOKING_FOR.set(Some(text));
+    let out = f();
+    LOOKING_FOR.set(None);
+    (FOUND.get(), out)
+}
+
+/// A clipboard holding a text.
+struct Holds(Option<String>);
+
+impl clipboard::Clipboard for Holds {
+    fn read(&self, _: clipboard::Kind) -> Option<String> {
+        self.0.clone()
+    }
+
+    fn write(&mut self, _: clipboard::Kind, contents: String) {
+        self.0 = Some(contents);
+    }
+}
+
 const SIZE: Size = Size::new(400., 200.);
 
 pub(crate) struct Ui<'a, M> {
@@ -17,6 +72,7 @@ pub(crate) struct Ui<'a, M> {
     pub(crate) tree: Tree,
     node: layout::Node,
     renderer: Renderer,
+    clipboard: Holds,
     /// Where the input method was last asked to put its window.
     pub(crate) ime: Option<Rectangle>,
 }
@@ -35,8 +91,13 @@ impl<'a, M: 'a> Ui<'a, M> {
             tree,
             node,
             renderer,
+            clipboard: Holds(None),
             ime: None,
         }
+    }
+
+    pub(crate) fn copied(&mut self, text: &str) {
+        self.clipboard = Holds(Some(text.into()));
     }
 
     /// The app's next `view`: the new element takes over the state of the old one.
@@ -81,7 +142,7 @@ impl<'a, M: 'a> Ui<'a, M> {
                 Layout::new(&self.node),
                 mouse::Cursor::Unavailable,
                 &self.renderer,
-                &mut clipboard::Null,
+                &mut self.clipboard,
                 &mut shell,
                 &Rectangle::with_size(SIZE),
             );

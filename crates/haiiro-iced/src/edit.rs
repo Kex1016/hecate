@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+use zeroize::Zeroizing;
 
 /// Which characters a field takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,7 +225,8 @@ pub fn offset_at_col(text: &str, row: &Range<usize>, col: usize) -> usize {
 }
 
 /// Replaces the selection with `insert`, after the filter and the length limit (in characters).
-/// Returns whether the text changed.
+/// Returns whether the text changed. The text may be a password, so whatever this copies it to is
+/// wiped, `text`'s old buffer included.
 pub fn replace(
     text: &mut String,
     edit: &mut Edit,
@@ -235,22 +237,24 @@ pub fn replace(
 ) -> bool {
     let sel = edit.selection();
     let kept = text.chars().count() - text[sel.clone()].chars().count();
-    let mut clean: String = insert
-        .chars()
-        .map(|c| if c == '\r' { '\n' } else { c })
-        .filter(|&c| (c != '\n' || multiline) && filter.allows(c))
-        .collect();
-    if !multiline {
-        clean = clean.replace('\n', "");
-    }
-    if let Some(max) = max_len {
-        let room = max.saturating_sub(kept);
-        clean = clean.chars().take(room).collect();
-    }
+    let room = max_len.map_or(usize::MAX, |max| max.saturating_sub(kept));
+    // Never longer than what it is made from: a buffer that grew would leave its old one behind.
+    let mut clean = Zeroizing::new(String::with_capacity(insert.len()));
+    clean.extend(
+        insert
+            .chars()
+            .map(|c| if c == '\r' { '\n' } else { c })
+            .filter(|&c| (c != '\n' || multiline) && filter.allows(c))
+            .take(room),
+    );
     if clean.is_empty() && sel.is_empty() {
         return false;
     }
-    text.replace_range(sel.clone(), &clean);
+    let mut next = Zeroizing::new(String::with_capacity(text.len() - sel.len() + clean.len()));
+    next.push_str(&text[..sel.start]);
+    next.push_str(&clean);
+    next.push_str(&text[sel.end..]);
+    std::mem::swap(text, &mut *next);
     *edit = Edit::at(sel.start + clean.len());
     true
 }
