@@ -226,8 +226,13 @@ fn the_three_segments_show_by_their_rules() {
     );
     assert_eq!(bar.pods.lower_bud(), 18);
     for seg in [Seg::Updates, Seg::Claude, Seg::Pods] {
-        let (w, h) = bar.popup_size(&seg);
-        assert!(w > 0. && h > 40., "{seg:?}");
+        let open = Open {
+            output: None,
+            seg,
+            x: 0.,
+        };
+        let (w, h) = bar.popup_size(&open, &ctx);
+        assert!(w > 0. && h > 40., "{:?}", open.seg);
     }
     // AirPods gone: their window closes
     bar.popup = Some(Open {
@@ -431,4 +436,52 @@ fn the_senses_window_stays_while_its_lines_change() {
     bar.close_popup();
     let _ = bar.view(&main, &ctx);
     assert_eq!(bar.sense_height.get(), small);
+}
+
+/// The window list's hover window grows with the app's windows, stays put when one goes, and
+/// closes with the app; a right click has the app's menu.
+#[test]
+fn the_window_lists_windows_follow_their_app() {
+    let mut cfg = crate::config::Config::default();
+    cfg.window_list.enable = true;
+    let mut ctx = Ctx::new(Arc::new(cfg));
+    ctx.compositor = state();
+    let out = || Some("DP-1".to_owned());
+    let kitty = || Seg::App("kitty".into());
+    let changed = |bar: &mut Bar, ctx: &Ctx| {
+        let e = hecate_ipc::Event::WindowsChanged {
+            windows: ctx.compositor.windows.clone(),
+        };
+        let _ = Panel::event(bar, &Event::Compositor(Arc::new(e)), ctx);
+    };
+    let mut bar = Bar::default();
+    let _ = Panel::update(&mut bar, Message::Enter(out(), kitty()), &ctx);
+    let hover = bar.hover_gen;
+    let _ = Panel::update(&mut bar, Message::OpenAfter(hover), &ctx);
+    let size = |bar: &Bar, ctx: &Ctx| bar.popup_size(bar.popup.as_ref().unwrap(), ctx).1;
+    let two = size(&bar, &ctx);
+
+    ctx.compositor.windows.push(win(13, "kitty", 3, false, 10));
+    changed(&mut bar, &ctx);
+    let three = size(&bar, &ctx);
+    assert!(three > two);
+    assert_eq!(bar.linger(), 5000, "the pointer's next move finds the new window");
+    ctx.compositor.windows.pop();
+    changed(&mut bar, &ctx);
+    assert_eq!(size(&bar, &ctx), three, "no new surface for a window that closed");
+
+    // the menu has the same key and closes nothing by itself
+    let _ = Panel::update(&mut bar, Message::Click(kitty(), mouse::Button::Right), &ctx);
+    assert_eq!(
+        bar.popup.as_ref().map(|p| &p.seg),
+        Some(&Seg::AppMenu("kitty".into()))
+    );
+    let _ = Panel::update(&mut bar, Message::Enter(out(), Seg::Clock), &ctx);
+    assert!(bar.popup.is_some(), "a menu stays until it is used or left");
+
+    ctx.compositor
+        .windows
+        .retain(|w| w.app_id.as_deref() != Some("kitty"));
+    changed(&mut bar, &ctx);
+    assert!(bar.popup.is_none());
 }

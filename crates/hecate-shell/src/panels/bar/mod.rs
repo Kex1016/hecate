@@ -1,6 +1,7 @@
 //! `bar`: the 40px bar at the top of every output (`modules/ii/bar/`), on the haiiro kit.
 //!
-//! Left: the ☼ mark, the workspaces, the focused window. Centre: the clock and the date.
+//! Left: the ☼ mark, the workspaces, the focused window or the window list ([`crate::panels::windows`]).
+//! Centre: the clock and the date.
 //! Right: now playing, the tray, the updates count, what senses you, the keyboard layout, Claude,
 //! volume, AirPods, network, battery, unread notifications. Resting the pointer on a segment opens its window under it after 250 ms
 //! (an xdg_popup on the bar); once one is open, moving along the bar swaps it at once; it closes
@@ -47,6 +48,7 @@ use crate::ipc::Checked;
 use crate::ipc::compositor;
 use crate::panels::pad as pp;
 use crate::panels::widgets::sources::{self as widget_sources, Profiles};
+use crate::panels::windows;
 use crate::services::apple::{AirPods, airpods};
 use crate::services::casts::{self, Casts};
 use crate::services::cava;
@@ -90,6 +92,12 @@ pub enum Seg {
     Senses,
     /// Memento: your recording, or the replay buffer armed (board CaptureMarks).
     Memento,
+    /// An app in the window list, by its entry's key.
+    App(String),
+    /// Its menu (right click).
+    AppMenu(String),
+    /// The window list's `+N`.
+    MoreApps,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +151,11 @@ pub enum Message {
     Spell(u64),
     Click(Seg, mouse::Button),
     Wheel(Seg, bool),
+    /// Scrolled over an app in the window list, in steps.
+    Turn(Seg, f32),
+    List(windows::Message),
+    /// From an app's menu, which closes.
+    ListMenu(windows::Message),
     Workspace(u64, Option<String>),
     WorkspaceStep(bool),
     Layout(usize),
@@ -201,8 +214,10 @@ pub struct Bar {
     bars: cava::Frame,
     /// The senses window's height, as last drawn.
     sense_height: std::cell::Cell<f32>,
-    /// When a new line last made that window taller while it was open.
-    sense_grew: std::cell::Cell<Option<std::time::Instant>>,
+    /// When a new line last made the open hover window taller.
+    grew: std::cell::Cell<Option<std::time::Instant>>,
+    /// The window list.
+    list: windows::List,
 }
 
 struct Handles {
@@ -249,7 +264,8 @@ impl Default for Bar {
             pad_crumb: pp::crumb(),
             pad_flash: None,
             sense_height: Default::default(),
-            sense_grew: Default::default(),
+            grew: Default::default(),
+            list: Default::default(),
         }
     }
 }
@@ -625,19 +641,26 @@ impl Bar {
         if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) {
             let was = self.sense_height.get();
             if h > was {
-                self.sense_grew.set(Some(std::time::Instant::now()));
+                self.grew.set(Some(std::time::Instant::now()));
             }
             h = h.max(was);
         }
         self.sense_height.set(h);
     }
 
-    /// How long a hover window outlives the pointer, in ms. The senses window that just grew
-    /// stays for the pointer's next move, which finds the new surface under it.
+    /// How long a hover window outlives the pointer, in ms. One that just grew stays for the
+    /// pointer's next move, which finds the new surface under it.
     fn linger(&self) -> u64 {
-        let grew = matches!(self.popup, Some(Open { seg: Seg::Senses, .. }))
+        let growing = matches!(
+            self.popup,
+            Some(Open {
+                seg: Seg::Senses | Seg::App(_) | Seg::MoreApps,
+                ..
+            })
+        );
+        let grew = growing
             && self
-                .sense_grew
+                .grew
                 .get()
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         if grew { 5000 } else { 200 }
@@ -651,6 +674,61 @@ impl Bar {
         }
         // before the surfaces are asked for: a view would be one change late
         self.fit_senses(&lines);
+    }
+
+    /// The rows of a hover window of the window list. None when what it is about has left.
+    fn list_rows(&self, seg: &Seg, output: &Option<String>, ctx: &Ctx) -> Option<usize> {
+        match seg {
+            Seg::App(key) | Seg::AppMenu(key) => {
+                let e = self.list.entry(ctx, output.as_deref(), key)?;
+                Some(e.windows.len())
+            }
+            _ => {
+                let rows = |e: &windows::model::Entry| e.windows.len().max(1);
+                let folded = self.list.folded(ctx, output);
+                (!folded.is_empty()).then(|| folded.iter().map(rows).sum())
+            }
+        }
+    }
+
+    /// The window list's open window follows the windows: it closes with its app, and only grows
+    /// (see [`Self::fit_senses`]).
+    fn list_changed(&mut self, ctx: &Ctx) {
+        let Some(open) = &self.popup else {
+            return;
+        };
+        if !matches!(open.seg, Seg::App(_) | Seg::AppMenu(_) | Seg::MoreApps) {
+            return;
+        }
+        match self.list_rows(&open.seg, &open.output, ctx) {
+            Some(rows) if ctx.config.window_list.enable => {
+                if rows > self.list.rows.get() {
+                    self.list.rows.set(rows);
+                    self.grew.set(Some(std::time::Instant::now()));
+                }
+            }
+            _ => self.close_popup(),
+        }
+    }
+
+    fn list_view<'a>(&'a self, output: &Option<String>, ctx: &'a Ctx) -> Element<'a, Message> {
+        let entries = self.list.entries(ctx, output.as_deref());
+        let unread = windows::List::unread(&entries, &self.notes);
+        let on = |o: &Option<String>| o == output;
+        let menu = self.popup.as_ref().filter(|p| on(&p.output)).map(|p| &p.seg);
+        let hot = menu
+            .filter(|s| matches!(s, Seg::AppMenu(_)))
+            .or_else(|| self.hovered.as_ref().filter(|(o, _)| on(o)).map(|(_, s)| s))
+            .cloned();
+        let o = output.clone();
+        self.list.bar(
+            entries,
+            unread,
+            ctx.config.window_list.title,
+            output.clone(),
+            hot,
+            Box::new(move |seg, content| self.segment(&o, seg, content)),
+        )
     }
 
     fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {
@@ -679,10 +757,14 @@ impl Bar {
         .on_right_press(Message::Click(s2, mouse::Button::Right))
         .on_middle_press(Message::Click(s3, mouse::Button::Middle))
         .on_scroll(move |d| {
-            let y = match d {
-                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            let (y, steps) = match d {
+                mouse::ScrollDelta::Lines { y, .. } => (y, y),
+                mouse::ScrollDelta::Pixels { y, .. } => (y, y / 40.),
             };
-            Message::Wheel(s4.clone(), y > 0.)
+            match &s4 {
+                Seg::App(_) => Message::Turn(s4.clone(), steps),
+                _ => Message::Wheel(s4.clone(), y > 0.),
+            }
         })
         .interaction(mouse::Interaction::Pointer)
         .into()
@@ -731,7 +813,9 @@ impl Bar {
             .unwrap_or_default();
         let mut left: Vec<Element<'a, Message>> =
             vec![self.segment(output, Seg::Logo, kit::bar_mark()), strip.into()];
-        if !title.is_empty() {
+        if cfg.window_list.enable {
+            left.push(self.list_view(output, ctx));
+        } else if !title.is_empty() {
             left.push(kit::bar_title(title));
         }
 
@@ -904,7 +988,8 @@ impl Bar {
     }
 
     /// The hover window's width and an estimate of its height (the popup surface's size).
-    fn popup_size(&self, seg: &Seg) -> (f32, f32) {
+    fn popup_size(&self, open: &Open, ctx: &Ctx) -> (f32, f32) {
+        let seg = &open.seg;
         let line = 18.;
         let lines = |n: usize| n as f32 * line;
         let (w, h) = match seg {
@@ -934,6 +1019,14 @@ impl Bar {
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
             Seg::Senses => (senses::WIDTH, self.sense_height.get()),
             Seg::Memento => (380., lines(4) + 30.),
+            Seg::App(_) => (windows::view::WIDTH, self.list.window_height()),
+            Seg::MoreApps => (300., self.list.window_height()),
+            Seg::AppMenu(key) => {
+                let e = self.list.entry(ctx, open.output.as_deref(), key);
+                // no frame around it, so none of its 40 px
+                let h = e.as_ref().map_or(0., windows::view::menu_height) - 40.;
+                (windows::view::MENU, h.max(0.))
+            }
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
@@ -951,8 +1044,19 @@ impl Bar {
         (w, h + 40.)
     }
 
-    fn popup_body<'a>(&'a self, seg: &Seg, ctx: &'a Ctx) -> (String, Ink, Element<'a, Message>) {
-        match seg {
+    fn popup_body<'a>(&'a self, open: &Open, ctx: &'a Ctx) -> (String, Ink, Element<'a, Message>) {
+        match &open.seg {
+            Seg::App(key) | Seg::AppMenu(key) => match self.list.entry(ctx, open.output.as_deref(), key) {
+                Some(e) => {
+                    let body = self.list.windows(&e);
+                    (e.name, Ink::Pine, body)
+                }
+                None => (String::new(), Ink::Pine, Space::new().into()),
+            },
+            Seg::MoreApps => {
+                let folded = self.list.folded(ctx, &open.output);
+                (format!("+{}", folded.len()), Ink::Pine, self.list.more(&folded))
+            }
             Seg::Logo => {
                 let u = self.usage.unwrap_or_default();
                 let warn = &ctx.config.bar.resources;
@@ -1452,9 +1556,17 @@ impl Bar {
         let Some(open) = &self.popup else {
             return Space::new().into();
         };
-        let (w, _) = self.popup_size(&open.seg);
-        let (label, tone, body) = self.popup_body(&open.seg, ctx);
-        let frame = Frame::new().label(label).tone(tone).width(w).push(body);
+        let menu = match &open.seg {
+            Seg::AppMenu(key) => self.list.entry(ctx, open.output.as_deref(), key),
+            _ => None,
+        };
+        let frame: Element<'a, Message> = if let Some(e) = menu {
+            self.list.menu(&e)
+        } else {
+            let (w, _) = self.popup_size(open, ctx);
+            let (label, tone, body) = self.popup_body(open, ctx);
+            Frame::new().label(label).tone(tone).width(w).push(body).into()
+        };
         mouse_area(container(frame).padding(iced::Padding {
             top: GAP,
             right: NOTCH,
@@ -1648,7 +1760,7 @@ impl Panel for Bar {
             },
         ));
         if let Some(open) = &self.popup {
-            let (w, h) = self.popup_size(&open.seg);
+            let (w, h) = self.popup_size(open, ctx);
             let full_w = w + 2. * NOTCH;
             let screen = open
                 .output
@@ -1690,6 +1802,25 @@ impl Panel for Bar {
             Message::Audio(s) => self.audio = s,
             Message::Network(s) => self.network = s,
             Message::Power(s) => self.power = s,
+            Message::List(m) => {
+                if matches!(m, windows::Message::Focus(_) | windows::Message::Start(..)) {
+                    self.close_popup();
+                }
+                return self.list.update(m, ctx).map(Message::List);
+            }
+            Message::ListMenu(m) => {
+                self.close_popup();
+                return self.list.update(m, ctx).map(Message::List);
+            }
+            Message::Turn(Seg::App(key), steps) => {
+                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
+                if let Some(e) = self.list.entry(ctx, output.as_deref(), &key)
+                    && let Some(m) = self.list.turn(&e, steps)
+                {
+                    return self.list.update(m, ctx).map(Message::List);
+                }
+            }
+            Message::Turn(..) => {}
             Message::Notes(s) => {
                 let empty = |s: &notifications::State| s.unread == 0 && s.quiet.is_none();
                 if empty(&self.notes)
@@ -1819,7 +1950,7 @@ impl Panel for Bar {
                 if matches!(
                     self.popup,
                     Some(Open {
-                        seg: Seg::Menu(_),
+                        seg: Seg::Menu(_) | Seg::AppMenu(_),
                         ..
                     })
                 ) {
@@ -1857,6 +1988,12 @@ impl Panel for Bar {
                 if g == self.hover_gen
                     && let Some((o, seg)) = self.hovered.clone()
                 {
+                    if matches!(seg, Seg::App(_) | Seg::MoreApps) {
+                        let Some(rows) = self.list_rows(&seg, &o, ctx) else {
+                            return Task::none();
+                        };
+                        self.list.rows.set(rows);
+                    }
                     return self.open_popup(o, seg);
                 }
             }
@@ -1935,8 +2072,15 @@ impl Panel for Bar {
         Task::none()
     }
 
-    fn event(&mut self, event: &Event, _ctx: &Ctx) -> Task<Message> {
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
         match event {
+            Event::Config => {
+                self.list_changed(ctx);
+                return self
+                    .list
+                    .sync(ctx, ctx.config.window_list.enable)
+                    .map(Message::List);
+            }
             Event::Enabled(on) => {
                 // The battery warnings move with the bar: Battery.qml stops sending them while
                 // `bar` is native.
@@ -1949,8 +2093,22 @@ impl Panel for Bar {
                     self.popup = None;
                     self.hovered = None;
                 }
+                return self
+                    .list
+                    .sync(ctx, ctx.config.window_list.enable)
+                    .map(Message::List);
             }
             Event::Compositor(e) => match &**e {
+                hecate_ipc::Event::WindowsChanged { .. }
+                | hecate_ipc::Event::WindowFocusChanged { .. }
+                | hecate_ipc::Event::WorkspacesChanged { .. }
+                | hecate_ipc::Event::WorkspaceActivated { .. } => {
+                    self.list_changed(ctx);
+                    return self
+                        .list
+                        .sync(ctx, ctx.config.window_list.enable)
+                        .map(Message::List);
+                }
                 hecate_ipc::Event::KeyboardLayoutsChanged { keyboard_layouts } => {
                     self.layouts = Some(keyboard_layouts.clone());
                 }
@@ -2134,7 +2292,7 @@ fn quiet_body<'a>(notes: &notifications::State) -> Element<'a, Message> {
 
 impl Bar {
     fn click(&mut self, seg: Seg, button: mouse::Button, ctx: &Ctx) -> Task<Message> {
-        let _ = ctx;
+        let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
         let quick = || call_shell("sidebarRight", "toggle", &[]);
         match (seg, button) {
             (Seg::Logo, mouse::Button::Left) => call_shell("search", "toggle", &[]),
@@ -2174,9 +2332,28 @@ impl Bar {
             }
             // board BarSenses: a click opens the window without the wait. Lens has more on who
             // sees the screen
-            (Seg::Senses, mouse::Button::Left) => {
-                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
-                self.open_popup(output, Seg::Senses)
+            (Seg::Senses, mouse::Button::Left) => self.open_popup(output, Seg::Senses),
+            (Seg::App(key), button) => {
+                let Some(e) = self.list.entry(ctx, output.as_deref(), &key) else {
+                    return Task::none();
+                };
+                let message = match button {
+                    mouse::Button::Left => self.list.clicked(&e),
+                    mouse::Button::Middle => e.current().map(|w| windows::Message::Close(w.id)),
+                    // nothing to say about a window that names no app, but it can be closed
+                    _ => return self.open_popup(output, Seg::AppMenu(key)),
+                };
+                match message {
+                    Some(m) => self.list.update(m, ctx).map(Message::List),
+                    None => Task::none(),
+                }
+            }
+            (Seg::MoreApps, mouse::Button::Left) => {
+                let Some(rows) = self.list_rows(&Seg::MoreApps, &output, ctx) else {
+                    return Task::none();
+                };
+                self.list.rows.set(rows);
+                self.open_popup(output, Seg::MoreApps)
             }
             (Seg::Senses, mouse::Button::Right) => call_shell("lens", "capturing", &[]),
             (Seg::Pods, mouse::Button::Left) => {
@@ -2206,7 +2383,6 @@ impl Bar {
                     }),
                     _ if has_menu => {
                         self.handles().tray.send(tray_svc::Command::OpenMenu(key.clone()));
-                        let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
                         return self.open_popup(output, Seg::Menu(key));
                     }
                     _ => self.handles().tray.send(tray_svc::Command::ContextMenu {

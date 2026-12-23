@@ -1161,3 +1161,40 @@ fn a_held_d_is_one_d() {
         assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
     }
 }
+
+/// Settings › bar › pinned: ← → walk the icons, and past the first one back to the rail.
+#[test]
+fn the_pinned_apps_are_walked_with_the_arrows() {
+    let mut cfg = Config::default();
+    cfg.window_list.enable = true;
+    cfg.window_list.pinned = ["kitty", "steam", "firefox"].map(String::from).into();
+    let ctx = Ctx::new(Arc::new(cfg));
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    p.home = false;
+    let _ = p.select("bar", &ctx);
+    let _ = p.enter_page(&ctx);
+    let row = p
+        .columns()
+        .iter()
+        .flatten()
+        .find_map(|e| match e {
+            items::Entry::Setting(s) if s.name == "pinned" => Some((**s).clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(row.enabled);
+    assert!(matches!(&row.ctl, items::Control::Apps(ids) if ids.len() == 3));
+    p.cursor = row.id.clone();
+    let press = |p: &mut Settings, arrow| {
+        let _ = p.key(Key::Named(arrow), keyboard::Modifiers::empty(), false, &ctx);
+        p.sub
+    };
+    assert_eq!(press(&mut p, Named::ArrowRight), 1);
+    assert_eq!(press(&mut p, Named::ArrowRight), 2);
+    assert_eq!(press(&mut p, Named::ArrowRight), 2);
+    let _ = p.press(&row.id, 0, &ctx);
+    assert_eq!((p.sub, p.zone), (0, Zone::Page), "a click picks one");
+    press(&mut p, Named::ArrowLeft);
+    assert_eq!(p.zone, Zone::Rail);
+}
