@@ -6,7 +6,10 @@ use crate::config::schema::section;
 
 section! {
     /// The shell's own settings for this page (`sound`).
-    pub struct Sound {}
+    pub struct Sound {
+        /// How loud the shell's own sounds are, in %.
+        own: i64 = 50,
+    }
 }
 
 pub const PAGE: Page = Page {
