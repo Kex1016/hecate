@@ -614,6 +614,28 @@ impl App {
                     }
                 }
             }
+            C::Yank => {
+                let targets = self.targets();
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                let n = targets.len();
+                let said = if n == 1 {
+                    "yanked the file".to_string()
+                } else {
+                    format!("yanked {n} files")
+                };
+                // Said only once the clipboard has them.
+                let bus = Bus::get();
+                background(move || {
+                    files::yank(&targets)?;
+                    bus.send(Event::Said {
+                        text: said,
+                        error: false,
+                    });
+                    Ok(())
+                });
+            }
             C::CopyPath => {
                 let targets = self.targets();
                 if targets.is_empty() {

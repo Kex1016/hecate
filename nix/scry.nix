@@ -11,6 +11,7 @@
   libxkbcommon,
   mpv-unwrapped,
   ffmpegthumbnailer,
+  wl-clipboard,
   # The faces it draws in (flake.nix passes packages.haiiro-fonts).
   haiiro-fonts,
 }:
@@ -41,8 +42,13 @@ craneLib.buildPackage (
 
     postInstall = ''
       patchelf --add-rpath ${lib.makeLibraryPath dlopenLibs} $out/bin/hecate-scry
-      # Video posters, grid thumbnails and seek-bar previews.
-      wrapProgram $out/bin/hecate-scry --suffix PATH : ${lib.makeBinPath [ ffmpegthumbnailer ]}
+      # Video posters, grid thumbnails and seek-bar previews; wl-copy for yanked files.
+      wrapProgram $out/bin/hecate-scry --suffix PATH : ${
+        lib.makeBinPath [
+          ffmpegthumbnailer
+          wl-clipboard
+        ]
+      }
       install -Dm644 crates/hecate-scry/data/hecate-scry.desktop $out/share/applications/hecate-scry.desktop
       install -Dm644 crates/hecate-scry/data/hecate-scry.svg $out/share/icons/hicolor/scalable/apps/hecate-scry.svg
     '';
