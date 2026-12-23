@@ -15,6 +15,7 @@ pub mod focus;
 pub mod fonts;
 pub mod frame;
 pub mod free;
+mod held;
 pub mod input;
 pub mod list;
 pub mod overlay;
@@ -26,8 +27,11 @@ pub mod prompt;
 pub mod shell;
 pub mod slider;
 pub mod table;
+#[cfg(test)]
+mod testing;
 pub mod text;
 pub mod tokens;
+pub mod typed;
 
 pub use blobs::{Blobs, blobs};
 pub use button::{InkButton, button_row, ink_block};
@@ -52,6 +56,7 @@ pub use slider::{Job, Slider, level, progress, progress_stack, slider_row};
 pub use table::{Col, DataTable, col, pager};
 pub use text::{Line, Seg, body, caption, display, free, label, plain, rich, rich_role, seg, text};
 pub use tokens::{Ink, Role};
+pub use typed::Typed;
 
 /// The iced theme the kit's stock widgets (scrollables, containers) are drawn with: haiiro's
 /// palette with base as the background.

@@ -2,19 +2,19 @@
 //! [`inert`] keeps the parts under a modal out of that walk.
 //!
 //! ```ignore
-//! fn subscription(&self) -> Subscription<Message> {
-//!     haiiro_iced::focus::listen().map(Message::Focus)
-//! }
-//! fn update(&mut self, message: Message) -> Task<Message> {
-//!     match message {
-//!         Message::Focus(step) => haiiro_iced::focus::apply(step),
-//!         ...
-//!     }
+//! fn view(&self) -> Element<'_, Message> {
+//!     haiiro_iced::focus::walk(self.window())
 //! }
 //! ```
+//!
+//! [`walk`] moves the focus while the key is handled, so a key typed right after Tab goes to the
+//! next field. [`listen`] with [`apply`] moves it once the app has handled the whole batch of
+//! events, and on a slow frame the keys behind Tab still land in the field before it: they are
+//! for an app whose Tab does something else first.
 
 use iced::advanced::layout;
 use iced::advanced::renderer;
+use iced::advanced::widget::operation::{Outcome, focusable};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Layout, Shell};
 use iced::keyboard::{self, Key, key::Named};
@@ -31,12 +31,9 @@ pub enum Step {
     Previous,
 }
 
-/// Tab and Shift+Tab presses that no part took for itself.
-pub fn listen() -> Subscription<Step> {
-    event::listen_with(|event, status, _| {
-        if status == event::Status::Captured {
-            return None;
-        }
+impl Step {
+    /// The step a key press asks for, if it is Tab.
+    fn of(event: &Event) -> Option<Self> {
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Named(Named::Tab),
@@ -49,6 +46,27 @@ pub fn listen() -> Subscription<Step> {
             }),
             _ => None,
         }
+    }
+}
+
+/// Content whose Tab and Shift+Tab, when no part inside takes them, move the focus at once: the
+/// next event of the same batch already goes to the newly focused part.
+pub fn walk<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Element::new(Inert {
+        content: content.into(),
+        on: false,
+        keys: None,
+        walk: true,
+    })
+}
+
+/// Tab and Shift+Tab presses that no part took for itself. Prefer [`walk`].
+pub fn listen() -> Subscription<Step> {
+    event::listen_with(|event, status, _| {
+        if status == event::Status::Captured {
+            return None;
+        }
+        Step::of(&event)
     })
 }
 
@@ -66,6 +84,7 @@ pub fn inert<'a, M: 'a>(content: impl Into<Element<'a, M>>, on: bool) -> Element
         content: content.into(),
         on,
         keys: None,
+        walk: false,
     })
 }
 
@@ -79,6 +98,7 @@ pub fn on_keys<'a, M: 'a>(
         content: content.into(),
         on: false,
         keys: Some(Box::new(keys)),
+        walk: false,
     })
 }
 
@@ -88,6 +108,7 @@ struct Inert<'a, M> {
     content: Element<'a, M>,
     on: bool,
     keys: Option<Keys<'a, M>>,
+    walk: bool,
 }
 
 impl<'a, M> Widget<M, iced::Theme, Renderer> for Inert<'a, M> {
@@ -159,6 +180,29 @@ impl<'a, M> Widget<M, iced::Theme, Renderer> for Inert<'a, M> {
             shell.publish(message);
             shell.capture_event();
         }
+        if self.walk
+            && !shell.is_event_captured()
+            && let Some(step) = Step::of(event)
+        {
+            let mut next: Option<Box<dyn Operation>> = Some(match step {
+                Step::Next => Box::new(focusable::focus_next()),
+                Step::Previous => Box::new(focusable::focus_previous()),
+            });
+            while let Some(mut operation) = next {
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    operation.as_mut(),
+                );
+                next = match operation.finish() {
+                    Outcome::Chain(then) => Some(then),
+                    _ => None,
+                };
+            }
+            shell.capture_event();
+            shell.request_redraw();
+        }
     }
 
     fn mouse_interaction(
@@ -217,5 +261,46 @@ impl<'a, M> Widget<M, iced::Theme, Renderer> for Inert<'a, M> {
         self.content
             .as_widget_mut()
             .overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TextInput;
+    use crate::testing::{Ui, named, typed};
+    use iced::widget::column;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Host(String),
+        User(String),
+    }
+
+    fn fields<'a>() -> Element<'a, Msg> {
+        column![
+            TextInput::new("").id("host").on_input(Msg::Host),
+            TextInput::new("").id("user").on_input(Msg::User),
+        ]
+        .into()
+    }
+
+    /// `a Tab b` in one slow frame typed "ab" into the first field.
+    #[test]
+    fn a_key_right_after_tab_goes_to_the_next_field() {
+        let mut ui = Ui::new(walk(fields()));
+        ui.focus("host");
+        let sent = ui.send(&[typed('a'), named(Named::Tab), typed('b')]);
+        assert_eq!(sent, [Msg::Host("a".into()), Msg::User("b".into())]);
+    }
+
+    #[test]
+    fn a_modal_keeps_tab_out_of_what_is_under_it() {
+        let mut ui = Ui::new(walk(column![
+            inert(TextInput::new("").on_input(Msg::Host), true),
+            TextInput::new("").on_input(Msg::User),
+        ]));
+        let sent = ui.send(&[named(Named::Tab), typed('b')]);
+        assert_eq!(sent, [Msg::User("b".into())]);
     }
 }

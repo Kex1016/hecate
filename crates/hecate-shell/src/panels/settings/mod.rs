@@ -186,6 +186,8 @@ pub struct Settings {
     pub klass: String,
     outputs: Vec<String>,
     pub is_hecate: bool,
+    /// The slot that was on screen when last looked (see [`Settings::slot_follow`]).
+    slot_up: Option<SlotId>,
     started: bool,
     scroll: (f32, f32),
     pub home_data: home::Data,
@@ -239,6 +241,7 @@ impl Settings {
             klass: "nix tinkerer".into(),
             outputs: Vec::new(),
             is_hecate: false,
+            slot_up: None,
             started: false,
             scroll: (0.0, 600.0),
             home_data: home::Data::default(),
@@ -633,6 +636,17 @@ impl Settings {
         pp::set_typing("settings", self.open && self.ley.typing.is_some());
         let shown = self.ley_shown();
         self.ley.shown(shown);
+        self.slot_follow(ctx);
+    }
+
+    /// Tells the slot that was on screen when it no longer is.
+    fn slot_follow(&mut self, ctx: &Ctx) {
+        let now = self.slot_shown_now();
+        if let Some(was) = std::mem::replace(&mut self.slot_up, now)
+            && Some(was) != now
+        {
+            self.slot_hidden(was, ctx);
+        }
     }
 
     fn ley(&mut self, msg: LeyMsg, ctx: &Ctx) -> Task<Message> {
@@ -761,16 +775,20 @@ impl Settings {
         Task::batch([self.follow_rail(), select])
     }
 
-    /// Scrolls the rail as far down its list as the page is among the pages, which keeps it
+    /// Scrolls the rail as far down its lines as the page is among them, which keeps it
     /// in view.
     fn follow_rail(&self) -> Task<Message> {
-        let pages = self.pages();
-        let at = pages.iter().position(|p| p.id == self.page).unwrap_or(0);
+        let current = self.current_page().id;
+        let lines = model::rail(self.is_hecate, current);
+        let at = lines
+            .iter()
+            .position(|l| matches!(l, model::Line::Page { id, .. } if *id == current))
+            .unwrap_or(0);
         iced::widget::operation::snap_to(
             iced::widget::Id::new(RAIL_SCROLL),
             iced::widget::scrollable::RelativeOffset {
                 x: 0.,
-                y: at as f32 / (pages.len() - 1).max(1) as f32,
+                y: at as f32 / (lines.len() - 1).max(1) as f32,
             },
         )
     }
@@ -1694,6 +1712,7 @@ impl Panel for Settings {
             Event::Enabled(false) => {
                 self.open = false;
                 self.mapped = false;
+                self.slot_follow(ctx);
                 Task::none()
             }
             Event::Config => {

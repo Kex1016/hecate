@@ -1,5 +1,5 @@
-//! What the viewer does to files: trash, rename, copy the path, open with another app, show in
-//! the file manager. Small on purpose: the file manager is Satchel; Scry only needs the
+//! What the viewer does to files: trash, rename, copy it or its path, open with another app, show
+//! in the file manager. Small on purpose: the file manager is Satchel; Scry only needs the
 //! gallery's keys (plan part 10d).
 //!
 //! - **Trash** is Satchel's (`hecate-trash`): a file on the home filesystem goes to
@@ -66,6 +66,36 @@ pub fn paths_text(paths: &[PathBuf]) -> String {
         .map(|p| p.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Put the files on the clipboard as `text/uri-list`, which file managers paste as a copy.
+/// iced's clipboard only takes text, which Satchel would paste as a new text file. Blocks until
+/// `wl-copy` has them (it stays behind to serve them).
+pub fn yank(paths: &[PathBuf]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("wl-copy")
+        .args(["--type", "text/uri-list"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("wl-copy: {e}"))?;
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut i| i.write_all(uri_list(paths).as_bytes()));
+    let status = child.wait().map_err(|e| format!("wl-copy: {e}"))?;
+    match written {
+        Ok(()) if status.success() => Ok(()),
+        Ok(()) => Err("the clipboard didn't take it".into()),
+        Err(e) => Err(format!("wl-copy: {e}")),
+    }
+}
+
+/// The paths as a `text/uri-list`: one URI per line, CRLF.
+fn uri_list(paths: &[PathBuf]) -> String {
+    paths.iter().map(|p| file_uri(p) + "\r\n").collect()
 }
 
 fn file_uri(p: &Path) -> String {
@@ -223,6 +253,15 @@ mod tests {
         assert!(said.contains("isn't a trash folder of yours"), "{said}");
         assert!(pic.exists());
         assert_eq!(fs::read_dir(elsewhere.join("files")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn yanked_files_are_a_uri_list_satchel_reads() {
+        let files = [PathBuf::from("/a b/ü.png"), PathBuf::from("/c#d%.jpg")];
+        assert_eq!(
+            uri_list(&files),
+            "file:///a%20b/%C3%BC.png\r\nfile:///c%23d%25.jpg\r\n"
+        );
     }
 
     #[test]

@@ -190,7 +190,7 @@ fn one_at_a_time_and_the_stream_says_so() {
     };
     let me = std::process::id();
     let idle = json!({"waiting": false, "pid": null});
-    assert_eq!(news(&mut f, &mut bar), [idle.clone()], "part of the full state");
+    assert_eq!(news(&mut f, &mut bar), std::slice::from_ref(&idle), "part of the full state");
 
     wait(&mut f, &mut editor);
     assert_eq!(news(&mut f, &mut bar), [json!({"waiting": true, "pid": me})]);

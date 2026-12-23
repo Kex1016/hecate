@@ -27,12 +27,13 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{column, container};
 use iced::{Color, Element, Event, Length, Padding, Point, Rectangle, Size, mouse, window};
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroizing;
 
 use crate::draw::{self, Renderer};
 use crate::edit::{self, Edit, Filter};
 use crate::fonts;
 use crate::text::{Seg, caption, cells, draw_segs};
-use crate::tokens::{CH, DISABLED, Ink, LINE, Role, alpha};
+use crate::tokens::{CH, DISABLED, Ink, Role, alpha};
 
 const BULLET: &str = "•";
 /// Extra space after each bullet of a secret (`letter-spacing: 2px`).
@@ -56,7 +57,9 @@ type OnInput<'a, M> = Box<dyn Fn(String) -> M + 'a>;
 
 /// A text field. See the module docs.
 pub struct TextInput<'a, M> {
-    value: String,
+    /// Wiped when it is dropped, as is every copy made on the way to `on_input`: it may be a
+    /// password. The string `on_input` gets is the app's to wipe.
+    value: Zeroizing<String>,
     placeholder: String,
     on_input: Option<OnInput<'a, M>>,
     on_submit: Option<M>,
@@ -70,6 +73,7 @@ pub struct TextInput<'a, M> {
     bad: bool,
     forced_focus: bool,
     look: Look,
+    role: Role,
     width: Length,
 }
 
@@ -80,7 +84,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
     /// A bare one-line field showing `value`.
     pub fn new(value: &str) -> Self {
         Self {
-            value: value.to_string(),
+            value: Zeroizing::new(value.to_string()),
             placeholder: String::new(),
             on_input: None,
             on_submit: None,
@@ -94,6 +98,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
             bad: false,
             forced_focus: false,
             look: Look::Bare,
+            role: Role::Body,
             width: Length::Fill,
         }
     }
@@ -125,6 +130,15 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
         if let Look::Prompt { min_cells, .. } = &mut self.look {
             *min_cells = n;
         }
+        self
+    }
+
+    /// The big prompt's field (the launcher's): 32px, bare, and no focus outline, since its big
+    /// block caret already says where the keys go. Its prompt goes before it, as
+    /// `rich_role(Role::Nav, ..)`.
+    pub fn big(mut self) -> Self {
+        self.look = Look::Bare;
+        self.role = Role::Nav;
         self
     }
 
@@ -168,7 +182,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
         self
     }
 
-    /// Shows bullets in iris instead of the value.
+    /// Shows bullets in iris instead of the value, and of what an input method is composing.
     pub fn secret(mut self) -> Self {
         self.secret = true;
         self
@@ -245,8 +259,22 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
         }
     }
 
+    /// 1ch of the field's text.
+    fn ch(&self) -> f32 {
+        self.role.ch()
+    }
+
+    /// The height of a row of the field's text.
+    fn line(&self) -> f32 {
+        self.role.line_box()
+    }
+
     fn cell_width(&self) -> f32 {
-        if self.secret { CH + SECRET_TRACK } else { CH }
+        if self.secret {
+            self.ch() + SECRET_TRACK
+        } else {
+            self.ch()
+        }
     }
 
     /// Where the text area is inside the field's bounds.
@@ -263,7 +291,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
 
     fn cols(&self, text: Rectangle) -> usize {
         if self.multiline() {
-            ((text.width / CH).floor() as usize).max(1)
+            ((text.width / self.ch()).floor() as usize).max(1)
         } else {
             0
         }
@@ -280,7 +308,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
 
     fn offset_for(&self, state: &State, text: Rectangle, point: Point) -> usize {
         let rows = edit::rows(&self.value, self.cols(text));
-        let line = ((point.y - text.y) / LINE).floor().max(0.) as usize + state.scroll_rows;
+        let line = ((point.y - text.y) / self.line()).floor().max(0.) as usize + state.scroll_rows;
         let row = rows[line.min(rows.len() - 1)].clone();
         let origin = self.origin_x(state, text, &row);
         let col = ((point.x - origin) / self.cell_width()).round().max(0.) as usize;
@@ -300,7 +328,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
     fn origin_x(&self, state: &State, text: Rectangle, row: &Range<usize>) -> f32 {
         let width = self.x_cells(row, row.end) as f32 * self.cell_width();
         if self.right && width < text.width && !self.multiline() {
-            text.x + text.width - width - CH
+            text.x + text.width - width - self.ch()
         } else {
             text.x - state.scroll_x
         }
@@ -311,7 +339,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
         let rows = edit::rows(&self.value, self.cols(text));
         let r = edit::row_of(&rows, state.edit.cursor);
         if self.multiline() {
-            let visible = ((text.height / LINE).floor() as usize).max(1);
+            let visible = ((text.height / self.line()).floor() as usize).max(1);
             if r < state.scroll_rows {
                 state.scroll_rows = r;
             } else if r >= state.scroll_rows + visible {
@@ -345,7 +373,7 @@ pub struct State {
     scroll_x: f32,
     scroll_rows: usize,
     dragging: bool,
-    preedit: Option<(String, Option<Range<usize>>)>,
+    preedit: Option<(Zeroizing<String>, Option<Range<usize>>)>,
     last_value_len: usize,
 }
 
@@ -416,12 +444,12 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
         let p = self.padding();
         let height = match &self.look {
-            Look::Bare => LINE,
-            Look::Prompt { .. } => (LINE + p.top + p.bottom).max(24.),
-            Look::Boxed => LINE + 10.,
-            Look::Area { rows } => (*rows as f32 * LINE + p.top + p.bottom).max(120.),
+            Look::Bare => self.line(),
+            Look::Prompt { .. } => (self.line() + p.top + p.bottom).max(24.),
+            Look::Boxed => self.line() + 10.,
+            Look::Area { rows } => (*rows as f32 * self.line() + p.top + p.bottom).max(120.),
         };
-        let natural = Size::new(self.prefix_width() + CH * 24., height);
+        let natural = Size::new(self.prefix_width() + self.ch() * 24., height);
         let size = limits
             .height(Length::Fixed(height))
             .resolve(self.width, Length::Fixed(height), natural);
@@ -448,6 +476,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         shell: &mut Shell<'_, M>,
         _: &Rectangle,
     ) {
+        crate::held::watch(event);
         let state = tree.state.downcast_mut::<State>();
         state.last_value_len = self.value.len();
         state.edit.clamp(&self.value);
@@ -493,10 +522,10 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 if cursor.is_over(bounds) {
                     let dy = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => *y,
-                        mouse::ScrollDelta::Pixels { y, .. } => *y / LINE,
+                        mouse::ScrollDelta::Pixels { y, .. } => *y / self.line(),
                     };
                     let rows = edit::rows(&self.value, self.cols(text)).len();
-                    let visible = ((text.height / LINE).floor() as usize).max(1);
+                    let visible = ((text.height / self.line()).floor() as usize).max(1);
                     let max = rows.saturating_sub(visible);
                     let next = (state.scroll_rows as f32 - dy.signum()).clamp(0., max as f32);
                     if next as usize != state.scroll_rows {
@@ -600,7 +629,9 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         if self.multiline() && self.editable() {
                             changed = edit::replace(&mut value, e, "\n", self.filter, self.max_len, true);
                         } else if let Some(m) = &self.on_submit {
-                            shell.publish(m.clone());
+                            if crate::held::fresh(key) {
+                                shell.publish(m.clone());
+                            }
                         } else {
                             handled = false;
                         }
@@ -620,7 +651,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                             }
                         }
                         "v" if self.editable() => {
-                            if let Some(pasted) = clipboard.read(Kind::Standard) {
+                            if let Some(pasted) = clipboard.read(Kind::Standard).map(Zeroizing::new) {
                                 changed = edit::replace(
                                     &mut value,
                                     e,
@@ -658,7 +689,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         state.preedit = if content.is_empty() {
                             None
                         } else {
-                            Some((content.clone(), selection.clone()))
+                            Some((Zeroizing::new(content.clone()), selection.clone()))
                         };
                     }
                     input_method::Event::Commit(committed) => {
@@ -684,9 +715,9 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                     let r = edit::row_of(&rows, state.edit.cursor);
                     let x = self.origin_x(state, text, &rows[r])
                         + self.x_cells(&rows[r], state.edit.cursor) as f32 * self.cell_width();
-                    let y = text.y + (r as f32 - state.scroll_rows as f32) * LINE;
+                    let y = text.y + (r as f32 - state.scroll_rows as f32) * self.line();
                     shell.request_input_method(&InputMethod::<&str>::Enabled {
-                        cursor: Rectangle::new(Point::new(x, y), Size::new(CH, LINE)),
+                        cursor: Rectangle::new(Point::new(x, y), Size::new(self.ch(), self.line())),
                         purpose: if self.secret {
                             input_method::Purpose::Secure
                         } else {
@@ -700,17 +731,12 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
             _ => {}
         }
         if changed {
-            let mut probe = Self::new(&value);
-            probe.look = self.look.clone();
-            probe.secret = self.secret;
-            probe.right = self.right;
-            probe.value = value.clone();
-            probe.follow(state, text);
             // The next event of this batch builds on it: a busy app gets several keys before
             // its next `view`, and each one starting from the old value kept only the last.
             self.value.clone_from(&value);
+            self.follow(state, text);
             if let Some(f) = &self.on_input {
-                shell.publish(f(value));
+                shell.publish(f(std::mem::take(&mut *value)));
             }
             shell.request_redraw();
         } else if moved {
@@ -799,6 +825,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         };
         let color = fade(value_ink.color());
         let cw = self.cell_width();
+        let size = self.role.size();
         let clip = Rectangle {
             x: text.x,
             y: text.y,
@@ -812,12 +839,12 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                     &self.placeholder,
                     Point::new(text.x, text.y),
                     fonts::MONO,
-                    16.,
+                    size,
                     fade(Ink::Muted.color()),
                     clip,
                 );
                 if focused && !self.read_only {
-                    caret(renderer, Point::new(text.x, text.y), CH, None);
+                    caret(renderer, self.role, Point::new(text.x, text.y), self.ch(), None);
                 }
                 return;
             }
@@ -825,7 +852,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
             let sel = state.edit.selection();
             let cursor_row = edit::row_of(&rows, state.edit.cursor);
             for (i, row) in rows.iter().enumerate().skip(state.scroll_rows) {
-                let y = text.y + (i - state.scroll_rows) as f32 * LINE;
+                let y = text.y + (i - state.scroll_rows) as f32 * self.line();
                 if y > text.y + text.height {
                     break;
                 }
@@ -835,10 +862,13 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 if focused && !sel.is_empty() && sel.start <= row.end && sel.end >= row.start {
                     let a = sel.start.max(row.start);
                     let b = sel.end.min(row.end);
-                    let extra = if sel.end > row.end { CH } else { 0. };
+                    let extra = if sel.end > row.end { self.ch() } else { 0. };
                     draw::rect(
                         renderer,
-                        Rectangle::new(Point::new(x_of(a), y), Size::new(x_of(b) - x_of(a) + extra, LINE)),
+                        Rectangle::new(
+                            Point::new(x_of(a), y),
+                            Size::new(x_of(b) - x_of(a) + extra, self.line()),
+                        ),
                         Ink::HighlightMed,
                     );
                 }
@@ -852,7 +882,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                                 BULLET,
                                 Point::new(x + k as f32 * cw, y),
                                 fonts::MONO,
-                                16.,
+                                size,
                                 color,
                                 clip,
                             );
@@ -863,7 +893,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                             &self.value[from..to],
                             Point::new(x, y),
                             fonts::MONO,
-                            16.,
+                            size,
                             color,
                             clip,
                         );
@@ -871,18 +901,26 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 };
                 if preedit_here {
                     let (pre, pre_sel) = state.preedit.as_ref().unwrap();
+                    let shown = |s: &str| {
+                        if self.secret {
+                            BULLET.repeat(s.chars().count())
+                        } else {
+                            s.to_string()
+                        }
+                    };
+                    let caret_at = pre_sel
+                        .as_ref()
+                        .map(|r| shown(&pre[..edit::floor_boundary(pre, r.start)]));
+                    let pre = &shown(pre);
                     let c = state.edit.cursor;
                     shown_row(row.start, c, ox, renderer);
                     let px = x_of(c);
-                    let pw = crate::text::cells(pre) as f32 * CH;
-                    draw::line(renderer, pre, Point::new(px, y), fonts::MONO, 16., color, clip);
-                    draw::hline(renderer, px, y + LINE - 2., pw, color);
+                    let pw = crate::text::cells(pre) as f32 * self.ch();
+                    draw::line(renderer, pre, Point::new(px, y), fonts::MONO, size, color, clip);
+                    draw::hline(renderer, px, y + self.line() - 2., pw, color);
                     shown_row(c, row.end, px + pw, renderer);
-                    let caret_at = pre_sel
-                        .as_ref()
-                        .map(|r| crate::text::cells(&pre[..r.start.min(pre.len())]) as f32 * CH)
-                        .unwrap_or(pw);
-                    caret(renderer, Point::new(px + caret_at, y), CH, None);
+                    let caret_at = caret_at.map_or(pw, |s| crate::text::cells(&s) as f32 * self.ch());
+                    caret(renderer, self.role, Point::new(px + caret_at, y), self.ch(), None);
                 } else {
                     shown_row(row.start, row.end, ox, renderer);
                     if focused && !self.read_only && i == cursor_row && sel.is_empty() {
@@ -898,15 +936,15 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         let w = under
                             .as_deref()
                             .filter(|_| !self.secret)
-                            .map(|g| edit::grapheme_cells(g) as f32 * CH)
-                            .unwrap_or(CH);
-                        caret(renderer, Point::new(x_of(c), y), w, under.as_deref());
+                            .map(|g| edit::grapheme_cells(g) as f32 * self.ch())
+                            .unwrap_or(self.ch());
+                        caret(renderer, self.role, Point::new(x_of(c), y), w, under.as_deref());
                     }
                 }
             }
         });
 
-        if focused {
+        if focused && self.role != Role::Nav {
             draw::focus_ring(renderer, bounds);
         }
     }
@@ -920,9 +958,20 @@ fn fade_seg(s: &Seg, disabled: bool) -> Seg {
     s
 }
 
-/// The block caret, with the glyph under it knocked out in base.
-fn caret(renderer: &mut Renderer, at: Point, width: f32, under: Option<&str>) {
-    draw::rect(renderer, Rectangle::new(at, Size::new(width, LINE)), Ink::Text);
+/// The block caret, with the glyph under it knocked out in base: as tall as the line, or as the
+/// glyph's own cell in a big field, whose line has room to spare.
+fn caret(renderer: &mut Renderer, role: Role, at: Point, width: f32, under: Option<&str>) {
+    let (line, size) = (role.line_box(), role.size());
+    let (y, height) = if role == Role::Nav {
+        (at.y + ((line - size) / 2.).floor(), size)
+    } else {
+        (at.y, line)
+    };
+    draw::rect(
+        renderer,
+        Rectangle::new(Point::new(at.x, y), Size::new(width, height)),
+        Ink::Text,
+    );
     if let Some(g) = under
         && g.graphemes(true).all(|g| g != "\n")
     {
@@ -931,7 +980,7 @@ fn caret(renderer: &mut Renderer, at: Point, width: f32, under: Option<&str>) {
             g,
             at,
             fonts::MONO,
-            16.,
+            role.size(),
             Ink::Base.color(),
             Rectangle::INFINITE,
         );
@@ -1013,8 +1062,7 @@ pub fn area_with_meta<'a, M: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::keyboard::key::{NativeCode, Physical};
-    use iced::keyboard::{Location, Modifiers};
+    use crate::testing::{Ui, freed_with, named, press, redraw, typed};
 
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {
@@ -1022,47 +1070,19 @@ mod tests {
         Submit,
     }
 
-    fn press(key: Key, text: Option<&str>) -> Event {
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            modified_key: key.clone(),
-            key,
-            physical_key: Physical::Unidentified(NativeCode::Unidentified),
-            location: Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: text.map(Into::into),
-            repeat: false,
-        })
+    /// `field`, focused.
+    fn focused<'a>(field: TextInput<'a, Msg>) -> Ui<'a, Msg> {
+        let mut ui = Ui::new(field.id("field"));
+        ui.focus("field");
+        ui
     }
 
-    /// Events the runtime hands over in one batch, to the same widget (no `view` in between).
-    fn batch(field: &mut TextInput<'_, Msg>, events: &[Event]) -> Vec<Msg> {
-        let renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(
-            iced::Font::default(),
-            iced::Pixels(16.),
-        ));
-        let mut tree = Tree::new(&*field as &dyn Widget<Msg, iced::Theme, Renderer>);
-        tree.state.downcast_mut::<State>().focused = true;
-        let node = field.layout(
-            &mut tree,
-            &renderer,
-            &layout::Limits::new(Size::ZERO, Size::new(400., 100.)),
-        );
-        let mut messages = vec![];
-        let mut shell = Shell::new(&mut messages);
-        let mut clipboard = iced::advanced::clipboard::Null;
-        for event in events {
-            field.update(
-                &mut tree,
-                event,
-                Layout::new(&node),
-                mouse::Cursor::Unavailable,
-                &renderer,
-                &mut clipboard,
-                &mut shell,
-                &Rectangle::with_size(Size::new(400., 100.)),
-            );
-        }
-        messages
+    fn cursor(ui: &Ui<'_, Msg>) -> usize {
+        ui.tree.state.downcast_ref::<State>().edit.cursor
+    }
+
+    fn ime(event: input_method::Event) -> Event {
+        Event::InputMethod(event)
     }
 
     /// A busy app gets several keys at once: each builds on the one before, as iced's own
@@ -1070,19 +1090,116 @@ mod tests {
     /// and the polkit dialog sent "g" for "wrong" under TCG).
     #[test]
     fn keys_in_one_batch_all_type() {
-        let mut field = TextInput::new("")
-            .on_input(Msg::Input)
-            .on_submit(Msg::Submit)
-            .secret();
-        let mut events: Vec<Event> = "wrong"
-            .chars()
-            .map(|c| press(Key::Character(c.to_string().into()), Some(&c.to_string())))
-            .collect();
-        events.push(press(Key::Named(Named::Backspace), None));
-        events.push(press(Key::Named(Named::Enter), None));
-        let messages = batch(&mut field, &events);
+        let mut ui = focused(
+            TextInput::new("")
+                .on_input(Msg::Input)
+                .on_submit(Msg::Submit)
+                .secret(),
+        );
+        let mut events: Vec<Event> = "wrong".chars().map(typed).collect();
+        events.extend([named(Named::Backspace), named(Named::Enter)]);
+        let messages = ui.send(&events);
         let typed: Vec<&Msg> = messages.iter().filter(|m| matches!(m, Msg::Input(_))).collect();
         assert_eq!(typed.last(), Some(&&Msg::Input("wron".into())), "{messages:?}");
         assert_eq!(messages.last(), Some(&Msg::Submit));
+    }
+
+    /// fcitx5 commits 你好, clears its preedit and the window redraws, all before the app's next
+    /// `view`. The caret was clamped to the old, empty value on the way and drawn before 你.
+    #[test]
+    fn the_caret_follows_an_ime_commit() {
+        let mut ui = focused(TextInput::new("").on_input(Msg::Input));
+        ui.send(&[
+            ime(input_method::Event::Opened),
+            ime(input_method::Event::Preedit("ni hao".into(), Some(6..6))),
+        ]);
+        let messages = ui.send(&[
+            ime(input_method::Event::Commit("你好".into())),
+            ime(input_method::Event::Preedit(String::new(), None)),
+            redraw(),
+        ]);
+        assert_eq!(messages, [Msg::Input("你好".into())]);
+        assert_eq!(cursor(&ui), "你好".len());
+        ui.view(TextInput::new("你好").id("field").on_input(Msg::Input));
+        ui.send(&[redraw()]);
+        assert_eq!(cursor(&ui), "你好".len());
+        assert_eq!(ui.send(&[typed('x')]), [Msg::Input("你好x".into())]);
+    }
+
+    /// The input method is told the caret's own cell, not the whole field: its candidates go
+    /// beside that.
+    #[test]
+    fn the_input_method_gets_the_carets_cell() {
+        let mut ui = focused(TextInput::new("你好x").on_input(Msg::Input).boxed());
+        ui.send(&[named(Named::End), redraw()]);
+        // 9px in, after two wide glyphs and a narrow one
+        assert_eq!(
+            ui.ime,
+            Some(Rectangle::new(Point::new(9. + 5. * CH, 5.), Size::new(CH, 18.)))
+        );
+    }
+
+    /// What a password field is given, typed into and hands on, over several views: no buffer goes
+    /// back to the allocator with the password still in it.
+    #[test]
+    fn a_secret_leaves_no_copies_in_freed_memory() {
+        let field = |value: &str| {
+            TextInput::new(value)
+                .id("field")
+                .on_input(Zeroizing::new)
+                .secret()
+        };
+        let paste = Event::Keyboard(match press(Key::Character("v".into()), None) {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                location,
+                ..
+            }) => keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                location,
+                modifiers: keyboard::Modifiers::CTRL,
+                text: None,
+                repeat: false,
+            },
+            _ => unreachable!(),
+        });
+        let mut ui = Ui::new(field(""));
+        ui.focus("field");
+        ui.copied(" battery staple hunter2");
+        let (copies, value) = freed_with("hunt", || {
+            let mut value = Zeroizing::new(String::new());
+            for batch in [
+                "hunter".chars().map(typed).collect::<Vec<_>>(),
+                vec![typed('2'), named(Named::Backspace), redraw()],
+                vec![paste, named(Named::Home), typed('x'), redraw()],
+                vec![named(Named::Backspace)],
+            ] {
+                if let Some(last) = ui.send(&batch).pop() {
+                    value = last;
+                }
+                ui.view(field(&value));
+            }
+            ui.view(field(""));
+            value
+        });
+        assert_eq!(*value, "hunter battery staple hunter2");
+        assert_eq!(copies, 0);
+
+        let (copies, ()) = freed_with("hunt", || drop(String::from("hunter2")));
+        assert_eq!(copies, 1, "the count sees a plain copy");
+    }
+
+    #[test]
+    fn the_big_field_counts_in_big_cells() {
+        let mut ui = focused(TextInput::new("ab").on_input(Msg::Input).big());
+        ui.send(&[named(Named::End), redraw()]);
+        assert_eq!(
+            ui.ime,
+            Some(Rectangle::new(Point::new(32., 0.), Size::new(16., 37.)))
+        );
     }
 }

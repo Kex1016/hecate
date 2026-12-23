@@ -26,6 +26,7 @@ keymap = [
     { on = "<PageDown>", run = "arrow 100%", desc = "Move down a page" },
     { on = "<Home>", run = "arrow top", desc = "To the first row" },
     { on = "<End>", run = "arrow bottom", desc = "To the last row" },
+    { on = [ "g", "g" ], run = "arrow top", desc = "To the first row" },
     { on = "G", run = "arrow bottom", desc = "To the last row" },
     { on = "l", run = "open", desc = "Open the unit" },
     { on = "<Right>", run = "open", desc = "Open the unit" },
@@ -59,7 +60,7 @@ keymap = [
 
     # The overview and the game overlay
     { on = "b", run = "boxes", desc = "Hide or show a box" },
-    { on = "g", run = "overlay", desc = "Show the game overlay" },
+    { on = "v", run = "overlay", desc = "Show the game overlay" },
 
     { on = "~", run = "help", desc = "Open the help" },
     { on = "<F1>", run = "help", desc = "Open the help" },
