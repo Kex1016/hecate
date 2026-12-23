@@ -55,17 +55,26 @@ impl XdgShellHandler for State {
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
         };
-        let refusal = match self.popup_grab_verdict(popup.wl_surface(), serial) {
-            PopupGrabVerdict::Grant => None,
-            PopupGrabVerdict::Refuse(why) => Some(why),
+        // A layer surface's popup joins its parent's popups at its first commit, and dismissing
+        // it before then tells nobody: the client would keep it up with nothing to close it.
+        let tracked = PopupManager::popups_for_surface(&root).any(|(p, _)| p == popup);
+        // Before anything is done about the grab another menu may have: that one stays.
+        match self.popup_grab_verdict(popup.wl_surface(), serial) {
+            PopupGrabVerdict::Grant => {}
+            PopupGrabVerdict::Refuse(why) => {
+                tracing::debug!("refusing a popup grab: {why}");
+                if tracked {
+                    let _ = PopupManager::dismiss_popup(&root, &popup);
+                } else {
+                    surface.send_popup_done();
+                }
+                return;
+            }
             PopupGrabVerdict::ShowOnly => {
                 tracing::debug!("a popup grab with a stale serial: the popup is shown without it");
                 return;
             }
-        };
-        // A layer surface's popup joins its parent's popups at its first commit, and dismissing
-        // it before then tells nobody: the client would keep it up with nothing to close it.
-        let tracked = PopupManager::popups_for_surface(&root).any(|(p, _)| p == popup);
+        }
         let refuse = |mut grab: PopupGrab<Self>| {
             grab.ungrab(PopupUngrabStrategy::All);
             if !tracked {
@@ -95,11 +104,6 @@ impl XdgShellHandler for State {
                 return;
             }
         };
-        if let Some(why) = refusal {
-            tracing::debug!("refusing a popup grab: {why}");
-            refuse(grab);
-            return;
-        }
         let keyboard = seat.get_keyboard().unwrap();
         let pointer = seat.get_pointer().unwrap();
         let can_focus = self
@@ -422,8 +426,8 @@ impl State {
         root
     }
 
-    /// A finger goes down on `surface`: outside the grabbing popups' client it dismisses them,
-    /// as a click does (smithay's popup grab only sees the pointer).
+    /// A finger or a pen goes down on `surface`: outside the grabbing popups' client it dismisses
+    /// them, as a click does (smithay's popup grab only sees the pointer).
     pub(crate) fn popup_grab_on_touch(&mut self, surface: Option<&WlSurface>) {
         use smithay::reexports::wayland_server::Resource;
         let Some(grab) = self.hecate.popup_grab.as_ref().filter(|g| !g.has_ended()) else {

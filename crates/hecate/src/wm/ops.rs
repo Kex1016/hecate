@@ -184,6 +184,9 @@ impl State {
             .rev()
             .find_map(|r| r.size.map(|[w, h]| Size::from((w, h))))
             .or_else(|| {
+                if toplevel.parent().is_some() {
+                    return None;
+                }
                 let place = self.remembered_place(window, output.as_ref()?)?;
                 Some(place.size)
             });
@@ -275,7 +278,9 @@ impl State {
             placed = true;
             let pr = self.hecate.wm.window_rect(&pw);
             clamp_into(area, Rectangle::new(centered(pr, size), size))
-        } else if let Some(place) = self.remembered_place(&window, &output) {
+        } else if window.toplevel().is_none_or(|t| t.parent().is_none())
+            && let Some(place) = self.remembered_place(&window, &output)
+        {
             placed = true;
             clamp_into(area, Rectangle::new(place.loc, size))
         } else {
@@ -426,8 +431,12 @@ impl State {
         // The grab ended and the client caught up: drop the anchors.
         let pending = window.toplevel_surface().with_pending_state(|s| s.size);
         if !d.resizing && (pending.is_none() || pending == Some(new_size)) {
-            d.resize_edge = None;
+            let resized = d.resize_edge.take().is_some();
             d.resize_initial = None;
+            drop(d);
+            if resized {
+                self.remember_place(window);
+            }
         }
     }
 
@@ -470,6 +479,14 @@ impl State {
         }
         #[allow(clippy::disallowed_methods)]
         keyboard.set_focus(self, target, serial);
+        // The keyboard went to another client than the one pressed last. A press that moves it
+        // is noted after this, so something else did (a bind, a window that opened or closed),
+        // and the old press must not win it back with a popup grab.
+        let client = |s: &Option<WlSurface>| s.as_ref().and_then(|s| s.client()).map(|c| c.id());
+        let now = client(&keyboard.current_focus());
+        if now != client(&current) && self.hecate.last_press.as_ref().map(|p| &p.client) != now.as_ref() {
+            self.hecate.last_press = None;
+        }
     }
 
     /// Focus a window (raising per config). Doesn't switch workspaces.

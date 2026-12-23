@@ -8,7 +8,9 @@
 //! mean. A View or Menu press alone is held back until its partner comes, it is released, or
 //! 100 ms pass, and only then passed on ([`Out::Pass`]), so the kit never acts on a press that
 //! turns out to be half of the shell button. Everything the shell button and its chords used,
-//! releases included, is swallowed.
+//! releases included, is swallowed. A press that was passed on always gets its release passed on
+//! too, whatever happened in between: a button left down would act on its own later (a held A
+//! still filling its ring).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -320,6 +322,20 @@ struct PadState {
     shell: Option<Shell>,
     /// Releases to swallow: the shell button's and its chords' buttons, after it ended.
     swallow: BTreeSet<Button>,
+    /// Presses passed on whose release is still to come.
+    passed: BTreeSet<Button>,
+}
+
+impl PadState {
+    /// Pass a press on, remembering that its release must follow.
+    fn pass(&mut self, pad: u32, button: Button) -> Out {
+        self.passed.insert(button);
+        Out::Pass(PadEvent {
+            pad,
+            button,
+            pressed: true,
+        })
+    }
 }
 
 /// The recognizer, one state per pad.
@@ -349,6 +365,16 @@ impl ShellButton {
     /// grab would stay down for the game (the shell button's second release above all).
     pub fn any_down(&self) -> bool {
         self.pads.values().any(|p| !p.down.is_empty())
+    }
+
+    /// Whether the shell button is down on this pad.
+    pub fn active_on(&self, pad: u32) -> bool {
+        self.pads.get(&pad).is_some_and(|p| p.shell.is_some())
+    }
+
+    /// The lone View or Menu press on this pad still waiting for its partner.
+    pub fn pending(&self, pad: u32) -> Option<Button> {
+        self.pads.get(&pad).and_then(|p| p.pending).map(|(b, _)| b)
     }
 
     /// Forget a pad (unplugged): nothing it started fires later.
@@ -390,11 +416,7 @@ impl ShellButton {
                 && now >= t + PAIR
             {
                 p.pending = None;
-                out.push(Out::Pass(PadEvent {
-                    pad,
-                    button: b,
-                    pressed: true,
-                }));
+                out.push(p.pass(pad, b));
             }
             if let Some(s) = &mut p.shell
                 && let Some(t) = s.since
@@ -430,6 +452,17 @@ impl ShellButton {
         let pad = ev.pad;
 
         if !ev.pressed && p.swallow.remove(&ev.button) {
+            return out;
+        }
+        // Whoever got the press gets the release, the shell button down or not.
+        if !ev.pressed && p.passed.remove(&ev.button) {
+            if p.shell.as_ref().is_some_and(|s| s.held) && ev.button.is_direction() {
+                out.push(Out::HoldMove {
+                    pad,
+                    dir: Dir::of(&p.down),
+                });
+            }
+            out.push(Out::Pass(ev));
             return out;
         }
 
@@ -487,12 +520,11 @@ impl ShellButton {
                 return out;
             }
             p.pending = None;
-            out.push(Out::Pass(PadEvent {
-                pad,
-                button: b,
-                pressed: true,
-            }));
+            out.push(p.pass(pad, b));
             // then this event, as below
+            if !ev.pressed {
+                p.passed.remove(&ev.button);
+            }
         }
 
         if ev.pressed && which.part(ev.button) {
@@ -514,7 +546,11 @@ impl ShellButton {
                 }
             }
         }
-        out.push(Out::Pass(ev));
+        out.push(if ev.pressed {
+            p.pass(pad, ev.button)
+        } else {
+            Out::Pass(ev)
+        });
         out
     }
 }

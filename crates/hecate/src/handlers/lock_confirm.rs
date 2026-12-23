@@ -68,6 +68,7 @@ impl Hecate {
 
     /// `output` was redrawn. `on_its_way`: the frame reaches the screen at its next vblank;
     /// otherwise there is none to wait for (nothing changed, or the output has no vblank).
+    /// Not called for a frame that failed: the desktop may still be up.
     pub(crate) fn lock_frame_drawn(&mut self, output: &Output, on_its_way: bool) {
         let Some(p) = &mut self.pending_lock else {
             return;
@@ -102,6 +103,11 @@ impl Hecate {
         {
             locker.lock();
         }
+    }
+
+    /// The session is locked and the desktop is off every screen: what `locked` told the client.
+    pub(crate) fn lock_confirmed(&self) -> bool {
+        self.wm.is_locked() && self.pending_lock.is_none()
     }
 
     fn drop_pending_lock(&mut self) -> Option<SessionLocker> {

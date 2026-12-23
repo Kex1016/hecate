@@ -158,13 +158,16 @@ dim = 0.35                     # opacity of windows the typed filter leaves out
 strip = true                   # the workspace strip above the grid
 
 [keyboard]
-layout = "us"
+layout = "us"                  # "us,de" for two; switch_keyboard_layout goes through them
+layout_scope = "global"        # "window": each window keeps its own layout. A new one starts on
+                               # the first; the launcher and the lock screen share one of theirs
 repeat_rate = 25
 repeat_delay = 600
-numlock = true
+numlock = true                 # set at login and when this line changes, not on every reload
 
-[input."*"]
+[input."*"]                    # what no section sets is the device's own default
 accel_profile = "flat"
+scroll_factor = 1.0            # 2.0 scrolls twice as far
 
 [input."type:touchpad"]
 tap = true

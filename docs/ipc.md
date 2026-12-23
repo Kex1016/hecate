@@ -315,8 +315,9 @@ closed: `{"OverviewChanged": {"open": true}}`. It has no initial state; the
 overview is closed when a stream starts unless one of these says otherwise.
 
 `LockChanged` says the session lock (ext-session-lock) came on or went,
-whoever holds it: `{"LockChanged": {"locked": true}}`. It is part of the full
-state a stream starts with. A lock whose client died keeps the session
+whoever holds it: `{"LockChanged": {"locked": true}}`. `true` comes once the
+desktop is off every screen, a frame or two after input is locked, so it is safe
+to sleep on. It is part of the full state a stream starts with. A lock whose client died keeps the session
 locked, and so `locked` stays true until a new locker unlocks it. Shells hide
 what must not show through the lock screen on it.
 

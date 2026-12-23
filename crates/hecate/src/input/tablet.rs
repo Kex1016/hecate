@@ -179,6 +179,7 @@ impl State {
         match event.tip_state() {
             TabletToolTipState::Down => {
                 let under = self.contents_under(pos).surface;
+                self.popup_grab_on_touch(under.as_ref().map(|(s, _)| s));
                 self.note_press(under.as_ref().map(|(s, _)| s), serial);
                 t.down(
                     self,

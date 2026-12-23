@@ -5,6 +5,7 @@ pub mod chord;
 pub mod corners;
 pub mod gestures;
 pub mod grabs;
+pub mod keyboard;
 pub mod menu;
 pub mod pointer_lock;
 pub mod shortcuts;
@@ -21,7 +22,7 @@ use smithay::backend::input::{
     TabletToolButtonEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
 };
 use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
-use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::keyboard::FilterResult;
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -30,7 +31,7 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 use smithay::wayland::shell::wlr_layer::Layer;
 
-use crate::config::action::{Action, LayoutRef};
+use crate::config::action::Action;
 use crate::config::binds::{BindValue, MouseContext};
 use crate::config::keys::{Modifiers, Trigger};
 use crate::state::State;
@@ -352,6 +353,8 @@ impl State {
         state: KeyState,
         time: smithay::backend::input::InputTime,
     ) {
+        // The focus may have moved since the last turn of the event loop.
+        self.sync_layout();
         let serial = SERIAL_COUNTER.next_serial();
         let pressed = state == KeyState::Pressed;
         let raw_code = keycode.raw();
@@ -382,7 +385,8 @@ impl State {
         } else {
             None
         };
-        let release_combo = if locked || !self.pointer_constraint_active() {
+        let held = self.pointer_constraint_active() || self.pointer_held_by_warps().is_some();
+        let release_combo = if locked || !held {
             None
         } else {
             self.release_pointer_lock_combo()
@@ -948,7 +952,13 @@ impl State {
     /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
     fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
         let pointer = self.hecate.seat.get_pointer().unwrap();
-        if !self.hecate.wm.is_locked() && !pointer.is_grabbed() {
+        if !self.hecate.wm.is_locked()
+            && !pointer.is_grabbed()
+            // The overview drags without a grab, and an absolute device moves on inside a
+            // pointer lock.
+            && self.hecate.overview.drag.is_none()
+            && !self.pointer_constraint_active()
+        {
             self.corner_motion(at, push);
         }
     }
@@ -1240,6 +1250,18 @@ impl State {
         }
     }
 
+    /// How much further than it says `device` scrolls (`scroll_factor` in its settings).
+    fn scroll_factor<D: Device>(&self, device: &D, source: AxisSource) -> f64 {
+        let kind = crate::config::DeviceKind {
+            // Only touchpads scroll with fingers.
+            touchpad: source == AxisSource::Finger,
+            pointer: true,
+            ..Default::default()
+        };
+        let settings = self.hecate.config.input_for(&device.name(), kind);
+        settings.scroll_factor.unwrap_or(1.)
+    }
+
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
         let source = event.source();
         let h = event
@@ -1279,17 +1301,18 @@ impl State {
             }
         }
 
+        let factor = self.scroll_factor(&event.device(), source);
         let mut frame = AxisFrame::new(event.time()).source(source);
         if h != 0. {
-            frame = frame.value(Axis::Horizontal, h);
+            frame = frame.value(Axis::Horizontal, h * factor);
             if let Some(d) = event.amount_v120(Axis::Horizontal) {
-                frame = frame.v120(Axis::Horizontal, d as i32);
+                frame = frame.v120(Axis::Horizontal, (d * factor).round() as i32);
             }
         }
         if v != 0. {
-            frame = frame.value(Axis::Vertical, v);
+            frame = frame.value(Axis::Vertical, v * factor);
             if let Some(d) = event.amount_v120(Axis::Vertical) {
-                frame = frame.v120(Axis::Vertical, d as i32);
+                frame = frame.v120(Axis::Vertical, (d * factor).round() as i32);
             }
         }
         if source == AxisSource::Finger {
@@ -1303,44 +1326,6 @@ impl State {
         let pointer = self.hecate.seat.get_pointer().unwrap();
         pointer.axis(self, frame);
         pointer.frame(self);
-    }
-
-    pub fn apply_keyboard_config(&mut self) {
-        let kb = self.hecate.config.keyboard.clone();
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        let xkb = XkbConfig {
-            rules: &kb.rules,
-            model: &kb.model,
-            layout: &kb.layout,
-            variant: &kb.variant,
-            options: if kb.options.is_empty() {
-                None
-            } else {
-                Some(kb.options.clone())
-            },
-        };
-        if let Err(err) = keyboard.set_xkb_config(self, xkb) {
-            tracing::warn!("error applying keymap: {err:?}");
-        }
-        keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
-    }
-
-    pub fn switch_layout(&mut self, r: LayoutRef) {
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        keyboard.with_xkb_state(self, |mut ctx| match &r {
-            LayoutRef::Named(n) if n == "next" => ctx.cycle_next_layout(),
-            LayoutRef::Named(n) if n == "prev" => ctx.cycle_prev_layout(),
-            LayoutRef::Index(i) => ctx.set_layout(smithay::input::keyboard::Layout(*i)),
-            LayoutRef::Named(name) => {
-                let found = {
-                    let xkb = ctx.xkb().lock().unwrap();
-                    xkb.layouts().find(|l| xkb.layout_name(*l) == name)
-                };
-                if let Some(l) = found {
-                    ctx.set_layout(l);
-                }
-            }
-        });
     }
 
     /// Focused toplevel's surface or any keyboard focus.

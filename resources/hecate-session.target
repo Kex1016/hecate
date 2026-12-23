@@ -4,3 +4,6 @@ Documentation=https://github.com/Kex1016/hecate
 BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target
+# XDG autostart: systemd turns the entries into units, and this is what starts them.
+Wants=xdg-desktop-autostart.target
+Before=xdg-desktop-autostart.target
