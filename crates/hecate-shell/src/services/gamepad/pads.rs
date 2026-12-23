@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use super::filter::menu_button;
 use super::nodes::{self, PadNode, Roots, VALVE};
+use crate::panels::gamepad::menu::mapping::{Hw, Sdl};
 
 /// A pad's buttons, by the kit's names (`haiiro_iced::pad::Button`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,7 +46,7 @@ pub enum Button {
 }
 
 /// A pad's axes. Sticks -1..1 with y growing down, triggers 0..1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Axis {
     LeftX,
     LeftY,
@@ -60,6 +62,29 @@ pub enum Input {
     Pressed(Button),
     Released(Button),
     Axis(Axis, f32),
+}
+
+/// One input as the gilrs thread reads it, before the pad's map
+/// ([`crate::panels::gamepad::menu::mapping`]) says which button it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RawInput {
+    Button {
+        /// The key code, when a key sent it: gilrs also makes button events of a hat and of
+        /// analog triggers.
+        code: Option<u16>,
+        /// What gilrs calls it.
+        name: Option<Button>,
+        pressed: bool,
+    },
+    Axis(Axis, f32),
+}
+
+/// One [`RawInput`] from one pad, when it happened.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawEvent {
+    pub pad: PadId,
+    pub input: RawInput,
+    pub at: Instant,
 }
 
 /// One input from one pad, when it happened.
@@ -172,7 +197,7 @@ pub enum FromPads {
     Failed(String),
     /// The pads now (after a hotplug or a battery change).
     Pads(Vec<RawPad>),
-    Input(PadEvent),
+    Input(RawEvent),
 }
 
 /// A pad as gilrs sees it; the service adds nodes and the player number.
@@ -185,6 +210,8 @@ pub struct RawPad {
     pub product: u16,
     pub battery: Battery,
     pub rumble: bool,
+    /// Its line in SDL's database and its hat, for the map both readers share.
+    pub hw: Hw,
 }
 
 /// What the service asks the thread.
@@ -216,6 +243,59 @@ pub fn button(b: gilrs::Button) -> Option<Button> {
         G::DPadRight => Button::Right,
         _ => return None,
     })
+}
+
+/// `EV_KEY`: gilrs packs an event's type above its code.
+const EV_KEY: u32 = 0x01;
+
+/// The key code in one of gilrs's packed codes, `None` for an axis or a hat.
+pub fn key_code(packed: u32) -> Option<u16> {
+    (packed >> 16 == EV_KEY).then_some((packed & 0xffff) as u16)
+}
+
+const BUTTONS: [gilrs::Button; 17] = [
+    gilrs::Button::South,
+    gilrs::Button::East,
+    gilrs::Button::West,
+    gilrs::Button::North,
+    gilrs::Button::LeftTrigger,
+    gilrs::Button::RightTrigger,
+    gilrs::Button::LeftTrigger2,
+    gilrs::Button::RightTrigger2,
+    gilrs::Button::Select,
+    gilrs::Button::Start,
+    gilrs::Button::Mode,
+    gilrs::Button::LeftThumb,
+    gilrs::Button::RightThumb,
+    gilrs::Button::DPadUp,
+    gilrs::Button::DPadDown,
+    gilrs::Button::DPadLeft,
+    gilrs::Button::DPadRight,
+];
+
+/// What the shared map needs from gilrs: `code_of` is each button's packed code, `sdl` whether
+/// they come from SDL's database (else gilrs's own defaults, which know no more than the
+/// shell's), `dpad_axis` whether the pad has a hat nobody mapped.
+pub fn hardware(code_of: impl Fn(gilrs::Button) -> Option<u32>, sdl: bool, dpad_axis: bool) -> Hw {
+    let mut line = Sdl::default();
+    let mut hat = dpad_axis;
+    for g in BUTTONS {
+        let (Some(packed), Some(b)) = (code_of(g), button(g)) else {
+            continue;
+        };
+        let b = menu_button(b);
+        line.named.insert(b);
+        match key_code(packed) {
+            Some(code) => {
+                line.keys.insert(code, b);
+            }
+            None => hat |= b.is_direction(),
+        }
+    }
+    Hw {
+        sdl: sdl.then_some(line),
+        hat,
+    }
 }
 
 /// A hat gilrs could not turn into D-pad buttons (it does that only when the mapping names all
@@ -374,6 +454,11 @@ fn snapshot(gilrs: &gilrs::Gilrs) -> Vec<RawPad> {
             product: g.product_id().unwrap_or(0),
             battery: battery(g.power_info()),
             rumble: g.is_ff_supported(),
+            hw: hardware(
+                |b| g.button_code(b).map(|c| c.into_u32()),
+                g.mapping_source() == gilrs::MappingSource::SdlMappings,
+                g.axis_code(gilrs::Axis::DPadX).is_some(),
+            ),
         })
         .collect()
 }
@@ -427,15 +512,38 @@ fn run(
         let at = Instant::now();
         let pad = PadId(ev.id.into());
         use gilrs::EventType as E;
-        let inputs: Vec<Input> = match ev.event {
-            E::ButtonPressed(b, _) => button(b).map(Input::Pressed).into_iter().collect(),
-            E::ButtonReleased(b, _) => button(b).map(Input::Released).into_iter().collect(),
-            E::ButtonChanged(gilrs::Button::LeftTrigger2, v, _) => vec![Input::Axis(Axis::LT, v)],
-            E::ButtonChanged(gilrs::Button::RightTrigger2, v, _) => vec![Input::Axis(Axis::RT, v)],
+        let hat_pad = |code: gilrs::ev::Code, b: gilrs::Button| {
+            // gilrs's hat filter gives its D-pad presses a key code the pad has no key for
+            let hat = b.is_dpad() && pads.iter().any(|p| p.id == pad && p.hw.hat);
+            key_code(code.into_u32()).filter(|_| !hat)
+        };
+        let inputs: Vec<RawInput> = match ev.event {
+            E::ButtonPressed(b, c) | E::ButtonReleased(b, c) => vec![RawInput::Button {
+                code: hat_pad(c, b),
+                name: button(b),
+                pressed: matches!(ev.event, E::ButtonPressed(..)),
+            }],
+            E::ButtonChanged(gilrs::Button::LeftTrigger2, v, _) => vec![RawInput::Axis(Axis::LT, v)],
+            E::ButtonChanged(gilrs::Button::RightTrigger2, v, _) => vec![RawInput::Axis(Axis::RT, v)],
             E::AxisChanged(a @ (gilrs::Axis::DPadX | gilrs::Axis::DPadY), v, _) => {
                 hat(hats.entry((pad, a == gilrs::Axis::DPadY)).or_default(), a, v)
+                    .into_iter()
+                    .filter_map(|i| match i {
+                        Input::Pressed(b) => Some((b, true)),
+                        Input::Released(b) => Some((b, false)),
+                        Input::Axis(..) => None,
+                    })
+                    .map(|(b, pressed)| RawInput::Button {
+                        code: None,
+                        name: Some(b),
+                        pressed,
+                    })
+                    .collect()
             }
-            E::AxisChanged(a, v, _) => axis(a, v).map(|(a, v)| Input::Axis(a, v)).into_iter().collect(),
+            E::AxisChanged(a, v, _) => axis(a, v)
+                .map(|(a, v)| RawInput::Axis(a, v))
+                .into_iter()
+                .collect(),
             E::Connected | E::Disconnected => {
                 hats.retain(|(p, _), _| *p != pad);
                 pads = snapshot(&gilrs);
@@ -445,7 +553,7 @@ fn run(
             _ => Vec::new(),
         };
         for input in inputs {
-            if out.send(FromPads::Input(PadEvent { pad, input, at })).is_err() {
+            if out.send(FromPads::Input(RawEvent { pad, input, at })).is_err() {
                 return;
             }
         }
