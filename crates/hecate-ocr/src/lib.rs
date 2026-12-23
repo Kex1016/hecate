@@ -81,7 +81,7 @@ pub enum Script {
 }
 
 impl Script {
-    /// What the general model's weak lines are read again with, in this order.
+    /// What the general model's doubtful lines are read again with, in this order.
     pub const FALLBACKS: [Script; 5] = [
         Script::Korean,
         Script::Cyrillic,
@@ -101,6 +101,44 @@ impl Script {
             "th" => Script::Thai,
             "hi" | "mr" | "ne" | "sa" | "bh" | "mai" | "kok" => Script::Devanagari,
             _ => Script::General,
+        }
+    }
+
+    fn has(self, c: char) -> bool {
+        let c = c as u32;
+        match self {
+            Script::General => false,
+            Script::Korean => matches!(c, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af),
+            Script::Cyrillic => matches!(c, 0x0400..=0x052f),
+            Script::Arabic => is_arabic(c),
+            Script::Thai => matches!(c, 0x0e00..=0x0e7f),
+            Script::Devanagari => matches!(c, 0x0900..=0x097f),
+        }
+    }
+
+    /// Whether enough of `text`'s letters are in this script for a fallback's reading to
+    /// count. A script's recognizer also reads other scripts, as Latin lookalikes or noise,
+    /// often with a good score: Korean's makes `CeroAHA B MocKBe` of Russian.
+    pub fn wrote(self, text: &str) -> bool {
+        let letters = text.chars().filter(|c| c.is_alphanumeric()).count();
+        let own = text
+            .chars()
+            .filter(|&c| c.is_alphanumeric() && self.has(c))
+            .count();
+        self == Script::General || (own > 0 && own * 10 >= letters * 3)
+    }
+
+    /// Whether `text` holds anything only this script could have written, however much of
+    /// the line is Latin. Enough for the chosen language, whose lines are often mixed
+    /// (`Steam Deck OLED 설정`). Cyrillic letters that look Latin prove nothing: its
+    /// recognizer reads `CAT` as `САТ`.
+    pub fn appears_in(self, text: &str) -> bool {
+        match self {
+            Script::General => true,
+            Script::Cyrillic => text
+                .chars()
+                .any(|c| self.has(c) && !"АВЕЗКМНОРСТУХаеорсухкмт".contains(c)),
+            _ => text.chars().any(|c| c.is_alphabetic() && self.has(c)),
         }
     }
 
@@ -152,6 +190,103 @@ pub fn weak(line: &Line) -> bool {
     line.confidence < 0.5 || glyphs == 0. || glyphs < room * 0.25
 }
 
+fn is_arabic(c: u32) -> bool {
+    matches!(c, 0x0600..=0x06ff | 0x0750..=0x077f | 0xfb50..=0xfdff | 0xfe70..=0xfeff)
+}
+
+/// A right-to-left line as the recognizer gives it, left to right across the image, put in
+/// reading order. Latin words, numbers and what sits inside them (addresses, prices) keep
+/// their own order, and brackets, read by their shape, are turned round.
+pub fn logical_order(visual: &str) -> String {
+    // Letters of any left-to-right alphabet, and digits, Arabic ones included.
+    let ltr = |c: char| {
+        matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}')
+            || (c.is_alphanumeric() && !is_arabic(c as u32))
+    };
+    // What may sit inside a left-to-right run, between two of its characters.
+    let joins = |c: char| !is_arabic(c as u32) && !"()[]".contains(c);
+    // Signs that stay with the number or name they touch.
+    let before = |c: char| "$€£¥₩#@+-".contains(c);
+    let after = |c: char| "%$€£¥₩+".contains(c) || matches!(c, '\u{300}'..='\u{36f}');
+    let chars: Vec<char> = visual.chars().collect();
+    let mut runs: Vec<String> = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        let mut end = i + 1;
+        let mut start = i;
+        while start < chars.len() && before(chars[start]) {
+            start += 1;
+        }
+        if start < chars.len() && ltr(chars[start]) {
+            end = start + 1;
+            let mut j = end;
+            while j < chars.len() && (ltr(chars[j]) || joins(chars[j])) {
+                j += 1;
+                if ltr(chars[j - 1]) {
+                    end = j;
+                }
+            }
+            while end < chars.len() && after(chars[end]) {
+                end += 1;
+            }
+        }
+        let run = chars[i..end].iter().map(|&c| match c {
+            '(' => ')',
+            ')' => '(',
+            '[' => ']',
+            ']' => '[',
+            c => c,
+        });
+        runs.push(run.collect());
+        i = end;
+    }
+    runs.reverse();
+    runs.concat()
+}
+
+/// A line scored under this is read again by the other recognizers, weak or not: a wrong
+/// script often scores around 0.5, a right one near 1.
+const SURE: f32 = 0.8;
+
+/// A line no recognizer scored this well is noise, mostly a script none of them knows
+/// (Hebrew, Tamil and so on), and is left out.
+const READABLE: f32 = 0.6;
+
+/// How many lines a recognizer gets at a time. A batch is padded to its widest line, so a
+/// whole screen in one batch takes gigabytes.
+const BATCH: usize = 4;
+
+/// A line in capitals can be Russian with only letters that look Latin (`РЕСТОРАН СОРТ`),
+/// which the general model reads as `PECTOPAH COPT`. It is believed when not one Latin letter
+/// came with it and it scores close to the general reading: Latin text read as lookalikes
+/// (`CAT` as `САТ`) scores far lower.
+fn all_cyrillic(old: &Line, new: &Line, script: Script) -> bool {
+    script == Script::Cyrillic
+        && new.confidence > old.confidence - 0.12
+        && new.text.chars().any(char::is_alphabetic)
+        && new
+            .text
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(|c| script.has(c))
+}
+
+/// Whether `new`, read by `script`, should take the place of `old`. The chosen source
+/// language's recognizer (`chosen`) read every line before this split, so it wins whenever
+/// its script shows up at all and it isn't much less sure than the general model, which is
+/// very sure of a mixed line's Latin half and drops the rest.
+fn replaces(old: &Line, new: &Line, script: Script, chosen: bool) -> bool {
+    let (shows, margin) = if chosen {
+        (
+            script.appears_in(&new.text) || all_cyrillic(old, new, script),
+            -0.15,
+        )
+    } else {
+        (script.wrote(&new.text), 0.)
+    };
+    !weak(new) && shows && (weak(old) || new.confidence > old.confidence + margin)
+}
+
 /// The PP-OCRv6 detector settings PaddleOCR ships for the small model.
 fn detection() -> TextDetectionConfig {
     TextDetectionConfig {
@@ -182,14 +317,15 @@ fn rect(b: &oar_ocr::processors::BoundingBox) -> Rect {
     }
 }
 
-/// Reads `image`: the lines, top to bottom. `script` picks the first recognizer (from the
-/// translator's source language); lines it can't read are tried again with the others.
+/// Reads `image`: the lines, top to bottom. The general model reads every line first. The
+/// recognizer of `script` (the translator's source language) then reads them all, and lines
+/// still in doubt are tried with the others, so a chosen language never garbles another.
 pub fn read(
     models: &Path,
     image: image::RgbImage,
     script: Script,
 ) -> Result<Vec<Line>, Box<dyn std::error::Error>> {
-    let (rec, dict) = script.files();
+    let (rec, dict) = Script::General.files();
     let ocr = OAROCRBuilder::new(models.join(DETECTOR), models.join(rec), models.join(dict))
         .text_detection_config(detection())
         .build()?;
@@ -205,14 +341,61 @@ pub fn read(
         .filter(|l| l.at.w >= 1. && l.at.h >= 1.)
         .collect();
 
-    // Weak lines wide enough to hold text, read again with every other script's recognizer;
-    // the reading with the best score that isn't weak itself wins. Small boxes (icons, a
-    // lone glyph) aren't worth loading the others for.
-    let todo: Vec<usize> = (0..lines.len())
-        .filter(|&i| weak(&lines[i]) && lines[i].at.w >= 3. * lines[i].at.h)
-        .collect();
-    if !todo.is_empty() {
-        let crops: Vec<image::RgbImage> = todo
+    if script != Script::General {
+        let all: Vec<usize> = (0..lines.len()).collect();
+        read_again(models, &image, &mut lines, &all, script, true)?;
+    }
+    for other in Script::FALLBACKS {
+        // Small boxes (icons, a lone glyph) aren't worth loading the others for.
+        let doubtful: Vec<usize> = (0..lines.len())
+            .filter(|&i| {
+                let l = &lines[i];
+                (weak(l) || l.confidence < SURE) && l.at.w >= 3. * l.at.h
+            })
+            .collect();
+        if other != script {
+            read_again(models, &image, &mut lines, &doubtful, other, false)?;
+        }
+    }
+
+    let found = lines.len();
+    lines.retain(|l| l.confidence >= READABLE && l.text.chars().any(char::is_alphanumeric));
+    if lines.len() < found {
+        eprintln!(
+            "hecate-ocr: left out {} unreadable lines (it reads Latin, Greek, Chinese, \
+             Japanese, Korean, Cyrillic, Arabic, Thai and Devanagari)",
+            found - lines.len()
+        );
+    }
+    lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
+    Ok(lines)
+}
+
+/// Reads the lines numbered in `which` with `script`'s recognizer, and keeps each reading
+/// that beats the one there.
+fn read_again(
+    models: &Path,
+    image: &image::RgbImage,
+    lines: &mut [Line],
+    which: &[usize],
+    script: Script,
+    chosen: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if which.is_empty() {
+        return Ok(());
+    }
+    let (rec, dict) = script.files();
+    let recognizer = TextRecognitionPredictor::builder()
+        .dict_path(models.join(dict))
+        .build(models.join(rec))?;
+    // Lines of about the same shape together, so that little of a batch is padding.
+    let mut by_shape = which.to_vec();
+    by_shape.sort_by(|&a, &b| {
+        let shape = |i: usize| lines[i].at.w / lines[i].at.h.max(1.);
+        shape(a).total_cmp(&shape(b))
+    });
+    for batch in by_shape.chunks(BATCH) {
+        let crops: Vec<image::RgbImage> = batch
             .iter()
             .map(|&i| {
                 let r = lines[i].at;
@@ -220,43 +403,26 @@ pub fn read(
                 let y = (r.y.max(0.) as u32).min(image.height() - 1);
                 let w = (r.w.ceil() as u32).clamp(1, image.width() - x);
                 let h = (r.h.ceil() as u32).clamp(1, image.height() - y);
-                image::imageops::crop_imm(&image, x, y, w, h).to_image()
+                image::imageops::crop_imm(image, x, y, w, h).to_image()
             })
             .collect();
-        let mut best: Vec<Option<Line>> = vec![None; todo.len()];
-        let others = std::iter::once(Script::General)
-            .chain(Script::FALLBACKS)
-            .filter(|s| *s != script);
-        for other in others {
-            let (rec, dict) = other.files();
-            let recognizer = TextRecognitionPredictor::builder()
-                .dict_path(models.join(dict))
-                .build(models.join(rec))?;
-            let got = recognizer.predict(crops.clone())?;
-            for (n, &i) in todo.iter().enumerate() {
-                let candidate = Line {
-                    at: lines[i].at,
-                    text: got.texts.get(n).map(|t| t.trim().to_owned()).unwrap_or_default(),
-                    confidence: got.scores.get(n).copied().unwrap_or(0.),
-                };
-                let better = best[n]
-                    .as_ref()
-                    .is_none_or(|b| candidate.confidence > b.confidence);
-                if !weak(&candidate) && better {
-                    best[n] = Some(candidate);
-                }
+        let got = recognizer.predict(crops)?;
+        for (n, &i) in batch.iter().enumerate() {
+            let mut text = got.texts.get(n).map(|t| t.trim().to_owned()).unwrap_or_default();
+            if script == Script::Arabic {
+                text = logical_order(&text);
             }
-        }
-        for (n, &i) in todo.iter().enumerate() {
-            if let Some(line) = best[n].take() {
-                lines[i] = line;
+            let new = Line {
+                at: lines[i].at,
+                text,
+                confidence: got.scores.get(n).copied().unwrap_or(0.),
+            };
+            if replaces(&lines[i], &new, script, chosen) {
+                lines[i] = new;
             }
         }
     }
-
-    lines.retain(|l| l.text.chars().any(char::is_alphanumeric));
-    lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
-    Ok(lines)
+    Ok(())
 }
 
 /// Whether `next` carries on the paragraph whose last line is `last`: about as tall, starting

@@ -16,6 +16,8 @@ iced_tiny_skia = "0.14"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 log = "0.4"
+# What is typed into a secret field is wiped when it is dropped.
+zeroize = "1"
 
 [[bin]]
 name = "haiiro-gallery"

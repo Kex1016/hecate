@@ -52,18 +52,58 @@ fn a_new_failure_clears_the_old_answer_and_the_same_one_keeps_it() {
     assert_eq!(t.rec.as_ref().unwrap().command, "a");
     t.answer = "because".into();
     // saved again with the same record
-    std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(&file, r#"{"command":"a"}"#).unwrap();
     t.reload_from(&file);
     assert_eq!(t.answer, "because");
     // a different one
-    std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(&file, r#"{"command":"b"}"#).unwrap();
     t.reload_from(&file);
     assert!(t.answer.is_empty());
     // emptied: dismissed
-    std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(&file, "").unwrap();
     t.reload_from(&file);
     assert!(t.rec.is_none());
+}
+
+fn stamp(t: &ClaudeFailToast, ctx: &Ctx) -> Option<u64> {
+    let key = SurfaceKey {
+        panel: "claudeFailToast",
+        key: "toast".into(),
+        output: None,
+    };
+    Panel::stamp(t, &key, ctx)
+}
+
+#[test]
+fn it_redraws_only_for_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.json");
+    std::fs::write(&file, r#"{"command":"a"}"#).unwrap();
+    let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+    let mut t = ClaudeFailToast::default();
+    t.reload_from(&file);
+    let shown = stamp(&t, &ctx);
+    assert!(shown.is_some());
+    t.reload_from(&file);
+    assert_eq!(stamp(&t, &ctx), shown, "nothing new to draw");
+    t.context = true;
+    let with_context = stamp(&t, &ctx);
+    assert_ne!(with_context, shown);
+    t.answer = "because".into();
+    assert_ne!(stamp(&t, &ctx), with_context);
+}
+
+#[tokio::test]
+async fn a_written_record_is_noticed_without_polling() {
+    use futures::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("user/failed-command.json");
+    let mut changes = Box::pin(changes(file.clone()));
+    let mut next = async |ms| tokio::time::timeout(Duration::from_millis(ms), changes.next()).await;
+    assert_eq!(next(5000).await, Ok(Some(())), "the watch began");
+    assert!(next(300).await.is_err(), "nothing was written");
+    std::fs::write(&file, r#"{"command":"a"}"#).unwrap();
+    assert_eq!(next(5000).await, Ok(Some(())));
+    std::fs::read_to_string(&file).unwrap();
+    assert!(next(300).await.is_err(), "reading it is no change");
 }

@@ -1,5 +1,7 @@
 //! pointer-warp-v1: a client puts the pointer somewhere on its own surface.
 
+use std::time::{Duration, Instant};
+
 use smithay::backend::renderer::utils::{RendererSurfaceStateUserData, with_renderer_surface_state};
 use smithay::desktop::{PopupManager, WindowSurfaceType, find_popup_root_surface, layer_map_for_output};
 use smithay::input::pointer::PointerHandle;
@@ -14,6 +16,10 @@ use smithay::wayland::pointer_warp::PointerWarpHandler;
 use crate::state::{Hecate, State};
 use crate::utils::root_surface;
 use crate::wm::{WindowExt, Wm};
+
+/// How long after a client's warp the pointer still counts as held by it: long enough to let go
+/// of the mouse and press the release keys.
+const WARP_HOLD: Duration = Duration::from_secs(5);
 
 impl PointerWarpHandler for State {
     fn warp_pointer(
@@ -30,10 +36,16 @@ impl PointerWarpHandler for State {
         if pointer.last_enter() != Some(serial) {
             return;
         }
-        let focused = pointer
-            .current_focus()
-            .is_some_and(|f| f.client().is_some() && f.client() == surface.client());
-        if !focused {
+        let Some(focus) = pointer.current_focus() else {
+            return;
+        };
+        if focus.client().is_none() || focus.client() != surface.client() {
+            return;
+        }
+        // Warping it back on every motion holds the pointer as a lock does. So a window that may
+        // not lock it, by its rule or until the next click in it, may not warp it either.
+        let base = self.hecate.base_surface(&focus);
+        if !self.constraint_allowed(&base) || !self.constraint_allowed(&self.hecate.base_surface(&surface)) {
             return;
         }
         let Some(origin) = self.hecate.surface_origin(&surface) else {
@@ -53,11 +65,20 @@ impl PointerWarpHandler for State {
             .is_some_and(|(s, _)| root_surface(&s) == root_surface(&surface));
         if on_surface && visible && !self.constraint_forbids(&pointer, to) {
             self.warp_pointer(to);
+            self.hecate.last_warp = Some((base, Instant::now()));
         }
     }
 }
 
 impl State {
+    /// The window (or layer surface) under the pointer, when its client has been moving the
+    /// pointer: there is no lock then, but the pointer may be held all the same.
+    pub fn pointer_held_by_warps(&self) -> Option<WlSurface> {
+        let (base, at) = self.hecate.last_warp.as_ref()?;
+        let focus = self.hecate.seat.get_pointer()?.current_focus()?;
+        (at.elapsed() < WARP_HOLD && self.hecate.base_surface(&focus) == *base).then(|| base.clone())
+    }
+
     /// An active pointer lock keeps the pointer where it is, and a confinement in its region.
     fn constraint_forbids(&self, pointer: &PointerHandle<State>, to: Point<f64, Logical>) -> bool {
         let Some(focus) = pointer.current_focus() else {
@@ -80,6 +101,15 @@ impl State {
 }
 
 impl Hecate {
+    /// The window's or layer surface's own surface, for a popup or subsurface of one.
+    fn base_surface(&self, surface: &WlSurface) -> WlSurface {
+        let root = root_surface(surface);
+        self.popups
+            .find_popup(&root)
+            .and_then(|popup| find_popup_root_surface(&popup).ok())
+            .unwrap_or(root)
+    }
+
     /// Where a surface's top left corner is among the outputs, for a mapped window, a layer
     /// surface, or a popup or subsurface of one.
     fn surface_origin(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {

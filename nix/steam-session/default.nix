@@ -9,6 +9,7 @@
   gnugrep,
   gnused,
   jq,
+  libnotify,
   procps,
   systemd,
   mangohud,
@@ -22,6 +23,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     fileset = lib.fileset.unions [
       ./hecate-steam.sh
       ./shims
+      ./test.sh
     ];
   };
   nativeBuildInputs = [ makeWrapper ];
@@ -64,20 +66,35 @@ stdenvNoCC.mkDerivation (finalAttrs: {
           gnugrep
           gnused
           jq
+          libnotify
           procps
           systemd
           hecate
         ]
       }
-    # The shims call these two themselves.
-    for s in $shims/steamos-session-select $shims/steamos-set-timezone; do
-      wrapProgram $s --prefix PATH : ${lib.makeBinPath [ systemd ]}
-    done
+    # These two shims call systemd's tools themselves.
+    wrapProgram $shims/steamos-session-select \
+      --prefix PATH : ${lib.makeBinPath [ systemd ]} \
+      --set HECATE_STEAM_BIN $out/bin/hecate-steam
+    wrapProgram $shims/steamos-set-timezone --prefix PATH : ${lib.makeBinPath [ systemd ]}
 
     substitute ${./hecate-steam.desktop} $out/share/applications/hecate-steam.desktop \
       --replace-fail @bin@ $out/bin/hecate-steam
 
     runHook postInstall
+  '';
+
+  # The parts that need no session: when the session may end, and what the shims run.
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [
+    gnugrep
+    gnused
+    jq
+  ];
+  installCheckPhase = ''
+    runHook preInstallCheck
+    bash test.sh $out/libexec/hecate-steam
+    runHook postInstallCheck
   '';
 
   # Steam runs some helpers by absolute path (/usr/bin/steamos-polkit-helpers/..., found on

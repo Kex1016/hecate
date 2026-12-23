@@ -170,9 +170,11 @@ Switch name in brackets where it differs from the panel's module.
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
   removed once used.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages. `settings open <page>` (or
-  `settings page <page>`) opens it on one page. Ley is two of its pages: Settings › network
-  (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections and their
-  editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio services. The
+  `settings page <page>`) opens it on one page. The page list has four groups (shell, system,
+  input, hecate), and only the group of the page you are on is open. Ley is two of the pages:
+  Settings › network (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections
+  and their editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio
+  services. The
   "Network" and "Bluetooth" launcher entries open them. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.

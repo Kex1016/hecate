@@ -35,28 +35,72 @@ pub fn default_path() -> Option<PathBuf> {
     }
 }
 
+/// What a session starts with.
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    /// The file to watch and reload, also when it could not be read just now.
+    pub path: Option<PathBuf>,
+    /// What had to be left out to get a config at all.
+    pub error: Option<String>,
+}
+
 /// Load the config from `path`, or from the default location, or built-in defaults if
-/// nothing exists.
-pub fn load(path: Option<&Path>) -> Result<(Config, Option<PathBuf>), LoadError> {
+/// nothing exists. It always gets a config: a session has to start. An include that doesn't
+/// parse, or that makes the config invalid, is left out whole (so a bad `shell.toml` doesn't
+/// take the binds of the main file with it), and only a broken main file means defaults.
+pub fn load(path: Option<&Path>) -> Loaded {
     let path = match path {
         Some(p) => Some(p.to_path_buf()),
         None => std::env::var_os("HECATE_CONFIG")
             .map(PathBuf::from)
             .or_else(default_path),
     };
-    match path {
-        Some(p) if p.exists() => Ok((load_file(&p)?, Some(p))),
+    let (config, error) = match &path {
+        Some(p) if p.exists() => match load_file(p) {
+            Ok(config) => (config, None),
+            Err(first) => match load_without_broken_includes(p) {
+                Ok((config, left_out)) => (config, Some(left_out.join("\n"))),
+                Err(_) => (Config::default(), Some(first.to_string())),
+            },
+        },
         Some(p) => {
             tracing::info!("no config at {}, using defaults", p.display());
-            Ok((Config::default(), Some(p)))
+            (Config::default(), None)
         }
-        None => Ok((Config::default(), None)),
-    }
+        None => (Config::default(), None),
+    };
+    Loaded { config, path, error }
 }
 
 pub fn load_file(path: &Path) -> Result<Config, LoadError> {
     let mut stack = Vec::new();
-    let value = read_merged(path, &mut stack)?;
+    from_value(path, read_merged(path, &mut stack)?)
+}
+
+/// The config at `path` with only the includes that leave it valid, and why the others don't.
+fn load_without_broken_includes(path: &Path) -> Result<(Config, Vec<String>), LoadError> {
+    let mut value = parse_file(path)?;
+    let mut config = from_value(path, value.clone())?;
+    let mut stack = vec![path.canonicalize().unwrap_or_else(|_| path.to_path_buf())];
+    let mut left_out = Vec::new();
+    for inc in includes(path, &value) {
+        let depth = stack.len();
+        let tried = read_merged(&inc, &mut stack).and_then(|included| {
+            let mut with = value.clone();
+            merge_file(&mut with, included);
+            Ok((from_value(&inc, with.clone())?, with))
+        });
+        stack.truncate(depth);
+        match tried {
+            Ok((c, v)) => (config, value) = (c, v),
+            Err(e) => left_out.push(format!("left out {}: {e}", inc.display())),
+        }
+    }
+    Ok((config, left_out))
+}
+
+fn from_value(path: &Path, value: serde_json::Value) -> Result<Config, LoadError> {
     let config: Config = serde_json::from_value(value).map_err(|e| LoadError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
@@ -100,30 +144,30 @@ fn read_merged(path: &Path, stack: &mut Vec<PathBuf>) -> Result<serde_json::Valu
     stack.push(canonical);
 
     let mut value = parse_file(path)?;
-    let includes: Vec<String> = value
-        .get("include")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-
-    let base_dir = path.parent().unwrap_or(Path::new("."));
-    for inc in includes {
-        let inc_path = expand_tilde(&inc);
-        let inc_path = if inc_path.is_absolute() {
-            inc_path
-        } else {
-            base_dir.join(inc_path)
-        };
-        if !inc_path.exists() {
-            tracing::warn!("included config {} does not exist, skipping", inc_path.display());
-            continue;
-        }
-        let included = read_merged(&inc_path, stack)?;
-        merge(&mut value, included);
+    for inc in includes(path, &value) {
+        let included = read_merged(&inc, stack)?;
+        merge_file(&mut value, included);
     }
 
     stack.pop();
     Ok(value)
+}
+
+/// The files `value` (read from `path`) includes, in order, without the missing ones.
+fn includes(path: &Path, value: &serde_json::Value) -> Vec<PathBuf> {
+    let base_dir = path.parent().unwrap_or(Path::new("."));
+    let mut found = Vec::new();
+    let list = value.get("include").and_then(|v| v.as_array());
+    for inc in list.into_iter().flatten().filter_map(|s| s.as_str()) {
+        // absolute paths replace the directory
+        let inc = base_dir.join(expand_tilde(inc));
+        if inc.exists() {
+            found.push(inc);
+        } else {
+            tracing::warn!("included config {} does not exist, skipping", inc.display());
+        }
+    }
+    found
 }
 
 fn expand_tilde(p: &str) -> PathBuf {
@@ -133,6 +177,30 @@ fn expand_tilde(p: &str) -> PathBuf {
         return PathBuf::from(home).join(rest);
     }
     PathBuf::from(p)
+}
+
+/// The tables whose keys are key combos and whose values are one bind each.
+const BIND_TABLES: [&str; 3] = ["binds", "shell_binds", "mouse_binds"];
+
+/// Merge an included file into the file that includes it. As [`merge`], but a bind replaces
+/// the whole bind on the same keys, however either file spells them: merged field by field,
+/// `{ spawn = ... }` and `{ workspace = 3 }` make a bind with two actions, which is an error
+/// for the whole config.
+fn merge_file(base: &mut serde_json::Value, mut other: serde_json::Value) {
+    for table in BIND_TABLES {
+        let Some(serde_json::Value::Object(theirs)) = other.get(table) else {
+            continue;
+        };
+        let combo = |k: &String| k.parse::<KeyCombo>().ok();
+        let replaced: Vec<_> = theirs.keys().filter_map(combo).collect();
+        if let Some(serde_json::Value::Object(ours)) = base.get_mut(table) {
+            ours.retain(|k, _| !theirs.contains_key(k) && combo(k).is_none_or(|c| !replaced.contains(&c)));
+        }
+    }
+    if let Some(o) = other.as_object_mut() {
+        o.remove("include");
+    }
+    merge(base, other);
 }
 
 /// Tables merge recursively, everything else (arrays included) is replaced by `other`.
@@ -334,7 +402,8 @@ pub fn parse_mode(s: &str) -> Option<(i32, i32, Option<f64>)> {
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?, refresh))
 }
 
-/// Base binds (unless disabled) overlaid with the user's, parsed.
+/// Base binds (unless disabled) overlaid with the user's, parsed. A `"none"` takes its keys
+/// from the layers below and binds nothing itself.
 pub fn resolved_binds(config: &Config) -> Vec<Bind> {
     let mut merged: BTreeMap<String, (String, BindValue)> = BTreeMap::new();
     let mut insert = |k: &String, v: &BindValue, source: &str| {
@@ -358,6 +427,7 @@ pub fn resolved_binds(config: &Config) -> Vec<Bind> {
     }
     merged
         .into_iter()
+        .filter(|(_, (_, value))| !value.is_none())
         .filter_map(|(k, (source, value))| {
             Some(Bind {
                 combo: k.parse().ok()?,
@@ -534,5 +604,148 @@ mod tests {
         let err = from_toml_str(typo).unwrap_err().to_string();
         assert!(err.contains("slide-left"), "{err}");
         assert!(from_toml_str("[[layer_rules]]\nignore_alpha = 1.5").is_err());
+    }
+
+    /// A config directory of its own, removed when dropped.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str, files: &[(&str, &str)]) -> Dir {
+            let dir = std::env::temp_dir().join(format!("hecate-load-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (f, text) in files {
+                std::fs::write(dir.join(f), text).unwrap();
+            }
+            Dir(dir)
+        }
+
+        fn main(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn action_at(config: &Config, key: &str) -> Option<serde_json::Value> {
+        let combo: KeyCombo = key.parse().unwrap();
+        resolved_binds(config)
+            .into_iter()
+            .find(|b| b.combo == combo)
+            .map(|b| serde_json::to_value(b.value).unwrap())
+    }
+
+    #[test]
+    fn an_included_bind_replaces_the_whole_entry() {
+        let d = Dir::new(
+            "replace",
+            &[
+                (
+                    "config.toml",
+                    "include = [\"shell.toml\"]\n[binds]\n\"Mod+V\" = { spawn = [\"kitty\"] }\n\"Mod+B\" = { action = \"close\", allow_when_locked = true }\n[shell_binds]\n\"Mod+G\" = { workspace = 1 }\n",
+                ),
+                (
+                    "shell.toml",
+                    "[binds]\n\"Mod+V\" = { workspace = 3 }\n\"Mod+B\" = { action = \"kill\" }\n[shell_binds]\n\"Mod+G\" = { spawn_sh = \"x\" }\n",
+                ),
+            ],
+        );
+        let c = load_file(&d.main()).unwrap();
+        assert_eq!(
+            action_at(&c, "Mod+V"),
+            Some(serde_json::json!({ "workspace": 3 }))
+        );
+        assert_eq!(
+            action_at(&c, "Mod+G"),
+            Some(serde_json::json!({ "spawn_sh": "x" }))
+        );
+        assert_eq!(
+            action_at(&c, "Mod+B"),
+            Some(serde_json::json!("kill")),
+            "the flags of the replaced bind go with it"
+        );
+    }
+
+    #[test]
+    fn an_included_bind_replaces_another_spelling_of_its_keys() {
+        // sorted by name, `Mod+v` would come after `Mod+V` and win
+        let d = Dir::new(
+            "spelling",
+            &[
+                (
+                    "config.toml",
+                    "include = [\"shell.toml\"]\n[binds]\n\"shift+Mod+v\" = \"close\"\n",
+                ),
+                ("shell.toml", "[binds]\n\"Mod+Shift+V\" = \"kill\"\n"),
+            ],
+        );
+        let c = load_file(&d.main()).unwrap();
+        assert_eq!(c.binds.len(), 1);
+        assert_eq!(action_at(&c, "Mod+Shift+V"), Some(serde_json::json!("kill")));
+    }
+
+    #[test]
+    fn none_takes_the_keys_from_every_lower_layer() {
+        let c = from_toml_str(
+            "[shell_binds]\n\"Mod+J\" = \"close\"\n[binds]\n\"Mod+J\" = \"none\"\n\"Mod+Q\" = \"none\"",
+        )
+        .unwrap();
+        assert_eq!(action_at(&c, "Mod+J"), None);
+        assert_eq!(action_at(&c, "Mod+Q"), None, "base binds too");
+    }
+
+    #[test]
+    fn a_broken_include_costs_only_itself_at_login() {
+        let main = "include = [\"good.toml\", \"shell.toml\"]\n[shell_binds]\n\"Mod+J\" = \"kill\"\n";
+        let good = "[border]\nwidth = 7\n";
+        for (name, broken) in [
+            ("syntax", "[binds\n\"Mod+J\" = \"close\"\n"),
+            ("keys", "[binds]\n\"Mod+Nope\" = \"close\"\n"),
+            ("action", "[binds]\n\"Mod+J\" = \"nope\"\n"),
+            ("value", "[workspaces]\ncount = 0\n"),
+        ] {
+            let d = Dir::new(
+                name,
+                &[("config.toml", main), ("good.toml", good), ("shell.toml", broken)],
+            );
+            let l = load(Some(&d.main()));
+            assert_eq!(
+                action_at(&l.config, "Mod+J"),
+                Some(serde_json::json!("kill")),
+                "{name}"
+            );
+            assert_eq!(
+                l.config.border.width, 7.,
+                "{name}: the other include still counts"
+            );
+            assert_eq!(
+                l.path,
+                Some(d.main()),
+                "{name}: still watched, so a fix is picked up"
+            );
+            let e = l.error.expect(name);
+            assert!(e.contains("shell.toml"), "{name}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_broken_main_config_starts_with_defaults_and_stays_watched() {
+        let d = Dir::new("main", &[("config.toml", "bogus = 1\n")]);
+        let l = load(Some(&d.main()));
+        assert_eq!(l.config, Config::default());
+        assert_eq!(l.path, Some(d.main()));
+        assert!(l.error.is_some());
+    }
+
+    #[test]
+    fn a_good_config_loads_without_an_error() {
+        let d = Dir::new("good", &[("config.toml", "[border]\nwidth = 7\n")]);
+        let l = load(Some(&d.main()));
+        assert_eq!(l.config.border.width, 7.);
+        assert_eq!(l.error, None);
     }
 }

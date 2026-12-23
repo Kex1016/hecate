@@ -323,7 +323,7 @@ pub fn spawn(argv: &[String]) {
 pub fn spawn_named(argv: &[String], name: &str) {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     if let Some(scoped) = scoped(argv, name, runtime.as_deref()) {
-        match spawn_detached(&scoped) {
+        match spawn_detached(&scoped, name) {
             Ok(_) => return,
             // no systemd-run on PATH: start it as it is
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -333,7 +333,7 @@ pub fn spawn_named(argv: &[String], name: &str) {
             }
         }
     }
-    if let Err(e) = spawn_detached(argv) {
+    if let Err(e) = spawn_detached(argv, name) {
         tracing::warn!("launcher: {}: {e}", argv.first().map_or("", |s| s));
     }
 }
@@ -375,8 +375,14 @@ pub fn scoped(argv: &[String], name: &str, runtime_dir: Option<&Path>) -> Option
     Some(scoped)
 }
 
-/// Starts `argv` in a session of its own and returns its pid.
-fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
+/// What to log about how `name` ended. `systemd-run` that can't make the scope ends like
+/// this too, and nothing else would say why an app never appeared.
+fn exit_report(name: &str, status: std::process::ExitStatus) -> Option<String> {
+    (!status.success()).then(|| format!("launcher: {name}: {status}"))
+}
+
+/// Starts `argv` in a session of its own and returns its pid. `name` is for the log.
+fn spawn_detached(argv: &[String], name: &str) -> std::io::Result<u32> {
     use std::os::unix::process::CommandExt;
     let Some((program, args)) = argv.split_first() else {
         return Err(std::io::ErrorKind::InvalidInput.into());
@@ -404,8 +410,14 @@ fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
     }
     let mut child = cmd.spawn()?;
     let pid = child.id();
-    std::thread::spawn(move || {
-        let _ = child.wait();
+    let name = name.to_owned();
+    std::thread::spawn(move || match child.wait() {
+        Ok(status) => {
+            if let Some(report) = exit_report(&name, status) {
+                tracing::warn!("{report}");
+            }
+        }
+        Err(e) => tracing::warn!("launcher: {name}: {e}"),
     });
     Ok(pid)
 }
@@ -560,8 +572,18 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_that_fails_is_reported() {
+        let run = |program: &str| Command::new(program).status().unwrap();
+        assert_eq!(exit_report("x", run("true")), None);
+        assert_eq!(
+            exit_report("x", run("false")).unwrap(),
+            "launcher: x: exit status: 1"
+        );
+    }
+
+    #[test]
     fn spawned_apps_lead_a_session_of_their_own() {
-        let pid = spawn_detached(&["sleep".into(), "30".into()]).unwrap() as libc::pid_t;
+        let pid = spawn_detached(&["sleep".into(), "30".into()], "sleep").unwrap() as libc::pid_t;
         // SAFETY: plain syscalls on a pid we started.
         let (sid, pgid) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
         unsafe { libc::kill(pid, libc::SIGKILL) };
