@@ -131,6 +131,9 @@ pub struct Setting {
     pub mark: Option<Mark>,
     /// What `x` on the row does, to take the change back: an [`Op::Slot`] of the row's page.
     pub reset: Option<Op>,
+    /// The Nix option of a row only the Nix config can change: shown under it, `y` copies it and
+    /// Enter opens this machine's file, instead of working the control.
+    pub option: Option<String>,
     pub desc: String,
     pub desc_ink: Ink,
     pub enabled: bool,
@@ -152,6 +155,7 @@ impl Setting {
             name_segs: Vec::new(),
             mark: None,
             reset: None,
+            option: None,
             desc: String::new(),
             desc_ink: Ink::Subtle,
             enabled: true,
@@ -164,9 +168,9 @@ impl Setting {
         }
     }
 
-    /// Whether ↑ ↓ stop on it: a control to work, and not switched off.
+    /// Whether ↑ ↓ stop on it: a control to work, and not switched off, or an option to copy.
     pub fn focusable(&self) -> bool {
-        self.enabled && !matches!(self.ctl, Control::Info { .. })
+        self.option.is_some() || self.enabled && !matches!(self.ctl, Control::Info { .. })
     }
 
     /// Text fields are typed into.
