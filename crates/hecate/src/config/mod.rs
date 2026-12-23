@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use binds::{Bind, BindValue, MouseBind};
-pub use load::{load, load_file};
+pub use load::{Loaded, load, load_file};
 
 /// Maximum number of workspaces, for both `fixed` and `auto` kinds.
 pub const MAX_WORKSPACES: u32 = 32;

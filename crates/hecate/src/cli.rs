@@ -127,13 +127,14 @@ fn run_compositor(
     session_command: Option<String>,
 ) -> anyhow::Result<()> {
     init_logging();
-    let (config, config_path) = match crate::config::load(config_path.as_deref()) {
-        Ok(c) => c,
-        Err(err) => {
-            tracing::error!("config error, starting with defaults: {err}");
-            (crate::config::Config::default(), config_path)
-        }
-    };
+    let crate::config::Loaded {
+        config,
+        path: config_path,
+        error: config_error,
+    } = crate::config::load(config_path.as_deref());
+    if let Some(err) = &config_error {
+        tracing::error!("config error, starting without the broken part: {err}");
+    }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     // SIGHUP reloads the config; SIGTERM and SIGINT end the session the way `hecate msg exit`
@@ -180,6 +181,7 @@ fn run_compositor(
         display,
         backend,
     )?;
+    state.hecate.last_config_error = config_error;
     if let State {
         backend: Backend::Headless(h),
         hecate,
