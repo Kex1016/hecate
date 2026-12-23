@@ -7,6 +7,7 @@
 //! already does something can be pressed without it happening. The request lives in the page's
 //! subscription: leaving the page, by any way, drops it and gives the keys back.
 
+pub mod ask;
 mod file;
 #[cfg(test)]
 mod tests;
@@ -17,8 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use haiiro_iced::iced;
-use hecate_ipc::{Chord, Payload, Request};
-use iced::futures::SinkExt;
+use hecate_ipc::{Chord, Request};
 use iced::keyboard::{self, Key, key::Named};
 use iced::{Element, Subscription, Task};
 use serde_json::{Value, json};
@@ -207,77 +207,17 @@ pub struct State {
     test_file: Option<PathBuf>,
 }
 
-/// hecate's binds with and without the page's own.
-async fn load() -> Result<Layers, String> {
-    let ask = async |without: Option<&str>| {
-        let without = without.map(str::to_owned);
-        match request(Request::BindLayers { without }).await {
-            Ok(Payload::BindLayers(b)) => Ok(b),
-            Ok(_) => Err("hecate answered something else".to_owned()),
-            Err(e) if e.contains("unknown variant") => {
-                Err("this hecate is older than the shell: log out and in once".to_owned())
-            }
-            Err(e) => Err(e),
-        }
-    };
-    let now = ask(None).await?;
-    let without = ask(Some(file::NAME)).await.ok();
-    let names = super::shortcuts::list().await.unwrap_or_default();
-    let edits = file::read(&file::path()).unwrap_or_default();
-    Ok(Layers::new(
-        &now,
-        without.as_ref(),
-        &edits,
-        |owner, _| {
-            let app = names.iter().find(|a| a.app_id == owner);
-            Some(match app {
-                Some(a) if !a.app_name.is_empty() => a.app_name.clone(),
-                _ => owner.rsplit('.').next().unwrap_or(owner).to_owned(),
-            })
-        },
-        |p| std::path::Path::new(p).exists(),
-    ))
-}
-
-/// Run on the services' runtime (the socket needs its reactor).
-async fn there<T: Send + 'static>(f: impl Future<Output = T> + Send + 'static) -> Result<T, String> {
-    crate::services::hub::runtime()
-        .spawn(f)
-        .await
-        .map_err(|e| e.to_string())
-}
-
 fn fetch() -> Task<Msg> {
-    Task::perform(there(load()), |r| {
-        Msg::Loaded(r.and_then(|r| r).map(Arc::new))
-    })
+    let ask = async {
+        let edits = file::read(&file::path()).unwrap_or_default();
+        ask::layers(Some((file::NAME, &edits))).await
+    };
+    Task::perform(ask::there(ask), |r| Msg::Loaded(r.and_then(|r| r).map(Arc::new)))
 }
 
-/// Stops its task when the page stops listening, which closes the connection and so ends
-/// hecate's wait.
-struct Abort(tokio::task::AbortHandle);
-
-impl Drop for Abort {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// One wait for keys: a message with what was pressed, then nothing.
 fn chord(wait: &u64) -> impl iced::futures::Stream<Item = Msg> + use<> {
-    let wait = *wait;
-    iced::stream::channel(1, async move |mut out: iced::futures::channel::mpsc::Sender<Msg>| {
-        let task = crate::services::hub::runtime().spawn(request(Request::Chord));
-        let _abort = Abort(task.abort_handle());
-        let answer = match task.await {
-            Ok(Ok(Payload::Chord { chord })) => Ok(chord),
-            Ok(Ok(_)) => Err("hecate answered something else".to_owned()),
-            Ok(Err(e)) => Err(e),
-            Err(e) => Err(e.to_string()),
-        };
-        let _ = out.send(Msg::Chord(wait, answer)).await;
-        iced::futures::future::pending::<()>().await;
-    })
+    use iced::futures::StreamExt;
+    ask::chord(*wait).map(|(wait, answer)| Msg::Chord(wait, answer))
 }
 
 fn unfocus() -> Task<Msg> {
@@ -363,7 +303,9 @@ impl State {
     fn on_top(&self) -> bool {
         match &self.editor {
             Some(Editor::Pick { .. } | Editor::Find(_)) => true,
-            Some(Editor::Wait(t) | Editor::Free(t, _) | Editor::Taken(t, ..) | Editor::Refused(t, _)) => t.new,
+            Some(Editor::Wait(t) | Editor::Free(t, _) | Editor::Taken(t, ..) | Editor::Refused(t, _)) => {
+                t.new
+            }
             _ => false,
         }
     }
@@ -445,7 +387,7 @@ impl State {
     fn apply(&mut self) -> Task<Msg> {
         self.changes += 1;
         let change = self.changes;
-        Task::perform(there(request(Request::Reload)), move |r| {
+        Task::perform(ask::there(request(Request::Reload)), move |r| {
             Msg::Applied(change, r.and_then(|r| r).map(|_| ()))
         })
     }
@@ -707,11 +649,7 @@ impl State {
             return Vec::new();
         };
         let query = query.trim().to_lowercase();
-        let has = |name: &str| {
-            query
-                .split_whitespace()
-                .all(|w| name.to_lowercase().contains(w))
-        };
+        let has = |name: &str| query.split_whitespace().all(|w| name.to_lowercase().contains(w));
         match what {
             Pick::Action => {
                 let mut out = vec![

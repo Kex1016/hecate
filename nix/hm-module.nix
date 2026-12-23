@@ -98,10 +98,15 @@ let
       tearing = true;
     }
     ++ (cfg.settings.window_rules or [ ]);
-  # Included in this order, later wins: what the shell's settings page writes (shell.toml),
-  # then yours. The colours are haiiro's and fixed, so nothing is generated from the wallpaper.
+  # Included in this order, later wins: what the shell's settings page writes (shell.toml, and
+  # keybinds.toml for the binds), then yours. The binds have a file of their own so that an
+  # older hecate, which doesn't know "none", never reads it after a rollback. The colours are
+  # haiiro's and fixed, so nothing is generated from the wallpaper.
   includes =
-    lib.optional shellCfg.enable "${config.xdg.configHome}/hecate/shell.toml"
+    lib.optionals shellCfg.enable [
+      "${config.xdg.configHome}/hecate/shell.toml"
+      "${config.xdg.configHome}/hecate/keybinds.toml"
+    ]
     ++ map toString cfg.extraConfigFiles;
   configFile = toml.generate "hecate-config.toml" (
     lib.recursiveUpdate (

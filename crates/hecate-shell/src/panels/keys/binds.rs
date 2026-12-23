@@ -224,7 +224,12 @@ fn sorted(v: &Value) -> String {
 pub fn shortcut(value: &Value) -> Option<String> {
     let act = action(value).or_else(|| value.get("on_press").cloned())?;
     let act = plain_action(&act);
-    let argv: Vec<&str> = act.get("spawn")?.as_array()?.iter().filter_map(Value::as_str).collect();
+    let argv: Vec<&str> = act
+        .get("spawn")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     match argv[..] {
         ["hecate-shell", "msg", "shortcut", "trigger" | "press", name] => Some(name.to_owned()),
         _ => None,
@@ -244,7 +249,11 @@ pub fn words(value: &Value) -> String {
         return out;
     }
     let act = action(value)
-        .or_else(|| SLOTS.iter().find_map(|s| value.get(*s).filter(|v| !v.is_null()).cloned()))
+        .or_else(|| {
+            SLOTS
+                .iter()
+                .find_map(|s| value.get(*s).filter(|v| !v.is_null()).cloned())
+        })
         .unwrap_or_default();
     let act = plain_action(&act);
     if is_terminal(&act) {
@@ -395,7 +404,9 @@ impl Row {
     /// Changed here: a set of keys of its own, or one taken away.
     pub fn changed(&self) -> bool {
         let same = |a: &[Bound], b: &[Bound]| {
-            a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| x.combo == y.combo && x.layer == y.layer))
+            a.len() == b.len()
+                && a.iter()
+                    .all(|x| b.iter().any(|y| x.combo == y.combo && x.layer == y.layer))
         };
         self.layer != Layer::App && !same(&self.sets, &self.defaults)
     }
@@ -624,7 +635,11 @@ impl Layers {
 
     fn row(&self, what: What, now: &[Bound], before: &[Bound], edits: &Edits) -> Row {
         let own = |all: &[Bound]| -> Vec<Bound> {
-            let mut own: Vec<Bound> = all.iter().filter(|b| What::of(&b.value) == what).cloned().collect();
+            let mut own: Vec<Bound> = all
+                .iter()
+                .filter(|b| What::of(&b.value) == what)
+                .cloned()
+                .collect();
             // the keyboard's own media keys after the ones you press
             own.sort_by_key(|b| (b.combo.key.starts_with("xf86"), b.combo.key.starts_with("wheel")));
             own
@@ -719,7 +734,13 @@ impl Layers {
             }
         };
         for b in now.iter().filter(|b| on(&b.combo)) {
-            add(&b.keys, &b.value, b.layer, name_of(&b.value), b.beaten_by.is_none());
+            add(
+                &b.keys,
+                &b.value,
+                b.layer,
+                name_of(&b.value),
+                b.beaten_by.is_none(),
+            );
         }
         for a in self.apps.iter().filter(|a| on(&a.combo)) {
             let free = !now.iter().any(|b| on(&b.combo));
@@ -736,7 +757,10 @@ impl Layers {
     /// Put `value` on `keys`. When the layers below do just that already, no edit is needed.
     fn put(&self, edits: &mut Edits, keys: &str, value: Value) {
         let combo = Combo::parse(keys);
-        if self.under(&combo).is_some_and(|(_, e)| What::of(&e.value) == What::of(&value)) {
+        if self
+            .under(&combo)
+            .is_some_and(|(_, e)| What::of(&e.value) == What::of(&value))
+        {
             edits.remove(&combo);
         } else {
             edits.insert(combo, (keys.to_owned(), value));

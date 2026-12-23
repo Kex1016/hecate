@@ -5,7 +5,9 @@
 use haiiro_iced::iced;
 use haiiro_iced::shell::{kv, narration};
 use haiiro_iced::tokens::{CH, LINE};
-use haiiro_iced::{Frame, Ink, InkButton, Role, TextInput, caption, deco, draw, hr, keycap, press, segmented, text};
+use haiiro_iced::{
+    Frame, Ink, InkButton, Role, TextInput, caption, deco, draw, hr, keycap, press, segmented, text,
+};
 use iced::widget::{Column, Row as Line, Space, column, container, responsive, row};
 use iced::{Alignment, Element, Length};
 
@@ -150,7 +152,10 @@ fn clash_line<'a>(s: &'a State) -> Option<Element<'a, Msg>> {
     let here = clashing.clone().find(|r| s.at.as_ref() == Some(&r.what));
     let (before, keys, after) = trouble(here.or(clashing.clone().next())?)?;
     let line = row![
-        words_in(format!("{n} {}", if n == 1 { "clash" } else { "clashes" }), Ink::Love),
+        words_in(
+            format!("{n} {}", if n == 1 { "clash" } else { "clashes" }),
+            Ink::Love
+        ),
         words_in("·", Ink::Subtle),
         cell(
             haiiro_iced::rich([
@@ -325,18 +330,14 @@ fn bind_row<'a>(s: &State, r: &Row, current: bool, rule: bool, first: bool) -> E
 
 /// The box that shows the keys, or that it waits for them.
 fn field<'a>(content: Element<'a, Msg>, edge: Ink) -> Element<'a, Msg> {
-    deco(
-        container(content)
-            .width(Length::Fill)
-            .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([8., CH])
-    .under(move |r, b| {
-        draw::rect(r, b, Ink::Base);
-        draw::outline(r, b, 1., edge);
-    })
-    .into()
+    deco(container(content).width(Length::Fill).align_x(Alignment::Center))
+        .width(Length::Fill)
+        .padding([8., CH])
+        .under(move |r, b| {
+            draw::rect(r, b, Ink::Base);
+            draw::outline(r, b, 1., edge);
+        })
+        .into()
 }
 
 fn press_the_keys<'a>() -> Element<'a, Msg> {
@@ -362,7 +363,10 @@ fn editor<'a>(s: &'a State, e: &'a Editor) -> Element<'a, Msg> {
         Editor::Wait(t) => frame
             .push(asked(t))
             .push(field(press_the_keys(), Ink::Rose))
-            .push(caption("every key goes here, so nothing happens. It reads them once all are up.").ink(Ink::Subtle)),
+            .push(
+                caption("every key goes here, so nothing happens. It reads them once all are up.")
+                    .ink(Ink::Subtle),
+            ),
         Editor::Free(t, keys) => frame
             .push(asked(t))
             .push(field(look::caps(keys), Ink::Rose))
@@ -442,9 +446,9 @@ fn editor<'a>(s: &'a State, e: &'a Editor) -> Element<'a, Msg> {
                 button("take them back", "t", false, Do::Take),
             ])),
         Editor::Pick { what, query, at } => picker(s, frame, *what, query, *at),
-        Editor::Find(None) => frame
-            .push(field(press_the_keys(), Ink::Rose))
-            .push(caption("press keys to see what they do. Nothing happens while this waits.").ink(Ink::Subtle)),
+        Editor::Find(None) => frame.push(field(press_the_keys(), Ink::Rose)).push(
+            caption("press keys to see what they do. Nothing happens while this waits.").ink(Ink::Subtle),
+        ),
         Editor::Find(Some(Err(why))) => frame
             .gold()
             .push(edged(text(Role::Body, why.clone()).wrap().into(), Ink::Gold))
@@ -457,13 +461,7 @@ fn editor<'a>(s: &'a State, e: &'a Editor) -> Element<'a, Msg> {
     .into()
 }
 
-fn picker<'a>(
-    s: &'a State,
-    frame: Frame<'a, Msg>,
-    what: Pick,
-    query: &'a str,
-    at: usize,
-) -> Frame<'a, Msg> {
+fn picker<'a>(s: &'a State, frame: Frame<'a, Msg>, what: Pick, query: &'a str, at: usize) -> Frame<'a, Msg> {
     let hint = match what {
         Pick::Action => "what should it do?",
         Pick::Command => "a command, as in a terminal",
@@ -566,7 +564,8 @@ fn found<'a>(frame: Frame<'a, Msg>, keys: &str, on: &[Holder]) -> Frame<'a, Msg>
         );
     }
     if on.iter().any(|h| !h.wins) {
-        frame = frame.push(caption("struck through: set for these keys too, but another bind wins").ink(Ink::Subtle));
+        frame = frame
+            .push(caption("struck through: set for these keys too, but another bind wins").ink(Ink::Subtle));
     }
     frame.push(buttons([
         button("other keys", "enter", true, Do::Other),
@@ -577,11 +576,7 @@ fn found<'a>(frame: Frame<'a, Msg>, keys: &str, on: &[Holder]) -> Frame<'a, Msg>
 // ── beside the list ──────────────────────────────────────────────────────────────────
 
 fn panel<'a>(label: impl Into<String>) -> Frame<'a, Msg> {
-    Frame::new()
-        .widget()
-        .label(label)
-        .width(Length::Fill)
-        .gap(6.)
+    Frame::new().widget().label(label).width(Length::Fill).gap(6.)
 }
 
 /// What a bind runs, in the config's words.
@@ -665,7 +660,11 @@ fn details<'a>(s: &'a State) -> Element<'a, Msg> {
     }
     if !r.run.is_empty() {
         return f
-            .push(verb("enter", words_in("show them one by one", Ink::Text), Do::Change))
+            .push(verb(
+                "enter",
+                words_in("show them one by one", Ink::Text),
+                Do::Change,
+            ))
             .into();
     }
     f = f.push(verb("enter", words_in("press new keys", Ink::Text), Do::Change));
@@ -705,10 +704,7 @@ fn layers<'a>() -> Element<'a, Msg> {
     let about = |layer: Layer, says: &'static str| -> Element<'a, Msg> {
         row![
             container(words_in(layer.word(), layer_ink(layer))).width(64.),
-            text(Role::Body, says)
-                .ink(Ink::Subtle)
-                .wrap()
-                .width(Length::Fill),
+            text(Role::Body, says).ink(Ink::Subtle).wrap().width(Length::Fill),
         ]
         .into()
     };

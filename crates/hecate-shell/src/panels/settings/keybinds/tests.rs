@@ -107,7 +107,12 @@ fn new_keys_are_kept_written_and_undone() {
     p.keys("enter");
     // the picked set (Mod+D) moved, the other one stayed
     assert_eq!(p.row("maximize").keys(), "Mod+Ctrl+Up , Mod+F9");
-    assert_eq!(p.file(), "[binds]\nMod+D = \"none\"\nMod+F9 = \"toggle_maximize\"".replace("Mod+D", "\"Mod+D\"").replace("Mod+F9 =", "\"Mod+F9\" ="));
+    assert_eq!(
+        p.file(),
+        "[binds]\nMod+D = \"none\"\nMod+F9 = \"toggle_maximize\""
+            .replace("Mod+D", "\"Mod+D\"")
+            .replace("Mod+F9 =", "\"Mod+F9\" =")
+    );
     p.keys("u");
     assert_eq!(p.row("maximize").keys(), "Mod+Ctrl+Up , Mod+D");
     assert_eq!(p.file(), "[binds]");
@@ -239,7 +244,11 @@ fn a_new_bind_is_picked_then_pressed() {
         Some(Editor::Pick { at, .. }) => p.s.choices()[at].name.clone(),
         _ => panic!("{:?}", p.s.editor),
     };
-    assert_eq!(at(&p), "region screenshot", "a match comes before the two that ask further");
+    assert_eq!(
+        at(&p),
+        "region screenshot",
+        "a match comes before the two that ask further"
+    );
     p.tell(Msg::PickEnter);
     p.press("Mod+F9");
     p.keys("enter");
@@ -251,7 +260,11 @@ fn a_new_bind_is_picked_then_pressed() {
     p.tell(Msg::PickEnter);
     p.press("Mod+F8");
     p.keys("enter");
-    assert!(p.file().contains("spawn_sh = \"notify-send Hi | cat\""), "{}", p.file());
+    assert!(
+        p.file().contains("spawn_sh = \"notify-send Hi | cat\""),
+        "{}",
+        p.file()
+    );
     let r = p.row("notify-send Hi | cat");
     assert_eq!((r.group, r.keys()), (names::Group::Yours, "Mod+F8".into()));
 }
@@ -318,8 +331,14 @@ fn the_file_keeps_what_else_is_in_it_and_every_kind_of_bind() {
     for (keys, value) in [
         ("Mod+A", json!("none")),
         ("Mod+B", json!({ "workspace": 3 })),
-        ("Mod+C", json!({ "spawn": ["a", "b \"c\" \\ é"], "allow_when_locked": true })),
-        ("XF86Tools", json!({ "on_press": { "resize_relative": { "width": "10%" } } })),
+        (
+            "Mod+C",
+            json!({ "spawn": ["a", "b \"c\" \\ é"], "allow_when_locked": true }),
+        ),
+        (
+            "XF86Tools",
+            json!({ "on_press": { "resize_relative": { "width": "10%" } } }),
+        ),
     ] {
         e.insert(Combo::parse(keys), (keys.into(), value));
     }

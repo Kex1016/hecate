@@ -1,10 +1,10 @@
 //! Pieces the keybinds page and the cheat sheet draw alike.
 
+use haiiro_iced::iced;
 use haiiro_iced::iced::{Element, Point, Rectangle, Size};
 use haiiro_iced::tokens::CH;
 use haiiro_iced::{Ink, Role, deco, draw, text};
 use iced::widget::{Row, Space};
-use haiiro_iced::iced;
 
 /// Where the words of `query` are in `text`: byte ranges in order, none overlapping.
 pub fn found(text: &str, query: &str) -> Vec<(usize, usize)> {

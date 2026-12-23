@@ -12,7 +12,8 @@ use crate::panels::keys::binds::{Combo, Edits};
 use crate::panels::settings::hecate;
 
 pub const NAME: &str = "keybinds.toml";
-const HEAD: &str = "# Written by the shell's keybinds page (settings, keybinds). Edit there, or delete this file.\n";
+const HEAD: &str =
+    "# Written by the shell's keybinds page (settings, keybinds). Edit there, or delete this file.\n";
 
 pub fn path() -> PathBuf {
     hecate::dir().join(NAME)

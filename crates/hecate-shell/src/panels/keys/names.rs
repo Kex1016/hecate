@@ -142,10 +142,22 @@ const SPACES: &[Line] = &[
     (r#"{"move_to_workspace":8}"#, "move the window to workspace 8"),
     (r#"{"move_to_workspace":9}"#, "move the window to workspace 9"),
     (r#"{"move_to_workspace":10}"#, "move the window to workspace 10"),
-    (r#"{"move_to_workspace":"next"}"#, "take the window to the next one"),
-    (r#"{"move_to_workspace":"prev"}"#, "take the window to the previous one"),
-    (r#"{"move_workspace_to_output":"next"}"#, "move it to the next screen"),
-    (r#"{"move_workspace_to_output":"prev"}"#, "move it to the previous screen"),
+    (
+        r#"{"move_to_workspace":"next"}"#,
+        "take the window to the next one",
+    ),
+    (
+        r#"{"move_to_workspace":"prev"}"#,
+        "take the window to the previous one",
+    ),
+    (
+        r#"{"move_workspace_to_output":"next"}"#,
+        "move it to the next screen",
+    ),
+    (
+        r#"{"move_workspace_to_output":"prev"}"#,
+        "move it to the previous screen",
+    ),
 ];
 
 const SESSION: &[Line] = &[
@@ -162,7 +174,10 @@ const SESSION: &[Line] = &[
     (r#""power_on_outputs""#, "screens on"),
     (r#"{"switch_keyboard_layout":"next"}"#, "next keyboard layout"),
     (r#"{"switch_keyboard_layout":"prev"}"#, "previous keyboard layout"),
-    (r#"{"spawn":["systemctl","--user","restart","hecate-shell"]}"#, "restart the shell"),
+    (
+        r#"{"spawn":["systemctl","--user","restart","hecate-shell"]}"#,
+        "restart the shell",
+    ),
     (r#"{"spawn":["brightnessctl","set","+10%"]}"#, "brighter"),
     (r#"{"spawn":["brightnessctl","set","10%-"]}"#, "darker"),
 ];
@@ -175,8 +190,14 @@ const SOUND: &[Line] = &[
         r#"{"spawn":["wpctl","set-volume","@DEFAULT_AUDIO_SINK@","5%+","-l","1.5"]}"#,
         "louder",
     ),
-    (r#"{"spawn":["wpctl","set-volume","@DEFAULT_AUDIO_SINK@","5%-"]}"#, "quieter"),
-    (r#"{"spawn":["wpctl","set-mute","@DEFAULT_AUDIO_SINK@","toggle"]}"#, "mute"),
+    (
+        r#"{"spawn":["wpctl","set-volume","@DEFAULT_AUDIO_SINK@","5%-"]}"#,
+        "quieter",
+    ),
+    (
+        r#"{"spawn":["wpctl","set-mute","@DEFAULT_AUDIO_SINK@","toggle"]}"#,
+        "mute",
+    ),
     (
         r#"{"spawn":["wpctl","set-mute","@DEFAULT_AUDIO_SOURCE@","toggle"]}"#,
         "mute the microphone",
@@ -202,7 +223,11 @@ pub const SHORTCUTS: &[(&str, &str, Group)] = &[
     ("regionScreenshot", "region screenshot", Group::Capture),
     ("padCapture", "screenshot of the screen", Group::Capture),
     ("regionRecord", "record a region", Group::Capture),
-    ("regionRecordWithSound", "record a region with sound", Group::Capture),
+    (
+        "regionRecordWithSound",
+        "record a region with sound",
+        Group::Capture,
+    ),
     ("recorderToggle", "start or stop recording", Group::Capture),
     ("recorderPause", "pause the recording", Group::Capture),
     ("recorderSave", "save the last moments", Group::Capture),
