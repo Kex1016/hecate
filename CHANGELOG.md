@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
+  and region pickers use it, so the share picker's previews no longer show the picker.
+- The lock is confirmed once every monitor shows it, or after a second. Nothing being dragged
+  crosses it, and no drag starts under it.
+- An input method's popup sits below the text cursor, above it near the bottom edge, and stays on
+  the screen; in the launcher and other layers too.
+- The click that gives a game its pointer lock back no longer reaches the game.
+- A menu opened with an old press shows without a grab, one opened by touch gets its grab, and a
+  tap outside closes it.
+- Alt+Tab no longer redraws the screens while it waits to appear, and forgets old titles.
+
 - Window rules: `tag` and `is_x11` match the windows they name. Until now a rule with either one
   alone matched every window. `sandbox_engine` takes a glob, as the docs said, and `border.style`
   and `border.label` in a rule do something. `hecate msg pick` shows a window's tag.

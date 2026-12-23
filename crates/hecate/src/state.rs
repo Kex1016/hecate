@@ -166,6 +166,7 @@ pub struct Hecate {
     pub pointer_constraints_state: PointerConstraintsState,
     pub relative_pointer_state: RelativePointerManagerState,
     pub pointer_gestures_state: PointerGesturesState,
+    pub session_management_state: crate::protocols::session_management::SessionManagementState,
     pub security_context_state: SecurityContextState,
     pub text_input_state: TextInputManagerState,
     pub input_method_state: InputMethodManagerState,
@@ -239,7 +240,18 @@ pub struct Hecate {
     pub private_keys: Vec<u32>,
     /// Touch points down at a client, where they are now: the lock cancels them.
     pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
+    /// Buttons whose press no client was told of (the click that takes a pointer lock back):
+    /// their release isn't told either.
+    pub swallowed_buttons: Vec<u32>,
+    /// The client that got the last key, button, tap or pen press, and its serial.
+    pub last_press: Option<crate::input::LastPress>,
+    /// The session is locked, and its client isn't told yet.
+    pub pending_lock: Option<crate::handlers::lock_confirm::PendingLock>,
     pub gestures: crate::input::gestures::GestureState,
+    pub a11y_keys: crate::input::a11y::A11yKeys,
+    pub corners: crate::input::corners::Corners,
+    pub snap_layouts: crate::wm::snap::SnapLayouts,
+    pub zoom: crate::render::zoom::Zoom,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
     /// A config reload is scheduled (debounce).
@@ -330,6 +342,7 @@ impl State {
             self.hecate.queue_redraw_all();
         }
         self.refresh_mirrors();
+        self.hecate.confirm_lock();
         self.redraw_queued_outputs();
         crate::protocols::foreign_toplevel::refresh(self);
         crate::protocols::ext_workspace::refresh(self);
@@ -467,6 +480,7 @@ impl Hecate {
         let pointer_constraints_state = PointerConstraintsState::new::<State>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<State>(&dh);
         let pointer_gestures_state = PointerGesturesState::new::<State>(&dh);
+        let session_management_state = crate::protocols::session_management::SessionManagementState::new(&dh);
         let security_context_state = SecurityContextState::new::<State, _>(&dh, client_is_unrestricted);
         let text_input_state = TextInputManagerState::new::<State>(&dh);
         let input_method_state = InputMethodManagerState::new::<State, _>(&dh, client_is_unrestricted);
@@ -628,6 +642,7 @@ impl Hecate {
             pointer_constraints_state,
             relative_pointer_state,
             pointer_gestures_state,
+            session_management_state,
             security_context_state,
             text_input_state,
             input_method_state,
@@ -673,7 +688,14 @@ impl Hecate {
             suppressed_buttons: Vec::new(),
             private_keys: Vec::new(),
             touch_points: Vec::new(),
+            swallowed_buttons: Vec::new(),
+            last_press: None,
+            pending_lock: None,
             gestures: Default::default(),
+            a11y_keys: Default::default(),
+            corners: Default::default(),
+            snap_layouts: Default::default(),
+            zoom: Default::default(),
             pending_mod_tap: None,
             reload_pending: false,
             config_watcher: None,
@@ -712,6 +734,7 @@ impl Hecate {
         }
         let started = crate::utils::monotonic_time();
         let submitted = backend.render(self, output);
+        self.lock_frame_drawn(output, submitted && backend.waits_for_vblank(output));
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();
@@ -763,6 +786,7 @@ impl Hecate {
             state.waiting_for_vblank = false;
             state.frame_stats.presented(presented, refresh);
         }
+        self.lock_frame_presented(output);
     }
 
     pub fn send_frame_callbacks(&self, output: &Output) {

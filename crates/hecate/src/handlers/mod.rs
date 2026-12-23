@@ -2,7 +2,9 @@
 
 mod compositor;
 pub mod image_copy_capture;
+mod input_method;
 mod layer_shell;
+pub mod lock_confirm;
 mod pointer_warp;
 mod sync;
 pub mod toplevel_icon;
@@ -10,7 +12,6 @@ mod xdg_shell;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::input::TabletToolDescriptor;
-use smithay::desktop::{PopupKind, PopupManager};
 use smithay::input::dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source};
 use smithay::input::keyboard::LedState;
 use smithay::input::pointer::{CursorImageStatus, Focus, PointerHandle};
@@ -22,12 +23,11 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, Serial};
+use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::fractional_scale::{FractionalScaleHandler, with_fractional_scale};
 use smithay::wayland::idle_inhibit::IdleInhibitHandler;
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
-use smithay::wayland::input_method::{InputMethodHandler, PopupSurface};
 use smithay::wayland::keyboard_shortcuts_inhibit::{
     KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
 };
@@ -135,13 +135,22 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         type_: GrabType,
     ) {
-        self.hecate.dnd_icon = icon;
+        // smithay checks the serial against the current grab only, and a serial is easy to
+        // guess: without this any app could drag on the lock screen's own click, with an icon
+        // of its choosing over the lock.
+        if self.hecate.wm.is_locked() {
+            tracing::debug!("refusing a drag while the session is locked");
+            source.cancel();
+            return;
+        }
         match type_ {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().unwrap();
                 if let Some(start_data) = pointer.grab_start_data() {
                     let grab = DnDGrab::new_pointer(&self.hecate.display_handle, start_data, source, seat);
                     pointer.set_grab(self, grab, serial, Focus::Keep);
+                    // After the grab: setting it ends a drag before it, and that one's icon.
+                    self.hecate.dnd_icon = icon;
                 }
             }
             GrabType::Touch => {
@@ -150,6 +159,7 @@ impl WaylandDndGrabHandler for State {
                 {
                     let grab = DnDGrab::new_touch(&self.hecate.display_handle, start_data, source, seat);
                     touch.set_grab(self, grab, serial);
+                    self.hecate.dnd_icon = icon;
                 }
             }
         }
@@ -164,6 +174,11 @@ impl DndGrabHandler for State {
         _seat: Seat<Self>,
         _location: Point<f64, Logical>,
     ) {
+        self.hecate.dnd_icon = None;
+        self.hecate.queue_redraw_all();
+    }
+
+    fn cancelled(&mut self, _seat: Seat<Self>, _location: Point<f64, Logical>) {
         self.hecate.dnd_icon = None;
         self.hecate.queue_redraw_all();
     }
@@ -446,29 +461,6 @@ impl SecurityContextHandler for State {
     }
 }
 
-impl InputMethodHandler for State {
-    fn new_popup(&mut self, surface: PopupSurface) {
-        if let Err(err) = self.hecate.popups.track_popup(PopupKind::from(surface)) {
-            tracing::warn!("error tracking input method popup: {err}");
-        }
-    }
-
-    fn popup_repositioned(&mut self, _surface: PopupSurface) {}
-
-    fn dismiss_popup(&mut self, surface: PopupSurface) {
-        if let Some(parent) = surface.get_parent().map(|p| p.surface.clone()) {
-            let _ = PopupManager::dismiss_popup(&parent, &PopupKind::from(surface));
-        }
-    }
-
-    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        self.hecate
-            .window_for_surface(parent)
-            .map(|w| w.geometry())
-            .unwrap_or_default()
-    }
-}
-
 impl TextInputActivation for State {}
 
 impl SessionLockHandler for State {
@@ -498,8 +490,6 @@ impl SessionLockHandler for State {
         // A client shortcut held into the lock (push-to-talk) lets go now.
         self.release_shortcuts();
         self.overview_locked();
-        // We render nothing but lock surfaces (or black) from now on, so confirm right away.
-        confirmation.lock();
         // A menu open when the lock comes on (an idle lock, Mod+L) holds a popup grab, which
         // ignores `set_focus`: end it and dismiss its popups, or it keeps the keyboard.
         self.end_grabs(None);
@@ -507,7 +497,8 @@ impl SessionLockHandler for State {
         self.set_keyboard_focus(None, smithay::utils::SERIAL_COUNTER.next_serial());
         // The pointer, a pen and fingers already down still point at the hidden desktop.
         self.lock_pointing_devices();
-        self.hecate.queue_redraw_all();
+        // Nothing but lock surfaces (or black) is drawn from now on.
+        self.hecate.confirm_lock_when_hidden(confirmation);
     }
 
     fn unlock(&mut self) {
