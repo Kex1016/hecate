@@ -89,6 +89,10 @@ pub fn run(options: Options) -> anyhow::Result<()> {
     if !fonts.missing.is_empty() {
         tracing::warn!("haiiro fonts missing: {}", fonts.missing.join(", "));
     }
+    // Before the first surface, so a login or lock screen is never drawn small first.
+    if let Some(access) = haiiro_iced::access::read(&options.config) {
+        haiiro_iced::access::set(access);
+    }
     let (broadcast, shell_events) = iced_exwlshell::shell::channel();
     let mut app = iced_exwlshell::daemon(
         move || Shell::new(options.clone(), shell_events.clone()),
@@ -102,6 +106,8 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         text_color: iced::Color::WHITE,
     })
     .redraw_scope(redraw_scope)
+    // Larger text draws everything larger; `reconcile` asks for surfaces to match.
+    .scale_factor(|_, _| haiiro_iced::access::scale())
     // Known before the first frame, so a lock surface never shows a frame of nothing.
     .on_new_shell(|info| (info.shell == ShellType::SessionLock).then_some(Message::LockSurface(info.window)))
     .wl_settings(ExWlSettings {
@@ -331,6 +337,10 @@ impl Shell {
             Message::Config(config::watch::Update::Loaded(store)) => {
                 self.store = *store;
                 self.ctx.config = self.store.config().clone();
+                let access = haiiro_iced::access::Access::from_config(self.store.raw());
+                if haiiro_iced::access::set(access) {
+                    self.restamp();
+                }
                 Task::batch([self.broadcast(Event::Config), self.apply_enabled()])
             }
             Message::Config(config::watch::Update::Failed(e)) => {
@@ -526,6 +536,17 @@ impl Shell {
             open.stamp = stamp;
         }
         Task::none()
+    }
+
+    /// Every surface is stale, whatever its panel's stamp says: the text size or the contrast
+    /// changed.
+    fn restamp(&mut self) {
+        for open in self.open.values_mut() {
+            open.stamp = None;
+        }
+        for window in self.lock_windows.values_mut() {
+            window.stamp = None;
+        }
     }
 
     /// Redraw the shown surfaces of the panels this update reached whose stamp changed (or that
@@ -782,12 +803,13 @@ impl Shell {
             .keys()
             .map(|k| ((k.panel, k.key.clone()), k.output.clone()))
             .collect();
-        let placed = surfaces::expand(
+        let mut placed = surfaces::expand(
             &wanted,
             &self.ctx.outputs,
             self.ctx.compositor.focused_output.as_deref(),
             &pinned,
         );
+        surfaces::scaled(&mut placed, haiiro_iced::access::scale());
         let current: BTreeMap<SurfaceKey, Placed> = self
             .open
             .iter()
