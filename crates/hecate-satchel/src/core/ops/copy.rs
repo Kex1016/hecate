@@ -332,7 +332,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
     ctx.fault(Point::OpenSource, src)?;
     let input = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(src)
         .ctx(Op::Open, src)?;
     let meta = input.metadata().ctx(Op::Stat, src)?;
