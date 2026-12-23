@@ -527,3 +527,18 @@ fn locking_the_screen_wipes_the_password_and_lets_the_reader_go() {
 fn subscriptions(t: &Page) -> usize {
     iced::advanced::subscription::into_recipes(t.p.subscription(&t.ctx)).len()
 }
+
+#[test]
+fn the_rows_nix_owns_copy_their_option() {
+    let mut p = page();
+    p.p.row = Row::UserName;
+    p.key(c("y"));
+    p.p.row = Row::AutoLogin;
+    p.key(c("y"));
+    p.p.row = Row::Name;
+    p.key(c("y"));
+    assert_eq!(
+        p.s.options.did,
+        [["copy", "cakeos.primaryUser"], ["copy", "cakeos.autoLogin"]]
+    );
+}

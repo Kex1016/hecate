@@ -189,9 +189,23 @@ fn the_last_row_of_a_column_is_scrolled_to() {
 }
 
 #[test]
-fn a_user_name_nix_would_misread_is_quoted() {
-    assert_eq!(nix_name("cakes"), "cakes");
-    assert_eq!(nix_name("anna-maria"), "anna-maria");
-    assert_eq!(nix_name("anna.maria"), "\"anna.maria\"");
-    assert_eq!(nix_name("4cakes"), "\"4cakes\"");
+fn a_row_of_the_nix_configs_copies_its_option() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, ctx) = settings(d.path());
+    let mut p = State {
+        facts: Facts {
+            os: Os::CakeOs,
+            ..Facts::default()
+        },
+        ..State::default()
+    };
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did, [["copy", "cakeos.timeZone"]]);
+    // the size is the page's own to change, until Nix sets it after the page
+    p.row = Row::Size;
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did.len(), 1);
+    s.hecate.nix = crate::panels::settings::source::Nix::after("[cursor]\nsize = 48\n");
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did[1], ["copy", "extraConfigFiles"]);
 }

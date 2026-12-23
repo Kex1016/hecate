@@ -205,6 +205,8 @@ pub struct Settings {
     pub ley: network::Ley,
     /// The keys that are down, for D twice.
     held: Held,
+    /// `y` and Enter on rows only the Nix config can change.
+    pub options: source::Options,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
     /// The pages that live in their own modules.
@@ -257,6 +259,7 @@ impl Settings {
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
             held: Held::default(),
+            options: source::Options::default(),
             orrery: orrery::Orrery::default(),
             slots: Slots::default(),
             pending: Vec::new(),
@@ -888,8 +891,9 @@ impl Settings {
             self.sub = 0;
         }
         self.cursor = id.to_owned();
+        self.options.forget();
         tasks.push(self.ensure_visible(id));
-        if let Some(s) = self.setting(id)
+        if let Some(s) = self.setting(id).filter(|s| s.enabled)
             && let Control::Text { value, .. } = &s.ctl
         {
             if !matches!(&self.edit, Some((e, _)) if e == id) {
@@ -1395,6 +1399,7 @@ impl Settings {
         repeat: bool,
     ) -> bool {
         let new = self.held.press(physical, repeat);
+        self.options.held = !new;
         new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
     }
 
@@ -1403,6 +1408,7 @@ impl Settings {
             return Task::none();
         }
         self.sync(ctx);
+        self.options.forget();
         // "keep these settings?" has every key until it is answered
         if self.orrery.pending.is_some() {
             return match key.as_ref() {
@@ -1578,6 +1584,16 @@ impl Settings {
             && let Some(op) = s.reset.clone()
         {
             return self.update(Message::Action(op), ctx);
+        }
+        if let Some(option) = &s.option {
+            if mods.control() || mods.alt() || mods.logo() || self.options.key(option, &key) {
+                return Task::none();
+            }
+            // nothing here to turn, so ← leaves
+            if matches!(key.as_ref(), Key::Named(Named::ArrowLeft)) {
+                return self.back_to_rail(ctx);
+            }
+            return Task::none();
         }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));

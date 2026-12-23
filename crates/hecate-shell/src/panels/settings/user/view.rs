@@ -194,7 +194,7 @@ fn ask<'a>(words: &str, yes: &str, no: &str, busy: bool) -> Element<'a, Msg> {
 
 fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
     let at = |r: Row| on && p.row == r;
-    let cakeos = p.seen.os == Os::CakeOs;
+    let option = |r: Row| p.option(r).map(|o| s.options.words(&o, at(r)));
     let nix = (p.seen.os != Os::Other).then_some(Mark::NixOnly);
 
     let editing = match &p.form {
@@ -232,11 +232,7 @@ fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
         .push(
             Line::new("user name", value(p.seen.name.clone(), Ink::Text, nix))
                 .desc("never changes here")
-                .option(match p.seen.os {
-                    Os::CakeOs => Some("cakeos.primaryUser".to_owned()),
-                    Os::NixOs => Some(format!("users.users.{}", p.seen.name)),
-                    Os::Other => None,
-                })
+                .option(option(Row::UserName))
                 .selected(at(Row::UserName))
                 .on_press(Msg::Row(Row::UserName)),
         )
@@ -297,11 +293,7 @@ fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
         };
         col = col.push(
             Line::new("log in without asking", value(words, Ink::Text, nix))
-                .option(Some(if cakeos {
-                    "cakeos.autoLogin"
-                } else {
-                    "services.displayManager.autoLogin"
-                }))
+                .option(option(Row::AutoLogin))
                 .selected(at(Row::AutoLogin))
                 .on_press(Msg::Row(Row::AutoLogin)),
         );
