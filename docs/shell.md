@@ -125,8 +125,10 @@ Switch name in brackets where it differs from the panel's module.
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
 - **osd** (`osdVolume`): volume, mic, brightness and layout changes, bottom centre of the
   focused output.
-- **notify** (`notify`): notification popups top right. Critical and permission requests stay
-  until answered.
+- **notify** (`notify`): notification popups, top right unless `notifications.corner` says
+  otherwise. Critical and permission requests stay until answered. A popup whose app takes a
+  reply has a reply line (click it, or Mod+Y): it has the keyboard only while it is open, and
+  never while the screen is locked.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
   calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
   the clipboard service keeps; Enter copies the entry back, and pastes it too only with
@@ -259,6 +261,29 @@ was sent to, and the names of devices seen. When an output that apps were sent t
 sends them there again (PipeWire leaves them on the output they moved to). The default is
 WirePlumber's to keep. The shell's own streams (meters, the speaker test, sounds) carry the
 property `hecate.shell`, and the service leaves them out of its lists.
+
+### Notifications
+
+`services/notifications` keeps the list, `rules.rs` decides. Settings › notifications writes the
+`notifications` section of the shell's config:
+
+- `popups`, `sound.enable`, `sound.name`: the rule for any app. `apps.<name in small letters>`
+  holds what differs for one: `popups`, `sound`, `soundName`, `lock`, `through` (comes through
+  do not disturb), `reply`, `muted` (until then in milliseconds, 0 for good). A muted app's
+  notifications still sit in the quick panel, without a popup, a sound or an unread mark.
+- `quiet.enable`, `quiet.from`, `quiet.to`, `quiet.days` (1 is Monday, the day it starts on): do
+  not disturb by the clock. The switch in the quick panel is the same do not disturb; turned by
+  hand it holds until the clock's next change. `through.urgent`, `through.alarms` and
+  `through.calls` say what comes through, `held` whether the rest waits in the quick panel
+  (`wait`) or pops up when the quiet ends (`after`).
+- `silentInFullscreen`, `silentWhileShared`: no popups over a window that fills the focused
+  screen, or while the screen is shared or recorded.
+- `lock.notifications`: `none`, `count`, `app` (who and how many, the default) or `all`. An app's
+  `lock` can show less than that, never more.
+
+A notification that only updates its progress never counts as unread again. Replies follow KDE's
+`inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
+asked and to no one else.
 
 ## Scripts
 

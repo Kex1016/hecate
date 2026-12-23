@@ -1,20 +1,36 @@
 //! The notification list and its rules, with no D-Bus in it (so the rules are tested on their
 //! own). Same rules and same file as `services/Notifications.qml`:
 //!
-//! - Every notification goes to the list (the history). It pops up unless popups are held off
-//!   (do-not-disturb, the quick panel open) or it is a Claude permission request (those have
-//!   their own toast and only go to the history).
+//! - Every notification goes to the list (the history). It pops up unless its app's rule says
+//!   no ([`super::rules`]), popups are held off (the quick panel is open), it is quiet
+//!   ([`Store::hush`]) or it is a Claude permission request (those have their own toast and
+//!   only go to the history).
+//! - It is quiet while do-not-disturb is on, by its switch or by the clock, while something is
+//!   fullscreen and while the screen is seen. What arrives then is `held`; urgent ones, alarms
+//!   and calls come through as the config says.
+//! - A copy or download that moves its bar is one notification: it stays in its place, makes no
+//!   sound and counts as unread once, when it is done.
 //! - A popup times out after its own `expire_timeout`, or the config's
 //!   `notifications.timeout` when the app left it to the server (-1). 0 never times out.
 //!   Urgent ones (critical, the `permission` category, Claude asking to allow something) never
-//!   time out. A timed-out popup stays in the history, except a transient one, which goes.
+//!   time out, nor does one that is `pinned` (a reply is being typed in it). A timed-out popup stays in the history, except a transient one, which goes.
 //! - The history is `$XDG_CACHE_HOME/quickshell/notifications/notifications.json`, written on
-//!   every add and remove, in the QML shell's format (hecate-mcp reads it too).
+//!   every add and remove, in the QML shell's format (hecate-mcp reads it too). The picture of
+//!   a notification is deleted with it.
+//! - What it knows about the apps ([`Seen`]) and the do-not-disturb switch are kept in
+//!   `$XDG_STATE_HOME/quickshell/user/notifications.json`.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use super::rules::{self, Hush, Rules, Switch, Why};
+use crate::panels::widgets::time::Local;
+
+/// How many apps are remembered; the ones not heard of for longest go first.
+const APPS: usize = 100;
 
 /// Why a notification closed (`NotificationClosed`'s reason).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +88,21 @@ pub struct Action {
     pub text: String,
 }
 
+/// The reply line an app offers (the `inline-reply` action and its `x-kde-reply-*` hints).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplyLine {
+    /// The button that opens it.
+    pub label: String,
+    pub placeholder: String,
+    /// The button that sends it.
+    pub submit: String,
+}
+
+/// The action that means "I take a reply".
+pub const REPLY: &str = "inline-reply";
+
 /// One notification, live (its app can still be told about actions) or from the file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Notification {
     /// The D-Bus id, which is also the shell's id: one counter that starts above every id in
     /// the file.
@@ -88,6 +117,7 @@ pub struct Notification {
     /// given here as its path.
     pub image: String,
     pub actions: Vec<Action>,
+    pub reply: Option<ReplyLine>,
     /// The `default` action is the notification itself (a click on the card), not a button.
     pub has_default_action: bool,
     pub urgency: Urgency,
@@ -101,7 +131,7 @@ pub struct Notification {
     pub resident: bool,
     /// A Claude permission request (hint `x-hecate-claude-request`).
     pub claude_request: bool,
-    /// Never times out and never gets through do-not-disturb (see [`is_urgent`]).
+    /// Never times out (see [`is_urgent`]).
     pub urgent: bool,
     /// The `value` hint, 0 to 100: how far a copy or download has got.
     pub progress: Option<u8>,
@@ -109,6 +139,54 @@ pub struct Notification {
     pub expires: Option<i64>,
     /// Still tracked by the server: its actions can be invoked. False for ones from the file.
     pub live: bool,
+    /// Not looked at yet.
+    pub unread: bool,
+    /// It was quiet when it came, so it didn't pop up.
+    pub held: bool,
+    /// Its popup stays: a reply is being typed in it.
+    pub pinned: bool,
+    /// The app's name on the bus.
+    pub sender: String,
+}
+
+impl Notification {
+    /// The name its app's rule is under.
+    pub fn key(&self) -> String {
+        rules::key(&self.app_name)
+    }
+
+    /// A copy or download that is still going.
+    pub fn in_progress(&self) -> bool {
+        self.progress.is_some_and(|p| p < 100)
+    }
+}
+
+/// What is known about an app that sent something.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seen {
+    /// When it last sent one, ms since the epoch.
+    pub last: i64,
+    /// The local day of `last` (20261223) and how many came on it.
+    pub day: i64,
+    pub count: u32,
+    /// It offered a reply line once.
+    pub replies: bool,
+}
+
+/// The local day of an instant, as [`Seen::day`].
+pub fn day(ms: i64) -> i64 {
+    let t = Local::at(ms);
+    i64::from(t.year) * 10_000 + i64::from(t.month + 1) * 100 + i64::from(t.day)
+}
+
+/// The state file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    pub switch: Switch,
+    /// By [`rules::key`].
+    pub apps: BTreeMap<String, Seen>,
 }
 
 /// What an app sent, already taken apart.
@@ -130,6 +208,10 @@ pub struct Incoming {
     pub claude_request: bool,
     /// The `value` hint, 0 to 100.
     pub progress: Option<u8>,
+    pub reply: Option<ReplyLine>,
+    /// The app plays its own sound, or wants none.
+    pub suppress_sound: bool,
+    pub sender: String,
     /// ms; -1 the server's choice, 0 never.
     pub expire_timeout: i32,
 }
@@ -158,16 +240,37 @@ pub enum Outgoing {
     Action(u32, String),
 }
 
+/// Whether a category is one of a kind: `alarm` is, and so is `alarm.ringing`.
+fn category_is(category: &str, kind: &str) -> bool {
+    category
+        .strip_prefix(kind)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Store {
     /// Oldest first.
     pub list: Vec<Notification>,
-    /// Popups since the history was last looked at.
-    pub unread: u32,
-    /// Do-not-disturb (not kept across restarts, like the QML shell).
-    pub silent: bool,
-    /// Popups held off by a panel (the quick panel open, a fullscreen game).
+    pub rules: Rules,
+    /// The do-not-disturb switch and the apps, as the state file has them.
+    pub kept: Kept,
+    /// Popups held off by a panel (the quick panel open).
     pub popups_inhibited: bool,
+    /// Something is fullscreen on the focused screen.
+    pub fullscreen: bool,
+    /// The screen is shared, or something else captures it.
+    pub shared: bool,
+    /// The recorder records it.
+    pub recording: bool,
+    /// The recording is over, though the last [`Store::situation`] doesn't know it yet.
+    pub recorded: bool,
+    /// The quiet of a fullscreen window or a shared screen was ended by hand: it stays so until
+    /// that is over.
+    ended: bool,
+    /// It was quiet when last looked at ([`Store::settle`]).
+    was_quiet: bool,
+    /// The sound the last [`Store::notify`] asks for.
+    ring: Option<String>,
     next_id: u32,
 }
 
@@ -191,26 +294,149 @@ impl Store {
         self.list.iter().find(|n| n.id == id)
     }
 
+    fn get_mut(&mut self, id: u32) -> Option<&mut Notification> {
+        self.list.iter_mut().find(|n| n.id == id)
+    }
+
     /// The popups, oldest first.
     pub fn popups(&self) -> impl Iterator<Item = &Notification> {
         self.list.iter().filter(|n| n.popup)
     }
 
+    pub fn unread(&self) -> u32 {
+        self.list.iter().filter(|n| n.unread).count() as u32
+    }
+
+    // ── quiet ────────────────────────────────────────────────────────────────────────────
+
+    /// Do not disturb, by its switch or by the clock.
+    pub fn dnd(&self, now: i64) -> Option<Hush> {
+        self.kept.switch.hush(&self.rules.hours, now)
+    }
+
+    /// Why nothing pops up at `now`, if so.
+    pub fn hush(&self, now: i64) -> Option<Hush> {
+        let because = |on: bool, why| (on && !self.ended).then_some(Hush { why, until: None });
+        self.dnd(now)
+            .or_else(|| because(self.screen_seen(), Why::Shared))
+            .or_else(|| because(self.fullscreen && self.rules.in_fullscreen, Why::Fullscreen))
+    }
+
+    pub fn set_silent(&mut self, on: bool, now: i64) {
+        let hours = self.rules.hours.clone();
+        self.kept.switch.set(on, &hours, now);
+        self.settle(now);
+    }
+
+    /// Ends the quiet, whatever it is for.
+    pub fn end_quiet(&mut self, now: i64) {
+        if self.dnd(now).is_some() {
+            self.set_silent(false, now);
+        }
+        self.ended = self.watched() || self.fullscreen;
+        self.settle(now);
+    }
+
+    /// What is on the screen, and who sees it.
+    pub fn situation(&mut self, fullscreen: bool, shared: bool, recording: bool, now: i64) {
+        let watched = shared || recording;
+        // something new to be quiet for
+        if (fullscreen && !self.fullscreen) || (watched && !self.watched()) || !(fullscreen || watched) {
+            self.ended = false;
+        }
+        self.fullscreen = fullscreen;
+        self.shared = shared;
+        self.recording = recording;
+        self.recorded = false;
+        self.settle(now);
+    }
+
+    /// Whether a notification pops up while it is quiet.
+    fn comes_through(&self, n: &Notification, rule_through: bool) -> bool {
+        let t = &self.rules.through;
+        rule_through
+            || (t.urgent && n.urgent)
+            || (t.alarms && category_is(&n.category, "alarm"))
+            || (t.calls && category_is(&n.category, "call"))
+    }
+
+    pub fn set_rules(&mut self, rules: Rules, now: i64) {
+        if rules.hours.enable != self.rules.hours.enable {
+            // off the clock, it stays as it is; onto it, the hours have the say
+            let on = !rules.hours.enable && self.dnd(now).is_some();
+            self.kept.switch = Switch { on, instead: None };
+        }
+        self.rules = rules;
+        self.settle(now);
+    }
+
+    /// The screen is shared or recorded.
+    fn watched(&self) -> bool {
+        self.shared || (self.recording && !self.recorded)
+    }
+
+    /// And that keeps popups away.
+    pub fn screen_seen(&self) -> bool {
+        self.watched() && self.rules.while_shared && !self.ended
+    }
+
+    /// Brings the popups in line after the quiet came or went.
+    pub fn settle(&mut self, now: i64) {
+        let quiet = self.hush(now).is_some();
+        if quiet {
+            for i in 0..self.list.len() {
+                let n = &self.list[i];
+                if !n.popup || n.pinned {
+                    continue;
+                }
+                let through = self.rules.app(&n.key(), now).through;
+                if !self.comes_through(n, through) {
+                    let n = &mut self.list[i];
+                    n.popup = false;
+                    n.expires = None;
+                    n.held = n.unread;
+                }
+            }
+        } else if self.was_quiet {
+            let after = self.rules.after && !self.popups_inhibited;
+            let timeout = self.rules.timeout.max(0);
+            for n in self.list.iter_mut().filter(|n| n.held) {
+                n.held = false;
+                if after && n.unread {
+                    n.popup = true;
+                    n.expires = (!n.urgent).then_some(now + timeout);
+                }
+            }
+        }
+        self.was_quiet = quiet;
+    }
+
+    /// When the quiet next changes by itself.
+    pub fn next_quiet(&self, now: i64) -> Option<i64> {
+        self.kept.switch.next(&self.rules.hours, now)
+    }
+
+    // ── what arrives ─────────────────────────────────────────────────────────────────────
+
+    /// A copy or download moving its bar: the same message, not a new one.
+    pub fn is_step(&self, n: &Incoming) -> bool {
+        n.progress.is_some_and(|p| p < 100)
+            && self
+                .get(n.replaces_id)
+                .is_some_and(|o| o.live && o.progress.is_some())
+    }
+
     /// A new notification (or a replacement of a live one). Returns its id.
-    pub fn notify(&mut self, n: Incoming, now: i64, default_timeout_ms: i64) -> u32 {
+    pub fn notify(&mut self, n: Incoming, now: i64) -> u32 {
         let urgent = is_urgent(&n);
+        let moved = self.is_step(&n);
         let replacing = (n.replaces_id != 0)
             .then(|| self.list.iter().position(|o| o.id == n.replaces_id && o.live))
             .flatten();
-        let (id, was_popup) = match replacing {
-            Some(i) => {
-                let old = self.list.remove(i);
-                (old.id, old.popup)
-            }
-            None => (self.take_id(), false),
-        };
+        let old = replacing.map(|i| self.list.remove(i));
+        let id = old.as_ref().map_or_else(|| self.take_id(), |o| o.id);
         let has_default_action = n.actions.iter().any(|a| a.identifier == "default");
-        let mut notification = Notification {
+        let mut new = Notification {
             id,
             app_name: n.app_name,
             app_icon: n.app_icon,
@@ -220,48 +446,107 @@ impl Store {
             actions: n
                 .actions
                 .into_iter()
-                .filter(|a| a.identifier != "default")
+                .filter(|a| a.identifier != "default" && a.identifier != REPLY)
                 .collect(),
+            reply: n.reply,
             has_default_action,
             urgency: n.urgency,
             category: n.category,
             desktop_entry: n.desktop_entry,
             time: now,
-            popup: false,
             transient: n.transient,
             resident: n.resident,
             claude_request: n.claude_request,
             urgent,
             progress: n.progress,
-            expires: None,
             live: true,
+            pinned: old.as_ref().is_some_and(|o| o.pinned),
+            sender: n.sender,
+            ..Default::default()
         };
-        if !notification.claude_request && !self.silent && !self.popups_inhibited {
-            notification.popup = true;
-            if !urgent && n.expire_timeout != 0 {
-                let ms = if n.expire_timeout < 0 {
-                    default_timeout_ms.max(0)
-                } else {
-                    n.expire_timeout as i64
-                };
-                notification.expires = Some(now + ms);
-            }
-            // a copy or download moving its bar is the same message, not a new one
-            if !(was_popup && n.progress.is_some()) {
-                self.unread += 1;
-            }
+        let rule = self.rules.app(&new.key(), now);
+        let muted = rule.muted.is_some();
+        let going = new.in_progress();
+        if !moved {
+            self.count(&new, now);
         }
-        self.list.push(notification);
+        if !rule.reply {
+            new.reply = None;
+        }
+
+        let quiet = self.hush(now).is_some() && !self.comes_through(&new, rule.through);
+        let wanted = !new.claude_request && !muted;
+        let was_popup = old.as_ref().is_some_and(|o| o.popup);
+        let shown = wanted && rule.popups && !self.popups_inhibited;
+        new.held = shown && quiet;
+        // one whose toast is gone stays gone until it is done
+        new.popup = new.pinned || (shown && !quiet && (was_popup || !moved));
+        if new.popup && !urgent && n.expire_timeout != 0 {
+            let ms = if n.expire_timeout < 0 {
+                self.rules.timeout.max(0)
+            } else {
+                i64::from(n.expire_timeout)
+            };
+            new.expires = Some(now + ms);
+        }
+        new.unread = !self.popups_inhibited && (old.as_ref().is_some_and(|o| o.unread) || (wanted && !going));
+        let finished = old.as_ref().is_some_and(Notification::in_progress);
+        self.ring = (rule.sound
+            && wanted
+            && !quiet
+            && !going
+            && !n.suppress_sound
+            // a toast that only changes its words says nothing
+            && (!was_popup || finished))
+            .then_some(rule.sound_name);
+
+        match (replacing, old) {
+            (Some(i), Some(old)) if moved => {
+                new.time = old.time;
+                self.list.insert(i, new);
+            }
+            _ => self.list.push(new),
+        }
         id
+    }
+
+    /// The sound the last notification asks for, once.
+    pub fn take_ring(&mut self) -> Option<String> {
+        self.ring.take()
+    }
+
+    /// Remembers who sent it.
+    fn count(&mut self, n: &Notification, now: i64) {
+        let today = day(now);
+        let apps = &mut self.kept.apps;
+        let seen = apps.entry(n.key()).or_default();
+        if seen.day != today {
+            seen.day = today;
+            seen.count = 0;
+        }
+        seen.count = seen.count.saturating_add(1);
+        seen.last = now;
+        seen.replies |= n.reply.is_some();
+        while apps.len() > APPS {
+            let Some(oldest) = apps.iter().min_by_key(|(_, s)| s.last).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            apps.remove(&oldest);
+        }
     }
 
     /// The next popup timeout, if any.
     pub fn next_expiry(&self) -> Option<i64> {
         self.list
             .iter()
-            .filter(|n| n.popup)
+            .filter(|n| n.popup && !n.pinned)
             .filter_map(|n| n.expires)
             .min()
+    }
+
+    /// The next time something changes by itself.
+    pub fn next(&self, now: i64) -> Option<i64> {
+        self.next_expiry().into_iter().chain(self.next_quiet(now)).min()
     }
 
     /// Time popups out. Transient ones leave the history too.
@@ -269,7 +554,7 @@ impl Store {
         let mut out = Vec::new();
         let mut gone = Vec::new();
         for n in &mut self.list {
-            if n.popup && n.expires.is_some_and(|t| t <= now) {
+            if n.popup && !n.pinned && n.expires.is_some_and(|t| t <= now) {
                 n.expires = None;
                 n.popup = false;
                 if n.transient {
@@ -277,6 +562,7 @@ impl Store {
                 }
             }
         }
+        self.settle(now);
         for id in gone {
             if let Some(n) = self.remove(id)
                 && n.live
@@ -332,16 +618,38 @@ impl Store {
         out
     }
 
-    /// Keep a popup up (the pointer is over it).
-    pub fn cancel_timeout(&mut self, id: u32) {
-        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
-            n.expires = None;
+    /// A reply went to the app: the notification is answered, so it goes unless it is resident.
+    pub fn replied(&mut self, id: u32) -> Vec<Outgoing> {
+        let Some(n) = self.get_mut(id) else {
+            return vec![];
+        };
+        n.pinned = false;
+        if n.resident {
+            n.unread = false;
+            n.held = false;
+            self.timeout(id);
+            return vec![];
+        }
+        self.discard(&[id])
+    }
+
+    /// Keep a popup up while a reply is typed in it, and let it go after.
+    pub fn pin(&mut self, id: u32, on: bool, now: i64) {
+        let timeout = self.rules.timeout.max(0);
+        if let Some(n) = self.get_mut(id) {
+            n.pinned = on;
+            if !on && n.popup && n.expires.is_some() {
+                n.expires = Some(now + timeout);
+            }
+        }
+        if !on {
+            self.settle(now);
         }
     }
 
     /// Take a popup down now (it stays in the history).
     pub fn timeout(&mut self, id: u32) {
-        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+        if let Some(n) = self.get_mut(id) {
             n.popup = false;
             n.expires = None;
         }
@@ -355,7 +663,10 @@ impl Store {
     }
 
     pub fn mark_all_read(&mut self) {
-        self.unread = 0;
+        for n in &mut self.list {
+            n.unread = false;
+            n.held = false;
+        }
     }
 
     /// The history as the file holds it.
@@ -416,24 +727,13 @@ pub fn parse(text: &str) -> Vec<Notification> {
             body: s.body,
             image: s.image,
             // Actions mean nothing once the sender is gone.
-            actions: vec![],
-            has_default_action: false,
             urgency: match &s.urgency {
                 Value::String(u) => Urgency::parse(u),
                 Value::Number(n) => Urgency::from_byte(n.as_u64().unwrap_or(1) as u8),
                 _ => Urgency::Normal,
             },
-            category: String::new(),
-            desktop_entry: String::new(),
             time: s.time as i64,
-            popup: false,
-            transient: false,
-            resident: false,
-            claude_request: false,
-            urgent: false,
-            progress: None,
-            expires: None,
-            live: false,
+            ..Default::default()
         })
         .collect()
 }
@@ -446,6 +746,24 @@ pub fn path() -> PathBuf {
 /// Where pixel-data images are saved.
 pub fn images_dir() -> PathBuf {
     cache_dir().join("notifications/images")
+}
+
+/// The pictures in [`images_dir`] that no notification of `list` has.
+pub fn stray_images(dir: &Path, list: &[Notification]) -> Vec<PathBuf> {
+    let used: HashSet<&str> = list.iter().map(|n| n.image.as_str()).collect();
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "png"))
+        .filter(|p| !used.contains(p.to_string_lossy().as_ref()))
+        .collect()
+}
+
+/// `$XDG_STATE_HOME/quickshell/user/notifications.json`.
+pub fn kept_path() -> PathBuf {
+    crate::panels::widgets::state::state_dir().join("user/notifications.json")
 }
 
 fn cache_dir() -> PathBuf {

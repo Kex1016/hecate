@@ -64,6 +64,8 @@ in
   "Mod+Slash" = trigger "claudeAskToggle";
   "Mod+Shift+Slash" = trigger "claudeSessionsToggle";
   "Mod+N" = trigger "sidebarRightToggle";
+  # Opens the reply line of the popup under the pointer, or of the newest that takes one.
+  "Mod+Y" = trigger "notificationReply";
   "Mod+M" = trigger "mediaControlsToggle";
   "Mod+J" = trigger "barToggle";
   "Ctrl+Alt+Delete" = trigger "sessionToggle";
