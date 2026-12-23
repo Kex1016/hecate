@@ -22,6 +22,9 @@ use super::hub::{Backoff, Io, Service, Status};
 /// "People keep joking about setting volume to 5172% so..." (Audio.qml).
 pub const HARD_MAX: f64 = 2.0;
 
+/// The property on every stream the shell itself makes, which tells them from an app's.
+pub const MARK: &str = "hecate.shell";
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub status: Status,
