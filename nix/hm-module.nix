@@ -427,8 +427,9 @@ in
             After = [ "hecate-shell.service" ];
           };
           Service = {
+            # No RemainAfterExit: it has to wait again at every start of the session, also
+            # after a crash that left the session's targets up.
             Type = "oneshot";
-            RemainAfterExit = true;
             ExecStart = "-${lib.getExe' pkgs.glib "gdbus"} wait --session --timeout 15 org.kde.StatusNotifierWatcher";
           };
           Install.WantedBy = [ "hecate-session.target" ];
