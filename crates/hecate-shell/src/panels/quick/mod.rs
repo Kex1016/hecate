@@ -350,6 +350,16 @@ impl Quick {
         self.gamma = self.gamma.clamp(25, 100);
     }
 
+    /// Turns the calendar to the day a reminder's "open" asked for.
+    fn show_asked_day(&mut self) {
+        let Some(at) = crate::services::schedule::face::take_asked_day() else {
+            return;
+        };
+        let day = crate::panels::widgets::time::Local::at(at);
+        self.asked_day = Some((day.year, day.month, day.day));
+        self.cal = (day.year, day.month);
+    }
+
     fn set_open(&mut self, open: bool, ctx: &Ctx) -> Task<Message> {
         if open == self.open {
             return Task::none();
@@ -376,13 +386,6 @@ impl Quick {
         self.now = Now::local();
         self.now_ms = support::now_ms();
         self.cal = (self.now.year, self.now.month);
-        self.asked_day = crate::services::schedule::face::take_asked_day().map(|at| {
-            let day = crate::panels::widgets::time::Local::at(at);
-            (day.year, day.month, day.day)
-        });
-        if let Some((year, month, _)) = self.asked_day {
-            self.cal = (year, month);
-        }
         self.host = hostname();
         self.uptime = read_uptime();
         self.todo = todo::load();
@@ -1113,7 +1116,10 @@ impl Panel for Quick {
                     self.timer_mode = ALARM_MODE;
                 }
                 self.tab = tab;
-                Answer::ok(self.set_open(true, ctx))
+                let opened = self.set_open(true, ctx);
+                // here and not on opening: the panel may be up already
+                self.show_asked_day();
+                Answer::ok(opened)
             }
             ("gameMode", "toggle") => Answer::ok(self.set_game_mode(!self.game_mode)),
             ("gameMode", "enable") => Answer::ok(self.set_game_mode(true)),

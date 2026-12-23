@@ -58,7 +58,7 @@ fn asked() -> &'static Mutex<Option<Ms>> {
     &DAY
 }
 
-pub(super) fn ask_for_day(at: Ms) {
+pub(crate) fn ask_for_day(at: Ms) {
     *asked().lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
 }
 

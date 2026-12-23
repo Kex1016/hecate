@@ -66,3 +66,21 @@ fn night_schedule_follows_the_clock() {
     s.reset();
     assert_eq!(s.tick(721, true, true, "19:00", "06:30"), Some(false));
 }
+
+/// A reminder's "open" asks for a day and then for the calendar tab, whether or not the panel
+/// is up already.
+#[test]
+fn a_day_asked_for_is_shown_when_the_panel_is_open_already() {
+    use crate::core::panel::{Ctx, Panel};
+
+    let mut panel = Quick {
+        open: true,
+        ..Quick::default()
+    };
+    let ctx = Ctx::new(Default::default());
+    crate::services::schedule::face::ask_for_day(crate::panels::widgets::time::Local::make(2027, 2, 14, 12, 0));
+    let call = crate::ipc::Call::new("quickPanel", "tab", &["calendar"]).check().unwrap();
+    let _ = panel.ipc(&call, &ctx);
+    assert_eq!(panel.asked_day, Some((2027, 2, 14)));
+    assert_eq!(panel.cal, (2027, 2));
+}
