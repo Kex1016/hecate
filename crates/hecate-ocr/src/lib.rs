@@ -104,26 +104,42 @@ impl Script {
         }
     }
 
-    /// Whether enough of `text`'s letters are in this script for the reading to count. A
-    /// script's recognizer also reads other scripts, as Latin lookalikes or noise, often with
-    /// a good score: Korean's makes `CeroAHA B MocKBe` of Russian.
+    fn has(self, c: char) -> bool {
+        let c = c as u32;
+        match self {
+            Script::General => false,
+            Script::Korean => matches!(c, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af),
+            Script::Cyrillic => matches!(c, 0x0400..=0x052f),
+            Script::Arabic => is_arabic(c),
+            Script::Thai => matches!(c, 0x0e00..=0x0e7f),
+            Script::Devanagari => matches!(c, 0x0900..=0x097f),
+        }
+    }
+
+    /// Whether enough of `text`'s letters are in this script for a fallback's reading to
+    /// count. A script's recognizer also reads other scripts, as Latin lookalikes or noise,
+    /// often with a good score: Korean's makes `CeroAHA B MocKBe` of Russian.
     pub fn wrote(self, text: &str) -> bool {
-        let mine = |c: char| {
-            let c = c as u32;
-            match self {
-                Script::General => true,
-                Script::Korean => matches!(c, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af),
-                Script::Cyrillic => matches!(c, 0x0400..=0x052f),
-                Script::Arabic => {
-                    matches!(c, 0x0600..=0x06ff | 0x0750..=0x077f | 0xfb50..=0xfdff | 0xfe70..=0xfeff)
-                }
-                Script::Thai => matches!(c, 0x0e00..=0x0e7f),
-                Script::Devanagari => matches!(c, 0x0900..=0x097f),
-            }
-        };
         let letters = text.chars().filter(|c| c.is_alphanumeric()).count();
-        let own = text.chars().filter(|&c| c.is_alphanumeric() && mine(c)).count();
+        let own = text
+            .chars()
+            .filter(|&c| c.is_alphanumeric() && self.has(c))
+            .count();
         self == Script::General || (own > 0 && own * 10 >= letters * 3)
+    }
+
+    /// Whether `text` holds anything only this script could have written, however much of
+    /// the line is Latin. Enough for the chosen language, whose lines are often mixed
+    /// (`Steam Deck OLED 설정`). Cyrillic letters that look Latin prove nothing: its
+    /// recognizer reads `CAT` as `САТ`.
+    pub fn appears_in(self, text: &str) -> bool {
+        match self {
+            Script::General => true,
+            Script::Cyrillic => text
+                .chars()
+                .any(|c| self.has(c) && !"АВЕЗКМНОРСТУХаеорсухкмт".contains(c)),
+            _ => text.chars().any(|c| c.is_alphabetic() && self.has(c)),
+        }
     }
 
     /// Its model and dictionary, as file names in the models directory.
@@ -174,20 +190,35 @@ pub fn weak(line: &Line) -> bool {
     line.confidence < 0.5 || glyphs == 0. || glyphs < room * 0.25
 }
 
+fn is_arabic(c: u32) -> bool {
+    matches!(c, 0x0600..=0x06ff | 0x0750..=0x077f | 0xfb50..=0xfdff | 0xfe70..=0xfeff)
+}
+
 /// A right-to-left line as the recognizer gives it, left to right across the image, put in
-/// reading order. Runs of Latin letters and digits keep their own order, and brackets, read
-/// by their shape, are turned round.
+/// reading order. Latin words, numbers and what sits inside them (addresses, prices) keep
+/// their own order, and brackets, read by their shape, are turned round.
 pub fn logical_order(visual: &str) -> String {
-    let ltr =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}');
+    // Letters of any left-to-right alphabet, and digits, Arabic ones included.
+    let ltr = |c: char| {
+        matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}')
+            || (c.is_alphanumeric() && !is_arabic(c as u32))
+    };
     // What may sit inside a left-to-right run, between two of its characters.
-    let joins = |c: char| " :*./%+-,".contains(c);
+    let joins = |c: char| !is_arabic(c as u32) && !"()[]".contains(c);
+    // Signs that stay with the number or name they touch.
+    let before = |c: char| "$€£¥₩#@+-".contains(c);
+    let after = |c: char| "%$€£¥₩+".contains(c) || matches!(c, '\u{300}'..='\u{36f}');
     let chars: Vec<char> = visual.chars().collect();
     let mut runs: Vec<String> = vec![];
     let mut i = 0;
     while i < chars.len() {
         let mut end = i + 1;
-        if ltr(chars[i]) {
+        let mut start = i;
+        while start < chars.len() && before(chars[start]) {
+            start += 1;
+        }
+        if start < chars.len() && ltr(chars[start]) {
+            end = start + 1;
             let mut j = end;
             while j < chars.len() && (ltr(chars[j]) || joins(chars[j])) {
                 j += 1;
@@ -195,8 +226,7 @@ pub fn logical_order(visual: &str) -> String {
                     end = j;
                 }
             }
-            // A sign that belongs to the number before it.
-            if chars.get(end) == Some(&'%') {
+            while end < chars.len() && after(chars[end]) {
                 end += 1;
             }
         }
@@ -222,11 +252,21 @@ const SURE: f32 = 0.8;
 /// (Hebrew, Tamil and so on), and is left out.
 const READABLE: f32 = 0.6;
 
+/// How many lines a recognizer gets at a time. A batch is padded to its widest line, so a
+/// whole screen in one batch takes gigabytes.
+const BATCH: usize = 4;
+
 /// Whether `new`, read by `script`, should take the place of `old`. The chosen source
-/// language's recognizer (`chosen`) also wins a near tie.
+/// language's recognizer (`chosen`) read every line before this split, so it wins whenever
+/// its script shows up at all and it isn't much less sure than the general model, which is
+/// very sure of a mixed line's Latin half and drops the rest.
 fn replaces(old: &Line, new: &Line, script: Script, chosen: bool) -> bool {
-    let margin = if chosen { -0.05 } else { 0. };
-    !weak(new) && script.wrote(&new.text) && (weak(old) || new.confidence > old.confidence + margin)
+    let (shows, margin) = if chosen {
+        (script.appears_in(&new.text), -0.15)
+    } else {
+        (script.wrote(&new.text), 0.)
+    };
+    !weak(new) && shows && (weak(old) || new.confidence > old.confidence + margin)
 }
 
 /// The PP-OCRv6 detector settings PaddleOCR ships for the small model.
@@ -326,34 +366,42 @@ fn read_again(
     if which.is_empty() {
         return Ok(());
     }
-    let crops: Vec<image::RgbImage> = which
-        .iter()
-        .map(|&i| {
-            let r = lines[i].at;
-            let x = (r.x.max(0.) as u32).min(image.width() - 1);
-            let y = (r.y.max(0.) as u32).min(image.height() - 1);
-            let w = (r.w.ceil() as u32).clamp(1, image.width() - x);
-            let h = (r.h.ceil() as u32).clamp(1, image.height() - y);
-            image::imageops::crop_imm(image, x, y, w, h).to_image()
-        })
-        .collect();
     let (rec, dict) = script.files();
     let recognizer = TextRecognitionPredictor::builder()
         .dict_path(models.join(dict))
         .build(models.join(rec))?;
-    let got = recognizer.predict(crops)?;
-    for (n, &i) in which.iter().enumerate() {
-        let mut text = got.texts.get(n).map(|t| t.trim().to_owned()).unwrap_or_default();
-        if script == Script::Arabic {
-            text = logical_order(&text);
-        }
-        let new = Line {
-            at: lines[i].at,
-            text,
-            confidence: got.scores.get(n).copied().unwrap_or(0.),
-        };
-        if replaces(&lines[i], &new, script, chosen) {
-            lines[i] = new;
+    // Lines of about the same shape together, so that little of a batch is padding.
+    let mut by_shape = which.to_vec();
+    by_shape.sort_by(|&a, &b| {
+        let shape = |i: usize| lines[i].at.w / lines[i].at.h.max(1.);
+        shape(a).total_cmp(&shape(b))
+    });
+    for batch in by_shape.chunks(BATCH) {
+        let crops: Vec<image::RgbImage> = batch
+            .iter()
+            .map(|&i| {
+                let r = lines[i].at;
+                let x = (r.x.max(0.) as u32).min(image.width() - 1);
+                let y = (r.y.max(0.) as u32).min(image.height() - 1);
+                let w = (r.w.ceil() as u32).clamp(1, image.width() - x);
+                let h = (r.h.ceil() as u32).clamp(1, image.height() - y);
+                image::imageops::crop_imm(image, x, y, w, h).to_image()
+            })
+            .collect();
+        let got = recognizer.predict(crops)?;
+        for (n, &i) in batch.iter().enumerate() {
+            let mut text = got.texts.get(n).map(|t| t.trim().to_owned()).unwrap_or_default();
+            if script == Script::Arabic {
+                text = logical_order(&text);
+            }
+            let new = Line {
+                at: lines[i].at,
+                text,
+                confidence: got.scores.get(n).copied().unwrap_or(0.),
+            };
+            if replaces(&lines[i], &new, script, chosen) {
+                lines[i] = new;
+            }
         }
     }
     Ok(())
