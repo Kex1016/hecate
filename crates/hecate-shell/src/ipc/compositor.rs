@@ -104,7 +104,10 @@ impl State {
             }
             Event::OverviewChanged { open } => self.overview_open = *open,
             Event::CaptureSessionsChanged { sessions } => self.captures = sessions.clone(),
-            Event::AccessibilityChanged(now) => self.accessibility = now.clone(),
+            Event::AccessibilityChanged(now) => {
+                crate::core::arm::set_slow_keys(now.slow_key_ms);
+                self.accessibility = now.clone();
+            }
             Event::CapsLockChanged { on } => self.caps_lock = *on,
             Event::LockChanged { locked } => {
                 self.session_locked = *locked;

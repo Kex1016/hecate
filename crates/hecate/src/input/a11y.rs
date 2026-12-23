@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use smithay::backend::input::{ButtonState, InputTime, KeyState};
 use smithay::input::keyboard::{Keycode, Keysym};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point};
 
 use crate::config::accessibility::MouseKeysSpeed;
@@ -74,20 +75,31 @@ struct Held {
     used: bool,
 }
 
+/// What gets the keys.
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    /// The lock screen, on whichever monitor.
+    Lock,
+    Surface(Option<WlSurface>),
+}
+
 /// A slow key on its way.
 #[derive(Debug, Clone)]
 struct Pending {
     code: Keycode,
     since: Instant,
+    /// When it went down, by the keyboard.
+    time: InputTime,
     delay: Duration,
-    /// Where it was pressed (the lock, a password prompt), which it must not leave.
-    private: bool,
-    cap: String,
+    /// What it was pressed in. It counts nowhere else.
+    target: Target,
+    /// What its cap says. None for a key that types something, and wherever a password may be.
+    cap: Option<String>,
 }
 
 /// What the bar of a slow key shows.
 pub struct SlowProgress {
-    /// None on the lock screen and in password prompts.
+    /// None for a key that types something, and on the lock screen and in password prompts.
     pub cap: Option<String>,
     pub done: Duration,
     pub of: Duration,
@@ -118,7 +130,8 @@ pub struct A11yKeys {
     /// The button 0 holds down.
     dragging: Option<u32>,
 
-    locked: bool,
+    /// The lock or the password prompt that has the keyboard.
+    private: Option<Target>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -132,7 +145,7 @@ impl A11yKeys {
     pub fn slow_key(&self) -> Option<SlowProgress> {
         let p = self.pending.last()?;
         Some(SlowProgress {
-            cap: (!p.private).then(|| p.cap.clone()),
+            cap: p.cap.clone(),
             done: p.since.elapsed().min(p.delay),
             of: p.delay,
         })
@@ -158,6 +171,16 @@ impl A11yKeys {
             && self.swallowed.is_empty()
             && self.keypad.is_empty()
             && self.dragging.is_none()
+    }
+
+    /// A key goes down: whatever is known of an earlier press is over. Its release can have gone
+    /// elsewhere, to an app that captured the input.
+    fn forget(&mut self, code: Keycode) {
+        self.pending.retain(|p| p.code != code);
+        self.held.retain(|h| h.code != code);
+        for list in [&mut self.dropped, &mut self.swallowed, &mut self.keypad] {
+            list.retain(|c| *c != code);
+        }
     }
 
     fn take(list: &mut Vec<Keycode>, code: Keycode) -> bool {
@@ -230,9 +253,12 @@ impl State {
         if !any && self.hecate.a11y_keys.idle() {
             return false;
         }
-        self.a11y_lock_changed();
+        self.a11y_target_changed();
         match state {
-            KeyState::Pressed => self.slow_press(code, time),
+            KeyState::Pressed => {
+                self.hecate.a11y_keys.forget(code);
+                self.slow_press(code, time);
+            }
             KeyState::Released => self.slow_release(code, time),
         }
         true
@@ -261,9 +287,14 @@ impl State {
         let pending = Pending {
             code,
             since: Instant::now(),
+            time,
             delay,
-            private: self.keys_are_private(),
-            cap: self.key_cap(code),
+            target: self.keys_go_to(),
+            cap: if self.keys_are_private() {
+                None
+            } else {
+                self.key_cap(code)
+            },
         };
         self.hecate.a11y_keys.pending.push(pending);
         self.hecate.queue_redraw_all();
@@ -276,10 +307,12 @@ impl State {
             return;
         }
         if let Some(i) = keys.pending.iter().position(|p| p.code == code) {
-            // Let go too soon. If the timer is just late, the key still counts.
+            // Let go too soon. If the timer is just late, the key still counts. The keyboard says
+            // how long it was held: hecate may have been held up meanwhile.
             let p = keys.pending.remove(i);
             self.hecate.queue_redraw_all();
-            if p.since.elapsed() < p.delay || !self.slow_counts(p) {
+            let held = time.micros().saturating_sub(p.time.micros());
+            if held < p.delay.as_micros() as u64 || !self.slow_counts(p) {
                 return;
             }
         }
@@ -293,11 +326,11 @@ impl State {
         self.pad_release(code, time);
     }
 
-    /// A slow key was held long enough. False when it went down before a lock or a password prompt
-    /// came up, or went, and is up in the other: it was not meant for what is there now.
+    /// A slow key was held long enough. False when something else has the keyboard since it went
+    /// down (a window, the lock, a password prompt or the one after it): it was not meant for that.
     fn slow_counts(&mut self, p: Pending) -> bool {
-        self.a11y_lock_changed();
-        if p.private != self.keys_are_private() {
+        self.a11y_target_changed();
+        if p.target != self.keys_go_to() {
             return false;
         }
         self.pad_press(p.code, InputTime::now());
@@ -338,6 +371,13 @@ impl State {
         }
     }
 
+    fn keys_go_to(&self) -> Target {
+        if self.hecate.wm.is_locked() {
+            return Target::Lock;
+        }
+        Target::Surface(self.hecate.seat.get_keyboard().and_then(|k| k.current_focus()))
+    }
+
     /// What is typed now is a password, or may be.
     pub(crate) fn keys_are_private(&self) -> bool {
         self.hecate.wm.is_locked() || self.keyboard_on_exclusive_layer()
@@ -359,18 +399,16 @@ impl State {
         self.plain_sym(code).and_then(Sticky::of)
     }
 
-    /// What a drawn key says: its character, or its name.
-    fn key_cap(&mut self, code: Keycode) -> String {
-        let Some(sym) = self.plain_sym(code) else {
-            return String::new();
-        };
+    /// What a drawn key says: its name. None for one that types something, the keypad's too: it
+    /// can be a letter of a password in an app's own field, which nothing here can tell.
+    fn key_cap(&mut self, code: Keycode) -> Option<String> {
+        let sym = self.plain_sym(code)?;
         if let Some(kind) = Sticky::of(sym) {
-            return kind.name().to_string();
+            return Some(kind.name().to_string());
         }
-        match sym.key_char().filter(|c| !c.is_control() && !c.is_whitespace()) {
-            Some(c) => c.to_string(),
-            None => smithay::input::keyboard::xkb::keysym_get_name(sym).to_lowercase(),
-        }
+        // Return, the arrows and F1 to F12 are among the first two, the media keys are the last.
+        let names = matches!(sym.raw(), 0xff00..=0xff7f | 0xffbe..=0xffff | 0x1008_0000..=0x1008_ffff);
+        names.then(|| smithay::input::keyboard::xkb::keysym_get_name(sym).to_lowercase())
     }
 
     fn sticky_press(&mut self, code: Keycode, time: InputTime) {
@@ -457,7 +495,7 @@ impl State {
         self.handle_key(code, KeyState::Released, time);
     }
 
-    /// A mouse button, from a mouse or the keypad, has been handled: held modifiers belong to the
+    /// A mouse button (a mouse's or the keypad's), a finger or a pen has been handled: held modifiers belong to the
     /// click, and it was what those that are down for the next key were for.
     pub(super) fn a11y_button_done(&mut self, state: ButtonState) {
         if self.hecate.a11y_keys.idle() {
@@ -469,8 +507,8 @@ impl State {
         }
     }
 
-    /// The wheel turned: Ctrl and the wheel zoom a page, so a held Ctrl is used. One that is down
-    /// for the next key stays, or a second notch would scroll.
+    /// The wheel turned or fingers swipe: Ctrl and the wheel zoom a page, so a held Ctrl is used.
+    /// One that is down for the next key stays, or a second notch would scroll.
     pub(super) fn a11y_wheel_done(&mut self) {
         self.modifiers_used();
     }
@@ -606,14 +644,24 @@ impl State {
         if self.hecate.a11y_keys.idle() {
             return;
         }
+        // The keypad's keys are still down: their releases are not for anyone.
+        let keys = &mut self.hecate.a11y_keys;
+        let keypad = std::mem::take(&mut keys.keypad);
+        keys.dropped.extend(keypad);
+        self.let_go_of_keys();
+        self.pad_let_go();
+    }
+
+    /// The same for what is typed only: the keypad's button stays down.
+    fn let_go_of_keys(&mut self) {
+        if self.hecate.a11y_keys.idle() {
+            return;
+        }
         let keys = &mut self.hecate.a11y_keys;
         keys.spent_on = None;
         // Slow keys that haven't counted won't, and nor do their releases.
         let pending = std::mem::take(&mut keys.pending);
         keys.dropped.extend(pending.into_iter().map(|p| p.code));
-        // The keypad's keys are still down: their releases are not for anyone either.
-        let keypad = std::mem::take(&mut keys.keypad);
-        keys.dropped.extend(keypad);
         for held in &mut keys.held {
             held.used = true;
         }
@@ -621,16 +669,22 @@ impl State {
         for s in stuck {
             self.free_modifier(s.code, InputTime::now());
         }
-        self.pad_let_go();
         self.hecate.queue_redraw_all();
     }
 
-    /// A modifier locked on the desktop must not change what is typed on the lock screen, where
-    /// nothing shows it, nor the other way round.
-    pub(crate) fn a11y_lock_changed(&mut self) {
-        let locked = self.hecate.wm.is_locked();
-        if std::mem::replace(&mut self.hecate.a11y_keys.locked, locked) != locked {
+    /// A modifier locked on the desktop must not change what is typed on the lock screen or into a
+    /// password prompt, where nothing shows it, nor the other way round.
+    pub(crate) fn a11y_target_changed(&mut self) {
+        let private = self.keys_are_private().then(|| self.keys_go_to());
+        let before = std::mem::replace(&mut self.hecate.a11y_keys.private, private.clone());
+        if before == private {
+            return;
+        }
+        // Only the lock lets go of the keypad's button: for a prompt it is as a mouse's would be.
+        if [before, private].contains(&Some(Target::Lock)) {
             self.a11y_let_go();
+        } else {
+            self.let_go_of_keys();
         }
     }
 }

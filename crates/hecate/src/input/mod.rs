@@ -218,17 +218,29 @@ impl State {
                 self.on_pointer_axis::<I>(event);
                 self.a11y_wheel_done();
             }
-            InputEvent::GestureSwipeBegin { event } => self.on_swipe_begin::<I>(event),
+            InputEvent::GestureSwipeBegin { event } => {
+                self.on_swipe_begin::<I>(event);
+                self.a11y_wheel_done();
+            }
             InputEvent::GestureSwipeUpdate { event } => self.on_swipe_update::<I>(event),
             InputEvent::GestureSwipeEnd { event } => self.on_swipe_end::<I>(event),
-            InputEvent::GesturePinchBegin { event } => self.on_pinch_begin::<I>(event),
+            InputEvent::GesturePinchBegin { event } => {
+                self.on_pinch_begin::<I>(event);
+                self.a11y_wheel_done();
+            }
             InputEvent::GesturePinchUpdate { event } => self.on_pinch_update::<I>(event),
             InputEvent::GesturePinchEnd { event } => self.on_pinch_end::<I>(event),
             InputEvent::GestureHoldBegin { event } => self.on_hold_begin::<I>(event),
             InputEvent::GestureHoldEnd { event } => self.on_hold_end::<I>(event),
-            InputEvent::TouchDown { event } => self.on_touch_down::<I>(event),
+            InputEvent::TouchDown { event } => {
+                self.on_touch_down::<I>(event);
+                self.a11y_button_done(ButtonState::Pressed);
+            }
             InputEvent::TouchMotion { event } => self.on_touch_motion::<I>(event),
-            InputEvent::TouchUp { event } => self.on_touch_up::<I>(event),
+            InputEvent::TouchUp { event } => {
+                self.on_touch_up::<I>(event);
+                self.a11y_button_done(ButtonState::Released);
+            }
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::DeviceAdded { device } => {
@@ -238,8 +250,19 @@ impl State {
             InputEvent::DeviceRemoved { device } => self.on_tablet_removed(&device),
             InputEvent::TabletToolAxis { event } => self.on_tablet_axis::<I>(event),
             InputEvent::TabletToolProximity { event } => self.on_tablet_proximity::<I>(event),
-            InputEvent::TabletToolTip { event } => self.on_tablet_tip::<I>(event),
-            InputEvent::TabletToolButton { event } => self.on_tablet_button::<I>(event),
+            InputEvent::TabletToolTip { event } => {
+                let state = match event.tip_state() {
+                    TabletToolTipState::Down => ButtonState::Pressed,
+                    TabletToolTipState::Up => ButtonState::Released,
+                };
+                self.on_tablet_tip::<I>(event);
+                self.a11y_button_done(state);
+            }
+            InputEvent::TabletToolButton { event } => {
+                let state = event.button_state();
+                self.on_tablet_button::<I>(event);
+                self.a11y_button_done(state);
+            }
             _ => {}
         }
     }

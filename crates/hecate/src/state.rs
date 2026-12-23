@@ -351,7 +351,7 @@ impl State {
             self.hecate.queue_redraw_all();
         }
         self.refresh_mirrors();
-        self.a11y_lock_changed();
+        self.a11y_target_changed();
         self.refresh_zoom();
         self.hecate.confirm_lock();
         self.redraw_queued_outputs();

@@ -210,7 +210,7 @@ fn real_socket_roundtrip_and_event_stream() {
     // A new window produces change events.
     f.map_window(id, (200, 200), RED, Some("second"));
     let mut saw_windows = false;
-    for _ in 0..6 {
+    for _ in 0..8 {
         let e = read_line(&mut f, &mut sock);
         if e.get("WindowsChanged").is_some() {
             saw_windows = true;

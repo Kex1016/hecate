@@ -15,6 +15,7 @@ use super::model::{
     toggle,
 };
 use super::slot::{Slot, SlotId, Use};
+use super::source::Mark;
 use crate::config::schema::section;
 use crate::core::panel::Ctx;
 use crate::ipc::compositor::request;
@@ -155,6 +156,9 @@ const ENTRIES: [(&str, &str, &str); COUNT] = {
     out
 };
 
+/// What `x` asks of a changed row: `back:<key>`.
+const BACK: &str = "back:";
+
 /// A row that is only of use while another one is on.
 fn needed(settings: &Settings, key: &str) -> bool {
     let on = |key| settings.hecate.value(key, &json!(false)) == json!(true);
@@ -233,7 +237,12 @@ impl State {
         let Op::Hecate(key) = set.op.clone() else {
             return;
         };
-        set.enabled = needed(settings, &key);
+        let hecate = &settings.hecate;
+        set.mark = hecate.nix.mark(&key, hecate.edits.get(&key));
+        set.enabled = needed(settings, &key) && set.mark != Some(Mark::NixOnly);
+        if set.mark == Some(Mark::Yours) {
+            set.reset = Some(Op::Slot(format!("{BACK}{key}")));
+        }
         match key.as_str() {
             ENABLE => {
                 if let Control::Toggle { on, .. } = &mut set.ctl {
@@ -280,6 +289,24 @@ fn go(level: Option<f64>) -> Task<Msg> {
     )
 }
 
+impl State {
+    /// Takes a change back to what the Nix config sets, the live zoom with it.
+    fn back(&mut self, settings: &mut Settings, key: &str) -> Task<Msg> {
+        let nix = settings.hecate.nix.value(key).cloned();
+        if !settings.hecate.unset(key) {
+            return Task::none();
+        }
+        let level = match (key, self.live) {
+            (ENABLE, _) if nix != Some(json!(true)) => None,
+            (ENABLE, _) => Some(self.level(settings)),
+            (LEVEL, Some(_)) => nix.and_then(|v| v.as_f64()),
+            _ => return Task::none(),
+        };
+        self.live = level.map(|l| l.clamp(*LEVELS.start(), *LEVELS.end()));
+        go(self.live)
+    }
+}
+
 impl Slot for State {
     type Msg = Msg;
 
@@ -302,6 +329,9 @@ impl Slot for State {
     }
 
     fn used(&mut self, settings: &mut Settings, key: &str, what: Use, _ctx: &Ctx) -> Task<Msg> {
+        if let Some(key) = key.strip_prefix(BACK) {
+            return self.back(settings, key);
+        }
         match (key, what) {
             (ENABLE, Use::Toggle(on)) => {
                 let level = self.level(settings);

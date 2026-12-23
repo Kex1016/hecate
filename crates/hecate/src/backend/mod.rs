@@ -478,6 +478,7 @@ impl Hecate {
         self.mirrors.gamma.remove(&output.name());
         self.mirrors.dirty = true;
         self.output_state.remove(output);
+        self.zoom.output_removed(output);
         self.output_heads_dirty = true;
         self.queue_redraw_all();
     }
