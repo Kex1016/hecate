@@ -265,6 +265,30 @@ fn days_read_the_way_the_board_writes_them() {
     assert_eq!(day_word(at(0, 23, 0), at(0, 1, 0)), "today");
 }
 
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+/// The quick panel is at the same corner and shows the alarm itself.
+#[test]
+fn the_ringing_window_stays_away_while_the_quick_panel_is_open() {
+    use crate::core::panel::{Ctx, Panel};
+    let ctx = Ctx::new(Default::default());
+    let mut target = Target::default();
+    let ringing = State {
+        ringing: vec![super::engine::Ring {
+            id: 1,
+            ..Default::default()
+        }],
+        ..State::default()
+    };
+    let _ = target.update(super::window::Message::State(Arc::new(ringing)), &ctx);
+    assert_eq!(target.surfaces(&ctx).len(), 1);
+    face::quick_panel(true);
+    assert!(target.surfaces(&ctx).is_empty());
+    assert_eq!(face::ringing_height(), 0);
+    face::quick_panel(false);
+    assert_eq!(target.surfaces(&ctx).len(), 1);
+}
+
 // ── sound ───────────────────────────────────────────────────────────────────────────────────
 
 #[test]

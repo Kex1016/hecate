@@ -97,6 +97,8 @@ pub struct Target {
 pub enum Message {
     State(Arc<State>),
     Tick,
+    /// The quick panel opened or closed: the surfaces are asked for again.
+    Panel,
     Snooze(u64),
     Stop(u64),
 }
@@ -126,7 +128,7 @@ impl Panel for Target {
     }
 
     fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
-        if ctx.locked || self.state.loud().next().is_none() {
+        if ctx.locked || face::face().panel || self.state.loud().next().is_none() {
             return Vec::new();
         }
         let bar = pp::bar_height(ctx) as i32;
@@ -176,6 +178,7 @@ impl Panel for Target {
                 self.now = now_ms();
             }
             Message::Tick => self.now = now_ms(),
+            Message::Panel => {}
             Message::Snooze(id) => self.send(Command::Snooze(id)),
             Message::Stop(id) => self.send(Command::Stop(id)),
         }
@@ -210,6 +213,7 @@ impl Panel for Target {
         }
         Subscription::batch([
             state,
+            face::watch().map(|_| Message::Panel),
             iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         ])
     }

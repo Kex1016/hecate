@@ -365,6 +365,7 @@ impl Quick {
             return Task::none();
         }
         self.open = open;
+        crate::services::schedule::face::quick_panel(open);
         if !open {
             let leaving = self.list;
             self.list = None;

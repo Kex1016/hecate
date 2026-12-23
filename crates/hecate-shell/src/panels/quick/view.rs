@@ -34,12 +34,22 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
         Some(kind) => lists::view(q, kind, ctx),
         None => main(q, ctx),
     };
-    let panel = Frame::new()
+    // the ringing window keeps out of the panel's way, so the panel shows it; the alarm tab
+    // has it already
+    let ringing = (q.tab != super::Tab::Timer || q.timer_mode != super::ALARM_MODE)
+        .then(|| q.alarms.ringing(&ctx.config, q.now_ms))
+        .flatten()
+        .map(|w| w.map(Message::Alarm));
+    let mut panel = Frame::new()
         .label("hecate: ~/quick")
         .width(WIDTH)
         .height(Length::Fill)
         .gap(14.)
-        .push(header(q))
+        .push(header(q));
+    if let Some(window) = ringing {
+        panel = panel.push(window);
+    }
+    let panel = panel
         .push(chips(q))
         .push(body)
         .push(tabs(q, ctx));

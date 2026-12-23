@@ -152,17 +152,6 @@ fn main<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     });
     let mic_muted = q.audio.source().is_some_and(|s| s.mute);
     let sink = q.audio.sink();
-    // a ringing alarm on top: its window takes only the pointer, so the pad answers it here
-    let ringing = q.alarms.state.ringing.first().map(|r| {
-        crate::services::schedule::ringing_window(
-            r,
-            q.alarms.state.ringing.len() - 1,
-            q.now_ms,
-            &ctx.config.schedule,
-            Message::Alarm(super::alarm::Message::Snooze(r.id)),
-            Message::Alarm(super::alarm::Message::Stop(r.id)),
-        )
-    });
     let toggles = column![
         toggle(q, WIFI, Icon::Wifi, "wifi", net_name, on_off(wifi_on), Chip::Wifi),
         toggle(
@@ -220,9 +209,15 @@ fn main<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
         ),
     ]
     .spacing(8.);
+    toggles.into()
+}
+
+/// A ringing alarm on top: its window takes only the pointer, so the pad answers it here.
+fn under_ringing<'a>(q: &'a Quick, ctx: &'a Ctx, body: Element<'a, Message>) -> Element<'a, Message> {
+    let window = q.alarms.ringing(&ctx.config, q.now_ms);
     iced::widget::Column::new()
-        .push(ringing)
-        .push(toggles)
+        .push(window.map(|w| w.map(Message::Alarm)))
+        .push(body)
         .spacing(8.)
         .into()
 }
@@ -340,8 +335,11 @@ fn bluetooth_list<'a>(q: &'a Quick) -> Element<'a, Message> {
 /// The quick panel in pad layout, on the right under the pad bar.
 pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     let (label, body): (&str, Element<'a, Message>) = match q.list {
-        Some(ListKind::Wifi) => ("hecate: ~/quick/wifi", wifi_list(q)),
-        Some(ListKind::Bluetooth) => ("hecate: ~/quick/bluetooth", bluetooth_list(q)),
+        Some(ListKind::Wifi) => ("hecate: ~/quick/wifi", under_ringing(q, ctx, wifi_list(q))),
+        Some(ListKind::Bluetooth) => (
+            "hecate: ~/quick/bluetooth",
+            under_ringing(q, ctx, bluetooth_list(q)),
+        ),
         // the other lists have no pad layout; B goes back from them
         Some(kind) => (
             "hecate: ~/quick",
@@ -349,7 +347,7 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
                 .ink(Ink::Muted)
                 .into(),
         ),
-        None => ("hecate: ~/quick", main(q, ctx)),
+        None => ("hecate: ~/quick", under_ringing(q, ctx, main(q, ctx))),
     };
     let keys: &[(&str, &str)] = if typing(q) {
         &[pp::TYPE_HINT, ("enter", "connect")]
