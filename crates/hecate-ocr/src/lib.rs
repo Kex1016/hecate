@@ -256,13 +256,31 @@ const READABLE: f32 = 0.6;
 /// whole screen in one batch takes gigabytes.
 const BATCH: usize = 4;
 
+/// A line in capitals can be Russian with only letters that look Latin (`РЕСТОРАН СОРТ`),
+/// which the general model reads as `PECTOPAH COPT`. It is believed when not one Latin letter
+/// came with it and it scores close to the general reading: Latin text read as lookalikes
+/// (`CAT` as `САТ`) scores far lower.
+fn all_cyrillic(old: &Line, new: &Line, script: Script) -> bool {
+    script == Script::Cyrillic
+        && new.confidence > old.confidence - 0.12
+        && new.text.chars().any(char::is_alphabetic)
+        && new
+            .text
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(|c| script.has(c))
+}
+
 /// Whether `new`, read by `script`, should take the place of `old`. The chosen source
 /// language's recognizer (`chosen`) read every line before this split, so it wins whenever
 /// its script shows up at all and it isn't much less sure than the general model, which is
 /// very sure of a mixed line's Latin half and drops the rest.
 fn replaces(old: &Line, new: &Line, script: Script, chosen: bool) -> bool {
     let (shows, margin) = if chosen {
-        (script.appears_in(&new.text), -0.15)
+        (
+            script.appears_in(&new.text) || all_cyrillic(old, new, script),
+            -0.15,
+        )
     } else {
         (script.wrote(&new.text), 0.)
     };

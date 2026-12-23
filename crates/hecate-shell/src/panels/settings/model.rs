@@ -393,6 +393,8 @@ pub struct Page {
     pub hidden: bool,
 }
 
+/// Whose page it is: `Hecate` pages are the compositor's and only there on hecate. Where a page
+/// sits in the rail is [`RAIL`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Shell,
@@ -1016,17 +1018,167 @@ pub const PAGES: &[Page] = &[
     ),
 ];
 
-/// The pages the rail shows: hecate's only when the compositor is hecate.
-pub fn pages(hecate: bool) -> Vec<&'static Page> {
-    PAGES
-        .iter()
-        .filter(|p| !p.hidden && (hecate || p.group != Group::Hecate))
-        .collect()
+/// The rail: its groups in order and each group's pages in order. Only the group of the current
+/// page is open. `about` sits under them by itself.
+pub const RAIL: [(&str, &[&str]); 4] = [
+    (
+        "shell",
+        &[
+            "general",
+            "bar",
+            "desktop",
+            "panels",
+            "notifications",
+            "calendars",
+            "recording",
+            "services",
+        ],
+    ),
+    (
+        "system",
+        &[
+            "you",
+            "sound",
+            "displays",
+            "wi-fi",
+            "ethernet",
+            "vpn",
+            "saved",
+            "bluetooth",
+            "power",
+            "default apps",
+            "startup apps",
+            "privacy",
+            "region and look",
+            "accessibility",
+        ],
+    ),
+    (
+        "input",
+        &["keyboard", "mouse", "tablet", "gamepad", "keybinds", "shortcuts"],
+    ),
+    ("hecate", &["windows", "focus", "effects", "idle", "login screen"]),
+];
+
+/// Pages the rail draws under one line, which opens while one of them is current.
+const FOLDS: [(&str, &[&str]); 2] = [
+    ("network", &["wi-fi", "ethernet", "vpn", "saved"]),
+    ("apps", &["default apps", "startup apps"]),
+];
+
+/// What the rail calls a page, where that is more than its name (which links and search use).
+pub fn label(id: &'static str) -> &'static str {
+    match id {
+        "mouse" => "mouse and touchpad",
+        _ => id,
+    }
 }
 
-/// The pages under Settings › network (the rail draws "network" over them).
-pub fn is_network(page: &Page) -> bool {
-    matches!(page.body, Body::Ley(l) if l != LeyPage::Bluetooth)
+/// One line of the rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// A group's line, with how many lines it holds and the page pressing it goes to.
+    Group {
+        name: &'static str,
+        open: bool,
+        pages: usize,
+        first: &'static str,
+    },
+    /// The line over a fold's pages.
+    Fold {
+        name: &'static str,
+        open: bool,
+        first: &'static str,
+    },
+    /// A page: `depth` 1 in a group, 2 under a fold, 0 on its own (`about`).
+    Page {
+        id: &'static str,
+        depth: u8,
+    },
+    Rule,
+}
+
+/// The rail's lines while `current` is the page shown.
+pub fn rail(hecate: bool, current: &str) -> Vec<Line> {
+    let shown: Vec<&'static str> = pages(hecate).iter().map(|p| p.id).collect();
+    let mut lines = Vec::new();
+    for (name, ids) in RAIL {
+        let ids: Vec<&'static str> = ids.iter().copied().filter(|id| shown.contains(id)).collect();
+        let Some(&first) = ids.first() else {
+            continue;
+        };
+        // a group never holds one page: it stands where the group would
+        if ids.len() == 1 {
+            lines.push(Line::Page { id: first, depth: 0 });
+            continue;
+        }
+        let open = ids.contains(&current);
+        let mut inside = Vec::new();
+        let mut entries = 0;
+        let mut folded: Vec<&str> = Vec::new();
+        for &id in &ids {
+            let fold = FOLDS
+                .iter()
+                .find(|(_, of)| of.contains(&id))
+                .map(|(name, of)| {
+                    let of: Vec<&'static str> = of.iter().copied().filter(|p| ids.contains(p)).collect();
+                    (*name, of)
+                })
+                // one page needs no line over it
+                .filter(|(_, of)| of.len() > 1);
+            let Some((fold, of)) = fold else {
+                entries += 1;
+                inside.push(Line::Page { id, depth: 1 });
+                continue;
+            };
+            if folded.contains(&fold) {
+                continue;
+            }
+            folded.push(fold);
+            entries += 1;
+            let unfolded = of.contains(&current);
+            inside.push(Line::Fold {
+                name: fold,
+                open: unfolded,
+                first: of[0],
+            });
+            if unfolded {
+                inside.extend(of.into_iter().map(|id| Line::Page { id, depth: 2 }));
+            }
+        }
+        lines.push(Line::Group {
+            name,
+            open,
+            pages: entries,
+            first,
+        });
+        if open {
+            lines.extend(inside);
+        }
+    }
+    lines.push(Line::Rule);
+    lines.extend(
+        PAGES
+            .iter()
+            .filter(|p| p.group == Group::End)
+            .map(|p| Line::Page { id: p.id, depth: 0 }),
+    );
+    lines
+}
+
+/// The pages there are, in the rail's order.
+pub fn pages(hecate: bool) -> Vec<&'static Page> {
+    let mut pages: Vec<&'static Page> = PAGES
+        .iter()
+        .filter(|p| !p.hidden && (hecate || p.group != Group::Hecate))
+        .collect();
+    pages.sort_by_key(|p| {
+        RAIL.iter()
+            .flat_map(|(_, ids)| ids.iter())
+            .position(|id| *id == p.id)
+            .unwrap_or(usize::MAX)
+    });
+    pages
 }
 
 pub fn page_by_id(id: &str) -> Option<&'static Page> {

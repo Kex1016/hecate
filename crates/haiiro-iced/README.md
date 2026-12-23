@@ -29,7 +29,7 @@ repository's `resources/fonts/haiiro` (for development; Nix should set
 | `frame` | `Frame` (the double-frame window: label, tone, foot hints), `hint` |
 | `button`, `chip` | `InkButton`, `button_row`, `ink_block`; `chip`, `Toggle`, `badge`, `status_badge`, `keycap` |
 | `choice` | `segmented`, `spin`, `tab_bar`, `Select` (overlay list) |
-| `input` | `TextInput` (prompt field, box field, number, secret), `TextArea`, `field_with_note`, `area_with_meta` |
+| `input` | `TextInput` (prompt field, box field, number, secret, the 32px `big` field), `TextArea`, `field_with_note`, `area_with_meta` |
 | `slider`, `table` | `Slider`, `slider_row`, `level`, `progress` with `Job` states; `DataTable`, `pager` |
 | `list` | `ListRow`, `hr`, `stage_list`, `scroll` |
 | `overlay` | `modal`, `modal_frame`, `Toast` (the notification card), `toast_stack`, `permission_toast`, `done_toast`, `tip`, `with_tip` |
@@ -37,9 +37,9 @@ repository's `resources/fonts/haiiro` (for development; Nix should set
 | `pixel` | `pixel_art`/`Glyph`, `cells`, `ring`, `battery`, `moon`, `sun_path`, `day_ruler`, `rain`, `spark`, `mirror`, `hourly`, `playline`, `text_bar`, `block_cursor`, `pixel_check`, `todo` |
 | `free`, `blobs` | `FreeWidget` with the clearing, `free_art`; `blobs()` background |
 | `dither` | `checker`, `veil`, `dith` placeholders |
-| `pixelate` | `Pixelate`: in and out in 16/8/4/2px cells, 125ms a step, 60ms stagger per index |
+| `pixelate` | `Pixelate`: in and out in 16/8/4/2px cells, 125ms a step, 60ms stagger per index; a field in it takes focus and keys from its first frame, a button waits until it is sharp |
 | `pad` | gamepad mode: `Pad` (raw pad input to commands: repeat 350/90 ms, dead zone 0.35, triggers, right-stick scroll, held A), `Item` and `perform` (directional focus by screen position, scroll into view, the rose frame with `»`), `hints` from `Actions`, controller `glyph`s for One and 360, 24/48/72px pad `icon`s, `hold_ring`; `pad::keyboard`, the on-screen keyboard for pad text entry (CakeTV's dual-stick keyboard: `Keyboard` takes the raw pad input while open and gives `Key`s, `apply` edits a field's value and caret, `caret_task` moves the drawn caret, `view` draws it) |
-| `focus`, `press`, `deco`, `draw` | Tab walking, `inert`, `on_keys`; the pressable and painted boxes everything is built from |
+| `focus`, `press`, `deco`, `draw` | Tab walking (`walk` around the view), `inert`, `on_keys`; the pressable and painted boxes everything is built from |
 
 ## Gallery and screenshots
 
