@@ -160,6 +160,10 @@ impl<'a, M: 'a> Ui<'a, M> {
 
     /// Events for what the widgets show over the others (an open list).
     pub(crate) fn send_overlay(&mut self, events: &[Event]) -> Vec<M> {
+        self.send_overlay_at(mouse::Cursor::Unavailable, events)
+    }
+
+    pub(crate) fn send_overlay_at(&mut self, cursor: mouse::Cursor, events: &[Event]) -> Vec<M> {
         let mut messages = vec![];
         let mut overlay = self
             .root
@@ -177,7 +181,7 @@ impl<'a, M: 'a> Ui<'a, M> {
             overlay.as_overlay_mut().update(
                 event,
                 Layout::new(&node),
-                mouse::Cursor::Unavailable,
+                cursor,
                 &self.renderer,
                 &mut self.clipboard,
                 &mut Shell::new(&mut messages),
