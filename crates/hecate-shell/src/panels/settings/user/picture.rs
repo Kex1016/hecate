@@ -18,7 +18,7 @@ const MOST_BYTES: u64 = 64 * 1024 * 1024;
 const MOST_SIDE: u32 = 16_384;
 const MOST_MEMORY: u64 = 512 * 1024 * 1024;
 /// What is kept of a chosen picture while the square is picked.
-const WORK: u32 = 2048;
+const WORK: u32 = 1024;
 
 /// The picture there is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +170,42 @@ pub fn shown(img: &RgbaImage, size: u32) -> RgbaImage {
     crate::services::games::art::dither_haiiro(&small, if size >= 40 { 2 } else { 1 })
 }
 
+/// The box the whole picture fits in while its square is picked.
+const PANE: (u32, u32) = (200, 150);
+
+/// The whole picture, dithered, at most [`PANE`] large.
+pub fn small(img: &RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let by = (f64::from(PANE.0) / f64::from(w)).min(f64::from(PANE.1) / f64::from(h));
+    let fit = |side: u32| ((f64::from(side) * by).round() as u32).max(1);
+    let small = imageops::resize(img, fit(w), fit(h), imageops::FilterType::Triangle);
+    crate::services::games::art::dither_haiiro(&small, 2)
+}
+
+/// [`small`] with the square on it: a rose outline, and what is outside it in the dark.
+pub fn pane(small: &RgbaImage, crop: Crop) -> RgbaImage {
+    let by = f64::from(small.width()) / f64::from(crop.w);
+    let at = |v: u32| (f64::from(v) * by).round() as u32;
+    let (w, h) = small.dimensions();
+    let (x0, y0) = (at(crop.x).min(w - 1), at(crop.y).min(h - 1));
+    let (x1, y1) = (at(crop.x + crop.side).clamp(x0 + 1, w), at(crop.y + crop.side).clamp(y0 + 1, h));
+    let rgb = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
+    let (rose, dark) = (rgb(palette::ROSE), rgb(palette::BASE));
+    RgbaImage::from_fn(w, h, |x, y| {
+        let p = small.get_pixel(x, y).0;
+        let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+        let edge = x < x0 + 2 || y < y0 + 2 || x + 2 >= x1 || y + 2 >= y1;
+        let c = match (inside, edge) {
+            (true, true) => rose,
+            (true, false) => [p[0], p[1], p[2]],
+            // a checker of the ground, as every veil in the shell
+            _ if (x / 2 + y / 2) % 2 == 0 => dark,
+            _ => [p[0], p[1], p[2]],
+        };
+        ::image::Rgba([c[0], c[1], c[2], 255])
+    })
+}
+
 /// An image iced can draw.
 pub fn handle(img: RgbaImage) -> Handle {
     let (w, h) = img.dimensions();
@@ -186,7 +222,8 @@ pub fn portrait(home: &Path, size: u32) -> Option<Handle> {
         .map(|img| handle(shown(&img, size)))
 }
 
-const NIX_OWNS: &str = "your picture comes from your Nix config (home.file), change it there";
+/// Why a picture that Home Manager put there stays.
+pub const NIX_OWNS: &str = "your picture comes from your Nix config (home.file), change it there";
 
 /// Saves the square as `~/.face`: written beside it and moved into place, readable by the login
 /// screen.
@@ -433,7 +470,7 @@ mod tests {
         let h = home();
         let p = h.path().join("wide.png");
         halves(4096, 16).save(&p).unwrap();
-        assert_eq!(load(&p).unwrap().dimensions(), (2048, 8));
+        assert_eq!(load(&p).unwrap().dimensions(), (1024, 4));
     }
 
     #[test]
@@ -485,6 +522,26 @@ mod tests {
         assert_eq!(out.dimensions(), (100, 100));
         assert!(out.pixels().all(|p| *p == BLUE));
         assert_eq!(cut(&halves(2000, 2000), Crop::new(2000, 2000)).dimensions(), (SIDE, SIDE));
+    }
+
+    #[test]
+    fn the_pane_marks_the_square_where_it_is() {
+        let img = halves(400, 200);
+        let small = small(&img);
+        assert_eq!(small.dimensions(), (200, 100));
+        let mut c = Crop::new(400, 200);
+        for _ in 0..100 {
+            c.go(1, 0);
+        }
+        let pane = pane(&small, c);
+        let rose = |x, y| {
+            let p = pane.get_pixel(x, y);
+            (u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])) == palette::ROSE
+        };
+        // the right half: its four corners and nothing left of it
+        assert!(rose(100, 0) && rose(199, 0) && rose(100, 99) && rose(199, 99));
+        assert!((0..98).all(|x| !rose(x, 50)));
+        assert!(!rose(150, 50));
     }
 
     #[test]
