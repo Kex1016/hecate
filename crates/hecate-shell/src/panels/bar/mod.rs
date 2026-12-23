@@ -184,8 +184,8 @@ pub struct Bar {
     casts: Arc<casts::State>,
     recorder: Arc<recorder::State>,
     senses: Arc<privacy::State>,
-    /// The programs whose "quit" was pressed once.
-    quitting: Option<Vec<privacy::Process>>,
+    /// The programs whose "quit" was pressed once, and when.
+    quitting: Option<(Vec<privacy::Process>, std::time::Instant)>,
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
@@ -206,8 +206,10 @@ pub struct Bar {
     pad_flash: Option<(u32, std::time::Instant)>,
     /// cava's last frame for the media hover.
     bars: cava::Frame,
-    /// Lines in the senses window, as last drawn (its height).
-    sense_lines: std::cell::Cell<usize>,
+    /// The senses window's height, as last drawn.
+    sense_height: std::cell::Cell<f32>,
+    /// When a new line last made that window taller while it was open.
+    sense_grew: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 struct Handles {
@@ -254,7 +256,8 @@ impl Default for Bar {
             pads: Default::default(),
             pad_crumb: pp::crumb(),
             pad_flash: None,
-            sense_lines: Default::default(),
+            sense_height: Default::default(),
+            sense_grew: Default::default(),
         }
     }
 }
@@ -503,6 +506,8 @@ pub fn charge_word(d: &upower::Device, on_battery: bool) -> &'static str {
     }
 }
 
+/// How long a first "quit" has to be up before the second counts.
+const ARM: Duration = Duration::from_millis(500);
 /// The surface key of the marks in a screen's corner.
 const CORNER: &str = "corner";
 
@@ -619,11 +624,19 @@ impl Bar {
     }
 
     fn sense(&mut self, act: senses::Act) -> Task<Message> {
-        if let Some(who) = act.quits()
-            && self.quitting.as_deref() != Some(who)
-        {
-            self.quitting = Some(who.to_vec());
-            return Task::none();
+        if let Some(who) = act.quits() {
+            match &self.quitting {
+                Some((asked, at)) if asked == who => {
+                    // a double click is one answer, not two
+                    if at.elapsed() < ARM {
+                        return Task::none();
+                    }
+                }
+                _ => {
+                    self.quitting = Some((who.to_vec(), std::time::Instant::now()));
+                    return Task::none();
+                }
+            }
         }
         self.quitting = None;
         match act {
@@ -640,11 +653,39 @@ impl Bar {
         Task::none()
     }
 
-    /// The senses window closes with the last thing in it.
+    /// The senses window's height for these lines. A popup of another size is a new surface, and
+    /// the pointer resting on the old one leaves it: while the window is open it only grows.
+    fn fit_senses(&self, lines: &[senses::Line]) {
+        let mut h = senses::window_height(lines);
+        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) {
+            let was = self.sense_height.get();
+            if h > was {
+                self.sense_grew.set(Some(std::time::Instant::now()));
+            }
+            h = h.max(was);
+        }
+        self.sense_height.set(h);
+    }
+
+    /// How long a hover window outlives the pointer, in ms. The senses window that just grew
+    /// stays for the pointer's next move, which finds the new surface under it.
+    fn linger(&self) -> u64 {
+        let grew = matches!(self.popup, Some(Open { seg: Seg::Senses, .. }))
+            && self
+                .sense_grew
+                .get()
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        if grew { 5000 } else { 200 }
+    }
+
+    /// The senses window closes with the last thing in it, and fits what is left.
     fn senses_changed(&mut self, ctx: &Ctx) {
-        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) && self.sense_window(ctx).is_empty() {
+        let lines = self.sense_window(ctx);
+        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) && lines.is_empty() {
             self.close_popup();
         }
+        // before the surfaces are asked for: a view would be one change late
+        self.fit_senses(&lines);
     }
 
     fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {
@@ -803,7 +844,7 @@ impl Bar {
                 text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
             ));
         }
-        self.sense_lines.set(self.sense_window(ctx).len());
+        self.fit_senses(&self.sense_window(ctx));
         let entries = self.sense_entries(ctx);
         if let Some(counted) = senses::counts(&entries) {
             let r = Row::with_children(counted.into_iter().map(|p| p.view(senses::Scale::BAR)))
@@ -942,15 +983,7 @@ impl Bar {
                 (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
-            Seg::Senses => {
-                let n = self.sense_lines.get();
-                let more = if n > senses::LINES { line } else { 0. };
-                (
-                    senses::WIDTH,
-                    // the lines, the way to Settings under its rule, and a line on remote control
-                    n.clamp(1, senses::LINES) as f32 * senses::LINE + more + 30. + line,
-                )
-            }
+            Seg::Senses => (senses::WIDTH, self.sense_height.get()),
             Seg::Memento => (380., lines(4) + 30.),
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
@@ -1296,8 +1329,8 @@ impl Bar {
             }
             Seg::Senses => {
                 let lines = self.sense_window(ctx);
-                self.sense_lines.set(lines.len());
-                let control = self.capture_marks(ctx).iter().any(|m| m.control);
+                self.fit_senses(&lines);
+                let control = senses::controls(&lines);
                 let more = lines.len().saturating_sub(senses::LINES);
                 let mut c = Column::new();
                 if lines.is_empty() {
@@ -1308,7 +1341,7 @@ impl Bar {
                         .act
                         .as_ref()
                         .and_then(senses::Act::quits)
-                        .is_some_and(|p| self.quitting.as_deref() == Some(p));
+                        .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
                     c = c.push(l.view(sure, Message::Sense));
                 }
                 if more > 0 {
@@ -1882,7 +1915,7 @@ impl Panel for Bar {
                 }
                 self.hovered = None;
                 self.hover_gen += 1;
-                return later(200, Message::CloseAfter(self.hover_gen));
+                return later(self.linger(), Message::CloseAfter(self.hover_gen));
             }
             Message::PopupEnter => {
                 self.popup_hovered = true;
@@ -1891,7 +1924,7 @@ impl Panel for Bar {
             Message::PopupExit => {
                 self.popup_hovered = false;
                 self.hover_gen += 1;
-                return later(200, Message::CloseAfter(self.hover_gen));
+                return later(self.linger(), Message::CloseAfter(self.hover_gen));
             }
             Message::OpenAfter(g) => {
                 if g == self.hover_gen

@@ -356,7 +356,7 @@ impl Lock {
     /// The microphones a program hears now, to mute. Nothing here lets one hear again.
     fn silence(&self) -> Option<privacy::Command> {
         let live = self.senses.live_sources();
-        (!live.is_empty()).then(|| privacy::Command::End(privacy::End::Mute(live)))
+        (!live.is_empty()).then_some(privacy::Command::End(privacy::End::Mute(live)))
     }
 
     fn mute(&self) {

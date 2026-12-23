@@ -657,9 +657,13 @@ fn sense_tag<'a>(s: &Shown) -> Element<'a, Message> {
     let mut line = senses::strip(&s.senses, scale);
     if s.can_mute {
         line = line.push(
-            mouse_area(haiiro_iced::hint("alt m", "mute"))
-                .on_press(Message::MuteMicrophones)
-                .interaction(mouse::Interaction::Pointer),
+            mouse_area(
+                row![haiiro_iced::keycap("alt m"), haiiro_iced::caption("mute")]
+                    .spacing(6.)
+                    .align_y(iced::Alignment::Center),
+            )
+            .on_press(Message::MuteMicrophones)
+            .interaction(mouse::Interaction::Pointer),
         );
     }
     senses::tag(line, scale)
