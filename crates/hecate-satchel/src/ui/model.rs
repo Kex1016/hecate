@@ -175,6 +175,7 @@ pub type Pick = std::sync::Arc<dyn Fn(&Row) -> bool + Send + Sync>;
 /// A folder on screen (or recently on screen): its rows and how it is shown.
 pub struct Folder {
     pub loc: Loc,
+    /// In no order: a row stays where it is while others come and go.
     pub rows: Vec<Row>,
     /// Indexes into `rows` in display order: sorted, hidden files and the filter applied.
     pub order: Vec<u32>,
@@ -194,9 +195,10 @@ pub struct Folder {
     /// The file chooser's filter.
     pub pick: Option<Pick>,
     by_name: HashMap<OsString, u32>,
-    /// `rows` are in the view's order and `by_name` and `order` match them. False only while a
-    /// big folder's batches come in.
-    sorted: bool,
+    /// Every row's index in the view's order; `order` is the part of it that shows.
+    sorted: Vec<u32>,
+    /// Rows came in that `sorted` doesn't have yet: a big folder's batches, until the last.
+    unsorted: bool,
     /// Watcher changes that came in during a listing, played over it at its end: it may have
     /// read the folder before they happened.
     replay: Vec<(OsString, Option<Row>)>,
@@ -218,7 +220,8 @@ impl Folder {
             repo: None,
             pick: None,
             by_name: HashMap::new(),
-            sorted: true,
+            sorted: Vec::new(),
+            unsorted: false,
             replay: Vec::new(),
         }
     }
@@ -232,8 +235,10 @@ impl Folder {
         match &mut self.incoming {
             Some(rows) => rows.extend(batch),
             None => {
-                self.rows.extend(batch);
-                self.sorted = false;
+                for r in batch {
+                    self.add(r);
+                }
+                self.unsorted = true;
                 // Sorting a growing folder on every batch costs O(n log n) each time; past a
                 // few thousand rows it waits for the end.
                 if self.rows.len() <= 4096 || self.listing != Listing::Loading {
@@ -262,7 +267,7 @@ impl Folder {
                 }
             }
             self.play();
-        } else if !self.sorted {
+        } else if self.unsorted {
             self.play();
         }
         self.replay.clear();
@@ -281,7 +286,7 @@ impl Folder {
 
     /// Changes from the watcher: names that now exist (with their entries) or are gone.
     pub fn apply(&mut self, changes: Vec<(OsString, Option<Row>)>) {
-        if !self.sorted {
+        if self.unsorted {
             // still coming in: its end sorts everything once
             self.replay.extend(changes);
             return;
@@ -292,13 +297,17 @@ impl Folder {
         self.merge(changes);
     }
 
+    fn add(&mut self, r: Row) -> u32 {
+        let i = self.rows.len() as u32;
+        self.by_name.insert(r.entry.name.clone(), i);
+        self.rows.push(r);
+        i
+    }
+
     /// Plays the changes kept during a listing over its unsorted rows.
     fn play(&mut self) {
         // the last word on each name
         let mut last: HashMap<OsString, Option<Row>> = std::mem::take(&mut self.replay).into_iter().collect();
-        if last.is_empty() {
-            return;
-        }
         self.rows.retain_mut(|r| match last.remove(&r.entry.name) {
             None => true,
             Some(None) => false,
@@ -308,31 +317,38 @@ impl Folder {
             }
         });
         self.rows.extend(last.into_values().flatten());
+        self.by_name = (0..)
+            .zip(&self.rows)
+            .map(|(i, r)| (r.entry.name.clone(), i))
+            .collect();
     }
 
     /// Puts changes into the sorted rows where they belong. A busy folder sends a batch twenty
-    /// times a second, so this costs a search per change and one pass over the rows behind the
-    /// first of them, never a sort of the folder.
+    /// times a second, so this costs a search per change and a pass over the index lists, never
+    /// a sort of the folder.
     fn merge(&mut self, changes: Vec<(OsString, Option<Row>)>) {
         let last: HashMap<OsString, Option<Row>> = changes.into_iter().collect();
-        let mut gone: Vec<usize> = Vec::new();
+        // rows that leave their place in the lists, and the ones that get a (new) one
+        let mut taken = vec![false; self.rows.len()];
+        let mut gone: Vec<u32> = Vec::new();
+        let mut placed: Vec<u32> = Vec::new();
         let mut new: Vec<Row> = Vec::new();
-        let mut in_place = false;
         for (name, row) in last {
-            let at = self.by_name.get(&name).map(|i| *i as usize);
+            let at = self.by_name.get(&name).copied();
             match (at, row) {
                 (Some(i), Some(row)) => {
-                    let mut next = self.rows[i].clone();
+                    let mut next = self.rows[i as usize].clone();
                     next.refresh(row);
-                    if compare(&self.view, &self.rows[i], &next).is_eq() {
-                        self.rows[i] = next;
-                        in_place = true;
-                    } else {
-                        gone.push(i);
-                        new.push(next);
+                    let stays = compare(&self.view, &self.rows[i as usize], &next).is_eq();
+                    // the chooser's filter may think otherwise of it now
+                    if !stays || self.pick.is_some() {
+                        taken[i as usize] = true;
+                        placed.push(i);
                     }
+                    self.rows[i as usize] = next;
                 }
                 (Some(i), None) => {
+                    taken[i as usize] = true;
                     gone.push(i);
                     self.by_name.remove(&name);
                 }
@@ -340,50 +356,63 @@ impl Folder {
                 (None, None) => {}
             }
         }
-        if gone.is_empty() && new.is_empty() {
-            if in_place && self.pick.is_some() {
-                self.refilter();
-            }
+        if placed.is_empty() && gone.is_empty() && new.is_empty() {
             return;
         }
-        gone.sort_unstable();
-        new.sort_by(|a, b| compare(&self.view, a, b));
-        let place = |r: &Row| {
-            self.rows
-                .partition_point(|old| compare(&self.view, old, r).is_lt())
-        };
-        let new: Vec<(usize, Row)> = new.into_iter().map(|r| (place(&r), r)).collect();
-        let first = gone
-            .first()
-            .copied()
-            .into_iter()
-            .chain(new.first().map(|(i, _)| *i))
-            .min()
-            .unwrap_or(0);
 
-        let tail = self.rows.split_off(first);
-        self.rows.reserve(tail.len() + new.len());
-        let mut gone = gone.into_iter().peekable();
-        let mut new = new.into_iter().peekable();
-        for (i, r) in (first..).zip(tail) {
-            while let Some((_, n)) = new.next_if(|(at, _)| *at <= i) {
-                self.rows.push(n);
-            }
-            if gone.next_if_eq(&i).is_none() {
-                self.rows.push(r);
+        // the last rows move into the holes
+        let left = (self.rows.len() - gone.len()) as u32;
+        let mut moved: HashMap<u32, u32> = HashMap::new();
+        let holes = gone.iter().copied().filter(|i| *i < left);
+        let movers = (left..self.rows.len() as u32)
+            .filter(|i| self.by_name.get(self.rows[*i as usize].name()) == Some(i));
+        for (hole, from) in holes.zip(movers) {
+            moved.insert(from, hole);
+        }
+        for (from, hole) in &moved {
+            self.rows.swap(*from as usize, *hole as usize);
+            if let Some(at) = self.by_name.get_mut(&self.rows[*hole as usize].entry.name) {
+                *at = *hole;
             }
         }
-        self.rows.extend(new.map(|(_, r)| r));
-        for (i, r) in self.rows.iter().enumerate().skip(first) {
-            match self.by_name.get_mut(&r.entry.name) {
-                Some(at) => *at = i as u32,
-                None => {
-                    self.by_name.insert(r.entry.name.clone(), i as u32);
-                }
+        self.rows.truncate(left as usize);
+        let now_at = |i: u32| if i < left { i } else { moved[&i] };
+        for list in [&mut self.sorted, &mut self.order] {
+            list.retain(|i| !taken[*i as usize]);
+            for i in list.iter_mut() {
+                *i = now_at(*i);
             }
         }
-        // a pick may have changed its mind about a row before `first`
-        self.refilter_from(if in_place && self.pick.is_some() { 0 } else { first });
+
+        let mut placed: Vec<u32> = placed.into_iter().map(now_at).collect();
+        placed.extend(new.into_iter().map(|r| self.add(r)).collect::<Vec<_>>());
+        placed.sort_by(|a, b| compare(&self.view, &self.rows[*a as usize], &self.rows[*b as usize]));
+        let shown: Vec<u32> = placed
+            .iter()
+            .copied()
+            .filter(|i| self.shows(&self.rows[*i as usize]))
+            .collect();
+        self.sorted = self.with(&self.sorted, placed);
+        self.order = self.with(&self.order, shown);
+    }
+
+    /// The indexes of `list` and `add`, both in the view's order, as one.
+    fn with(&self, list: &[u32], add: Vec<u32>) -> Vec<u32> {
+        let mut out = Vec::with_capacity(list.len() + add.len());
+        let mut from = 0;
+        for i in add {
+            let at = from + self.before(&list[from..], &self.rows[i as usize]);
+            out.extend_from_slice(&list[from..at]);
+            out.push(i);
+            from = at;
+        }
+        out.extend_from_slice(&list[from..]);
+        out
+    }
+
+    /// How many of `list` (in the view's order) come before `r`.
+    fn before(&self, list: &[u32], r: &Row) -> usize {
+        list.partition_point(|&j| compare(&self.view, &self.rows[j as usize], r).is_lt())
     }
 
     pub fn set_view(&mut self, view: ViewSettings) {
@@ -398,17 +427,13 @@ impl Folder {
         self.refilter();
     }
 
-    /// Sorts `rows` by the view settings and rebuilds the display order.
+    /// Sorts the rows by the view settings and rebuilds the display order.
     pub fn resort(&mut self) {
-        let v = &self.view;
-        self.rows.sort_by(|a, b| compare(v, a, b));
-        self.sorted = true;
-        self.by_name = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.entry.name.clone(), i as u32))
-            .collect();
+        let (v, rows) = (&self.view, &self.rows);
+        self.sorted = (0..rows.len() as u32).collect();
+        self.sorted
+            .sort_by(|a, b| compare(v, &rows[*a as usize], &rows[*b as usize]));
+        self.unsorted = false;
         self.refilter();
     }
 
@@ -419,26 +444,19 @@ impl Folder {
     }
 
     fn refilter(&mut self) {
-        self.refilter_from(0);
+        self.order = self
+            .sorted
+            .iter()
+            .copied()
+            .filter(|i| self.shows(&self.rows[*i as usize]))
+            .collect();
     }
 
-    /// Rebuilds the display order from row `first` on.
-    fn refilter_from(&mut self, first: usize) {
-        let hidden = self.view.show_hidden;
-        let filter = self.filter.as_ref();
-        let pick = self.pick.as_ref();
-        let keep = self.order.partition_point(|&j| (j as usize) < first);
-        self.order.truncate(keep);
-        self.order.extend(
-            self.rows
-                .iter()
-                .enumerate()
-                .skip(first)
-                .filter(|(_, r)| hidden || !r.entry.is_hidden())
-                .filter(|(_, r)| filter.is_none_or(|f| f.is_match(&r.entry.name)))
-                .filter(|(_, r)| r.is_dir() || pick.is_none_or(|p| p(r)))
-                .map(|(i, _)| i as u32),
-        );
+    /// Whether a row shows: hidden files, the filter and the chooser's own.
+    fn shows(&self, r: &Row) -> bool {
+        (self.view.show_hidden || !r.entry.is_hidden())
+            && self.filter.as_ref().is_none_or(|f| f.is_match(&r.entry.name))
+            && (r.is_dir() || self.pick.as_ref().is_none_or(|p| p(r)))
     }
 
     /// The row shown at display index `i`.
@@ -466,9 +484,15 @@ impl Folder {
 
     /// Where a name is in the display order.
     pub fn index_of(&self, name: &OsString) -> Option<usize> {
-        let raw = *self.by_name.get(name)?;
-        // the display order goes through `rows` front to back, leaving some out
-        self.order.binary_search(&raw).ok()
+        let i = *self.by_name.get(name)?;
+        let r = &self.rows[i as usize];
+        let at = self.before(&self.order, r);
+        // the trash can hold one name twice: the one meant is among its equals
+        self.order[at..]
+            .iter()
+            .take_while(|&&j| compare(&self.view, &self.rows[j as usize], r).is_eq())
+            .position(|&j| j == i)
+            .map(|n| at + n)
     }
 
     pub fn loc_of(&self, i: usize) -> Option<Loc> {
@@ -702,16 +726,20 @@ mod tests {
                     })
                     .collect();
                 f.apply(changes);
-                let merged: Vec<_> = f.rows.iter().map(|r| r.name().clone()).collect();
-                let order = f.order.clone();
                 for (i, r) in f.rows.iter().enumerate() {
                     assert_eq!(f.by_name[r.name()], i as u32);
                 }
                 assert_eq!(f.by_name.len(), f.rows.len());
+                for i in 0..f.len() {
+                    assert_eq!(f.index_of(f.row(i).unwrap().name()), Some(i));
+                }
+                let merged = (f.sorted.clone(), f.order.clone());
                 f.resort();
-                let sorted: Vec<_> = f.rows.iter().map(|r| r.name().clone()).collect();
-                assert_eq!(merged, sorted, "round {round}, {by:?}");
-                assert_eq!(order, f.order, "round {round}, {by:?}");
+                assert_eq!(
+                    merged,
+                    (f.sorted.clone(), f.order.clone()),
+                    "round {round}, {by:?}"
+                );
             }
         }
     }
@@ -783,6 +811,6 @@ mod tests {
             worst = worst.max(t.elapsed());
         }
         println!("100 batches of 50: {:?}, the slowest {worst:?}", start.elapsed());
-        assert!(worst < std::time::Duration::from_millis(50), "{worst:?}");
+        assert!(worst < std::time::Duration::from_millis(16), "{worst:?}");
     }
 }
