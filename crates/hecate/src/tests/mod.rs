@@ -41,6 +41,7 @@ mod slots;
 mod snap;
 mod splash;
 mod sync;
+mod unplug;
 mod virtual_output;
 mod window_rules;
 mod windows;

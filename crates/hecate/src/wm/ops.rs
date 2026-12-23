@@ -789,10 +789,24 @@ impl State {
 
     fn take_restore(&mut self, window: &Window) {
         let restore = window.data().restore.take();
-        match restore {
+        match restore.map(|r| self.in_view(r, window)) {
             Some(r) => self.set_window_rect(window, r),
             None => window.request_size(None),
         }
+    }
+
+    /// Where a window goes back to: `rect`, unless its output is gone since. Then it is kept on the
+    /// output the window is on.
+    fn in_view(&self, rect: Rectangle<i32, Logical>, window: &Window) -> Rectangle<i32, Logical> {
+        let wm = &self.hecate.wm;
+        if wm.outputs().any(|o| Wm::output_geometry(o).overlaps(rect)) {
+            return rect;
+        }
+        let Some(output) = wm.output_for_window(window) else {
+            return rect;
+        };
+        let room = super::takeover::room(output, &self.hecate.config);
+        super::takeover::move_rect(rect, None, room)
     }
 
     fn set_tiled_states(window: &Window, tiled: bool) {

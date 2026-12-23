@@ -5,6 +5,7 @@ pub mod ops;
 pub mod placement;
 pub mod snap;
 mod takeover;
+pub mod unplug;
 pub mod window;
 
 use std::collections::HashMap;
@@ -85,8 +86,10 @@ pub struct Wm {
     pub focused_output: Option<Output>,
     /// Cleared when a workspace change should be announced to protocols/IPC.
     pub workspaces_dirty: bool,
-    /// Windows by workspace index, waiting to be re-added after a scope change.
-    pending_migration: Vec<Vec<Window>>,
+    /// Counts scope changes. Each one makes every workspace anew, with new ids.
+    pub generation: u32,
+    /// `per_output`: the index of the workspace that outputs which are gone showed last.
+    shown: HashMap<String, usize>,
     pub clock: Clock,
     pub anim: Animations,
     /// Workspace switch animations, by the same key as `active`.
@@ -100,6 +103,14 @@ pub struct Wm {
     /// `per_output`: the last output removed, with its area. Its workspaces and windows
     /// stay until an output is added, which takes them.
     detached: Vec<(String, Rectangle<i32, Logical>)>,
+}
+
+/// What `migrate_scope` leaves to be put into the new workspaces.
+struct Migration {
+    /// Every window with the output it is on and the index of its workspace (1-based).
+    windows: Vec<(Window, Output, usize)>,
+    /// The index of the workspace that was shown, on the focused output.
+    shown: usize,
 }
 
 /// A workspace switch in progress: the old workspace slides out, the new one in.
@@ -156,7 +167,8 @@ impl Wm {
             focus_counter: 0,
             focused_output: None,
             workspaces_dirty: true,
-            pending_migration: Vec::new(),
+            generation: 0,
+            shown: HashMap::new(),
             clock: Clock::default(),
             anim: Animations::default(),
             switches: HashMap::new(),
@@ -209,6 +221,12 @@ impl Wm {
             self.focused_output = Some(output.clone());
         }
         self.ensure_workspaces(config);
+        // Back again: it shows the workspace it showed, which its windows go home to.
+        if let Some(index) = self.shown.remove(&output.name())
+            && let Some(id) = self.workspace_at_index(&output, index)
+        {
+            self.active.insert(output.name(), id);
+        }
         self.adopt_detached(&output);
         self.workspaces_dirty = true;
     }
@@ -293,35 +311,28 @@ impl Wm {
             self.detached.retain(|(n, _)| *n != output.name());
             self.detached.push((output.name(), geo));
         } else if self.scope == WorkspaceScope::PerOutput {
-            // Move the removed output's windows to the first remaining output's active workspace.
+            // Its windows go to the first remaining output's active workspace. Where on that
+            // output is up to `State::on_outputs_gone`.
             let name = output.name();
-            let orphaned: Vec<Window> = self
-                .workspaces
-                .iter_mut()
-                .filter(|ws| ws.output.as_deref() == Some(name.as_str()))
-                .flat_map(|ws| {
-                    let mut v = std::mem::take(&mut ws.windows);
-                    v.append(&mut ws.minimized);
-                    v
-                })
-                .collect();
+            if let Some(i) = self.active.get(&name).and_then(|id| self.workspace_index(*id)) {
+                self.shown.insert(name.clone(), i);
+            }
+            if let Some(target) = self.outputs.first().cloned() {
+                let ws_id = self.active_workspace_id(&target);
+                let orphaned: Vec<Window> = self
+                    .workspaces
+                    .iter()
+                    .filter(|ws| ws.output.as_deref() == Some(name.as_str()))
+                    .flat_map(|ws| ws.windows.iter().chain(ws.minimized.iter()))
+                    .cloned()
+                    .collect();
+                for w in orphaned {
+                    self.move_window_to_workspace_raw(&w, ws_id);
+                }
+            }
             self.workspaces
                 .retain(|ws| ws.output.as_deref() != Some(name.as_str()));
             self.active.remove(&name);
-            if let Some(target) = self.outputs.first().cloned() {
-                let target_geo = Self::output_geometry(&target);
-                let ws_id = self.active_workspace_id(&target);
-                for w in orphaned {
-                    {
-                        let mut d = w.data();
-                        d.workspace = ws_id;
-                        d.place(target_geo.loc + Point::from((40, 40)));
-                    }
-                    if let Some(ws) = self.workspace_mut(ws_id) {
-                        ws.windows.push(w);
-                    }
-                }
-            }
         }
         self.workspaces_dirty = true;
     }
@@ -414,8 +425,10 @@ impl Wm {
     /// Apply workspace settings from the config and create/remove workspaces to match.
     pub fn ensure_workspaces(&mut self, config: &Config) {
         let ws = &config.workspaces;
-        let scope_changed = self.scope != ws.scope && !self.workspaces.is_empty();
-        self.scope = ws.scope;
+        // With no output there is nobody to give the workspaces to: a change of scope waits for one.
+        let waits = self.outputs.is_empty() && !self.workspaces.is_empty();
+        let scope = if waits { self.scope } else { ws.scope };
+        let scope_changed = self.scope != scope && !self.workspaces.is_empty();
         self.kind = ws.kind;
         self.count = ws.count.clamp(1, MAX_WORKSPACES);
         self.min = ws.min.clamp(1, MAX_WORKSPACES);
@@ -423,9 +436,8 @@ impl Wm {
         self.auto_back_and_forth = ws.auto_back_and_forth;
         self.anim = config.animations.clone();
 
-        if scope_changed {
-            self.migrate_scope();
-        }
+        let migration = scope_changed.then(|| self.migrate_scope());
+        self.scope = scope;
 
         let groups: Vec<Option<String>> = match self.scope {
             WorkspaceScope::Global => vec![None],
@@ -455,6 +467,9 @@ impl Wm {
                 self.auto_fixup(group.as_deref());
             }
         }
+        if let Some(migration) = migration {
+            self.finish_migration(migration);
+        }
         // Apply names to fixed workspaces in order.
         if self.kind == WorkspaceKind::Fixed {
             let groups: Vec<Option<String>> = self.workspaces.iter().map(|w| w.output.clone()).collect();
@@ -475,21 +490,18 @@ impl Wm {
             return;
         }
         let keep_last = ids[want - 1];
-        let mut moved = Vec::new();
-        for id in &ids[want..] {
-            if let Some(ws) = self.workspace_mut(*id) {
-                moved.append(&mut ws.windows);
-                moved.append(&mut ws.minimized);
-            }
-        }
         let removed: Vec<u64> = ids[want..].to_vec();
-        self.workspaces.retain(|w| !removed.contains(&w.id));
+        let moved: Vec<Window> = self
+            .workspaces
+            .iter()
+            .filter(|ws| removed.contains(&ws.id))
+            .flat_map(|ws| ws.windows.iter().chain(&ws.minimized))
+            .cloned()
+            .collect();
         for w in moved {
-            w.data().workspace = keep_last;
-            if let Some(ws) = self.workspace_mut(keep_last) {
-                ws.windows.push(w);
-            }
+            self.move_window_to_workspace_raw(&w, keep_last);
         }
+        self.workspaces.retain(|w| !removed.contains(&w.id));
         for v in self.active.values_mut() {
             if removed.contains(v) {
                 *v = keep_last;
@@ -497,24 +509,46 @@ impl Wm {
         }
     }
 
-    /// Switching global <-> per_output: rebuild workspaces, keeping windows by index.
-    fn migrate_scope(&mut self) {
-        let old = std::mem::take(&mut self.workspaces);
+    /// Switching global <-> per_output: every workspace goes, and `ensure_workspaces` makes the new
+    /// ones.
+    fn migrate_scope(&mut self) -> Migration {
+        let mut windows = Vec::new();
+        for ws in &self.workspaces {
+            let index = self.workspace_index(ws.id).unwrap_or(1);
+            for w in ws.windows.iter().chain(&ws.minimized) {
+                if let Some(o) = self.output_for_window(w) {
+                    windows.push((w.clone(), o.clone(), index));
+                }
+            }
+        }
+        let focused = self.focused_output.as_ref().map(|o| o.name());
+        let shown = [Some(String::new()), focused]
+            .into_iter()
+            .flatten()
+            .find_map(|key| self.workspace_index(*self.active.get(&key)?))
+            .unwrap_or(1);
+        self.workspaces.clear();
         self.active.clear();
         self.previous.clear();
-        let mut by_index: Vec<Vec<Window>> = Vec::new();
-        let mut counters: HashMap<Option<String>, usize> = HashMap::new();
-        for mut ws in old {
-            let idx = counters.entry(ws.output.clone()).or_default();
-            if by_index.len() <= *idx {
-                by_index.resize_with(*idx + 1, Vec::new);
+        self.switches.clear();
+        self.shown.clear();
+        self.generation += 1;
+        Migration { windows, shown }
+    }
+
+    /// Give the windows a scope change found to the new workspaces: by index, each on its output.
+    fn finish_migration(&mut self, migration: Migration) {
+        for o in self.outputs.clone() {
+            if let Some(id) = self.workspace_at_index(&o, migration.shown) {
+                self.active.insert(self.key(&o), id);
             }
-            by_index[*idx].append(&mut ws.windows);
-            by_index[*idx].append(&mut ws.minimized);
-            *idx += 1;
         }
-        // New workspaces get created by ensure_workspaces; stash windows to re-add.
-        self.pending_migration = by_index;
+        for (w, output, index) in migration.windows {
+            if let Some(id) = self.workspace_at_index(&output, index) {
+                self.move_window_to_workspace_raw(&w, id);
+            }
+        }
+        self.fixup_all_groups();
     }
 
     fn group_ids(&self, group: Option<&str>) -> Vec<u64> {
@@ -1010,23 +1044,6 @@ impl Wm {
                 }
             }
             w.refresh();
-        }
-
-        if !self.pending_migration.is_empty() {
-            let windows = std::mem::take(&mut self.pending_migration);
-            for (i, list) in windows.into_iter().enumerate() {
-                let target = self.outputs.first().cloned().and_then(|o| {
-                    let g = self.group_of_output(&o);
-                    let ids = self.group_ids(g.as_deref());
-                    ids.get(i).or(ids.last()).copied()
-                });
-                if let Some(t) = target {
-                    for w in list {
-                        self.move_window_to_workspace_raw(&w, t);
-                    }
-                }
-            }
-            self.workspaces_dirty = true;
         }
     }
 
