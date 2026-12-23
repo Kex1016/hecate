@@ -49,10 +49,7 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     if let Some(window) = ringing {
         panel = panel.push(window);
     }
-    let panel = panel
-        .push(chips(q))
-        .push(body)
-        .push(tabs(q, ctx));
+    let panel = panel.push(chips(q)).push(body).push(tabs(q, ctx));
     let shown = Pixelate::new(panel, q.open)
         .reduced_motion(common::reduced_motion(ctx))
         .on_closed(Message::Closed);

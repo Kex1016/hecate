@@ -94,6 +94,11 @@ pub struct Memory {
     pub later: Vec<Later>,
     /// The last time of day each alarm has answered for.
     pub rang: BTreeMap<u64, Ms>,
+    /// Alarms whose `rang` is ahead of a clock that went back: owed again if they come due on
+    /// time, and never listed as missed for it.
+    pub again: BTreeSet<u64>,
+    /// The same for reminders: the ones `fired` held.
+    pub given: BTreeMap<String, Ms>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -140,16 +145,15 @@ impl Engine {
         out
     }
 
-    /// What was noted by a clock that ran ahead: the times that are ahead again are owed
-    /// again, and nothing waits longer than it was asked to. (Reminders given are forgotten in
+    /// The clock has gone back. That may be a fast one being put right, so what is ahead again
+    /// is owed again; or a slow one that will jump forward, so what was answered is remembered.
+    /// Either way nothing waits longer than it was asked to. (Reminders are seen to in
     /// [`Engine::step_reminders`], which has the events.)
     fn unwind(&mut self, now: Ms, cfg: &Config) {
         let m = &mut self.memory;
         let ahead = now + STEP_BACK;
         for a in &mut self.alarms {
-            a.since = if a.since > ahead { now } else { a.since };
-            if m.rang.get(&a.id).is_some_and(|&at| at > ahead) {
-                m.rang.remove(&a.id);
+            if m.rang.get(&a.id).is_some_and(|&at| at > ahead) && m.again.insert(a.id) {
                 // switched off by ringing: a change by hand would have cleared the note
                 a.on |= a.days == 0;
             }
@@ -190,12 +194,22 @@ impl Engine {
             if !a.on {
                 continue;
             }
-            let from = checked.max(a.since).max(now - LATE_WINDOW);
+            // times from before it was set are not owed; one "set" in the future was set by a
+            // clock that has since gone back, and says nothing
+            let since = if a.since > now + STEP_BACK { 0 } else { a.since };
+            let from = checked.max(since).max(now - LATE_WINDOW);
             let Some(at) = a.last_between(from, now) else {
                 continue;
             };
+            let again = m.again.remove(&a.id);
             if m.rang.get(&a.id) == Some(&at) {
-                continue;
+                if !again {
+                    continue;
+                }
+                if now - at > GRACE {
+                    a.on &= a.days != 0;
+                    continue;
+                }
             }
             m.rang.insert(a.id, at);
             if a.days == 0 {
@@ -265,7 +279,9 @@ impl Engine {
             let all = dues(e, start, cfg);
             // one "given" before its time was given by a clock that ran ahead
             for d in all.iter().filter(|d| **d > now + STEP_BACK) {
-                m.fired.remove(&Reminder::of(e, start, *d).key);
+                if let Some((key, until)) = m.fired.remove_entry(&Reminder::of(e, start, *d).key) {
+                    m.given.insert(key, until);
+                }
             }
             let overdue: Vec<Ms> = all
                 .into_iter()
@@ -277,7 +293,9 @@ impl Engine {
             if reminder.still_matters(latest, now) {
                 out.push(Out::Remind(reminder.clone()));
             } else if latest > seen && now - latest < LATE_WINDOW {
-                late.push(late_reminder(&reminder));
+                if !m.given.contains_key(&reminder.key) {
+                    late.push(late_reminder(&reminder));
+                }
             } else {
                 continue;
             }
@@ -289,6 +307,7 @@ impl Engine {
         }
 
         m.fired.retain(|_, until| now - *until < 2 * DAY);
+        m.given.retain(|_, until| now - *until < 2 * DAY);
         m.seen = now;
     }
 
@@ -366,6 +385,7 @@ impl Engine {
         self.memory.ringing.retain(|r| r.id != id);
         self.memory.snoozed.retain(|r| r.id != id);
         self.memory.rang.remove(&id);
+        self.memory.again.remove(&id);
     }
 
     pub fn snooze(&mut self, id: u64, now: Ms, cfg: &Config) {

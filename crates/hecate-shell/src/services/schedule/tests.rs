@@ -8,8 +8,8 @@ use super::engine::{Engine, Late, Memory, Out};
 use super::reminders::{Lead, Reminder, clean, markup_safe};
 use super::*;
 use crate::panels::widgets::time::{DAY, HOUR, Local};
-use crate::services::idle::{Source, holding};
 use crate::services::apple::calendars::Event;
+use crate::services::idle::{Source, holding};
 
 const MIN: Ms = 60_000;
 
@@ -205,6 +205,29 @@ fn a_clock_that_was_ahead_and_is_put_right_owes_the_alarm_again() {
 }
 
 #[test]
+fn a_clock_behind_for_a_while_does_not_lose_an_alarm_not_yet_due() {
+    // set at 22:00 for 20:00 the next day; the clock is then five hours behind for a moment
+    let (mut e, id) = engine(alarm(20, 0, 0), at(0, 22, 0));
+    e.step(at(0, 17, 0), None, &cfg());
+    assert_eq!(e.step(at(0, 22, 5), None, &cfg()), []);
+    assert!(e.alarms[0].on && e.memory.missed.is_empty());
+    assert_eq!(e.step(at(1, 20, 0), None, &cfg()), [Out::Rang(id)]);
+}
+
+#[test]
+fn a_clock_behind_for_a_while_does_not_call_an_answered_alarm_missed() {
+    for days in [EVERY_DAY, 0] {
+        let (mut e, id) = engine(alarm(7, 0, days), at(0, 22, 0));
+        e.step(at(1, 7, 0), None, &cfg());
+        e.stop(id);
+        e.step(at(1, 5, 0), None, &cfg());
+        assert_eq!(e.step(at(1, 9, 0), None, &cfg()), [], "days {days}");
+        assert!(e.memory.missed.is_empty(), "days {days}");
+        assert_eq!(e.alarms[0].on, days != 0, "days {days}");
+    }
+}
+
+#[test]
 fn an_alarm_ringing_when_the_clock_is_put_back_is_not_left_ringing() {
     let (mut e, id) = engine(alarm(7, 0, 0), at(0, 22, 0));
     assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)]);
@@ -370,6 +393,15 @@ fn a_clock_that_was_ahead_and_is_put_right_owes_the_reminder_again() {
     assert_eq!(step(&mut e, at(0, 8, 0), &events, &cfg()), []);
     let out = step(&mut e, at(0, 8, 20), &events, &cfg());
     assert!(matches!(out[..], [Out::Remind(_)]), "{out:?}");
+}
+
+#[test]
+fn a_clock_behind_for_a_while_does_not_call_a_given_reminder_missed() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    step(&mut e, at(0, 8, 20), &events, &cfg());
+    assert_eq!(step(&mut e, at(0, 6, 0), &events, &cfg()), []);
+    assert_eq!(step(&mut e, at(0, 9, 0), &events, &cfg()), []);
 }
 
 #[test]

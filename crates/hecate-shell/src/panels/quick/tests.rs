@@ -78,8 +78,12 @@ fn a_day_asked_for_is_shown_when_the_panel_is_open_already() {
         ..Quick::default()
     };
     let ctx = Ctx::new(Default::default());
-    crate::services::schedule::face::ask_for_day(crate::panels::widgets::time::Local::make(2027, 2, 14, 12, 0));
-    let call = crate::ipc::Call::new("quickPanel", "tab", &["calendar"]).check().unwrap();
+    crate::services::schedule::face::ask_for_day(crate::panels::widgets::time::Local::make(
+        2027, 2, 14, 12, 0,
+    ));
+    let call = crate::ipc::Call::new("quickPanel", "tab", &["calendar"])
+        .check()
+        .unwrap();
     let _ = panel.ipc(&call, &ctx);
     assert_eq!(panel.asked_day, Some((2027, 2, 14)));
     assert_eq!(panel.cal, (2027, 2));
@@ -95,7 +99,9 @@ fn closing_the_panel_gives_the_ringing_window_its_corner_back() {
         ..Quick::default()
     };
     face::quick_panel(true);
-    let call = crate::ipc::Call::new("sidebarRight", "close", &[]).check().unwrap();
+    let call = crate::ipc::Call::new("sidebarRight", "close", &[])
+        .check()
+        .unwrap();
     let _ = panel.ipc(&call, &Ctx::new(Default::default()));
     assert!(!face::face().panel);
 }

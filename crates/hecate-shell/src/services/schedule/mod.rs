@@ -476,7 +476,10 @@ impl Loop {
         }
 
         let m = &self.engine.memory;
-        idle::hold(idle::Source::Alarm, !m.ringing.is_empty() || !m.snoozed.is_empty());
+        idle::hold(
+            idle::Source::Alarm,
+            !m.ringing.is_empty() || !m.snoozed.is_empty(),
+        );
         self.state.set(State {
             ready: true,
             alarms: self.engine.alarms.clone(),
