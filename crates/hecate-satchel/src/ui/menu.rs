@@ -2,7 +2,9 @@
 //! SatchelDrop board). Both float where the pointer was; every entry shows its key, and the
 //! keys work while the menu is open.
 
-use haiiro_iced::iced::mouse::Interaction;
+use std::ops::Range;
+
+use haiiro_iced::iced::mouse::{Interaction, ScrollDelta};
 use haiiro_iced::iced::widget::{Column, column, container, mouse_area, pin, stack};
 use haiiro_iced::iced::{Background, Border, Element, Length, Padding, Point, Size};
 use haiiro_iced::tokens::Ink;
@@ -18,10 +20,9 @@ use super::fmt;
 pub enum Act {
     /// The same as a key's command.
     Cmd(Command),
-    ExtractHere,
-    ExtractTo,
-    Compress,
     NewTab,
+    /// A terminal in this folder.
+    TerminalIn(std::path::PathBuf),
     /// The drop menu's answers.
     Drop(DropAct),
     /// Go to this file's folder, the cursor on it (the recent files).
@@ -129,6 +130,18 @@ impl Menu {
         Size::new(w, (self.items.len() as f32 + 1.) * ROW_H + rules * 5. + 10.)
     }
 
+    /// The entries that fit a window this high, the cursor's among them.
+    fn shown(&self, height: f32) -> Range<usize> {
+        let n = self.items.len();
+        if self.size().height <= height {
+            return 0..n;
+        }
+        // every entry with its rule, so the rows shown always fit
+        let fit = (((height - ROW_H - 10.) / (ROW_H + 5.)) as usize).clamp(1, n);
+        let start = (self.cursor + 1).saturating_sub(fit).min(n - fit);
+        start..start + fit
+    }
+
     /// The menu over `under`, kept inside a window of `window` size. A press outside closes it.
     pub fn view<'a>(&'a self, under: Element<'a, Message>, window: Size) -> Element<'a, Message> {
         let size = self.size();
@@ -138,14 +151,15 @@ impl Menu {
         } else {
             self.at.y
         };
+        let shown = self.shown(window.height);
         let label_w = self.items.iter().map(|i| fmt::cells(&i.label)).max().unwrap_or(8);
         let mut col: Column<'a, Message> = column![
             container(rich::<Message>([seg(self.title.clone(), Ink::Muted)]))
                 .height(ROW_H)
                 .padding(Padding::from([4., 8.]))
         ];
-        for (i, it) in self.items.iter().enumerate() {
-            if it.rule {
+        for (i, it) in self.items.iter().enumerate().skip(shown.start).take(shown.len()) {
+            if it.rule && i > shown.start {
                 col = col.push(
                     container(
                         container("")
@@ -201,7 +215,13 @@ impl Menu {
         // The panel must report an interaction everywhere it is drawn: iced's `stack` only keeps
         // a press away from the layers below (the catcher, which closes the menu) when the layer
         // on top says the cursor is over something.
-        let panel = mouse_area(panel).interaction(Interaction::Idle);
+        let mut panel = mouse_area(panel).interaction(Interaction::Idle);
+        if shown.len() < self.items.len() {
+            panel = panel.on_scroll(|d| {
+                let (ScrollDelta::Lines { y, .. } | ScrollDelta::Pixels { y, .. }) = d;
+                Message::MenuStep(if y > 0. { -1 } else { 1 })
+            });
+        }
         let catcher = mouse_area(container("").width(Length::Fill).height(Length::Fill))
             .on_press(Message::MenuClose)
             .on_right_press(Message::MenuClose);
@@ -250,6 +270,24 @@ mod tests {
         assert_eq!(m.cursor, 2);
         assert_eq!(m.by_key("b"), None);
         assert_eq!(m.by_key("c"), Some(2));
+    }
+
+    #[test]
+    fn a_menu_higher_than_the_window_follows_the_cursor() {
+        let items = (0..30)
+            .map(|i| Item::new(i.to_string(), "", Act::NewTab))
+            .collect();
+        let mut m = Menu::new("t", items, Point::ORIGIN);
+        assert_eq!(m.shown(2000.), 0..30);
+        let first = m.shown(400.);
+        assert_eq!(first.start, 0);
+        assert!((10..16).contains(&first.len()), "{first:?}");
+        for _ in 0..29 {
+            m.step(1);
+            assert!(m.shown(400.).contains(&m.cursor));
+        }
+        assert_eq!(m.shown(400.).end, 30);
+        assert_eq!(m.shown(1.).len(), 1);
     }
 
     #[test]
