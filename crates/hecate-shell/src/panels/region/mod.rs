@@ -135,13 +135,63 @@ pub struct Shot {
     pub output: String,
     pub path: String,
     pub handle: image::Handle,
-    /// Logical position in the layout and size.
+    /// Position in the layout, in the compositor's logical units.
     pub x: f32,
     pub y: f32,
+    /// Size in the board's own units, which are `unit` of the compositor's each (larger text).
     pub width: f32,
     pub height: f32,
+    pub unit: f32,
+    /// Picture pixels per board unit.
     pub scale: f32,
     pub offers: Vec<Offer>,
+}
+
+impl Shot {
+    /// A frozen output at `logical`, shown on a board whose units are `unit` logical ones.
+    fn frozen(
+        output: String,
+        path: String,
+        handle: image::Handle,
+        logical: (i32, i32, u32, u32),
+        px_width: u32,
+        unit: f32,
+    ) -> Self {
+        let (x, y, w, h) = logical;
+        let width = w as f32 / unit;
+        Shot {
+            output,
+            path,
+            handle,
+            x: x as f32,
+            y: y as f32,
+            width,
+            height: h as f32 / unit,
+            unit,
+            scale: px_width as f32 / width.max(1.),
+            offers: Vec::new(),
+        }
+    }
+
+    /// A rectangle the compositor places (global, logical) on this board.
+    fn on_board(&self, x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect::new(
+            (x as f32 - self.x) / self.unit,
+            (y as f32 - self.y) / self.unit,
+            width as f32 / self.unit,
+            height as f32 / self.unit,
+        )
+    }
+
+    /// A rectangle of this board in the compositor's global logical units.
+    pub fn global(&self, r: Rect) -> Rect {
+        Rect::new(
+            self.x + r.x * self.unit,
+            self.y + r.y * self.unit,
+            r.w * self.unit,
+            r.h * self.unit,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,8 +395,8 @@ impl Region {
                 let l = o.logical.as_ref()?;
                 Some(capture::Want {
                     output: o.name.clone(),
-                    width: l.width as f32,
-                    height: l.height as f32,
+                    width: haiiro_iced::access::px(l.width as f32),
+                    height: haiiro_iced::access::px(l.height as f32),
                     content: ctx.config.region_selector.target_regions.content,
                 })
             })
@@ -391,7 +441,14 @@ impl Region {
             .filter_map(|c| {
                 let o = ctx.compositor.outputs.get(&c.output)?;
                 let l = o.logical.as_ref()?;
-                let (ox, oy) = (l.x as f32, l.y as f32);
+                let mut shot = Shot::frozen(
+                    c.output.clone(),
+                    c.path,
+                    c.handle,
+                    (l.x, l.y, l.width, l.height),
+                    c.px_width,
+                    haiiro_iced::access::scale(),
+                );
                 let active: Vec<u64> = ctx
                     .compositor
                     .workspaces
@@ -408,11 +465,11 @@ impl Region {
                             || ly.namespace.contains(":dock"))
                     })
                     .map(|ly| Offer {
-                        rect: Rect::new(
-                            ly.geometry.x as f32 - ox,
-                            ly.geometry.y as f32 - oy,
-                            ly.geometry.width as f32,
-                            ly.geometry.height as f32,
+                        rect: shot.on_board(
+                            ly.geometry.x,
+                            ly.geometry.y,
+                            ly.geometry.width,
+                            ly.geometry.height,
                         ),
                         kind: Kind::Layer,
                         label: ly.namespace.clone(),
@@ -431,8 +488,7 @@ impl Region {
                     .into_iter()
                     .filter_map(|w| {
                         let g = &w.geometry;
-                        let rect =
-                            Rect::new(g.x as f32 - ox, g.y as f32 - oy, g.width as f32, g.height as f32);
+                        let rect = shot.on_board(g.x, g.y, g.width, g.height);
                         if geometry::windows_clear_of(vec![rect], &layer_rects).is_empty() {
                             return None;
                         }
@@ -464,17 +520,8 @@ impl Region {
                     offers.extend(layer_offers);
                 }
                 offers.extend(content);
-                Some(Shot {
-                    output: c.output,
-                    path: c.path,
-                    handle: c.handle,
-                    x: ox,
-                    y: oy,
-                    width: l.width as f32,
-                    height: l.height as f32,
-                    scale: c.px_width as f32 / (l.width as f32).max(1.),
-                    offers,
-                })
+                shot.offers = offers;
+                Some(shot)
             })
             .collect();
         let _ = layers;
@@ -676,7 +723,7 @@ impl Region {
             }
             Action::Record | Action::RecordWithSound => {
                 let rec = &ctx.config.screen_record;
-                let global = Rect::new(rect.x + shot.x, rect.y + shot.y, rect.w, rect.h);
+                let global = shot.global(rect);
                 let sound = rec.system_audio || action == Action::RecordWithSound;
                 recorder(recorder::Command::Start(actions::record(
                     &global,
@@ -684,7 +731,7 @@ impl Region {
                     sound,
                     rec.microphone,
                 )));
-                self.rec_size = format!("{}×{}", rect.w.round(), rect.h.round());
+                self.rec_size = format!("{}×{}", global.w.round(), global.h.round());
                 self.rec_seconds = 0;
                 Task::none()
             }

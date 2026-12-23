@@ -23,6 +23,8 @@ pub const WHO_ROW: f32 = 58.;
 /// A library tile's picture.
 const TILE_W: f32 = 190.;
 const TILE_H: f32 = 107.;
+/// The frame's padding and the tiles' borders, out of a window's width.
+const INSET: f32 = 48. + 4. * COLUMNS as f32 + 10. * (COLUMNS as f32 - 1.);
 /// A library row: the picture, its caption and the gap.
 pub const TILE_ROW: f32 = TILE_H + 24. + 8.;
 /// Library rows shown before it scrolls.
@@ -39,7 +41,10 @@ pub fn view<'a>(l: &'a Lens, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref());
-    let (screen_w, screen_h) = logical.map_or((1920., 1080.), |g| (g.width as f32, g.height as f32));
+    let (screen_w, screen_h) = logical.map_or((1920., 1080.), |g| {
+        use haiiro_iced::access::px;
+        (px(g.width as f32), px(g.height as f32))
+    });
     // the board's widths where they fit, else the same shares of the screen
     let room = (screen_w - 2. * GAP).max(640.);
     let (left_w, right_w) = if room >= LEFT_W + RIGHT_W + GAP {
@@ -64,7 +69,8 @@ pub fn view<'a>(l: &'a Lens, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
         Space::new().height(BAR_HEIGHT),
         common::veil(false, l.open.then_some(Message::Close)),
     ];
-    let body = container(shown)
+    // scrolls when larger text makes the windows taller than the screen
+    let body = container(haiiro_iced::scroll(shown).height(Length::Shrink))
         .padding(Padding {
             top: BAR_HEIGHT + TOP,
             ..Padding::ZERO
@@ -156,7 +162,8 @@ fn source_tile<'a>(
             .ink(if chosen { Ink::Text } else { Ink::Muted })
             .truncate(),
     );
-    if let Some(size) = size {
+    // no room for the size beside the name in a narrow tile
+    if let Some(size) = size.filter(|_| width >= 170.) {
         word = word.push(haiiro_iced::caption(size).ink(Ink::InkMuted));
     }
     let body = container(column![framed, word].spacing(4.))
@@ -373,12 +380,16 @@ fn record<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32) -> Element<'a, Message> {
             "save the last {}",
             model::seconds_word(crate::services::recorder::options::replay_seconds(rec))
         );
-        row![
+        let record = row![
             InkButton::new("● record")
                 .love()
                 .show_focus(false)
                 .on_press(Message::Record),
             keycap("enter"),
+        ]
+        .spacing(8.)
+        .align_y(Alignment::Center);
+        let save = row![
             InkButton::new(clip)
                 .foam()
                 .show_focus(false)
@@ -387,23 +398,30 @@ fn record<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32) -> Element<'a, Message> {
             keycap("c"),
         ]
         .spacing(8.)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+        // the second button goes under the first where the two do not fit
+        row![record, save].spacing(8.).wrap().into()
     };
-    frame = frame.push(
-        row![
-            buttons,
-            Space::new().width(Length::Fill),
-            cap(settings_line(ctx)),
-            InkButton::new("settings")
-                .flat()
-                .show_focus(false)
-                .on_press(Message::Settings),
-            keycap("s"),
-        ]
-        .spacing(8.)
-        .align_y(Alignment::Center),
-    );
+    let settings = row![
+        cap(settings_line(ctx)),
+        InkButton::new("settings")
+            .flat()
+            .show_focus(false)
+            .on_press(Message::Settings),
+        keycap("s"),
+    ]
+    .spacing(8.)
+    .align_y(Alignment::Center);
+    // in a narrower window what the encoder will be goes under the buttons
+    frame = if width < LEFT_W {
+        frame.push(buttons).push(settings)
+    } else {
+        frame.push(
+            row![buttons, Space::new().width(Length::Fill), settings]
+                .spacing(8.)
+                .align_y(Alignment::Center),
+        )
+    };
     frame
         .foot(hint("h l", "source"))
         .foot(hint("a m r", "sound, mic, replay"))
@@ -486,7 +504,12 @@ fn who<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32, max_height: f32) -> Element<'a
 
 // ---- library -------------------------------------------------------------------------------------
 
-fn tile<'a>(l: &'a Lens, index: usize, item: &'a model::Item, now: u64) -> Element<'a, Message> {
+/// A library tile's width in a window `width` wide.
+fn tile_width(width: f32) -> f32 {
+    ((width - INSET) / COLUMNS as f32).floor().min(TILE_W)
+}
+
+fn tile<'a>(l: &'a Lens, index: usize, item: &'a model::Item, now: u64, width: f32) -> Element<'a, Message> {
     let on = l.section == Section::Library && l.tile == index;
     let mut picture: Vec<Element<'a, Message>> =
         vec![dith(Dith::Low).width(Length::Fill).height(Length::Fill).into()];
@@ -516,13 +539,13 @@ fn tile<'a>(l: &'a Lens, index: usize, item: &'a model::Item, now: u64) -> Eleme
         );
     }
     let rose: iced::Color = Ink::Rose.into();
-    let framed = container(stack(picture).width(TILE_W).height(TILE_H))
+    let framed = container(stack(picture).width(width).height(TILE_H))
         .style(move |_| border(2., if on { rose } else { iced::Color::TRANSPARENT }))
         .padding(2.);
     let word = haiiro_iced::caption(model::caption(item, now))
         .ink(if on { Ink::Text } else { Ink::Muted })
         .truncate()
-        .width(TILE_W);
+        .width(width);
     let body = container(column![framed, word].spacing(4.)).style(move |_| container::Style {
         background: on.then(|| Ink::Overlay.into()),
         ..container::Style::default()
@@ -580,7 +603,7 @@ fn library<'a>(l: &'a Lens, width: f32) -> Element<'a, Message> {
         for (row_at, chunk) in items.chunks(per_row).enumerate() {
             let mut r = Row::new().spacing(10.);
             for (i, item) in chunk.iter().enumerate() {
-                r = r.push(tile(l, row_at * per_row + i, item, now));
+                r = r.push(tile(l, row_at * per_row + i, item, now, tile_width(width)));
             }
             grid = grid.push(r);
         }
@@ -606,11 +629,24 @@ fn library<'a>(l: &'a Lens, width: f32) -> Element<'a, Message> {
         frame =
             frame.push(haiiro_iced::caption(words.clone()).ink(if *error { Ink::Love } else { Ink::Foam }));
     }
-    frame
-        .foot(hint("enter", "open in scry"))
-        .foot(hint("s", "show in files"))
-        .foot(hint("y", "copy"))
-        .foot(hint("d", "trash"))
-        .foot(hint("/", "filter"))
-        .into()
+    let hints = [
+        ("enter", "open in scry"),
+        ("s", "show in files"),
+        ("y", "copy"),
+        ("d", "trash"),
+        ("/", "filter"),
+    ];
+    if width < RIGHT_W {
+        // the foot does not wrap: in a narrower window the hints go in the body
+        let mut row = Row::new().spacing(16.);
+        for (key, does) in hints {
+            row = row.push(hint(key, does));
+        }
+        frame = frame.push(hr()).push(row.wrap());
+    } else {
+        for (key, does) in hints {
+            frame = frame.foot(hint(key, does));
+        }
+    }
+    frame.into()
 }

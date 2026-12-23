@@ -48,6 +48,7 @@ pub struct Desk<'a, M> {
     on_raise: Box<dyn Fn(usize) -> M + 'a>,
     on_menu: Option<OnMenu<'a, M>>,
     on_dismiss: Option<M>,
+    tight: bool,
 }
 
 impl<'a, M: Clone + 'a> Desk<'a, M> {
@@ -63,7 +64,15 @@ impl<'a, M: Clone + 'a> Desk<'a, M> {
             on_raise: Box::new(on_raise),
             on_menu: None,
             on_dismiss: None,
+            tight: false,
         }
+    }
+
+    /// The desk is smaller than the places were drawn for (larger text): widgets are kept
+    /// off one another ([`arrange`]).
+    pub fn tight(mut self, tight: bool) -> Self {
+        self.tight = tight;
+        self
     }
 
     /// Right-clicks open menus (off while locked).
@@ -113,6 +122,46 @@ pub fn drag_to(pointer: Point, grab: Vector, size: Size, desk: Size) -> Point {
         .min((desk.height - size.height).max(0.))
         .max(0.);
     Point::new(x, y)
+}
+
+/// Between two widgets on a tight desk.
+const APART: f32 = 8.;
+
+/// Positions that keep the `wanted` rectangles off one another, first come first served:
+/// whatever is clear where it is stays there, the rest go to the nearest free spot, and
+/// `None` when there is no room.
+pub fn arrange(wanted: &[Rectangle], desk: Size) -> Vec<Option<Point>> {
+    let mut taken: Vec<Rectangle> = Vec::new();
+    let free = |taken: &[Rectangle], at: Point, size: Size| {
+        taken.iter().all(|t| {
+            at.x >= t.x + t.width + APART
+                || t.x >= at.x + size.width + APART
+                || at.y >= t.y + t.height + APART
+                || t.y >= at.y + size.height + APART
+        })
+    };
+    let mut at: Vec<Option<Point>> = wanted
+        .iter()
+        .map(|w| {
+            free(&taken, w.position(), w.size()).then(|| {
+                taken.push(*w);
+                w.position()
+            })
+        })
+        .collect();
+    for (w, at) in wanted.iter().zip(&mut at).filter(|(_, at)| at.is_none()) {
+        let columns = ((desk.width - w.width) / GRID).floor() as i32;
+        let rows = ((desk.height - w.height) / GRID).floor() as i32;
+        *at = (0..=rows.max(-1))
+            .flat_map(|r| (0..=columns.max(-1)).map(move |c| (c, r)))
+            .map(|(c, r)| Point::new(c as f32 * GRID, r as f32 * GRID))
+            .filter(|p| free(&taken, *p, w.size()))
+            .min_by(|a, b| a.distance(w.position()).total_cmp(&b.distance(w.position())));
+        if let Some(p) = *at {
+            taken.push(Rectangle::new(p, w.size()));
+        }
+    }
+    at
 }
 
 /// The grab strip of a widget at `bounds`.
@@ -187,6 +236,19 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
                 }
             };
             nodes.push(node.move_to(at));
+        }
+        if self.tight {
+            // the raised ones first, then as the catalog has them; the dragged one is free
+            let mut order: Vec<usize> = (0..nodes.len())
+                .filter(|i| nodes[*i].size().width > 0. && drag.is_none_or(|d| d.index != *i))
+                .collect();
+            order.sort_by(|a, b| self.items[*b].z.cmp(&self.items[*a].z).then(a.cmp(b)));
+            let wanted: Vec<Rectangle> = order.iter().map(|i| nodes[*i].bounds()).collect();
+            for (i, at) in order.into_iter().zip(arrange(&wanted, desk)) {
+                // no room: off the desk, where nothing draws or hits it
+                let at = at.unwrap_or(Point::new(desk.width * 2., 0.));
+                nodes[i].move_to_mut(at);
+            }
         }
         if let Some((at, menu)) = &mut self.menu {
             let i = self.items.len();
@@ -631,6 +693,30 @@ pub fn on_grid(v: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tight_desk_keeps_widgets_off_one_another() {
+        let desk = Size::new(960., 540.);
+        let at = |x, y, w, h| Rectangle::new(Point::new(x, y), Size::new(w, h));
+        let wanted = [
+            at(48., 70., 400., 300.),
+            at(48., 180., 400., 200.),
+            at(600., 70., 300., 200.),
+            at(0., 0., 900., 500.),
+        ];
+        let got = arrange(&wanted, desk);
+        // the first and the one in clear space stay
+        assert_eq!(got[0], Some(Point::new(48., 70.)));
+        assert_eq!(got[2], Some(Point::new(600., 70.)));
+        // the second moves clear of both, inside the desk
+        let moved = Rectangle::new(got[1].unwrap(), wanted[1].size());
+        for other in [wanted[0], wanted[2]] {
+            assert!(moved.intersection(&other).is_none(), "{moved:?} {other:?}");
+        }
+        assert!(moved.x + moved.width <= 960. && moved.y + moved.height <= 540.);
+        // no room left for the large one
+        assert_eq!(got[3], None);
+    }
 
     #[test]
     fn presses_go_to_the_top_widget_first() {
