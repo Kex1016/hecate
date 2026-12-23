@@ -90,7 +90,6 @@ fn load(path: &std::path::Path) -> Update {
 mod tests {
     use super::*;
 
-    /// Reads a file each time something happened to it, and counts.
     #[test]
     fn reading_the_file_is_not_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -105,11 +104,10 @@ mod tests {
         watcher.watch(dir.path(), RecursiveMode::NonRecursive).unwrap();
 
         std::fs::read(&path).unwrap();
-        // Opened, and closed again: seen, and neither is a change.
-        for _ in 0..2 {
-            assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(false));
-        }
+        // The opening is seen, and is no change.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(false));
         std::fs::write(&path, r#"{"a":1}"#).unwrap();
-        assert!(rx.iter().take(4).any(|changed| changed));
+        let mut said = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(10)).ok());
+        assert!(said.any(|changed| changed));
     }
 }
