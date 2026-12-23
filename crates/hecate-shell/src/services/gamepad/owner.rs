@@ -5,6 +5,11 @@
 //!   (which keeps every pad open all the time), counts, if it belongs to the focused window:
 //!   it is the window's process or below it (gamescope runs the game as its child; Proton's
 //!   holder is `winedevice.exe`, below the same gamescope), or it carries the same Steam app id.
+//! - What has a window of its own isn't the focused window's, even below it: a game started from
+//!   a terminal belongs to its own window, and so does Steam with every game it started. When
+//!   several windows share one process (`foot --server`), what runs below it is nobody's: which
+//!   window it plays in can't be told. (Every X11 window has xwayland-satellite's pid, so an X11
+//!   game started from a terminal has no window of its own here.)
 //! - Programs in `gamepad.ignore` never count by holding (browsers by default: one that ran a
 //!   Gamepad API page keeps the pad open until restarted); `gamepad.games` always count while
 //!   focused.
@@ -51,11 +56,19 @@ pub struct Focus {
     pub app_id: Option<String>,
     pub title: Option<String>,
     pub fullscreen: bool,
+    /// The processes of the other open windows (not this window's own).
+    pub others: BTreeSet<i32>,
+    /// Another window belongs to this window's process too.
+    pub shared: bool,
 }
 
 impl Focus {
-    pub fn from_window(w: &hecate_ipc::Window) -> Focus {
+    /// The window `w` among all the open ones.
+    pub fn from_window(w: &hecate_ipc::Window, windows: &[hecate_ipc::Window]) -> Focus {
+        let others = || windows.iter().filter(|o| o.id != w.id).filter_map(|o| o.pid);
         Focus {
+            others: others().filter(|p| Some(*p) != w.pid).collect(),
+            shared: others().any(|p| Some(p) == w.pid),
             id: w.id,
             pid: w.pid,
             app_id: w.app_id.clone(),
@@ -122,6 +135,37 @@ fn listed(table: &Table, list: &[String], pid: i32) -> bool {
     matches(list, comm) || matches(list, &table.exe_name(pid))
 }
 
+/// The processes that are the focused window's: its own and those below it, without the ones that
+/// belong to another window.
+fn window_tree(f: &Focus, pid: i32, table: &Table) -> BTreeSet<i32> {
+    // The Steam client's own window doesn't take in the games Steam started (they are its
+    // children, but not this window's).
+    if is_steam_client(table, pid) {
+        return BTreeSet::from([pid]);
+    }
+    // gamescope's window is all there is of what runs in it, Steam's client included.
+    if f.app_id.as_deref() == Some("gamescope") {
+        return table.subtree(pid);
+    }
+    if f.shared {
+        return BTreeSet::from([pid]);
+    }
+    let mut tree = table.subtree_without(pid, |p| f.others.contains(&p) || is_steam_client(table, p));
+    // A game's helpers can sit beside it rather than below it (Proton's winedevice): they carry
+    // its app id.
+    let own = table.steam_app_id(pid);
+    let elsewhere: BTreeSet<String> = f
+        .others
+        .iter()
+        .filter_map(|p| table.steam_app_id(*p))
+        .filter(|id| own.as_ref() != Some(id))
+        .collect();
+    if !elsewhere.is_empty() {
+        tree.retain(|p| table.steam_app_id(*p).is_none_or(|id| !elsewhere.contains(&id)));
+    }
+    tree
+}
+
 /// Decide. `focus` is the focused window, if any.
 pub fn decide(focus: Option<&Focus>, table: &Table, rules: &Rules) -> Owner {
     let Some(f) = focus else {
@@ -146,13 +190,7 @@ pub fn decide(focus: Option<&Focus>, table: &Table, rules: &Rules) -> Owner {
         };
     };
 
-    // The focused window's processes. The Steam client's own window doesn't take in the games
-    // Steam started (they are its children, but not this window's).
-    let tree: BTreeSet<i32> = if is_steam_client(table, pid) {
-        BTreeSet::from([pid])
-    } else {
-        table.subtree(pid)
-    };
+    let tree = window_tree(f, pid, table);
     let tree_ids: BTreeSet<String> = tree.iter().filter_map(|p| table.steam_app_id(*p)).collect();
 
     // Holders of a pad node: in the window's tree, or carrying its app id.
