@@ -192,7 +192,13 @@ Switch name in brackets where it differs from the panel's module.
   "Network" and "Bluetooth" launcher entries open them. Settings › sound (also the bar's volume and
   the quick settings' mixer button) has the outputs and inputs with their volume, default, card
   profile, speaker test and microphone level, the volume and output of every app, and the rules:
-  how far a volume key goes, louder than 100 %, the hearing protection. With the pad, every page walks with the
+  how far a volume key goes, louder than 100 %, the hearing protection. Settings › default apps
+  picks the app for links, mail, folders, archives, text, documents, pictures, video and music;
+  the picks go to `~/.config/hecate-mimeapps.list`, the file Satchel and Crossroads use, and only
+  where they differ from the `mimeapps.list` files under it (text is always written). Settings ›
+  startup apps lists what starts at login as XDG autostart entries, each on or off, and adds
+  installed apps as a link to their desktop file, so they follow updates; it writes only
+  `~/.config/autostart`, never over a Home Manager link, and a change applies at the next login. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
   Settings › power has the power profile, what the power button and the lid do, dimming before
