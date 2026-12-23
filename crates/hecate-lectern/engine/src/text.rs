@@ -5,6 +5,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Rect;
+use crate::proto::at_most;
 
 /// The most characters a page's text is read to. A dense page of a phone book has 20,000.
 pub const MAX_CHARS: usize = 200_000;
@@ -20,6 +21,7 @@ pub struct RawChar {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct RawText {
+    #[serde(deserialize_with = "at_most::<_, _, MAX_CHARS>")]
     pub chars: Vec<RawChar>,
     /// The page has more than [`MAX_CHARS`].
     pub cut: bool,

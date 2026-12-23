@@ -7,6 +7,8 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use crate::proto::{MAX_FONTS, MAX_IMAGES, MAX_LINK_RECTS, MAX_LINKS, at_most};
+
 /// The most pages a document is shown with.
 pub const MAX_PAGES: u32 = 100_000;
 /// The longest side of a page in points. The format's own limit is 14,400.
@@ -313,40 +315,74 @@ impl Target {
         match self {
             Target::Page(dest) if dest.page < pages => Target::Page(dest.sane()),
             Target::Page(_) | Target::Nowhere => Target::Nowhere,
-            Target::Web(address) | Target::Refused(address) => {
-                if is_web(&address) {
-                    Target::Web(address)
-                } else {
-                    Target::Refused(one_line(&address, 300))
-                }
-            }
+            Target::Web(address) | Target::Refused(address) => match web_address(&address) {
+                Some(address) => Target::Web(address),
+                None => Target::Refused(one_line(&address, 300)),
+            },
         }
     }
 }
 
-fn is_web(address: &str) -> bool {
-    let plain = address.len() <= MAX_ADDRESS
-        && !address
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || is_invisible(c));
-    let scheme = address
-        .split_once(':')
-        .map(|(s, rest)| (s.to_ascii_lowercase(), rest));
-    plain
-        && scheme.is_some_and(|(scheme, rest)| match scheme.as_str() {
-            "http" | "https" => rest.strip_prefix("//").is_some_and(|host| {
-                host.chars()
-                    .next()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '[')
-            }),
-            "mailto" => !rest.is_empty() && !rest.starts_with('/'),
-            _ => false,
-        })
+/// The address if it is one that may be opened, in plain ASCII as the standard for addresses asks.
+/// What people write into the path in other scripts is spelled out as `%…`, which also shows
+/// characters that would otherwise not be seen. In the name of the site or the person it is refused.
+fn web_address(address: &str) -> Option<String> {
+    let (scheme, rest) = address.split_once(':')?;
+    let path = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => {
+            let site = rest.strip_prefix("//")?;
+            if !site.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[') {
+                return None;
+            }
+            address.len() - site.len() + site.find(['/', '?', '#']).unwrap_or(site.len())
+        }
+        "mailto" if is_message(rest) => address.len() - rest.len() + rest.find('?').unwrap_or(rest.len()),
+        _ => return None,
+    };
+    let (front, path) = address.split_at(path);
+    let mut out = front.to_owned();
+    for c in path.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut bytes = [0; 4];
+            out.extend(c.encode_utf8(&mut bytes).bytes().map(|b| format!("%{b:02X}")));
+        }
+    }
+    (out.len() <= MAX_ADDRESS && out.chars().all(|c| c.is_ascii_graphic())).then_some(out)
 }
 
-/// Characters that change how the text around them reads without being seen.
+/// Whether what follows `mailto:` only fills in a message. Some mail programs know more fields, such
+/// as `attach`, which adds a file of the sender's choice to the letter.
+fn is_message(rest: &str) -> bool {
+    let (to, fields) = rest.split_once('?').unwrap_or((rest, ""));
+    let one_line = |value: &str| {
+        let value = value.to_ascii_lowercase();
+        !value.contains("%0a") && !value.contains("%0d")
+    };
+    let field = |field: &str| {
+        let (name, value) = field.split_once('=').unwrap_or((field, ""));
+        match name.to_ascii_lowercase().as_str() {
+            "to" | "cc" | "bcc" | "subject" => one_line(value),
+            "body" => true,
+            _ => false,
+        }
+    };
+    !rest.is_empty()
+        && !rest.starts_with('/')
+        && one_line(to)
+        && fields.split('&').filter(|f| !f.is_empty()).all(field)
+}
+
+/// Characters that aren't seen, or that change how the text around them reads: all that Unicode calls
+/// default-ignorable (DerivedCoreProperties.txt), and the marks for annotations.
 fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Text from the file made fit for one line of ours: no control characters, no direction
@@ -389,6 +425,7 @@ pub struct OutlineItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     /// More than one when the link's text breaks over lines.
+    #[serde(deserialize_with = "at_most::<_, _, MAX_LINK_RECTS>")]
     pub rects: Vec<Rect>,
     pub target: Target,
 }
@@ -396,10 +433,13 @@ pub struct Link {
 /// What lies on a page besides its text.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PageItems {
+    #[serde(deserialize_with = "at_most::<_, _, MAX_LINKS>")]
     pub links: Vec<Link>,
     /// Where the pictures are, for dark pages.
+    #[serde(deserialize_with = "at_most::<_, _, MAX_IMAGES>")]
     pub images: Vec<Rect>,
     /// The names of the fonts the page uses, each once.
+    #[serde(deserialize_with = "at_most::<_, _, MAX_FONTS>")]
     pub fonts: Vec<String>,
 }
 
@@ -484,16 +524,42 @@ mod tests {
             "https:///etc/passwd",
             "https://-oProxyCommand=x",
             "https://example.org/\n--flag",
-            "https://example.org/\u{202e}gpj.exe",
             "--help",
             "example.org",
             "smb://host/share",
             "mailto:",
+            "mailto:a@example.org?attach=/home/me/.ssh/id_ed25519",
+            "mailto:a@example.org?subject=x&Attachment=/etc/passwd",
+            "mailto:a@example.org?body=x&amp;attach=/etc/passwd",
+            "mailto:a@example.org?subject=x%0AAttach:%20y",
+            "mailto:%0abcc:x@example.org",
+            "https://bank\u{ad}.example/",
+            "https://b\u{430}nk.example/",
+            "mailto:\u{3164}a@example.org",
             "",
         ] {
             assert_eq!(kind(bad), "refused", "{bad:?}");
         }
         assert_eq!(kind(&format!("https://e.org/{}", "a".repeat(9000))), "refused");
+        let opened = |s: &str| match Target::Web(s.into()).sane(1) {
+            Target::Web(address) => address,
+            other => panic!("{s}: {other:?}"),
+        };
+        for ok in [
+            "mailto:a@example.org,b@example.org?CC=c@example.org&subject=a%20b&body=a%0D%0Ab",
+            "mailto:?to=a@example.org",
+        ] {
+            assert_eq!(opened(ok), ok);
+        }
+        // nothing in an address goes unseen
+        assert_eq!(
+            opened("https://example.org/Käse?q=ü"),
+            "https://example.org/K%C3%A4se?q=%C3%BC"
+        );
+        assert_eq!(
+            opened("https://example.org/\u{ad}\u{e0041}\u{fff9}"),
+            "https://example.org/%C2%AD%F3%A0%81%81%EF%BF%B9"
+        );
         // a helper that calls an address refused can't hide a good one, or promote a bad one
         assert_eq!(
             Target::Refused("https://e.org/".into()).sane(1),
@@ -532,6 +598,17 @@ mod tests {
     #[test]
     fn lines_from_the_file_stay_one_line() {
         assert_eq!(one_line("  a\r\n\tb\u{202e}c\u{7}  ", 99), "a bc");
+        for hidden in [
+            '\u{ad}',
+            '\u{61c}',
+            '\u{200b}',
+            '\u{3164}',
+            '\u{fff9}',
+            '\u{1d173}',
+            '\u{e0041}',
+        ] {
+            assert_eq!(one_line(&format!("a{hidden}b"), 99), "ab", "{hidden:?}");
+        }
         assert_eq!(one_line("abcdef", 3), "abc…");
     }
 

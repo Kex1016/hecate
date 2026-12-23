@@ -8,7 +8,9 @@
 //! nothing it says on trust: frames have a longest length, descriptors are never accepted, and
 //! `document.rs` checks every number against what was asked.
 
+use std::fmt;
 use std::io::{self, IoSlice, IoSliceMut};
+use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
@@ -18,10 +20,10 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage,
-    SendFlags, recv, recvmsg, send, sendmsg,
+    SendFlags, Shutdown, recv, recvmsg, send, sendmsg, shutdown,
 };
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, DeserializeOwned, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroize;
 
 use crate::model::{Dest, Info, OutlineItem, PageInfo, PageItems, RenderRequest};
@@ -32,6 +34,43 @@ use crate::text::RawText;
 const MAX_FRAME: usize = 32 << 20;
 /// The most page sizes in one answer.
 pub const MAX_SIZES: u32 = 1024;
+/// The most entries in the other lists of an answer. The helper keeps to them.
+pub const MAX_OUTLINE: usize = 20_000;
+pub const MAX_LINKS: usize = 20_000;
+pub const MAX_LINK_RECTS: usize = 100;
+pub const MAX_IMAGES: usize = 50_000;
+pub const MAX_FONTS: usize = 1000;
+
+/// Reads a list and gives up when it is longer than `MAX`. An entry of one byte can take a
+/// hundred in memory, so the longest frame alone is no limit to what an answer costs.
+pub(crate) fn at_most<'de, D, T, const MAX: usize>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T, const MAX: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for List<T, MAX> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "at most {MAX} entries")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(entry) = entries.next_element()? {
+                if out.len() == MAX {
+                    return Err(de::Error::invalid_length(MAX + 1, &self));
+                }
+                out.push(entry);
+            }
+            Ok(out)
+        }
+    }
+
+    from.deserialize_seq(List::<T, MAX>(PhantomData))
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -68,8 +107,8 @@ pub enum Request {
 pub enum Response {
     Ready,
     Opened(Info),
-    Sizes(Vec<PageInfo>),
-    Outline(Vec<OutlineItem>),
+    Sizes(#[serde(deserialize_with = "at_most::<_, _, { MAX_SIZES as usize }>")] Vec<PageInfo>),
+    Outline(#[serde(deserialize_with = "at_most::<_, _, MAX_OUTLINE>")] Vec<OutlineItem>),
     Items(PageItems),
     Text(RawText),
     Located { x: Option<f32>, y: Option<f32> },
@@ -114,40 +153,77 @@ pub fn split(socket: OwnedFd) -> io::Result<(Sender, Receiver)> {
 }
 
 impl Sender {
-    /// Asks something, with a descriptor for the helper to keep.
-    pub fn send(&self, id: u32, request: &Request, fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
-        self.write(&Ask { id, request }, fd)
+    /// Asks something, with a descriptor for the helper to keep. Never waits longer than
+    /// `patience`: a helper that reads its requests always has room for the next one, so one
+    /// without room has stopped listening. After an error the connection is closed.
+    pub fn send(
+        &self,
+        id: u32,
+        request: &Request,
+        fd: Option<BorrowedFd<'_>>,
+        patience: Duration,
+    ) -> io::Result<()> {
+        self.write(&Ask { id, request }, fd, Some(Instant::now() + patience))
     }
 
+    /// The helper's side, which may wait for the engine.
     pub fn answer(&self, answer: &Answer) -> io::Result<()> {
-        self.write(answer, None)
+        self.write(answer, None, None)
     }
 
-    fn write(&self, message: &impl Serialize, fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
+    fn write(
+        &self,
+        message: &impl Serialize,
+        fd: Option<BorrowedFd<'_>>,
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
         let mut frame = postcard::to_extend(message, vec![0; 4]).map_err(io::Error::other)?;
         let length = u32::try_from(frame.len() - 4).map_err(io::Error::other)?;
         frame[..4].copy_from_slice(&length.to_le_bytes());
         let socket = lock(&self.0);
+        let result = Self::write_frame(&socket, &frame, fd, deadline);
+        if result.is_err() {
+            // half a frame may be out, and nothing that follows it would make sense
+            let _ = shutdown(&*socket, Shutdown::Both);
+        }
+        // it may hold a password
+        frame.zeroize();
+        result
+    }
+
+    fn write_frame(
+        socket: &OwnedFd,
+        frame: &[u8],
+        fd: Option<BorrowedFd<'_>>,
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
+        let flags = match deadline {
+            Some(_) => SendFlags::NOSIGNAL | SendFlags::DONTWAIT,
+            None => SendFlags::NOSIGNAL,
+        };
         let mut sent = 0;
         if let Some(fd) = fd {
             let fds = [fd];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
             let mut control = SendAncillaryBuffer::new(&mut space);
             control.push(SendAncillaryMessage::ScmRights(&fds));
-            sent = retry(|| {
-                sendmsg(
-                    &*socket,
-                    &[IoSlice::new(&frame)],
-                    &mut control,
-                    SendFlags::NOSIGNAL,
-                )
-            })?;
+            // the first bytes bring the descriptor, so they go out in one piece or not at all
+            sent = retry(|| sendmsg(socket, &[IoSlice::new(frame)], &mut control, flags))?;
         }
         while sent < frame.len() {
-            sent += retry(|| send(&*socket, &frame[sent..], SendFlags::NOSIGNAL))?;
+            sent += match (retry(|| send(socket, &frame[sent..], flags)), deadline) {
+                (Err(e), Some(deadline)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left == Duration::ZERO {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    let mut fds = [PollFd::new(socket, PollFlags::OUT)];
+                    retry(|| poll(&mut fds, Some(&timespec(left))))?;
+                    0
+                }
+                (result, _) => result?,
+            };
         }
-        // it may hold a password
-        frame.zeroize();
         Ok(())
     }
 }
@@ -246,17 +322,20 @@ impl Receiver {
                 return Err(ReceiveError::TimedOut);
             }
             let left = left.min(LOOK_AGAIN);
-            let left = Timespec {
-                tv_sec: left.as_secs() as i64,
-                tv_nsec: left.subsec_nanos().into(),
-            };
             let mut fds = [PollFd::from_borrowed_fd(self.0.as_fd(), PollFlags::IN)];
-            match poll(&mut fds, Some(&left)) {
+            match poll(&mut fds, Some(&timespec(left))) {
                 Ok(0) | Err(rustix::io::Errno::INTR) => {}
                 Ok(_) => return Ok(()),
                 Err(_) => return Err(ReceiveError::Closed),
             }
         }
+    }
+}
+
+fn timespec(time: Duration) -> Timespec {
+    Timespec {
+        tv_sec: time.as_secs() as i64,
+        tv_nsec: time.subsec_nanos().into(),
     }
 }
 

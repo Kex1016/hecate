@@ -2,14 +2,16 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
+use rustix::fs::{
+    FallocateFlags, MemfdFlags, SealFlags, fallocate, fcntl_add_seals, ftruncate, memfd_create,
+};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
 
 use crate::model::one_line;
@@ -27,6 +29,8 @@ pub(crate) struct Helper {
     child: Child,
     sender: Arc<Sender>,
     receiver: Receiver,
+    /// Where it draws, kept for the next picture.
+    canvas: Option<Canvas>,
     next: u32,
     /// Requests answered, so a helper that dies at its first one can be told apart.
     pub served: u32,
@@ -76,6 +80,7 @@ impl Helper {
             child,
             sender: Arc::new(sender),
             receiver,
+            canvas: None,
             next: 0,
             served: 0,
         };
@@ -86,7 +91,7 @@ impl Helper {
         };
         let id = helper.next_id();
         // a helper that is gone already shows in the answer
-        let _ = helper.sender.send(id, &init, Some(file.as_fd()));
+        let _ = helper.sender.send(id, &init, Some(file.as_fd()), START);
         match helper.answer(id, START, &Cancel::default()) {
             Ok(Ok(Response::Ready)) => {
                 helper.served = 0;
@@ -115,8 +120,7 @@ impl Helper {
         limit: Duration,
         cancel: &Cancel,
     ) -> Result<Result<Response, Fault>, Stop> {
-        // when it can't be sent, the answer says how the helper ended
-        let _ = self.sender.send(id, request, None);
+        self.send(id, request, None)?;
         self.answer(id, limit, cancel)
     }
 
@@ -129,19 +133,33 @@ impl Helper {
         limit: Duration,
         cancel: &Cancel,
     ) -> Result<Result<Vec<u8>, Fault>, Stop> {
-        // a new one each time: nothing stays allocated between pages
-        let canvas = new_canvas(bytes).map_err(|_| Stop::Crashed)?;
-        let _ = self.sender.send(id, request, Some(canvas.as_fd()));
-        match self.answer(id, limit, cancel)? {
+        let canvas = match self.canvas.take() {
+            Some(canvas) if canvas.size >= bytes => canvas,
+            _ => Canvas::new(bytes).map_err(|_| Stop::Crashed)?,
+        };
+        self.send(id, request, Some(canvas.memory.as_fd()))?;
+        let result = match self.answer(id, limit, cancel)? {
             Ok(Response::Rendered) => {
                 // read, not mapped: the helper can still write to it
                 let mut pixels = vec![0; bytes];
-                canvas.read_exact_at(&mut pixels, 0).map_err(|_| Stop::Crashed)?;
-                Ok(Ok(pixels))
+                canvas
+                    .memory
+                    .read_exact_at(&mut pixels, 0)
+                    .map_err(|_| Stop::Crashed)?;
+                Ok(pixels)
             }
-            Ok(_) => Err(Stop::Crashed),
-            Err(fault) => Ok(Err(fault)),
-        }
+            Ok(_) => return Err(Stop::Crashed),
+            Err(fault) => Err(fault),
+        };
+        canvas.empty();
+        self.canvas = Some(canvas);
+        Ok(result)
+    }
+
+    fn send(&self, id: u32, request: &Request, fd: Option<BorrowedFd<'_>>) -> Result<(), Stop> {
+        self.sender
+            .send(id, request, fd, Duration::ZERO)
+            .map_err(|_| Stop::Crashed)
     }
 
     /// `Stop::TooSlow` also when the request was cancelled and the helper doesn't let go of it.
@@ -169,11 +187,34 @@ impl Drop for Helper {
     }
 }
 
-/// Memory of a fixed size: sealed, so the helper can neither shrink it under our reading nor
-/// grow it.
-fn new_canvas(bytes: usize) -> io::Result<File> {
-    let fd: OwnedFd = memfd_create("lectern-page", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
-    ftruncate(&fd, bytes as u64)?;
-    fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL)?;
-    Ok(File::from(fd))
+/// Memory of a fixed size to draw into: sealed, so the helper can neither shrink it under our
+/// reading nor grow it.
+///
+/// The helper may keep every descriptor it gets, and memory it doesn't map escapes its own limit. So
+/// there is one for all pictures, and the sizes are powers of two: all that a helper can collect is
+/// less than four times the largest picture it was asked for.
+struct Canvas {
+    memory: File,
+    size: usize,
+}
+
+impl Canvas {
+    fn new(bytes: usize) -> io::Result<Canvas> {
+        // whole pages, which can be given back
+        let size = bytes.next_power_of_two().max(1 << 16);
+        let fd: OwnedFd = memfd_create("lectern-page", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
+        ftruncate(&fd, size as u64)?;
+        fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL)?;
+        Ok(Canvas {
+            memory: File::from(fd),
+            size,
+        })
+    }
+
+    /// Gives the memory back until the next picture.
+    fn empty(&self) {
+        let hole = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+        // without it the memory stays, no more
+        let _ = fallocate(&self.memory, hole, 0, self.size as u64);
+    }
 }

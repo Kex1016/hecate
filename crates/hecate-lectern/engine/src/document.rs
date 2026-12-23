@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::ops::Range;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -12,6 +13,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
+use rustix::fs::OFlags;
 use zeroize::Zeroizing;
 
 use crate::model::*;
@@ -34,8 +36,6 @@ const MAX_KEPT_TEXT: usize = 32 << 20;
 const SEARCH_AHEAD: usize = 4;
 /// The format's own limit is 127 bytes.
 const MAX_PASSWORD: usize = 1024;
-/// The most lines of contents and links on a page that are taken over.
-const MAX_ITEMS: usize = 50_000;
 
 /// Where the document comes from.
 #[derive(Debug)]
@@ -229,7 +229,6 @@ impl Document {
             Response::Outline(items) => Some(
                 items
                     .into_iter()
-                    .take(MAX_ITEMS)
                     .map(|i| OutlineItem {
                         title: one_line(&i.title, 500),
                         target: i.target.sane(pages),
@@ -252,15 +251,9 @@ impl Document {
                     links: items
                         .links
                         .into_iter()
-                        .take(MAX_ITEMS)
                         .filter_map(|l| sane_link(l, pages))
                         .collect(),
-                    images: items
-                        .images
-                        .into_iter()
-                        .take(MAX_ITEMS)
-                        .filter_map(shown)
-                        .collect(),
+                    images: items.images.into_iter().filter_map(shown).collect(),
                     fonts: items.fonts.iter().take(1000).map(|f| one_line(f, 200)).collect(),
                 }),
                 _ => None,
@@ -430,6 +423,7 @@ impl Shared {
         if !file.metadata()?.is_file() {
             return Err(Error::NotAFile);
         }
+        let file = read_only(file)?;
         if options.password.as_ref().is_some_and(|p| p.len() > MAX_PASSWORD) {
             return Err(Error::Password { wrong: true });
         }
@@ -602,8 +596,27 @@ impl Shared {
     }
 }
 
+/// The same file, open for nothing but reading. A descriptor takes its rights with it into the
+/// helper's sandbox, and shared memory over a writable one changes the file without any call
+/// that writes.
+fn read_only(file: File) -> Result<File, Error> {
+    let path = format!("/proc/self/fd/{}", file.as_raw_fd());
+    let opened = File::options()
+        .read(true)
+        .custom_flags(NONBLOCK_NOCTTY)
+        .open(path);
+    match opened {
+        Ok(opened) => Ok(opened),
+        // a file that only its opener may open is still fine when it was opened for reading
+        Err(e) => match rustix::fs::fcntl_getfl(&file) {
+            Ok(flags) if flags & OFlags::ACCMODE == OFlags::RDONLY => Ok(file),
+            _ => Err(e.into()),
+        },
+    }
+}
+
 /// `O_NONBLOCK | O_NOCTTY`
-const NONBLOCK_NOCTTY: i32 = (rustix::fs::OFlags::NONBLOCK.bits() | rustix::fs::OFlags::NOCTTY.bits()) as i32;
+const NONBLOCK_NOCTTY: i32 = (OFlags::NONBLOCK.bits() | OFlags::NOCTTY.bits()) as i32;
 
 fn sane_info(info: Info) -> Info {
     let line = |text: Option<String>| text.map(|t| one_line(&t, 1000)).filter(|t| !t.is_empty());

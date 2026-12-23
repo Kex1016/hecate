@@ -136,7 +136,7 @@ impl Cancel {
         state.cancelled.get_or_insert_with(Instant::now);
         if let Some((sender, id)) = state.working.take() {
             // a helper that is gone or deaf is dealt with by whoever waits for its answer
-            let _ = sender.send(id, &Request::Cancel, None);
+            let _ = sender.send(id, &Request::Cancel, None, Duration::ZERO);
         }
     }
 

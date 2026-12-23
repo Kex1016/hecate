@@ -14,7 +14,9 @@ use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use hecate_lectern_engine::proto::{Fault, MAX_SIZES};
+use hecate_lectern_engine::proto::{
+    Fault, MAX_FONTS, MAX_IMAGES, MAX_LINK_RECTS, MAX_LINKS, MAX_OUTLINE, MAX_SIZES,
+};
 use hecate_lectern_engine::{
     Dest, Form, Info, Link, MAX_CHARS, MAX_PAGES, OutlineItem, PageInfo, PageItems, RawChar, RawText, Rect,
     RenderRequest, Rotation, Target,
@@ -27,9 +29,7 @@ use crate::ffi::*;
 const OPEN_PAGES: usize = 3;
 /// The longest text taken from the file in one piece, in bytes. Longer ones are left out.
 const MAX_STRING: c_ulong = 1 << 20;
-const MAX_OUTLINE: usize = 20_000;
 const MAX_DEPTH: u16 = 64;
-const MAX_LINKS: usize = 10_000;
 /// Objects on a page that are looked at for pictures and fonts, and how deep in nested ones.
 const MAX_OBJECTS: usize = 100_000;
 const MAX_NESTED: u8 = 8;
@@ -564,7 +564,7 @@ fn written_links(page: &Page, links: &mut Vec<Link>) {
             FPDFLink_GetURL(found, i, url.as_mut_ptr(), length);
             let url = String::from_utf16_lossy(&url);
             let mut rects = Vec::new();
-            for r in 0..FPDFLink_CountRects(found, i).clamp(0, 100) {
+            for r in 0..FPDFLink_CountRects(found, i).clamp(0, MAX_LINK_RECTS as c_int) {
                 let (mut left, mut top, mut right, mut bottom) = (0.0, 0.0, 0.0, 0.0);
                 if FPDFLink_GetRect(found, i, r, &mut left, &mut top, &mut right, &mut bottom) != 0 {
                     rects.push(
@@ -580,7 +580,7 @@ fn written_links(page: &Page, links: &mut Vec<Link>) {
                     .iter()
                     .any(|l| l.rects.iter().any(|l| l.contains(x, y)))
             };
-            if !rects.is_empty() && !rects.iter().any(covered) {
+            if links.len() < MAX_LINKS && !rects.is_empty() && !rects.iter().any(covered) {
                 links.push(Link {
                     rects,
                     target: Target::Web(url.trim_end_matches('\0').into()),
@@ -612,7 +612,7 @@ unsafe fn look_at(
         // SAFETY: as the caller promises; what is nested belongs to the same page.
         unsafe {
             match FPDFPageObj_GetType(object) as u32 {
-                FPDF_PAGEOBJ_IMAGE => {
+                FPDF_PAGEOBJ_IMAGE if images.len() < MAX_IMAGES => {
                     let (mut l, mut b, mut r, mut t) = (0.0, 0.0, 0.0, 0.0);
                     if FPDFPageObj_GetBounds(object, &mut l, &mut b, &mut r, &mut t) != 0 {
                         let corners = [(l, b), (r, b), (l, t), (r, t)].map(|(x, y)| apply(outer, x, y));
@@ -624,7 +624,7 @@ unsafe fn look_at(
                 }
                 FPDF_PAGEOBJ_TEXT => {
                     let font = FPDFTextObj_GetFont(object);
-                    if !font.is_null() && fonts.len() < 1000 {
+                    if !font.is_null() && fonts.len() < MAX_FONTS {
                         let name = bytes(|b, size| {
                             FPDFFont_GetBaseFontName(font, b.cast(), size as usize) as c_ulong
                         });
