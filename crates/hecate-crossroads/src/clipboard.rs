@@ -28,6 +28,7 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1 as device, ext_data_control_manager_v1 as manager,
     ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
 };
+use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, interface};
@@ -69,15 +70,21 @@ struct State {
 
 pub struct Clipboard {
     conn: Connection,
+    sessions: crate::session::Registry,
     inhibits: Arc<crate::inhibit::Inhibits>,
     state: Mutex<State>,
     serial: AtomicU32,
 }
 
 impl Clipboard {
-    pub fn new(conn: Connection, inhibits: Arc<crate::inhibit::Inhibits>) -> Arc<Clipboard> {
+    pub fn new(
+        conn: Connection,
+        sessions: crate::session::Registry,
+        inhibits: Arc<crate::inhibit::Inhibits>,
+    ) -> Arc<Clipboard> {
         Arc::new(Clipboard {
             conn,
+            sessions,
             inhibits,
             state: Mutex::default(),
             serial: AtomicU32::new(1),
@@ -221,18 +228,24 @@ pub struct Interface(pub Arc<Clipboard>);
 
 #[interface(name = "org.freedesktop.impl.portal.Clipboard")]
 impl Interface {
-    async fn request_clipboard(&self, session_handle: ObjectPath<'_>, _options: HashMap<String, OwnedValue>) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+    async fn request_clipboard(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        session_handle: ObjectPath<'_>,
+        _options: HashMap<String, OwnedValue>,
+    ) {
+        let path = self.0.sessions.of_caller(session_handle, &header);
         tracing::debug!("clipboard {path}: requested");
         self.0.state.lock().unwrap().requested.insert(path);
     }
 
     async fn set_selection(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         options: HashMap<String, OwnedValue>,
     ) -> Result<(), PortalError> {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.0.sessions.of_caller(session_handle, &header);
         self.0.enabled(&path)?;
         let mimes: Vec<String> = options
             .get("mime_types")
@@ -256,10 +269,11 @@ impl Interface {
 
     async fn selection_write(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         serial: u32,
     ) -> Result<zbus::zvariant::OwnedFd, PortalError> {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.0.sessions.of_caller(session_handle, &header);
         self.0.enabled(&path)?;
         let mut state = self.0.state.lock().unwrap();
         match state.pending.remove(&serial) {
@@ -272,8 +286,14 @@ impl Interface {
         }
     }
 
-    async fn selection_write_done(&self, session_handle: ObjectPath<'_>, serial: u32, success: bool) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+    async fn selection_write_done(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        session_handle: ObjectPath<'_>,
+        serial: u32,
+        success: bool,
+    ) {
+        let path = self.0.sessions.of_caller(session_handle, &header);
         tracing::debug!("clipboard {path}: transfer {serial} done ({success})");
         let mut state = self.0.state.lock().unwrap();
         if state.pending.get(&serial).is_some_and(|(o, _)| *o == path) {
@@ -283,10 +303,11 @@ impl Interface {
 
     async fn selection_read(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         mime_type: &str,
     ) -> Result<zbus::zvariant::OwnedFd, PortalError> {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.0.sessions.of_caller(session_handle, &header);
         self.0.enabled(&path)?;
         let state = self.0.state.lock().unwrap();
         if !state.mimes.iter().any(|m| m == mime_type) {
