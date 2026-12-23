@@ -13,13 +13,14 @@
 //! Contracts: `crates/hecate-crossroads/src/remote_desktop.rs` and `input_capture.rs`.
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, InkButton, SettingRow, Toggle, hint, hr, seg};
+use haiiro_iced::{Ink, InkButton, SettingRow, Toggle, hr, seg};
 use iced::widget::{Space, column, container, row, stack};
 use iced::{Element, Length, Padding};
 use serde_json::{Value, json};
 
 use super::Message;
 use super::question::Question;
+use super::view::{Parts, keys};
 
 fn b(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool).unwrap_or(false)
@@ -305,7 +306,7 @@ fn tick_row<'a>(r: &Remote, i: usize) -> Element<'a, Message> {
     }
 }
 
-pub fn remote<'a>(q: &'a Question, r: &'a Remote, frame: Frame<'a, Message>) -> Element<'a, Message> {
+pub(super) fn remote<'a>(q: &'a Question, r: &'a Remote) -> Parts<'a> {
     let mut list = column![].spacing(2.);
     for i in 0..ROWS.len() {
         list = list.push(tick_row(r, i));
@@ -332,32 +333,32 @@ pub fn remote<'a>(q: &'a Question, r: &'a Remote, frame: Frame<'a, Message>) -> 
         );
     }
     body = body
-        .push(
-            row![
-                InkButton::new("allow")
-                    .gold()
-                    .disabled(r.nothing())
-                    .on_press(Message::Yes),
-                InkButton::new("deny").love().on_press(Message::No),
-            ]
-            .spacing(8.),
-        )
         .push(take_back(
             "While it runs: a gold dot and its name in the bar, a row in Lens with stop, and ",
         ))
         .push(note("Refused while locked."));
-    let mut frame = frame
-        .width(580.)
-        .push(body)
-        .foot(hint("j k", "row"))
-        .foot(hint("space", "tick"));
+    let answers = row![
+        InkButton::new("allow")
+            .gold()
+            .disabled(r.nothing())
+            .on_press(Message::Yes),
+        InkButton::new("deny").love().on_press(Message::No),
+    ]
+    .spacing(8.);
+    let mut hints = keys(&[("j k", "row"), ("space", "tick")]);
     if r.asked[3] && r.outputs.len() > 1 && !r.windows {
-        frame = frame.foot(hint("s", "screen"));
+        hints.extend(keys(&[("s", "screen")]));
     }
     if r.persist > 0 {
-        frame = frame.foot(hint("r", "remember"));
+        hints.extend(keys(&[("r", "remember")]));
     }
-    frame.foot(hint("y", "allow")).foot(hint("n", "deny")).into()
+    hints.extend(keys(&[("y", "allow"), ("n", "deny")]));
+    Parts {
+        width: 580.,
+        body: body.into(),
+        answers: answers.into(),
+        hints,
+    }
 }
 
 /// The layout, scaled into `size`, its outer edges in gold.
@@ -463,7 +464,7 @@ pub fn outer_edges(s: &Screen, all: &[Screen]) -> [bool; 4] {
     ]
 }
 
-pub fn capture<'a>(q: &'a Question, c: &'a Capture, frame: Frame<'a, Message>) -> Element<'a, Message> {
+pub(super) fn capture<'a>(q: &'a Question, c: &'a Capture) -> Parts<'a> {
     let body = column![
         say(
             format!("A program wants {} when you cross a screen edge.", c.what()),
@@ -485,24 +486,24 @@ pub fn capture<'a>(q: &'a Question, c: &'a Capture, frame: Frame<'a, Message>) -
             .width(Length::Fill),
         ]
         .spacing(14.),
-        row![
-            InkButton::new("allow").gold().on_press(Message::Yes),
-            InkButton::new("deny").love().on_press(Message::No),
-            container(note(
-                "asked once per program · an edge that isn't on a real screen is refused"
-            ))
-            .align_right(Length::Fill),
-        ]
-        .spacing(8.)
-        .align_y(iced::Alignment::Center),
     ]
     .spacing(12.);
-    frame
-        .width(700.)
-        .push(body)
-        .foot(hint("y", "allow"))
-        .foot(hint("n", "deny"))
-        .into()
+    let answers = row![
+        InkButton::new("allow").gold().on_press(Message::Yes),
+        InkButton::new("deny").love().on_press(Message::No),
+        container(note(
+            "asked once per program · an edge that isn't on a real screen is refused"
+        ))
+        .align_right(Length::Fill),
+    ]
+    .spacing(8.)
+    .align_y(iced::Alignment::Center);
+    Parts {
+        width: 700.,
+        body: body.into(),
+        answers: answers.into(),
+        hints: keys(&[("y", "allow"), ("n", "deny")]),
+    }
 }
 
 #[cfg(test)]

@@ -32,6 +32,9 @@ pub mod pad;
 use blockers::Blocker;
 
 pub const PASSWORD: &str = "session-boot-password";
+/// The scrolling words of the warning, and of the boot dialog.
+pub(crate) const MIDDLE: &str = "session-middle";
+const BOOT_MIDDLE: &str = "session-boot-middle";
 
 /// One choice of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +123,12 @@ pub enum Message {
     PadTick(Instant),
     PadEvent(kit::Event),
     Gamepad(std::sync::Arc<crate::services::gamepad::State>),
+    /// The end of the warning came on screen, or left it.
+    Seen(bool),
+    /// The same for the boot dialog.
+    BootSeen(bool),
+    /// The hidden copy of the warning says nothing.
+    Spacer,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -128,6 +137,8 @@ pub struct Boot {
     pub password: haiiro_iced::Typed,
     pub busy: bool,
     pub error: String,
+    /// The end of the dialog's words is on screen; until it is, Enter doesn't reboot.
+    pub seen: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +161,10 @@ pub struct Session {
     queried: bool,
     /// The keys and buttons that say yes: not at once after the question, and not a held Enter.
     arm: Arm,
+    /// The end of the warning is on screen; until it is, nothing says yes to it.
+    pub seen: bool,
+    /// Counts the warnings and boot dialogs, so each one is looked at afresh.
+    pub(crate) asked: u64,
     pub boot: Boot,
     boot_mapped: bool,
     pub pad: kit::Pad,
@@ -217,6 +232,8 @@ impl Session {
         if self.asks(choice) {
             self.pending = Some(choice);
             self.last_pending = Some(choice);
+            self.seen = false;
+            self.asked += 1;
             self.arm.start();
             return kit::focus_first(Message::PadEvent);
         }
@@ -262,6 +279,7 @@ impl Session {
                 open: true,
                 ..Boot::default()
             };
+            self.asked += 1;
             self.boot_mapped = true;
             return common::focus(PASSWORD);
         }
@@ -280,6 +298,10 @@ impl Session {
     }
 
     fn confirm(&mut self, ctx: &Ctx) -> Task<Message> {
+        // what wasn't shown is not said yes to: the warning scrolls on instead
+        if self.pending.is_some() && !self.seen {
+            return common::more(MIDDLE);
+        }
         if let Some(choice) = self.pending.take() {
             return self.go(choice, ctx);
         }
@@ -597,9 +619,21 @@ impl Panel for Session {
                 self.boot.password = p;
                 Task::none()
             }
+            Message::Seen(seen) => {
+                self.seen = seen;
+                Task::none()
+            }
+            Message::BootSeen(seen) => {
+                self.boot.seen = seen;
+                Task::none()
+            }
+            Message::Spacer => Task::none(),
             Message::BootSubmit => {
                 if self.boot.busy || self.boot.password.is_empty() {
                     return Task::none();
+                }
+                if !self.boot.seen {
+                    return common::more(BOOT_MIDDLE);
                 }
                 self.boot.error.clear();
                 self.boot.busy = true;
@@ -720,15 +754,18 @@ impl Panel for Session {
     }
 }
 
-/// The height the menu and the warning under it need, and the menu with its words alone.
+/// The height the menu and a one-line warning under it need, what each further line of the
+/// warning adds, and the menu with its words alone.
 const ROOM: f32 = 760.;
+const MORE: f32 = 80.;
 const WORDS: f32 = 500.;
 
-/// What larger text takes away when the screen has `room` units under the bar: whether the
-/// warning takes the menu's place, and whether the menu goes without its words.
-fn fit(room: f32, scale: f32) -> (bool, bool) {
-    let larger = scale > 1.;
-    (larger && room < ROOM, larger && room < WORDS)
+/// What a screen with `room` units under the bar takes away: whether the warning of `lines`
+/// lines takes the menu's place (at any text size), and whether the menu goes without its
+/// words (larger text).
+fn fit(room: f32, scale: f32, lines: usize) -> (bool, bool) {
+    let need = ROOM + MORE * lines.saturating_sub(1) as f32;
+    (room < need, scale > 1. && room < WORDS)
 }
 
 /// The focused screen in the panel's units.
@@ -779,11 +816,8 @@ fn menu<'a>(s: &'a Session, short: bool) -> Element<'a, Message> {
         .into()
 }
 
-fn warning<'a>(s: &Session) -> Element<'a, Message> {
-    let what = s
-        .last_pending
-        .and_then(|c| ITEMS.iter().find(|i| i.choice == c))
-        .map_or("", |i| i.text);
+/// Why the pending choice asks first, one line each.
+fn why(s: &Session) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
     if let Some(choice) = s.last_pending {
         let warned = ITEMS.iter().any(|i| i.choice == choice && i.warn);
@@ -795,19 +829,38 @@ fn warning<'a>(s: &Session) -> Element<'a, Message> {
         let sleep = sleeps(choice);
         lines.extend(s.blocking(choice).iter().map(|b| b.words(sleep)));
     }
-    let mut frame = Frame::new().label("wait").gold().width(560.).gap(8.);
-    for line in lines {
-        frame = frame.push(haiiro_iced::body(line).wrap().width(Length::Fill));
+    lines
+}
+
+fn warning<'a>(s: &Session, seen: bool, on_seen: fn(bool) -> Message) -> Element<'a, Message> {
+    let what = s
+        .last_pending
+        .and_then(|c| ITEMS.iter().find(|i| i.choice == c))
+        .map_or("", |i| i.text);
+    let mut body = Column::new().spacing(8.).width(Length::Fill);
+    for line in why(s) {
+        body = body.push(haiiro_iced::body(line).wrap().width(Length::Fill));
     }
-    frame
-        .push(haiiro_iced::body(format!("{what} anyway?")).ink(Ink::Muted))
-        .push(
-            row![
-                InkButton::new("yes").gold().on_press(Message::Confirm),
-                InkButton::new("no").love().on_press(Message::Refuse),
-            ]
-            .spacing(8.),
-        )
+    let body = body.push(haiiro_iced::body(format!("{what} anyway?")).ink(Ink::Muted));
+    let answers = row![
+        InkButton::new("yes").gold().on_press(Message::Confirm),
+        InkButton::new("no").love().on_press(Message::Refuse),
+    ]
+    .spacing(8.);
+    Frame::new()
+        .label("wait")
+        .gold()
+        .width(560.)
+        .padding(0.)
+        .push(common::asking(
+            body,
+            answers,
+            Vec::new(),
+            MIDDLE,
+            s.asked,
+            seen,
+            on_seen,
+        ))
         .into()
 }
 
@@ -815,51 +868,46 @@ fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
     let b = &s.boot;
     let user = common::user();
     let ready = !b.busy && !b.password.is_empty();
-    let mut f = Frame::new()
-        .label("sudo: boot-windows")
-        .width(540.)
-        .gap(12.)
-        .push(
-            haiiro_iced::body(if b.busy {
-                "The other drive hums. Hold on."
-            } else {
-                "You reach for the other drive. It asks who you are."
-            })
-            .ink(Ink::Rose)
-            .wrap()
-            .width(Length::Fill),
-        )
-        .push(haiiro_iced::rich([
+    let mut body = column![
+        haiiro_iced::body(if b.busy {
+            "The other drive hums. Hold on."
+        } else {
+            "You reach for the other drive. It asks who you are."
+        })
+        .ink(Ink::Rose)
+        .wrap()
+        .width(Length::Fill),
+        haiiro_iced::rich([
             seg("Next boot goes to ", Ink::Text),
             seg("Windows Boot Manager", Ink::Iris),
             seg(", once.", Ink::Text),
-        ]))
-        .push(
-            row![
-                haiiro_iced::rich([
-                    seg("[sudo]", Ink::Gold),
-                    seg(" password for ", Ink::Text),
-                    seg(format!("{user}:"), Ink::Pine),
-                    seg(" ", Ink::Text),
-                ]),
-                TextInput::new(&b.password)
-                    .id(PASSWORD)
-                    .secret()
-                    .disabled(b.busy)
-                    .on_input(|text| Message::Password(text.into()))
-                    .on_submit(Message::BootSubmit),
-            ]
-            .align_y(Alignment::Center),
-        );
+        ]),
+    ]
+    .spacing(12.);
     if !b.error.is_empty() {
-        f = f.push(
+        body = body.push(
             haiiro_iced::body(b.error.clone())
                 .ink(Ink::Love)
                 .wrap()
                 .width(Length::Fill),
         );
     }
-    f.push(
+    let answers = column![
+        row![
+            haiiro_iced::rich([
+                seg("[sudo]", Ink::Gold),
+                seg(" password for ", Ink::Text),
+                seg(format!("{user}:"), Ink::Pine),
+                seg(" ", Ink::Text),
+            ]),
+            TextInput::new(&b.password)
+                .id(PASSWORD)
+                .secret()
+                .disabled(b.busy)
+                .on_input(|text| Message::Password(text.into()))
+                .on_submit(Message::BootSubmit),
+        ]
+        .align_y(Alignment::Center),
         row![
             InkButton::new("reboot into windows")
                 .ink(Ink::Iris)
@@ -871,13 +919,23 @@ fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
                 .on_press(Message::BootCancel),
         ]
         .spacing(8.),
-    )
-    .foot(hint(
-        "enter",
-        if b.busy { "working" } else { "reboot into windows" },
-    ))
-    .foot(hint("esc", "cancel"))
-    .into()
+    ]
+    .spacing(12.);
+    let does = if b.busy { "working" } else { "reboot into windows" };
+    Frame::new()
+        .label("sudo: boot-windows")
+        .width(540.)
+        .padding(0.)
+        .push(common::asking(
+            body,
+            answers,
+            vec![("enter".into(), does.into()), ("esc".into(), "cancel".into())],
+            BOOT_MIDDLE,
+            s.asked,
+            b.seen,
+            Message::BootSeen,
+        ))
+        .into()
 }
 
 fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
@@ -886,16 +944,16 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
     }
     let reduced = common::reduced_motion(ctx);
     let scale = haiiro_iced::access::scale();
-    let (tight, short) = fit(screen(ctx).1 - pp::bar_height(ctx), scale);
-    let stack_: Element<'a, Message> = if tight {
-        // no room for both: the warning takes the menu's place
-        let shown = if s.pending.is_some() {
-            warning(s)
-        } else {
-            menu(s, short)
-        };
+    let (tight, short) = fit(screen(ctx).1 - pp::bar_height(ctx), scale, why(s).len());
+    let stack_: Element<'a, Message> = if tight && s.pending.is_some() {
+        // no room for both: the warning takes the menu's place, its answers kept on screen
+        Pixelate::new(warning(s, s.seen, Message::Seen), s.open)
+            .reduced_motion(reduced)
+            .on_closed(Message::Closed)
+            .into()
+    } else if tight {
         haiiro_iced::scroll(
-            Pixelate::new(shown, s.open)
+            Pixelate::new(menu(s, short), s.open)
                 .reduced_motion(reduced)
                 .on_closed(Message::Closed),
         )
@@ -904,7 +962,7 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
     } else {
         // A hidden copy of the warning above the menu keeps the menu centred whether or not
         // the warning shows under it.
-        let spacer = Pixelate::new(warning(s), false).initial(false);
+        let spacer = Pixelate::new(warning(s, true, |_| Message::Spacer), false).initial(false);
         column![
             spacer,
             Space::new().height(30.),
@@ -912,7 +970,7 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
                 .reduced_motion(reduced)
                 .on_closed(Message::Closed),
             Space::new().height(30.),
-            Pixelate::new(warning(s), s.pending.is_some())
+            Pixelate::new(warning(s, s.seen, Message::Seen), s.pending.is_some())
                 .index(1)
                 .reduced_motion(reduced),
         ]
@@ -1029,11 +1087,32 @@ mod tests {
     }
 
     #[test]
-    fn larger_text_drops_what_does_not_fit() {
-        assert_eq!(fit(700., 1.), (false, false));
-        assert_eq!(fit(1048., 1.5), (false, false));
-        assert_eq!(fit(508., 2.), (true, false));
-        assert_eq!(fit(352., 2.), (true, true));
+    fn a_low_screen_drops_what_does_not_fit() {
+        assert_eq!(fit(1048., 1., 1), (false, false));
+        // 768 rows: a warning under the menu would be cut at any text size
+        assert_eq!(fit(728., 1., 1), (true, false));
+        assert_eq!(fit(860., 1., 1), (false, false));
+        assert_eq!(fit(860., 1., 3), (true, false));
+        assert_eq!(fit(508., 2., 1), (true, false));
+        assert_eq!(fit(352., 2., 1), (true, true));
+    }
+
+    #[test]
+    fn the_warning_takes_no_yes_before_it_was_shown() {
+        let ctx = ctx();
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(true, false), &ctx);
+        let _ = s.update(tap(Key::Character("r".into())), &ctx);
+        s.arm.backdate();
+        let _ = s.update(tap(Key::Character("y".into())), &ctx);
+        let _ = s.update(tap(Key::Named(Named::Enter)), &ctx);
+        assert_eq!(s.pending, Some(Choice::Reboot));
+        // the hidden copy's word changes nothing
+        let _ = s.update(Message::Spacer, &ctx);
+        assert!(!s.seen);
+        let _ = s.update(tap(Key::Character("n".into())), &ctx);
+        assert_eq!(s.pending, None, "no always works");
     }
 
     #[test]
@@ -1087,7 +1166,7 @@ mod tests {
             .map(|b| b.words(false))
             .collect();
         assert_eq!(words, ["Zen is keeping the session: Download in progress"]);
-        let _ = warning(&s);
+        let _ = warning(&s, s.seen, Message::Seen);
         // no: back out, and Crossroads hears CancelEnd
         let _ = s.update(Message::Refuse, &ctx);
         assert_eq!(s.pending, None);
