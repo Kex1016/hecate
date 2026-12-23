@@ -99,6 +99,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+A`                      | `shell:searchToggle` (launcher)         |
 | `Mod+Slash` / `Mod+Shift+Slash` | `shell:claudeAskToggle` / `claudeSessionsToggle` (Claude ask panel / sessions panel) |
 | `Mod+N`                      | `shell:sidebarRightToggle` (notifications, quick settings) |
+| `Mod+Y`                      | `shell:notificationReply` (the reply line of the popup under the pointer, else of the newest that takes one) |
 | `Mod+M`                      | `shell:mediaControlsToggle`             |
 | `Mod+J`                      | `shell:barToggle`                       |
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |

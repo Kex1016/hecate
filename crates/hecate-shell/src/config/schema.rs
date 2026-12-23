@@ -432,8 +432,9 @@ section! {
         /// does the machine sleep unlocked.
         before_sleep: bool = true,
         show_media: bool = true,
-        /// "none", "count" or "all".
-        notifications: String = s("count"),
+        /// How much of a notification shows: "none", "count", "app" (who and how many) or "all".
+        /// An app's rule can show less, never more.
+        notifications: String = s("app"),
         security: LockSecurity = LockSecurity::default(),
     }
 }

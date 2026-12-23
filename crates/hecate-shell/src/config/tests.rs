@@ -187,6 +187,8 @@ fn the_frozen_qml_era_file_reads_clean_and_writes_back_unchanged() {
     assert!(s.warnings().is_empty(), "{:?}", s.warnings());
     let mut expected = Config::default();
     expected.screen_record.save_path = "/home/alice/Videos".into();
+    // changed since on purpose: a new install names the apps, an old file keeps its count
+    expected.lock.notifications = "count".into();
     // Everything typed equals our defaults; the legacy keys sit in `extra`.
     let mut typed = (**s.config()).clone();
     strip_extra(&mut typed);
