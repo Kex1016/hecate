@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,7 +95,7 @@ impl Extract {
         Self::new(archives, Loc::Local(archive), Selection::All, dest).layout(Layout::Smart)
     }
 
-    /// "Extract to": the whole archive into `dest`, the smart way.
+    /// "Extract to": the whole archive into `dest`, the smart way; made if it isn't there.
     pub fn to(archives: Arc<Archives>, archive: Loc, dest: PathBuf) -> Self {
         Self::new(archives, archive, Selection::All, dest).layout(Layout::Smart)
     }
@@ -284,9 +284,22 @@ impl<'a> Run<'a> {
         p.bytes_total.store(bytes, Ordering::Relaxed);
         p.files_total.store(files, Ordering::Relaxed);
 
-        let mut root = Beneath::open(&job.dest)?;
+        let smart = job.selection == Selection::All && job.layout == Layout::Smart;
         let mut made_folder = None;
-        if job.selection == Selection::All && job.layout == Layout::Smart {
+        // a folder that isn't there yet is the one to extract into: no second one in it
+        if smart
+            && job
+                .dest
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            let made = |e| Error::io(Op::Mkdir, &job.dest, e);
+            std::fs::create_dir_all(job.dest.parent().unwrap_or(&job.dest)).map_err(made)?;
+            std::fs::create_dir(&job.dest).map_err(made)?;
+            made_folder = Some(job.dest.clone());
+        }
+        let mut root = Beneath::open(&job.dest)?;
+        if smart && made_folder.is_none() {
             let top: Vec<_> = index.children(super::index::ROOT).into_iter().flatten().collect();
             let one_folder = matches!(top.as_slice(), [id] if index.node(*id).entry.kind == Kind::Dir);
             if !one_folder {

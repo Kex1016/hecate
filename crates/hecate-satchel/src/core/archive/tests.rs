@@ -1012,9 +1012,18 @@ fn extract_here_is_smart() {
     // "extract to"
     let to = tmp.path().join("elsewhere");
     fs::create_dir(&to).unwrap();
-    let f = run(Box::new(Extract::to(a, Loc::Local(loose), to.clone())), never);
+    let f = run(
+        Box::new(Extract::to(a.clone(), Loc::Local(loose.clone()), to.clone())),
+        never,
+    );
     assert!(f.fatal.is_none());
     assert!(to.join("photos/a.jpg").exists());
+    // into one that isn't there yet: it is made, and is the folder
+    let new = tmp.path().join("deep/new");
+    let f = run(Box::new(Extract::to(a, Loc::Local(loose), new.clone())), never);
+    assert!(f.fatal.is_none(), "{:?}", f.fatal);
+    assert!(new.join("a.jpg").exists() && !new.join("photos").exists());
+    assert!(f.undo_step.is_some());
 }
 
 #[test]
