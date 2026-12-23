@@ -15,7 +15,7 @@ pub mod focus;
 pub mod fonts;
 pub mod frame;
 pub mod free;
-mod held;
+pub mod held;
 pub mod input;
 pub mod list;
 pub mod overlay;

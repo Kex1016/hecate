@@ -20,12 +20,12 @@ const A: u32 = 30 + 8;
 const PAUSE: u32 = 119 + 8;
 
 /// A connection on a socket of its own, read between the fixture's dispatches.
-struct Conn {
+pub(super) struct Conn {
     sock: UnixStream,
     buf: Vec<u8>,
 }
 
-fn listen(f: &mut Fixture, name: &str) -> std::path::PathBuf {
+pub(super) fn listen(f: &mut Fixture, name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("hecate-shortcuts-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("ipc.sock");
@@ -34,7 +34,7 @@ fn listen(f: &mut Fixture, name: &str) -> std::path::PathBuf {
 }
 
 impl Conn {
-    fn open(f: &mut Fixture, path: &std::path::Path) -> Self {
+    pub(super) fn open(f: &mut Fixture, path: &std::path::Path) -> Self {
         let sock = UnixStream::connect(path).unwrap();
         sock.set_nonblocking(true).unwrap();
         f.dispatch();
@@ -44,12 +44,12 @@ impl Conn {
         }
     }
 
-    fn send(&mut self, v: Value) {
+    pub(super) fn send(&mut self, v: Value) {
         self.sock.write_all(format!("{v}\n").as_bytes()).unwrap();
     }
 
     /// The next line, or None once `f` has dispatched a while with nothing arriving.
-    fn next(&mut self, f: &mut Fixture) -> Option<Value> {
+    pub(super) fn next(&mut self, f: &mut Fixture) -> Option<Value> {
         for _ in 0..100 {
             f.dispatch();
             let mut chunk = [0u8; 65536];
@@ -64,7 +64,7 @@ impl Conn {
         None
     }
 
-    fn request(&mut self, f: &mut Fixture, v: Value) -> Value {
+    pub(super) fn request(&mut self, f: &mut Fixture, v: Value) -> Value {
         self.send(v);
         self.next(f).expect("a reply")
     }
@@ -77,11 +77,11 @@ impl Conn {
     }
 }
 
-fn key(f: &mut Fixture, code: u32, state: KeyState) {
+pub(super) fn key(f: &mut Fixture, code: u32, state: KeyState) {
     f.hecate().handle_key(code.into(), state, InputTime::now());
 }
 
-fn chord(f: &mut Fixture, codes: &[u32]) {
+pub(super) fn chord(f: &mut Fixture, codes: &[u32]) {
     for c in codes {
         key(f, *c, KeyState::Pressed);
     }
@@ -95,7 +95,7 @@ fn shortcut(v: &Value) -> (&str, bool) {
     (e["id"].as_str().unwrap(), e["pressed"].as_bool().unwrap())
 }
 
-fn keys_seen(
+pub(super) fn keys_seen(
     f: &mut Fixture,
     id: super::client::ClientId,
     s: &wayland_client::protocol::wl_surface::WlSurface,

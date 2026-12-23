@@ -107,6 +107,11 @@ hecate's own socket and event stream are described in [ipc.md](ipc.md).
   config has no panel list: the old `nativeShell.panels` key is ignored.
 - **Settings page**: the shell's own settings writes the same keys. Rows that belong to hecate
   go to `~/.config/hecate/shell.json` and `shell.toml` instead.
+- **Keybinds**: Settings › keybinds lists every bind with where it comes from, and changes them.
+  Its changes go to `~/.config/hecate/keybinds.toml`, only the binds that differ from Nix;
+  deleting the file undoes them all. A change hecate refuses is taken back. The file is apart from
+  `shell.toml` so that a rollback to an older hecate leaves it unread
+  (`panels/settings/keybinds.rs`; the model is `panels/keys/binds.rs`).
 
 ## Panels
 
@@ -146,6 +151,10 @@ Switch name in brackets where it differs from the panel's module.
   500 ms after it opens (a key held down since before, or repeating, never acts). It shows
   nothing, runs no previews and answers no IPC while the screen is locked, and keeps no list of
   files after it closes. No pad layout.
+- **keys** (`keys`, IPC `keys`): the cheat sheet (Mod+F1): every bind by family, the ones that
+  don't work left out. Typing searches, Tab finds a bind by pressing its keys, Enter opens
+  Settings › keybinds. It also shows a note while another program reads the keyboard through
+  hecate's `chord` request. A new action needs a line in `panels/keys/names.rs` (a test says so).
 - **wisp** (`wisp`, IPC `wisp`): Wisp's Game Mode overlay (the process monitor's compact view).
   `wisp toggle` puts it in a corner of the focused output: CPU and GPU load and temperature,
   RAM and VRAM, the focused window's frame rate (the compositor counts commits on demand,
@@ -306,7 +315,9 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
   `org.freedesktop.ScreenSaver.Inhibit`, a logind inhibitor on `idle` (logind's
   `BlockInhibited`, read every 5 s) and a game holding a pad, which hold all three; Game Mode
   and a running capture of another app, which hold lock and screens off but not sleep. A held
-  time counts again from the moment the hold ends.
+  time counts again from the moment the hold ends. Game Mode is only what the quick panel or
+  `gameMode` turned on (kept in `$XDG_RUNTIME_DIR/hecate-shell/game-mode` for a shell restart);
+  animations turned off in the config don't count.
 - **`org.freedesktop.ScreenSaver`** (`/org/freedesktop/ScreenSaver` and `/ScreenSaver`) and
   **`org.gnome.Mutter.IdleMonitor`** (`GetIdletime`) are the idle service's (`screensaver.rs`):
   Steam, SDL games and browsers call them. Only the caller that took a cookie can give it

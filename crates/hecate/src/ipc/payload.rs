@@ -280,6 +280,55 @@ impl State {
         binds
     }
 
+    /// Every layer's binds, and the shortcuts clients registered, for `bind_layers`.
+    pub fn ipc_bind_layers(&self, without: Option<&str>) -> Result<ipc::BindLayers, String> {
+        use crate::config::load::{Layered, bind_layers, mouse_bind_layers};
+        fn bind<T: serde::Serialize>(b: Layered<T>, description: Option<String>) -> ipc::LayerBind {
+            ipc::LayerBind {
+                key: b.combo.to_string(),
+                source: b.source.into(),
+                action: serde_json::to_value(&b.value).unwrap_or_default(),
+                description,
+                active: b.active,
+            }
+        }
+        let on_disk = match (without, &self.hecate.config_path) {
+            (Some(include), Some(path)) if path.exists() => {
+                Some(crate::config::load::load_file_without(path, include).map_err(|e| e.to_string())?)
+            }
+            _ => None,
+        };
+        let config = on_disk.as_ref().unwrap_or(&self.hecate.config);
+        let mod_key = self.hecate.mod_key;
+        let mut layers: Vec<ipc::LayerBind> = bind_layers(config, mod_key)
+            .into_iter()
+            .map(|b| {
+                let description = b.value.description.clone();
+                bind(b, description)
+            })
+            .collect();
+        let shortcuts = self.hecate.ipc.iter().flat_map(|s| s.shortcuts.iter());
+        layers.extend(shortcuts.map(|s| ipc::LayerBind {
+            key: s.combo.to_string(),
+            source: "client".into(),
+            action: serde_json::json!({ "shortcut": { "owner": s.owner, "id": s.id } }),
+            description: s.description.clone(),
+            active: crate::input::shortcuts::taken_by_bind(&s.combo, &self.hecate.binds, mod_key).is_none(),
+        }));
+        Ok(ipc::BindLayers {
+            mod_key: crate::config::keys::KeyCombo {
+                modifiers: mod_key,
+                trigger: crate::config::keys::Trigger::ModTap,
+            }
+            .to_string(),
+            layers,
+            mouse: mouse_bind_layers(config, mod_key)
+                .into_iter()
+                .map(|b| bind(b, None))
+                .collect(),
+        })
+    }
+
     pub fn ipc_window_details(&self, w: &Window) -> ipc::WindowDetails {
         let window = self.ipc_window(w);
         let client_data = w.toplevel().and_then(|t| t.wl_surface().client()).and_then(|c| {
