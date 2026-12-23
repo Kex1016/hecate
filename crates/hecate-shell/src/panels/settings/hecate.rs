@@ -144,6 +144,23 @@ impl Settings {
         true
     }
 
+    /// Drops the changes of these paths, showing the given values (what Nix says) until hecate
+    /// has reloaded. False when there were none.
+    pub fn give_back(&mut self, values: &[(&str, Value)]) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        let mut had = false;
+        for (path, value) in values {
+            had |= self.edits.remove(*path).is_some();
+            place(&mut self.effective, path, value.clone());
+        }
+        if had {
+            self.save();
+        }
+        had
+    }
+
     /// Keeps several changes that only make sense together: all of them stay even where one is
     /// what hecate has now, and all go once each is what the Nix config says anyway.
     pub fn set_together(&mut self, values: &[(&str, Value)]) -> bool {
@@ -152,15 +169,7 @@ impl Settings {
         }
         let nix = values.iter().all(|(p, v)| self.nix.says(&[p], |_| false, v));
         if nix {
-            let mut had = false;
-            for (path, value) in values {
-                had |= self.edits.remove(*path).is_some();
-                place(&mut self.effective, path, value.clone());
-            }
-            if had {
-                self.save();
-            }
-            return had;
+            return self.give_back(values);
         }
         if values.iter().all(|(p, v)| self.value(p, &Value::Null) == *v) {
             return false;

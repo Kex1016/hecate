@@ -175,27 +175,35 @@ impl State {
         if codes.trim().is_empty() {
             return self.loaded.iter().filter_map(|n| self.rules.by_name(n)).collect();
         }
-        let variants = edit::text(settings, VARIANT);
-        let mut variants = variants.split(',');
-        codes
-            .split(',')
-            .map(|c| {
-                (
-                    c.trim().to_owned(),
-                    variants.next().unwrap_or("").trim().to_owned(),
-                )
-            })
-            .filter(|(c, _)| !c.is_empty())
-            .collect()
+        pairs(&codes, &edit::text(settings, VARIANT))
     }
 
     fn save_layouts(&mut self, settings: &mut Settings, layouts: &[(String, String)]) -> Task<Msg> {
         let codes: Vec<&str> = layouts.iter().map(|(c, _)| c.as_str()).collect();
         let variants: Vec<&str> = layouts.iter().map(|(_, v)| v.as_str()).collect();
-        let changed = settings.hecate.set_together(&[
-            (LAYOUT, json!(codes.join(","))),
-            (VARIANT, json!(variants.join(","))),
-        ]);
+        let changed = match nix_layouts(settings) {
+            // back to what Nix says, however it writes it: no variant and "," are the same
+            Some((nix, codes_text, variants_text)) if nix == layouts => settings
+                .hecate
+                .give_back(&[(LAYOUT, json!(codes_text)), (VARIANT, json!(variants_text))]),
+            _ => settings.hecate.set_together(&[
+                (LAYOUT, json!(codes.join(","))),
+                (VARIANT, json!(variants.join(","))),
+            ]),
+        };
+        self.reload.after(changed).map(Msg::Reload)
+    }
+
+    fn put_options(&mut self, settings: &mut Settings, options: &str) -> Task<Msg> {
+        // xkb options are a set: Nix's own in another order are still Nix's
+        let nix = settings.hecate.nix.value(OPTIONS);
+        let changed = match nix.and_then(Value::as_str) {
+            Some(nix) if sorted(nix) == sorted(options) => {
+                let nix = nix.to_owned();
+                settings.hecate.give_back(&[(OPTIONS, json!(nix))])
+            }
+            _ => settings.hecate.set(OPTIONS, json!(options)),
+        };
         self.reload.after(changed).map(Msg::Reload)
     }
 
@@ -285,6 +293,13 @@ impl State {
         }
         if let Some(e) = &self.error {
             out.push(edit::note(e, Ink::Love));
+        }
+        if !layouts.is_empty() && !layouts.iter().any(|(code, variant)| types_latin(code, variant)) {
+            out.push(edit::note(
+                "No layout here types a to z, so letter shortcuts stop working and a Latin password \
+                 can't be typed at login. Keep one, such as us.",
+                Ink::Gold,
+            ));
         }
 
         out.push(Entry::Section("switching".into()));
@@ -382,7 +397,7 @@ impl State {
         let options = edit::text(settings, OPTIONS);
         let (all, at) = labels_of(choices, chosen(&options, group));
         let next = &all[edit::step(at, dir, all.len())].0;
-        self.put(settings, OPTIONS, json!(picked(&options, group, next)))
+        self.put_options(settings, &picked(&options, group, next))
     }
 
     fn step_variant(&mut self, settings: &mut Settings, index: usize, dir: i32) -> Task<Msg> {
@@ -421,6 +436,54 @@ impl State {
         let next = (now + i64::from(dir) * step).clamp(from, to);
         self.put(settings, path, json_num(next as f64))
     }
+}
+
+/// The (code, variant) of each layout in two comma lists, a variant left out being none.
+fn pairs(codes: &str, variants: &str) -> Vec<(String, String)> {
+    let mut variants = variants.split(',');
+    codes
+        .split(',')
+        .map(|c| {
+            (
+                c.trim().to_owned(),
+                variants.next().unwrap_or("").trim().to_owned(),
+            )
+        })
+        .filter(|(c, _)| !c.is_empty())
+        .collect()
+}
+
+/// The (code, variant) pairs, and the two lists they came from.
+type Layouts = (Vec<(String, String)>, String, String);
+
+/// The layouts Nix sets, and its two lists as it writes them.
+fn nix_layouts(settings: &Settings) -> Option<Layouts> {
+    let text = |path| {
+        let value = settings.hecate.nix.value(path)?;
+        value.as_str().map(str::to_owned)
+    };
+    let codes = text(LAYOUT)?;
+    let variants = text(VARIANT).unwrap_or_default();
+    Some((pairs(&codes, &variants), codes, variants))
+}
+
+/// Options in one order, to compare them as the set they are.
+fn sorted(options: &str) -> Vec<&str> {
+    let mut all = split(options);
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Layouts whose own letters are not the Latin ones.
+const NOT_LATIN: [&str; 30] = [
+    "af", "am", "ara", "bd", "bg", "bt", "by", "et", "ge", "gr", "il", "in", "iq", "ir", "kg", "kh", "kz",
+    "la", "lk", "mk", "mm", "mn", "mv", "np", "pk", "rs", "ru", "sy", "th", "ua",
+];
+
+/// Whether a layout types a to z.
+fn types_latin(code: &str, variant: &str) -> bool {
+    !NOT_LATIN.contains(&code) || variant.starts_with("latin") || variant == "eng"
 }
 
 fn index_of(key: &str) -> Option<(&str, usize)> {
@@ -474,7 +537,7 @@ impl Slot for State {
                 }
                 self.error = None;
                 let options = edit::text(settings, OPTIONS);
-                self.put(settings, OPTIONS, json!(replaced(&options, Kind::Other, &new)))
+                self.put_options(settings, &replaced(&options, Kind::Other, &new))
             }
             ("scope", Use::Pick(i)) => {
                 let scope = if i == 1 { "window" } else { "global" };

@@ -130,8 +130,8 @@ pub fn buttons(id: &str, name: &str, key: &str, labels: &[&str]) -> Setting {
 }
 
 /// A row with the mark for where its value comes from. `paths` are where hecate looks for it,
-/// first wins, the first being the one the row writes. A value changed here over Nix's gets `x`
-/// (`back:<path>`, see [`changed_at`]), and one only Nix can change is off.
+/// first wins, the first being the one the row writes. A value the row changed itself over Nix's
+/// gets `x` (`back:<path>`, see [`changed_at`]), and one only Nix can change is off.
 pub fn row(settings: &Settings, mut s: Setting, paths: &[String]) -> Entry {
     let h = &settings.hecate;
     // the change that counts is one at the first key anything sets
@@ -139,8 +139,18 @@ pub fn row(settings: &Settings, mut s: Setting, paths: &[String]) -> Entry {
         .iter()
         .find(|p| h.edits.contains_key(*p) || h.nix.value(p).is_some());
     s.mark = h.nix.mark_first(paths, at.and_then(|p| h.edits.get(p)));
+    // its own change over a wider row's is yours, also where the value is Nix's again
+    if s.mark == Some(Mark::Nix)
+        && h.edits.contains_key(&paths[0])
+        && paths[1..].iter().any(|p| h.edits.contains_key(p))
+    {
+        s.mark = Some(Mark::Yours);
+    }
     match (s.mark, at) {
-        (Some(Mark::Yours), Some(p)) => s.reset = Some(Op::Slot(format!("back:{p}"))),
+        // a change made on a wider row is that row's to take back
+        (Some(Mark::Yours), Some(p)) if *p == paths[0] => {
+            s.reset = Some(Op::Slot(format!("back:{p}")));
+        }
         (Some(Mark::NixOnly), _) => s.enabled = false,
         _ => {}
     }

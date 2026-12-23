@@ -45,6 +45,10 @@ pub const TABLET: Page = Page {
     hidden: false,
 };
 
+/// Why `on` stays on: nothing would be left to point with, or the keys would go too.
+const ONLY_POINTER: &str = "The only thing here that moves the pointer.";
+const TYPES_TOO: &str = "It types too, so switching it off would stop its keys.";
+
 const MICE: &str = "type:pointer";
 const PADS: &str = "type:touchpad";
 
@@ -218,8 +222,8 @@ impl Scope {
         }
     }
 
-    /// The row of one field.
-    fn row(&self, settings: &Settings, f: &Field, only_pointer: bool) -> Entry {
+    /// The row of one field. `keep_on` says why `on` cannot be switched off here.
+    fn row(&self, settings: &Settings, f: &Field, keep_on: Option<&str>) -> Entry {
         let id = format!("mouse:{}:{}", self.name(), f.key);
         let key = format!("{}:{}", self.name(), f.key);
         let value = self.value(settings, f);
@@ -237,17 +241,19 @@ impl Scope {
             }
         };
         s.desc = f.desc.to_owned();
-        // turning off the only thing that moves the pointer would leave no way back by mouse
-        if f.key == "enabled" && only_pointer && value == json!(true) {
+        if f.key == "enabled"
+            && value == json!(true)
+            && let Some(why) = keep_on
+        {
             s.enabled = false;
-            s.desc = "The only thing here that moves the pointer.".into();
+            s.desc = why.into();
         }
         edit::row(settings, s, &self.chain(f.key))
     }
 
-    fn rows(&self, settings: &Settings, fields: &[&Field], only_pointer: bool, out: &mut Column) {
+    fn rows(&self, settings: &Settings, fields: &[&Field], keep_on: Option<&str>, out: &mut Column) {
         for f in fields {
-            out.push(self.row(settings, f, only_pointer));
+            out.push(self.row(settings, f, keep_on));
         }
         let prefix = self.path("");
         if settings.hecate.edits.keys().any(|k| k.starts_with(&prefix)) {
@@ -327,8 +333,12 @@ impl State {
             "What you change here is for this device only.",
         ))));
         let scope = Scope::One(device.clone());
-        let only = self.alone(settings, |d| d == device);
-        scope.rows(settings, &one_device(device.kind), only, &mut out);
+        let keep_on = if device.keyboard {
+            Some(TYPES_TOO)
+        } else {
+            self.alone(settings, |d| d == device).then_some(ONLY_POINTER)
+        };
+        scope.rows(settings, &one_device(device.kind), keep_on, &mut out);
         out
     }
 
@@ -411,15 +421,24 @@ impl Slot for State {
 
     fn columns(&self, settings: &Settings) -> Vec<Column> {
         let mut mouse = vec![Entry::Section("mouse".into())];
-        Scope::Mice.rows(settings, &MOUSE.iter().collect::<Vec<_>>(), false, &mut mouse);
+        Scope::Mice.rows(settings, &MOUSE.iter().collect::<Vec<_>>(), None, &mut mouse);
         let devices = self.device_rows(settings);
         if !self.has_touchpad(settings) {
             return vec![mouse, devices];
         }
         mouse.extend(devices);
         let mut pad = vec![Entry::Section("touchpad".into())];
-        let only = self.alone(settings, |d| d.kind == Kind::Touchpad);
-        Scope::Touchpads.rows(settings, &TOUCHPAD.iter().collect::<Vec<_>>(), only, &mut pad);
+        let types = self
+            .devices
+            .iter()
+            .any(|d| d.kind == Kind::Touchpad && d.keyboard);
+        let keep_on = if types {
+            Some(TYPES_TOO)
+        } else {
+            self.alone(settings, |d| d.kind == Kind::Touchpad)
+                .then_some(ONLY_POINTER)
+        };
+        Scope::Touchpads.rows(settings, &TOUCHPAD.iter().collect::<Vec<_>>(), keep_on, &mut pad);
         pad.extend(self.swipe_rows(settings));
         vec![mouse, pad]
     }

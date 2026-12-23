@@ -9,6 +9,8 @@ fn device(name: &str, kind: Kind) -> Device {
     Device {
         name: name.into(),
         kind,
+        keyboard: false,
+        direct: false,
     }
 }
 
@@ -179,21 +181,54 @@ fn the_device_spin_walks_the_pointers() {
 }
 
 #[test]
-fn a_device_row_takes_back_the_change_that_counts() {
+fn a_device_row_takes_back_only_its_own_change() {
     let (mut s, _dir) = settings(json!({}));
     s.hecate.nix = Nix::of("[input.\"type:pointer\"]\nnatural_scroll = false\n");
     let mut p = page(&[device("04F3:2C82 v1.0", Kind::Mouse)]);
-    assert_eq!(
-        find(&p.columns(&s), "mouse:device:natural_scroll").mark,
-        Some(Mark::Nix)
-    );
-    // changed for all mice: the device's row shows that value, so it is yours there too
+    let row = |p: &State, s: &Settings| find(&p.columns(s), "mouse:device:natural_scroll");
+    assert_eq!(row(&p, &s).mark, Some(Mark::Nix));
+    // changed for all mice: the value is yours, the taking back is the wider row's
     used(&mut p, &mut s, "pointer:natural_scroll", Use::Toggle(true));
-    let row = find(&p.columns(&s), "mouse:device:natural_scroll");
-    assert_eq!(row.mark, Some(Mark::Yours));
-    let Some(Op::Slot(back)) = row.reset else {
-        panic!("no x on a changed row");
+    assert_eq!(row(&p, &s).mark, Some(Mark::Yours));
+    assert!(row(&p, &s).reset.is_none());
+    assert!(
+        find(&p.columns(&s), "mouse:pointer:natural_scroll")
+            .reset
+            .is_some()
+    );
+    // changed for this device too: now it has its own to take back
+    used(&mut p, &mut s, "device:natural_scroll", Use::Toggle(false));
+    let Some(Op::Slot(back)) = row(&p, &s).reset else {
+        panic!("no x on its own change");
     };
     used(&mut p, &mut s, &back, Use::Press(0));
-    assert!(s.hecate.edits.is_empty(), "{:?}", s.hecate.edits);
+    assert_eq!(
+        json!(s.hecate.edits),
+        json!({ "input.type:pointer.natural_scroll": true })
+    );
+}
+
+#[test]
+fn a_pointer_that_types_cannot_be_switched_off() {
+    let (s, _dir) = settings(json!({}));
+    let typing = |name: &str, kind| Device {
+        keyboard: true,
+        ..device(name, kind)
+    };
+    // another mouse is there, so it is not the last pointer
+    let p = page(&[typing("A K400", Kind::Mouse), device("B mouse", Kind::Mouse)]);
+    let row = find(&p.columns(&s), "mouse:device:enabled");
+    assert!(!row.enabled && row.desc.contains("types too"), "{}", row.desc);
+
+    // the touchpad section switches every touchpad, so one that types stops it
+    let p = page(&[
+        typing("Keyboard touchpad", Kind::Touchpad),
+        device("B mouse", Kind::Mouse),
+    ]);
+    assert!(!find(&p.columns(&s), "mouse:touchpad:enabled").enabled);
+
+    // already off, from the config: it can be turned back on
+    let (s, _dir) = settings(json!({ "input": { "A K400": { "enabled": false } } }));
+    let p = page(&[typing("A K400", Kind::Mouse)]);
+    assert!(find(&p.columns(&s), "mouse:device:enabled").enabled);
 }

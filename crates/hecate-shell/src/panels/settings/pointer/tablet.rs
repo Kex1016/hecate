@@ -14,6 +14,7 @@ use crate::core::panel::Ctx;
 
 const COVERS: &str = "map_to_output";
 const MATRIX: &str = "calibration_matrix";
+const LEFT: &str = "left_handed";
 
 /// libinput's calibration matrix: two rows of three.
 type Matrix = [f64; 6];
@@ -146,6 +147,26 @@ impl Tablet {
         );
         out.push(edit::row(settings, s, &chain(device, COVERS)));
 
+        // libinput turns a tablet on the desk by `left_handed`, and only a screen by a matrix
+        if device.kind == Kind::Tablet && !device.direct {
+            let on = value(settings, device, LEFT) == json!(true);
+            let s = edit::toggle(
+                &format!("tablet:{i}:left"),
+                "left handed",
+                &format!("left:{i}"),
+                on,
+            );
+            let s = edit::described(s, "Turns the tablet half round.");
+            out.push(edit::row(settings, s, &chain(device, LEFT)));
+            if edited(COVERS) || edited(LEFT) {
+                out.push(edit::reset_row(
+                    &format!("tablet:{i}:reset"),
+                    &format!("reset:{i}"),
+                ));
+            }
+            return out;
+        }
+
         let m = matrix(settings, device);
         let now = preset(&m);
         let mut labels: Vec<&str> = TURNS.iter().map(|(l, _)| *l).collect();
@@ -265,9 +286,10 @@ impl Slot for Tablet {
                     Task::none()
                 }
             },
+            ("left", Use::Toggle(on)) => self.put(settings, &chain(&device, LEFT), json!(on)),
             ("reset", Use::Press(_)) => {
-                let (covers, turned) = (path(&device, COVERS), path(&device, MATRIX));
-                let changed = edit::drop_edits(settings, |p| p == covers || p == turned);
+                let all = [COVERS, MATRIX, LEFT].map(|key| path(&device, key));
+                let changed = edit::drop_edits(settings, |p| all.iter().any(|a| a == p));
                 self.reload.after(changed).map(TabletMsg::Reload)
             }
             _ => Task::none(),

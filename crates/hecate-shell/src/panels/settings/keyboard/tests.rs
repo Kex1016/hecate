@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::panels::settings::hecate;
-use crate::panels::settings::items::{Control, Op, Setting, walk};
+use crate::panels::settings::items::{Control, Entry, Op, Setting, walk};
 use crate::panels::settings::source::{Mark, Nix};
 
 const LIST: &str = "\
@@ -265,4 +265,37 @@ fn a_row_says_where_its_value_comes_from_and_x_takes_it_back() {
     };
     used(&mut p, &mut s, &back, Use::Press(0));
     assert_eq!(edits(&s), json!({ "keyboard.repeat_delay": 650 }));
+}
+
+#[test]
+fn going_back_to_nix_by_hand_leaves_no_change() {
+    // Nix names no variant, and its options in its own order
+    let (mut p, mut s, _dir) = page(hecate_with(
+        json!({ "layout": "us", "options": "caps:escape,grp:alt_shift_toggle" }),
+    ));
+    s.hecate.nix = Nix::of("[keyboard]\nlayout = \"us\"\noptions = \"caps:escape,grp:alt_shift_toggle\"\n");
+    used(&mut p, &mut s, "add", Use::Text("de".into()));
+    assert!(!s.hecate.edits.is_empty());
+    used(&mut p, &mut s, "layout:1", Use::Press(1));
+    assert_eq!(edits(&s), json!({}));
+
+    used(&mut p, &mut s, "caps", Use::Step(1, 0));
+    assert!(!s.hecate.edits.is_empty());
+    used(&mut p, &mut s, "caps", Use::Step(-1, 0));
+    assert_eq!(edits(&s), json!({}));
+}
+
+#[test]
+fn a_list_with_no_latin_layout_says_so() {
+    let warned = |layout: &str, variant: &str| {
+        let (p, s, _dir) = page(hecate_with(json!({ "layout": layout, "variant": variant })));
+        p.columns(&s)
+            .iter()
+            .flatten()
+            .any(|e| matches!(e, Entry::Note { text, .. } if text.contains("a to z")))
+    };
+    assert!(warned("ru", ""));
+    assert!(warned("ru,gr", ","));
+    assert!(!warned("ru,us", ","));
+    assert!(!warned("rs", "latin"));
 }
