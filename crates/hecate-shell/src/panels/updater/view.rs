@@ -2,7 +2,8 @@
 
 use haiiro_iced::tokens::Role;
 use haiiro_iced::{
-    Frame, Ink, InkButton, ListRow, PromptLine, TextInput, body, caption, chip, deco, hint, hr, rich, text,
+    Frame, Ink, InkButton, ListRow, PromptLine, TextInput, badge, body, caption, chip, deco, hint, hr, rich,
+    text,
 };
 use haiiro_iced::{draw, scroll, slider::Job};
 use iced::widget::{Column, Row, Space, container};
@@ -54,11 +55,34 @@ fn under<'a>(e: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
         .into()
 }
 
+/// An app's first letter on a colour of its own; a runtime has a dot.
+fn lettered<'a>(name: &str, runtime: bool) -> Element<'a, Message> {
+    const INKS: [Ink; 4] = [Ink::Iris, Ink::Foam, Ink::Pine, Ink::Rose];
+    let first = name.chars().next().filter(|_| !runtime);
+    let ink = first.map_or(Ink::InkMuted, |c| {
+        INKS[c.to_ascii_lowercase() as usize % INKS.len()]
+    });
+    badge(
+        first.map_or_else(|| "·".to_owned(), |c| c.to_uppercase().to_string()),
+        ink,
+    )
+}
+
 /// What changes, `from → to`, a note and a size, in one line.
-fn change<'a>(name: &str, from: &str, to: &str, note: (String, Ink), size: u64) -> Element<'a, Message> {
-    Row::new()
-        .spacing(12)
-        .push(text(Role::Body, name.to_owned()).truncate().width(220.))
+fn change<'a>(
+    mark: Option<Element<'a, Message>>,
+    name: &str,
+    from: &str,
+    to: &str,
+    note: (String, Ink),
+    size: u64,
+) -> Element<'a, Message> {
+    let mut row = Row::new().spacing(12).align_y(Alignment::Center);
+    let wide = if mark.is_some() { 190. } else { 220. };
+    if let Some(mark) = mark {
+        row = row.push(container(mark).width(18.));
+    }
+    row.push(text(Role::Body, name.to_owned()).truncate().width(wide))
         .push(
             text(Role::Body, format!("{from} → {to}"))
                 .ink(Ink::Subtle)
@@ -254,6 +278,9 @@ impl Updater {
         );
         let mut rows = Column::new().spacing(6).width(Length::Fill);
         for (at, source) in self.sources().into_iter().enumerate() {
+            if at > 0 {
+                rows = rows.push(hr());
+            }
             rows = match source {
                 Source::System => self.system_rows(rows, at, now),
                 Source::Packages => {
@@ -400,8 +427,13 @@ impl Updater {
                     (0, r) => plural(r, "runtime"),
                     (a, r) => format!("{} and {}", plural(a, "app"), plural(r, "runtime")),
                 };
+                let from = r
+                    .apps
+                    .first()
+                    .filter(|one| r.apps.iter().all(|a| a.origin == one.origin))
+                    .map_or_else(String::new, |one| format!(", from {}", one.origin));
                 (
-                    format!("{what} · {} to fetch", logic::size(r.to_fetch())),
+                    format!("{what}{from} · {} to fetch", logic::size(r.to_fetch())),
                     Ink::Text,
                 )
             }
@@ -449,7 +481,8 @@ impl Updater {
             } else {
                 (String::new(), Ink::InkMuted)
             };
-            rows = rows.push(under(change(&a.name, &a.from, &a.to, said, a.size)));
+            let mark = lettered(&a.name, a.runtime);
+            rows = rows.push(under(change(Some(mark), &a.name, &a.from, &a.to, said, a.size)));
         }
         if waiting.len() > 5 {
             rows = rows.push(under(note(format!("{} more", waiting.len() - 5), Ink::InkMuted)));
@@ -541,7 +574,14 @@ impl Updater {
                 .or_else(|| d.upgrade.as_ref().map(|u| u.version.clone()))
                 .unwrap_or_default();
             let size = d.upgrade.as_ref().map_or(0, |u| u.size);
-            rows = rows.push(under(change(&d.name, &d.version, &to, device_note(d), size)));
+            rows = rows.push(under(change(
+                None,
+                &d.name,
+                &d.version,
+                &to,
+                device_note(d),
+                size,
+            )));
         }
         rows
     }
