@@ -12,6 +12,7 @@ pub mod flatpak;
 pub mod fwupd;
 pub mod notice;
 pub mod run;
+mod text;
 
 use std::future::Future;
 use std::time::Duration;
@@ -631,6 +632,7 @@ mod tests {
             size: 0,
             running: false,
             more: Vec::new(),
+            moved: None,
         };
         *fake.apps.lock().unwrap() = Some(flatpak::Report {
             apps: vec![app],

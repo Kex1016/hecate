@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::run::{Output, run};
+use super::run::{self, Output, run};
+use super::text::plain;
 
 /// Which installation a ref is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,11 +49,21 @@ pub struct App {
     /// What the new version may do that the installed one could not. An app with any of
     /// these waits for a yes of its own.
     pub more: Vec<Ask>,
+    /// The remote has replaced it: an update installs this other app in its place. That
+    /// waits for a yes too.
+    pub moved: Option<Moved>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moved {
+    /// `app/org.y/x86_64/stable`.
+    pub reference: String,
+    pub id: String,
 }
 
 impl App {
     pub fn asks_more(&self) -> bool {
-        !self.more.is_empty()
+        !self.more.is_empty() || self.moved.is_some()
     }
 }
 
@@ -74,6 +85,10 @@ impl Report {
 /// One thing a version may do that another may not, in words.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Ask {
+    /// How grave: 0 is running any program.
+    pub rank: u8,
+    /// Which permission this is: what is compared again at the install.
+    pub key: String,
     /// "read and change everything in ~/documents"
     pub what: String,
     /// What the installed version had instead, when that says something: "read only".
@@ -188,9 +203,9 @@ fn join(inst: Inst, waiting: Vec<Waiting>, installed: &[Listed]) -> Vec<App> {
             };
             Some(App {
                 id: w.application_id,
-                name,
-                from,
-                to,
+                name: plain(&name, 60),
+                from: plain(&from, 30),
+                to: plain(&to, 30),
                 branch: w.branch,
                 origin: if w.origin.is_empty() {
                     here.origin.clone()
@@ -203,6 +218,7 @@ fn join(inst: Inst, waiting: Vec<Waiting>, installed: &[Listed]) -> Vec<App> {
                 size: parse_size(&w.download_size),
                 running: false,
                 more: Vec::new(),
+                moved: None,
             })
         })
         .collect()
@@ -217,6 +233,134 @@ fn inst_of(l: &Listed) -> Option<Inst> {
     }
 }
 
+// ---- replaced and held back ------------------------------------------------------------
+
+/// What each replaced ref of a remote points at: (origin, ref without its kind) to new ref.
+type Replaced = BTreeMap<(String, String), String>;
+
+fn parse_replaced(json: &str) -> Result<Replaced, String> {
+    #[derive(Deserialize)]
+    struct Offered {
+        #[serde(default)]
+        origin: String,
+        #[serde(default, rename = "ref")]
+        reference: String,
+        #[serde(default)]
+        options: String,
+    }
+    Ok(json_list::<Offered>(json)?
+        .into_iter()
+        .filter_map(|o| {
+            let new = o.options.split(',').find_map(|p| p.trim().strip_prefix("eol-rebase="))?;
+            Some(((o.origin, bare(&o.reference).to_owned()), new.to_owned()))
+        })
+        .collect())
+}
+
+/// Where `reference` ends up, following one replacement after another.
+fn end_of(replaced: &Replaced, origin: &str, reference: &str) -> Option<String> {
+    let at = |r: &str| replaced.get(&(origin.to_owned(), bare(r).to_owned()));
+    let mut to = at(reference)?;
+    for _ in 0..8 {
+        match at(to) {
+            Some(next) => to = next,
+            None => break,
+        }
+    }
+    Some(to.clone())
+}
+
+fn moved_to(reference: String) -> Moved {
+    Moved {
+        id: plain(bare(&reference).split('/').next().unwrap_or_default(), 60),
+        reference,
+    }
+}
+
+/// Mark the apps of `inst` that were replaced, and add those that have no other update:
+/// `remote-ls --updates` leaves them out, `update` moves them all the same.
+fn add_replaced(inst: Inst, apps: &mut Vec<App>, installed: &[Listed], replaced: &Replaced) {
+    for here in installed {
+        if inst_of(here) != Some(inst) || here.options.starts_with("runtime") {
+            continue;
+        }
+        let Some(new) = end_of(replaced, &here.origin, &here.reference) else {
+            continue;
+        };
+        let waiting = apps
+            .iter_mut()
+            .find(|a| a.inst == inst && bare(&a.reference) == here.reference);
+        if let Some(app) = waiting {
+            app.moved = Some(moved_to(new));
+            continue;
+        }
+        let name = if here.name.is_empty() {
+            &here.application_id
+        } else {
+            &here.name
+        };
+        let from = if here.version.is_empty() {
+            short(&here.active_commit)
+        } else {
+            here.version.clone()
+        };
+        apps.push(App {
+            id: here.application_id.clone(),
+            name: plain(name, 60),
+            from: plain(&from, 30),
+            to: "replaced".into(),
+            branch: here.branch.clone(),
+            origin: here.origin.clone(),
+            reference: format!("app/{}", here.reference),
+            inst,
+            runtime: false,
+            size: 0,
+            running: false,
+            more: Vec::new(),
+            moved: Some(moved_to(new)),
+        });
+    }
+}
+
+/// `flatpak mask`'s patterns, one to a line.
+fn parse_masks(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn glob(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((head, tail)) => text.strip_prefix(head).is_some_and(|rest| {
+            rest.char_indices()
+                .map(|(i, _)| i)
+                .chain([rest.len()])
+                .any(|i| glob(tail, &rest[i..]))
+        }),
+    }
+}
+
+/// Whether one of the patterns holds `reference` back: `[app/|runtime/]id[/arch[/branch]]`,
+/// where `*` stands for any run of characters.
+fn masked(patterns: &[String], reference: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        let (kind, pattern) = match pattern.split_once('/') {
+            Some((k @ ("app" | "runtime"), rest)) => (Some(k), rest),
+            _ => (None, pattern.as_str()),
+        };
+        if kind.is_some_and(|k| !within(reference, k)) {
+            return false;
+        }
+        let mut parts = bare(reference).split('/');
+        pattern
+            .split('/')
+            .all(|p| parts.next().is_some_and(|part| p.is_empty() || glob(p, part)))
+    })
+}
+
 // ---- permissions ----------------------------------------------------------------------
 
 /// The permission parts of a ref's metadata (a key file).
@@ -226,106 +370,177 @@ pub struct Perms {
     flags: BTreeSet<(String, String)>,
     /// Path to access: 1 read, 2 write, 3 write and create.
     files: BTreeMap<String, u8>,
+    /// Paths it is kept out of (`!`), and USB devices hidden from it.
+    refused: BTreeSet<String>,
+    hidden: BTreeSet<String>,
     /// (bus, name) to policy: 1 see, 2 talk, 3 own.
     names: BTreeMap<(String, String), u8>,
     /// Other `[Policy ...]` entries.
     other: BTreeSet<(String, String)>,
+    /// What isn't understood, as `key=value`.
+    unknown: BTreeSet<String>,
+}
+
+/// Every key once, the last time it is given, as GLib reads a key file: space around `=`
+/// means nothing.
+fn keys(metadata: &str) -> BTreeMap<(&str, &str), &str> {
+    let mut keys = BTreeMap::new();
+    let mut section = "";
+    for line in metadata.lines() {
+        let line = line.trim_start();
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(s) = line.trim_end().strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = s;
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            keys.insert((section, key.trim_end()), value.trim_start());
+        }
+    }
+    keys
+}
+
+/// A key file's list: split at `;`, with its escapes undone.
+fn list(value: &str) -> Vec<String> {
+    let mut items = vec![String::new()];
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        let item = items.last_mut().expect("never empty");
+        match c {
+            ';' => items.push(String::new()),
+            '\\' => match chars.next() {
+                Some('s') => item.push(' '),
+                Some('n') => item.push('\n'),
+                Some('t') => item.push('\t'),
+                Some('r') => item.push('\r'),
+                Some(other) => item.push(other),
+                None => {}
+            },
+            c => item.push(c),
+        }
+    }
+    items.retain(|i| !i.is_empty());
+    items
+}
+
+/// One spelling for a path: `~` is `home`, `home/x` is `~/x`, extra slashes say nothing.
+fn spelled(path: &str) -> String {
+    let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let absolute = path.starts_with('/');
+    if !absolute {
+        match parts.first() {
+            Some(&"~") if parts.len() == 1 => return "home".into(),
+            Some(&"home") if parts.len() > 1 => parts[0] = "~",
+            _ => {}
+        }
+    }
+    let joined = parts.join("/");
+    if absolute { format!("/{joined}") } else { joined }
 }
 
 pub fn parse_perms(metadata: &str) -> Perms {
     let mut p = Perms::default();
-    let mut section = "";
-    for line in metadata.lines() {
-        let line = line.trim();
-        if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = s;
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
+    for ((section, key), value) in keys(metadata) {
+        let unknown = |p: &mut Perms, values: Vec<String>| {
+            for v in values {
+                p.unknown.insert(format!("{key}={v}"));
+            }
         };
-        let values = value.split(';').filter(|v| !v.is_empty());
         match section {
             "Context" | "USB Devices" => match key {
                 "filesystems" => {
-                    for v in values.filter(|v| !v.starts_with('!')) {
+                    for v in list(value) {
+                        if let Some(refused) = v.strip_prefix('!') {
+                            let refused = refused.strip_suffix(":reset").unwrap_or(refused);
+                            p.refused.insert(spelled(refused));
+                            continue;
+                        }
                         let (path, level) = match v.rsplit_once(':') {
                             Some((path, "ro")) => (path, 1),
                             Some((path, "rw")) => (path, 2),
                             Some((path, "create")) => (path, 3),
-                            _ => (v, 2),
+                            _ => (v.as_str(), 2),
                         };
-                        p.files.insert(path.to_owned(), level);
+                        p.files.insert(spelled(path), level);
                     }
                 }
                 "shared" | "sockets" | "devices" | "features" | "enumerable-devices" => {
-                    for v in values.filter(|v| !v.starts_with('!')) {
-                        p.flags.insert((key.to_owned(), v.to_owned()));
+                    for v in list(value).into_iter().filter(|v| !v.starts_with('!')) {
+                        p.flags.insert((key.to_owned(), v));
                     }
                 }
-                _ => {}
+                "hidden-devices" => p.hidden.extend(list(value)),
+                // its own folder and its own environment: nothing it couldn't reach
+                "persistent" | "unset-environment" => {}
+                _ => unknown(&mut p, list(value)),
             },
-            "Session Bus Policy" | "System Bus Policy" => {
+            s if s.ends_with("Bus Policy") => {
                 let level = match value {
+                    "none" => continue,
                     "see" => 1,
                     "talk" => 2,
                     "own" => 3,
-                    _ => 0,
+                    _ => {
+                        unknown(&mut p, vec![value.to_owned()]);
+                        continue;
+                    }
                 };
-                if level > 0 {
-                    p.names.insert((section.to_owned(), key.to_owned()), level);
-                }
+                p.names.insert((s.to_owned(), key.to_owned()), level);
             }
             s if s.starts_with("Policy ") => {
-                for v in values.filter(|v| !v.starts_with('!')) {
-                    p.other.insert((format!("{s} {key}"), v.to_owned()));
+                for v in list(value).into_iter().filter(|v| !v.starts_with('!')) {
+                    p.other.insert((format!("{s} {key}"), v));
                 }
             }
-            _ => {}
+            // what it is and what comes with it, not what it may do
+            "" | "Application" | "Runtime" | "Environment" | "ExtensionOf" | "Extra Data" | "Build" => {}
+            s if s.starts_with("Extension ") => {}
+            _ => unknown(&mut p, list(value)),
         }
     }
     p
 }
 
-fn flag_words(key: &str, value: &str) -> String {
-    let words = match (key, value) {
-        ("shared", "network") => "use the network",
-        ("shared", "ipc") => "share memory with other programs",
-        ("sockets", "x11") => "use X11, where it can watch other X11 windows and keys",
-        ("sockets", "fallback-x11") => "use X11 where there is no Wayland",
-        ("sockets", "wayland") => "show windows",
-        ("sockets", "pulseaudio") => "play and record sound",
-        ("sockets", "session-bus") => "talk to every program in your session",
-        ("sockets", "system-bus") => "talk to every system service",
-        ("sockets", "ssh-auth") => "use your SSH keys",
-        ("sockets", "gpg-agent") => "use your GPG keys",
-        ("sockets", "pcsc") => "use smart cards",
-        ("sockets", "cups") => "print",
-        ("devices", "all") => "use every device, camera and microphone included",
-        ("devices", "dri") => "use the graphics card",
-        ("devices", "input") => "read your input devices",
-        ("devices", "kvm") => "run virtual machines",
-        ("devices", "usb") => "use USB devices",
-        ("features", "devel") => "trace and debug processes",
-        ("features", "bluetooth") => "use Bluetooth",
-        _ => return format!("{key}: {value}"),
+/// The longest thing an app says that is drawn whole.
+const SAID: usize = 120;
+
+fn flag_words(key: &str, value: &str) -> (u8, String) {
+    let (rank, words) = match (key, value) {
+        ("sockets", "session-bus") => (0, "talk to every program in your session"),
+        ("sockets", "system-bus") => (0, "talk to every system service"),
+        ("sockets", "ssh-auth") => (2, "use your SSH keys"),
+        ("sockets", "gpg-agent") => (2, "use your GPG keys"),
+        ("sockets", "pcsc") => (2, "use smart cards"),
+        ("sockets", "x11") => (2, "use X11, where it can watch other X11 windows and keys"),
+        ("devices", "all") => (2, "use every device, camera and microphone included"),
+        ("devices", "input") => (2, "read your input devices"),
+        ("devices", "kvm") => (3, "run virtual machines"),
+        ("devices", "usb") => (3, "use USB devices"),
+        ("features", "devel") => (3, "trace and debug processes"),
+        ("shared", "network") => (5, "use the network"),
+        ("shared", "ipc") => (5, "share memory with other programs"),
+        ("sockets", "fallback-x11") => (5, "use X11 where there is no Wayland"),
+        ("sockets", "wayland") => (5, "show windows"),
+        ("sockets", "pulseaudio") => (5, "play and record sound"),
+        ("sockets", "cups") => (5, "print"),
+        ("devices", "dri") => (5, "use the graphics card"),
+        ("features", "bluetooth") => (5, "use Bluetooth"),
+        _ => return (3, plain(&format!("{key}: {value}"), SAID)),
     };
-    words.to_owned()
+    (rank, words.to_owned())
 }
 
 /// `xdg-documents` as a person writes it.
 fn path_words(path: &str) -> String {
-    if path == "home" || path == "~" {
-        return "your home folder".into();
-    }
-    if path == "host" {
-        return "your files and the system's".into();
-    }
-    if path == "host-etc" {
-        return "the system's settings".into();
-    }
-    if path == "host-os" {
-        return "the system's programs".into();
+    match path {
+        "home" => return "your home folder".into(),
+        "host" => return "your files and the system's".into(),
+        "host-etc" => return "the system's settings".into(),
+        "host-os" => return "the system's programs".into(),
+        "host-root" => return "every file on this computer".into(),
+        _ => {}
     }
     let (head, rest) = path.split_once('/').unwrap_or((path, ""));
     let head = match head {
@@ -343,16 +558,79 @@ fn path_words(path: &str) -> String {
         "xdg-run" => "the session's runtime folder",
         other => other,
     };
-    if rest.is_empty() {
+    let whole = if rest.is_empty() {
         head.to_owned()
     } else {
         format!("{head}/{rest}")
-    }
+    };
+    plain(&whole, SAID)
 }
 
-/// What `new` may do that `old` may not.
+/// `path` is `root` or lies in it.
+fn within(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The folder `path` is in that neither `home` nor `host` shows: other apps' data, and
+/// flatpak's own.
+fn kept_apart(path: &str) -> Option<&str> {
+    ["~/.var", "~/.local/share/flatpak", "xdg-data/flatpak"]
+        .into_iter()
+        .find(|root| within(path, root))
+        .or_else(|| {
+            (path.starts_with('/') && (path.contains("/.var") || path.contains("/flatpak"))).then_some(path)
+        })
+}
+
+/// The access to `path` that the grants in `p` give, 0 for none. Refusals aren't looked at.
+fn reach(p: &Perms, path: &str) -> u8 {
+    let apart = kept_apart(path);
+    let in_home = path.starts_with("~/") || path.starts_with("xdg-") && !within(path, "xdg-run");
+    let in_host = path == "home"
+        || in_home
+        || ["/home", "/mnt", "/media", "/opt", "/srv", "/run/media"]
+            .iter()
+            .any(|root| within(path, root));
+    p.files
+        .iter()
+        .filter(|(granted, _)| {
+            let granted = granted.as_str();
+            granted == path
+                || within(path, granted) && apart.is_none_or(|a| within(granted, a))
+                || apart.is_none() && (granted == "home" && in_home || granted == "host" && in_host)
+        })
+        .map(|(_, &level)| level)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The policy `p` has for a name on a bus, its own or a wildcard's.
+fn policy(p: &Perms, bus: &str, name: &str) -> u8 {
+    p.names
+        .iter()
+        .filter(|((b, n), _)| b == bus && (n == name || n.strip_suffix('*').is_some_and(|s| name.starts_with(s))))
+        .map(|(_, &level)| level)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Talking to these starts any program, outside the sandbox.
+fn starts_programs(bus: &str, name: &str) -> bool {
+    bus.starts_with("Session")
+        && ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"]
+            .iter()
+            .any(|n| name == *n || name.strip_suffix('*').is_some_and(|s| n.starts_with(s)))
+}
+
+const RUN_ANY: &str = "run any program on this computer, outside its sandbox";
+
+/// What `new` may do that `old` may not, the gravest first.
 pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
-    let mut more = Vec::new();
+    let mut more: Vec<Ask> = Vec::new();
+    let mut ask = |rank: u8, key: String, what: String, before: Option<String>| {
+        more.push(Ask { rank, what, before, key });
+    };
     for (key, value) in new.flags.difference(&old.flags) {
         // `all` already covered every single device
         let covered = key == "devices" && old.flags.contains(&("devices".into(), "all".into()))
@@ -360,28 +638,18 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
                 && value == "fallback-x11"
                 && old.flags.contains(&(key.clone(), "x11".into()));
         if !covered {
-            more.push(Ask {
-                what: flag_words(key, value),
-                before: None,
-            });
+            let (rank, what) = flag_words(key, value);
+            ask(rank, format!("{key}={value}"), what, None);
         }
     }
-    let wider = ["host", "home"];
     for (path, &level) in &new.files {
         let had = old.files.get(path).copied();
-        // `home` covers paths in the home folder, `host` everything
-        let under_home = path.starts_with("xdg-") && !path.starts_with("xdg-run") || path.starts_with("~/");
-        let covered = had.is_some_and(|h| h >= level)
-            || old
-                .files
-                .get("host")
-                .is_some_and(|&h| h >= level && !path.starts_with("xdg-run"))
-            || under_home && old.files.get("home").is_some_and(|&h| h >= level);
-        if covered {
+        let kept_out = old.refused.iter().any(|r| within(path, r));
+        if !kept_out && reach(old, path) >= level {
             continue;
         }
         let verb = if level == 1 { "read" } else { "read and change" };
-        let what = if wider.contains(&path.as_str()) {
+        let what = if path == "host" || path == "home" {
             format!("{verb} everything in {}", path_words(path))
         } else {
             format!("{verb} {}", path_words(path))
@@ -392,36 +660,55 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
             None if old.files.is_empty() => Some("only its own folder".to_owned()),
             None => None,
         };
-        more.push(Ask { what, before });
+        let rank = if path.starts_with("host") || path == "home" { 1 } else { 3 };
+        ask(rank, format!("file={path}:{level}"), what, before);
     }
+    // a refusal that goes away, where something still reaches what it kept out
+    for path in old.refused.difference(&new.refused) {
+        let level = reach(new, path);
+        if level > 0 && !new.files.contains_key(path) {
+            let verb = if level == 1 { "read" } else { "read and change" };
+            let what = format!("{verb} {}, which it was kept out of", path_words(path));
+            ask(1, format!("lifted={path}"), what, None);
+        }
+    }
+    for device in old.hidden.difference(&new.hidden) {
+        let what = format!("use a USB device it was kept from: {}", plain(device, SAID));
+        ask(3, format!("shown={device}"), what, None);
+    }
+    let mut runs = false;
     for ((bus, name), &level) in &new.names {
-        let had = old.names.get(&(bus.clone(), name.clone())).copied().unwrap_or(0);
-        if had >= level {
+        if policy(old, bus, name) >= level {
             continue;
         }
-        let what = if name == "org.freedesktop.Flatpak" && level >= 2 {
-            "run any program on this computer, outside its sandbox".to_owned()
-        } else {
-            let verb = match level {
-                1 => "see",
-                2 => "talk to",
-                _ => "answer as",
-            };
-            let which = if bus.starts_with("System") {
-                "the system service "
-            } else {
-                ""
-            };
-            format!("{verb} {which}{name}")
+        let key = format!("{bus} {name}={level}");
+        if level >= 2 && starts_programs(bus, name) {
+            if !runs {
+                ask(0, key, RUN_ANY.to_owned(), None);
+                runs = true;
+            }
+            continue;
+        }
+        let verb = match level {
+            1 => "see",
+            2 => "talk to",
+            _ => "answer as",
         };
-        more.push(Ask { what, before: None });
+        let system = bus.starts_with("System");
+        let which = if system { "the system service " } else { "" };
+        let what = format!("{verb} {which}{}", plain(name, SAID));
+        ask(if system { 3 } else { 4 }, key, what, None);
     }
     for (key, value) in new.other.difference(&old.other) {
-        more.push(Ask {
-            what: format!("{key}: {value}"),
-            before: None,
-        });
+        let what = plain(&format!("{key}: {value}"), SAID);
+        ask(4, format!("{key}={value}"), what, None);
     }
+    for entry in new.unknown.difference(&old.unknown) {
+        let what = format!("something this shell doesn't know: {}", plain(entry, SAID));
+        ask(3, format!("unknown {entry}"), what, None);
+    }
+    // stable: within one rank the order above stays
+    more.sort_by_key(|a| a.rank);
     more
 }
 
@@ -710,7 +997,22 @@ async fn flatpak(args: &[&str], limit: Duration) -> Option<Output> {
     run("flatpak", args, "", limit).await
 }
 
-async fn installed() -> Option<Vec<Listed>> {
+/// What `flatpak list` answered. `Ok(None)` only when there is no `flatpak` at all.
+fn read_listed(there: bool, out: Option<Output>) -> Result<Option<Vec<Listed>>, String> {
+    let Some(out) = out else {
+        return if there {
+            Err("flatpak didn't answer".into())
+        } else {
+            Ok(None)
+        };
+    };
+    if !out.ok {
+        return Err(failure(&out.stderr.lines().map(str::to_owned).collect::<Vec<_>>()).0);
+    }
+    json_list(&out.stdout).map(Some)
+}
+
+async fn installed() -> Result<Option<Vec<Listed>>, String> {
     let out = flatpak(
         &[
             "list",
@@ -720,22 +1022,33 @@ async fn installed() -> Option<Vec<Listed>> {
         ],
         QUICK,
     )
-    .await?;
-    out.ok.then(|| json_list(&out.stdout).ok()).flatten()
+    .await;
+    read_listed(run::there("flatpak"), out)
 }
 
-/// The full commit a remote holds for `app`, and the new version's metadata.
-pub async fn remote_metadata(app: &App) -> Option<(String, String)> {
+/// What the remotes of `inst` (or the one named) have replaced.
+async fn replaced(inst: Inst, origin: Option<&str>) -> Result<Replaced, String> {
+    let mut args = vec!["remote-ls", inst.flag(), "-a", "-j", "--columns=origin,ref,options"];
+    args.extend(origin);
+    let out = flatpak(&args, REMOTE).await.ok_or("flatpak didn't answer")?;
+    if !out.ok {
+        return Err(check_error(origin.unwrap_or("a remote"), &out));
+    }
+    let mut found = parse_replaced(&out.stdout)?;
+    // with a remote named, flatpak leaves its name out of the rows
+    if let Some(origin) = origin {
+        found = found
+            .into_iter()
+            .map(|((_, reference), new)| ((origin.to_owned(), reference), new))
+            .collect();
+    }
+    Ok(found)
+}
+
+/// The full commit a remote holds for `reference`, and its metadata.
+async fn remote_metadata(inst: Inst, origin: &str, reference: &str) -> Option<(String, String)> {
     let out = flatpak(
-        &[
-            "remote-info",
-            app.inst.flag(),
-            "-r",
-            "-c",
-            "-m",
-            &app.origin,
-            &app.reference,
-        ],
+        &["remote-info", inst.flag(), "-r", "-c", "-m", origin, reference],
         REMOTE,
     )
     .await?;
@@ -753,21 +1066,49 @@ async fn installed_metadata(app: &App) -> Option<String> {
     out.ok.then_some(out.stdout)
 }
 
-/// What an update of `app` to what the remote holds now would add, and that commit. When
-/// either side can't be read the answer is itself a question, never "nothing".
-pub async fn compare(app: &App) -> (Option<String>, Vec<Ask>) {
-    let new = remote_metadata(app).await;
-    let old = installed_metadata(app).await;
-    match (old, new) {
-        (Some(old), Some((commit, new))) => (Some(commit), asks_more(&parse_perms(&old), &parse_perms(&new))),
-        (_, new) => (
-            new.map(|n| n.0),
-            vec![Ask {
-                what: "something that couldn't be compared with what it had".into(),
-                before: None,
-            }],
-        ),
-    }
+/// What an update of an app would do now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compared {
+    /// What the remote holds; `None` when it couldn't be asked.
+    pub commit: Option<String>,
+    pub asks: Vec<Ask>,
+    /// The ref that would take its place.
+    pub moved: Option<String>,
+}
+
+fn uncompared() -> Vec<Ask> {
+    vec![Ask {
+        rank: 0,
+        key: "uncompared".into(),
+        what: "something that couldn't be compared with what it had".into(),
+        before: None,
+    }]
+}
+
+/// What an update of `app` to what the remote holds now would add, and that commit. An app
+/// that has been replaced is another app: all it may do is new. When either side can't be
+/// read the answer is itself a question, never "nothing".
+pub async fn compare(app: &App) -> Compared {
+    let Ok(replaced) = replaced(app.inst, Some(&app.origin)).await else {
+        return Compared {
+            commit: None,
+            asks: uncompared(),
+            moved: None,
+        };
+    };
+    let moved = end_of(&replaced, &app.origin, &app.reference);
+    let target = moved.as_deref().unwrap_or(&app.reference);
+    let new = remote_metadata(app.inst, &app.origin, target).await;
+    let (commit, new) = new.map_or((None, None), |(c, m)| (Some(c), Some(m)));
+    let asks = match (&moved, installed_metadata(app).await, &new) {
+        (Some(_), _, Some(new)) => asks_more(&Perms::default(), &parse_perms(new))
+            .into_iter()
+            .map(|a| Ask { before: None, ..a })
+            .collect(),
+        (None, Some(old), Some(new)) => asks_more(&parse_perms(&old), &parse_perms(new)),
+        _ => uncompared(),
+    };
+    Compared { commit, asks, moved }
 }
 
 async fn running_apps() -> BTreeSet<String> {
@@ -779,12 +1120,12 @@ async fn running_apps() -> BTreeSet<String> {
 
 /// Whether this machine has Flatpak with something installed.
 pub async fn present() -> bool {
-    installed().await.is_some_and(|l| !l.is_empty())
+    installed().await.is_ok_and(|l| l.is_some_and(|l| !l.is_empty()))
 }
 
 /// What waits for an update. `Ok(None)`: no Flatpak here, or nothing installed.
 pub async fn check() -> Result<Option<Report>, String> {
-    let Some(listed) = installed().await else {
+    let Some(listed) = installed().await? else {
         return Ok(None);
     };
     if listed.is_empty() {
@@ -822,13 +1163,21 @@ pub async fn check() -> Result<Option<Report>, String> {
         if !out.ok {
             return Err(check_error(&origin, &out));
         }
-        report.apps.extend(join(inst, json_list(&out.stdout)?, &listed));
+        let mut apps = join(inst, json_list(&out.stdout)?, &listed);
+        add_replaced(inst, &mut apps, &listed, &replaced(inst, None).await?);
+        // held back with `flatpak mask`: an update would do nothing
+        let masks = match flatpak(&["mask", inst.flag()], QUICK).await {
+            Some(o) if o.ok => parse_masks(&o.stdout),
+            _ => Vec::new(),
+        };
+        apps.retain(|a| !masked(&masks, &a.reference));
+        report.apps.extend(apps);
     }
     let running = running_apps().await;
     for app in &mut report.apps {
         app.running = running.contains(&app.id);
         if !app.runtime {
-            app.more = compare(app).await.1;
+            app.more = compare(app).await.asks;
         }
     }
     report.apps.sort_by_key(|a| a.runtime);

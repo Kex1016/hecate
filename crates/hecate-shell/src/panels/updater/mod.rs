@@ -36,7 +36,7 @@ use crate::panels::common;
 use crate::panels::quick::support;
 use crate::services::Handle;
 use crate::services::polkit::Polkit;
-use crate::services::updates::flatpak::{self, App, Ask, Notes, Unused};
+use crate::services::updates::flatpak::{self, App, Notes, Unused};
 use crate::services::updates::fwupd;
 use crate::services::updates::run::{self, Step};
 use crate::services::updates::{self, Updates, notice};
@@ -126,7 +126,7 @@ pub enum Message {
     /// The yes is awake now.
     Armed,
     /// What an app asks for now.
-    Compared(String, Option<String>, Vec<Ask>),
+    Compared(String, flatpak::Compared),
     AppStep(Step),
     StopAfter,
     Notes(String, Option<Notes>),
@@ -477,17 +477,21 @@ impl Updater {
             return self.look_for_unused();
         };
         if app.runtime {
-            return self.install(None, &[]);
+            return self.install(flatpak::Compared {
+                commit: None,
+                asks: Vec::new(),
+                moved: None,
+            });
         }
         let reference = app.reference.clone();
         Task::perform(
             async move { flatpak::compare(&app).await },
-            move |(commit, asks)| Message::Compared(reference.clone(), commit, asks),
+            move |found| Message::Compared(reference.clone(), found),
         )
     }
 
-    fn install(&mut self, commit: Option<String>, asks: &[Ask]) -> Task<Message> {
-        match self.apps.allowed(commit, asks) {
+    fn install(&mut self, found: flatpak::Compared) -> Task<Message> {
+        match self.apps.allowed(found) {
             Some(args) => Task::run(run::follow("flatpak", args), Message::AppStep),
             None => self.advance(),
         }
@@ -845,10 +849,10 @@ impl Updater {
             Message::Yes => return self.answer(true),
             Message::No => return self.answer(false),
             Message::Armed => {}
-            Message::Compared(reference, commit, asks) => {
+            Message::Compared(reference, found) => {
                 let current = self.apps.current.and_then(|i| self.apps.items.get(i));
                 if current.is_some_and(|i| i.app.reference == reference) {
-                    return self.install(commit, &asks);
+                    return self.install(found);
                 }
             }
             Message::AppStep(Step::Line(line)) => self.apps.line(line),

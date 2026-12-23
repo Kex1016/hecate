@@ -29,6 +29,11 @@ fn command(program: &str, args: &[&str]) -> tokio::process::Command {
     c
 }
 
+/// Whether there is such a program to run.
+pub fn there(program: &str) -> bool {
+    std::env::split_paths(&path()).any(|dir| dir.join(program).is_file())
+}
+
 /// `None` when the program isn't there, couldn't start or took longer than `limit`.
 pub async fn run(program: &str, args: &[&str], input: &str, limit: Duration) -> Option<Output> {
     let mut child = command(program, args)

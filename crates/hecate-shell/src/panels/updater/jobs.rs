@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use haiiro_iced::iced::keyboard::key::Physical;
 
 use crate::core::arm::Arm;
-use crate::services::updates::flatpak::{self, App, Ask};
+use crate::services::updates::flatpak::{self, App, Compared};
 use crate::services::updates::fwupd;
 
 /// A yes that can't be typed by accident: it wakes after [`crate::core::arm::DELAY`], and
@@ -88,6 +88,8 @@ const LINES: usize = 400;
 pub const NOT_STARTED: &str = "not started";
 pub const BY_YOU: &str = "skipped by you";
 pub const ASKS_NEW: &str = "asks for more now";
+pub const MOVED: &str = "replaced since the check";
+pub const NOTHING: &str = "nothing to update";
 
 impl AppsJob {
     /// `skip`: the refs the person said no to.
@@ -136,12 +138,17 @@ impl AppsJob {
     /// The arguments that update the current item, given what it asks for now: its commit is
     /// pinned where flatpak allows it, so what is installed is what was compared. `None`: it
     /// is not to be installed (and is marked so).
-    pub fn allowed(&mut self, commit: Option<String>, asks: &[Ask]) -> Option<Vec<String>> {
+    pub fn allowed(&mut self, found: Compared) -> Option<Vec<String>> {
         let item = &mut self.items[self.current?];
         let app = &item.app;
+        let Compared { commit, asks, moved } = found;
         if !app.runtime {
             if commit.is_none() {
                 item.state = ItemState::Failed(format!("{} didn't answer", app.origin));
+                return None;
+            }
+            if moved != app.moved.as_ref().map(|m| m.reference.clone()) {
+                item.state = ItemState::Skipped(MOVED);
                 return None;
             }
             if asks.iter().any(|a| !app.more.contains(a)) {
@@ -150,8 +157,10 @@ impl AppsJob {
             }
         }
         let mut args = vec!["update".to_owned(), app.inst.flag().to_owned(), "-y".to_owned()];
-        // the system helper refuses a named commit to anyone but root
-        if let Some(commit) = commit.filter(|_| app.inst == flatpak::Inst::User && !app.runtime) {
+        // the system helper refuses a named commit to anyone but root, and a replaced app's
+        // commit belongs to the other ref
+        let pin = app.inst == flatpak::Inst::User && !app.runtime && app.moved.is_none();
+        if let Some(commit) = commit.filter(|_| pin) {
             args.push(format!("--commit={commit}"));
         }
         args.push(app.reference.clone());
@@ -183,7 +192,13 @@ impl AppsJob {
     /// The current item's command ended.
     pub fn exit(&mut self, code: i32) {
         let Some(at) = self.current else { return };
-        self.items[at].state = if code == 0 {
+        let said = &self.lines[self.from.min(self.lines.len())..];
+        let nothing = said
+            .iter()
+            .any(|l| matches!(l.trim(), "Nothing to update." | "Nothing to do."));
+        self.items[at].state = if code == 0 && nothing {
+            ItemState::Skipped(NOTHING)
+        } else if code == 0 {
             ItemState::Done
         } else {
             let (why, disk) = flatpak::failure(&self.lines[self.from.min(self.lines.len())..]);
@@ -271,6 +286,13 @@ impl AppsJob {
                 ItemState::Skipped(why) if *why == ASKS_NEW => {
                     said.push(format!("{} asks for more now than you saw.", i.app.name))
                 }
+                ItemState::Skipped(why) if *why == MOVED => {
+                    said.push(format!("{} has been replaced since you looked.", i.app.name))
+                }
+                ItemState::Skipped(why) if *why == NOTHING => said.push(format!(
+                    "{} was not: flatpak had nothing to update.",
+                    i.app.name
+                )),
                 ItemState::Skipped(why) if *why == BY_YOU => {
                     said.push(format!("{} stays on {}.", i.app.name, i.app.from))
                 }

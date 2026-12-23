@@ -4,6 +4,7 @@ use super::jobs::{ASKS_NEW, BY_YOU, ItemState, NOT_STARTED};
 use super::*;
 use crate::core::arm::DELAY;
 use crate::services::updates::Source as Found;
+use crate::services::updates::flatpak::Ask;
 
 fn state() -> updates::State {
     updates::State {
@@ -34,12 +35,15 @@ fn app(id: &str) -> App {
         size: 100,
         running: false,
         more: Vec::new(),
+        moved: None,
     }
 }
 
 fn greedy(id: &str) -> App {
     let mut a = app(id);
     a.more = vec![Ask {
+        rank: 1,
+        key: "file=xdg-documents:2".into(),
         what: "read and change everything in your home folder".into(),
         before: None,
     }];
@@ -286,10 +290,10 @@ fn an_update_that_asks_for_more_than_was_seen_is_not_installed() {
     let mut job = AppsJob::new(vec![app("a"), app("b")], &[]);
     job.next();
     let more = greedy("x").more;
-    assert_eq!(job.allowed(commit.clone(), &more), None);
+    assert_eq!(job.allowed(found(commit.clone(), &more)), None);
     assert_eq!(job.items[0].state, ItemState::Skipped(ASKS_NEW));
     job.next();
-    let args = job.allowed(commit.clone(), &[]).expect("nothing new");
+    let args = job.allowed(found(commit.clone(), &[])).expect("nothing new");
     assert_eq!(
         args,
         [
@@ -303,13 +307,13 @@ fn an_update_that_asks_for_more_than_was_seen_is_not_installed() {
     // an unreachable remote installs nothing
     let mut job = AppsJob::new(vec![app("a")], &[]);
     job.next();
-    assert_eq!(job.allowed(None, &[]), None);
+    assert_eq!(job.allowed(found(None, &[])), None);
     // the system helper takes no named commit
     let mut system = app("a");
     system.inst = flatpak::Inst::System;
     let mut job = AppsJob::new(vec![system], &[]);
     job.next();
-    let args = job.allowed(commit, &[]).unwrap();
+    let args = job.allowed(found(commit, &[])).unwrap();
     assert!(!args.iter().any(|a| a.starts_with("--commit")));
 }
 
@@ -318,14 +322,14 @@ fn one_app_failing_leaves_the_others() {
     let commit = Some("c".repeat(64));
     let mut job = AppsJob::new(vec![app("a"), app("b")], &[]);
     job.next();
-    job.allowed(commit.clone(), &[]);
+    job.allowed(found(commit.clone(), &[]));
     job.line("Updating… ██ 40%".into());
     assert_eq!(job.items[0].state, ItemState::Running(0.4));
     assert_eq!(job.fetched(), (40, 200));
     job.line("error: While pulling: No space left on device".into());
     job.exit(1);
     job.next();
-    job.allowed(commit, &[]);
+    job.allowed(found(commit, &[]));
     job.exit(0);
     assert!(job.next().is_none() && job.finished && job.disk_full);
     assert_eq!(job.summary(), ["1 app updated.", "a was not: the disk is full."]);
@@ -335,7 +339,7 @@ fn one_app_failing_leaves_the_others() {
 fn stopping_finishes_the_current_one_only() {
     let mut job = AppsJob::new(vec![app("a"), app("b")], &[]);
     job.next();
-    job.allowed(Some("c".repeat(64)), &[]);
+    job.allowed(found(Some("c".repeat(64)), &[]));
     job.stop_after = true;
     job.exit(0);
     assert!(job.next().is_none());
@@ -395,4 +399,57 @@ fn the_notification_says_what_waits() {
         notice_words(&u.info),
         ("7 updates".to_owned(), "cakeos 6 commits, apps 1".to_owned())
     );
+}
+
+fn found(commit: Option<String>, asks: &[Ask]) -> flatpak::Compared {
+    flatpak::Compared {
+        commit,
+        asks: asks.to_vec(),
+        moved: None,
+    }
+}
+
+fn compared(commit: &str, app: &App, moved: Option<&str>) -> flatpak::Compared {
+    flatpak::Compared {
+        commit: Some(commit.into()),
+        asks: app.more.clone(),
+        moved: moved.map(str::to_owned),
+    }
+}
+
+#[test]
+fn an_app_that_was_replaced_since_the_check_is_not_installed() {
+    let a = app("a");
+    let mut job = AppsJob::new(vec![a.clone()], &[]);
+    job.next();
+    assert_eq!(job.allowed(compared("c", &a, Some("app/org.b/x86_64/stable"))), None);
+    assert_eq!(job.items[0].state, ItemState::Skipped(jobs::MOVED));
+}
+
+#[test]
+fn a_replaced_app_that_was_agreed_to_is_updated_without_a_named_commit() {
+    let mut a = app("a");
+    a.moved = Some(flatpak::Moved {
+        reference: "app/org.b/x86_64/stable".into(),
+        id: "org.b".into(),
+    });
+    let mut job = AppsJob::new(vec![a.clone()], &[]);
+    job.next();
+    let args = job.allowed(compared("c", &a, Some("app/org.b/x86_64/stable"))).unwrap();
+    assert_eq!(args, ["update", "--user", "-y", a.reference.as_str()]);
+}
+
+#[test]
+fn an_update_flatpak_did_nothing_for_is_not_called_updated() {
+    let a = app("a");
+    let mut job = AppsJob::new(vec![a.clone()], &[]);
+    job.next();
+    job.allowed(compared("c", &a, None));
+    for line in ["Looking for updates\u{2026}", "Nothing to update."] {
+        job.line(line.into());
+    }
+    job.exit(0);
+    job.next();
+    assert_eq!(job.summary()[0], "Nothing was updated.");
+    assert_eq!(job.summary()[1], format!("{} was not: flatpak had nothing to update.", a.name));
 }
