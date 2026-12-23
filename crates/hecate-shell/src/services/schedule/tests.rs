@@ -585,32 +585,57 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-const ZONE_CHILD: &str = "HECATE_SCHEDULE_ZONE_CHILD";
+const OWN_PROCESS: &str = "HECATE_SCHEDULE_OWN_PROCESS";
 
-/// The service sleeps until a time of day, which the zone decides as much as the clock does.
-#[test]
-fn a_new_time_zone_is_heeded_at_once() {
-    if std::env::var_os(ZONE_CHILD).is_some() {
-        return;
+/// For a test of a time zone: changing `TZ` here would change it under every other test. Runs
+/// the test `name` again in a process of its own with that zone, and is true in that one.
+fn own_process(name: &str, zone: &str) -> bool {
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return true;
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "services::schedule::tests::a_new_time_zone_is_heeded_at_once_child",
+            &format!("services::schedule::tests::{name}"),
             "--test-threads=1",
         ])
-        .env(ZONE_CHILD, "1")
-        .env("TZ", "UTC0")
+        .env(OWN_PROCESS, "1")
+        .env("TZ", zone)
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    false
 }
 
-/// Does nothing unless [`a_new_time_zone_is_heeded_at_once`] started it.
+/// Central Europe: back an hour at 03:00 on 25 October 2026, so 02:30 comes twice.
+const CET: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+
+#[test]
+fn an_alarm_in_the_hour_the_clocks_repeat_rings_once() {
+    if !own_process("an_alarm_in_the_hour_the_clocks_repeat_rings_once", CET) {
+        return;
+    }
+    let utc = |s: &str| crate::panels::widgets::sources::parse_iso(s).unwrap();
+    let (first, second) = (utc("2026-10-25T00:30:00Z"), utc("2026-10-25T01:30:00Z"));
+    let tomorrow = utc("2026-10-26T01:30:00Z");
+    let (mut e, id) = engine(alarm(2, 30, EVERY_DAY), first - 12 * HOUR);
+    assert_eq!(e.next_alarm(first - HOUR).map(|n| n.0), Some(first));
+    assert_eq!(e.step(first, None, &cfg()), [Out::Rang(id)]);
+    e.stop(id);
+    assert_eq!(e.next_alarm(first + MIN).map(|n| n.0), Some(tomorrow));
+    assert_eq!(e.step(second, None, &cfg()), []);
+    assert_eq!(e.step(tomorrow, None, &cfg()), [Out::Rang(id)]);
+    // one set between the two passes means the second
+    let (mut e, id) = engine(alarm(2, 30, 0), second - 20 * MIN);
+    assert_eq!(e.next_alarm(second - 20 * MIN).map(|n| n.0), Some(second));
+    assert_eq!(e.step(second, None, &cfg()), [Out::Rang(id)]);
+}
+
+/// The service sleeps until a time of day, which the zone decides as much as the clock does.
 #[tokio::test]
-async fn a_new_time_zone_is_heeded_at_once_child() {
-    if std::env::var_os(ZONE_CHILD).is_none() {
+async fn a_new_time_zone_is_heeded_at_once() {
+    if !own_process("a_new_time_zone_is_heeded_at_once", "UTC0") {
         return;
     }
     let dir = std::env::temp_dir().join(format!("hecate-schedule-zone-{}", std::process::id()));
