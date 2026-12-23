@@ -198,7 +198,7 @@ pub fn load_keymap(dirs: &Dirs) -> Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hecate_keys::{Key, Outcome};
+    use hecate_keys::Outcome;
 
     fn defaults() -> Keymap {
         Keymap::load(&WispCommands, &[("default", DEFAULT_KEYMAP)])
