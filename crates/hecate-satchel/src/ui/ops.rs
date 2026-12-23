@@ -213,14 +213,52 @@ impl App {
         }
     }
 
-    /// The clipboard's bytes for "paste as file".
+    /// The clipboard's bytes for "paste as file": asks what to call it.
     pub fn on_clipboard_data(&mut self, bytes: Vec<u8>) {
-        let Some((Loc::Local(dir), name)) = self.paste_as.take() else {
+        let Some((dest, name)) = self.paste_as.take() else {
             return;
         };
-        let path =
-            hecate_satchel::core::ops::names::keep_both_on_disk(&dir, std::ffi::OsStr::new(&name), false);
-        self.submit(Job::CreateFile { path, data: bytes });
+        let Loc::Local(dir) = dest else {
+            self.say("the clipboard's text goes in folders on disk", true);
+            return;
+        };
+        let path = hecate_satchel::core::ops::names::free_on_disk(&dir, std::ffi::OsStr::new(&name));
+        if self.prompt.is_some() {
+            // something else is being asked by now: don't type over it, and don't lose it
+            self.submit(Job::CreateFile { path, data: bytes });
+            return;
+        }
+        let name = path.file_name().map(super::fmt::name).unwrap_or(name);
+        let mut p = Prompt::input(
+            InputFor::PasteAs {
+                dir,
+                bytes: Arc::new(bytes),
+            },
+            name,
+        );
+        if let Prompt::Input { line, .. } = &mut p {
+            line.place(hecate_satchel::core::keys::RenameCursor::BeforeExt);
+        }
+        self.prompt = Some(p);
+    }
+
+    /// The name was typed: the clipboard's bytes become that file.
+    pub fn paste_as(&mut self, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return Err("a name can't be empty or hold a /".into());
+        }
+        let path = dir.join(name);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err("that name is taken".into());
+        }
+        self.tab_mut()
+            .cursors
+            .insert(Loc::Local(dir.to_path_buf()), OsString::from(name));
+        self.submit(Job::CreateFile {
+            path,
+            data: bytes.to_vec(),
+        });
+        Ok(())
     }
 
     pub fn paste_locs(&mut self, dest: Loc, locs: Vec<Loc>, cut: bool, force: bool) {
@@ -1203,4 +1241,53 @@ impl App {
 pub fn is_over(t: &hecate_satchel::core::tasks::TaskInfo) -> bool {
     use hecate_satchel::core::tasks::TaskState as S;
     matches!(t.state, S::Done | S::Failed | S::Cancelled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::rig::Rig;
+
+    /// `p` with only text on the clipboard, up to where its bytes have come.
+    fn pasted(rig: &mut Rig, text: &str) {
+        rig.app.paste_as = Some((rig.app.tab().cwd.clone(), "Pasted text.txt".into()));
+        rig.app.on_clipboard_data(text.as_bytes().to_vec());
+    }
+
+    fn typed(rig: &Rig) -> &str {
+        match &rig.app.prompt {
+            Some(Prompt::Input { line, .. }) => &line.text,
+            _ => "",
+        }
+    }
+
+    #[test]
+    fn pasting_text_asks_for_the_name() {
+        let mut rig = Rig::new(|_| {});
+        pasted(&mut rig, "one");
+        assert_eq!(rig.asked().unwrap().title(), "paste as");
+        assert_eq!(typed(&rig), "Pasted text.txt", "no number: nothing has the name");
+        assert!(!rig.at("Pasted text.txt").exists(), "nothing before the answer");
+        rig.keys("<Enter>");
+        rig.idle();
+        assert_eq!(std::fs::read(rig.at("Pasted text.txt")).unwrap(), b"one");
+
+        pasted(&mut rig, "two");
+        assert_eq!(typed(&rig), "Pasted text (1).txt", "a number only on a clash");
+        rig.answer("Pasted text.txt");
+        assert_eq!(typed(&rig), "Pasted text.txt", "a taken name is asked again");
+        rig.answer("mine.txt");
+        rig.idle();
+        assert_eq!(std::fs::read(rig.at("mine.txt")).unwrap(), b"two");
+        assert_eq!(std::fs::read(rig.at("Pasted text.txt")).unwrap(), b"one");
+
+        pasted(&mut rig, "three");
+        rig.keys("<Esc>");
+        rig.idle();
+        assert_eq!(
+            std::fs::read_dir(rig.at("")).unwrap().count(),
+            2,
+            "Esc pastes nothing"
+        );
+    }
 }

@@ -235,6 +235,11 @@ pub enum InputFor {
     Compress(Vec<PathBuf>),
     /// Extract an archive into a folder with this path.
     ExtractTo(Loc),
+    /// The clipboard's text or image as a new file: its name.
+    PasteAs {
+        dir: PathBuf,
+        bytes: Arc<Vec<u8>>,
+    },
     /// The bulk rename editor's `:` line.
     BulkCommand,
     /// Connect to a server: the address. `remember` keeps it in the bookmarks (Alt+R).
@@ -283,6 +288,7 @@ impl InputFor {
             InputFor::Zoxide => "jump",
             InputFor::Compress(_) => "compress to",
             InputFor::ExtractTo(_) => "extract to",
+            InputFor::PasteAs { .. } => "paste as",
             InputFor::BulkCommand => ":",
             InputFor::Connect { remember: true } => "connect ✓ remember",
             InputFor::Connect { remember: false } => "connect",

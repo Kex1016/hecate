@@ -1377,6 +1377,7 @@ impl App {
             InputFor::Zoxide => self.zoxide(&text),
             InputFor::Compress(paths) => self.compress(paths, &text),
             InputFor::ExtractTo(archive) => self.extract_to(archive, &text),
+            InputFor::PasteAs { dir, bytes } => self.paste_as(&dir, &text, &bytes),
             InputFor::BulkCommand => {
                 let t = self.bulk_command(&text);
                 self.next_ask();
