@@ -135,7 +135,7 @@ fn keys_of(l: &Layers, e: &Edits, name: &str) -> Vec<String> {
     row(&rows(l, e), name).sets.iter().map(|s| s.keys.clone()).collect()
 }
 
-/// The edits as they go into `shell.toml`.
+/// The edits as they go into the file.
 fn written(e: &Edits) -> BTreeMap<String, Value> {
     e.values().cloned().collect()
 }

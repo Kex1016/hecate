@@ -1,9 +1,10 @@
 //! `keys`: the keybind cheat sheet. Empty until it is built: it has no surface, so nothing shows.
 
 pub mod binds;
+pub mod look;
 pub mod names;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use iced::widget::Space;
 use iced::{Element, Task};

@@ -2,7 +2,7 @@
 //! out from hecate's bind layers and the edits made here. Also every change the editor makes:
 //! each takes the edits and returns new ones, so a change can be checked before it is kept.
 //!
-//! The edits are the shell's part of the config (`binds.*` in `shell.toml`) and win over the
+//! The edits are the shell's own file (`~/.config/hecate/keybinds.toml`) and win over the
 //! Nix config, which wins over the shell's set, which wins over hecate's own. An edit of
 //! `"none"` takes a lower layer's keys away.
 
@@ -492,7 +492,7 @@ fn entries(binds: &[LayerBind], source: &str) -> Vec<Entry> {
 }
 
 impl Layers {
-    /// `now` is hecate's `bind_layers`, `without` the same as if `shell.toml` weren't there
+    /// `now` is hecate's `bind_layers`, `without` the same as if the edits weren't there
     /// (`None` when hecate couldn't say), `app_name` the name of a shortcut's owner.
     pub fn new(
         now: &BindLayers,
@@ -814,7 +814,7 @@ impl Layers {
         }
     }
 
-    /// Edits hecate doesn't follow, because a config file read after `shell.toml` sets the
+    /// Edits hecate doesn't follow, because a config file read after ours sets the
     /// same keys.
     pub fn overruled(&self, edits: &Edits) -> Vec<String> {
         edits
