@@ -119,7 +119,8 @@ fn y(u: &mut Updater) {
 }
 
 fn wake(u: &mut Updater) {
-    u.asking.as_mut().expect("asking").consent.arm.backdate();
+    assert!(u.asking.is_some(), "asking");
+    u.consent.arm.backdate();
 }
 
 #[test]
@@ -485,4 +486,58 @@ fn what_the_device_asks_for_is_kept_while_it_is_written() {
     u.firmware = Some(FwJob::new(device()));
     let _ = u.handle(Message::FwRequest("Plug it in again.".into()), &ctx());
     assert_eq!(u.firmware.as_ref().unwrap().request.as_deref(), Some("Plug it in again."));
+}
+
+/// The toolkit sends a held key's repeats as presses: one that was down before the question
+/// is not a yes.
+#[test]
+fn a_key_held_from_before_the_question_is_not_a_yes() {
+    let mut u = with_apps(vec![greedy("b")]);
+    y(&mut u);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    wake(&mut u);
+    // the first repeat comes after the half second, and the key is let go before the second
+    y(&mut u);
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_some());
+    y(&mut u);
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_none(), "a new press answers");
+}
+
+/// A job that ended while the window was away is the first thing shown, once.
+#[test]
+fn what_ended_while_the_window_was_away_is_shown() {
+    let reopen = |u: &mut Updater| {
+        let _ = u.set_open(true);
+        u.page()
+    };
+    let mut u = with_apps(vec![app("a")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    let _ = u.set_open(false);
+    let _ = u.handle(
+        Message::Compared("app/a/x86_64/stable".into(), found(None, &[])),
+        &ctx(),
+    );
+    assert!(u.apps.finished);
+    assert_eq!(reopen(&mut u), Page::Updating);
+    let _ = u.set_open(false);
+    assert_eq!(reopen(&mut u), Page::Overview, "seen");
+
+    let mut u = with_device(device());
+    u.firmware = Some(FwJob::new(device()));
+    u.step = Some(Page::Flashing);
+    let _ = u.set_open(false);
+    let _ = u.handle(Message::FwStep(Step::Exit(1)), &ctx());
+    assert_eq!(reopen(&mut u), Page::Flashing);
+
+    for (code, outcome) in [(1, Outcome::Failed), (0, Outcome::Ok)] {
+        let mut u = updater();
+        u.applying = true;
+        let _ = u.handle(Message::Exit(code), &ctx());
+        assert_eq!(reopen(&mut u), Page::Progress);
+        assert_eq!(u.outcome, outcome);
+        let _ = u.set_open(false);
+        assert_eq!(reopen(&mut u), Page::Overview);
+    }
 }

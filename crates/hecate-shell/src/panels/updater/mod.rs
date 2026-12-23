@@ -148,7 +148,6 @@ pub enum Message {
 /// An open question and the yes it waits for.
 struct Asking {
     question: Question,
-    consent: Consent,
     /// The key that says yes, while it is down.
     yes: Option<Physical>,
 }
@@ -173,6 +172,11 @@ pub struct Updater {
     /// What the header line says while it runs, and once it ends.
     result_line: String,
     asking: Option<Asking>,
+    /// Sees every press and release, asked or not: a key that was down before a question
+    /// is no yes to it.
+    consent: Consent,
+    /// A job ended while the window was away: shown first at the next opening.
+    unseen: Option<Page>,
     /// The apps to update once their questions are answered, and the answers.
     queued: Vec<App>,
     agreed: Vec<String>,
@@ -346,6 +350,8 @@ impl Updater {
             self.password.clear();
             // a question nobody sees gets no answer
             self.asking = None;
+            // and keys let go from here on are never heard of
+            self.consent = Consent::default();
             return Task::none();
         }
         self.mapped = true;
@@ -354,14 +360,17 @@ impl Updater {
         self.all_commits = false;
         self.show_log = false;
         self.on_battery_at = None;
-        if !self.applying && self.outcome != Outcome::None {
+        let unseen = self.unseen.take();
+        if !self.applying && self.outcome != Outcome::None && unseen != Some(Page::Progress) {
             self.outcome = Outcome::None;
         }
-        // what runs, or ended badly unseen, is shown again
+        // what runs, or ended unseen, is shown again
         if self.apps.running() {
             self.step = Some(Page::Updating);
         } else if self.firmware.as_ref().is_some_and(FwJob::running) {
             self.step = Some(Page::Flashing);
+        } else if let Some(page @ (Page::Updating | Page::Flashing)) = unseen {
+            self.step = Some(page);
         }
         ask_service(updates::Command::Check);
         self.look_for_unused()
@@ -407,6 +416,9 @@ impl Updater {
 
     fn exited(&mut self, code: i32) -> Task<Message> {
         self.applying = false;
+        if !self.open {
+            self.unseen = Some(Page::Progress);
+        }
         if code == 0 {
             self.outcome = Outcome::Ok;
             self.result_line = match self.apply_mode {
@@ -475,6 +487,9 @@ impl Updater {
     /// Start the job's next item.
     fn advance(&mut self) -> Task<Message> {
         let Some(app) = self.apps.next().cloned() else {
+            if !self.open {
+                self.unseen = Some(Page::Updating);
+            }
             ask_service(updates::Command::Check);
             return self.look_for_unused();
         };
@@ -563,13 +578,8 @@ impl Updater {
     // ---- the yes ------------------------------------------------------------------------
 
     fn ask(&mut self, question: Question) -> Task<Message> {
-        let mut consent = Consent::default();
-        consent.start();
-        self.asking = Some(Asking {
-            question,
-            consent,
-            yes: None,
-        });
+        self.consent.start();
+        self.asking = Some(Asking { question, yes: None });
         Task::perform(
             common::sleep(crate::core::arm::DELAY + Duration::from_millis(20)),
             |_| Message::Armed,
@@ -578,7 +588,7 @@ impl Updater {
 
     fn answer(&mut self, yes: bool) -> Task<Message> {
         // a focused button takes Enter and Space itself: not while one of them is held
-        if yes && !self.asking.as_ref().is_some_and(|a| a.consent.arm.may_click()) {
+        if yes && !self.consent.arm.may_click() {
             return Task::none();
         }
         let Some(asking) = self.asking.take() else {
@@ -613,8 +623,8 @@ impl Updater {
         };
         let escape = plain && key == Key::Named(Named::Escape);
         let enter = plain && !captured && key == Key::Named(Named::Enter);
+        self.consent.press(physical);
         if let Some(a) = &mut self.asking {
-            a.consent.press(physical);
             if letter == "y" {
                 a.yes = Some(physical);
                 return Task::none();
@@ -695,10 +705,10 @@ impl Updater {
     }
 
     fn key_up(&mut self, physical: Physical) -> Task<Message> {
+        let once = self.consent.release(&physical);
         let Some(a) = &mut self.asking else {
             return Task::none();
         };
-        let once = a.consent.release(&physical);
         let is_yes = a.yes == Some(physical);
         if is_yes {
             a.yes = None;
@@ -885,6 +895,9 @@ impl Updater {
                         Step::Line(line) => f.line(line),
                         Step::Exit(code) => {
                             f.exit(code);
+                            if !self.open {
+                                self.unseen = Some(Page::Flashing);
+                            }
                             ask_service(updates::Command::Check);
                         }
                     }
@@ -989,6 +1002,7 @@ impl Panel for Updater {
             self.mapped = false;
             self.password.clear();
             self.asking = None;
+            self.consent = Consent::default();
         }
         Task::none()
     }

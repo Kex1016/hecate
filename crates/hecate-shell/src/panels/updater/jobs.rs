@@ -23,7 +23,6 @@ pub struct Consent {
 impl Consent {
     pub fn start(&mut self) {
         self.arm.start();
-        self.down.clear();
     }
 
     pub fn press(&mut self, key: Physical) {

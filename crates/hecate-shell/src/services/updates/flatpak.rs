@@ -843,7 +843,7 @@ fn clean(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|&c| super::text::visible(c))
         .take(200)
         .collect()
 }

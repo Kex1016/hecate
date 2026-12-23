@@ -665,7 +665,7 @@ impl Updater {
                         .into(),
                     InkButton::new("update it anyway")
                         .gold()
-                        .disabled(!q.consent.arm.ready())
+                        .disabled(!self.consent.arm.ready())
                         .on_press(Message::Yes)
                         .into(),
                 ]));
@@ -940,7 +940,7 @@ impl Updater {
             InkButton::new("not now").on_press(Message::No).into(),
             InkButton::new("install")
                 .gold()
-                .disabled(!q.consent.arm.ready())
+                .disabled(!self.consent.arm.ready())
                 .on_press(Message::Yes)
                 .into(),
         ]));

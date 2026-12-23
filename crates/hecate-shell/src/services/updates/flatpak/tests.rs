@@ -385,3 +385,8 @@ fn names_and_versions_are_drawn_plain() {
     let apps = join(Inst::User, waiting, &[listed("org.t.Old/x86_64/1", "user")]);
     assert_eq!((apps[0].name.as_str(), apps[0].to.as_str()), ("Evil", "2 3"));
 }
+
+#[test]
+fn release_notes_are_drawn_plain() {
+    assert_eq!(clean("Fixes\u{202e} a\u{200b} bug &amp;  more"), "Fixes a bug & more");
+}
