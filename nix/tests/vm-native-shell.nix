@@ -109,7 +109,14 @@ let
     };
     shell_binds = import ../shell-binds.nix { inherit shell; };
     layer_rules = lib.filter (rule: removeAttrs rule [ "match" ] != { }) (
-      map (rule: removeAttrs rule [ "animation" ]) (import ../shell-layer-rules.nix)
+      # The test photographs the pickers, so they stay in captures here.
+      map (
+        rule:
+        removeAttrs rule [
+          "animation"
+          "no_capture"
+        ]
+      ) (import ../shell-layer-rules.nix)
     );
   };
 

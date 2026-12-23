@@ -288,3 +288,105 @@ fn real_grim_captures_a_rotated_output() {
         "headless-1",
     );
 }
+
+/// A 100×100 overlay `namespace` in the top left corner.
+fn overlay(
+    f: &mut Fixture,
+    id: super::client::ClientId,
+    namespace: &str,
+) -> wayland_client::protocol::wl_surface::WlSurface {
+    use super::client::LayerConfigureProps;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+    let output = f.client(id).state.outputs.keys().next().cloned();
+    let layer = f
+        .client(id)
+        .create_layer(output.as_ref(), Layer::Overlay, namespace);
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        size: Some((100, 100)),
+        anchor: Some(Anchor::Top | Anchor::Left),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color(BLUE);
+    layer.set_size(100, 100);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
+}
+
+const NO_CAPTURE: &str = "[general]\nbackground_color = \"#102030\"\n[border]\nwidth = 0\n\
+    [animations]\nenable = false\n\
+    [[layer_rules]]\nmatch = { namespace = \"^picker$\" }\nno_capture = true\n";
+
+/// Both ways to capture the output `name`; the pixel at (50, 50) of each.
+fn captured(f: &mut Fixture, id: super::client::ClientId, name: &str, tick: bool) -> [[u8; 3]; 2] {
+    let o = f.client(id).output(name);
+    let frame = f.client(id).state.capture_output(&o, false);
+    f.double_roundtrip(id);
+    let wlr = f.client(id).state.capture_buffer(&frame);
+    frame.copy(&wlr.buffer);
+    let session = f.client(id).state.capture_session_output(&o);
+    f.double_roundtrip(id);
+    let (w, h) = f
+        .client(id)
+        .state
+        .capture_session_state(&session)
+        .buffer_size
+        .unwrap();
+    let ext = f.client(id).state.new_capture_buffer(w as i32, h as i32);
+    let ext_frame = f.client(id).state.capture_frame(&session, &ext);
+    for _ in 0..3 {
+        f.double_roundtrip(id);
+        if tick {
+            f.hecate().virtual_output_tick(name, 1);
+        }
+    }
+    f.double_roundtrip(id);
+    assert!(f.client(id).state.copy_frame(&frame).ready);
+    assert!(f.client(id).state.capture_frame_state(&ext_frame).ready);
+    [wlr.rgb(50, 50), ext.rgb(50, 50)]
+}
+
+/// X2 #7: the share picker's live previews showed the picker itself.
+#[test]
+fn a_no_capture_layer_is_on_the_screen_but_not_in_captures() {
+    let mut f = Fixture::with_toml(NO_CAPTURE);
+    if !f.enable_rendering() {
+        return;
+    }
+    f.add_output("headless-1", (400, 300));
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    overlay(&mut f, id, "picker");
+    f.render("headless-1")
+        .assert_rgb(50, 50, [0, 0, 255], "on the screen");
+    assert_eq!(captured(&mut f, id, "headless-1", false), [BG, BG]);
+
+    overlay(&mut f, id, "other");
+    assert_eq!(
+        captured(&mut f, id, "headless-1", false),
+        [[0, 0, 255]; 2],
+        "only the rule's layers are left out"
+    );
+}
+
+/// A stream of a virtual output is that output's screen: what is left out of it can't be seen
+/// or used at all.
+#[test]
+fn a_no_capture_layer_stays_in_a_virtual_outputs_stream() {
+    let mut f = Fixture::with_toml(NO_CAPTURE);
+    if !f.enable_rendering() {
+        return;
+    }
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    f.hecate().virtual_output_add("stream", 640, 480, 60_000).unwrap();
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    overlay(&mut f, id, "picker");
+    assert_eq!(captured(&mut f, id, "stream", true), [[0, 0, 255]; 2]);
+}

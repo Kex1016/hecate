@@ -48,7 +48,7 @@ fn capture_pixel(
     let mode = output.current_mode()?;
     let size: Size<i32, smithay::utils::Buffer> = (mode.size.w, mode.size.h).into();
     let mut tex: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size).ok()?;
-    let elements = hecate.render_elements(renderer, output);
+    let elements = hecate.render_elements_for(renderer, output, true, false);
     let mut tracker = OutputDamageTracker::from_output(output);
     let mut fb = renderer.bind(&mut tex).ok()?;
     tracker
