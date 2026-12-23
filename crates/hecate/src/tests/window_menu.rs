@@ -10,8 +10,8 @@ use super::fixture::Fixture;
 use super::remote::Wheel;
 use crate::config::action::Action;
 use crate::config::keys::{BTN_LEFT, BTN_RIGHT};
-use crate::input::menu::look::{Look, SET};
 use crate::input::touch::TouchSlot;
+use crate::render::look::{Look, SET};
 use crate::wm::window::Maximized;
 use crate::wm::{WindowExt, Wm};
 
@@ -586,4 +586,33 @@ fn it_is_drawn_and_then_nothing_is() {
         assert!(f.render("headless-1").bytes == blank, "gone without a trace");
         SET.set(Look::default());
     }
+}
+
+/// Every pixel of the text becomes four at twice the size.
+#[test]
+fn its_text_is_drawn_larger() {
+    let marks = |scale: f64| {
+        let (mut f, id) = setup("");
+        if !f.enable_rendering() {
+            return None;
+        }
+        let (_, w) = window(&mut f, id, "app");
+        SET.set(Look { scale, strong: false });
+        f.hecate().do_action(Action::WindowMenu, Some(w));
+        SET.set(Look::default());
+        f.dispatch();
+        // The picked row's mark.
+        tap(&mut f, M);
+        let shot = f.render("headless-1");
+        let rose = |x| {
+            let here = |y: &i32| shot.pixel(x, *y)[..3] == [0xeb, 0xbc, 0xba];
+            (0..1080).filter(here).count()
+        };
+        Some((0..1920).map(rose).sum::<usize>())
+    };
+    let (Some(usual), Some(larger)) = (marks(1.), marks(2.)) else {
+        return;
+    };
+    assert!(usual > 0);
+    assert_eq!(larger, 4 * usual);
 }

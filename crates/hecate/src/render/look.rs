@@ -1,10 +1,10 @@
 //! Larger text and stronger contrast: the shell's accessibility settings, which its config file
-//! keeps. The kit follows them for every shell window (`haiiro_iced::access`); the menu reads
+//! keeps. The kit follows them for every shell window (`haiiro_iced::access`); the window menu reads
 //! them each time it opens, by the same rules.
 
 use std::path::Path;
 
-/// How the menu is drawn.
+/// How a panel is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     /// How much larger than normal everything but the lines is.
@@ -18,6 +18,18 @@ impl Default for Look {
             scale: 1.,
             strong: false,
         }
+    }
+}
+
+impl Look {
+    /// A length of the usual look in pixels of this one.
+    pub fn px(self, length: i32) -> i32 {
+        (length as f64 * self.scale).round() as i32
+    }
+
+    /// The usual length that fills `px` pixels of this look.
+    pub fn units(self, px: i32) -> i32 {
+        (px as f64 / self.scale).floor() as i32
     }
 }
 
@@ -78,7 +90,7 @@ mod tests {
 
     #[test]
     fn it_reads_what_the_shell_writes() {
-        let dir = std::env::temp_dir().join(format!("hecate-menu-look-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hecate-look-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.json");
         let look = |text: &str| {

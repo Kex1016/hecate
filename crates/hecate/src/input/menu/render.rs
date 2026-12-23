@@ -6,10 +6,10 @@ use smithay::utils::{Logical, Point, Rectangle, Scale};
 
 use super::List;
 use super::layout::{ROW_H, Rect};
-use super::look::Look;
 use super::rows::{End, Row};
 use crate::alttab::layout::{KEYCAP_H, LINE_H};
 use crate::config::{Color, Config};
+use crate::render::look::Look;
 use crate::render::pen::{self, Inks, Pen, text_width};
 use crate::render::{HecateElement, label};
 use crate::state::Hecate;
@@ -40,7 +40,7 @@ pub enum Part {
     Hairline,
 }
 
-/// The menu's inks: stronger contrast moves them up a step, as in the kit.
+/// The menu's inks.
 struct Palette {
     fill: Color,
     line: Color,
@@ -58,22 +58,21 @@ struct Palette {
 
 impl Palette {
     fn new(config: &Config, look: Look) -> Palette {
-        let inks = Inks::new(config);
+        let inks = Inks::new(config, look);
         let over = |t: f32| Color {
             r: inks.surface.r + (inks.text.r - inks.surface.r) * t,
             g: inks.surface.g + (inks.text.g - inks.surface.g) * t,
             b: inks.surface.b + (inks.text.b - inks.surface.b) * t,
             a: 1.,
         };
-        let step = |usual: Color, strong: Color| if look.strong { strong } else { usual };
         Palette {
-            fill: step(inks.overlay, over(PICKED)),
-            line: step(inks.line, inks.text),
-            rule: step(inks.hairline, over(0.7)),
-            picked: step(over(PICKED), over(0.3)),
+            fill: inks.overlay,
+            line: inks.line,
+            rule: inks.hairline,
+            picked: over(if look.strong { 0.3 } else { PICKED }),
             text: inks.text,
-            subtle: step(inks.subtle, inks.text),
-            muted: step(inks.muted, over(0.85)),
+            subtle: inks.subtle,
+            muted: inks.muted,
             love: config.border.tint.love,
             foam: inks.foam,
             shade: Color {
@@ -86,34 +85,29 @@ impl Palette {
 
 /// Where the menu's units go: the text and the places of things grow with the text size, lines
 /// don't.
-struct Brush<'a> {
-    text: Pen<'a, Part>,
-    /// In the screen's own units.
-    solid: Pen<'a, Part>,
-    grow: f64,
-}
+struct Brush<'a>(Pen<'a, Part>);
 
 impl Brush<'_> {
     fn place(&self, r: Rect) -> Rectangle<i32, Logical> {
-        let at = |v: i32| (v as f64 * self.grow).round() as i32;
+        let at = |v: i32| self.0.look.px(v);
         let (x, y) = (at(r.loc.x), at(r.loc.y));
         let size = (at(r.loc.x + r.size.w) - x, at(r.loc.y + r.size.h) - y);
         Rectangle::new((x, y).into(), size.into())
     }
 
     fn fill(&self, out: &mut Vec<HecateElement>, part: Part, r: Rect, color: Color) {
-        self.solid.solid(out, part, self.place(r), color);
+        self.0.solid(out, part, self.place(r), color);
     }
 
     fn ring(&self, out: &mut Vec<HecateElement>, part: impl Fn(u8) -> Part, r: Rect, color: Color) {
-        self.solid.ring(out, part, self.place(r), 1, color);
+        self.0.ring(out, part, self.place(r), 1, color);
     }
 
     /// A line across the top of `r`.
     fn rule(&self, out: &mut Vec<HecateElement>, part: Part, r: Rect, color: Color) {
         let mut line = self.place(r);
         line.size.h = 1;
-        self.solid.solid(out, part, line, color);
+        self.0.solid(out, part, line, color);
     }
 
     fn write(
@@ -125,8 +119,9 @@ impl Brush<'_> {
         room: i32,
         ink: Color,
     ) {
-        let at = Point::from((at.0 - label::NOTCH_PAD_X as i32, at.1));
-        self.text.text(out, renderer, text, at, room, ink, None);
+        let px = |v: i32| self.0.look.px(v);
+        let at = Point::from((px(at.0 - label::NOTCH_PAD_X as i32), px(at.1)));
+        self.0.text(out, renderer, text, at, px(room), ink, None);
     }
 }
 
@@ -147,20 +142,15 @@ impl Hecate {
         if m.output != *output {
             return;
         }
-        let scale = output.current_scale().fractional_scale();
-        let pen = |scale: f64| Pen {
+        let brush = Brush(Pen {
             cache: &menu.cache,
             output: output.name(),
             // The menu is laid out from its screen's top left.
             origin: (0, 0).into(),
-            scale: Scale::from(scale),
+            scale: Scale::from(output.current_scale().fractional_scale()),
             alpha: 1.,
-        };
-        let brush = Brush {
-            text: pen(scale * m.look.scale),
-            solid: pen(scale),
-            grow: m.look.scale,
-        };
+            look: m.look,
+        });
         let inks = Palette::new(&self.config, m.look);
         if let Some((_, list)) = &m.beside {
             push_box(renderer, out, 1, list, &brush, &inks);

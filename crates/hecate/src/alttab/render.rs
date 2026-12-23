@@ -22,6 +22,7 @@ use super::layout::{self, Card, Geometry};
 use crate::config::AnimStyle;
 use crate::handlers::toplevel_icon::{self, Icon};
 use crate::overview::render::Again;
+use crate::render::look::Look;
 use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_width};
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
@@ -133,7 +134,7 @@ impl Cache {
             ))
         };
         self.icons.with((icon.id, px), scaled, |buffer| {
-            pen.memory(out, renderer, buffer, loc, "a window icon");
+            pen.memory(out, renderer, buffer, loc, None, "a window icon");
         });
     }
 }
@@ -174,6 +175,7 @@ impl Hecate {
                 origin: g.panel.loc,
                 scale,
                 alpha: 1.0,
+                look: Look::default(),
             };
             let mut body = Vec::new();
             self.alt_tab_elements(renderer, &mut body, g, &pen);
@@ -198,6 +200,7 @@ impl Hecate {
             origin: output_loc,
             scale,
             alpha,
+            look: Look::default(),
         };
         self.alt_tab_elements(renderer, out, g, &pen);
         t.cache.end_drawing();
@@ -211,7 +214,7 @@ impl Hecate {
         pen: &Pen<Part>,
     ) {
         let t = &self.alt_tab;
-        let inks = Inks::new(&self.config);
+        let inks = Inks::new(&self.config, Look::default());
         for (slot, card) in g.cards.iter().enumerate() {
             let Some(window) = t.entries.get(card.index) else {
                 continue;

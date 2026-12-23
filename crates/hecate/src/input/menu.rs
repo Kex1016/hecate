@@ -5,7 +5,6 @@
 //! work and close it.
 
 pub mod layout;
-pub(crate) mod look;
 mod render;
 mod rows;
 
@@ -15,13 +14,13 @@ use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 
 use self::layout::{Block, Rect, SUB_WIDTH, Shape, WIDTH};
-use self::look::Look;
 use self::rows::{Row, Sub, What};
 use crate::config::action::Action;
 use crate::config::binds::BindValue;
 use crate::config::keys::{BTN_LEFT, Modifiers};
 use crate::input::touch::TouchSlot;
 use crate::render::border;
+use crate::render::look::{self, Look};
 use crate::state::State;
 use crate::wm::{WindowExt, Wm};
 
