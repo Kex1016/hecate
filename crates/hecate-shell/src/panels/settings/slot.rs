@@ -110,7 +110,8 @@ pub trait Slot: Default {
     }
 
     /// The page left the screen (settings closed, home, another page, search): drop what
-    /// should not outlive it, such as a half-typed password or an open meter.
+    /// should not outlive it, such as a half-typed password or an open meter. It is not called
+    /// when the screen locks over open settings, so don't rely on it for that.
     fn hidden(&mut self, _settings: &mut Settings, _ctx: &Ctx) {}
 
     /// The page's key hints in the window's foot, when [`Slot::draws`].
