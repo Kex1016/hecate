@@ -844,7 +844,10 @@ impl State {
                 .toplevel_surface()
                 .with_pending_state(|s| s.states.unset(xdg_toplevel::State::Maximized));
             Self::set_tiled_states(window, false);
-            self.take_restore(window);
+            // Full screen stays, and so does the size for when that ends.
+            if !window.data().fullscreen {
+                self.take_restore(window);
+            }
         } else {
             if window.data().fullscreen {
                 return;
@@ -895,10 +898,15 @@ impl State {
                 s.states.unset(xdg_toplevel::State::Fullscreen);
                 s.fullscreen_output = None;
             });
-            let maximized = window.data().maximized;
+            let (maximized, snapped, cur) = {
+                let d = window.data();
+                (d.maximized, d.snapped, d.restore)
+            };
             if maximized != Maximized::No {
-                let cur = window.data().restore;
                 let rect = self.maximized_rect(&output, maximized, cur);
+                self.set_window_rect(window, rect);
+            } else if let Some(zone) = snapped {
+                let rect = self.snapped_rect(&output, zone);
                 self.set_window_rect(window, rect);
             } else {
                 self.take_restore(window);
@@ -979,7 +987,9 @@ impl State {
         } else if snapped {
             window.data().snapped = None;
             Self::set_tiled_states(window, false);
-            self.take_restore(window);
+            if !window.data().fullscreen {
+                self.take_restore(window);
+            }
         }
     }
 
@@ -996,6 +1006,18 @@ impl State {
             self.refit_window(&w, output);
         }
         self.hecate.queue_redraw(output);
+    }
+
+    /// Send a window to a workspace. When that is on another output, the window fits it.
+    pub fn send_to_workspace(&mut self, window: &Window, id: u64) {
+        let wm = &mut self.hecate.wm;
+        let owner = |wm: &Wm, id| wm.workspace(id).and_then(|ws| ws.output.clone());
+        let from = owner(wm, window.data().workspace);
+        wm.move_window_to_workspace(window, id);
+        let to = owner(wm, id).filter(|to| from.as_ref() != Some(to));
+        if let Some(to) = to.and_then(|n| wm.output_by_name(&n)).cloned() {
+            self.refit_window(window, &to);
+        }
     }
 
     /// Fit a maximized, fullscreen or snapped window to `output` again, and give any window

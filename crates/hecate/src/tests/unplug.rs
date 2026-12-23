@@ -1,6 +1,7 @@
 //! Windows whose screen is unplugged. Every case ends with the same check: each window is on some
 //! screen.
 
+use smithay::backend::input::{InputTime, KeyState};
 use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle};
@@ -12,6 +13,9 @@ use crate::wm::window::Maximized;
 use crate::wm::{WindowExt, Wm};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
+const BTN_LEFT: u32 = 0x110;
+const SHIFT: u32 = 42 + 8;
+const PAGE_DOWN: u32 = 109 + 8;
 
 /// Both workspace scopes.
 const SCOPES: [&str; 2] = ["", "[workspaces]\nscope = \"per_output\"\ncount = 4\n"];
@@ -380,4 +384,59 @@ fn windows_sent_to_another_screen_fit_it() {
     is_on(&mut f, &alone, &b);
     let corner = rect(&alone).loc - Wm::output_geometry(&b).loc;
     assert_eq!(corner, (0, 0).into(), "the same spot there");
+}
+
+/// The same for the ways there that name a workspace: the action, and the overview's keys and
+/// drops.
+#[test]
+fn a_workspace_on_another_screen_takes_windows_at_its_size() {
+    let toml = format!("{}[overview]\nstrip = true\n", SCOPES[1]);
+    let press = |f: &mut Fixture, id: ClientId, code: u32, state: KeyState| {
+        f.hecate().handle_key(code.into(), state, InputTime::now());
+        f.double_roundtrip(id);
+    };
+    let centre = |r: Rectangle<i32, Logical>| (r.loc + r.size.to_point().downscale(2)).to_f64();
+    for way in ["action", "drop", "page down"] {
+        for full in [true, false] {
+            let (mut f, id, a, b) = setup(&toml);
+            let w = window(&mut f, id, &a, (100, 100));
+            if full {
+                f.hecate().set_fullscreen(&w, true, None);
+            } else {
+                f.hecate().set_maximized(&w, Maximized::Both);
+            }
+            assert_eq!(rect(&w), Wm::output_geometry(&a));
+            let state = f.hecate();
+            state.hecate.wm.focused_output = Some(b.clone());
+            let to = state.hecate.wm.active_workspace_id(&b);
+            match way {
+                "action" => {
+                    let there = WorkspaceRef::Index(1);
+                    state.do_action(Action::MoveToWorkspace(there), Some(w.clone()));
+                }
+                "drop" => {
+                    state.open_overview();
+                    let slot = &state.hecate.overview.per_output["headless-1"][0];
+                    let start = centre(slot.slot.content);
+                    let strip = &state.hecate.overview.strips["headless-2"];
+                    let thumb = strip.iter().find(|t| t.workspace == to).expect("its thumbnail");
+                    let end = centre(thumb.content);
+                    state.overview_button(start, BTN_LEFT, true);
+                    state.overview_motion(start + Point::from((20., 0.)));
+                    state.overview_motion(end);
+                    state.overview_button(end, BTN_LEFT, false);
+                }
+                _ => {
+                    state.open_overview();
+                    state.hecate.overview.selected = Some(w.clone());
+                    press(&mut f, id, SHIFT, KeyState::Pressed);
+                    press(&mut f, id, PAGE_DOWN, KeyState::Pressed);
+                    press(&mut f, id, PAGE_DOWN, KeyState::Released);
+                    press(&mut f, id, SHIFT, KeyState::Released);
+                }
+            }
+            assert_eq!(rect(&w), Wm::output_geometry(&b), "{way}, full screen: {full}");
+            is_on(&mut f, &w, &b);
+        }
+    }
 }
