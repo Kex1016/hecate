@@ -458,7 +458,7 @@ const BAR: [&[Item]; 2] = [
             .desc("Off: icons only.")
             .when(WINDOW_LIST),
         row("pinned", Src::Config("windowList.pinned"), Kind::Pinned)
-            .desc("Pin and unpin from an app's menu. Shift + ← → moves the one you are on.")
+            .desc("Pin and unpin from an app's menu. Shift + ← → moves the one you are on, Delete unpins it.")
             .when(WINDOW_LIST),
     ],
     &[

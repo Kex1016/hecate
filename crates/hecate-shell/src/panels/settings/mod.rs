@@ -1680,6 +1680,14 @@ impl Settings {
                 let b = self.sub;
                 self.press(&id, b, ctx)
             }
+            (Control::Apps(ids), Key::Named(Named::Delete)) if s.enabled => {
+                let mut ids = ids.clone();
+                if self.sub < ids.len() {
+                    ids.remove(self.sub);
+                }
+                self.sub = self.sub.min(ids.len().saturating_sub(1));
+                self.write(&s, json!(ids), ctx)
+            }
             (Control::Apps(ids), Key::Named(arrow @ (Named::ArrowLeft | Named::ArrowRight))) => {
                 let at = self.sub.min(ids.len().saturating_sub(1));
                 let to = if arrow == Named::ArrowLeft {

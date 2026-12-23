@@ -1203,6 +1203,35 @@ fn the_pinned_apps_are_walked_with_the_arrows() {
     assert_eq!(p.zone, Zone::Rail);
 }
 
+/// The pin of an app that is gone has no menu to unpin it from.
+#[test]
+fn delete_takes_out_a_pin() {
+    let mut cfg = Config::default();
+    cfg.window_list.enable = true;
+    cfg.window_list.pinned = ["kitty", "gone", "firefox"].map(String::from).into();
+    let ctx = Ctx::new(Arc::new(cfg));
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    p.home = false;
+    let _ = p.select("bar", &ctx);
+    let _ = p.enter_page(&ctx);
+    p.cursor = items::walk(&p.columns())
+        .into_iter()
+        .find(|s| s.name == "pinned")
+        .unwrap()
+        .id
+        .clone();
+    let left = |p: &mut Settings, key| {
+        let _ = p.key(Key::Named(key), keyboard::Modifiers::empty(), false, &ctx);
+        (p.get("windowList.pinned"), p.sub)
+    };
+    left(&mut p, Named::ArrowRight);
+    assert_eq!(left(&mut p, Named::Delete), (json!(["kitty", "firefox"]), 1));
+    assert_eq!(left(&mut p, Named::Delete), (json!(["kitty"]), 0));
+    assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
+    assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
+}
+
 /// Mouse, keyboard and tablet rows whose value Nix sets after the page's own file.
 #[test]
 fn a_row_only_nix_can_change_takes_y_and_enter() {
