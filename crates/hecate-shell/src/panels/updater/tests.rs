@@ -188,7 +188,10 @@ fn an_app_that_asks_for_more_waits_for_its_own_yes() {
     let mut u = with_apps(vec![app("a"), greedy("b")]);
     let _ = u.handle(Message::UpdateAll, &ctx());
     assert_eq!(u.page(), Page::Apps);
-    assert!(u.asking.is_some() && !u.apps.running(), "nothing starts before the answer");
+    assert!(
+        u.asking.is_some() && !u.apps.running(),
+        "nothing starts before the answer"
+    );
     assert_eq!(u.at, 1, "the asking app is the one shown");
     // at once: a key already on its way
     y(&mut u);
@@ -302,10 +305,7 @@ fn one_app_failing_leaves_the_others() {
     job.allowed(commit, &[]);
     job.exit(0);
     assert!(job.next().is_none() && job.finished && job.disk_full);
-    assert_eq!(
-        job.summary(),
-        ["1 app updated.", "a was not: the disk is full."]
-    );
+    assert_eq!(job.summary(), ["1 app updated.", "a was not: the disk is full."]);
 }
 
 #[test]
@@ -354,7 +354,11 @@ fn a_staged_device_only_offers_the_restart() {
     let _ = u.handle(Message::Device(0), &ctx());
     assert!(u.asking.is_none());
     assert_eq!(u.page(), Page::Flashing);
-    assert!(u.firmware.as_ref().is_some_and(|f| !f.running() && f.waits_for_restart()));
+    assert!(
+        u.firmware
+            .as_ref()
+            .is_some_and(|f| !f.running() && f.waits_for_restart())
+    );
 }
 
 #[test]

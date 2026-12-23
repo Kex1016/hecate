@@ -66,12 +66,7 @@ fn change<'a>(name: &str, from: &str, to: &str, note: (String, Ink), size: u64) 
                 .width(Length::Fill),
         )
         .push(caption(note.0).ink(note.1))
-        .push(
-            caption(logic::size(size))
-                .ink(Ink::InkMuted)
-                .right()
-                .width(72.),
-        )
+        .push(caption(logic::size(size)).ink(Ink::InkMuted).right().width(72.))
         .into()
 }
 
@@ -131,7 +126,9 @@ impl Updater {
             }
             Page::Flashing => match &self.firmware {
                 Some(f) if f.running() => ("fwupd: installing".into(), Ink::Gold),
-                Some(f) if f.result.as_ref().is_some_and(Result::is_err) => ("fwupd: failed".into(), Ink::Love),
+                Some(f) if f.result.as_ref().is_some_and(Result::is_err) => {
+                    ("fwupd: failed".into(), Ink::Love)
+                }
                 Some(f) if f.waits_for_restart() => ("fwupd: staged".into(), Ink::Foam),
                 _ => ("fwupd: done".into(), Ink::Foam),
             },
@@ -142,7 +139,9 @@ impl Updater {
         let (label, tone) = self.header();
         let asks_firmware = matches!(&self.asking, Some(a) if matches!(a.question, Question::Firmware(_)));
         let width = match self.page() {
-            Page::Overview | Page::Apps | Page::Firmware if !asks_firmware && self.on_battery_at.is_none() => {
+            Page::Overview | Page::Apps | Page::Firmware
+                if !asks_firmware && self.on_battery_at.is_none() =>
+            {
                 WIDE
             }
             _ => WIDTH,
@@ -323,7 +322,11 @@ impl Updater {
         let nothing = status.is_some_and(|s| s.behind == Some(0));
         let says = |s: &logic::Status| match s.behind {
             Some(0) => format!("up to date · {} is {}", short(&s.installed), s.branch),
-            None => format!("Installed version unknown. {} is at {}.", s.branch, short(&s.latest)),
+            None => format!(
+                "Installed version unknown. {} is at {}.",
+                s.branch,
+                short(&s.latest)
+            ),
             Some(n) => format!(
                 "You're on {}. {} is {} ahead.",
                 short(&s.installed),
@@ -527,7 +530,11 @@ impl Updater {
                 Ink::InkMuted,
             )));
         }
-        for d in r.devices.iter().filter(|d| d.staged.is_some() || d.upgrade.is_some()) {
+        for d in r
+            .devices
+            .iter()
+            .filter(|d| d.staged.is_some() || d.upgrade.is_some())
+        {
             let to = d
                 .staged
                 .clone()
@@ -587,16 +594,13 @@ impl Updater {
                 && let Question::App(asked) = &q.question
                 && asked.reference == a.reference
             {
-                let mut ask = Column::new()
-                    .spacing(4)
-                    .width(Length::Fill)
-                    .push(para(
-                        format!(
-                            "{} {} asks for more than {} had.",
-                            asked.name, asked.to, asked.from
-                        ),
-                        Ink::Gold,
-                    ));
+                let mut ask = Column::new().spacing(4).width(Length::Fill).push(para(
+                    format!(
+                        "{} {} asks for more than {} had.",
+                        asked.name, asked.to, asked.from
+                    ),
+                    Ink::Gold,
+                ));
                 for more in asked.more.iter().take(6) {
                     let before = more
                         .before
@@ -617,7 +621,10 @@ impl Updater {
                         .on_press(Message::Yes)
                         .into(),
                 ]));
-                ask = ask.push(note("The yes wakes after half a second; enter is skip.", Ink::InkMuted));
+                ask = ask.push(note(
+                    "The yes wakes after half a second; enter is skip.",
+                    Ink::InkMuted,
+                ));
                 f = f.push(
                     deco(ask)
                         .width(Length::Fill)
@@ -700,18 +707,15 @@ impl Updater {
                 f = f.push(para(line, Ink::Text));
             }
             if job.disk_full {
-                let free = logic::free_space("/var")
-                    .map_or_else(String::new, |b| format!("/var has {} free. ", logic::size(b.max(1))));
+                let free = logic::free_space("/var").map_or_else(String::new, |b| {
+                    format!("/var has {} free. ", logic::size(b.max(1)))
+                });
                 f = f.push(para(
                     format!("{free}The old version is still installed and still works."),
                     Ink::Subtle,
                 ));
             }
-            if job
-                .items
-                .iter()
-                .any(|i| i.state == ItemState::Skipped(ASKS_NEW))
-            {
+            if job.items.iter().any(|i| i.state == ItemState::Skipped(ASKS_NEW)) {
                 f = f.push(para("Check the apps again to see what it asks for.", Ink::Subtle));
             }
         } else {

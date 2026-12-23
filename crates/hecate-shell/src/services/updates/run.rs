@@ -80,7 +80,9 @@ pub fn follow(program: &'static str, args: Vec<String>) -> impl Stream<Item = St
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                let _ = out.send(Step::Line(format!("error: couldn't start {program}: {e}"))).await;
+                let _ = out
+                    .send(Step::Line(format!("error: couldn't start {program}: {e}")))
+                    .await;
                 let _ = out.send(Step::Exit(127)).await;
                 return;
             }
@@ -106,7 +108,9 @@ async fn lines(mut from: impl AsyncRead + Unpin, mut out: mpsc::Sender<Step>) {
         for &b in &buf[..n] {
             if b == b'\n' || b == b'\r' {
                 if !line.is_empty() {
-                    let _ = out.send(Step::Line(String::from_utf8_lossy(&line).into_owned())).await;
+                    let _ = out
+                        .send(Step::Line(String::from_utf8_lossy(&line).into_owned()))
+                        .await;
                     line.clear();
                 }
             } else if line.len() < 4096 {
@@ -115,7 +119,9 @@ async fn lines(mut from: impl AsyncRead + Unpin, mut out: mpsc::Sender<Step>) {
         }
     }
     if !line.is_empty() {
-        let _ = out.send(Step::Line(String::from_utf8_lossy(&line).into_owned())).await;
+        let _ = out
+            .send(Step::Line(String::from_utf8_lossy(&line).into_owned()))
+            .await;
     }
 }
 

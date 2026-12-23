@@ -84,7 +84,10 @@ org.freedesktop.Flatpak=talk\n";
 
 #[test]
 fn an_app_with_no_folders_before_had_only_its_own() {
-    let more = asks_more(&parse_perms("[Context]\nshared=network;\n"), &parse_perms("[Context]\nfilesystems=home;\n"));
+    let more = asks_more(
+        &parse_perms("[Context]\nshared=network;\n"),
+        &parse_perms("[Context]\nfilesystems=home;\n"),
+    );
     assert_eq!(more[0].what, "read and change everything in your home folder");
     assert_eq!(more[0].before.as_deref(), Some("only its own folder"));
 }
@@ -92,17 +95,32 @@ fn an_app_with_no_folders_before_had_only_its_own() {
 #[test]
 fn a_folder_the_home_folder_already_covered_is_not_new() {
     let old = parse_perms("[Context]\nfilesystems=home;\n");
-    assert!(asks_more(&old, &parse_perms("[Context]\nfilesystems=home;xdg-music;~/games:ro;\n")).is_empty());
+    assert!(
+        asks_more(
+            &old,
+            &parse_perms("[Context]\nfilesystems=home;xdg-music;~/games:ro;\n")
+        )
+        .is_empty()
+    );
     let host = asks_more(&old, &parse_perms("[Context]\nfilesystems=host;\n"));
-    assert_eq!(host[0].what, "read and change everything in your files and the system's");
+    assert_eq!(
+        host[0].what,
+        "read and change everything in your files and the system's"
+    );
 }
 
 #[test]
 fn progress_is_read_from_an_update_line() {
     assert_eq!(progress("Updating… ████▌ 43%"), Some(0.43));
     assert_eq!(progress("Installing…"), None);
-    assert_eq!(progress("Updating 2/4… ██ 50%  4.2\u{a0}MB/s  00:06"), Some(0.375));
-    assert_eq!(speed("Updating… 43%  4.2\u{a0}MB/s  00:06").as_deref(), Some("4.2 MB/s 00:06"));
+    assert_eq!(
+        progress("Updating 2/4… ██ 50%  4.2\u{a0}MB/s  00:06"),
+        Some(0.375)
+    );
+    assert_eq!(
+        speed("Updating… 43%  4.2\u{a0}MB/s  00:06").as_deref(),
+        Some("4.2 MB/s 00:06")
+    );
     assert_eq!(speed("Installing…   0%  0 bytes/s"), None);
 }
 
@@ -156,7 +174,10 @@ runtime/org.gtk.Gtk3theme.Breeze/x86_64/3.22\n\n\n 1.\t   \torg.freedesktop.Plat
     assert_eq!(
         parse_unused(text),
         [
-            ("org.freedesktop.Platform.ffmpeg-full".to_owned(), "24.08".to_owned()),
+            (
+                "org.freedesktop.Platform.ffmpeg-full".to_owned(),
+                "24.08".to_owned()
+            ),
             ("org.gtk.Gtk3theme.Adwaita-dark".to_owned(), "3.22".to_owned()),
         ]
     );

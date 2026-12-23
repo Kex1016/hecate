@@ -400,10 +400,7 @@ impl Updater {
         self.apply_mode = self.mode;
         self.applying = true;
         let password = std::mem::take(&mut self.password);
-        Task::run(
-            apply_stream(self.info.tool.clone(), self.mode, password),
-            |m| m,
-        )
+        Task::run(apply_stream(self.info.tool.clone(), self.mode, password), |m| m)
     }
 
     fn exited(&mut self, code: i32) -> Task<Message> {
@@ -483,9 +480,10 @@ impl Updater {
             return self.install(None, &[]);
         }
         let reference = app.reference.clone();
-        Task::perform(async move { flatpak::compare(&app).await }, move |(commit, asks)| {
-            Message::Compared(reference.clone(), commit, asks)
-        })
+        Task::perform(
+            async move { flatpak::compare(&app).await },
+            move |(commit, asks)| Message::Compared(reference.clone(), commit, asks),
+        )
     }
 
     fn install(&mut self, commit: Option<String>, asks: &[Ask]) -> Task<Message> {
@@ -504,9 +502,7 @@ impl Updater {
         }
         self.notes.insert(app.reference.clone(), None);
         let reference = app.reference.clone();
-        Task::perform(flatpak::notes(app), move |n| {
-            Message::Notes(reference.clone(), n)
-        })
+        Task::perform(flatpak::notes(app), move |n| Message::Notes(reference.clone(), n))
     }
 
     // ---- firmware -----------------------------------------------------------------------
@@ -715,7 +711,11 @@ impl Updater {
             Some(f.fraction)
         } else if self.applying {
             let (total, done) = (self.log.drv_total(), self.log.drv_done());
-            Some(if total == 0 { 0. } else { done as f32 / total as f32 })
+            Some(if total == 0 {
+                0.
+            } else {
+                done as f32 / total as f32
+            })
         } else {
             None
         };
@@ -730,10 +730,8 @@ impl Updater {
     fn notice(&mut self, before: &updates::State, ctx: &Ctx) -> Task<Message> {
         let now = support::now_ms() / 1000;
         let ended = before.checking && !self.info.checking;
-        let playing = crate::panels::notify::fullscreen_on(
-            &ctx.compositor,
-            ctx.compositor.focused_output.as_deref(),
-        );
+        let playing =
+            crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
         if !ended
             || self.info.count <= 0
             || !ctx.config.updates.enable_check

@@ -1007,7 +1007,12 @@ impl Bar {
                 }
                 let sources = updates_sources(u);
                 for (line, ink) in &sources {
-                    c = c.push(text(Role::Body, line.clone()).ink(*ink).truncate().width(Length::Fill));
+                    c = c.push(
+                        text(Role::Body, line.clone())
+                            .ink(*ink)
+                            .truncate()
+                            .width(Length::Fill),
+                    );
                 }
                 if !commits.is_empty() || !sources.is_empty() {
                     c = c.push(Space::new().height(8));
@@ -1451,7 +1456,11 @@ fn updates_caption(u: &updates::State) -> String {
     } else if u.packages.found == Some(u.count) {
         updates_words(u.count, false)
     } else {
-        format!("{} update{} to install", u.count, if u.count == 1 { "" } else { "s" })
+        format!(
+            "{} update{} to install",
+            u.count,
+            if u.count == 1 { "" } else { "s" }
+        )
     }
 }
 

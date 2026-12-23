@@ -20,8 +20,8 @@ use futures::StreamExt;
 use zbus::Connection;
 
 use crate::config::Config;
-use crate::panels::updater::{self, Status};
 use crate::panels::quick::support::now_ms;
+use crate::panels::updater::{self, Status};
 use crate::services::hub::{Io, Service, bus};
 
 /// One source of updates: what the last check that worked found, and why the last one didn't.
@@ -110,7 +110,10 @@ impl State {
     }
 
     pub fn devices(&self) -> i64 {
-        self.firmware.found.as_ref().map_or(0, |r| r.waiting().count() as i64)
+        self.firmware
+            .found
+            .as_ref()
+            .map_or(0, |r| r.waiting().count() as i64)
     }
 
     fn recount(&mut self) {
@@ -245,8 +248,11 @@ async fn check_all<M: Machine>(io: &Io<Updates>, machine: &M, way: Option<&Way>,
         match machine.check(way).await {
             Checked::CakeOS(status) => io.state.modify(|s| fold(s, status)),
             Checked::Arch(count) => io.state.modify(|s| {
-                s.packages
-                    .take(count.map(Some).ok_or_else(|| "couldn't read the package list".into()));
+                s.packages.take(
+                    count
+                        .map(Some)
+                        .ok_or_else(|| "couldn't read the package list".into()),
+                );
                 s.recount();
             }),
         }
@@ -638,7 +644,11 @@ mod tests {
         assert_eq!(fake.refreshed.load(Ordering::SeqCst), 0);
         running.commands.send(Command::Refresh).unwrap();
         secs(1).await;
-        assert_eq!(fake.refreshed.load(Ordering::SeqCst), 1, "asked by hand fetches a new list");
+        assert_eq!(
+            fake.refreshed.load(Ordering::SeqCst),
+            1,
+            "asked by hand fetches a new list"
+        );
     }
 
     #[tokio::test(start_paused = true)]

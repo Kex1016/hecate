@@ -28,8 +28,14 @@ fn only_devices_that_take_updates_are_listed_and_the_waiting_one_comes_first() {
     let webcam = &found[0];
     let up = webcam.upgrade.as_ref().unwrap();
     assert_eq!((up.version.as_str(), up.from.as_str()), ("1.2.4", "testdir"));
-    assert_eq!(up.notes, ["Fixes a stall after waking from sleep.", "One & only fix"]);
-    assert_eq!((up.signed, up.seconds, webcam.staged.as_deref()), (true, Some(120), None));
+    assert_eq!(
+        up.notes,
+        ["Fixes a stall after waking from sleep.", "One & only fix"]
+    );
+    assert_eq!(
+        (up.signed, up.seconds, webcam.staged.as_deref()),
+        (true, Some(120), None)
+    );
     let system = &found[1];
     assert!(system.needs_power && system.reboot && system.capsule && system.internal);
     assert!(!found[2].supported, "its maker publishes none here");
@@ -42,8 +48,15 @@ fn history_waiting_for_a_restart_marks_the_device_staged() {
         devices: join(read(DEVICES), read(UPDATES), read(history)),
         fetched: None,
     };
-    assert_eq!(report.staged().map(|d| d.staged.as_deref()).collect::<Vec<_>>(), [Some("1.2.4")]);
-    assert_eq!(report.waiting().count(), 0, "a staged device is not offered again");
+    assert_eq!(
+        report.staged().map(|d| d.staged.as_deref()).collect::<Vec<_>>(),
+        [Some("1.2.4")]
+    );
+    assert_eq!(
+        report.waiting().count(),
+        0,
+        "a staged device is not offered again"
+    );
     // a finished one is not waiting
     let done = history.replace("\"UpdateState\":4", "\"UpdateState\":2");
     let report = Report {
@@ -70,13 +83,22 @@ fn the_list_is_as_old_as_the_newest_enabled_download() {
         ),
         Some(50)
     );
-    assert_eq!(remotes(r#"{"Remotes":[{"Kind":"download","Enabled":"true","Mtime":-1}]}"#), Some(0));
-    assert_eq!(remotes(r#"{"Remotes":[{"Kind":"directory","Enabled":true,"Mtime":70}]}"#), None);
+    assert_eq!(
+        remotes(r#"{"Remotes":[{"Kind":"download","Enabled":"true","Mtime":-1}]}"#),
+        Some(0)
+    );
+    assert_eq!(
+        remotes(r#"{"Remotes":[{"Kind":"directory","Enabled":true,"Mtime":70}]}"#),
+        None
+    );
 }
 
 #[test]
 fn an_install_line_names_its_stage() {
     assert_eq!(progress("Writing:  45.0%"), Some(("Writing".into(), 0.45)));
-    assert_eq!(progress("Restarting device: 100.0%"), Some(("Restarting device".into(), 1.)));
+    assert_eq!(
+        progress("Restarting device: 100.0%"),
+        Some(("Restarting device".into(), 1.))
+    );
     assert_eq!(progress("Successfully installed firmware"), None);
 }

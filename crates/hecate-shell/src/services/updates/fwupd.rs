@@ -60,7 +60,9 @@ pub struct Report {
 impl Report {
     /// Devices with newer firmware not yet installed.
     pub fn waiting(&self) -> impl Iterator<Item = &Device> {
-        self.devices.iter().filter(|d| d.upgrade.is_some() && d.staged.is_none())
+        self.devices
+            .iter()
+            .filter(|d| d.upgrade.is_some() && d.staged.is_none())
     }
 
     pub fn staged(&self) -> impl Iterator<Item = &Device> {
@@ -186,13 +188,18 @@ fn join(devices: Devices, updates: Devices, history: Devices) -> Vec<Device> {
                 .devices
                 .iter()
                 .find(|u| u.device_id == d.device_id)
-                .and_then(|u| u.releases.iter().find(|r| r.flags.iter().any(|f| f == "is-upgrade")))
+                .and_then(|u| {
+                    u.releases
+                        .iter()
+                        .find(|r| r.flags.iter().any(|f| f == "is-upgrade"))
+                })
                 .map(release);
             let waiting = history
                 .devices
                 .iter()
                 .find(|h| h.device_id == d.device_id && waits_for_restart(h.update_state));
-            let staged = if waiting.is_some() || waits_for_restart(d.update_state) || has("needs-activation") {
+            let staged = if waiting.is_some() || waits_for_restart(d.update_state) || has("needs-activation")
+            {
                 waiting
                     .and_then(|h| h.releases.first())
                     .map(|r| r.version.clone())
@@ -276,7 +283,11 @@ pub async fn check() -> Result<Option<Report>, String> {
         None if present().await => return Err("fwupd didn't answer".into()),
         None => return Ok(None),
     };
-    if !devices.devices.iter().any(|d| d.flags.iter().any(|f| f == "updatable")) {
+    if !devices
+        .devices
+        .iter()
+        .any(|d| d.flags.iter().any(|f| f == "updatable"))
+    {
         return Ok(None);
     }
     let remotes: Remotes = json("get-remotes").await.ok_or("fwupd didn't answer")??;

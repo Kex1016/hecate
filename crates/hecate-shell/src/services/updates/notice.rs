@@ -63,7 +63,10 @@ async fn ask(conn: &Connection, name: &str, summary: &str, body: &str) -> zbus::
     let actions: &[&str] = &["show", "show them", "later", "later"];
     let hints: HashMap<&str, Value<'_>> = HashMap::new();
     let id: u32 = proxy
-        .call("Notify", &("updates", 0u32, "", summary, body, actions, hints, -1i32))
+        .call(
+            "Notify",
+            &("updates", 0u32, "", summary, body, actions, hints, -1i32),
+        )
         .await?;
     while let Some(signal) = signals.next().await {
         let member = signal.header().member().map(|m| m.to_string());

@@ -356,7 +356,9 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
     for (key, value) in new.flags.difference(&old.flags) {
         // `all` already covered every single device
         let covered = key == "devices" && old.flags.contains(&("devices".into(), "all".into()))
-            || key == "sockets" && value == "fallback-x11" && old.flags.contains(&(key.clone(), "x11".into()));
+            || key == "sockets"
+                && value == "fallback-x11"
+                && old.flags.contains(&(key.clone(), "x11".into()));
         if !covered {
             more.push(Ask {
                 what: flag_words(key, value),
@@ -370,7 +372,10 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
         // `home` covers paths in the home folder, `host` everything
         let under_home = path.starts_with("xdg-") && !path.starts_with("xdg-run") || path.starts_with("~/");
         let covered = had.is_some_and(|h| h >= level)
-            || old.files.get("host").is_some_and(|&h| h >= level && !path.starts_with("xdg-run"))
+            || old
+                .files
+                .get("host")
+                .is_some_and(|&h| h >= level && !path.starts_with("xdg-run"))
             || under_home && old.files.get("home").is_some_and(|&h| h >= level);
         if covered {
             continue;
@@ -402,7 +407,11 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
                 2 => "talk to",
                 _ => "answer as",
             };
-            let which = if bus.starts_with("System") { "the system service " } else { "" };
+            let which = if bus.starts_with("System") {
+                "the system service "
+            } else {
+                ""
+            };
             format!("{verb} {which}{name}")
         };
         more.push(Ask { what, before: None });
@@ -438,7 +447,8 @@ pub fn progress(line: &str) -> Option<f32> {
 pub fn speed(line: &str) -> Option<String> {
     let line = line.replace('\u{a0}', " ");
     let after = line.rsplit_once('%')?.1.trim();
-    (after.contains("/s") && !after.starts_with("0 ")).then(|| after.split_whitespace().collect::<Vec<_>>().join(" "))
+    (after.contains("/s") && !after.starts_with("0 "))
+        .then(|| after.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Why an update failed, in a person's words, and whether it was the disk.
@@ -450,8 +460,18 @@ pub fn failure(lines: &[String]) -> (String, bool) {
     let why = lines
         .iter()
         .rev()
-        .find_map(|l| l.trim().strip_prefix("error:").or_else(|| l.trim().strip_prefix("Error:")))
-        .or_else(|| lines.iter().rev().map(String::as_str).find(|l| !l.trim().is_empty()))
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("error:")
+                .or_else(|| l.trim().strip_prefix("Error:"))
+        })
+        .or_else(|| {
+            lines
+                .iter()
+                .rev()
+                .map(String::as_str)
+                .find(|l| !l.trim().is_empty())
+        })
         .unwrap_or("flatpak gave no reason");
     (why.trim().to_owned(), false)
 }
@@ -460,9 +480,15 @@ pub fn failure(lines: &[String]) -> (String, bool) {
 fn check_error(origin: &str, out: &Output) -> String {
     let text = out.stderr.to_lowercase();
     let remote = if origin.is_empty() { "the remote" } else { origin };
-    if ["could not connect", "resolve host", "resolving", "timed out", "while fetching"]
-        .iter()
-        .any(|w| text.contains(w))
+    if [
+        "could not connect",
+        "resolve host",
+        "resolving",
+        "timed out",
+        "while fetching",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
     {
         return format!("{remote} didn't answer");
     }
@@ -569,11 +595,20 @@ fn component_notes(component: &str) -> Notes {
     let mut blocks = Vec::new();
     let mut rest = text;
     while blocks.len() < NOTE_LINES {
-        let Some(end) = [rest.find("</p>"), rest.find("</li>")].into_iter().flatten().min() else {
+        let Some(end) = [rest.find("</p>"), rest.find("</li>")]
+            .into_iter()
+            .flatten()
+            .min()
+        else {
             break;
         };
         let block = &rest[..end];
-        let open = block.rfind("<p>").map(|i| i + 3).into_iter().chain(block.rfind("<li>").map(|i| i + 4)).max();
+        let open = block
+            .rfind("<p>")
+            .map(|i| i + 3)
+            .into_iter()
+            .chain(block.rfind("<li>").map(|i| i + 4))
+            .max();
         let line = clean(&strip_tags(&block[open.unwrap_or(0)..]));
         if !line.is_empty() {
             blocks.push(line);
@@ -646,8 +681,12 @@ fn catalogue_path(app: &App) -> Option<PathBuf> {
     let arch = app.reference.split('/').nth(2)?;
     // names from flatpak itself, but they become a path: no separators, no dot-dot
     let plain = |s: &str| !s.is_empty() && !s.contains('/') && s != "..";
-    (plain(&app.origin) && plain(arch))
-        .then(|| base.join("appstream").join(&app.origin).join(arch).join("active/appstream.xml"))
+    (plain(&app.origin) && plain(arch)).then(|| {
+        base.join("appstream")
+            .join(&app.origin)
+            .join(arch)
+            .join("active/appstream.xml")
+    })
 }
 
 /// The catalogue's notes for `app`, if it has any.
@@ -688,7 +727,15 @@ async fn installed() -> Option<Vec<Listed>> {
 /// The full commit a remote holds for `app`, and the new version's metadata.
 pub async fn remote_metadata(app: &App) -> Option<(String, String)> {
     let out = flatpak(
-        &["remote-info", app.inst.flag(), "-r", "-c", "-m", &app.origin, &app.reference],
+        &[
+            "remote-info",
+            app.inst.flag(),
+            "-r",
+            "-c",
+            "-m",
+            &app.origin,
+            &app.reference,
+        ],
         REMOTE,
     )
     .await?;
@@ -745,10 +792,17 @@ pub async fn check() -> Result<Option<Report>, String> {
     }
     let mut report = Report {
         apps: Vec::new(),
-        installed: listed.iter().filter(|l| !l.options.starts_with("runtime")).count(),
+        installed: listed
+            .iter()
+            .filter(|l| !l.options.starts_with("runtime"))
+            .count(),
     };
     for inst in [Inst::User, Inst::System] {
-        let Some(origin) = listed.iter().find(|l| inst_of(l) == Some(inst)).map(|l| l.origin.clone()) else {
+        let Some(origin) = listed
+            .iter()
+            .find(|l| inst_of(l) == Some(inst))
+            .map(|l| l.origin.clone())
+        else {
             continue;
         };
         // version numbers and release notes come from the catalogue; a stale one still lists
@@ -814,10 +868,11 @@ pub async fn unused() -> Vec<Unused> {
         #[serde(default)]
         size: String,
     }
-    let sizes: Vec<Sized> = match flatpak(&["list", "--all", "-j", "--columns=ref,installation,size"], QUICK).await {
-        Some(o) if o.ok => json_list(&o.stdout).unwrap_or_default(),
-        _ => return Vec::new(),
-    };
+    let sizes: Vec<Sized> =
+        match flatpak(&["list", "--all", "-j", "--columns=ref,installation,size"], QUICK).await {
+            Some(o) if o.ok => json_list(&o.stdout).unwrap_or_default(),
+            _ => return Vec::new(),
+        };
     let mut found = Vec::new();
     for (inst, name) in [(Inst::User, "user"), (Inst::System, "system")] {
         if !sizes.iter().any(|s| s.installation == name) {
@@ -834,7 +889,12 @@ pub async fn unused() -> Vec<Unused> {
                     s.installation == name && r.next() == Some(&id) && r.nth(1) == Some(&branch)
                 })
                 .map_or(0, |s| parse_size(&s.size));
-            found.push(Unused { id, branch, inst, size });
+            found.push(Unused {
+                id,
+                branch,
+                inst,
+                size,
+            });
         }
     }
     found

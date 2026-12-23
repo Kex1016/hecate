@@ -259,7 +259,11 @@ impl AppsJob {
             (0, 0) => said.push("Nothing was updated.".into()),
             (a, 0) => said.push(format!("{} updated.", count(a, "app"))),
             (0, r) => said.push(format!("{} updated.", count(r, "runtime"))),
-            (a, r) => said.push(format!("{} and {} updated.", count(a, "app"), count(r, "runtime"))),
+            (a, r) => said.push(format!(
+                "{} and {} updated.",
+                count(a, "app"),
+                count(r, "runtime")
+            )),
         }
         for i in &self.items {
             match &i.state {
@@ -326,7 +330,10 @@ impl FwJob {
                 .iter()
                 .rev()
                 .find(|l| !l.trim().is_empty())
-                .map_or_else(|| format!("fwupd failed (exit code {code})"), |l| l.trim().to_owned()))
+                .map_or_else(
+                    || format!("fwupd failed (exit code {code})"),
+                    |l| l.trim().to_owned(),
+                ))
         });
     }
 
