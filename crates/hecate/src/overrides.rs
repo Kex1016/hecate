@@ -46,13 +46,21 @@ impl State {
         Ok(config)
     }
 
+    /// Put checked overrides in force and tell the event streams, as a reload of the file does:
+    /// whoever reads a value that can change at runtime (Game Mode's `animations.enable`) then
+    /// needs no poll.
+    fn apply_overrides(&mut self, overrides: Vec<(String, Value)>, config: crate::config::Config) {
+        self.hecate.overrides = overrides;
+        self.apply_config(config);
+        self.ipc_broadcast_event(ipc::Event::ConfigReloaded { failed: false });
+    }
+
     pub fn set_override(&mut self, path: &str, value: Value) -> Result<(), String> {
         let mut overrides = self.hecate.overrides.clone();
         overrides.retain(|(p, _)| p != path);
         overrides.push((path.to_string(), value));
         let config = self.config_with_overrides(&overrides)?;
-        self.hecate.overrides = overrides;
-        self.apply_config(config);
+        self.apply_overrides(overrides, config);
         Ok(())
     }
 
@@ -65,8 +73,7 @@ impl State {
         }
         let config = self.config_with_overrides(&overrides)?;
         if !dry_run {
-            self.hecate.overrides = overrides;
-            self.apply_config(config);
+            self.apply_overrides(overrides, config);
         }
         Ok(())
     }
@@ -84,8 +91,7 @@ impl State {
             }
         }
         let config = self.config_with_overrides(&overrides)?;
-        self.hecate.overrides = overrides;
-        self.apply_config(config);
+        self.apply_overrides(overrides, config);
         Ok(())
     }
 
