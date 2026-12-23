@@ -75,11 +75,7 @@ impl MimeApps {
         self.files
             .iter()
             .filter(|f| f.path.file_name().is_some_and(|n| n == WRITE_FILE))
-            .any(|f| {
-                types
-                    .iter()
-                    .any(|m| f.defaults(m).iter().any(|id| installed(id)))
-            })
+            .any(|f| types.iter().any(|m| f.defaults(m).iter().any(|id| installed(id))))
     }
 
     /// The ids that may open `mime`, tiers merged: defaults, added associations, declared types

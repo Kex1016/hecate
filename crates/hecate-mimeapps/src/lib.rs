@@ -97,9 +97,7 @@ fn dir_from(env: &dyn Fn(&str) -> Option<OsString>, key: &str) -> Option<PathBuf
 }
 
 fn dirs_from(env: &dyn Fn(&str) -> Option<OsString>, key: &str, unset: &str) -> Vec<PathBuf> {
-    let value = env(key)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| unset.into());
+    let value = env(key).filter(|v| !v.is_empty()).unwrap_or_else(|| unset.into());
     std::env::split_paths(&value)
         .filter(|p| p.is_absolute())
         .collect()
@@ -304,15 +302,8 @@ impl Writer {
         &self.path
     }
 
-    /// Where a write goes: through a link to the file behind it, never over a link into the
-    /// store (Home Manager would refuse to activate over the file left there).
     fn target(&self) -> Result<PathBuf, WriteError> {
-        let target = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
-        let store = std::fs::canonicalize(&self.store).unwrap_or_else(|_| self.store.clone());
-        if target.starts_with(&store) {
-            return Err(WriteError::Managed(self.path.clone()));
-        }
-        Ok(target)
+        write_target(&self.path, &self.store)
     }
 
     /// Whether the Nix config owns the file, so that nothing can be written to it.
@@ -321,7 +312,10 @@ impl Writer {
     }
 
     /// Reads the file, lets `change` edit it and writes it back, once.
-    pub fn edit(&self, change: impl FnOnce(&mut Choices) -> Result<(), WriteError>) -> Result<(), WriteError> {
+    pub fn edit(
+        &self,
+        change: impl FnOnce(&mut Choices) -> Result<(), WriteError>,
+    ) -> Result<(), WriteError> {
         let target = self.target()?;
         let io = |source| WriteError::Io {
             path: self.path.clone(),
@@ -353,9 +347,24 @@ impl Writer {
     }
 }
 
+/// Whether `path` is, or leads to, a file in `store`.
+pub fn in_store(path: &Path, store: &Path) -> bool {
+    let store = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
+    std::fs::canonicalize(path).is_ok_and(|p| p.starts_with(store))
+}
+
+/// Where a write to `path` goes: through a link to the file behind it, never over a link into
+/// the store (Home Manager would refuse to activate over the file left there).
+pub fn write_target(path: &Path, store: &Path) -> Result<PathBuf, WriteError> {
+    if in_store(path, store) {
+        return Err(WriteError::Managed(path.to_path_buf()));
+    }
+    Ok(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
 /// Writes a temporary file beside `path` and renames it over, so a reader sees the old file or
 /// the new one.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

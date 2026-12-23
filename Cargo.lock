@@ -3839,6 +3839,7 @@ dependencies = [
  "hecate-ipc",
  "hecate-lens",
  "hecate-memento-model",
+ "hecate-mimeapps",
  "hecate-preview",
  "hecate-sysinfo",
  "hecate-wisp",
