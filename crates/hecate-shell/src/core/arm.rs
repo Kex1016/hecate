@@ -5,12 +5,16 @@
 //! holds an [`Arm`]: answering keys and buttons do nothing for [`DELAY`] after the dialog is
 //! shown, and a key that was pressed before then (or is held) never answers until it has been
 //! released. Keys that only move or cancel stay live.
+//!
+//! With slow keys on, a press reaches the dialog that much after the finger went down, so the
+//! delay is longer by as much: a key that went down for the question before doesn't answer.
 
 //!
 //! The toolkit can't be asked whether a press is a repeat: `exwlshellev` sends the repeats of a
 //! held key as fresh presses. A key that is down and hasn't been released is a repeat, whatever
 //! the event says ([`Held`]).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub use haiiro_iced::held::Held;
@@ -18,6 +22,14 @@ use haiiro_iced::iced::keyboard::key::Physical;
 
 /// How long a new dialog ignores answers.
 pub const DELAY: Duration = Duration::from_millis(500);
+
+/// How long a key is held before hecate hands it on, in milliseconds.
+static SLOW_KEYS: AtomicU32 = AtomicU32::new(0);
+
+/// hecate says how slow its slow keys are now.
+pub fn set_slow_keys(ms: u32) {
+    SLOW_KEYS.store(ms, Ordering::Relaxed);
+}
 
 #[derive(Debug, Default)]
 pub struct Arm {
@@ -34,7 +46,12 @@ impl Arm {
 
     /// The delay has passed.
     pub fn ready(&self) -> bool {
-        self.since.is_some_and(|t| t.elapsed() >= DELAY)
+        self.ready_with(SLOW_KEYS.load(Ordering::Relaxed))
+    }
+
+    fn ready_with(&self, slow_keys: u32) -> bool {
+        let delay = DELAY + Duration::from_millis(slow_keys.into());
+        self.since.is_some_and(|t| t.elapsed() >= delay)
     }
 
     /// May a button's press answer? A focused button also takes Enter and Space, so not while
@@ -83,6 +100,18 @@ mod tests {
         assert!(!a.press(&y, true), "a repeat nobody saw go down");
         a.release(&y);
         assert!(a.press(&y, false));
+    }
+
+    /// A slow key that went down for the question before arrives after this one's 500 ms.
+    #[test]
+    fn slow_keys_make_the_wait_longer() {
+        let mut a = Arm::default();
+        a.start();
+        a.backdate();
+        assert!(a.ready_with(0));
+        assert!(!a.ready_with(1000));
+        a.since = a.since.map(|t| t - Duration::from_millis(1000));
+        assert!(a.ready_with(1000));
     }
 
     /// The toolkit's own repeats say `repeat: false`.

@@ -130,6 +130,8 @@ pub struct Setting {
     pub name: String,
     /// The name in colours (an account's kind), when it has them.
     pub name_segs: Vec<(String, Ink)>,
+    /// Key binds that do the same, drawn before the control.
+    pub keys: Vec<String>,
     /// Where the value comes from, drawn after the name.
     pub mark: Option<Mark>,
     /// What `x` on the row does, to take the change back: an [`Op::Slot`] of the row's page.
@@ -156,6 +158,7 @@ impl Setting {
             id,
             name: name.to_owned(),
             name_segs: Vec::new(),
+            keys: Vec::new(),
             mark: None,
             reset: None,
             option: None,
@@ -539,7 +542,7 @@ impl Settings {
         format!("About {rate} at {w}×{h} @ {}.", o.fps)
     }
 
-    fn column(&self, items: &[Item]) -> Column {
+    pub(super) fn column(&self, items: &[Item]) -> Column {
         let mut out = Column::new();
         let mut skip = false;
         for (index, item) in items.iter().enumerate() {

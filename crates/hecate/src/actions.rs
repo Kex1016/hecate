@@ -337,6 +337,9 @@ impl State {
             Action::MoveCursor(p) => self.warp_pointer((p.x, p.y).into()),
 
             Action::SwitchKeyboardLayout(r) => self.switch_layout(r),
+            a @ (Action::ToggleZoom | Action::ZoomIn | Action::ZoomOut | Action::ZoomTo(_)) => {
+                self.zoom_action(&a);
+            }
             Action::SetCursorTheme(t) => {
                 self.hecate.config.cursor.theme = t.name.clone();
                 self.hecate.config.cursor.size = t.size;
@@ -501,6 +504,14 @@ impl State {
         {
             let c = &self.hecate.config.cursor;
             self.hecate.cursor_manager = crate::cursor::CursorManager::new(&c.theme, c.size);
+        }
+        if old.cursor != self.hecate.config.cursor {
+            self.pointer_hiding_changed();
+        }
+        if old.accessibility != self.hecate.config.accessibility {
+            let new = self.hecate.config.accessibility.clone();
+            self.hecate.zoom.configure(&old.accessibility, &new);
+            self.a11y_let_go();
         }
         self.hecate.wm.anim = self.hecate.config.animations.clone();
         self.hecate

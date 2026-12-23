@@ -2,6 +2,7 @@
 //!
 //! See `docs/config.md` for the user-facing description.
 
+pub mod accessibility;
 pub mod action;
 pub mod binds;
 pub mod defaults;
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use accessibility::Accessibility;
 pub use action::MaybeAction;
 pub use binds::{Bind, BindValue, MouseBind};
 pub use load::{Loaded, load, load_file};
@@ -50,6 +52,7 @@ pub struct Config {
     pub animations: Animations,
     pub overview: OverviewConfig,
     pub keyboard: Keyboard,
+    pub accessibility: Accessibility,
     pub cursor: Cursor,
     pub gestures: Gestures,
     /// libinput settings per device: `"*"`, `"type:touchpad"`, `"type:pointer"`, `"type:touch"`,
@@ -99,6 +102,7 @@ impl Default for Config {
             animations: Animations::default(),
             overview: OverviewConfig::default(),
             keyboard: Keyboard::default(),
+            accessibility: Accessibility::default(),
             cursor: Cursor::default(),
             gestures: Gestures::default(),
             input: BTreeMap::new(),
@@ -1110,8 +1114,10 @@ impl Default for Keyboard {
 pub struct Cursor {
     pub theme: String,
     pub size: u32,
-    /// Hide the cursor after this many milliseconds without movement.
+    /// Hide the pointer once it has not been used for this many milliseconds, until it is.
     pub hide_after_ms: Option<u32>,
+    /// Hide the pointer while typing, until it is used again.
+    pub hide_while_typing: bool,
 }
 
 impl Default for Cursor {
@@ -1120,6 +1126,7 @@ impl Default for Cursor {
             theme: "default".into(),
             size: 24,
             hide_after_ms: None,
+            hide_while_typing: false,
         }
     }
 }
