@@ -88,7 +88,7 @@ impl Tab {
                 Ok(e) => {
                     // what the text is, in the bytes a save would write: a file the editor
                     // reads differently than it writes just isn't recognised (the old check)
-                    let disk = OnDisk::read(path);
+                    let disk = e.document().file_meta().map(OnDisk::of);
                     let disk = match disk {
                         Some(d) if d.size <= save::HASH_MAX => match e.document().to_bytes() {
                             Ok(b) => Some(d.with_text(&b)),

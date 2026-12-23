@@ -7,6 +7,12 @@ use super::*;
 use crate::services::hub::Handle;
 use crate::services::testing;
 
+fn secret(text: &str) -> Secret {
+    let mut s = Secret::new();
+    s.push_str(text);
+    s
+}
+
 #[test]
 fn parses_the_helper() {
     assert_eq!(
@@ -158,7 +164,7 @@ async fn authenticates_through_the_helper() {
     );
     assert_eq!(r.info.as_deref(), Some("Hello there"));
     let serial = r.serial;
-    h.send(Command::Submit("wrong".into()));
+    h.send(Command::Submit(secret("wrong")));
     let s = h
         .wait_for(Duration::from_secs(5), |s| {
             s.request
@@ -176,7 +182,7 @@ async fn authenticates_through_the_helper() {
     h.wait_for(Duration::from_secs(5), |s| s.queued == 1)
         .await
         .expect("queued");
-    h.send(Command::Submit("hunter2".into()));
+    h.send(Command::Submit(secret("hunter2")));
     first.await.unwrap().expect("authenticated");
 
     // The second: cancelled by the user.

@@ -37,14 +37,17 @@ pub enum Denied {
 }
 
 /// Whether the bus connection `sender` (a unique name) may do `action`. Polkit finds out who
-/// that is from the bus itself, so the caller can't claim to be someone else.
-pub async fn check(conn: &zbus::Connection, sender: &str, action: &str) -> Result<(), Denied> {
+/// that is from the bus itself, so the caller can't claim to be someone else. `message` says what
+/// exactly it is for ([`crate::message`]); it takes the place of the action's own words in the
+/// prompt (`polkit.message`, honoured because the helper is the mechanism).
+pub async fn check(conn: &zbus::Connection, sender: &str, action: &str, message: &str) -> Result<(), Denied> {
     let proxy = AuthorityProxy::new(conn)
         .await
         .map_err(|e| Denied::Unavailable(e.to_string()))?;
     let subject = ("system-bus-name", HashMap::from([("name", Value::from(sender))]));
+    let details = HashMap::from([("polkit.message", message)]);
     match proxy
-        .check_authorization(&subject, action, HashMap::new(), ALLOW_USER_INTERACTION, "")
+        .check_authorization(&subject, action, details, ALLOW_USER_INTERACTION, "")
         .await
     {
         Ok((true, _, _)) => Ok(()),

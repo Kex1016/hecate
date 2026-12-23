@@ -40,18 +40,22 @@ use crate::panels::bar::fmt::{Now, qt_format};
 use crate::panels::common;
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
-use view::KeyPress;
+use view::{KeyPress, LastKey};
 
 /// Seconds after the last keystroke before the field clears (`passwordClearTimer`).
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10);
 /// Fingerprint attempts in a row that fail before it stops retrying (a reader that is gone
 /// would otherwise retry forever).
 pub const FINGER_TRIES: u32 = 5;
+/// How long after hecate refused to give back the lock of a shell that died before it is asked
+/// again: doubling from the first to the most, for as long as another locker holds it.
+const RELOCK_FIRST: Duration = Duration::from_secs(1);
+const RELOCK_MOST: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(KeyPress),
-    /// A key let go (the greeter tells a held key from a new press by it).
+    /// A key let go: what tells a held key from a new press ([`LastKey`]).
     KeyUp(Key),
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
@@ -69,6 +73,8 @@ pub enum Message {
     Power(Arc<upower::State>),
     Notes(Arc<notifications::State>),
     Logind(sleep::Sleep),
+    /// Ask again for the lock of a shell that died while locked.
+    Relock,
     /// Retry the fingerprint after a failure.
     FingerRetry(u64),
     /// A user chip was clicked (the greeter's; the lock shows none).
@@ -98,6 +104,7 @@ pub struct Lock {
     finger_backend: Option<Arc<dyn Backend>>,
     finger: Finger,
     ctrl: bool,
+    down: LastKey,
     clear_generation: u64,
     now: Now,
     /// When the lock came up, in minutes since the epoch.
@@ -111,6 +118,9 @@ pub struct Lock {
     /// Where "the session is locked" is kept across a crash.
     flag: PathBuf,
     started: bool,
+    /// Taking back the lock of a shell that died while locked, and how often hecate said no
+    /// (another locker took over meanwhile). `None`: not doing that.
+    relock: Option<u32>,
 }
 
 impl Default for Lock {
@@ -133,6 +143,7 @@ impl Lock {
             finger_backend,
             finger: Finger::default(),
             ctrl: false,
+            down: LastKey::default(),
             clear_generation: 0,
             now: Now::local(),
             locked_at: 0,
@@ -140,10 +151,11 @@ impl Lock {
             power: None,
             notes: None,
             layouts: None,
-            user: common::user(),
+            user: account().unwrap_or_else(uid),
             host: hostname(),
             flag: flag_path(),
             started: false,
+            relock: None,
         }
     }
 
@@ -168,6 +180,8 @@ impl Lock {
         self.now = Now::local();
         self.locked_at = minutes_now();
         self.finger.failures = 0;
+        self.found_account(account());
+        self.down = LastKey::default();
         if let Some(dir) = self.flag.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -177,8 +191,28 @@ impl Lock {
         Task::none()
     }
 
+    /// A lookup that fails (no free descriptor, a directory service that is down) keeps the name
+    /// found before: with the wrong one the right password is refused.
+    fn found_account(&mut self, name: Option<String>) {
+        match name {
+            Some(name) => self.user = name,
+            None => tracing::warn!("lock: the account lookup failed, still {}", self.user),
+        }
+    }
+
+    /// Nothing left to take back: another locker unlocked the session.
+    fn relocked(&mut self, why: &str) {
+        if self.relock.take().is_some() {
+            tracing::info!("lock: {why}, not locking again");
+            let _ = std::fs::remove_file(&self.flag);
+        }
+    }
+
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
+        if !self.down.press(&press) {
+            return Task::none();
+        }
         let effect = match press.key.as_ref() {
             Key::Named(Named::Escape) => {
                 self.auth.clear();
@@ -455,6 +489,19 @@ fn flag_path() -> PathBuf {
     dir.join("hecate-shell").join("locked")
 }
 
+/// The account the lock authenticates: the one this process runs as, by its uid. `$USER` is
+/// whatever the environment says.
+fn account() -> Option<String> {
+    // SAFETY: getuid never fails.
+    crate::services::polkit::user_name(unsafe { libc::getuid() })
+}
+
+/// The uid as a name, when it has none: PAM turns it down.
+fn uid() -> String {
+    // SAFETY: getuid never fails.
+    unsafe { libc::getuid() }.to_string()
+}
+
 fn minutes_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -688,8 +735,22 @@ impl Panel for Lock {
             }
             Message::Logind(sleep::Sleep::LockRequested) => self.activate(ctx),
             Message::Logind(sleep::Sleep::Woke) => Task::none(),
+            Message::Relock => {
+                if self.relock.is_none() || self.want {
+                    return Task::none();
+                }
+                if ctx.compositor.lock_known && !ctx.compositor.session_locked {
+                    self.relocked("the other locker unlocked the session");
+                    return Task::none();
+                }
+                self.activate(ctx)
+            }
             // The greeter's chips; the lock has none.
-            Message::PickUser(_) | Message::PickSession(_) | Message::KeyUp(_) => Task::none(),
+            Message::KeyUp(key) => {
+                self.down.release(&key);
+                Task::none()
+            }
+            Message::PickUser(_) | Message::PickSession(_) => Task::none(),
         }
     }
 
@@ -697,6 +758,7 @@ impl Panel for Lock {
         match event {
             LockEvent::Locked => {
                 self.locked = true;
+                self.relock = None;
                 // Locked before the machine sleeps: let it (an ordinary lock keeps the
                 // inhibitor for the next sleep).
                 sleep::locked();
@@ -710,6 +772,17 @@ impl Panel for Lock {
                 self.answers = None;
                 self.auth.cancel();
                 self.stop_finger();
+                // The session this shell came back to is still locked, by a locker that took
+                // over. If that one goes without unlocking, nobody draws a lock screen: keep
+                // the flag and keep asking.
+                if event == LockEvent::Denied
+                    && let Some(tries) = &mut self.relock
+                {
+                    let wait = RELOCK_FIRST * 2u32.pow((*tries).min(3));
+                    *tries += 1;
+                    return Task::perform(common::sleep(wait.min(RELOCK_MOST)), |_| Message::Relock);
+                }
+                self.relock = None;
                 let _ = std::fs::remove_file(&self.flag);
                 Task::none()
             }
@@ -723,6 +796,7 @@ impl Panel for Lock {
                 // A shell that died while locked left the session locked: lock again.
                 let relock = self.flag.exists();
                 let at_start = ctx.config.lock.launch_on_startup && new_compositor_instance();
+                self.relock = relock.then_some(0);
                 if relock || at_start {
                     tracing::info!(
                         "lock: locking at start ({})",
@@ -738,6 +812,9 @@ impl Panel for Lock {
             }
             Event::Compositor(e) => {
                 match &**e {
+                    hecate_ipc::Event::LockChanged { locked: false } if !self.want => {
+                        self.relocked("the session was unlocked");
+                    }
                     hecate_ipc::Event::KeyboardLayoutsChanged { keyboard_layouts } => {
                         self.layouts = Some(keyboard_layouts.clone());
                     }
