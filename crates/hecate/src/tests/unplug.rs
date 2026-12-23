@@ -7,7 +7,7 @@ use smithay::utils::{Logical, Point, Rectangle};
 
 use super::client::ClientId;
 use super::fixture::Fixture;
-use crate::config::action::{Action, Edge};
+use crate::config::action::{Action, Edge, WorkspaceRef};
 use crate::wm::window::Maximized;
 use crate::wm::{WindowExt, Wm};
 
@@ -260,4 +260,124 @@ fn a_new_workspace_scope_keeps_the_way_home() {
         f.dispatch();
         is_on(&mut f, &w, &b);
     }
+}
+
+/// Every workspace is made anew, and each window is still on its screen, shown there.
+#[test]
+fn a_new_workspace_scope_hides_no_window() {
+    for (before, after) in [(0, 1), (1, 0)] {
+        let (mut f, id, a, b) = setup(SCOPES[before]);
+        for o in [&a, &b] {
+            f.hecate().hecate.wm.focused_output = Some(o.clone());
+            f.hecate()
+                .do_action(Action::Workspace(WorkspaceRef::Index(2)), None);
+        }
+        let left = window(&mut f, id, &a, (100, 100));
+        let right = window(&mut f, id, &b, (500, 200));
+        let minimized = window(&mut f, id, &b, (600, 300));
+        f.hecate().set_minimized(&minimized, true);
+        f.hecate().apply_config(toml::from_str(SCOPES[after]).unwrap());
+        for (w, o) in [(&left, &a), (&right, &b), (&minimized, &b)] {
+            is_on(&mut f, w, o);
+        }
+        for (w, o) in [(&left, &a), (&right, &b)] {
+            assert!(f.hecate().hecate.wm.windows_on_output(o).contains(w), "not shown");
+        }
+    }
+}
+
+/// The scope changes while there is no screen at all.
+#[test]
+fn a_new_workspace_scope_waits_for_a_screen() {
+    for (before, after) in [(0, 1), (1, 0)] {
+        for name in ["headless-2", "headless-3"] {
+            let (mut f, id, a, b) = setup(SCOPES[before]);
+            let on_a = window(&mut f, id, &a, (100, 100));
+            let on_b = window(&mut f, id, &b, (500, 200));
+            f.hecate().set_minimized(&on_b, true);
+            unplug(&mut f, &a);
+            unplug(&mut f, &b);
+            f.hecate().apply_config(toml::from_str(SCOPES[after]).unwrap());
+            f.dispatch();
+            let o = f.add_output(name, (1280, 720));
+            f.dispatch();
+            is_on(&mut f, &on_a, &o);
+            is_on(&mut f, &on_b, &o);
+        }
+    }
+}
+
+/// Fewer workspaces: what was in the others goes to the last one, minimized or not.
+#[test]
+fn fewer_workspaces_keep_minimized_windows_minimized() {
+    let (mut f, id, a, _) = setup("[workspaces]\ncount = 4\n");
+    let w = window(&mut f, id, &a, (100, 100));
+    f.hecate()
+        .do_action(Action::MoveToWorkspace(WorkspaceRef::Index(4)), Some(w.clone()));
+    f.hecate().set_minimized(&w, true);
+    f.hecate()
+        .apply_config(toml::from_str("[workspaces]\ncount = 2\n").unwrap());
+    is_on(&mut f, &w, &a);
+}
+
+/// A monitor that comes back shows the workspace it showed, and so its windows.
+#[test]
+fn a_screen_that_is_back_shows_its_workspace() {
+    let (mut f, id, _, b) = setup(SCOPES[1]);
+    f.hecate().hecate.wm.focused_output = Some(b.clone());
+    f.hecate()
+        .do_action(Action::Workspace(WorkspaceRef::Index(2)), None);
+    let w = window(&mut f, id, &b, (500, 200));
+    unplug(&mut f, &b);
+    let b = f.add_output("headless-2", (1280, 720));
+    f.dispatch();
+    is_on(&mut f, &w, &b);
+    assert!(
+        f.hecate().hecate.wm.windows_on_output(&b).contains(&w),
+        "not shown"
+    );
+}
+
+/// Sent to another workspace while its monitor is away: that is moved, so it stays.
+#[test]
+fn a_window_sent_to_another_workspace_stays() {
+    let (mut f, id, a, b) = setup(SCOPES[1]);
+    let sent = window(&mut f, id, &b, (500, 200));
+    let left = window(&mut f, id, &b, (500, 200));
+    unplug(&mut f, &b);
+    f.hecate().do_action(
+        Action::MoveToWorkspace(WorkspaceRef::Index(3)),
+        Some(sent.clone()),
+    );
+    let b = f.add_output("headless-2", (1280, 720));
+    f.dispatch();
+    is_on(&mut f, &sent, &a);
+    is_on(&mut f, &left, &b);
+}
+
+/// What fills one screen fills the next when its workspace, or it alone, is sent there.
+#[test]
+fn windows_sent_to_another_screen_fit_it() {
+    let (mut f, id, a, b) = setup(SCOPES[1]);
+    let full = window(&mut f, id, &a, (100, 100));
+    f.hecate().set_fullscreen(&full, true, None);
+    let max = window(&mut f, id, &a, (200, 100));
+    f.hecate().set_maximized(&max, Maximized::Both);
+    let plain = window(&mut f, id, &a, (0, 0));
+    f.hecate().hecate.wm.focused_output = Some(a.clone());
+    let next = || crate::config::action::OutputRef("next".into());
+    f.hecate().do_action(Action::MoveWorkspaceToOutput(next()), None);
+    for w in [&full, &max, &plain] {
+        is_on(&mut f, w, &b);
+    }
+    assert_eq!(rect(&full), Wm::output_geometry(&b));
+    let corner = rect(&plain).loc - Wm::output_geometry(&b).loc;
+    assert_eq!(corner, (0, 0).into(), "the same spot there");
+
+    let alone = window(&mut f, id, &a, (0, 0));
+    f.hecate()
+        .do_action(Action::MoveToOutput(next()), Some(alone.clone()));
+    is_on(&mut f, &alone, &b);
+    let corner = rect(&alone).loc - Wm::output_geometry(&b).loc;
+    assert_eq!(corner, (0, 0).into(), "the same spot there");
 }

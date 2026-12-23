@@ -27,13 +27,34 @@ pub struct Stranded {
 }
 
 impl Wm {
+    /// A window that waits for its monitor where it is now.
+    pub(super) fn away(&self, window: Window, home: Home) -> Away {
+        let (put, workspace) = {
+            let d = window.data();
+            (d.loc, (self.generation, d.workspace))
+        };
+        Away {
+            window,
+            home,
+            put,
+            workspace,
+        }
+    }
+
     /// Whether a window waiting for its monitor is still where it was put. One that fills its
     /// output, or a part of it, follows that around: the bar may have come or gone.
     pub(super) fn is_where_put(&self, a: &Away) -> bool {
-        let (loc, fitted) = {
+        let (loc, fitted, workspace) = {
             let d = a.window.data();
-            (d.loc, is_fitted(&d))
+            (d.loc, is_fitted(&d), d.workspace)
         };
+        // Global workspaces are on every output, so a window goes home in the one it is in.
+        if self.scope == WorkspaceScope::PerOutput
+            && a.workspace.0 == self.generation
+            && a.workspace.1 != workspace
+        {
+            return false;
+        }
         loc == a.put
             || fitted
                 && a.home.fitted
@@ -148,9 +169,8 @@ impl State {
             }
             self.refit_window(&window, &target);
             if let Some(home) = home {
-                let put = window.data().loc;
-                let away = &mut self.hecate.virtual_outputs.away;
-                away.push(Away { window, home, put });
+                let away = self.hecate.wm.away(window, home);
+                self.hecate.virtual_outputs.away.push(away);
             }
         }
         self.hecate.wm.fixup_all_groups();

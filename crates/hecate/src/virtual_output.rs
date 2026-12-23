@@ -77,8 +77,10 @@ pub struct Parked {
 pub struct Away {
     pub window: Window,
     pub home: Home,
-    /// Where it was put; moved since means the user placed it, and it stays.
+    /// Where it was put, and in which workspace (`Wm::generation` and its id); moved since means
+    /// the user placed it, and it stays.
     pub put: Point<i32, Logical>,
+    pub workspace: (u32, u64),
 }
 
 impl VirtualOutputs {

@@ -16,7 +16,7 @@ use super::window::{Maximized, WindowData};
 use super::{WindowExt, Wm};
 use crate::config::{Config, WorkspaceKind, WorkspaceScope};
 use crate::state::{Hecate, State};
-use crate::virtual_output::{Away, Home, Parked, Takeover, is_virtual};
+use crate::virtual_output::{Home, Parked, Takeover, is_virtual};
 
 /// Its rect comes from the output (maximized, fullscreen, snapped), not from the user.
 pub(super) fn is_fitted(d: &WindowData) -> bool {
@@ -556,10 +556,7 @@ impl State {
         self.hecate
             .virtual_outputs
             .away
-            .extend(away.into_iter().map(|(window, home)| {
-                let put = window.data().loc;
-                Away { window, home, put }
-            }));
+            .extend(away.into_iter().map(|(w, home)| self.hecate.wm.away(w, home)));
         self.hecate.update_pointer_bars();
         let wm = &self.hecate.wm;
         // The pointer goes back to the same spot of its output, wherever that is now.

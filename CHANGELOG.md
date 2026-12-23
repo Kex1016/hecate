@@ -12,6 +12,9 @@
   its screen is back, unless you moved it meanwhile. With `global` workspaces it used to stay where
   no screen shows it; with `per_output` ones minimized windows came up and full-screen ones kept the
   old size.
+- Changing `workspaces.scope` keeps every window on its screen and minimized ones minimized. With
+  `per_output` workspaces a screen that comes back shows the workspace it showed, and windows sent to
+  another screen fit it and keep their spot.
 - A notification that updates its progress no longer counts as unread again, and pictures of
   notifications that are gone are deleted.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share

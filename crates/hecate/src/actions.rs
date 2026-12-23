@@ -285,6 +285,7 @@ impl State {
                 let target = self.hecate.wm.active_workspace_id(&to);
                 for w in windows {
                     self.hecate.wm.move_window_to_workspace(&w, target);
+                    self.refit_window(&w, &to);
                 }
                 self.hecate.wm.focused_output = Some(to);
                 self.focus_topmost();
@@ -322,9 +323,11 @@ impl State {
                 if let Some(to) = self.hecate.wm.resolve_output(&from, &r.0) {
                     let target_ws = self.hecate.wm.active_workspace_id(&to);
                     if self.hecate.wm.scope == crate::config::WorkspaceScope::PerOutput {
+                        // Takes it to the same spot on that output as well.
                         self.hecate.wm.move_window_to_workspace(&w, target_ws);
+                    } else {
+                        self.hecate.wm.translate_between_outputs(&w, &from, &to);
                     }
-                    self.hecate.wm.translate_between_outputs(&w, &from, &to);
                     self.hecate.wm.focused_output = Some(to.clone());
                     self.on_usable_area_changed(&to);
                     self.focus_window(&w);
