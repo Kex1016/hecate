@@ -347,7 +347,7 @@ impl State {
             && !smithay::utils::IsAlive::alive(&focus)
         {
             let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-            keyboard.set_focus(self, None, serial);
+            self.set_keyboard_focus(None, serial);
             self.focus_topmost();
         }
         self.keep_lock_focus();

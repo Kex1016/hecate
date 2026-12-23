@@ -7,6 +7,7 @@ mod animations;
 mod blobs;
 mod blur;
 mod client;
+mod client_death;
 mod decorations;
 mod ext_workspace;
 mod fixture;
