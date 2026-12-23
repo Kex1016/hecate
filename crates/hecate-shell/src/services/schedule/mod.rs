@@ -28,6 +28,7 @@ use crate::config::schema::section;
 use crate::panels::widgets::time::{Local, Ms, now_ms};
 use crate::services::apple::calendars::{self, Calendars};
 use crate::services::hub::{Handle, Io, Publisher, Service, bus};
+use crate::services::idle;
 use crate::services::notifications::rules::{self, Rules};
 use crate::services::notifications::{self, Notifications};
 
@@ -475,6 +476,7 @@ impl Loop {
         }
 
         let m = &self.engine.memory;
+        idle::hold(idle::Source::Alarm, !m.ringing.is_empty() || !m.snoozed.is_empty());
         self.state.set(State {
             ready: true,
             alarms: self.engine.alarms.clone(),
@@ -561,6 +563,13 @@ fn open_day(at: Ms) {
     crate::services::hub::runtime().spawn_blocking(|| {
         crate::ipc::client::msg(crate::ipc::Call::new("quickPanel", "tab", &["calendar"]))
     });
+}
+
+impl Drop for Loop {
+    /// Switched off, it keeps nothing awake.
+    fn drop(&mut self) {
+        idle::hold(idle::Source::Alarm, false);
+    }
 }
 
 /// The service's loop, apart from where its parts come from.

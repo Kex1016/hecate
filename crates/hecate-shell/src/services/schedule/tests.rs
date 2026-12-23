@@ -8,6 +8,7 @@ use super::engine::{Engine, Late, Memory, Out};
 use super::reminders::{Lead, Reminder, clean, markup_safe};
 use super::*;
 use crate::panels::widgets::time::{DAY, HOUR, Local};
+use crate::services::idle::{Source, holding};
 use crate::services::apple::calendars::Event;
 
 const MIN: Ms = 60_000;
@@ -651,11 +652,19 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
         }
     };
     wait(&mut rx, |s| s.ringing.len() == 1).await;
+    // the computer must not go to sleep over it, nor over its snooze
+    assert!(holding(Source::Alarm));
+    assert!(load::<Memory>(&paths.memory).rang.contains_key(&1));
+    commands.send(Command::Snooze(1)).unwrap();
+    wait(&mut rx, |s| s.snoozed.len() == 1).await;
+    assert!(holding(Source::Alarm));
     commands.send(Command::Stop(1)).unwrap();
+    commands.send(Command::Toggle(1)).unwrap();
+    wait(&mut rx, |s| s.snoozed.is_empty()).await;
+    assert!(!holding(Source::Alarm));
     wait(&mut rx, |s| s.ready && s.ringing.is_empty()).await;
     let memory: Memory = load(&paths.memory);
-    assert!(memory.ringing.is_empty());
-    assert!(memory.rang.contains_key(&1));
+    assert!(memory.ringing.is_empty() && memory.snoozed.is_empty());
     drop(commands);
     tokio::time::timeout(Duration::from_secs(20), task)
         .await
