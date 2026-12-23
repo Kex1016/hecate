@@ -200,7 +200,7 @@ impl Slot for State {
         vec![left, self.add_column(data)]
     }
 
-    fn used(&mut self, _settings: &mut Settings, key: &str, what: Use, _ctx: &Ctx) -> Task<Msg> {
+    fn used(&mut self, settings: &mut Settings, key: &str, what: Use, _ctx: &Ctx) -> Task<Msg> {
         if key == FIND {
             if let Use::Text(query) = what {
                 self.query = query;
@@ -234,7 +234,25 @@ impl Slot for State {
             return Task::none();
         };
         self.failed = written.err().map(|e| (id.to_owned(), e.to_string()));
+        let at = data.items.iter().position(|i| i.id == id);
         data.items = logic::list(&data.env);
+        // a row that was added or taken away: keep the cursor on the list, on a row's first
+        // button, so that a second Enter can't remove the next one
+        let listed = data.items.iter().any(|i| i.id == id);
+        let added = at.is_none() && listed;
+        if added || (at.is_some() && !listed) {
+            let near = if added {
+                Some(id)
+            } else {
+                let i = at.unwrap_or_default().min(data.items.len().saturating_sub(1));
+                data.items.get(i).map(|i| i.id.as_str())
+            };
+            settings.cursor = match near {
+                Some(id) => format!("own:startup:{ITEM}{id}"),
+                None => format!("own:startup:{FIND}"),
+            };
+            settings.sub = 0;
+        }
         Task::none()
     }
 

@@ -46,11 +46,14 @@ fn row(state: &State, name: &str) -> Setting {
     rows(state).into_iter().find(|s| s.name == name).unwrap()
 }
 
-fn use_row(state: &mut State, op: &Op, what: Use) {
+/// Uses a row, and says where the cursor is left.
+fn use_row(state: &mut State, op: &Op, what: Use) -> String {
     let Op::Slot(key) = op else {
         panic!("not the page's row")
     };
-    let _ = state.used(&mut Settings::default(), key, what, &ctx());
+    let mut settings = Settings::default();
+    let _ = state.used(&mut settings, key, what, &ctx());
+    settings.cursor
 }
 
 fn on(s: &Setting) -> bool {
@@ -87,7 +90,8 @@ fn an_app_is_found_added_and_removed() {
     let find = row(&state, "find an app");
     use_row(&mut state, &find.op, Use::Text("not".into()));
     let found = row(&state, "Notes");
-    use_row(&mut state, &found.op, Use::Press(0));
+    let cursor = use_row(&mut state, &found.op, Use::Press(0));
+    assert_eq!(cursor, "own:startup:item:notes.desktop");
 
     let added = row(&state, "Notes");
     assert!(matches!(&added.ctl, Control::Buttons { buttons, .. } if buttons.len() == 2));
@@ -99,7 +103,8 @@ fn an_app_is_found_added_and_removed() {
     use_row(&mut state, &added.op, Use::Press(0));
     let off = row(&state, "Notes");
     assert!(matches!(&off.ctl, Control::Buttons { lead: Some((w, _)), .. } if w == "off"));
-    use_row(&mut state, &off.op, Use::Press(1));
+    let cursor = use_row(&mut state, &off.op, Use::Press(1));
+    assert_eq!(cursor, "own:startup:item:nm.desktop");
     assert!(
         rows(&state)
             .iter()
