@@ -27,6 +27,13 @@ fn named(n: Named, m: Modifiers) -> Message {
     Message::Key(Key::Named(n), m, false, ANY, false)
 }
 
+/// Press a key and let it go.
+fn press(p: &mut Portal, key: Message, c: &Ctx) -> Task<Message> {
+    let t = p.update(key, c);
+    let _ = p.update(Message::KeyUp(ANY), c);
+    t
+}
+
 /// Ask, then pretend the dialog has been up long enough to answer.
 fn ask(p: &mut Portal, id: &str, q: &Value, c: &Ctx) -> Task<Message> {
     let t = p.portal_ask(id, q, c);
@@ -55,13 +62,13 @@ fn access_allows_and_denies() {
     );
     assert_eq!(p.surfaces(&c).len(), 1);
     let _ = p.update(Message::Choice(0, "true".into()), &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/a/1"),
         vec![json!({"response": 0, "choices": [["c", "true"]]})]
     );
     // a second key answers nothing twice
-    let _ = p.update(ch("n"), &c);
+    let _ = press(&mut p, ch("n"), &c);
     assert!(take(&mut p, "/a/1").is_empty());
     // still drawn while it pixelates out
     assert_eq!(p.surfaces(&c).len(), 1);
@@ -69,7 +76,7 @@ fn access_allows_and_denies() {
     assert!(p.surfaces(&c).is_empty());
 
     let _ = ask(&mut p, "/a/2", &json!({"kind": "access", "title": "t"}), &c);
-    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
     assert_eq!(take(&mut p, "/a/2"), vec![json!({"response": 1})]);
 }
 
@@ -84,13 +91,13 @@ fn open_with_picks_by_key() {
             "apps": [{"id": "okular"}, {"id": "scry"}, {"id": "zen"}]}),
         &c,
     );
-    let _ = p.update(ch("j"), &c);
-    let _ = p.update(ch("j"), &c);
-    let _ = p.update(ch("j"), &c);
-    let _ = p.update(ch("k"), &c);
-    let _ = p.update(ch("a"), &c);
+    let _ = press(&mut p, ch("j"), &c);
+    let _ = press(&mut p, ch("j"), &c);
+    let _ = press(&mut p, ch("j"), &c);
+    let _ = press(&mut p, ch("k"), &c);
+    let _ = press(&mut p, ch("a"), &c);
     let _ = p.portal_update("/o/1", &json!({"apps": [{"id": "new"}, {"id": "scry"}]}), &c);
-    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
     assert_eq!(
         take(&mut p, "/o/1"),
         vec![json!({"response": 0, "choice": "scry", "always": true, "activation_token": "tok"})]
@@ -102,8 +109,8 @@ fn open_with_picks_by_key() {
         &json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
         &c,
     );
-    let _ = p.update(ch("2"), &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("2"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert_eq!(take(&mut p, "/o/2")[0]["choice"], "b");
 }
 
@@ -121,15 +128,16 @@ fn shortcuts_take_a_pressed_chord() {
         &c,
     );
     // to the deafen row, listen, press Super+F10
-    let _ = p.update(ch("j"), &c);
-    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    let _ = press(&mut p, ch("j"), &c);
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
     // a lone modifier waits for the key
-    let _ = p.update(named(Named::Super, Modifiers::LOGO), &c);
-    let _ = p.update(named(Named::F10, Modifiers::LOGO), &c);
+    let _ = press(&mut p, named(Named::Super, Modifiers::LOGO), &c);
+    let _ = press(&mut p, named(Named::F10, Modifiers::LOGO), &c);
     // a typing key alone is refused at once, and the row keeps its key
-    let _ = p.update(ch("j"), &c);
-    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
-    let _ = p.update(
+    let _ = press(&mut p, ch("j"), &c);
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
+    let _ = press(
+        &mut p,
         Message::Key(Key::Character("x".into()), Modifiers::SHIFT, false, ANY, false),
         &c,
     );
@@ -148,8 +156,8 @@ fn shortcuts_take_a_pressed_chord() {
         assert!(!s.listening);
     }
     // Del leaves the call unbound; y binds
-    let _ = p.update(named(Named::Delete, Modifiers::empty()), &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, named(Named::Delete, Modifiers::empty()), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/s/1"),
         vec![json!({"response": 0, "shortcuts": [
@@ -169,7 +177,7 @@ fn a_chord_moves_from_the_row_that_had_it() {
         &c,
     );
     let _ = p.update(Message::Listen(1), &c);
-    let _ = p.update(named(Named::F1, Modifiers::CTRL), &c);
+    let _ = press(&mut p, named(Named::F1, Modifiers::CTRL), &c);
     let Some(Question {
         kind: Kind::Shortcuts(s),
         ..
@@ -181,9 +189,9 @@ fn a_chord_moves_from_the_row_that_had_it() {
     assert_eq!(s.rows[1].key, "Ctrl+F1");
     // Esc while listening only stops listening
     let _ = p.update(Message::Listen(0), &c);
-    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
     assert!(take(&mut p, "/s/2").is_empty());
-    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
     assert_eq!(take(&mut p, "/s/2"), vec![json!({"response": 1})]);
 }
 
@@ -197,15 +205,15 @@ fn background_remembers_or_not() {
         &json!({"kind": "background", "app_name": "Discord"}),
         &c,
     );
-    let _ = p.update(ch("r"), &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("r"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/b/1"),
         vec![json!({"response": 0, "allow": true, "remember": false})]
     );
     let _ = p.update(Message::Closed, &c);
     let _ = ask(&mut p, "/b/2", &json!({"kind": "background"}), &c);
-    let _ = p.update(ch("n"), &c);
+    let _ = press(&mut p, ch("n"), &c);
     assert_eq!(
         take(&mut p, "/b/2"),
         vec![json!({"response": 0, "allow": false, "remember": true})]
@@ -218,7 +226,7 @@ fn a_closed_question_answers_nothing() {
     let mut p = Portal::default();
     let _ = ask(&mut p, "/c/1", &json!({"kind": "background"}), &c);
     let _ = p.portal_close("/c/1", &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert!(take(&mut p, "/c/1").is_empty());
     // a question it can't read is answered 2 at once
     let _ = ask(&mut p, "/c/2", &json!({"kind": "screencast"}), &c);
@@ -235,8 +243,8 @@ fn wallpaper_places_and_destination() {
         &json!({"kind": "wallpaper", "app_name": "Zen", "path": "/p/a.jpg", "name": "a.jpg", "set_on": "background"}),
         &c,
     );
-    let _ = p.update(ch("s"), &c);
-    let _ = p.update(ch("d"), &c);
+    let _ = press(&mut p, ch("s"), &c);
+    let _ = press(&mut p, ch("d"), &c);
     let Some(Question {
         kind: Kind::Wallpaper(w),
         ..
@@ -249,7 +257,7 @@ fn wallpaper_places_and_destination() {
         question::wallpaper_answer(w, true),
         json!({"response": 0, "where": "DP-1", "dither": false})
     );
-    let _ = p.update(ch("n"), &c);
+    let _ = press(&mut p, ch("n"), &c);
     assert_eq!(take(&mut p, "/w/1"), vec![json!({"response": 1})]);
 
     let dir = tempfile::tempdir().unwrap();
@@ -278,34 +286,42 @@ fn answers_wait_for_the_arm() {
     let q = json!({"kind": "background", "app_name": "Fox", "comment": ""});
     let _ = p.portal_ask("/k/1", &q, &c);
     let y = Physical::Code(Code::KeyY);
-    let press = |repeat| Message::Key(Key::Character("y".into()), Modifiers::empty(), false, y, repeat);
-    let _ = p.update(press(false), &c);
+    let y_down = |repeat| Message::Key(Key::Character("y".into()), Modifiers::empty(), false, y, repeat);
+    let _ = p.update(y_down(false), &c);
     let _ = p.update(Message::Yes, &c);
     assert!(
         take(&mut p, "/k/1").is_empty(),
         "a key or click at once answers nothing"
     );
     p.arm.backdate();
-    let _ = p.update(press(true), &c);
+    let _ = p.update(y_down(true), &c);
     assert!(
         take(&mut p, "/k/1").is_empty(),
         "the key held since then still answers nothing"
     );
     let _ = p.update(Message::KeyUp(y), &c);
-    let _ = p.update(press(false), &c);
+    let _ = p.update(y_down(false), &c);
     assert_eq!(
         take(&mut p, "/k/1").len(),
         1,
         "a fresh press after the delay answers"
     );
+    // The next question while the key is still down: the toolkit's own repeats say they aren't.
+    let _ = ask(&mut p, "/k/1b", &q, &c);
+    let _ = p.update(y_down(false), &c);
+    assert!(take(&mut p, "/k/1b").is_empty(), "one press answers one question");
+    let _ = p.update(Message::KeyUp(y), &c);
+    let _ = p.update(y_down(false), &c);
+    assert_eq!(take(&mut p, "/k/1b").len(), 1);
+    let _ = p.update(Message::KeyUp(y), &c);
     let _ = p.update(Message::Closed, &c);
 
     // Enter in the open-with dialog, and the button, wait too; Esc does not
     let _ = p.portal_ask("/k/2", &json!({"kind": "app_chooser", "apps": [{"id": "a"}]}), &c);
-    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
     let _ = p.update(Message::Yes, &c);
     assert!(take(&mut p, "/k/2").is_empty());
-    let _ = p.update(named(Named::Escape, Modifiers::empty()), &c);
+    let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
     assert_eq!(take(&mut p, "/k/2"), vec![json!({"response": 1})]);
 }
 
@@ -317,17 +333,17 @@ fn remote_desktop_gives_less_by_key_and_waits_for_the_arm() {
         "touch": false, "clipboard": true, "screen": true, "outputs": ["DP-1", "HDMI-A-1"], "persist": 2});
     // the instant it maps, y answers nothing (X2 #1)
     let _ = p.portal_ask("/rd/1", &q, &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert!(take(&mut p, "/rd/1").is_empty(), "too soon to allow");
     assert_eq!(p.shown.as_ref().unwrap().title(), "remote: rustdesk asks");
     let _ = p.update(Message::KeyUp(ANY), &c);
     p.arm.backdate();
     // j to the pointer, space unticks it; s picks the other screen; r remembers
-    let _ = p.update(ch("j"), &c);
-    let _ = p.update(named(Named::Space, Modifiers::empty()), &c);
-    let _ = p.update(ch("s"), &c);
-    let _ = p.update(ch("r"), &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("j"), &c);
+    let _ = press(&mut p, named(Named::Space, Modifiers::empty()), &c);
+    let _ = press(&mut p, ch("s"), &c);
+    let _ = press(&mut p, ch("r"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/rd/1"),
         vec![
@@ -338,7 +354,7 @@ fn remote_desktop_gives_less_by_key_and_waits_for_the_arm() {
 
     let _ = p.update(Message::Closed, &c);
     let _ = ask(&mut p, "/rd/2", &q, &c);
-    let _ = p.update(ch("n"), &c);
+    let _ = press(&mut p, ch("n"), &c);
     assert_eq!(take(&mut p, "/rd/2"), vec![json!({"response": 1})]);
 }
 
@@ -349,12 +365,12 @@ fn input_capture_allows_once_armed() {
     let q = json!({"kind": "input_capture", "app_name": "Deskflow", "keyboard": true, "pointer": true,
         "outputs": [{"name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080}]});
     let _ = p.portal_ask("/ic/1", &q, &c);
-    let _ = p.update(named(Named::Enter, Modifiers::empty()), &c);
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert!(take(&mut p, "/ic/1").is_empty(), "too soon");
     let _ = p.update(Message::KeyUp(ANY), &c);
     p.arm.backdate();
-    let _ = p.update(ch("y"), &c);
+    let _ = press(&mut p, ch("y"), &c);
     assert_eq!(take(&mut p, "/ic/1"), vec![json!({"response": 0})]);
     assert_eq!(p.shown.as_ref().unwrap().title(), "input: deskflow asks");
 }

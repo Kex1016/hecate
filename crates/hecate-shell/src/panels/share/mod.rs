@@ -117,6 +117,8 @@ pub enum Message {
     Key(Key),
     /// A key went down on the picker (keys the arm hasn't cleared don't share).
     Press(Key, Physical, bool),
+    /// A key went down, but a focused button already acted on it.
+    Taken(Physical, bool),
     KeyUp(Physical),
     Tab(Category),
     Select(String),
@@ -273,7 +275,10 @@ impl Share {
         let kept: Vec<(String, bool)> = ask
             .preselect
             .iter()
-            .filter_map(|k| self.find(k))
+            .enumerate()
+            // Once each: Space has to take a choice out for good.
+            .filter(|(i, k)| !ask.preselect[..*i].contains(k))
+            .filter_map(|(_, k)| self.find(k))
             .map(|c| (c.key.clone(), c.screen))
             .collect();
         let screens = kept
@@ -438,7 +443,11 @@ fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Optio
             physical_key,
             repeat,
             ..
-        }) if status == event::Status::Ignored => Some(Message::Press(key, physical_key, repeat)),
+        }) => Some(match status {
+            event::Status::Ignored => Message::Press(key, physical_key, repeat),
+            // A focused button took it.
+            event::Status::Captured => Message::Taken(physical_key, repeat),
+        }),
         iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
             Some(Message::KeyUp(physical_key))
         }
@@ -558,7 +567,12 @@ impl Panel for Share {
             return Task::none();
         }
         match message {
+            // The share button, when several are chosen.
+            Message::Key(Key::Named(Named::Enter)) if !self.arm.may_click() => {}
             Message::Key(key) => self.key(key),
+            Message::Taken(physical, repeat) => {
+                self.arm.press(&physical, repeat);
+            }
             Message::Press(key, physical, repeat) => {
                 let may = self.arm.press(&physical, repeat);
                 if may || !matches!(key.as_ref(), Key::Named(Named::Enter)) {
@@ -575,7 +589,8 @@ impl Panel for Share {
                 };
                 self.selected = key;
             }
-            Message::Share(key) => self.share(Some(&key)),
+            Message::Share(key) if self.arm.may_click() => self.share(Some(&key)),
+            Message::Share(_) => {}
             Message::Cancel => self.cancel(),
             Message::PickAgain => self.pick_again(),
             Message::Pointer(i) => self.pointer_shown = i == 1,

@@ -349,10 +349,41 @@ fn a_held_d_is_one_d() {
         )
     };
     use event::Status::{Captured, Ignored};
-    assert!(press("d", false, Ignored).is_some());
-    assert!(press("d", true, Ignored).is_none());
-    assert!(press("D", true, Ignored).is_none());
-    // In a text field it is only a letter, and moving with a held key still works.
-    assert!(press("D", true, Captured).is_some());
-    assert!(press("j", true, Ignored).is_some());
+    let release = |c: &str| {
+        super::keys(
+            iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: Physical::Code(Code::KeyD),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::SHIFT,
+            }),
+            Ignored,
+            iced::window::Id::unique(),
+        )
+    };
+    // The toolkit's own repeats say `repeat: false`.
+    for repeat in [false, true] {
+        let mut s = Settings::new(Arc::new(Config::default()));
+        let mut new = |m: Option<Message>| {
+            let Some(Message::KeyDown(key, _, captured, physical, repeat)) = m else {
+                panic!("{m:?}")
+            };
+            s.new_press(&key, captured, &physical, repeat)
+        };
+        assert!(new(press("D", false, Ignored)));
+        assert!(!new(press("D", repeat, Ignored)), "held ({repeat})");
+        assert!(!new(press("d", repeat, Ignored)), "held, Shift let go ({repeat})");
+        // In a text field it is only a letter, and moving with a held key still works.
+        assert!(new(press("D", repeat, Captured)));
+        assert!(new(press("j", repeat, Ignored)));
+        let Some(Message::KeyUp(d)) = release("D") else {
+            panic!()
+        };
+        s.held.release(&d);
+        let Some(Message::KeyDown(key, _, captured, physical, repeat)) = press("D", false, Ignored) else {
+            panic!()
+        };
+        assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
+    }
 }

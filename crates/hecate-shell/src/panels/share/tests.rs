@@ -182,6 +182,7 @@ fn escape_cancels_and_asks_again_first() {
     assert!(s.again);
     let _ = s.update(Message::Key(Key::Character("j".into())), &ctx());
     assert!(s.again, "the picker waits for enter");
+    s.arm.backdate();
     let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
     assert!(!s.again && s.open());
 }
@@ -231,4 +232,25 @@ fn a_changed_window_is_selected_not_shared() {
     s.arm.backdate();
     let _ = s.update(press(true), &ctx());
     assert!(s.open(), "the same Enter, held");
+    // The toolkit's own repeats say they aren't.
+    let _ = s.update(press(false), &ctx());
+    assert!(s.open(), "still held");
+    let _ = s.update(Message::Share("w:5".into()), &ctx());
+    assert!(s.open(), "nor through a focused button");
+    let _ = s.update(Message::KeyUp(enter), &ctx());
+    let _ = s.update(press(false), &ctx());
+    assert!(!s.open(), "pressed again");
+}
+
+/// Two remembered things that are one window now: Space takes it out for good.
+#[test]
+fn a_source_is_preselected_once() {
+    let ask = Ask::from_question(
+        "/share/test/twice",
+        &json!({ "app_name": "obs", "app_id": "obs", "monitors": true, "windows": true,
+                 "multiple": true, "again": "kitty", "preselect": [{"window": 5}, {"window": 5}] }),
+    );
+    let mut s = share(false);
+    s.preselect(&ask);
+    assert_eq!(s.chosen, ["w:5"]);
 }

@@ -38,6 +38,7 @@ use iced::{Element, Subscription, Task, event};
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -89,6 +90,9 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(Key, keyboard::Modifiers, bool),
+    /// A key went down: a [`Message::Key`], unless it is a held D.
+    KeyDown(Key, keyboard::Modifiers, bool, keyboard::key::Physical, bool),
+    KeyUp(keyboard::key::Physical),
     Close,
     Closed,
     Go(bool),
@@ -175,6 +179,8 @@ pub struct Settings {
     pub clients: shortcuts::Clients,
     /// Ley: Settings › network and bluetooth.
     pub ley: network::Ley,
+    /// The keys that are down, for D twice.
+    held: Held,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
 }
@@ -221,6 +227,7 @@ impl Settings {
             pads: gamepad::Pads::default(),
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
+            held: Held::default(),
             orrery: orrery::Orrery::default(),
         }
     }
@@ -1215,6 +1222,19 @@ impl Settings {
         }
     }
 
+    /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
+    /// it isn't pressing it twice.
+    fn new_press(
+        &mut self,
+        key: &Key,
+        captured: bool,
+        physical: &keyboard::key::Physical,
+        repeat: bool,
+    ) -> bool {
+        let new = self.held.press(physical, repeat);
+        new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+    }
+
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
         if !self.open {
             return Task::none();
@@ -1476,15 +1496,18 @@ fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Optio
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
+            physical_key,
             repeat,
             ..
-        }) => {
-            let captured = status == event::Status::Captured;
-            // D twice forgets a network, a VPN or a device: holding it isn't pressing it twice.
-            if repeat && !captured && matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("d")) {
-                return None;
-            }
-            Some(Message::Key(key, modifiers, captured))
+        }) => Some(Message::KeyDown(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -1705,6 +1728,8 @@ impl Settings {
         // the tester's holders and a remap in progress follow the page being shown
         self.pad_holders();
         match message {
+            // The forget button, focused, with Enter held: one press, not two.
+            Message::Ley(LeyMsg::Act('D')) if self.held.presses_buttons() => Task::none(),
             Message::Ley(msg) => self.ley(msg, ctx),
             Message::Pad(input) => self.pad_input(input, ctx),
             Message::PadService(s) => {
@@ -1729,6 +1754,16 @@ impl Settings {
                 t
             }
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::KeyDown(key, mods, captured, physical, repeat) => {
+                if !self.new_press(&key, captured, &physical, repeat) {
+                    return Task::none();
+                }
+                self.key(key, mods, captured, ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.held.release(&physical);
+                Task::none()
+            }
             Message::Close => self.set_open(false, ctx),
             Message::Closed => {
                 if !self.open {
