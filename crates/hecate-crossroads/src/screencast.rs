@@ -737,13 +737,14 @@ impl Interface {
 
     async fn select_sources(
         &self,
+        #[zbus(header)] header: Header<'_>,
         handle: ObjectPath<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let _ = handle;
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.casts.sessions.of_caller(session_handle, &header);
         let mut state = self.casts.state.lock().unwrap();
         match state.get_mut(&path) {
             Some(s) if s.app_id == app_id && s.running.is_empty() => {
@@ -773,7 +774,7 @@ impl Interface {
                 return (2, HashMap::new());
             }
         };
-        let session = OwnedObjectPath::from(session_handle.into_owned());
+        let session = self.casts.sessions.of_caller(session_handle, &header);
         let out = self.casts.start(&request, &session, app_id, parent_window).await;
         request.finish().await;
         out

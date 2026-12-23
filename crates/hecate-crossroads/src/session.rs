@@ -132,6 +132,21 @@ impl Registry {
             .is_none_or(|e| e.sender.is_none() || e.sender.as_deref() == caller)
     }
 
+    /// The session at `path`, for a method the frontend calls about it. Anyone on the bus can
+    /// guess a handle and claim an app id, so for a caller that didn't make the session this is
+    /// the root path, where there never is one: the method then answers as for a session that is
+    /// gone.
+    pub fn of_caller(&self, path: ObjectPath<'_>, header: &Header<'_>) -> OwnedObjectPath {
+        let path = OwnedObjectPath::from(path.into_owned());
+        let caller = header.sender().map(|s| s.as_str());
+        if self.owned_by(&path, caller) {
+            path
+        } else {
+            tracing::warn!("session {path}: {caller:?} may not use it");
+            OwnedObjectPath::default()
+        }
+    }
+
     /// Close every session of a caller that leaves the bus.
     pub async fn watch_peers(&self) {
         let Ok(dbus) = zbus::fdo::DBusProxy::new(&self.conn).await else {
