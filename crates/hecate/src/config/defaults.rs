@@ -90,6 +90,12 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Ctrl+Alt+R" = "reload"
 "Mod+Shift+L" = { spawn = ["systemctl", "suspend"] }
 
+"Mod+Alt+8" = { action = "toggle_zoom", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+Equal" = { action = "zoom_in", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+Minus" = { action = "zoom_out", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+WheelScrollUp" = { action = "zoom_in", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+WheelScrollDown" = { action = "zoom_out", allow_when_locked = true, allow_when_inhibited = true }
+
 "XF86AudioRaiseVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+", "-l", "1.5"], allow_when_locked = true }
 "XF86AudioLowerVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], allow_when_locked = true }
 "XF86AudioMute" = { spawn = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], allow_when_locked = true }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Accessibility, all off by default (`[accessibility]`, see `docs/config.md`): a screen zoom that
+  follows the pointer, the text cursor and the focus (`Mod+Alt+8`, `Mod+Alt+=`, `Mod+Alt+-`,
+  `Mod+Alt` and the wheel), colour filters for three kinds of colour blindness, grey and inverted,
+  and sticky, slow, bounce and mouse keys. All of it works on the lock screen. Actions
+  `toggle_zoom`, `zoom_in`, `zoom_out`, `zoom_to`; IPC event `AccessibilityChanged`.
+- `cursor.hide_after_ms` works; it was read and ignored. `cursor.hide_while_typing` is new.
+- `allow_when_locked` and `allow_when_inhibited` work on wheel binds too.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
   and region pickers use it, so the share picker's previews no longer show the picker.
 - The lock is confirmed once every monitor shows it, or after a second, and `LockChanged` waits

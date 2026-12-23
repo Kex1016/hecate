@@ -303,6 +303,12 @@ to sleep on. It is part of the full state a stream starts with. A lock whose cli
 locked, and so `locked` stays true until a new locker unlocks it. Shells hide
 what must not show through the lock screen on it.
 
+`AccessibilityChanged` carries the live screen zoom and the modifiers that sticky keys hold down:
+`{"AccessibilityChanged": {"zoomed": true, "zoom_level": 2.0, "modifiers": {"latched": ["ctrl"],
+"locked": ["shift"]}}}`. A latched modifier is down for the next key, a locked one until it is
+pressed again. The names are `ctrl`, `shift`, `alt`, `super` and `altgr`. A stream starts with it.
+While what is typed is private (the lock, a password prompt), both lists are empty.
+
 ### Capture sessions
 
 `CaptureSessionsChanged` lists every live screen or window capture, so the

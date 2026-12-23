@@ -993,6 +993,10 @@ pub enum Event {
     LockChanged {
         locked: bool,
     },
+    /// The screen zoom or the modifiers sticky keys hold down changed. Part of the full state a
+    /// stream starts with. While what is typed is private (the lock, a password prompt) no
+    /// modifier is named.
+    AccessibilityChanged(Accessibility),
     /// Input reached hecate, on an `input_activity_stream` connection only. Carries the kind
     /// of device and nothing else: no key codes, symbols, positions or targets.
     InputActivity {
@@ -1016,6 +1020,25 @@ pub enum Event {
         session: u64,
         event: RemoteEvent,
     },
+}
+
+/// What the accessibility helpers are doing now, which the config alone doesn't say.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Accessibility {
+    /// The screen is zoomed.
+    pub zoomed: bool,
+    /// How far in, or how far `toggle_zoom` would go.
+    pub zoom_level: f64,
+    pub modifiers: StickyModifiers,
+}
+
+/// Modifiers down with nobody holding them: `ctrl`, `shift`, `alt`, `super` or `altgr`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StickyModifiers {
+    /// Down for the next key.
+    pub latched: Vec<String>,
+    /// Down until pressed again.
+    pub locked: Vec<String>,
 }
 
 /// What kind of device an `InputActivity` event came from. Tablets and touchpad gestures
