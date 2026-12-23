@@ -179,3 +179,23 @@ fn equals(index: u8, value: u64) -> Result<SeccompRule, seccompiler::BackendErro
         value,
     )?])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_landlock_nothing_can_be_opened() {
+        assert!(rules(true).unwrap().contains_key(&libc::SYS_openat));
+        let rules = rules(false).unwrap();
+        for call in [
+            libc::SYS_openat,
+            libc::SYS_openat2,
+            libc::SYS_execve,
+            libc::SYS_socket,
+            libc::SYS_clone3,
+        ] {
+            assert!(!rules.contains_key(&call), "{call}");
+        }
+    }
+}

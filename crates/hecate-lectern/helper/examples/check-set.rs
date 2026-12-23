@@ -202,7 +202,13 @@ fn check(source: Source, name: &str, found: &Mutex<Found>, damage: Option<usize>
 }
 
 fn check_image(image: &Image, name: &str) {
-    let clear = image.pixels.chunks_exact(4).filter(|p| p[3] != 255).count();
+    let clear = image
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] != 255)
+        .count();
     assert_eq!(clear, 0, "{name}: the picture has see-through pixels");
 }
 

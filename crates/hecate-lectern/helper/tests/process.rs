@@ -31,9 +31,11 @@ fn main() {
         tell(lie);
         return;
     }
+    let before = files();
     helpers_go_with_their_document();
     a_killed_helper_is_replaced();
     lies();
+    until("descriptors are left behind", || files() == before);
     println!("process: ok");
 }
 
@@ -45,6 +47,11 @@ fn children() -> Vec<i32> {
         out.extend(list.split_whitespace().map(|p| p.parse::<i32>().unwrap()));
     }
     out
+}
+
+/// Open descriptors.
+fn files() -> usize {
+    std::fs::read_dir("/proc/self/fd").unwrap().count()
 }
 
 fn document() -> Document {
@@ -64,6 +71,10 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 fn helpers_go_with_their_document() {
     let doc = document();
+    for page in [0, 1].repeat(20) {
+        doc.text(page, Priority::Now).wait().unwrap();
+    }
+    assert_eq!(children().len(), 1, "one thing after the other takes one helper");
     let thumbnail = doc.render(RenderRequest::new(0, (20, 30)), Priority::Idle);
     thumbnail.wait().unwrap();
     assert_eq!(
@@ -151,8 +162,6 @@ fn lies() {
     done(doc);
 
     // descriptors that come along are not taken in
-    let files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
-    let before = files();
     let doc = with("gives-files").unwrap();
     let with_document = files();
     for _ in 0..20 {
@@ -160,7 +169,6 @@ fn lies() {
     }
     assert_eq!(files(), with_document);
     done(doc);
-    assert_eq!(files(), before);
 }
 
 /// The other side: a helper that locks nothing down and says what it likes.

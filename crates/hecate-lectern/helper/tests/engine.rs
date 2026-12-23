@@ -26,7 +26,7 @@ fn draw(doc: &Document, page: u32, rotation: Rotation) -> Image {
     };
     let image = doc.render(request, Priority::Now).wait().unwrap();
     assert!(
-        image.pixels.chunks_exact(4).all(|p| p[3] == 255),
+        image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
         "the paper is opaque"
     );
     image
@@ -35,7 +35,7 @@ fn draw(doc: &Document, page: u32, rotation: Rotation) -> Image {
 /// The box around everything that isn't white, in points.
 fn ink(image: &Image) -> Rect {
     let mut out: Option<Rect> = None;
-    for (i, p) in image.pixels.chunks_exact(4).enumerate() {
+    for (i, p) in image.pixels.as_chunks::<4>().0.iter().enumerate() {
         if p[..3].iter().any(|c| *c < 128) {
             let (x, y) = ((i as u32 % image.width) as f32, (i as u32 / image.width) as f32);
             let dot = Rect::new(x / SCALE, y / SCALE, (x + 1.0) / SCALE, (y + 1.0) / SCALE);

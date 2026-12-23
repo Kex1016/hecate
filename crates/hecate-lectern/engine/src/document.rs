@@ -103,14 +103,25 @@ struct Queue {
     jobs: Vec<Job>,
     next: u64,
     closed: bool,
-    /// Whether the first helper is waiting for work.
-    first_waits: bool,
-    /// The helpers beyond the first: how many there are, and how many of them wait.
+    /// Whether the first helper is at work on something. It isn't any more by the time an answer
+    /// is given out, so whoever asks one thing after the other never starts a second helper.
+    first_works: bool,
+    /// The helpers beyond the first: how many there are, and how many of them are at work.
     others: usize,
-    others_wait: usize,
+    others_work: usize,
     /// How often a request about a page stopped the reader.
     failures: HashMap<Key, (u8, Stop)>,
     in_a_row: u8,
+}
+
+impl Queue {
+    fn set_working(&mut self, first: bool, works: bool) {
+        match (first, works) {
+            (true, _) => self.first_works = works,
+            (false, true) => self.others_work += 1,
+            (false, false) => self.others_work -= 1,
+        }
+    }
 }
 
 type Key = (Kind, u32);
@@ -363,14 +374,16 @@ impl Document {
             cancel,
             done,
         });
-        let alone = shared.limits.processes <= 1;
         let idle = queue.jobs.iter().filter(|j| j.priority == Priority::Idle).count();
-        let waiting = queue.others_wait + usize::from(queue.first_waits);
-        let short = idle > queue.others_wait || queue.jobs.len() > waiting;
-        if short && !alone && queue.others < shared.limits.processes - 1 {
+        let others_free = queue.others - queue.others_work;
+        let short = idle > others_free || queue.jobs.len() > others_free + usize::from(!queue.first_works);
+        if short && queue.others + 1 < shared.limits.processes {
             queue.others += 1;
-            let shared = shared.clone();
-            spawn("lectern-2", move || shared.run(None, false));
+            let worker = shared.clone();
+            if !spawn("lectern-2", move || worker.run(None, false)) {
+                // the first one does everything, then
+                queue.others -= 1;
+            }
         }
         drop(queue);
         shared.work.notify_all();
@@ -395,11 +408,13 @@ impl Drop for Handle {
     }
 }
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(run) {
-        // what the thread held is dropped, which answers its requests
-        tracing::error!("starting {name}: {e}");
-    }
+/// False if the thread can't be started. What it was given is dropped then, which answers the
+/// requests in it.
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> bool {
+    let started = std::thread::Builder::new().name(name.into()).spawn(run);
+    started
+        .inspect_err(|e| tracing::error!("starting {name}: {e}"))
+        .is_ok()
 }
 
 impl Shared {
@@ -471,6 +486,7 @@ impl Shared {
         while let Some(job) = self.next(first) {
             let result = self.work(&mut helper, &job);
             job.cancel.finish();
+            lock(&self.queue).set_working(first, false);
             (job.done)(result);
         }
     }
@@ -482,29 +498,26 @@ impl Shared {
             if queue.closed {
                 return None;
             }
-            // thumbnails and searches are left to the others, if there can be any
-            let mine = |j: &Job| !first || self.limits.processes <= 1 || j.priority != Priority::Idle;
+            // thumbnails and searches are left to the others, if there are any
+            let mine = |j: &Job| !first || queue.others == 0 || j.priority != Priority::Idle;
             let best = queue.jobs.iter().enumerate().filter(|(_, j)| mine(j));
             if let Some((i, _)) = best.min_by_key(|(_, j)| (j.priority, j.order)) {
+                queue.set_working(first, true);
                 return Some(queue.jobs.swap_remove(i));
             }
             if first {
-                queue.first_waits = true;
                 queue = self.work.wait(queue).unwrap_or_else(PoisonError::into_inner);
-                queue.first_waits = false;
             } else {
                 let left = until.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     queue.others -= 1;
                     return None;
                 }
-                queue.others_wait += 1;
                 queue = self
                     .work
                     .wait_timeout(queue, left)
                     .unwrap_or_else(PoisonError::into_inner)
                     .0;
-                queue.others_wait -= 1;
             }
         }
     }
