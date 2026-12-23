@@ -523,7 +523,7 @@ impl Line {
                 let b = haiiro_iced::InkButton::new(word)
                     .show_focus(false)
                     .on_press(press(act));
-                if sure { b.love() } else { b }.into()
+                if sure { b.love() } else { b.muted() }.into()
             }
             None => Space::new().into(),
         };
