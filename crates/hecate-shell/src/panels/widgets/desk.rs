@@ -8,6 +8,7 @@
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
+use haiiro_iced::pointer::{self, Act};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
@@ -565,7 +566,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Tap<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
+        if let Some(Act::Down(_)) = pointer::act(event)
             && cursor.is_over(layout.bounds())
         {
             shell.publish(self.message.clone());

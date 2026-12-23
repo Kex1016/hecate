@@ -134,18 +134,30 @@ fn a_json_file_is_read_as_hecate_reads_it() {
 
 #[test]
 fn a_bind_set_twice_is_the_later_one_whole() {
-    let home = Home::new("");
-    let extra = home.store().join("extra.toml");
-    std::fs::write(&extra, "[binds]\n\"Mod+V\" = { workspace = 3 }\n").unwrap();
-    std::fs::write(
-        home.store().join("config.toml"),
-        format!(
-            "include = [{extra:?}]\n[binds]\n\"Mod+V\" = {{ spawn = [\"kitty\"] }}\n\"Mod+B\" = \"close\"\n"
-        ),
-    )
-    .unwrap();
-    let nix = home.read();
+    // The tables hecate treats so: `BIND_TABLES` in its config/load.rs.
+    for (table, key) in [
+        ("binds", "Mod+V"),
+        ("shell_binds", "Mod+V"),
+        ("mouse_binds", "Mod+BTN_LEFT"),
+        ("gesture_binds", "swipe:4:up"),
+        ("hot_corners", "top_left"),
+    ] {
+        let home = Home::new("");
+        let extra = home.store().join("extra.toml");
+        std::fs::write(&extra, format!("[{table}]\n\"{key}\" = {{ workspace = 3 }}\n")).unwrap();
+        std::fs::write(
+            home.store().join("config.toml"),
+            format!(
+                "include = [{extra:?}]\n[{table}]\n\"{key}\" = {{ spawn = [\"kitty\"] }}\nother = \"close\"\n"
+            ),
+        )
+        .unwrap();
+        let nix = home.read();
 
-    assert_eq!(nix.value("binds.Mod+V"), Some(&json!({ "workspace": 3 })));
-    assert_eq!(nix.value("binds.Mod+B"), Some(&json!("close")));
+        assert_eq!(
+            nix.value(&format!("{table}.{key}")),
+            Some(&json!({ "workspace": 3 }))
+        );
+        assert_eq!(nix.value(&format!("{table}.other")), Some(&json!("close")));
+    }
 }
