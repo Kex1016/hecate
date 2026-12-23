@@ -124,14 +124,27 @@ pub struct Transfer<'a> {
     report: TransferReport,
 }
 
+/// What [`measure`] counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Measured {
+    /// Files and folders.
+    pub files: u64,
+    /// The files' sizes.
+    pub bytes: u64,
+    /// What the files take on their disk, never more than their sizes: a sparse file's holes
+    /// (which a copy keeps) and a compressed file's savings aren't in it.
+    pub on_disk: u64,
+}
+
 /// Files and bytes under `paths` (symlinks not followed), for progress totals.
-pub fn measure(ctx: &Ctx, paths: &[PathBuf]) -> Result<(u64, u64)> {
-    fn walk(ctx: &Ctx, p: &Path, acc: &mut (u64, u64)) -> Result<()> {
+pub fn measure(ctx: &Ctx, paths: &[PathBuf]) -> Result<Measured> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(ctx: &Ctx, p: &Path, acc: &mut Measured) -> Result<()> {
         ctx.cancel.check()?;
         let Ok(meta) = std::fs::symlink_metadata(p) else {
             return Ok(());
         };
-        acc.0 += 1;
+        acc.files += 1;
         if meta.is_dir() {
             if let Ok(rd) = std::fs::read_dir(p) {
                 for e in rd.flatten() {
@@ -139,11 +152,12 @@ pub fn measure(ctx: &Ctx, paths: &[PathBuf]) -> Result<(u64, u64)> {
                 }
             }
         } else if meta.is_file() {
-            acc.1 += meta.len();
+            acc.bytes += meta.len();
+            acc.on_disk += meta.len().min(meta.blocks().saturating_mul(512));
         }
         Ok(())
     }
-    let mut acc = (0, 0);
+    let mut acc = Measured::default();
     for p in paths {
         walk(ctx, p, &mut acc)?;
     }

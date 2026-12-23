@@ -100,6 +100,33 @@ impl Flags {
         order.iter().find(|(f, _)| self.contains(*f)).map(|&(_, c)| c)
     }
 
+    /// The states in words, as `git status` has them; "clean" for none.
+    pub fn words(self) -> String {
+        let all = [
+            (Flags::CONFLICTED, "conflict"),
+            (Flags::STAGED_ADDED, "added"),
+            (Flags::STAGED_MODIFIED, "staged"),
+            (Flags::STAGED_DELETED, "removed"),
+            (Flags::STAGED_RENAMED, "renamed"),
+            (Flags::INTENT_TO_ADD, "to be added"),
+            (Flags::MODIFIED, "modified"),
+            (Flags::DELETED, "deleted"),
+            (Flags::TYPE_CHANGED, "type changed"),
+            (Flags::UNTRACKED, "untracked"),
+            (Flags::IGNORED, "ignored"),
+        ];
+        let words: Vec<&str> = all
+            .iter()
+            .filter(|(f, _)| self.contains(*f))
+            .map(|&(_, w)| w)
+            .collect();
+        if words.is_empty() {
+            "clean".into()
+        } else {
+            words.join(", ")
+        }
+    }
+
     /// Has changes in the index (green in the list) rather than only in the work tree.
     pub fn is_staged(self) -> bool {
         self.0

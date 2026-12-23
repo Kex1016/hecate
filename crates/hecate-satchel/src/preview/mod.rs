@@ -21,7 +21,7 @@ use haiiro_iced::tokens::Ink;
 use haiiro_iced::{rich, seg};
 
 use hecate_satchel::core::archive;
-use hecate_satchel::core::vfs::{Loc, Vfs};
+use hecate_satchel::core::vfs::{Kind, Loc, Vfs};
 use hecate_scribe::widget::{Document, OpenError, OpenMode};
 use hecate_scribe::{Editor, Keys};
 
@@ -107,6 +107,10 @@ pub fn plan(loc: &Loc, row: &Row) -> Plan {
         return Plan::Folder(loc.clone());
     }
     if e.is_broken_link() {
+        return Plan::Info;
+    }
+    // whatever its name says, a pipe, a socket or a device is never opened
+    if e.target_kind.unwrap_or(e.kind) != Kind::File {
         return Plan::Info;
     }
     let local_file = matches!(loc, Loc::Local(_));
@@ -375,7 +379,7 @@ pub fn info_view<'a>(row: &Row, hex: Option<&str>, why: Option<&str>) -> Element
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hecate_satchel::core::vfs::{Entry, Kind};
+    use hecate_satchel::core::vfs::Entry;
 
     fn row(name: &str, mime: &str, kind: Kind) -> Row {
         let mut e = Entry::from_path(Path::new("/")).unwrap();
@@ -411,5 +415,15 @@ mod tests {
             plan(&at, &row("a.pdf", "application/pdf", Kind::File)),
             Plan::Info
         );
+        // a pipe that calls itself something else is never opened
+        for name in ["a.zip", "a.png", "a.txt"] {
+            for kind in [Kind::Fifo, Kind::Socket, Kind::CharDevice, Kind::BlockDevice] {
+                let mut r = row(name, "text/plain", kind);
+                assert_eq!(plan(&at, &r), Plan::Info);
+                r.entry.kind = Kind::Symlink;
+                r.entry.target_kind = Some(kind);
+                assert_eq!(plan(&at, &r), Plan::Info);
+            }
+        }
     }
 }

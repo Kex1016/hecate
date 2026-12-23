@@ -91,8 +91,13 @@ fn start() -> Option<Bus> {
         Some((c, w)) => (Some(c), Some(w)),
         None => (None, None),
     };
+    // Other tests set and read variables under this lock, so whoever holds it must have called
+    // `bus()` before taking it.
+    let env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // SAFETY: set once, before any service or bus connection exists (the first call of
-    // `bus()` in the test binary, under the OnceLock); nothing else in the tests sets them.
+    // `bus()` in the test binary, under the OnceLock), and under ENV_LOCK.
     unsafe {
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address);
         std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &address);
@@ -114,6 +119,7 @@ fn start() -> Option<Bus> {
             None => std::env::remove_var("WAYLAND_DISPLAY"),
         }
     }
+    drop(env);
     Some(Bus {
         address,
         pipewire: pulse.is_some(),

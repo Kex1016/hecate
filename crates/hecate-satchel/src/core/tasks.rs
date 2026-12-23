@@ -122,18 +122,23 @@ impl Job {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.display().to_string())
         }
-        fn items(v: &[PathBuf]) -> String {
+        // One item goes by its name, more by their number: every job that takes a list says
+        // it through here.
+        fn named<T>(v: &[T], of: impl Fn(&T) -> &Path) -> String {
             match v {
-                [one] => name(one),
+                [one] => name(of(one)),
                 _ => format!("{} items", v.len()),
             }
+        }
+        fn items(v: &[PathBuf]) -> String {
+            named(v, PathBuf::as_path)
         }
         match self {
             Job::Copy { sources, dest, .. } => format!("copy {} to {}", items(sources), name(dest)),
             Job::Move { sources, dest, .. } => format!("move {} to {}", items(sources), name(dest)),
             Job::Pairs { mode, pairs, .. } => {
                 let verb = if *mode == Mode::Copy { "copy" } else { "move" };
-                format!("{verb} {} items", pairs.len())
+                format!("{verb} {}", named(pairs, |(from, _)| from))
             }
             Job::Link { sources, .. } => format!("link {}", items(sources)),
             Job::Rename { from, to } => format!("rename {} to {}", name(from), name(to)),
@@ -143,8 +148,10 @@ impl Job {
             Job::Delete { paths } => format!("delete {}", items(paths)),
             Job::Chmod { paths, .. } => format!("change the permissions of {}", items(paths)),
             Job::Chown { paths, .. } => format!("change the owner of {}", items(paths)),
-            Job::Restore { items: i } => format!("restore {} items", i.len()),
-            Job::DeleteFromTrash { items: i } => format!("delete {} items from the trash", i.len()),
+            Job::Restore { items: i } => format!("restore {}", named(i, |t| &t.original)),
+            Job::DeleteFromTrash { items: i } => {
+                format!("delete {} from the trash", named(i, |t| &t.original))
+            }
             Job::EmptyTrash => "empty the trash".into(),
             Job::Undo => "undo".into(),
             Job::Redo => "redo".into(),
@@ -155,6 +162,17 @@ impl Job {
     /// Whether it runs as root (through the admin helper).
     pub fn as_root(&self) -> bool {
         matches!(self, Job::Custom(c) if c.as_root())
+    }
+
+    /// Whether only running it tells which paths it touches: undo and redo take the step on top
+    /// of the log then, and emptying the trash goes through every drive's.
+    fn touches_anything(&self) -> bool {
+        matches!(self, Job::EmptyTrash | Job::Undo | Job::Redo)
+    }
+
+    /// Whether it touches anything under these folders, as [`Scheduler::tasks_under`] tells it.
+    pub fn is_under(&self, dirs: &[PathBuf]) -> bool {
+        self.touches_anything() || any_under(&self.paths(), dirs, &Mounts::current())
     }
 
     /// The paths a job reads or writes.
@@ -225,6 +243,9 @@ pub struct TaskInfo {
     pub bytes_total: u64,
     pub files_done: u64,
     pub files_total: u64,
+    /// Bytes missing at the destination, as counted before it starts writing: it goes on, and
+    /// ends in "no space left" unless room is made (or the filesystem compresses). 0 when it fits.
+    pub short_of: u64,
     pub current: PathBuf,
     /// Bytes per second, smoothed.
     pub speed: f64,
@@ -309,6 +330,8 @@ struct Handle {
     pause: Arc<PauseGate>,
     progress: Arc<Progress>,
     paths: Vec<PathBuf>,
+    /// [`Job::touches_anything`]: it counts as busy everywhere.
+    anywhere: bool,
     speed: f64,
     last: (u64, Instant),
     as_root: bool,
@@ -340,6 +363,7 @@ impl Handle {
             bytes_total,
             files_done: p.files_done.load(Ordering::Relaxed),
             files_total: p.files_total.load(Ordering::Relaxed),
+            short_of: p.short_of.load(Ordering::Relaxed),
             current: p.current(),
             speed: self.speed,
             eta,
@@ -386,6 +410,8 @@ struct Inner {
     next: AtomicU64,
     /// Undo and redo run one at a time, in order.
     undo_lock: Mutex<()>,
+    /// How much is free where a folder is ([`free_space`]; tests have their own).
+    free: fn(&Path) -> Option<u64>,
 }
 
 /// What a running task gets.
@@ -442,6 +468,14 @@ impl Scheduler {
     /// `workers` jobs run at once (2 or 3 is right for one disk). `on_event` only hands the
     /// event on: it must not call back into the scheduler (events are sent in order under a lock).
     pub fn new(workers: usize, on_event: impl Fn(TaskEvent) + Send + Sync + 'static) -> Self {
+        Self::with_free(workers, on_event, free_space)
+    }
+
+    fn with_free(
+        workers: usize,
+        on_event: impl Fn(TaskEvent) + Send + Sync + 'static,
+        free: fn(&Path) -> Option<u64>,
+    ) -> Self {
         let inner = Arc::new(Inner {
             queue: Mutex::new((BinaryHeap::new(), false)),
             cv: Condvar::new(),
@@ -451,6 +485,7 @@ impl Scheduler {
             next: AtomicU64::new(1),
             undo_lock: Mutex::new(()),
             emit: Mutex::new(()),
+            free,
         });
         for i in 0..workers.max(1) {
             let inner = inner.clone();
@@ -492,6 +527,7 @@ impl Scheduler {
             pause: Arc::default(),
             progress: Arc::default(),
             paths: job.paths(),
+            anywhere: job.touches_anything(),
             speed: 0.0,
             last: (0, Instant::now()),
             as_root: job.as_root(),
@@ -572,26 +608,27 @@ impl Scheduler {
         v
     }
 
-    /// Whether a queued or running task touches anything under `path` (eject waits).
-    pub fn busy_under(&self, path: &Path) -> bool {
-        self.inner
-            .tasks
-            .lock()
-            .unwrap()
-            .values()
-            .any(|h| h.paths.iter().any(|p| p.starts_with(path)))
-    }
-
-    /// Waits until nothing touches `path`, up to `timeout`. True when idle.
-    pub fn wait_idle_under(&self, path: &Path, timeout: Duration) -> bool {
-        let end = Instant::now() + timeout;
-        while self.busy_under(path) {
-            if Instant::now() >= end {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(50));
+    /// The queued and running tasks that touch anything under these paths (eject waits for
+    /// them), oldest first.
+    pub fn tasks_under(&self, dirs: &[PathBuf]) -> Vec<u64> {
+        let tasks: Vec<(u64, bool, Vec<PathBuf>)> = {
+            let tasks = self.inner.tasks.lock().unwrap();
+            tasks
+                .iter()
+                .map(|(id, h)| (*id, h.anywhere, h.paths.clone()))
+                .collect()
+        };
+        if tasks.is_empty() {
+            return Vec::new();
         }
-        true
+        let mounts = Mounts::current();
+        let mut ids: Vec<u64> = tasks
+            .into_iter()
+            .filter(|(_, anywhere, at)| *anywhere || any_under(at, dirs, &mounts))
+            .map(|(id, ..)| id)
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// What `u` would undo, described.
@@ -757,16 +794,62 @@ fn set_totals(task: &TaskCtx, files: u64, bytes: u64) {
     task.ctx.progress.bytes_total.store(bytes, Ordering::Relaxed);
 }
 
-/// Counts the sources unless every one is a rename away (same filesystem, a move).
-fn count(task: &TaskCtx, mode: Mode, sources: &[PathBuf], dest: &Path) -> Result<()> {
+fn any_under(paths: &[PathBuf], dirs: &[PathBuf], mounts: &Mounts) -> bool {
+    let under = |p: &Path| dirs.iter().any(|dir| p.starts_with(dir));
+    // a folder reached through a symlink is on the drive all the same
+    let through_a_link = |p: &Path| {
+        !mounts.mount_for(p).is_some_and(|m| m.is_remote()) && resolved(p).is_some_and(|p| under(&p))
+    };
+    paths.iter().any(|p| under(p)) || paths.iter().any(|p| through_a_link(p))
+}
+
+/// Where `p` really is; for one that isn't there yet, by the nearest folder that is.
+fn resolved(p: &Path) -> Option<PathBuf> {
+    p.ancestors().find_map(|a| {
+        let real = std::fs::canonicalize(a).ok()?;
+        Some(real.join(p.strip_prefix(a).ok()?))
+    })
+}
+
+/// What is free for this user on the filesystem `dir` is on.
+fn free_space(dir: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(dir).ok()?;
+    // some network and FUSE filesystems don't know, and say 0 of 0
+    (s.f_blocks > 0).then(|| s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+/// Filesystems where a copy on the same mount shares its blocks with the original.
+const CLONES: &[&str] = &["btrfs", "xfs", "bcachefs", "ocfs2"];
+
+/// Counts the sources unless every one is a rename away (same filesystem, a move), and notes how
+/// much `dest` is short of when they won't fit. It only warns: a compressing filesystem may still
+/// take them, and room can be made while it runs.
+fn count(task: &TaskCtx, mode: Mode, opts: &CopyOpts, sources: &[PathBuf], dest: &Path) -> Result<()> {
     let mounts = Mounts::current();
-    if mode == Mode::Move && sources.iter().all(|s| mounts.same_mount(s, dest)) {
+    let (here, there): (Vec<PathBuf>, Vec<PathBuf>) =
+        sources.iter().cloned().partition(|s| mounts.same_mount(s, dest));
+    if mode == Mode::Move && there.is_empty() {
         set_totals(task, sources.len() as u64, 0);
         return Ok(());
     }
     task.set_state(TaskState::Counting);
-    let (files, bytes) = measure(&task.ctx, sources)?;
-    set_totals(task, files, bytes);
+    let here = measure(&task.ctx, &here)?;
+    let there = measure(&task.ctx, &there)?;
+    set_totals(task, here.files + there.files, here.bytes + there.bytes);
+    let free_here = mode == Mode::Move
+        || (opts.reflink == ops::Reflink::Auto
+            && mounts
+                .mount_for(dest)
+                .is_some_and(|m| CLONES.contains(&m.fstype.as_str())));
+    let needed = there.on_disk + if free_here { 0 } else { here.on_disk };
+    if needed > 0
+        && let Some(free) = (task.inner.free)(dest)
+    {
+        task.ctx
+            .progress
+            .short_of
+            .store(needed.saturating_sub(free), Ordering::Relaxed);
+    }
     task.set_state(TaskState::Running);
     Ok(())
 }
@@ -802,7 +885,7 @@ fn run(task: &TaskCtx, job: Job) -> Outcome {
             Outcome::default()
         }
         Job::Copy { sources, dest, opts } => {
-            if let Err(e) = count(task, Mode::Copy, &sources, &dest) {
+            if let Err(e) = count(task, Mode::Copy, &opts, &sources, &dest) {
                 return Outcome {
                     fatal: Some(e),
                     ..Outcome::default()
@@ -811,7 +894,7 @@ fn run(task: &TaskCtx, job: Job) -> Outcome {
             transfer_outcome(Transfer::new(ctx, Mode::Copy, opts, &mut ask).into_dir(&sources, &dest))
         }
         Job::Move { sources, dest, opts } => {
-            if let Err(e) = count(task, Mode::Move, &sources, &dest) {
+            if let Err(e) = count(task, Mode::Move, &opts, &sources, &dest) {
                 return Outcome {
                     fatal: Some(e),
                     ..Outcome::default()
@@ -822,7 +905,7 @@ fn run(task: &TaskCtx, job: Job) -> Outcome {
         Job::Pairs { mode, pairs, opts } => {
             let sources: Vec<PathBuf> = pairs.iter().map(|(s, _)| s.clone()).collect();
             if let Some((_, d)) = pairs.first()
-                && let Err(e) = count(task, mode, &sources, d.parent().unwrap_or(Path::new("/")))
+                && let Err(e) = count(task, mode, &opts, &sources, d.parent().unwrap_or(Path::new("/")))
             {
                 return Outcome {
                     fatal: Some(e),
@@ -871,8 +954,8 @@ fn run(task: &TaskCtx, job: Job) -> Outcome {
             out
         }
         Job::Delete { paths } => {
-            if let Ok((files, _)) = measure(ctx, &paths) {
-                set_totals(task, files, 0);
+            if let Ok(m) = measure(ctx, &paths) {
+                set_totals(task, m.files, 0);
             }
             let mut out = Outcome::default();
             for p in &paths {
@@ -1147,6 +1230,39 @@ mod tests {
         s.shutdown();
     }
 
+    #[test]
+    fn a_title_names_one_item_and_counts_more() {
+        let item = |n: &str| Trashed {
+            trash_dir: "/t".into(),
+            name: format!("{n}.2").into(),
+            original: Path::new("/home/d").join(n),
+        };
+        let one = || vec![item("a.txt")];
+        let two = || vec![item("a.txt"), item("b.txt")];
+        let paths = |n: usize| -> Vec<PathBuf> { (0..n).map(|i| format!("/x/{i}").into()).collect() };
+        let pairs = |n: usize| paths(n).into_iter().map(|p| (p, "/y/z".into())).collect();
+        let title = |j: Job| j.title();
+        assert_eq!(title(Job::Restore { items: one() }), "restore a.txt");
+        assert_eq!(title(Job::Restore { items: two() }), "restore 2 items");
+        assert_eq!(
+            title(Job::DeleteFromTrash { items: one() }),
+            "delete a.txt from the trash"
+        );
+        assert_eq!(
+            title(Job::DeleteFromTrash { items: two() }),
+            "delete 2 items from the trash"
+        );
+        let move_pairs = |n| Job::Pairs {
+            mode: Mode::Move,
+            pairs: pairs(n),
+            opts: CopyOpts::default(),
+        };
+        assert_eq!(title(move_pairs(1)), "move 0");
+        assert_eq!(title(move_pairs(3)), "move 3 items");
+        assert_eq!(title(Job::Trash { paths: paths(1) }), "trash 0");
+        assert_eq!(title(Job::Trash { paths: paths(2) }), "trash 2 items");
+    }
+
     /// The next state event of task `id`, skipping others, with what came on the way.
     fn next_progress(rx: &mpsc::Receiver<TaskEvent>, id: u64, want: TaskState) -> TaskInfo {
         loop {
@@ -1333,17 +1449,64 @@ mod tests {
             reflink: ops::Reflink::Never,
             ..CopyOpts::default()
         };
+        // the drive is reached through a link, as from a folder of shortcuts
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let link = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real.join("x"), link.path().join("stick")).unwrap();
         let id = s.submit(Job::Copy {
             sources: vec![src],
-            dest: dir.path().join("x"),
+            dest: link.path().join("stick"),
             opts,
         });
         s.pause(id);
-        assert!(s.busy_under(dir.path()));
-        assert!(!s.busy_under(Path::new("/nonexistent")));
+        let under = |p: &Path| s.tasks_under(&[p.to_path_buf()]);
+        assert_eq!(under(dir.path()), [id]);
+        assert_eq!(under(&real.join("x")), [id]);
+        assert!(under(Path::new("/nonexistent")).is_empty());
+        assert_eq!(resolved(&link.path().join("stick/y/z")), Some(real.join("x/y/z")));
         s.cancel(id);
         wait_finished(&rx, id);
-        assert!(s.wait_idle_under(dir.path(), Duration::from_secs(2)));
+        // gone from the list before its end is told, so whoever hears it can eject
+        assert!(under(dir.path()).is_empty());
         s.shutdown();
+    }
+
+    #[test]
+    fn a_copy_that_cannot_fit_says_so_and_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("big");
+        std::fs::write(&src, vec![1u8; 3 << 20]).unwrap();
+        let shorts = |to: &str, free: fn(&Path) -> Option<u64>| {
+            let dest = dir.path().join(to);
+            std::fs::create_dir(&dest).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let tx = Mutex::new(tx);
+            let s = Scheduler::with_free(1, move |ev| drop(tx.lock().unwrap().send(ev)), free);
+            let id = s.submit(Job::Copy {
+                sources: vec![src.clone()],
+                dest,
+                opts: CopyOpts {
+                    reflink: ops::Reflink::Never,
+                    ..CopyOpts::default()
+                },
+            });
+            let f = wait_finished(&rx, id);
+            s.shutdown();
+            assert_eq!(f.info.state, TaskState::Done, "{:?}", f.fatal);
+            f.info.short_of
+        };
+        assert_eq!(shorts("a", |_| Some(1 << 20)), 2 << 20);
+        assert_eq!(shorts("b", |_| Some(1 << 30)), 0);
+        assert_eq!(shorts("c", |_| None), 0, "nobody knows what is free there");
+    }
+
+    #[test]
+    fn holes_need_no_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = std::fs::File::create(dir.path().join("sparse")).unwrap();
+        f.set_len(1 << 40).unwrap();
+        let m = measure(&Ctx::new(), &[dir.path().join("sparse")]).unwrap();
+        assert_eq!((m.files, m.bytes), (1, 1 << 40));
+        assert!(m.on_disk < 1 << 20, "{}", m.on_disk);
     }
 }
