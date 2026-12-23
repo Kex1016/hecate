@@ -73,10 +73,6 @@ pub enum Message {
     MediaState(Arc<mpris::State>),
     Power(Arc<upower::State>),
     Notes(Arc<notifications::State>),
-    /// The scheduler's state: an alarm may be ringing.
-    Schedule(Arc<schedule::State>),
-    /// The ringing window's button.
-    SnoozeAlarm,
     Logind(sleep::Sleep),
     /// Ask again for the lock of a shell that died while locked.
     Relock,
@@ -86,6 +82,10 @@ pub enum Message {
     PickUser(String),
     /// A session chip was clicked (the greeter's).
     PickSession(String),
+    /// The scheduler's state: an alarm may be ringing.
+    Schedule(Arc<schedule::State>),
+    /// The ringing window's button.
+    SnoozeAlarm,
 }
 
 /// The fingerprint conversation.
@@ -218,6 +218,21 @@ impl Lock {
         }
     }
 
+    /// The one key a ringing alarm takes: Esc snoozes it, and what was typed stays. Every
+    /// other key is the password's.
+    fn alarm_key(&mut self, press: &KeyPress) -> bool {
+        press.key == Key::Named(Named::Escape) && self.snooze_alarm()
+    }
+
+    /// Snooze the alarm the lock shows, if one rings. Stopping it needs the password.
+    fn snooze_alarm(&self) -> bool {
+        let Some(ring) = self.schedule.loud().next() else {
+            return false;
+        };
+        (self.alarm_commands)(schedule::Command::Snooze(ring.id));
+        true
+    }
+
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
         if !self.down.press(&press) || self.alarm_key(&press) {
@@ -247,21 +262,6 @@ impl Lock {
         };
         let timer = self.restart_clear_timer();
         Task::batch([timer, self.apply(effect, ctx)])
-    }
-
-    /// The one key a ringing alarm takes: Esc snoozes it, and what was typed stays. Every
-    /// other key is the password's.
-    fn alarm_key(&mut self, press: &KeyPress) -> bool {
-        press.key == Key::Named(Named::Escape) && self.snooze_alarm()
-    }
-
-    /// Snooze the alarm the lock shows, if one rings. Stopping it needs the password.
-    fn snooze_alarm(&self) -> bool {
-        let Some(ring) = self.schedule.loud().next() else {
-            return false;
-        };
-        (self.alarm_commands)(schedule::Command::Snooze(ring.id));
-        true
     }
 
     fn restart_clear_timer(&mut self) -> Task<Message> {
@@ -406,6 +406,7 @@ impl Lock {
         } else {
             self.auth.typed.as_str().to_owned()
         };
+        let ringing = self.schedule.loud().next().is_some();
         let cfg = &ctx.config;
         let media = self
             .media
@@ -433,7 +434,6 @@ impl Lock {
                 low: b.state != upower::Charge::Charging && b.percentage <= cfg.battery.low as f64,
             });
         let notes = self.notes.as_ref().filter(|_| cfg.lock.notifications != "none");
-        let ringing = self.schedule.loud().next().is_some();
         let hint = if self.auth.busy() {
             "checking…".to_owned()
         } else {
@@ -754,14 +754,6 @@ impl Panel for Lock {
                 self.notes = Some(s);
                 Task::none()
             }
-            Message::Schedule(s) => {
-                self.schedule = s;
-                Task::none()
-            }
-            Message::SnoozeAlarm => {
-                self.snooze_alarm();
-                Task::none()
-            }
             Message::Logind(sleep::Sleep::Preparing) => {
                 if !sleep::lock_before_sleep(&ctx.config) {
                     // `idle.lock` = 0 and `lock.beforeSleep` off: the one way to sleep unlocked.
@@ -792,6 +784,14 @@ impl Panel for Lock {
                 Task::none()
             }
             Message::PickUser(_) | Message::PickSession(_) => Task::none(),
+            Message::Schedule(s) => {
+                self.schedule = s;
+                Task::none()
+            }
+            Message::SnoozeAlarm => {
+                self.snooze_alarm();
+                Task::none()
+            }
         }
     }
 

@@ -371,11 +371,6 @@ const INDIRECT: &[(&str, &str, &str)] = &[
     ),
     ("tray.filterPassive", "services/tray/mod.rs", "c.filter_passive"),
     (
-        "schedule.alarmSnooze",
-        "services/schedule/engine.rs",
-        "cfg.alarm_snooze",
-    ),
-    (
         "schedule.allDayAt",
         "services/schedule/reminders.rs",
         "cfg.all_day_at",
