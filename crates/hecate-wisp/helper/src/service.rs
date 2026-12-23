@@ -21,6 +21,11 @@ use crate::unit::{self, ManagerProxy};
 /// Most targets in one call.
 pub const MAX_TARGETS: usize = 512;
 
+/// polkit keeps the authorization for a priority or weight change (`auth_admin_keep`) for the
+/// program that asked, so the prompt says the password covers more than the named target.
+pub const KEPT: &str =
+    ". For a few minutes, the program that asked can then also change others without asking again";
+
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "org.hecate.WispHelper.Error")]
 pub enum Error {
@@ -138,7 +143,10 @@ impl Helper {
             Ok(who) => who,
             Err(gone) => return Ok(gone.into_iter().map(|(pid, e)| outcome(pid, Err(e))).collect()),
         };
-        let msg = format!("Wisp wants to send {} to {who}", message::signal(signal));
+        let msg = format!(
+            "Authentication is required to send {} to {who}",
+            message::signal(signal)
+        );
         authorize(conn, &hdr, ACTION_SIGNAL, &msg).await?;
         Ok(targets
             .into_iter()
@@ -169,7 +177,7 @@ impl Helper {
             Ok(who) => who,
             Err(gone) => return Ok(gone.into_iter().map(|(pid, e)| outcome(pid, Err(e))).collect()),
         };
-        let msg = format!("Wisp wants to set the priority of {who} to {nice}");
+        let msg = format!("Authentication is required to set the priority of {who} to {nice}{KEPT}");
         authorize(conn, &hdr, ACTION_RENICE, &msg).await?;
         Ok(targets
             .into_iter()
@@ -201,7 +209,7 @@ impl Helper {
             Ok(who) => who,
             Err(gone) => return Ok(gone.into_iter().map(|(pid, e)| outcome(pid, Err(e))).collect()),
         };
-        let msg = format!("Wisp wants to change the disk priority of {who}");
+        let msg = format!("Authentication is required to change the disk priority of {who}{KEPT}");
         authorize(conn, &hdr, ACTION_IOPRIO, &msg).await?;
         Ok(targets
             .into_iter()
@@ -223,7 +231,7 @@ impl Helper {
     ) -> Result<(), Error> {
         let _busy = self.idle.enter();
         unit::check_name(&name).map_err(Error::Invalid)?;
-        let msg = format!("Wisp wants to stop the system service {name}");
+        let msg = format!("Authentication is required to stop the system service {name}");
         authorize(conn, &hdr, ACTION_UNIT_STOP, &msg).await?;
         let m = ManagerProxy::new(conn).await?;
         m.stop_unit(&name, "replace")
@@ -246,7 +254,7 @@ impl Helper {
             return Err(Error::Invalid(format!("signal {signal} is not offered")));
         }
         let msg = format!(
-            "Wisp wants to send {} to every process of the system service {name}",
+            "Authentication is required to send {} to every process of the system service {name}",
             message::signal(signal)
         );
         authorize(conn, &hdr, ACTION_UNIT_KILL, &msg).await?;
@@ -280,7 +288,9 @@ impl Helper {
         if props.is_empty() {
             return Err(Error::Invalid("no weight to set".into()));
         }
-        let msg = format!("Wisp wants to change the CPU or disk weight of the system service {name}");
+        let msg = format!(
+            "Authentication is required to change the CPU or disk weight of the system service {name}{KEPT}"
+        );
         authorize(conn, &hdr, ACTION_UNIT_WEIGHT, &msg).await?;
         let m = ManagerProxy::new(conn).await?;
         m.set_unit_properties(&name, true, &props)

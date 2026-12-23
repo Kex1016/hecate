@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use hecate_wisp_helper::client::{HelperProxy, Status, is_not_authorized, status};
 use hecate_wisp_helper::names::*;
+use hecate_wisp_helper::service::KEPT;
 use hecate_wisp_helper::target::start_time_of;
 use hecate_wisp_helper::{Idle, serve};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
@@ -301,12 +302,12 @@ fn the_prompt_says_which_process_or_service() {
         assert_eq!(
             *rig.said.lock().unwrap(),
             [
-                format!("Wisp wants to set the priority of {} to 5", one(ta)),
-                format!("Wisp wants to change the disk priority of {both}"),
-                format!("Wisp wants to send SIGKILL to {both}"),
-                "Wisp wants to stop the system service foo.service".to_owned(),
-                "Wisp wants to send SIGHUP to every process of the system service foo.service".to_owned(),
-                "Wisp wants to change the CPU or disk weight of the system service foo.service".to_owned(),
+                format!("Authentication is required to set the priority of {} to 5{KEPT}", one(ta)),
+                format!("Authentication is required to change the disk priority of {both}{KEPT}"),
+                format!("Authentication is required to send SIGKILL to {both}"),
+                "Authentication is required to stop the system service foo.service".to_owned(),
+                "Authentication is required to send SIGHUP to every process of the system service foo.service".to_owned(),
+                format!("Authentication is required to change the CPU or disk weight of the system service foo.service{KEPT}"),
             ]
         );
 
