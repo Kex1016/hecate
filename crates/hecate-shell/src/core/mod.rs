@@ -673,11 +673,13 @@ impl Shell {
                 Task::none()
             }
             Answer::Done(result, task) => {
-                responder.send(match result {
-                    Ok(v) => Response::Ok(v),
-                    Err(e) => Response::Error(e),
-                });
+                responder.send(response(result));
                 task.map(move |m| Message::Panel(i, m))
+            }
+            Answer::Later(answer) => {
+                // Off the UI's loop: nothing is drawn for it, and it may take hours.
+                crate::services::hub::runtime().spawn(async move { responder.send(response(answer.await)) });
+                Task::none()
             }
         }
     }
@@ -1117,6 +1119,14 @@ impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
             })
             .boxed();
         self.recipe.stream(input)
+    }
+}
+
+/// A panel's answer as the socket says it.
+fn response(result: Result<Option<String>, String>) -> Response {
+    match result {
+        Ok(v) => Response::Ok(v),
+        Err(e) => Response::Error(e),
     }
 }
 

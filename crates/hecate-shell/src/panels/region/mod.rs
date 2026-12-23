@@ -1246,7 +1246,7 @@ impl Panel for Region {
         };
         match crate::ipc::Call::new("region", function, &[]).check() {
             Ok(call) => match self.ipc(&call, ctx) {
-                Answer::Pass => Task::none(),
+                Answer::Pass | Answer::Later(_) => Task::none(),
                 Answer::Done(_, task) => task,
             },
             Err(_) => Task::none(),

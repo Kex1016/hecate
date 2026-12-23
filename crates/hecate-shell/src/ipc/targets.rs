@@ -146,7 +146,15 @@ pub const TARGETS: &[Target] = &[
     Target {
         name: "gamepad",
         panel: Some("gamepad"),
-        functions: &[fr("state", Str), f("recheck")],
+        functions: &[
+            fr("state", Str),
+            f("recheck"),
+            // answered with the mode (`desktop`, `pad`, `game`) once it is another one than `not`
+            Function {
+                returns: Some(Str),
+                ..fa("waitMode", &[("not", Str)])
+            },
+        ],
     },
     Target {
         name: "icloudDrive",
