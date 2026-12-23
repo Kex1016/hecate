@@ -10,6 +10,7 @@
 #   e       open in the editor app (Scribe)
 #   T       a terminal here (yazi uses T to toggle the maximised preview)
 #   M / '   set a mark / jump to one, then a letter
+#   C       compress; Ctrl+E extracts an archive here, Alt+E to a folder it asks for
 #   The desktop chords below the yazi ones: Ctrl+C/X/V, Ctrl+Z, F2, Delete, Ctrl+L, ...
 #   They replace yazi's Ctrl+C (close) and Ctrl+Z (suspend), which mean little in a window.
 
@@ -75,6 +76,9 @@ keymap = [
     { on = "D", run = "remove --permanently", desc = "Delete the files for good" },
     { on = "a", run = "create", desc = "Create a file (end with / for a folder)" },
     { on = "r", run = "rename --cursor=before_ext", desc = "Rename; a selection opens the bulk rename" },
+    { on = "<C-e>", run = "extract", desc = "Extract the archives here" },
+    { on = "<A-e>", run = "extract --to", desc = "Extract the archive to a folder" },
+    { on = "C", run = "compress", desc = "Compress the files into an archive" },
     { on = "u", run = "undo", desc = "Undo the last operation" },
     { on = "U", run = "redo", desc = "Redo" },
     { on = ";", run = "shell --interactive", desc = "Run a shell command" },
@@ -223,7 +227,8 @@ keymap = [
     { on = "3", run = "rating 3", desc = "Rate three stars" },
     { on = "4", run = "rating 4", desc = "Rate four stars" },
     { on = "5", run = "rating 5", desc = "Rate five stars" },
-    { on = "s", run = "checksum", desc = "Compute the checksums" },
+    { on = "s", run = "checksum", desc = "Read the SHA-256 checksum" },
+    { on = "S", run = "checksum --pick", desc = "Read another checksum (SHA-1, MD5, SHA-512)" },
 ]
 
 [pick]

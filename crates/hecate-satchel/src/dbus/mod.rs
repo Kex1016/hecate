@@ -124,8 +124,6 @@ trait Running {
     fn open(&self, paths: Vec<Vec<u8>>, activation_token: &str) -> zbus::Result<()>;
 }
 
-/// Hands `start` to a running Satchel: `Ok(true)` when one took it (this process can exit).
-/// Never starts one through D-Bus activation: only a name that has an owner counts.
 /// Whether another Satchel owns the name (and so the session and FileManager1).
 pub fn running() -> bool {
     (|| -> zbus::Result<bool> {
@@ -136,19 +134,26 @@ pub fn running() -> bool {
     .unwrap_or(false)
 }
 
+/// The paths of [`hand_over`]'s `Open`, as bytes: every place `start` names, files by their own
+/// path so the cursor lands on them.
+fn asked(start: &Start) -> Vec<Vec<u8>> {
+    start
+        .places
+        .iter()
+        .map(|p| p.path().into_os_string().into_vec())
+        .collect()
+}
+
+/// Hands `start` to a running Satchel: `Ok(true)` when one took it (this process can exit).
+/// Never starts one through D-Bus activation: only a name that has an owner counts.
 pub fn hand_over(start: &Start) -> zbus::Result<bool> {
-    use std::os::unix::ffi::OsStrExt;
     let conn = Connection::session()?;
     let dbus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
     if !dbus.name_has_owner(NAME.try_into()?)? {
         return Ok(false);
     }
-    let path = match &start.select {
-        Some(n) => start.dir.join(n),
-        None => start.dir.clone(),
-    };
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
-    RunningProxyBlocking::new(&conn)?.open(vec![path.as_os_str().as_bytes().to_vec()], &token)?;
+    RunningProxyBlocking::new(&conn)?.open(asked(start), &token)?;
     Ok(true)
 }
 
@@ -165,5 +170,25 @@ mod tests {
             "sftp://host/x".into(),
         ]);
         assert_eq!(p, [PathBuf::from("/home/a/b c.txt"), PathBuf::from("/abs/path")]);
+    }
+
+    #[test]
+    fn a_running_satchel_is_handed_every_place() {
+        use crate::ui::Place;
+        let bad = std::ffi::OsString::from_vec(b"caf\xe9".to_vec());
+        let start = Start {
+            places: vec![
+                Place::folder("/home/a/my dir".into()),
+                Place {
+                    dir: "/tmp".into(),
+                    select: Some(bad),
+                },
+            ],
+            ..Start::default()
+        };
+        assert_eq!(
+            asked(&start),
+            [b"/home/a/my dir".to_vec(), b"/tmp/caf\xe9".to_vec()]
+        );
     }
 }

@@ -1,6 +1,7 @@
-//! `hecate-satchel [PATH]`: Satchel, hecate's file manager.
+//! `hecate-satchel [PATH...]`: Satchel, hecate's file manager.
 //!
-//! PATH is a folder to open, or a file to open its folder with the cursor on it. The window
+//! PATH is a folder to open, or a file to open its folder with the cursor on it, as a path or a
+//! `file://` URI; several open a tab each. The window
 //! is `ui`; the preview column is `preview`; drag and drop and the file clipboard are `dnd`.
 
 mod dbus;
@@ -10,12 +11,15 @@ mod portal;
 mod preview;
 mod ui;
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: hecate-satchel [OPTIONS] [PATH]
+const USAGE: &str = "usage: hecate-satchel [OPTIONS] [PATH...]
 
-Opens Satchel at PATH (a folder, or a file to show in its folder), else where the last
-session left its tabs, else at home. A running Satchel opens PATH in a new tab instead.
+Opens Satchel at each PATH (a folder, or a file to show in its folder; a path or a file://
+URI) in a tab of its own, else where the last session left its tabs, else at home. A running
+Satchel opens them in new tabs instead.
 
   --chooser-file FILE  opening files writes their paths to FILE, one per line, and quits
   --cwd-file FILE      the last folder is written to FILE on quit (Q quits without it)
@@ -25,13 +29,14 @@ session left its tabs, else at home. A running Satchel opens PATH in a new tab i
   -h, --help           this text
   -V, --version        the version
 
-Keys follow yazi's: ~ or F1 lists them. Settings: ~/.config/hecate/hecate-satchel.toml,
-keys: ~/.config/hecate/keymap.toml (yazi's keymap.toml format).";
+Keys follow yazi's: ~ or F1 lists them. Settings:
+~/.config/hecate-satchel/hecate-satchel.toml, keys: ~/.config/hecate-satchel/keymap.toml (yazi's
+keymap.toml format).";
 
 /// The command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Args {
-    path: Option<String>,
+    paths: Vec<OsString>,
     chooser_file: Option<PathBuf>,
     cwd_file: Option<PathBuf>,
     new_window: bool,
@@ -40,20 +45,19 @@ struct Args {
 }
 
 impl Args {
-    fn parse(args: &[String]) -> Result<Args, String> {
+    fn parse(args: &[OsString]) -> Result<Args, String> {
         let mut out = Args::default();
         let mut it = args.iter();
         let mut only_paths = false;
         while let Some(a) = it.next() {
-            if only_paths || !a.starts_with('-') || a == "-" {
-                if out.path.replace(a.clone()).is_some() {
-                    return Err("one PATH at most".into());
-                }
+            let b = a.as_bytes();
+            if only_paths || !b.starts_with(b"-") || b == b"-" {
+                out.paths.push(a.clone());
                 continue;
             }
-            let (flag, inline) = match a.split_once('=') {
-                Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
-                _ => (a.as_str(), None),
+            let (flag, inline) = match b.iter().position(|&c| c == b'=') {
+                Some(i) if b.starts_with(b"--") => (&b[..i], Some(OsString::from_vec(b[i + 1..].to_vec()))),
+                _ => (b, None),
             };
             let mut value = |name: &str| -> Result<PathBuf, String> {
                 inline
@@ -64,13 +68,13 @@ impl Args {
                     .ok_or_else(|| format!("{name} needs a file"))
             };
             match flag {
-                "--" => only_paths = true,
-                "-h" | "--help" => out.help = true,
-                "-V" | "--version" => out.version = true,
-                "--new-window" => out.new_window = true,
-                "--chooser-file" => out.chooser_file = Some(value("--chooser-file")?),
-                "--cwd-file" => out.cwd_file = Some(value("--cwd-file")?),
-                _ => return Err(format!("unknown option {a}")),
+                b"--" => only_paths = true,
+                b"-h" | b"--help" => out.help = true,
+                b"-V" | b"--version" => out.version = true,
+                b"--new-window" => out.new_window = true,
+                b"--chooser-file" => out.chooser_file = Some(value("--chooser-file")?),
+                b"--cwd-file" => out.cwd_file = Some(value("--cwd-file")?),
+                _ => return Err(format!("unknown option {}", a.to_string_lossy())),
             }
         }
         Ok(out)
@@ -83,29 +87,37 @@ impl Args {
     }
 }
 
-fn start_at(arg: Option<&str>, cwd: &Path, home: &Path) -> ui::Start {
-    let Some(a) = arg else {
-        return ui::Start::at(home.to_path_buf(), None);
-    };
-    let a = a.strip_prefix("file://").unwrap_or(a);
-    let p = if let Some(rest) = a.strip_prefix("~/") {
-        home.join(rest)
-    } else {
-        cwd.join(a)
+/// Where one argument points: a path (`~/` is home, a relative one is from `cwd`) or a `file://`
+/// URI.
+fn place(arg: &OsStr, cwd: &Path, home: &Path) -> ui::Place {
+    let p = match arg.as_bytes().strip_prefix(b"~/") {
+        Some(rest) => home.join(OsStr::from_bytes(rest)),
+        None => cwd.join(hecate_satchel::core::open::uri::path_or_uri(arg)),
     };
     let p = hecate_satchel::core::ops::names::normalize(&p);
     match std::fs::metadata(&p) {
-        Ok(m) if m.is_dir() => ui::Start::at(p, None),
-        Ok(_) => ui::Start::at(
-            p.parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into()),
-            p.file_name().map(|n| n.to_os_string()),
-        ),
+        Ok(m) if m.is_dir() => ui::Place::folder(p),
+        Ok(_) => ui::Place {
+            dir: p.parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into()),
+            select: p.file_name().map(|n| n.to_os_string()),
+        },
         Err(_) => {
             // The nearest folder that exists.
             let mut d = p.clone();
             while !d.is_dir() && d.pop() {}
-            ui::Start::at(d, None)
+            ui::Place::folder(d)
         }
+    }
+}
+
+/// A tab for each argument; none: home.
+fn start_at(args: &[OsString], cwd: &Path, home: &Path) -> ui::Start {
+    if args.is_empty() {
+        return ui::Start::at(home.to_path_buf(), None);
+    }
+    ui::Start {
+        places: args.iter().map(|a| place(a, cwd, home)).collect(),
+        ..ui::Start::default()
     }
 }
 
@@ -117,7 +129,8 @@ fn main() -> std::process::ExitCode {
         )
         .with_writer(std::io::stderr)
         .init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // file names need not be UTF-8: `args()` would panic on one
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // the chooser is a whole command line of its own: no single instance, no session
     if args.len() == 1 && args[0] == "--portal" {
         return portal_main();
@@ -141,13 +154,13 @@ fn main() -> std::process::ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| "/".into());
     let cwd = std::env::current_dir().unwrap_or_else(|_| home.clone());
-    let mut start = start_at(args.path.as_deref(), &cwd, &home);
-    start.restore = args.path.is_none() && args.chooser_file.is_none();
+    let mut start = start_at(&args.paths, &cwd, &home);
+    start.restore = args.paths.is_empty() && args.chooser_file.is_none();
     start.chooser_file = args.chooser_file.clone();
     start.cwd_file = args.cwd_file.clone();
     // A plain start (the launcher, no folder named) is a window of its own, as in Dolphin; a
     // folder or file to show goes to the running Satchel as a tab.
-    let plain = args.path.is_none() && !args.own_process();
+    let plain = args.paths.is_empty() && !args.own_process();
     if plain && dbus::running() {
         start.restore = false;
         start.single_instance = false;
@@ -210,7 +223,23 @@ mod tests {
     use super::*;
 
     fn args(v: &[&str]) -> Result<Args, String> {
-        Args::parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        Args::parse(&v.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+
+    fn start(v: &[&OsStr], cwd: &Path) -> ui::Start {
+        let v: Vec<OsString> = v.iter().map(|a| a.to_os_string()).collect();
+        start_at(&v, cwd, Path::new("/home/x"))
+    }
+
+    #[test]
+    fn the_help_names_the_files_that_are_read() {
+        let dirs = hecate_satchel::core::config::Dirs::under(std::path::Path::new("/h"));
+        let folder = dirs.satchel_config();
+        let folder = folder.strip_prefix(&dirs.home).unwrap().display();
+        for file in [ui::CONFIG_FILE, "keymap.toml"] {
+            let path = format!("~/{folder}/{file}");
+            assert!(USAGE.contains(&path), "{path}");
+        }
     }
 
     #[test]
@@ -218,26 +247,73 @@ mod tests {
         let a = args(&["--chooser-file", "/tmp/c", "--cwd-file=/tmp/d", "~/x"]).unwrap();
         assert_eq!(a.chooser_file.as_deref(), Some(Path::new("/tmp/c")));
         assert_eq!(a.cwd_file.as_deref(), Some(Path::new("/tmp/d")));
-        assert_eq!(a.path.as_deref(), Some("~/x"));
+        assert_eq!(a.paths, ["~/x"]);
         assert!(a.own_process());
         assert!(!args(&["/a"]).unwrap().own_process());
         assert!(args(&["--new-window"]).unwrap().own_process());
         assert!(args(&["--chooser-file"]).is_err());
         assert!(args(&["--what"]).is_err());
-        assert!(args(&["a", "b"]).is_err());
-        assert_eq!(args(&["--", "-odd"]).unwrap().path.as_deref(), Some("-odd"));
+        assert_eq!(args(&["--", "-odd"]).unwrap().paths, ["-odd"]);
+    }
+
+    #[test]
+    fn every_path_counts_and_need_not_be_utf8() {
+        assert_eq!(args(&["a", "b"]).unwrap().paths, ["a", "b"]);
+        let bad = OsString::from_vec(b"/tmp/caf\xe9".to_vec());
+        assert_eq!(
+            Args::parse(std::slice::from_ref(&bad)).unwrap().paths,
+            std::slice::from_ref(&bad)
+        );
+        let mut flag = OsString::from("--cwd-file=");
+        flag.push(&bad);
+        assert_eq!(Args::parse(&[flag]).unwrap().cwd_file, Some(PathBuf::from(bad)));
     }
 
     #[test]
     fn a_file_opens_its_folder_with_the_cursor_on_it() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("a.txt"), "").unwrap();
-        let s = start_at(Some("a.txt"), d.path(), Path::new("/home/x"));
-        assert_eq!(s.dir, d.path());
-        assert_eq!(s.select.as_deref(), Some(std::ffi::OsStr::new("a.txt")));
-        let s = start_at(Some("missing/deeper"), d.path(), Path::new("/home/x"));
-        assert_eq!(s.dir, d.path());
-        let s = start_at(None, d.path(), Path::new("/home/x"));
-        assert_eq!(s.dir, Path::new("/home/x"));
+        let at = |a: &str| start(&[OsStr::new(a)], d.path()).places.remove(0);
+        let p = at("a.txt");
+        assert_eq!(p.dir, d.path());
+        assert_eq!(p.select.as_deref(), Some(OsStr::new("a.txt")));
+        assert_eq!(at("missing/deeper"), ui::Place::folder(d.path().into()));
+        assert_eq!(start(&[], d.path()).places, [ui::Place::folder("/home/x".into())]);
+    }
+
+    /// The desktop entry is `%U`: file managers and browsers start Satchel with URIs.
+    #[test]
+    fn uris_are_decoded_and_each_gets_a_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, bad) = (d.path().join("my dir"), OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(d.path().join("50%20 off"), "").unwrap();
+        let root = d.path().to_str().unwrap();
+        let s = start(
+            &[
+                OsStr::new(&format!("file://{root}/my%20dir")),
+                OsStr::new(&format!("file://{root}/50%2520%20off")),
+                // a plain path is never decoded
+                OsStr::new("50%20 off"),
+            ],
+            d.path(),
+        );
+        let off = ui::Place {
+            dir: d.path().into(),
+            select: Some("50%20 off".into()),
+        };
+        assert_eq!(s.places, [ui::Place::folder(dir), off.clone(), off]);
+        // a name that isn't UTF-8, both ways
+        if std::fs::write(d.path().join(bad), "").is_ok() {
+            let want = ui::Place {
+                dir: d.path().into(),
+                select: Some(bad.into()),
+            };
+            let uri = format!("file://{root}/caf%E9");
+            assert_eq!(
+                start(&[bad, OsStr::new(&uri)], d.path()).places,
+                [want.clone(), want]
+            );
+        }
     }
 }
