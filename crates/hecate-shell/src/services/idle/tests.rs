@@ -15,6 +15,7 @@ fn times_come_from_the_config_in_seconds() {
             screen_off: 600,
             suspend: 10800,
             locked_screen_off: 30,
+            dim: 10,
         }
     );
     c.hyprland.idle.lock = -5;
@@ -47,6 +48,7 @@ async fn keeps_awake_and_idles() {
     config.hyprland.idle.screen_off = 2;
     config.hyprland.idle.suspend = 0;
     config.hyprland.idle.locked_screen_off = 1;
+    config.power.dim = 0;
     configure(&Arc::new(config.clone()));
 
     let h = Handle::<Idle>::get();
@@ -65,6 +67,7 @@ async fn keeps_awake_and_idles() {
                 screen_off: 2,
                 suspend: 0,
                 locked_screen_off: 1,
+                dim: 0,
             },
             "{s:?}"
         );
@@ -172,6 +175,28 @@ async fn keeps_awake_and_idles() {
         .expect("the lock time counts again after Game Mode");
     assert!(s.holds.is_empty());
 
+    // The screens dim a second before the lock, and the lock ends it.
+    config.hyprland.idle.lock = 3;
+    config.hyprland.idle.screen_off = 0;
+    config.hyprland.idle.suspend = 0;
+    config.power.dim = 2;
+    configure(&Arc::new(config.clone()));
+    let s = h
+        .wait_for(Duration::from_secs(5), |s| s.dimmed)
+        .await
+        .expect("dimmed before the lock");
+    assert!(!s.idled.lock);
+    wait_layers(1).await;
+    set_locked(true);
+    h.wait_for(Duration::from_secs(5), |s| !s.dimmed)
+        .await
+        .expect("the lock ends the dimming");
+    wait_layers(0).await;
+    set_locked(false);
+    config.hyprland.idle.lock = 1;
+    config.hyprland.idle.screen_off = 2;
+    config.power.dim = 0;
+
     // Locked: the screens go off after lockedScreenOff even with keep-awake on (an
     // inhibitor behind the lock); a capture holds them on.
     config.hyprland.idle.suspend = 0;
@@ -197,6 +222,41 @@ async fn keeps_awake_and_idles() {
     let s = h.wait_for(Duration::from_secs(5), |s| !s.locked).await.unwrap();
     assert!(!s.idled.locked_screen_off, "only while locked");
     h.send(Command::Inhibit(Some(false)));
+}
+
+/// The dimming surfaces the test's compositor shows. Its socket is beside `$WAYLAND_DISPLAY`.
+fn dim_layers() -> std::io::Result<usize> {
+    use std::io::{BufRead, BufReader, Error, Write};
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").ok_or_else(|| Error::other("no display"))?;
+    let run = std::path::Path::new(&wayland).parent().unwrap();
+    let socket = std::fs::read_dir(run)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "sock"))
+        .ok_or_else(|| Error::other("no hecate socket"))?;
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+    let mut line = serde_json::to_string(&hecate_ipc::Request::Layers)?;
+    line.push('\n');
+    stream.write_all(line.as_bytes())?;
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer)?;
+    if !answer.contains("\"ok\"") {
+        return Err(Error::other(answer));
+    }
+    Ok(answer.matches(dim::NAMESPACE).count())
+}
+
+/// Wait until the compositor shows `n` dimming surfaces.
+async fn wait_layers(n: usize) {
+    let mut last = dim_layers();
+    for _ in 0..50 {
+        if matches!(last, Ok(l) if l == n) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        last = dim_layers();
+    }
+    panic!("wanted {n} dimming surfaces, got {last:?}");
 }
 
 async fn call<B, R>(conn: &zbus::Connection, method: &str, body: &B) -> R

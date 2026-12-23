@@ -7,21 +7,27 @@
 //! itself (a notification over D-Bus, suspend through logind); it is off by default so the QML
 //! shell's `Battery.qml` and this never both warn. Whoever switches the battery UI to native
 //! turns it on.
+//!
+//! It also follows what else the Power page and the lid need from the same daemon family: the
+//! lid (`LidIsPresent`, `LidIsClosed`), a battery's charge limit, and power-profiles-daemon,
+//! whose object sits under UPower's own path.
 
 use std::collections::BTreeMap;
 
 use futures::StreamExt;
 use zbus::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedObjectPath, Value};
 
 use super::dbus;
 use super::hub::{Backoff, Io, Service, Status, bus};
-use super::value::{Props, PropsExt};
+use super::value::{self, Props, PropsExt};
 
 const DEST: &str = "org.freedesktop.UPower";
 const PATH: &str = "/org/freedesktop/UPower";
 const IFACE: &str = "org.freedesktop.UPower";
 const DEVICE: &str = "org.freedesktop.UPower.Device";
+const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
+const PROFILES_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 
 /// UPower's `Type`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -147,6 +153,11 @@ pub struct Device {
     /// -1 when unknown.
     pub charge_cycles: i64,
     pub icon_name: String,
+    /// The firmware can stop charging before full.
+    pub limit_supported: bool,
+    pub limit_enabled: bool,
+    /// Where charging stops with the limit on, in %; 0 when the firmware doesn't say.
+    pub limit_end: i64,
 }
 
 impl Device {
@@ -221,6 +232,51 @@ impl Device {
         if let Some(v) = p.str("IconName") {
             self.icon_name = v;
         }
+        if let Some(v) = p.bool("ChargeThresholdSupported") {
+            self.limit_supported = v;
+        }
+        if let Some(v) = p.bool("ChargeThresholdEnabled") {
+            self.limit_enabled = v;
+        }
+        if let Some(v) = p.i64("ChargeEndThreshold") {
+            // unknown is the largest number the type holds
+            self.limit_end = if (1..=100).contains(&v) { v } else { 0 };
+        }
+    }
+}
+
+/// power-profiles-daemon's state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profiles {
+    /// `power-saver`, `balanced` or `performance`.
+    pub active: String,
+    /// The ones this machine offers, slowest first.
+    pub offered: Vec<String>,
+    /// Why performance runs below its best now (`lap-detected`, `high-operating-temperature`),
+    /// empty when it doesn't.
+    pub degraded: String,
+}
+
+/// An array of dicts (`aa{sv}`).
+fn dicts(v: &Value<'_>) -> Vec<Props> {
+    match v {
+        Value::Value(v) => dicts(v),
+        Value::Array(a) => a.iter().map(value::dict).collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl Profiles {
+    fn merge(&mut self, p: &Props) {
+        if let Some(v) = p.str("ActiveProfile") {
+            self.active = v;
+        }
+        if let Some(v) = p.str("PerformanceDegraded") {
+            self.degraded = v;
+        }
+        if let Some(v) = p.get("Profiles") {
+            self.offered = dicts(v).iter().filter_map(|d| d.str("Profile")).collect();
+        }
     }
 }
 
@@ -228,6 +284,12 @@ impl Device {
 pub struct State {
     pub status: Status,
     pub on_battery: bool,
+    pub lid_present: bool,
+    pub lid_closed: bool,
+    /// `None` without power-profiles-daemon.
+    pub profiles: Option<Profiles>,
+    /// Why the last [`Command::SetProfile`] or [`Command::ChargeLimit`] didn't work.
+    pub problem: Option<Problem>,
     /// The summed laptop battery (UPower's display device).
     pub display: Option<Device>,
     /// Every device but the display device, by path.
@@ -250,6 +312,13 @@ impl State {
             .filter(|d| !d.power_supply && d.kind != Kind::LinePower && d.is_present)
     }
 
+    /// The machine's batteries whose charging can stop early.
+    pub fn limitable(&self) -> impl Iterator<Item = &Device> {
+        self.devices
+            .iter()
+            .filter(|d| d.is_laptop_battery() && d.limit_supported)
+    }
+
     /// The machine's own battery health and cycle count (`Battery.health`, `chargeCycles`).
     pub fn laptop_battery(&self) -> Option<&Device> {
         self.devices.iter().find(|d| d.is_laptop_battery())
@@ -260,6 +329,17 @@ impl State {
 pub enum Command {
     /// Fire the battery warnings from this service (see the module docs).
     Alerts(bool),
+    /// A profile of [`Profiles::offered`].
+    SetProfile(String),
+    /// Stop charging early, on every battery that can.
+    ChargeLimit(bool),
+}
+
+/// What was refused, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    Profile(String),
+    ChargeLimit(String),
 }
 
 pub mod alerts {
@@ -356,10 +436,61 @@ impl Service for UPower {
     }
 }
 
+#[derive(Default)]
 struct Known {
     display_path: Option<String>,
     devices: BTreeMap<String, Device>,
     on_battery: bool,
+    lid_present: bool,
+    lid_closed: bool,
+}
+
+impl Known {
+    /// The daemon's own properties.
+    fn merge(&mut self, p: &Props) {
+        if let Some(v) = p.bool("OnBattery") {
+            self.on_battery = v;
+        }
+        if let Some(v) = p.bool("LidIsPresent") {
+            self.lid_present = v;
+        }
+        if let Some(v) = p.bool("LidIsClosed") {
+            self.lid_closed = v;
+        }
+    }
+}
+
+/// power-profiles-daemon now, `None` when it isn't there.
+async fn profiles(conn: &Connection) -> Option<Profiles> {
+    let props = dbus::get_all(conn, PROFILES, PROFILES_PATH, PROFILES)
+        .await
+        .ok()?;
+    let mut p = Profiles::default();
+    p.merge(&props);
+    Some(p)
+}
+
+/// What a refused call says, without the D-Bus error's name.
+fn reason(e: zbus::Error) -> String {
+    match e {
+        zbus::Error::MethodError(_, Some(text), _) => text,
+        e => e.to_string(),
+    }
+}
+
+async fn set_limit(conn: &Connection, paths: &[String], on: bool) -> Result<(), String> {
+    for path in paths {
+        conn.call_method(
+            Some(DEST),
+            path.as_str(),
+            Some(DEVICE),
+            "EnableChargeThreshold",
+            &(on,),
+        )
+        .await
+        .map_err(reason)?;
+    }
+    Ok(())
 }
 
 async fn device(conn: &Connection, path: &str) -> zbus::Result<Device> {
@@ -393,22 +524,23 @@ async fn load(conn: &Connection) -> zbus::Result<Known> {
             Err(e) => tracing::debug!("upower: {p}: {e}"),
         }
     }
-    let on_battery = dbus::get_all(conn, DEST, PATH, IFACE)
-        .await
-        .ok()
-        .and_then(|p| p.bool("OnBattery"))
-        .unwrap_or(false);
-    Ok(Known {
+    let mut known = Known {
         display_path: Some(display.to_string()),
         devices,
-        on_battery,
-    })
+        ..Known::default()
+    };
+    if let Ok(p) = dbus::get_all(conn, DEST, PATH, IFACE).await {
+        known.merge(&p);
+    }
+    Ok(known)
 }
 
 fn publish(io: &Io<UPower>, k: &Known) {
     io.state.modify(|s| {
         s.status = Status::Ready;
         s.on_battery = k.on_battery;
+        s.lid_present = k.lid_present;
+        s.lid_closed = k.lid_closed;
         s.display = k.display_path.as_ref().and_then(|p| k.devices.get(p)).cloned();
         s.devices = k
             .devices
@@ -426,11 +558,11 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
     let mut added = dbus::signals(&conn, PATH, IFACE, "DeviceAdded").await?;
     let mut removed = dbus::signals(&conn, PATH, IFACE, "DeviceRemoved").await?;
 
-    let mut known = Known {
-        display_path: None,
-        devices: BTreeMap::new(),
-        on_battery: false,
-    };
+    let mut profiles_owner = dbus::owner_changes(&conn, PROFILES).await?;
+
+    let mut known = Known::default();
+    let now = profiles(&conn).await;
+    io.state.modify(|s| s.profiles = now);
     if dbus::has_owner(&conn, DEST).await {
         known = load(&conn).await?;
         publish(io, &known);
@@ -446,19 +578,36 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
                     known = load(&conn).await?;
                     publish(io, &known);
                 } else {
-                    known.devices.clear();
+                    known = Known::default();
                     io.state.modify(|s| {
-                        *s = State { status: Status::Unavailable("UPower is not running".into()), alerts: s.alerts, ..Default::default() };
+                        *s = State {
+                            status: Status::Unavailable("UPower is not running".into()),
+                            alerts: s.alerts,
+                            profiles: s.profiles.take(),
+                            ..Default::default()
+                        };
                     });
                 }
             }
+            Some(up) = profiles_owner.next() => {
+                let now = if up { profiles(&conn).await } else { None };
+                io.state.modify(|s| s.profiles = now);
+            }
             Some(c) = changes.next() => {
+                if c.iface == PROFILES {
+                    io.state.modify(|s| {
+                        if let Some(p) = &mut s.profiles {
+                            p.merge(&c.changed);
+                        }
+                    });
+                    continue;
+                }
                 if c.iface == DEVICE {
                     if let Some(d) = known.devices.get_mut(c.path.as_str()) {
                         d.merge(&c.changed);
                     }
-                } else if c.iface == IFACE && let Some(v) = c.changed.bool("OnBattery") {
-                    known.on_battery = v;
+                } else if c.iface == IFACE {
+                    known.merge(&c.changed);
                 }
                 publish(io, &known);
             }
@@ -479,6 +628,26 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
             command = io.commands.recv() => {
                 match command {
                     Some(Command::Alerts(on)) => io.state.modify(|s| s.alerts = on),
+                    Some(Command::SetProfile(id)) => {
+                        let done = dbus::set(&conn, PROFILES, PROFILES_PATH, PROFILES, "ActiveProfile", id.as_str().into()).await;
+                        let now = profiles(&conn).await;
+                        io.state.modify(|s| {
+                            s.problem = done.err().map(|e| Problem::Profile(reason(e)));
+                            s.profiles = now;
+                        });
+                    }
+                    Some(Command::ChargeLimit(on)) => {
+                        let paths: Vec<String> = io.state.get().limitable().map(|d| d.path.clone()).collect();
+                        let done = set_limit(&conn, &paths, on).await;
+                        // read back: not every version says what changed
+                        for path in &paths {
+                            if let Ok(d) = device(&conn, path).await {
+                                known.devices.insert(path.clone(), d);
+                            }
+                        }
+                        publish(io, &known);
+                        io.state.modify(|s| s.problem = done.err().map(Problem::ChargeLimit));
+                    }
                     None => return Ok(()),
                 }
             }
