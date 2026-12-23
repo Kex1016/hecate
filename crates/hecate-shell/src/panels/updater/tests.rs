@@ -229,6 +229,29 @@ fn a_held_key_is_not_a_yes() {
     assert!(u.asking.is_none(), "a new press answers");
 }
 
+/// Enter or Space on a focused button arrives as the button's message, repeats included.
+#[test]
+fn a_held_key_does_not_press_the_yes_button() {
+    let mut u = with_apps(vec![greedy("b")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    wake(&mut u);
+    // down since before the question, and the button has the focus
+    let _ = u.handle(
+        Message::Key(
+            Key::Named(Named::Enter),
+            Modifiers::default(),
+            true,
+            Physical::Code(Code::Enter),
+        ),
+        &ctx(),
+    );
+    let _ = u.handle(Message::Yes, &ctx());
+    assert!(u.asking.is_some(), "the repeat presses nothing");
+    lift(&mut u, Code::Enter);
+    let _ = u.handle(Message::Yes, &ctx());
+    assert!(u.asking.is_none() && u.apps.running());
+}
+
 #[test]
 fn enter_is_skip() {
     let mut u = with_apps(vec![app("a"), greedy("b")]);

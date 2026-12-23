@@ -571,7 +571,8 @@ impl Updater {
     }
 
     fn answer(&mut self, yes: bool) -> Task<Message> {
-        if yes && !self.asking.as_ref().is_some_and(|a| a.consent.arm.ready()) {
+        // a focused button takes Enter and Space itself: not while one of them is held
+        if yes && !self.asking.as_ref().is_some_and(|a| a.consent.arm.may_click()) {
             return Task::none();
         }
         let Some(asking) = self.asking.take() else {
