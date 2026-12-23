@@ -6,6 +6,7 @@ mod alt_tab;
 mod animations;
 mod blobs;
 mod blur;
+mod chord;
 mod client;
 mod client_death;
 mod decorations;

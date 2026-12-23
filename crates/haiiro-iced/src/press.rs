@@ -288,11 +288,16 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     }
                 }
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if state.focused => match key
-            {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                physical_key,
+                repeat,
+                ..
+            }) if state.focused => match key {
                 Key::Named(Named::Enter | Named::Space) if self.on_press.is_some() => {
                     if let Some(message) = &self.on_press
-                        && crate::held::fresh(key)
+                        && crate::held::fresh(physical_key, *repeat)
                     {
                         shell.publish(message.clone());
                     }

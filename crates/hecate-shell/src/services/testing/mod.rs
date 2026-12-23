@@ -110,8 +110,8 @@ fn start() -> Option<Bus> {
         std::env::set_var("HECATE_SHELL_POLKIT_HELPER", &polkit_helper);
         if let Some(pulse) = &pulse {
             std::env::set_var("PULSE_SERVER", pulse);
-            // PipeWire's own clients (the privacy test) find it without XDG_RUNTIME_DIR
-            std::env::set_var("PIPEWIRE_RUNTIME_DIR", home.join("run"));
+            // PipeWire's own clients (Lens, the privacy service) find it without XDG_RUNTIME_DIR
+            std::env::set_var("PIPEWIRE_REMOTE", home.join("run/pipewire-0"));
             std::env::set_var("PATH", path);
         }
         match &wayland {
@@ -182,6 +182,8 @@ fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String
         let child = Command::new(program)
             .env("PATH", &path)
             .env("XDG_RUNTIME_DIR", run)
+            // WirePlumber remembers volumes and outputs: not into the next run, or the home
+            .env("XDG_STATE_HOME", run.with_file_name("state"))
             .env("DBUS_SESSION_BUS_ADDRESS", bus)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
