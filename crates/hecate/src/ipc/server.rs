@@ -617,7 +617,7 @@ impl State {
                 keyboard_layouts: self.ipc_keyboard_layouts(),
             },
             Event::LockChanged {
-                locked: self.hecate.wm.is_locked(),
+                locked: self.hecate.lock_confirmed(),
             },
             Event::CaptureSessionsChanged {
                 sessions: self.capture_sessions(),
@@ -650,7 +650,7 @@ impl State {
             focused_window: self.focused_window().map(|w| crate::wm::WindowExt::wid(&w)),
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
-            locked: self.hecate.wm.is_locked(),
+            locked: self.hecate.lock_confirmed(),
             captures: serde_json::to_string(&captures).unwrap_or_default(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();

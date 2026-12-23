@@ -89,16 +89,18 @@ impl State {
         true
     }
 
-    /// A button press over `surface`: a released lock there comes back.
-    pub(super) fn rearm_pointer_lock(&mut self, surface: Option<&WlSurface>) {
+    /// A button press over `surface`: a released lock there comes back. Returns whether one
+    /// did: that click was for the lock, and a game would take it for a shot.
+    pub(super) fn rearm_pointer_lock(&mut self, surface: Option<&WlSurface>) -> bool {
         let Some(released) = &self.hecate.pointer_lock_released else {
-            return;
+            return false;
         };
         if surface.map(crate::utils::root_surface).as_ref() != Some(released) {
-            return;
+            return false;
         }
         self.hecate.pointer_lock_released = None;
         self.maybe_activate_constraint();
+        self.pointer_constraint_active()
     }
 
     /// A `deny` rule now applies to the window: turn off a constraint it already has.
