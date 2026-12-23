@@ -133,6 +133,11 @@ impl<'a, M: 'a> Ui<'a, M> {
 
     /// Events of one batch, with no `view` in between: what they published.
     pub(crate) fn send(&mut self, events: &[Event]) -> Vec<M> {
+        self.send_at(mouse::Cursor::Unavailable, events)
+    }
+
+    /// [`Ui::send`] with the pointer (or the last finger) somewhere.
+    pub(crate) fn send_at(&mut self, cursor: mouse::Cursor, events: &[Event]) -> Vec<M> {
         let mut messages = vec![];
         for event in events {
             let mut shell = Shell::new(&mut messages);
@@ -140,7 +145,7 @@ impl<'a, M: 'a> Ui<'a, M> {
                 &mut self.tree,
                 event,
                 Layout::new(&self.node),
-                mouse::Cursor::Unavailable,
+                cursor,
                 &self.renderer,
                 &mut self.clipboard,
                 &mut shell,

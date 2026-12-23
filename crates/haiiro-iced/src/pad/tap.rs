@@ -81,10 +81,11 @@ impl<M: Clone> Widget<M, iced::Theme, Renderer> for TapKey<'_, M> {
             .width(self.width)
             .height(self.height)
             .resolve(self.width, self.height, Size::ZERO);
-        let label =
-            self.label
-                .as_widget_mut()
-                .layout(&mut tree.children[0], renderer, &layout::Limits::new(Size::ZERO, size));
+        let label = self.label.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &layout::Limits::new(Size::ZERO, size),
+        );
         let label = label.align(iced::Alignment::Center, iced::Alignment::Center, size);
         layout::Node::with_children(size, vec![label])
     }
@@ -222,7 +223,11 @@ mod tests {
         assert_eq!(ui.send_at(beside, &[down(1), up(1)]), []);
         assert_eq!(ui.send_at(on, &[down(1)]), ['q'], "before it is let go");
         assert!(lit(&ui));
-        assert_eq!(ui.send_at(beside, &[down(2), up(2)]), [], "another finger elsewhere");
+        assert_eq!(
+            ui.send_at(beside, &[down(2), up(2)]),
+            [],
+            "another finger elsewhere"
+        );
         assert!(lit(&ui), "the first one is still there");
         assert_eq!(ui.send_at(beside, &[up(1)]), [], "slid off and let go");
         assert!(!lit(&ui));
