@@ -454,9 +454,7 @@ pub enum Payload {
     Frames(Vec<FrameStats>),
     CaptureSessions(Vec<CaptureSession>),
     BindLayers(BindLayers),
-    Chord {
-        chord: Chord,
-    },
+    Chord { chord: Chord },
     ShortcutResults(Vec<ShortcutResult>),
     Shortcuts(Vec<ClientShortcut>),
     OutputProfiles(OutputProfilesStatus),

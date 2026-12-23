@@ -54,7 +54,11 @@ impl Waiting {
             return None;
         }
         self.down.retain(|c| *c != code);
-        if self.down.is_empty() { self.combo.take() } else { None }
+        if self.down.is_empty() {
+            self.combo.take()
+        } else {
+            None
+        }
     }
 }
 

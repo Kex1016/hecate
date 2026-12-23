@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::binds::{Bind, BindValue, MouseBind};
 use super::defaults::{base_binds, base_mouse_binds};
-use super::keys::KeyCombo;
+use super::keys::{KeyCombo, Modifiers};
 use super::{Config, MAX_WORKSPACES, WorkspaceKind};
 
 #[derive(Debug, thiserror::Error)]
@@ -82,23 +82,43 @@ pub fn load_file_without(path: &Path, include: &str) -> Result<Config, LoadError
     from_value(path, read_merged(path, Some(include), &mut Vec::new())?)
 }
 
-/// The config at `path` with only the includes that leave it valid, and why the others don't.
+/// The config at `path` without the includes that break it, and why each had to go. As few as
+/// possible are left out, and of two that don't go together the later one: the main file may
+/// need one include, so it isn't tried alone first.
 fn load_without_broken_includes(path: &Path) -> Result<(Config, Vec<String>), LoadError> {
-    let mut value = parse_file(path)?;
-    let mut config = from_value(path, value.clone())?;
+    let main = parse_file(path)?;
     let mut stack = vec![path.canonicalize().unwrap_or_else(|_| path.to_path_buf())];
-    let mut left_out = Vec::new();
-    for inc in includes(path, &value) {
+    let (mut found, mut left_out) = (Vec::new(), Vec::new());
+    let mut leave_out = |inc: &Path, e: &LoadError| left_out.push(format!("left out {}: {e}", inc.display()));
+    for inc in includes(path, &main) {
         let depth = stack.len();
-        let tried = read_merged(&inc, None, &mut stack).and_then(|included| {
-            let mut with = value.clone();
-            merge_file(&mut with, included);
-            Ok((from_value(&inc, with.clone())?, with))
-        });
+        match read_merged(&inc, None, &mut stack) {
+            Ok(value) => found.push((inc, value)),
+            Err(e) => leave_out(&inc, &e),
+        }
         stack.truncate(depth);
-        match tried {
-            Ok((c, v)) => (config, value) = (c, v),
-            Err(e) => left_out.push(format!("left out {}: {e}", inc.display())),
+    }
+    // A handful of files at most: past the eighth they can't be left out.
+    let is_gone = |gone: u32, i: usize| i < 8 && gone & (1 << i) != 0;
+    let without = |path: &Path, gone: u32| {
+        let mut value = main.clone();
+        for (_, included) in found.iter().enumerate().filter(|(i, _)| !is_gone(gone, *i)) {
+            merge_file(&mut value, included.1.clone());
+        }
+        from_value(path, value)
+    };
+    // every way to leave some out, the fewest and the last first
+    let mut ways: Vec<u32> = (0..1 << found.len().min(8)).collect();
+    ways.sort_by_key(|gone| (gone.count_ones(), std::cmp::Reverse(*gone)));
+    let good = ways
+        .iter()
+        .find_map(|gone| Some((*gone, without(path, *gone).ok()?)));
+    let Some((gone, config)) = good else {
+        return without(path, 0).map(|c| (c, Vec::new()));
+    };
+    for (i, (inc, _)) in found.iter().enumerate().filter(|(i, _)| is_gone(gone, *i)) {
+        if let Err(e) = without(inc, gone & !(1 << i)) {
+            leave_out(inc, &e);
         }
     }
     Ok((config, left_out))
@@ -423,8 +443,9 @@ pub struct Layered<T> {
 }
 
 /// Every bind of `layers`, lowest first. The last one on the same keys is the active one,
-/// however it spells them ("Mod+q" and "Mod+Q" collide).
+/// however it spells them ("Mod+q", "Mod+Q" and, where `Mod` is Super, "Super+Q" collide).
 fn layered<'a, T: Clone + 'a>(
+    mod_key: Modifiers,
     layers: impl IntoIterator<Item = (&'static str, &'a BTreeMap<String, T>)>,
 ) -> Vec<Layered<T>> {
     let mut all: Vec<Layered<T>> = Vec::new();
@@ -433,7 +454,7 @@ fn layered<'a, T: Clone + 'a>(
             let Ok(combo) = k.parse::<KeyCombo>() else {
                 continue;
             };
-            for lower in all.iter_mut().filter(|b| b.combo == combo) {
+            for lower in all.iter_mut().filter(|b| b.combo.same_keys(&combo, mod_key)) {
                 lower.active = false;
             }
             all.push(Layered {
@@ -448,9 +469,10 @@ fn layered<'a, T: Clone + 'a>(
 }
 
 /// Base binds (unless disabled), the shell's and the user's.
-pub fn bind_layers(config: &Config) -> Vec<Layered<BindValue>> {
+pub fn bind_layers(config: &Config, mod_key: Modifiers) -> Vec<Layered<BindValue>> {
     let base = config.default_binds.then(|| ("base", base_binds()));
     layered(
+        mod_key,
         base.into_iter()
             .chain([("shell", &config.shell_binds), ("config", &config.binds)]),
     )
@@ -458,8 +480,8 @@ pub fn bind_layers(config: &Config) -> Vec<Layered<BindValue>> {
 
 /// The binds in force. A `"none"` takes its keys from the layers below and binds nothing
 /// itself.
-pub fn resolved_binds(config: &Config) -> Vec<Bind> {
-    let mut binds: Vec<Bind> = bind_layers(config)
+pub fn resolved_binds(config: &Config, mod_key: Modifiers) -> Vec<Bind> {
+    let mut binds: Vec<Bind> = bind_layers(config, mod_key)
         .into_iter()
         .filter(|b| b.active && !b.value.is_none())
         .map(|b| Bind {
@@ -473,13 +495,13 @@ pub fn resolved_binds(config: &Config) -> Vec<Bind> {
 }
 
 /// As [`bind_layers`], for mouse binds.
-pub fn mouse_bind_layers(config: &Config) -> Vec<Layered<MouseBind>> {
+pub fn mouse_bind_layers(config: &Config, mod_key: Modifiers) -> Vec<Layered<MouseBind>> {
     let base = config.default_binds.then(|| ("base", base_mouse_binds()));
-    layered(base.into_iter().chain([("config", &config.mouse_binds)]))
+    layered(mod_key, base.into_iter().chain([("config", &config.mouse_binds)]))
 }
 
-pub fn resolved_mouse_binds(config: &Config) -> Vec<(KeyCombo, MouseBind)> {
-    let mut binds: Vec<_> = mouse_bind_layers(config)
+pub fn resolved_mouse_binds(config: &Config, mod_key: Modifiers) -> Vec<(KeyCombo, MouseBind)> {
+    let mut binds: Vec<_> = mouse_bind_layers(config, mod_key)
         .into_iter()
         .filter(|b| b.active)
         .map(|b| (b.combo, b.value))
@@ -601,7 +623,7 @@ mod tests {
     #[test]
     fn user_binds_override_base() {
         let c = from_toml_str("[binds]\n\"Mod+q\" = \"kill\"").unwrap();
-        let binds = resolved_binds(&c);
+        let binds = resolved_binds(&c, Modifiers::SUPER);
         let q: Vec<_> = binds
             .iter()
             .filter(|b| b.combo.to_string() == "Mod+q" || b.combo.to_string() == "Mod+Q")
@@ -616,7 +638,7 @@ mod tests {
             "[shell_binds]\n\"Mod+J\" = \"close\"\n\"Mod+K\" = \"close\"\n[binds]\n\"Mod+K\" = \"kill\"",
         )
         .unwrap();
-        let binds = resolved_binds(&c);
+        let binds = resolved_binds(&c, Modifiers::SUPER);
         let source = |k: &str| {
             let combo: KeyCombo = k.parse().unwrap();
             binds.iter().find(|b| b.combo == combo).map(|b| b.source.clone())
@@ -667,7 +689,7 @@ mod tests {
 
     fn action_at(config: &Config, key: &str) -> Option<serde_json::Value> {
         let combo: KeyCombo = key.parse().unwrap();
-        resolved_binds(config)
+        resolved_binds(config, Modifiers::SUPER)
             .into_iter()
             .find(|b| b.combo == combo)
             .map(|b| serde_json::to_value(b.value).unwrap())
@@ -790,7 +812,7 @@ mod tests {
         )
         .unwrap();
         let q: KeyCombo = "Mod+Q".parse().unwrap();
-        let on_q: Vec<_> = bind_layers(&c)
+        let on_q: Vec<_> = bind_layers(&c, Modifiers::SUPER)
             .into_iter()
             .filter(|b| b.combo == q)
             .map(|b| (b.source, b.active, b.value.is_none()))
@@ -805,10 +827,59 @@ mod tests {
         );
         // a mouse bind spelled another way is still the same bind
         let left: KeyCombo = "Mod+BTN_LEFT".parse().unwrap();
-        let mouse = resolved_mouse_binds(&c);
+        let mouse = resolved_mouse_binds(&c, Modifiers::SUPER);
         let on_left: Vec<_> = mouse.iter().filter(|(k, _)| *k == left).collect();
         assert_eq!(on_left.len(), 1);
         assert_eq!(on_left[0].1.action, crate::config::action::Action::Resize);
+    }
+
+    #[test]
+    fn super_is_mod_where_mod_is_super() {
+        let c = from_toml_str(
+            "[binds]\n\"Super+Q\" = \"none\"\n[mouse_binds]\n\"Super+BTN_LEFT\" = { action = \"resize\" }",
+        )
+        .unwrap();
+        let keys = |combo: &str, mod_key| {
+            let combo: KeyCombo = combo.parse().unwrap();
+            let binds = resolved_binds(&c, mod_key).into_iter().map(|b| b.combo);
+            let mouse = resolved_mouse_binds(&c, mod_key).into_iter().map(|b| b.0);
+            binds.chain(mouse).filter(|c| *c == combo).count()
+        };
+        assert_eq!(keys("Mod+Q", Modifiers::SUPER), 0);
+        assert_eq!(keys("Mod+BTN_LEFT", Modifiers::SUPER), 0);
+        assert_eq!(keys("Super+BTN_LEFT", Modifiers::SUPER), 1);
+        // nested, Mod is Alt and these are other keys
+        assert_eq!(keys("Mod+Q", Modifiers::ALT), 1);
+        assert_eq!(keys("Mod+BTN_LEFT", Modifiers::ALT), 1);
+    }
+
+    #[test]
+    fn a_broken_include_goes_and_one_the_main_file_needs_stays() {
+        let d = Dir::new(
+            "needed",
+            &[
+                (
+                    "config.toml",
+                    "include = [\"a.toml\", \"b.toml\", \"c.toml\", \"needed.toml\"]\n[border]\nwidth = -1\n",
+                ),
+                ("a.toml", "[binds\n"),
+                ("b.toml", "[binds]\n\"Mod+J\" = \"nope\"\n"),
+                ("c.toml", "[workspaces]\ncount = 0\n"),
+                (
+                    "needed.toml",
+                    "[border]\nwidth = 7\n[binds]\n\"Mod+K\" = \"center\"\n",
+                ),
+            ],
+        );
+        let l = load(Some(&d.main()));
+        assert_eq!(l.config.border.width, 7.);
+        assert_eq!(action_at(&l.config, "Mod+K"), Some(serde_json::json!("center")));
+        let e = l.error.unwrap();
+        assert_eq!(e.matches("left out ").count(), 3, "{e}");
+        for file in ["a.toml", "b.toml", "c.toml"] {
+            assert!(e.contains(file), "{file}: {e}");
+        }
+        assert!(!e.contains("needed.toml"), "{e}");
     }
 
     #[test]

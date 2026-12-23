@@ -300,7 +300,7 @@ impl State {
         };
         let config = on_disk.as_ref().unwrap_or(&self.hecate.config);
         let mod_key = self.hecate.mod_key;
-        let mut layers: Vec<ipc::LayerBind> = bind_layers(config)
+        let mut layers: Vec<ipc::LayerBind> = bind_layers(config, mod_key)
             .into_iter()
             .map(|b| {
                 let description = b.value.description.clone();
@@ -322,7 +322,10 @@ impl State {
             }
             .to_string(),
             layers,
-            mouse: mouse_bind_layers(config).into_iter().map(|b| bind(b, None)).collect(),
+            mouse: mouse_bind_layers(config, mod_key)
+                .into_iter()
+                .map(|b| bind(b, None))
+                .collect(),
         })
     }
 

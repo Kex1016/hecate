@@ -829,12 +829,14 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 }
             }
         }),
-        MsgCommand::Binds { layers: true, .. } => out(request(Request::BindLayers { without: None })?, &|v| {
-            for b in v["layers"].as_array().into_iter().flatten() {
-                let mark = if b["active"] == true { ' ' } else { '-' };
-                println!("{mark} {:<28} {:<7} {}", s(b, "key"), s(b, "source"), b["action"]);
-            }
-        }),
+        MsgCommand::Binds { layers: true, .. } => {
+            out(request(Request::BindLayers { without: None })?, &|v| {
+                for b in v["layers"].as_array().into_iter().flatten() {
+                    let mark = if b["active"] == true { ' ' } else { '-' };
+                    println!("{mark} {:<28} {:<7} {}", s(b, "key"), s(b, "source"), b["action"]);
+                }
+            })
+        }
         MsgCommand::Chord => {
             eprintln!("press the keys (Esc cancels)…");
             let v = request(Request::Chord)?;

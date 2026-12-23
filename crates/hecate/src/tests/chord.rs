@@ -167,7 +167,10 @@ fn a_dialog_that_takes_the_keyboard_ends_it() {
     assert_eq!(editor.next(&mut f), Some(ended("interrupted")));
     let seen = keys_seen(&mut f, id, &password);
     assert!(seen.contains(&(P - 8)), "typed into the dialog: {seen:?}");
-    assert!(!seen.contains(&(CTRL - 8)), "its press was read, so nobody gets its release");
+    assert!(
+        !seen.contains(&(CTRL - 8)),
+        "its press was read, so nobody gets its release"
+    );
 }
 
 #[test]
@@ -216,16 +219,18 @@ fn it_gives_up() {
     f.hecate().chord_timeout(serial);
     assert_eq!(editor.next(&mut f), Some(ended("timed_out")));
     key(&mut f, P, KeyState::Released);
-    assert_eq!(keys_seen(&mut f, id, &surface), Vec::<u32>::new(), "no stray release");
+    assert_eq!(
+        keys_seen(&mut f, id, &surface),
+        Vec::<u32>::new(),
+        "no stray release"
+    );
     chord(&mut f, &[A]);
     assert_eq!(keys_seen(&mut f, id, &surface), [A - 8, A - 8]);
 }
 
 #[test]
 fn bind_layers_lists_the_losers() {
-    let mut f = Fixture::with_toml(
-        "[shell_binds]\n\"Mod+Q\" = \"kill\"\n[binds]\n\"Mod+Q\" = \"none\"\n",
-    );
+    let mut f = Fixture::with_toml("[shell_binds]\n\"Mod+Q\" = \"kill\"\n[binds]\n\"Mod+Q\" = \"none\"\n");
     let path = listen(&mut f, "chord-layers");
     let mut c = Conn::open(&mut f, &path);
     let all = c.request(&mut f, json!({"bind_layers": {}}))["ok"].clone();
