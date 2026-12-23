@@ -140,9 +140,24 @@ fn the_reply_line_holds_the_keyboard_only_while_it_is_open() {
     let _ = p.update(Message::Hover(1, true), &ctx);
     let _ = p.shortcut("notificationReply", true, &ctx);
     assert_eq!(p.answering(), Some(1));
-    // the app took it back
+    // the app closes it while you type: the line keeps the keyboard and the text until Escape
+    let _ = p.update(Message::ReplyText("half a sent".into()), &ctx);
     let _ = p.update(Message::Notes(notes(vec![note(3, 3)])), &ctx);
-    assert_eq!(p.answering(), None);
+    assert_eq!((p.answering(), shown(&p)), (Some(1), vec![1, 3]));
+    assert_eq!(keyboard(&p, &ctx), KeyboardInteractivity::Exclusive);
+    let _ = p.update(Message::ReplySend, &ctx);
+    assert_eq!(p.reply.as_ref().unwrap().text, "half a sent");
+    let _ = p.update(Message::ReplyBack, &ctx);
+    assert_eq!((p.answering(), shown(&p)), (None, vec![3]));
+    // one that was sent closes by itself
+    let _ = p.update(Message::Notes(notes(list.clone())), &ctx);
+    let _ = p.update(Message::Reply(1), &ctx);
+    let sent = notifications::State {
+        replied: (1, 1),
+        ..(*notes(vec![note(3, 3)])).clone()
+    };
+    let _ = p.update(Message::Notes(Arc::new(sent)), &ctx);
+    assert_eq!((p.answering(), shown(&p)), (None, vec![3]));
     // under the lock there is no line, and an open one closes
     let _ = p.update(Message::Notes(notes(list)), &ctx);
     let _ = p.update(Message::Reply(1), &ctx);
