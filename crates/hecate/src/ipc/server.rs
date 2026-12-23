@@ -38,6 +38,7 @@ struct Snapshot {
     locked: bool,
     captures: String,
     accessibility: ipc::Accessibility,
+    caps_lock: bool,
 }
 
 struct IpcClient {
@@ -615,6 +616,11 @@ impl State {
         }
     }
 
+    fn caps_lock(&self) -> bool {
+        let keyboard = self.hecate.seat.get_keyboard();
+        keyboard.is_some_and(|k| k.modifier_state().caps_lock)
+    }
+
     fn ipc_send_full_state(&mut self, id: u64) {
         let events = vec![
             Event::OutputsChanged {
@@ -636,6 +642,7 @@ impl State {
                 sessions: self.capture_sessions(),
             },
             Event::AccessibilityChanged(self.ipc_accessibility()),
+            Event::CapsLockChanged { on: self.caps_lock() },
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -667,6 +674,7 @@ impl State {
             locked: self.hecate.lock_confirmed(),
             captures: serde_json::to_string(&captures).unwrap_or_default(),
             accessibility: self.ipc_accessibility(),
+            caps_lock: self.caps_lock(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();
         if now == server.last {
@@ -705,6 +713,9 @@ impl State {
         }
         if now.accessibility != server.last.accessibility {
             events.push(Event::AccessibilityChanged(now.accessibility.clone()));
+        }
+        if now.caps_lock != server.last.caps_lock {
+            events.push(Event::CapsLockChanged { on: now.caps_lock });
         }
         server.last = now;
         let ids: Vec<u64> = server

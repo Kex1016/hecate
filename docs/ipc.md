@@ -309,6 +309,10 @@ what must not show through the lock screen on it.
 pressed again. The names are `ctrl`, `shift`, `alt`, `super` and `altgr`. A stream starts with it.
 While what is typed is private (the lock, a password prompt), both lists are empty.
 
+`CapsLockChanged` says whether Caps Lock is on: `{"CapsLockChanged": {"on": true}}`. A stream starts
+with it, and it is told while the session is locked too: the lock and login screens warn with it.
+Only the state is sent, never the key.
+
 ### Capture sessions
 
 `CaptureSessionsChanged` lists every live screen or window capture, so the

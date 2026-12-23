@@ -712,3 +712,43 @@ fn input_activity_skips_keys_while_locked_or_an_exclusive_layer_has_the_keyboard
         Some(json!({"InputActivity": {"source": "keyboard"}}))
     );
 }
+
+/// The next `CapsLockChanged` on an event stream, if one comes.
+fn next_caps_lock(f: &mut Fixture, events: &mut KeyStream) -> Option<bool> {
+    while let Some(e) = events.next(f) {
+        if let Some(c) = e.get("CapsLockChanged") {
+            return c["on"].as_bool();
+        }
+    }
+    None
+}
+
+/// The login and the lock screen warn while Caps Lock is on, before the first key: the state is
+/// in the full state, and it is told under the lock too. The key itself never is.
+#[test]
+fn the_event_stream_says_whether_caps_lock_is_on() {
+    use smithay::backend::input::{InputTime, KeyState};
+    let (mut f, _) = setup();
+    let mut events = KeyStream::open_request(&mut f, "caps-events", "event_stream");
+    assert_eq!(next_caps_lock(&mut f, &mut events), Some(false), "the full state");
+
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    let caps: u32 = 58 + 8;
+    let tap = |f: &mut Fixture| {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            f.hecate().handle_key(caps.into(), state, InputTime::now());
+        }
+    };
+    tap(&mut f);
+    // A stream that starts before the first diff may hear `false` twice.
+    let mut now = next_caps_lock(&mut f, &mut events);
+    while now == Some(false) {
+        now = next_caps_lock(&mut f, &mut events);
+    }
+    assert_eq!(now, Some(true), "on, under the lock");
+    tap(&mut f);
+    assert_eq!(next_caps_lock(&mut f, &mut events), Some(false), "off again");
+}
