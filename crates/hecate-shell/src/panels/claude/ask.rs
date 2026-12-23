@@ -78,7 +78,6 @@ pub enum Message {
     Chip(&'static str),
     Choose(usize),
     Key(Key, Modifiers, bool),
-    Focus(haiiro_iced::focus::Step),
     Launcher(String),
     Close,
     Closed,
@@ -793,7 +792,7 @@ impl Panel for ClaudeAsk {
         let window = Pixelate::new(opaque(self.window(max_height)), self.open)
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::Closed);
-        stack([
+        haiiro_iced::focus::walk(stack([
             // a click anywhere else closes it (the QML focus grab)
             mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .on_press(Message::Close)
@@ -806,8 +805,7 @@ impl Panel for ClaudeAsk {
                     ..iced::Padding::ZERO
                 })
                 .into(),
-        ])
-        .into()
+        ]))
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
@@ -841,7 +839,6 @@ impl Panel for ClaudeAsk {
             }
             Message::Choose(i) => self.command_index = i,
             Message::Key(key, mods, captured) => return self.key(key, mods, captured, ctx),
-            Message::Focus(step) => return haiiro_iced::focus::apply(step),
             Message::Launcher(text) => return self.open_with(Kind::Bare, text, ctx),
             Message::Close => return self.close(),
             Message::Closed => {
@@ -891,10 +888,7 @@ impl Panel for ClaudeAsk {
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.open {
-            Subscription::batch([
-                event::listen_with(keys),
-                haiiro_iced::focus::listen().map(Message::Focus),
-            ])
+            event::listen_with(keys)
         } else {
             Subscription::none()
         }
