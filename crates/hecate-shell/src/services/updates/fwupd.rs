@@ -1,11 +1,17 @@
 //! Device firmware, through `fwupdmgr --json`: the devices that take updates, the newer
 //! release each one has, and what is already written and waits for a restart.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::time::Duration;
 
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt};
 use serde::Deserialize;
+use zbus::zvariant::OwnedValue;
 
 use super::run::{Output, run};
+use super::text::{plain, visible};
 
 const QUICK: Duration = Duration::from_secs(60);
 const REFRESH: Duration = Duration::from_secs(120);
@@ -44,6 +50,12 @@ pub struct Device {
     pub capsule: bool,
     /// Mains power is missing or the battery is too low.
     pub needs_power: bool,
+    /// The disk may ask for its recovery key afterwards.
+    pub affects_fde: bool,
+    /// It may not work while it is written.
+    pub unusable: bool,
+    /// Devices the same file is written to.
+    pub also: Vec<String>,
     pub upgrade: Option<Release>,
     /// Installed already; takes over at the next restart.
     pub staged: Option<String>,
@@ -80,6 +92,7 @@ struct RawRelease {
     flags: Vec<String>,
     size: Option<u64>,
     install_duration: Option<u64>,
+    checksum: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -92,6 +105,7 @@ struct RawDevice {
     flags: Vec<String>,
     problems: Vec<String>,
     update_state: Option<u32>,
+    composite_id: Option<String>,
     releases: Vec<RawRelease>,
 }
 
@@ -152,7 +166,7 @@ pub fn lines(html: &str) -> Vec<String> {
                 .collect::<Vec<_>>()
                 .join(" ")
                 .chars()
-                .filter(|c| !c.is_control())
+                .filter(|&c| visible(c))
                 .take(200)
                 .collect::<String>()
         })
@@ -164,7 +178,7 @@ pub fn lines(html: &str) -> Vec<String> {
 fn release(r: &RawRelease) -> Release {
     let has = |f: &str| r.flags.iter().any(|x| x == f);
     Release {
-        version: r.version.clone(),
+        version: plain(&r.version, 40),
         notes: lines(&r.description),
         released: r.created.filter(|&c| c > 0),
         from: r.remote_id.clone(),
@@ -177,6 +191,34 @@ fn release(r: &RawRelease) -> Release {
 /// The devices of `get-devices`, with the releases of `get-updates` and what `get-history`
 /// says is waiting for a restart.
 fn join(devices: Devices, updates: Devices, history: Devices) -> Vec<Device> {
+    // the checksums of each device's update, to tell which are written together
+    let upgrades: HashMap<&str, &RawRelease> = updates
+        .devices
+        .iter()
+        .filter_map(|u| {
+            let r = u.releases.iter().find(|r| r.flags.iter().any(|f| f == "is-upgrade"))?;
+            Some((u.device_id.as_str(), r))
+        })
+        .collect();
+    let together: HashMap<String, Vec<String>> = devices
+        .devices
+        .iter()
+        .filter_map(|d| {
+            let (composite, release) = (d.composite_id.as_ref()?, upgrades.get(d.device_id.as_str())?);
+            let others: Vec<String> = devices
+                .devices
+                .iter()
+                .filter(|o| o.device_id != d.device_id && o.composite_id.as_ref() == Some(composite))
+                .filter(|o| {
+                    upgrades
+                        .get(o.device_id.as_str())
+                        .is_some_and(|r| r.checksum.iter().any(|c| release.checksum.contains(c)))
+                })
+                .map(|o| plain(&o.name, 60))
+                .collect();
+            Some((d.device_id.clone(), others))
+        })
+        .collect();
     let mut found: Vec<Device> = devices
         .devices
         .into_iter()
@@ -217,9 +259,12 @@ fn join(devices: Devices, updates: Devices, history: Devices) -> Vec<Device> {
                     .problems
                     .iter()
                     .any(|p| p == "require-ac-power" || p == "system-power-too-low"),
+                affects_fde: has("affects-fde"),
+                unusable: !has("usable-during-update"),
+                also: together.get(&d.device_id).cloned().unwrap_or_default(),
                 id: d.device_id,
-                name: d.name,
-                version: d.version,
+                name: plain(&d.name, 60),
+                version: plain(&d.version, 40),
                 upgrade,
                 staged,
             }
@@ -256,8 +301,24 @@ fn error_message(out: &Output) -> Option<String> {
         })
 }
 
-async fn json<T: Default + for<'de> Deserialize<'de>>(what: &str) -> Option<Result<T, String>> {
-    let out = run("fwupdmgr", &[what, "--json", "--no-unreported-check"], "", QUICK).await?;
+/// `fwupdmgr`, or a test's stand-in.
+pub(crate) trait Tool: Sync {
+    fn run(&self, args: &[&str], limit: Duration) -> impl Future<Output = Option<Output>> + Send;
+}
+
+struct Installed;
+
+impl Tool for Installed {
+    async fn run(&self, args: &[&str], limit: Duration) -> Option<Output> {
+        run("fwupdmgr", args, "", limit).await
+    }
+}
+
+async fn json<T: Default + for<'de> Deserialize<'de>>(
+    tool: &impl Tool,
+    what: &str,
+) -> Option<Result<T, String>> {
+    let out = tool.run(&[what, "--json", "--no-unreported-check"], QUICK).await?;
     // "nothing to report" comes back as an error from some of these
     let nothing = |m: &str| {
         let m = m.to_lowercase();
@@ -272,15 +333,24 @@ async fn json<T: Default + for<'de> Deserialize<'de>>(what: &str) -> Option<Resu
 
 /// Whether this machine has `fwupdmgr`.
 pub async fn present() -> bool {
-    run("fwupdmgr", &["--version"], "", QUICK).await.is_some()
+    Installed.run(&["--version"], QUICK).await.is_some()
 }
 
-/// The devices and what waits for them. `Ok(None)`: no fwupd here, or no device that takes
-/// firmware.
+/// The devices and what waits for them. `Ok(None)`: no fwupd here, no device that takes
+/// firmware, or no list of firmware yet and none to be had.
 pub async fn check() -> Result<Option<Report>, String> {
-    let devices: Devices = match json("get-devices").await {
+    check_with(&Installed).await
+}
+
+async fn remotes(tool: &impl Tool) -> Result<Option<i64>, String> {
+    let remotes: Remotes = json(tool, "get-remotes").await.ok_or("fwupd didn't answer")??;
+    Ok(fetched(&remotes))
+}
+
+async fn check_with(tool: &impl Tool) -> Result<Option<Report>, String> {
+    let devices: Devices = match json(tool, "get-devices").await {
         Some(d) => d?,
-        None if present().await => return Err("fwupd didn't answer".into()),
+        None if tool.run(&["--version"], QUICK).await.is_some() => return Err("fwupd didn't answer".into()),
         None => return Ok(None),
     };
     if !devices
@@ -290,14 +360,21 @@ pub async fn check() -> Result<Option<Report>, String> {
     {
         return Ok(None);
     }
-    let remotes: Remotes = json("get-remotes").await.ok_or("fwupd didn't answer")??;
-    let fetched = fetched(&remotes);
+    let mut fetched = remotes(tool).await?;
     if fetched == Some(0) {
-        return Err("the firmware list was never fetched".into());
+        // a new PC: fwupd's own timer may be hours away
+        let _ = tool.run(&["refresh", "--no-unreported-check"], REFRESH).await;
+        fetched = remotes(tool).await?;
+        if fetched == Some(0) {
+            return Ok(None);
+        }
     }
-    let updates: Devices = json("get-updates").await.ok_or("fwupd didn't answer")??;
+    let updates: Devices = json(tool, "get-updates").await.ok_or("fwupd didn't answer")??;
     // without its history a staged install is only missed until the device says so itself
-    let history: Devices = json("get-history").await.and_then(Result::ok).unwrap_or_default();
+    let history: Devices = json(tool, "get-history")
+        .await
+        .and_then(Result::ok)
+        .unwrap_or_default();
     Ok(Some(Report {
         devices: join(devices, updates, history),
         fetched,
@@ -306,7 +383,36 @@ pub async fn check() -> Result<Option<Report>, String> {
 
 /// Ask for a newer list. A failure leaves the old one, whose date the report carries.
 pub async fn refresh() {
-    let _ = run("fwupdmgr", &["refresh", "--no-unreported-check"], "", REFRESH).await;
+    let _ = Installed.run(&["refresh", "--no-unreported-check"], REFRESH).await;
+}
+
+// ---- what fwupd asks for during an install ---------------------------------------------
+
+/// `fwupdmgr` without a terminal says none of this: "unplug it and plug it back in".
+async fn requests_on(conn: &zbus::Connection) -> zbus::Result<BoxStream<'static, String>> {
+    let heard = crate::services::dbus::signals_any_member(conn, "org.freedesktop.fwupd", "DeviceRequest").await?;
+    Ok(heard
+        .filter_map(|m| async move {
+            let body: (HashMap<String, OwnedValue>,) = m.body().deserialize().ok()?;
+            let said = <&str>::try_from(body.0.get("UpdateMessage")?).ok()?;
+            Some(plain(said, 200)).filter(|s| !s.is_empty())
+        })
+        .boxed())
+}
+
+/// What fwupd asks the person to do, for as long as this is listened to.
+pub fn requests() -> impl Stream<Item = String> + Send {
+    futures::stream::once(async {
+        let conn = zbus::Connection::system().await.ok()?;
+        let heard = requests_on(&conn).await.ok()?;
+        // the connection lives as long as the stream
+        Some(heard.map(move |said| {
+            let _ = &conn;
+            said
+        }))
+    })
+    .filter_map(|s| async move { s })
+    .flatten()
 }
 
 /// The arguments that install `version` on the device, asking nothing.

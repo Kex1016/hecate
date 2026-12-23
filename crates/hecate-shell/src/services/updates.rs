@@ -12,7 +12,7 @@ pub mod flatpak;
 pub mod fwupd;
 pub mod notice;
 pub mod run;
-mod text;
+pub mod text;
 
 use std::future::Future;
 use std::time::Duration;

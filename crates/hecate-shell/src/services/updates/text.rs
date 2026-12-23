@@ -17,7 +17,8 @@ pub fn plain(s: &str, max: usize) -> String {
         .collect()
 }
 
-fn visible(c: char) -> bool {
+/// Whether a character draws as itself.
+pub fn visible(c: char) -> bool {
     !c.is_control()
         && !matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'

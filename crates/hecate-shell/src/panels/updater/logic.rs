@@ -3,6 +3,50 @@
 
 use serde::Deserialize;
 
+use crate::services::updates::{fwupd, text};
+
+/// A line of a command's output, made safe to draw.
+pub fn said(line: &str) -> String {
+    text::plain(line, 200)
+}
+
+/// The firmware question, line by line; `true` marks a warning. These take the place of
+/// what `fwupdmgr --assume-yes` skips.
+pub fn firmware_words(d: &fwupd::Device) -> Vec<(String, bool)> {
+    let mut said = Vec::new();
+    if d.affects_fde {
+        said.push((
+            "This can lock an encrypted disk: it may ask for the volume recovery key at the next start. \
+             Have that key at hand, or say not now."
+                .to_owned(),
+            true,
+        ));
+    }
+    let mut how = if d.capsule {
+        "It is queued, and installs at the next restart, before the system starts. Don't switch the PC \
+         off while it runs."
+    } else if d.reboot {
+        "It is written now and takes over at the next restart. Don't switch the PC off while it writes."
+    } else {
+        "It is written now. Don't unplug it or switch the PC off while it writes."
+    }
+    .to_owned();
+    if !d.affects_fde {
+        how.push_str(" Your files are not touched.");
+    }
+    said.push((how, false));
+    if d.unusable && !d.capsule {
+        said.push((
+            format!("{} and what is connected to it may not work while it is written.", d.name),
+            false,
+        ));
+    }
+    if !d.also.is_empty() {
+        said.push((format!("The same file also writes {}.", d.also.join(", ")), false));
+    }
+    said
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Commit {
     #[serde(default)]

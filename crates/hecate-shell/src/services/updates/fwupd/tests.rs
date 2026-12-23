@@ -102,3 +102,97 @@ fn an_install_line_names_its_stage() {
     );
     assert_eq!(progress("Successfully installed firmware"), None);
 }
+
+#[test]
+fn a_device_that_can_lock_the_disk_or_writes_others_says_so() {
+    let devices = r#"{"Devices":[
+ {"Name":"System Firmware","DeviceId":"u","CompositeId":"x","Version":"1",
+  "Flags":["updatable","affects-fde","usable-during-update"]},
+ {"Name":"Control\u202eler","DeviceId":"c","CompositeId":"x","Version":"2","Flags":["updatable"]}]}"#;
+    let updates = r#"{"Devices":[
+ {"DeviceId":"u","Releases":[{"Version":"2","Flags":["is-upgrade"],"Checksum":["abc"]}]},
+ {"DeviceId":"c","Releases":[{"Version":"3","Flags":["is-upgrade"],"Checksum":["abc"]}]}]}"#;
+    let found = join(read(devices), read(updates), Devices::default());
+    let system = found.iter().find(|d| d.id == "u").unwrap();
+    assert!(system.affects_fde && !system.unusable);
+    assert_eq!(system.also, ["Controller"]);
+    let other = found.iter().find(|d| d.id == "c").unwrap();
+    assert!(!other.affects_fde && other.unusable);
+    assert_eq!(other.name, "Controller", "drawn plain");
+}
+
+/// A `fwupdmgr` whose list is fetched only by `refresh`.
+struct NeverFetched {
+    refreshes: bool,
+    fetched: std::sync::atomic::AtomicBool,
+}
+
+impl Tool for NeverFetched {
+    async fn run(&self, args: &[&str], _: Duration) -> Option<Output> {
+        use std::sync::atomic::Ordering;
+        let answer = |stdout: &str| {
+            Some(Output {
+                ok: true,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        };
+        match args[0] {
+            "get-devices" => answer(DEVICES),
+            "get-remotes" if self.fetched.load(Ordering::SeqCst) => {
+                answer(r#"{"Remotes":[{"Kind":"download","Enabled":true,"Mtime":100}]}"#)
+            }
+            "get-remotes" => answer(r#"{"Remotes":[{"Kind":"download","Enabled":true}]}"#),
+            "refresh" => {
+                self.fetched.store(self.refreshes, Ordering::SeqCst);
+                answer("")
+            }
+            "get-updates" => answer(UPDATES),
+            _ => answer(r#"{"Devices":[]}"#),
+        }
+    }
+}
+
+/// A new PC: the check fetches the first list itself, and shows no failure when it can't.
+#[tokio::test]
+async fn a_list_never_fetched_is_fetched_by_the_check() {
+    let tool = |refreshes| NeverFetched {
+        refreshes,
+        fetched: false.into(),
+    };
+    let report = check_with(&tool(true)).await.unwrap().unwrap();
+    assert_eq!(report.fetched, Some(100));
+    assert_eq!(report.waiting().count(), 1);
+    assert_eq!(check_with(&tool(false)).await, Ok(None));
+}
+
+#[tokio::test]
+async fn what_fwupd_asks_for_during_an_install_is_heard() {
+    use std::collections::HashMap;
+
+    use zbus::zvariant::Value;
+
+    let Some(bus) = crate::services::testing::bus() else {
+        return;
+    };
+    let listener = crate::services::testing::client(bus).await;
+    let mut heard = requests_on(&listener).await.unwrap();
+    let daemon = crate::services::testing::client(bus).await;
+    let body: HashMap<&str, Value<'_>> = [
+        ("UpdateMessage", Value::from("Unplug the dock,\u{202e} then plug it back in.")),
+        ("RequestKind", Value::from(2u32)),
+    ]
+    .into();
+    daemon
+        .emit_signal(
+            None::<&str>,
+            "/",
+            "org.freedesktop.fwupd",
+            "DeviceRequest",
+            &(body,),
+        )
+        .await
+        .unwrap();
+    let said = tokio::time::timeout(Duration::from_secs(5), heard.next()).await.unwrap();
+    assert_eq!(said.as_deref(), Some("Unplug the dock, then plug it back in."));
+}

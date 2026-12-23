@@ -94,6 +94,14 @@ fn change<'a>(
         .into()
 }
 
+/// What `fwupdmgr` said at the end of an install that went well: it may ask for something.
+fn last_words<'a>(f: Frame<'a, Message>, lines: &[String]) -> Frame<'a, Message> {
+    match lines.iter().rev().find(|l| !l.trim().is_empty()) {
+        Some(line) => f.push(para(logic::said(line), Ink::Subtle)),
+        None => f,
+    }
+}
+
 fn device_note(d: &fwupd::Device) -> (String, Ink) {
     if d.staged.is_some() {
         ("installs on the next restart".into(), Ink::Foam)
@@ -925,19 +933,9 @@ impl Updater {
         let version = d.upgrade.as_ref().map_or("", |u| u.version.as_str());
         f = f.push(para("Firmware can't be taken back once you say yes.", Ink::Gold));
         f = f.push(para(format!("Install {version} on {}?", d.name), Ink::Text));
-        f = f.push(para(
-            if d.capsule {
-                "It is queued, and installs at the next restart, before the system starts. Don't switch the \
-                 PC off while it runs. Your files are not touched."
-            } else if d.reboot {
-                "It is written now and takes over at the next restart. Don't switch the PC off while it \
-                 writes. Your files are not touched."
-            } else {
-                "It is written now. Don't unplug it or switch the PC off while it writes. Your files are not \
-                 touched."
-            },
-            Ink::Subtle,
-        ));
+        for (words, warns) in logic::firmware_words(d) {
+            f = f.push(para(words, if warns { Ink::Love } else { Ink::Subtle }));
+        }
         f = f.push(buttons([
             InkButton::new("not now").on_press(Message::No).into(),
             InkButton::new("install")
@@ -968,7 +966,10 @@ impl Updater {
                     format!("{:.0}%", job.fraction * 100.),
                     Job::Running(job.fraction),
                 ));
-                f = f.push(para("Don't switch it off or unplug it.", Ink::Gold));
+                f = f.push(match &job.request {
+                    Some(said) => para(said.clone(), Ink::Love),
+                    None => para("Don't switch it off or unplug it.", Ink::Gold),
+                });
                 row.push(InkButton::new("hide").on_press(Message::Close).into());
             }
             Some(Err(why)) => {
@@ -990,6 +991,7 @@ impl Updater {
                     Ink::Foam,
                 ));
                 f = f.push(para("Firmware can't be taken back.", Ink::Subtle));
+                f = last_words(f, &job.lines);
                 row.push(
                     InkButton::new("restart now")
                         .gold()
@@ -1000,6 +1002,7 @@ impl Updater {
             }
             Some(Ok(())) => {
                 f = f.push(para(format!("{} is on {version}.", job.device.name), Ink::Foam));
+                f = last_words(f, &job.lines);
                 row.push(InkButton::new("close").muted().on_press(Message::Close).into());
             }
         }

@@ -453,3 +453,36 @@ fn an_update_flatpak_did_nothing_for_is_not_called_updated() {
     assert_eq!(job.summary()[0], "Nothing was updated.");
     assert_eq!(job.summary()[1], format!("{} was not: flatpak had nothing to update.", a.name));
 }
+
+/// `fwupdmgr --assume-yes` skips its own warnings: the question carries them.
+#[test]
+fn the_firmware_question_carries_the_warnings_that_assume_yes_skips() {
+    let said = |d: &fwupd::Device| {
+        logic::firmware_words(d)
+            .into_iter()
+            .map(|(words, _)| words)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let plain = said(&device());
+    assert!(plain.contains("Your files are not touched."), "{plain}");
+    let mut d = device();
+    d.affects_fde = true;
+    d.unusable = true;
+    d.also = vec!["Controller".into(), "Hub".into()];
+    let all = said(&d);
+    assert!(all.contains("recovery key"), "{all}");
+    assert!(!all.contains("files are not touched"), "{all}");
+    assert!(all.contains("may not work while it is written"), "{all}");
+    assert!(all.contains("also writes Controller, Hub"), "{all}");
+    let warned = logic::firmware_words(&d);
+    assert!(warned.iter().any(|(w, warns)| *warns && w.contains("recovery key")));
+}
+
+#[test]
+fn what_the_device_asks_for_is_kept_while_it_is_written() {
+    let mut u = with_device(device());
+    u.firmware = Some(FwJob::new(device()));
+    let _ = u.handle(Message::FwRequest("Plug it in again.".into()), &ctx());
+    assert_eq!(u.firmware.as_ref().unwrap().request.as_deref(), Some("Plug it in again."));
+}

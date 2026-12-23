@@ -135,6 +135,8 @@ pub enum Message {
     Removed,
     Device(usize),
     FwStep(Step),
+    /// fwupd asks the person to do something.
+    FwRequest(String),
     ShowLog,
     Browse(&'static str),
     /// The notification was answered.
@@ -888,6 +890,11 @@ impl Updater {
                     }
                 }
             }
+            Message::FwRequest(said) => {
+                if let Some(f) = self.firmware.as_mut().filter(|f| f.running()) {
+                    f.request = Some(said);
+                }
+            }
             Message::ShowLog => self.show_log = !self.show_log,
             Message::Browse(what) => {
                 return Task::perform(support::run(what.into()), |_| Message::Nop);
@@ -991,6 +998,9 @@ impl Panel for Updater {
         let mut subs = vec![crate::services::watch::<Updates>(ctx).map(Message::State)];
         if self.open {
             subs.push(crate::services::watch::<UPower>(ctx).map(Message::Power));
+        }
+        if self.firmware.as_ref().is_some_and(FwJob::running) {
+            subs.push(Subscription::run(fwupd::requests).map(Message::FwRequest));
         }
         // only the agent that is already there: watching must not register one
         if self.busy() && Handle::<Polkit>::is_running() {

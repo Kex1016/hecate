@@ -310,6 +310,8 @@ pub struct FwJob {
     /// What fwupd says it is doing.
     pub stage: String,
     pub fraction: f32,
+    /// What the device asks the person to do while it is written.
+    pub request: Option<String>,
     pub lines: Vec<String>,
     /// `None` while it runs.
     pub result: Option<Result<(), String>>,
