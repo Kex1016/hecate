@@ -356,7 +356,13 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     } else {
         &[]
     };
-    let panel = pp::frame(label, WIDTH, body, keys, &actions(q), pp::kind(ctx));
+    let mut panel = pp::frame(label, WIDTH, body, keys, &actions(q), pp::kind(ctx));
+    if haiiro_iced::access::scale() > 1. {
+        panel = haiiro_iced::scroll(panel)
+            .height(Length::Shrink)
+            .width(WIDTH)
+            .into();
+    }
     let shown = Pixelate::new(panel, q.open)
         .reduced_motion(common::reduced_motion(ctx))
         .on_closed(Message::Closed);

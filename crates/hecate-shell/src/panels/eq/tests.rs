@@ -23,3 +23,18 @@ fn built_in_curves_are_known() {
     assert_eq!(built_in("Classic").unwrap()[9], 4.);
     assert!(built_in("night").is_none());
 }
+
+#[test]
+fn the_window_stays_on_the_screen() {
+    let full = height(false, false);
+    // normal text on 1920×1080: the board's place
+    assert_eq!(
+        place(Some((1920., 1080.)), full),
+        (LEFT - 12, TOP - 12, full as u32 + 24)
+    );
+    // larger text on 1920×1080, then on 1366×768: moved in, then cut to the screen
+    let (left, top, tall) = place(Some((960., 540.)), full);
+    assert!(left as f32 + WIDTH + 24. <= 960. && top + tall as i32 <= 540);
+    let (left, top, tall) = place(Some((683., 384.)), full);
+    assert!(left as f32 + WIDTH + 24. <= 683. && top + tall as i32 <= 384);
+}

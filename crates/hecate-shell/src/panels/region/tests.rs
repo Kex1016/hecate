@@ -19,6 +19,7 @@ fn shot(output: &str) -> Shot {
         y: 0.,
         width: 1920.,
         height: 1080.,
+        unit: 1.,
         scale: 1.,
         offers: vec![
             Offer {
@@ -247,4 +248,23 @@ fn crop_to_writes_the_region() {
         .is_err()
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn larger_text_takes_what_was_selected() {
+    // a 1920×1080 screen at (1920, 0), with the board at two units to one
+    let shot = Shot::frozen(
+        "DP-1".into(),
+        "/nonexistent".into(),
+        image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]),
+        (1920, 0, 1920, 1080),
+        1920,
+        2.,
+    );
+    assert_eq!((shot.width, shot.height, shot.scale), (960., 540., 2.));
+    // a drag over (100, 1000)..(700, 700) on the screen, in the board's units
+    let selection = Rect::new(50., 350., 300., 150.);
+    assert_eq!(selection.scaled(shot.scale), Rect::new(100., 700., 600., 300.));
+    assert_eq!(shot.global(selection), Rect::new(2020., 700., 600., 300.));
+    assert_eq!(shot.on_board(2020, 700, 600, 300), selection);
 }

@@ -28,6 +28,16 @@ const GAP: f32 = 24.;
 const NOTE_COLS: usize = ((WIDTH - 40. - 10. - 20.) / haiiro_iced::tokens::CH) as usize;
 /// The tabs' body: room for a calendar head and six weeks, so the notifications never jump.
 const TAB_BODY: f32 = 188.;
+/// The height the panel lays out in, with room for a tall tab; with less room (larger text)
+/// it scrolls as a whole.
+const FULL: f32 = 880.;
+/// The scrollbar's room beside the panel when it does.
+const BAR_ROOM: f32 = 10.;
+
+/// Whether the panel has to scroll on a screen `room` units high.
+fn scrolls(room: f32, scale: f32) -> bool {
+    scale > 1. && room < FULL
+}
 
 pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     let body: Element<'a, Message> = match q.list {
@@ -43,6 +53,18 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
         .push(chips(q))
         .push(body)
         .push(tabs(q, ctx));
+    let room = crate::panels::session::screen(ctx).1 - crate::panels::pad::bar_height(ctx) - 2. * GAP;
+    let panel: Element<'a, Message> = if scrolls(room, haiiro_iced::access::scale()) {
+        scroll(container(panel).height(FULL).padding(Padding {
+            right: BAR_ROOM,
+            ..Padding::ZERO
+        }))
+        .width(WIDTH + BAR_ROOM)
+        .height(Length::Fill)
+        .into()
+    } else {
+        panel.into()
+    };
     let shown = Pixelate::new(panel, q.open)
         .reduced_motion(common::reduced_motion(ctx))
         .on_closed(Message::Closed);
