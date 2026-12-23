@@ -368,14 +368,7 @@ impl App {
                 if let (Some(p @ (Problem::NeedsPassword | Problem::WrongPassword)), Some((archive, make))) =
                     (problem, retry)
                 {
-                    self.after_password = Some(make);
-                    let mut pr = Prompt::input(InputFor::Password { archive }, "");
-                    if p == Problem::WrongPassword
-                        && let Prompt::Input { note, .. } = &mut pr
-                    {
-                        *note = Some("that password didn't open it; try again".into());
-                    }
-                    self.prompt = Some(pr);
+                    self.needs_password(archive, p, Some(make));
                 } else if let Some(f) = fatal {
                     self.say(format!("{}: {f}", info.title), true);
                 } else if let Some(first) = failed.first() {
@@ -1289,6 +1282,7 @@ impl App {
             }
             InputFor::Password { archive } => {
                 self.after_password = None;
+                self.locked.retain(|l| l.archive != archive);
                 // Leave the archive we couldn't open.
                 if matches!(&self.tab().cwd, Loc::Archive { archive: a, .. } if **a == archive) {
                     self.leave_archive(&archive);
@@ -1336,9 +1330,19 @@ impl App {
                 for l in under {
                     self.reload(&l);
                 }
-                if let Some(make) = self.after_password.take() {
+                // it answers everything that waited for it
+                let (its, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.locked)
+                    .into_iter()
+                    .partition(|l| l.archive == archive);
+                self.locked = others;
+                let jobs = self
+                    .after_password
+                    .take()
+                    .into_iter()
+                    .chain(its.into_iter().filter_map(|l| l.job));
+                for make in jobs {
                     let id = self.submit(make(&self.archives));
-                    self.retry.insert(id, (archive, make));
+                    self.retry.insert(id, (archive.clone(), make));
                 }
                 Ok(())
             }

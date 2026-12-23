@@ -208,6 +208,15 @@ pub struct Notice {
     pub until: Instant,
 }
 
+/// An archive that wants its password.
+pub struct Locked {
+    pub archive: Loc,
+    /// The password it had didn't open it.
+    pub wrong: bool,
+    /// The job that needs it; without one, the listing of the folder on screen does.
+    pub job: Option<ops::Retry>,
+}
+
 /// What `y` or `x` took.
 pub struct Yank {
     pub locs: Vec<Loc>,
@@ -333,6 +342,8 @@ pub struct App {
     pub paste_wanted: Option<(Loc, bool)>,
     /// An archive job to submit again once its password is typed.
     pub after_password: Option<ops::Retry>,
+    /// Archives whose password is still to be asked for, once no other prompt is open.
+    pub locked: Vec<Locked>,
     /// `P`: tasks whose conflicts are answered "overwrite" without asking.
     pub force_tasks: HashSet<u64>,
     /// Where the cursor was when find opened (find moves from there as you type).
@@ -528,6 +539,7 @@ impl App {
             paste_as: None,
             paste_wanted: None,
             after_password: None,
+            locked: Vec::new(),
             force_tasks: HashSet::new(),
             find_origin: 0,
             prompt_tag: None,

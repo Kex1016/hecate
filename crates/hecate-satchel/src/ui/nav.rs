@@ -15,6 +15,7 @@ use hecate_satchel::core::vfs::{ListEvent, Loc, WatchMode};
 use super::bus::{self, Take};
 use super::list::{self, Col};
 use super::model::{Folder, Listing, Row};
+use super::prompt::{InputFor, Prompt};
 use super::{App, Event, Listed, Message};
 use crate::preview::{self, Plan, Shown};
 
@@ -180,16 +181,62 @@ impl App {
         }
     }
 
-    /// Lists every open folder inside an archive (or the trash) again: nothing watches them.
+    /// The folders some column shows: every tab's, their parents and the preview's.
+    fn on_screen(&self) -> Vec<Loc> {
+        let mut out: Vec<Loc> = Vec::new();
+        for t in &self.tabs {
+            out.push(t.cwd.clone());
+            out.extend(t.cwd.parent());
+        }
+        if let Shown::Folder(l) = &self.preview.shown {
+            out.push(l.clone());
+        }
+        out
+    }
+
+    /// Lists the folders inside archives (and the trash) again, as nothing watches them. The
+    /// ones off screen are forgotten: they are listed when they are gone to.
     pub fn reload_unwatched(&mut self) {
-        let locs: Vec<Loc> = self
-            .folders
-            .iter()
-            .filter(|(_, f)| !f.is_watchable())
-            .map(|(l, _)| l.clone())
-            .collect();
-        for l in locs {
-            self.reload(&l);
+        let shown = self.on_screen();
+        self.folders
+            .retain(|l, f| f.is_watchable() || matches!(l, Loc::Local(_)) || shown.contains(l));
+        for l in shown {
+            if self.folders.get(&l).is_some_and(|f| !f.is_watchable()) {
+                self.reload(&l);
+            }
+        }
+    }
+
+    /// Notes that an archive wants its password: it is asked for once no other prompt is open.
+    pub fn needs_password(&mut self, archive: Loc, why: archive::Problem, job: Option<super::ops::Retry>) {
+        if matches!(
+            why,
+            archive::Problem::NeedsPassword | archive::Problem::WrongPassword
+        ) {
+            self.locked.push(super::Locked {
+                archive,
+                wrong: why == archive::Problem::WrongPassword,
+                job,
+            });
+        }
+    }
+
+    /// Asks for the first password still wanted.
+    fn ask_password(&mut self) {
+        while self.prompt.is_none() && !self.locked.is_empty() {
+            let l = self.locked.remove(0);
+            let here = matches!(&self.tab().cwd, Loc::Archive { archive, .. } if **archive == l.archive);
+            if l.job.is_none() && !here {
+                continue; // it was left before it could be asked
+            }
+            self.after_password = l.job;
+            let mut pr = Prompt::input(InputFor::Password { archive: l.archive }, "");
+            if l.wrong
+                && let Prompt::Input { note, .. } = &mut pr
+            {
+                *note = Some("that password didn't open it; try again".into());
+            }
+            self.prompt = Some(pr);
         }
     }
 
@@ -213,22 +260,12 @@ impl App {
             }
             Listed::Done(result, problem) => {
                 f.done(result.clone());
-                if let (Err(_), Some(p), Loc::Archive { archive, .. }) = (&result, problem, &loc) {
+                // asked for by going there: a preview or a folder left behind only says so
+                if let (Err(_), Some(p), Loc::Archive { archive, .. }) = (&result, problem, &loc)
+                    && loc == self.tab().cwd
+                {
                     let archive = (**archive).clone();
-                    if matches!(
-                        p,
-                        archive::Problem::NeedsPassword | archive::Problem::WrongPassword
-                    ) && self.prompt.is_none()
-                    {
-                        let mut pr =
-                            super::prompt::Prompt::input(super::prompt::InputFor::Password { archive }, "");
-                        if p == archive::Problem::WrongPassword
-                            && let super::prompt::Prompt::Input { note, .. } = &mut pr
-                        {
-                            *note = Some("that password didn't open it; try again".into());
-                        }
-                        self.prompt = Some(pr);
-                    }
+                    self.needs_password(archive, p, None);
                 }
                 if result.is_ok() {
                     self.after_listing(&loc);
@@ -361,6 +398,15 @@ impl App {
         if loc == Loc::trash_root() {
             self.refresh_trash_size();
         }
+        // what failed before (a locked archive in the preview, a drive that wasn't there) is
+        // tried again: going there is asking
+        if self
+            .folders
+            .get(&loc)
+            .is_some_and(|f| matches!(f.listing, Listing::Failed(_)))
+        {
+            self.folders.remove(&loc);
+        }
         self.ensure(&loc);
         self.refresh_free();
     }
@@ -484,6 +530,7 @@ impl App {
     /// Keeps everything in step after a change: cursors on their names, offsets around them,
     /// the parent and preview columns, the preview, what's watched, the folder cache.
     pub fn settle(&mut self) -> Task<Message> {
+        self.ask_password();
         if self.pending_spot
             && self
                 .current()
@@ -714,16 +761,7 @@ impl App {
         if self.folders.len() <= KEEP {
             return;
         }
-        let mut keep: Vec<Loc> = Vec::new();
-        for t in &self.tabs {
-            keep.push(t.cwd.clone());
-            if let Some(p) = t.cwd.parent() {
-                keep.push(p);
-            }
-        }
-        if let Shown::Folder(l) = &self.preview.shown {
-            keep.push(l.clone());
-        }
+        let keep = self.on_screen();
         let mut old: Vec<(SystemTime, Loc)> = self
             .folders
             .iter()
@@ -806,4 +844,116 @@ fn count_items(loc: &Loc, dir: &Path, subdirs: Vec<OsString>) {
             });
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::rig::Rig;
+    use hecate_satchel::core::archive::{Compress, CompressOpts};
+    use hecate_satchel::core::tasks::Job;
+
+    /// A folder with `secret.7z` (its names are encrypted too) and `plain.txt`.
+    fn with_secret() -> (Rig, Loc) {
+        let mut rig = Rig::new(|at| {
+            std::fs::write(at.join("plain.txt"), "words").unwrap();
+        });
+        let archive = rig.at("secret.7z");
+        rig.app.submit(Job::Custom(Box::new(Compress::new(
+            vec![rig.at("plain.txt")],
+            archive.clone(),
+            CompressOpts {
+                password: Some("pw".into()),
+                ..CompressOpts::default()
+            },
+        ))));
+        rig.idle();
+        rig.until("it is listed", |a| {
+            a.current()
+                .is_some_and(|f| f.index_of(&"secret.7z".into()).is_some())
+        });
+        (rig, Loc::Local(archive))
+    }
+
+    fn inside(archive: &Loc) -> Loc {
+        Loc::Archive {
+            archive: Box::new(archive.clone()),
+            inner: PathBuf::new(),
+        }
+    }
+
+    fn locked(a: &App, l: &Loc) -> bool {
+        a.folders
+            .get(l)
+            .is_some_and(|f| matches!(f.listing, Listing::Failed(_)))
+    }
+
+    fn asks_for(rig: &Rig, of: &Loc) -> bool {
+        matches!(rig.asked(), Some(InputFor::Password { archive }) if archive == of)
+    }
+
+    #[test]
+    fn a_locked_archive_asks_when_it_is_entered_not_when_it_is_previewed() {
+        let (mut rig, archive) = with_secret();
+        let root = inside(&archive);
+        rig.on("secret.7z");
+        rig.until("the preview fails", |a| locked(a, &root));
+        assert!(rig.app.prompt.is_none(), "a preview asks for nothing");
+        rig.keys("l");
+        rig.until("it asks", |a| a.prompt.is_some());
+        assert!(asks_for(&rig, &archive));
+        assert_eq!(rig.asked().unwrap().title(), "password for secret.7z");
+        rig.answer("wrong");
+        rig.until("it asks again", |a| a.prompt.is_some());
+        assert!(asks_for(&rig, &archive));
+        rig.answer("pw");
+        rig.until("it opens", |a| a.current().is_some_and(|f| f.len() == 1));
+        assert!(rig.app.prompt.is_none());
+    }
+
+    #[test]
+    fn a_task_that_ends_elsewhere_asks_for_no_password() {
+        let (mut rig, archive) = with_secret();
+        let root = inside(&archive);
+        rig.on("secret.7z");
+        rig.until("the preview fails", |a| locked(a, &root));
+        // on another file, and on screen still: both ways a task used to bring the prompt up
+        for name in ["plain.txt", "secret.7z"] {
+            rig.on(name);
+            let path = rig.at(format!("made next to {name}"));
+            rig.app.submit(Job::CreateFile { path, data: vec![] });
+            rig.idle();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            rig.pump();
+            assert!(rig.app.prompt.is_none(), "on {name}");
+        }
+        // left, so it isn't kept, and asks again on the next visit
+        rig.keys("l");
+        rig.until("it asks", |a| a.prompt.is_some());
+        rig.keys("<Esc>");
+        assert_eq!(rig.app.tab().cwd, archive.parent().unwrap());
+        rig.keys("l");
+        rig.until("it asks again", |a| a.prompt.is_some());
+    }
+
+    #[test]
+    fn a_job_that_needs_a_password_waits_for_the_open_prompt() {
+        let (mut rig, archive) = with_secret();
+        rig.on("secret.7z");
+        rig.app.extract_here();
+        rig.keys("a");
+        assert!(matches!(rig.asked(), Some(InputFor::Create { .. })));
+        rig.until("the extraction stops", |a| {
+            !a.ended.is_empty() && a.locked.len() == 1
+        });
+        assert!(
+            matches!(rig.asked(), Some(InputFor::Create { .. })),
+            "what is being typed stays"
+        );
+        rig.keys("<Esc>");
+        assert!(asks_for(&rig, &archive));
+        rig.answer("pw");
+        rig.idle();
+        assert_eq!(std::fs::read(rig.at("secret/plain.txt")).unwrap(), b"words");
+    }
 }

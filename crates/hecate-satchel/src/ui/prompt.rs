@@ -251,8 +251,21 @@ pub enum InputFor {
 }
 
 impl InputFor {
-    pub fn title(&self) -> &'static str {
+    /// The word in front of the field. A secret's says what it opens.
+    pub fn title(&self) -> String {
+        let of = |what: &str, whose: String| format!("{what} for {}", fmt::fit(&whose, 40));
         match self {
+            InputFor::Password { archive } => {
+                return of(
+                    "password",
+                    archive
+                        .name()
+                        .map(fmt::name)
+                        .unwrap_or_else(|| "the archive".into()),
+                );
+            }
+            InputFor::ConnectPassword { uri, .. } => return of("password", uri.clone()),
+            InputFor::Unlock(d) => return of("passphrase", d.label.clone()),
             InputFor::Cd => "go to",
             InputFor::Create { .. } => "create",
             InputFor::Rename { .. } => "rename",
@@ -263,7 +276,6 @@ impl InputFor {
             InputFor::Search(SearchVia::Content) => "search contents",
             InputFor::Shell { block: false } => "shell",
             InputFor::Shell { block: true } => "shell (wait)",
-            InputFor::Password { .. } => "password",
             InputFor::Chmod(_) => "permissions",
             InputFor::Chown(_) => "owner",
             InputFor::Tag(_) => "tags",
@@ -274,9 +286,8 @@ impl InputFor {
             InputFor::BulkCommand => ":",
             InputFor::Connect { remember: true } => "connect ✓ remember",
             InputFor::Connect { remember: false } => "connect",
-            InputFor::ConnectPassword { .. } => "password",
-            InputFor::Unlock(_) => "passphrase",
         }
+        .into()
     }
 
     /// Hidden text (dots instead of the password).
