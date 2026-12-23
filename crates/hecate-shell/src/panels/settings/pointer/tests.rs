@@ -235,13 +235,14 @@ fn a_pointer_that_types_cannot_be_switched_off() {
 
 #[test]
 fn a_row_only_nix_can_change_names_its_option() {
-    let (mut s, _dir) = settings(json!({}));
+    let (mut s, _dir) = settings(json!({ "input": { "type:pointer": { "left_handed": true } } }));
     s.hecate.nix = super::super::source::Nix::after("[input.\"type:pointer\"]\nleft_handed = true\n");
     let p = page(&[device("G Pro", Kind::Mouse)]);
     let row = find(&p.columns(&s), "mouse:pointer:left_handed");
     assert!(!row.enabled);
     assert_eq!(row.option.as_deref(), Some("extraConfigFiles"));
     assert!(row.focusable(), "the keys reach it");
+    assert_eq!(row.says(), "on", "words, not a switch");
     let row = find(&p.columns(&s), "mouse:pointer:natural_scroll");
     assert_eq!((row.enabled, row.option), (true, None));
 }

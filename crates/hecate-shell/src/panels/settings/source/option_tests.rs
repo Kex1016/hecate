@@ -110,3 +110,23 @@ fn a_user_name_nix_would_misread_is_quoted() {
     assert_eq!(nix_name("anna.maria"), "\"anna.maria\"");
     assert_eq!(nix_name("4cakes"), "\"4cakes\"");
 }
+
+#[test]
+fn a_long_option_is_shown_short_and_copied_whole() {
+    let (mut o, _d) = machine(&[]);
+    for user in ["cakes", "\"anna.maria\""] {
+        let whole = format!("home-manager.users.{user}.wayland.windowManager.hecate.extraConfigFiles");
+        assert_eq!(
+            o.words(&whole, false),
+            "…wayland.windowManager.hecate.extraConfigFiles"
+        );
+        o.key(&whole, &y());
+        assert_eq!(
+            o.words(&whole, true),
+            "…wayland.windowManager.hecate.extraConfigFiles · copied"
+        );
+        assert_eq!(o.did.last().unwrap()[1], whole);
+    }
+    let fits = "home-manager.users.cakes.cakeos.cursor.enable";
+    assert_eq!(o.words(fits, false), fits);
+}

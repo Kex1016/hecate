@@ -173,6 +173,21 @@ impl Setting {
         self.option.is_some() || self.enabled && !matches!(self.ctl, Control::Info { .. })
     }
 
+    /// The value in words, for a row that has nothing to work: only the Nix config changes it.
+    pub fn says(&self) -> String {
+        match &self.ctl {
+            Control::Toggle {
+                on: true, on_text, ..
+            } => on_text.clone(),
+            Control::Toggle { off_text, .. } => off_text.clone(),
+            Control::Segments { labels, selected } => labels.get(*selected).cloned().unwrap_or_default(),
+            Control::Spin { text } | Control::Info { text } | Control::Chip { text, .. } => text.clone(),
+            Control::Pair { a, b } => format!("{a} {b}"),
+            Control::Text { secret: true, .. } | Control::Buttons { .. } => String::new(),
+            Control::Text { value, .. } => value.clone(),
+        }
+    }
+
     /// Text fields are typed into.
     pub fn is_text(&self) -> bool {
         matches!(self.ctl, Control::Text { .. })

@@ -79,8 +79,8 @@ impl Options {
     /// what a key just did.
     pub fn words(&self, option: &str, selected: bool) -> String {
         match &self.said {
-            Some((o, said)) if selected && o == option => format!("{option} · {said}"),
-            _ => option.to_owned(),
+            Some((o, said)) if selected && o == option => format!("{} · {said}", short(option)),
+            _ => short(option).into_owned(),
         }
     }
 
@@ -88,6 +88,21 @@ impl Options {
     pub fn forget(&mut self) {
         self.said = None;
     }
+}
+
+/// A row's width in letters, about: a longer option would run into the value.
+const FITS: usize = 50;
+
+/// `option` without Home Manager's `home-manager.users.<name>.` where it is too long for a row.
+fn short(option: &str) -> Cow<'_, str> {
+    let own = option
+        .strip_prefix("home-manager.users.")
+        .filter(|_| option.len() > FITS)
+        .and_then(|rest| match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once("\".").map(|(_, own)| own),
+            None => rest.split_once('.').map(|(_, own)| own),
+        });
+    own.map_or(option.into(), |own| format!("…{own}").into())
 }
 
 /// This machine's own Nix file: the installer's on CakeOS, beside its hardware file, else the

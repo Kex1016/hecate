@@ -415,9 +415,17 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         );
     }
     if let Some(o) = &set.option {
-        left = left.push(caption(s.options.words(o, selected)).ink(Ink::Iris));
+        left = left.push(
+            caption(s.options.words(o, selected))
+                .ink(Ink::Iris)
+                .wrap()
+                .width(Length::Fill),
+        );
     }
-    let control = control(s, &set, selected);
+    let control = match set.option {
+        Some(_) => body(set.says()).into(),
+        None => control(s, &set, selected),
+    };
     // the mark sits at the row's right end, after the control
     let control = match set.mark {
         Some(mark) => Row::new()
