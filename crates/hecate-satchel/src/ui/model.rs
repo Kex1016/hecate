@@ -803,7 +803,7 @@ mod tests {
         for batch in 0..100 {
             // as they come: names all over the folder
             let changes = (0..50)
-                .map(|i| row((batch * 50 + i) * 39 % 200_000 | 1))
+                .map(|i| row(((batch * 50 + i) * 39 % 200_000) | 1))
                 .map(|(n, r)| (n, Some(r)))
                 .collect();
             let t = std::time::Instant::now();

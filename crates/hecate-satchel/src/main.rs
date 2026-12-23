@@ -250,7 +250,7 @@ mod tests {
         let bad = OsString::from_vec(b"/tmp/caf\xe9".to_vec());
         assert_eq!(
             Args::parse(std::slice::from_ref(&bad)).unwrap().paths,
-            [bad.clone()]
+            std::slice::from_ref(&bad)
         );
         let mut flag = OsString::from("--cwd-file=");
         flag.push(&bad);
