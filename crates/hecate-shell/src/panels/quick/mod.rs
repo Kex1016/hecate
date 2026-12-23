@@ -597,6 +597,15 @@ impl Quick {
     }
 }
 
+/// What the mixer button runs: Settings › sound, unless the config names a program.
+fn mixer(program: &str) -> String {
+    if !program.trim().is_empty() {
+        return program.to_owned();
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
+    format!("{} msg settings open sound", support::q(&exe.to_string_lossy()))
+}
+
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
     support::keys(event, status, id).map(|(k, m, c)| Message::Key(k, m, c))
 }
@@ -776,7 +785,7 @@ impl Panel for Quick {
                 return t;
             }
             Message::MixerSettings => {
-                let cmd = ctx.config.apps.volume_mixer.clone();
+                let cmd = mixer(&ctx.config.apps.volume_mixer);
                 let t = self.set_open(false, ctx);
                 crate::panels::launcher::apps::sh(&cmd);
                 return t;

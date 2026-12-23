@@ -70,6 +70,8 @@ const DROPPED: &[(&str, &str, &str)] = &[
     ("Desktop", "style", "background.clock.style"),
     ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
+    ("General", "loudest", "audio.protection.maxAllowed"),
+    ("General", "volume protection", "audio.protection.enable"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
     ("Panels", "sloppy matching", "search.sloppy"),
@@ -308,12 +310,6 @@ fn has(code: &str, needle: &str) -> bool {
 
 /// Reads through a local name or a struct passed on: (key, file, the expression in it).
 const INDIRECT: &[(&str, &str, &str)] = &[
-    ("audio.protection.enable", "services/audio/model.rs", "c.enable"),
-    (
-        "audio.protection.maxAllowed",
-        "services/audio/model.rs",
-        "c.max_allowed",
-    ),
     (
         "background.widgets.screens",
         "panels/widgets/state.rs",

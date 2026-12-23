@@ -50,12 +50,13 @@ let
       xdg-user-dirs
       dbus
       pythonEnv
-      # audio: the volume mixer's default command falls back to this when pavucontrol-qt is not
-      # installed (the Qt build would bring Qt back into the shell's closure)
+      # the volume mixer of a config that names it; the button opens Settings › sound otherwise
       pavucontrol
-      # pactl: the volume, and turning a bluetooth card profile back on; paplay: the shell's own
-      # sounds
+      # pactl, parec, pacat and paplay: volumes, profiles, level meters, the speaker test and the
+      # shell's own sounds
       pulseaudio
+      # pw-metadata: which output was picked, while it is unplugged
+      pipewire
       # backlight
       ddcutil
       # capture

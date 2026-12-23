@@ -30,6 +30,13 @@ let
     transparent = true;
   };
   sh = cmd: { spawn_sh = cmd; };
+  # A volume key moves the volume by the step in Settings › sound. With the shell down, hung or
+  # without an output, wpctl does it (nix/tests/volume-keys.nix).
+  volume = description: function: change: {
+    inherit description;
+    spawn_sh = "timeout 1 ${ipc} msg audio ${function} || wpctl set-volume @DEFAULT_AUDIO_SINK@ ${change}";
+    allow_when_locked = true;
+  };
 in
 {
   # Super alone opens nothing; hold it to show workspace numbers. The launcher is on Mod+A.
@@ -102,6 +109,8 @@ in
   "Mod+Shift+N" = sh "playerctl next";
   "Mod+Shift+B" = sh "playerctl previous";
   "Mod+Shift+P" = sh "playerctl play-pause";
+  "XF86AudioRaiseVolume" = volume "volume up" "increment" "5%+ -l 1.0";
+  "XF86AudioLowerVolume" = volume "volume down" "decrement" "5%-";
   "Mod+Shift+M" = sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
   "Mod+Alt+M" = sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle";
 }
