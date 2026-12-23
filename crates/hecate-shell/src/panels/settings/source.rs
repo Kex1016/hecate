@@ -111,6 +111,14 @@ impl Nix {
             } else {
                 &mut self.under
             };
+            // hecate takes a bind whole from the last file that has it, not field by field
+            for binds in ["binds", "shell_binds", "mouse_binds"] {
+                if let (Some(Value::Object(theirs)), Some(Value::Object(ours))) =
+                    (table.get(binds), layer.get_mut(binds))
+                {
+                    ours.retain(|key, _| !theirs.contains_key(key));
+                }
+            }
             merge(layer, Value::Object(table));
         }
         let Some(Value::Array(includes)) = includes else {
