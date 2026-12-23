@@ -4,6 +4,7 @@
 
 use haiiro_iced::draw::{self, Renderer};
 use haiiro_iced::iced;
+use haiiro_iced::pointer::{self, Act, By};
 use haiiro_iced::text::{Seg, draw_segs, seg};
 use haiiro_iced::tokens::{Ink, Role};
 use iced::advanced::layout;
@@ -41,7 +42,7 @@ struct State {
     focused: bool,
     /// The band the keys act on.
     current: usize,
-    dragging: Option<usize>,
+    dragging: Option<(By, usize)>,
 }
 
 impl widget::operation::Focusable for State {
@@ -126,12 +127,12 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Bands<'a, M> {
                 shell.publish((this.on_change)(i, g));
             }
         };
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        match pointer::act(event) {
+            Some(Act::Down(by)) => {
                 if let Some(p) = cursor.position_over(bounds)
                     && let Some(i) = band_at(bounds, p.x)
                 {
-                    state.dragging = Some(i);
+                    state.dragging = Some((by, i));
                     state.current = i;
                     state.focused = true;
                     set(shell, self, i, gain_at(bounds, p.y));
@@ -141,16 +142,19 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Bands<'a, M> {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging.is_some() => {
-                if let Some(i) = state.dragging {
+            Some(Act::Moved(by, position)) => {
+                if let Some((_, i)) = state.dragging.filter(|(b, _)| *b == by) {
                     set(shell, self, i, gain_at(bounds, position.y));
+                    shell.capture_event();
                 }
-                shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging.is_some() => {
+            Some(Act::Up(by) | Act::Lost(by)) if state.dragging.is_some_and(|(b, _)| b == by) => {
                 state.dragging = None;
                 shell.capture_event();
             }
+            _ => {}
+        }
+        match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if let Some(p) = cursor.position_over(bounds)
                     && let Some(i) = band_at(bounds, p.x)
@@ -235,7 +239,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Bands<'a, M> {
                 Ink::Text,
             );
             draw::outline(renderer, bar, 1., Ink::Text);
-            let active = hovered == Some(i) || state.dragging == Some(i);
+            let active = hovered == Some(i) || state.dragging.is_some_and(|(_, d)| d == i);
             if active {
                 let g = self.gains[i].round() as i32;
                 let words: Vec<Seg> = vec![seg(format!("{}{g}", if g > 0 { "+" } else { "" }), Ink::Gold)];

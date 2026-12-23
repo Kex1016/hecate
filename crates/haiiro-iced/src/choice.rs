@@ -12,6 +12,7 @@ use iced::{Color, Element, Event, Length, Point, Rectangle, Size, Vector, mouse,
 
 use crate::draw::{self, Renderer};
 use crate::fonts;
+use crate::pointer::{self, Act, By};
 use crate::press::{Status, press};
 use crate::text::{body, cells};
 use crate::tokens::{CH, DISABLED, Ink, LINE, alpha};
@@ -270,6 +271,19 @@ pub struct SelectState {
     open: bool,
     active: usize,
     scroll: usize,
+    /// The finger that is down on the box.
+    finger: Option<By>,
+    /// The finger that is down on the open list.
+    drag: Option<ListDrag>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ListDrag {
+    by: By,
+    /// Where it was when it last scrolled the list.
+    y: f32,
+    /// It scrolled, so it picks nothing.
+    moved: bool,
 }
 
 impl widget::operation::Focusable for SelectState {
@@ -284,6 +298,13 @@ impl widget::operation::Focusable for SelectState {
     fn unfocus(&mut self) {
         self.focused = false;
         self.open = false;
+    }
+}
+
+#[cfg(test)]
+impl SelectState {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
     }
 }
 
@@ -333,18 +354,35 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
         }
         let state = tree.state.downcast_mut::<SelectState>();
         let bounds = layout.bounds();
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        match pointer::act(event) {
+            Some(Act::Down(by)) => {
                 if state.focused {
                     state.focused = false;
                     shell.request_redraw();
                 }
                 if cursor.is_over(bounds) && !state.open {
+                    if by == By::Mouse {
+                        open(state, self);
+                    } else {
+                        // it may be a swipe through the list the box is in
+                        state.finger = Some(by);
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Some(Act::Up(by)) if state.finger == Some(by) => {
+                state.finger = None;
+                if cursor.is_over(bounds) {
                     open(state, self);
                     shell.capture_event();
                     shell.request_redraw();
                 }
             }
+            Some(Act::Lost(by)) if state.finger == Some(by) => state.finger = None,
+            _ => {}
+        }
+        match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 physical_key,
@@ -408,7 +446,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
         let fade = |c: Color| if self.disabled { alpha(c, DISABLED) } else { c };
         let border = if self.bad {
             Ink::Love
-        } else if open || (!self.disabled && cursor.is_over(b)) {
+        } else if open || (!self.disabled && pointer::hovers(cursor, b, state.finger.is_some())) {
             Ink::Text
         } else {
             Ink::InkMuted
@@ -476,6 +514,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
 fn open<M: Clone>(state: &mut SelectState, select: &Select<'_, M>) {
     state.open = true;
     state.focused = true;
+    state.drag = None;
     state.active = select.selected.or_else(|| select.step(None, 1)).unwrap_or(0);
     state.scroll = state.active.saturating_sub(VISIBLE_ROWS - 1);
 }
@@ -553,8 +592,39 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
             Some(((p.y - rows.y) / ROW_H) as usize + scroll)
         };
         let choices = &self.select.choices;
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        let last = choices.len().saturating_sub(VISIBLE_ROWS);
+        let act = pointer::act(event);
+        match act {
+            // a finger may scroll the list first: it picks when it is let go
+            Some(Act::Down(by)) if by != By::Mouse && cursor.is_over(layout.bounds()) => {
+                self.state.drag = cursor.position().map(|p| ListDrag {
+                    by,
+                    y: p.y,
+                    moved: false,
+                });
+                shell.capture_event();
+            }
+            Some(Act::Moved(by, p)) if by != By::Mouse => {
+                if let Some(d) = self.state.drag.as_mut().filter(|d| d.by == by) {
+                    let rows = ((d.y - p.y) / ROW_H) as i32;
+                    if rows != 0 {
+                        d.y -= rows as f32 * ROW_H;
+                        d.moved = true;
+                        self.state.scroll = (self.state.scroll as i32 + rows).clamp(0, last as i32) as usize;
+                        shell.request_redraw();
+                    }
+                    shell.capture_event();
+                }
+            }
+            Some(Act::Lost(by)) => {
+                self.state.drag.take_if(|d| d.by == by);
+            }
+            Some(Act::Down(by) | Act::Up(by)) => {
+                let lifted = matches!(act, Some(Act::Up(_)));
+                // the button picks when it goes down, a finger when it comes up where it went down
+                if lifted && !self.state.drag.take_if(|d| d.by == by).is_some_and(|d| !d.moved) {
+                    return;
+                }
                 if let Some(p) = cursor.position() {
                     match row_at(p, self.state.scroll) {
                         Some(i) if i < choices.len() && !choices[i].disabled => {
@@ -572,8 +642,8 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                if let Some(i) = row_at(*position, self.state.scroll)
+            Some(Act::Moved(_, position)) => {
+                if let Some(i) = row_at(position, self.state.scroll)
                     && i < choices.len()
                     && !choices[i].disabled
                     && i != self.state.active
@@ -582,13 +652,15 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
                     shell.request_redraw();
                 }
             }
+            None => {}
+        }
+        match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
                     mouse::ScrollDelta::Pixels { y, .. } => *y / ROW_H,
                 };
-                let max = choices.len().saturating_sub(VISIBLE_ROWS);
-                let next = (self.state.scroll as f32 - dy.signum()).clamp(0., max as f32) as usize;
+                let next = (self.state.scroll as f32 - dy.signum()).clamp(0., last as f32) as usize;
                 if next != self.state.scroll {
                     self.state.scroll = next;
                     shell.request_redraw();

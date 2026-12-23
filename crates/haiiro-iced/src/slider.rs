@@ -12,6 +12,7 @@ use iced::{Element, Event, Length, Rectangle, Size, mouse};
 
 use crate::deco::deco;
 use crate::draw::{self, Renderer};
+use crate::pointer::{self, Act, By};
 use crate::text::{text, width};
 use crate::tokens::{DISABLED, Ink, Role, alpha};
 
@@ -130,7 +131,7 @@ impl<'a, M: Clone> Slider<'a, M> {
 #[derive(Debug, Default)]
 struct SliderState {
     focused: bool,
-    dragging: bool,
+    dragging: Option<By>,
 }
 
 impl widget::operation::Focusable for SliderState {
@@ -191,29 +192,33 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
                 shell.publish((this.on_change)(v));
             }
         };
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        match pointer::act(event) {
+            Some(Act::Down(by)) => {
                 if state.focused {
                     state.focused = false;
                     shell.request_redraw();
                 }
                 if let Some(p) = cursor.position_over(bounds) {
-                    state.dragging = true;
+                    state.dragging = Some(by);
                     change(shell, self, self.at(bounds, p.x));
                     shell.capture_event();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
+            Some(Act::Moved(by, position)) if state.dragging == Some(by) => {
                 change(shell, self, self.at(bounds, position.x));
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
+            // a lost finger leaves the slider where it dragged it
+            Some(Act::Up(by) | Act::Lost(by)) if state.dragging == Some(by) => {
+                state.dragging = None;
                 if let Some(m) = &self.on_release {
                     shell.publish(m.clone());
                 }
                 shell.capture_event();
             }
+            _ => {}
+        }
+        match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let y = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
@@ -253,7 +258,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
         let state = tree.state.downcast_ref::<SliderState>();
         if self.disabled {
             mouse::Interaction::default()
-        } else if state.dragging {
+        } else if state.dragging.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor.is_over(layout.bounds()) {
             mouse::Interaction::Grab

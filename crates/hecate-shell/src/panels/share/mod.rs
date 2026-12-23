@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use haiiro_iced::iced;
+use haiiro_iced::scroll::Scroll;
 use haiiro_iced::tokens::BAR_HEIGHT;
 use haiiro_iced::{
     Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, dith, hint, hr, rich, seg, segmented,
@@ -819,7 +820,9 @@ fn window(s: &Share) -> Element<'_, Message> {
             sections = sections.push(grid(s, &s.windows, 4, 120.));
         }
     }
-    body = body.push(scrollable(sections).height(Length::Shrink).width(Length::Fill));
+    body = body.push(Scroll::from(
+        scrollable(sections).height(Length::Shrink).width(Length::Fill),
+    ));
 
     if ask.pointer_asked() {
         body = body.push(hr());
