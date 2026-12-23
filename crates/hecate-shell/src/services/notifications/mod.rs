@@ -30,7 +30,8 @@ use rules::{Hush, OnLock, Rules};
 pub use store::{Action, CloseReason, Notification, ReplyLine, Seen, Urgency};
 use store::{Incoming, Kept, Outgoing, REPLY, Store};
 
-use super::hub::{Io, Publisher, Service, Status};
+use super::hub::{Handle, Io, Publisher, Service, Status};
+use super::recorder::Recorder;
 
 pub const BUS_NAME: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
@@ -85,12 +86,15 @@ pub struct State {
     /// The screen is shared or recorded, and that keeps popups away.
     pub screen_seen: bool,
     pub popups_inhibited: bool,
-    /// What [`Command::Situation`] said last: something is fullscreen, the screen is seen.
-    pub situation: (bool, bool),
+    /// What [`Command::Situation`] said last: something is fullscreen, the screen is shared, it
+    /// is recorded.
+    pub situation: (bool, bool, bool),
     /// The apps that sent something, by [`rules::key`].
     pub apps: BTreeMap<String, Seen>,
     /// Notifications whose reply could not be sent, because the app is gone.
     pub undelivered: Vec<u32>,
+    /// How many replies were sent, and the notification the last one answered.
+    pub replied: (u64, u32),
 }
 
 impl State {
@@ -195,10 +199,11 @@ pub enum Command {
     SetSilent(bool),
     /// End the quiet, whatever it is for.
     EndQuiet,
-    /// Something is fullscreen on the focused screen; the screen is shared or recorded.
+    /// Something is fullscreen on the focused screen; the screen is shared; it is recorded.
     Situation {
         fullscreen: bool,
         shared: bool,
+        recording: bool,
     },
     /// Hold popups off (the quick panel is open).
     InhibitPopups(bool),
@@ -236,6 +241,7 @@ struct Shared {
     images: PathBuf,
     config: tokio::sync::watch::Receiver<Arc<crate::config::Config>>,
     undelivered: Mutex<Vec<u32>>,
+    replied: Mutex<(u64, u32)>,
     last_sound: Mutex<Option<Instant>>,
     /// Wakes the timer when something changes sooner.
     wake: tokio::sync::Notify,
@@ -311,6 +317,7 @@ impl Shared {
     fn publish(&self, store: &Store) {
         let now = now_ms();
         let undelivered = lock(&self.undelivered).clone();
+        let replied = *lock(&self.replied);
         self.publisher.modify(|s| {
             s.list = store.list.clone();
             s.unread = store.unread();
@@ -318,9 +325,10 @@ impl Shared {
             s.quiet = store.hush(now);
             s.screen_seen = store.screen_seen();
             s.popups_inhibited = store.popups_inhibited;
-            s.situation = (store.fullscreen, store.shared);
+            s.situation = (store.fullscreen, store.shared, store.recording);
             s.apps = store.kept.apps.clone();
             s.undelivered = undelivered;
+            s.replied = replied;
         });
     }
 
@@ -383,6 +391,10 @@ impl Shared {
         match send_reply(conn, emitter, &sender, id, text).await {
             Ok(()) => {
                 lock(&self.undelivered).retain(|u| *u != id);
+                {
+                    let mut replied = lock(&self.replied);
+                    *replied = (replied.0 + 1, id);
+                }
                 self.change(emitter, true, |s| s.replied(id)).await;
             }
             Err(e) => {
@@ -465,6 +477,7 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
         images,
         config: io.config.clone(),
         undelivered: Mutex::default(),
+        replied: Mutex::default(),
         last_sound: Mutex::default(),
         wake: tokio::sync::Notify::new(),
     });
@@ -569,9 +582,10 @@ async fn command_(shared: &Shared, conn: &zbus::Connection, emitter: &SignalEmit
         Command::Situation {
             fullscreen,
             shared: seen,
+            recording,
         } => {
             shared
-                .set(emitter, |s, now| s.situation(fullscreen, seen, now))
+                .set(emitter, |s, now| s.situation(fullscreen, seen, recording, now))
                 .await
         }
         Command::InhibitPopups(on) => shared.set(emitter, |s, _| s.popups_inhibited = on).await,
@@ -606,8 +620,12 @@ impl Server {
         let mut id = 0;
         // a bar that moves is written down when it is done, not on every step
         let step = lock(&self.shared.store).is_step(&incoming);
+        // "recording saved" comes before the panel says that the recording is over
+        let recorded =
+            Handle::<Recorder>::is_running() && Handle::<Recorder>::get().state().recording.is_none();
         self.shared
             .change(&emitter, !step, |s| {
+                s.recorded = recorded;
                 id = s.notify(incoming, now);
                 vec![]
             })

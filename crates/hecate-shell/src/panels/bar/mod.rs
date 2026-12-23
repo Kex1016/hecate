@@ -2220,7 +2220,7 @@ impl Bar {
                     .send(audio::Command::SetMute(audio::Target::DefaultSink, None));
                 Task::none()
             }
-            (Seg::Volume, mouse::Button::Left) => quick(),
+            (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open", &["sound"]),
             (Seg::Alarm, mouse::Button::Left) => open_alarms(),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));

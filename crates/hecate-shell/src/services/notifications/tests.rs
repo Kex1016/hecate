@@ -201,25 +201,25 @@ fn what_is_read_during_the_quiet_does_not_pop_up_after() {
 fn a_shared_screen_or_a_game_is_quiet_until_it_ends_or_you_end_it() {
     let mut s = Store::new(vec![]);
     s.notify(incoming("private"), 0);
-    s.situation(false, true, 0);
+    s.situation(false, true, false, 0);
     assert_eq!(s.hush(0).unwrap().why, Why::Shared);
     assert!(popups(&s).is_empty());
     assert!(s.dnd(0).is_none(), "the switch stays as it was");
     s.end_quiet(0);
     assert!(s.hush(0).is_none());
     // still shared: it stays ended, until something new begins
-    s.situation(false, true, 0);
+    s.situation(false, true, false, 0);
     assert!(s.hush(0).is_none());
-    s.situation(true, true, 0);
+    s.situation(true, true, false, 0);
     assert!(s.hush(0).is_some());
-    s.situation(false, false, 0);
-    s.situation(true, false, 0);
+    s.situation(false, false, false, 0);
+    s.situation(true, false, false, 0);
     assert_eq!(s.hush(0).unwrap().why, Why::Fullscreen);
     s.set_rules(
         rules(serde_json::json!({ "silentInFullscreen": false, "silentWhileShared": false })),
         0,
     );
-    s.situation(true, true, 0);
+    s.situation(true, true, false, 0);
     assert!(s.hush(0).is_none());
 }
 
@@ -428,6 +428,28 @@ fn tomorrow_is_never_a_moment_away() {
     assert_eq!(rules::tomorrow(at(0, 21, 0)), at(1, 7, 0));
     assert_eq!(rules::tomorrow(at(0, 1, 0)), at(0, 7, 0));
     assert_eq!(rules::tomorrow(at(0, 6, 0)), at(1, 7, 0));
+}
+
+#[test]
+fn what_a_recording_says_at_its_end_pops_up() {
+    let mut s = Store::new(vec![]);
+    s.situation(false, false, true, 0);
+    s.notify(incoming("during"), 0);
+    assert!(popups(&s).is_empty());
+    // the recorder is done, the panel hasn't heard
+    s.recorded = true;
+    s.notify(incoming("recording saved"), 0);
+    assert_eq!(popups(&s), vec!["recording saved"]);
+    s.situation(false, false, false, 0);
+    assert_eq!(popups(&s), vec!["recording saved"]);
+    // the next one is quiet again, and somebody else's view of the screen always is
+    s.situation(false, false, true, 0);
+    s.notify(incoming("during the next"), 0);
+    assert!(popups(&s).is_empty());
+    s.situation(false, true, true, 0);
+    s.recorded = true;
+    s.notify(incoming("while shared too"), 0);
+    assert!(popups(&s).is_empty());
 }
 
 #[test]

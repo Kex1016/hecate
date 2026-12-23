@@ -106,6 +106,8 @@ struct Entry {
 struct Reply {
     id: u32,
     text: String,
+    /// How many replies had been sent when the line opened ([`notifications::State::replied`]).
+    before: u64,
 }
 
 #[derive(Default)]
@@ -301,7 +303,7 @@ impl Notify {
         let fullscreen = n.silent_in_fullscreen
             && fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
         let mut task = Task::none();
-        let mut shared = false;
+        let (mut shared, mut recording) = (false, false);
         if n.silent_while_shared {
             if !self.captures(ctx) {
                 self.captured = None;
@@ -309,12 +311,16 @@ impl Notify {
                 self.captured = Some(Instant::now());
                 task = Task::perform(crate::panels::common::sleep(LASTS), |()| Message::CaptureLasted);
             }
+            recording = self.recorder.recording.is_some();
             shared = self.casts.casts.iter().any(|c| !c.sources.is_empty())
-                || self.recorder.recording.is_some()
                 || self.captured.is_some_and(|t| t.elapsed() >= LASTS);
         }
-        if self.notes.situation != (fullscreen, shared) {
-            self.send(notifications::Command::Situation { fullscreen, shared });
+        if self.notes.situation != (fullscreen, shared, recording) {
+            self.send(notifications::Command::Situation {
+                fullscreen,
+                shared,
+                recording,
+            });
         }
         task
     }
@@ -337,20 +343,24 @@ impl Notify {
     }
 
     fn open_reply(&mut self, id: u32, ctx: &Ctx) -> Task<Message> {
-        let takes = self
-            .notes
-            .popups()
-            .any(|n| n.id == id && n.live && n.reply.is_some());
-        if ctx.locking || !takes || self.answering() == Some(id) {
+        if ctx.locking || !self.takes_reply(id) || self.answering() == Some(id) {
             return Task::none();
         }
         self.close_reply();
         self.reply = Some(Reply {
             id,
             text: String::new(),
+            before: self.notes.replied.0,
         });
         self.send(notifications::Command::Pin(id, true));
         Task::batch([self.sync(ctx), crate::panels::common::focus(REPLY_FIELD)])
+    }
+
+    /// Whether `id` can be answered: its popup is still there and still takes a reply.
+    fn takes_reply(&self, id: u32) -> bool {
+        self.notes
+            .popups()
+            .any(|n| n.id == id && n.live && n.reply.is_some())
     }
 
     fn close_reply(&mut self) {
@@ -362,13 +372,24 @@ impl Notify {
     /// Bring `entries` in line with what is wanted: new ones queue at the top, the rest are
     /// marked shown or not (a hidden one stays until its close frames played).
     fn sync(&mut self, ctx: &Ctx) -> Task<Message> {
-        // the lock takes the keyboard, and what was answered elsewhere is answered
-        let gone = |r: &Reply| ctx.locking || !self.notes.popups().any(|n| n.id == r.id && n.reply.is_some());
-        if self.reply.as_ref().is_some_and(gone) {
+        // the lock takes the keyboard, and a reply that was sent is done
+        let (count, id) = self.notes.replied;
+        let done = |r: &Reply| ctx.locking || (r.id == id && r.before < count);
+        if self.reply.as_ref().is_some_and(done) {
             self.close_reply();
         }
         let answering = self.answering();
         let mut wanted = wanted(&self.notes, answering);
+        // An app can close its message while a reply to it is typed (it was read on the phone).
+        // The line stays until Escape, or the rest of the sentence would go to the window behind.
+        let taken = self
+            .entries
+            .iter()
+            .find(|e| Some(e.n.id) == answering && !wanted.iter().any(|n| n.id == e.n.id))
+            .map(|e| e.n.clone());
+        if let Some(n) = &taken {
+            wanted.insert(0, n);
+        }
         // pad mode: the pad bar shows new ones instead; only what needs an answer pops up
         if pp::on(ctx) || self.list_open {
             wanted.retain(|n| is_critical(n) || is_permission(n) || Some(n.id) == answering);
@@ -580,11 +601,21 @@ impl Notify {
             line.map(f).filter(|s| !s.trim().is_empty()).unwrap_or(or)
         };
         let failed = self.notes.undelivered.contains(&n.id);
-        let send = InkButton::new(words(|l| &l.submit, "send").to_lowercase())
-            .foam()
-            .disabled(r.text.trim().is_empty())
-            .on_press(Message::ReplySend);
-        let under: Element<'a, Message> = if failed {
+        let closed = !self.takes_reply(n.id);
+        let send = if closed {
+            InkButton::new("close").muted().on_press(Message::ReplyBack)
+        } else {
+            InkButton::new(words(|l| &l.submit, "send").to_lowercase())
+                .foam()
+                .disabled(r.text.trim().is_empty())
+                .on_press(Message::ReplySend)
+        };
+        let under: Element<'a, Message> = if closed {
+            caption("can't be sent: this message was closed. your text is still here")
+                .ink(Ink::Love)
+                .truncate()
+                .into()
+        } else if failed {
             caption("not sent: the app is gone. your text is still here")
                 .ink(Ink::Love)
                 .truncate()
@@ -828,6 +859,7 @@ impl Panel for Notify {
             Message::ReplySend => {
                 if let Some(r) = self.reply.clone().filter(|r| !r.text.trim().is_empty())
                     && !ctx.locking
+                    && self.takes_reply(r.id)
                 {
                     self.send(notifications::Command::Reply {
                         id: r.id,

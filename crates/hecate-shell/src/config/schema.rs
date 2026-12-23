@@ -185,8 +185,9 @@ section! {
         /// Run as root (after a password prompt) by the session menu's Boot Windows.
         boot_windows: String = s("~/.local/bin/boot-windows"),
         terminal: String = s("kitty -1"),
+        /// The quick panel's mixer button: a program, or empty for Settings › sound.
         #[serde(deserialize_with = "volume_mixer")]
-        volume_mixer: String = s("pavucontrol"),
+        volume_mixer: String = String::new(),
     }
 }
 

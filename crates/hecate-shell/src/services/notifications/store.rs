@@ -258,8 +258,12 @@ pub struct Store {
     pub popups_inhibited: bool,
     /// Something is fullscreen on the focused screen.
     pub fullscreen: bool,
-    /// The screen is shared or recorded.
+    /// The screen is shared, or something else captures it.
     pub shared: bool,
+    /// The recorder records it.
+    pub recording: bool,
+    /// The recording is over, though the last [`Store::situation`] doesn't know it yet.
+    pub recorded: bool,
     /// The quiet of a fullscreen window or a shared screen was ended by hand: it stays so until
     /// that is over.
     ended: bool,
@@ -329,18 +333,21 @@ impl Store {
         if self.dnd(now).is_some() {
             self.set_silent(false, now);
         }
-        self.ended = self.shared || self.fullscreen;
+        self.ended = self.watched() || self.fullscreen;
         self.settle(now);
     }
 
     /// What is on the screen, and who sees it.
-    pub fn situation(&mut self, fullscreen: bool, shared: bool, now: i64) {
+    pub fn situation(&mut self, fullscreen: bool, shared: bool, recording: bool, now: i64) {
+        let watched = shared || recording;
         // something new to be quiet for
-        if (fullscreen && !self.fullscreen) || (shared && !self.shared) || !(fullscreen || shared) {
+        if (fullscreen && !self.fullscreen) || (watched && !self.watched()) || !(fullscreen || watched) {
             self.ended = false;
         }
         self.fullscreen = fullscreen;
         self.shared = shared;
+        self.recording = recording;
+        self.recorded = false;
         self.settle(now);
     }
 
@@ -363,9 +370,14 @@ impl Store {
         self.settle(now);
     }
 
-    /// The screen is shared or recorded, and that keeps popups away.
+    /// The screen is shared or recorded.
+    fn watched(&self) -> bool {
+        self.shared || (self.recording && !self.recorded)
+    }
+
+    /// And that keeps popups away.
     pub fn screen_seen(&self) -> bool {
-        self.shared && self.rules.while_shared && !self.ended
+        self.watched() && self.rules.while_shared && !self.ended
     }
 
     /// Brings the popups in line after the quiet came or went.

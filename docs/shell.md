@@ -188,7 +188,10 @@ Switch name in brackets where it differs from the panel's module.
   and their editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio
   services. Settings › accessibility shows the live screen zoom, so its two zoom rows follow the
   zoom's keys (`Mod+Alt+8` and friends, see [keybinds.md](keybinds.md#screen-zoom)). The
-  "Network" and "Bluetooth" launcher entries open them. With the pad, every page walks with the
+  "Network" and "Bluetooth" launcher entries open them. Settings › sound (also the bar's volume and
+  the quick settings' mixer button) has the outputs and inputs with their volume, default, card
+  profile, speaker test and microphone level, the volume and output of every app, and the rules:
+  how far a volume key goes, louder than 100 %, the hearing protection. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
@@ -227,7 +230,7 @@ Switch name in brackets where it differs from the panel's module.
 - **greeter**: the login screen, `hecate-shell greeter` only. See below.
 - **altTab** (`altTab`): no surfaces. Alt+Tab is hecate's own switcher, next to the overview.
   The name only keeps the old binds quiet.
-- **mpris**, **brightness**: services that answer their old targets with no surfaces.
+- **mpris**, **brightness**, **audio**: services that answer their old targets with no surfaces.
 - **apple**: the `airpods`, `icloudDrive` and `cider` targets, with no surfaces.
 - **greeterSync**: runs `hecate-greetd sync --json` at start and 2 s after a change to what it
   reads (`illogical-impulse/config.json`, `~/.face`, hecate's `config.toml` and `shell.toml`),
@@ -249,9 +252,16 @@ bridge's Python stays Python), `images` (thumbnails, region detection, text colo
 the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custom order),
 `greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
 check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below), `privacy` (who
-uses the microphone and the camera, see below).
+uses the microphone and the camera, see below),
+`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
+
+What the audio service keeps itself, in `audio.json` in the state directory: the output each app
+was sent to, and the names of devices seen. When an output that apps were sent to comes back, it
+sends them there again (PipeWire leaves them on the output they moved to). The default is
+WirePlumber's to keep. The shell's own streams (meters, the speaker test, sounds) carry the
+property `hecate.shell`, and the service leaves them out of its lists.
 
 ### Notifications
 

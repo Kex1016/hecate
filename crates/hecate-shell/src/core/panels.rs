@@ -95,6 +95,7 @@ pub const OTHER: &[PanelName] = &[
         "a label per output, to check the core (HECATE_SHELL_PANELS=probe)",
     ),
     p("mpris", "the `mpris` IPC target, a service"),
+    p("audio", "the `audio` IPC target (the volume keys), a service"),
     p(
         "brightness",
         "the `brightness` IPC target and shortcuts, a service",
