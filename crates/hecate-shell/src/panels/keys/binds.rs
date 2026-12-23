@@ -7,6 +7,7 @@
 //! `"none"` takes a lower layer's keys away.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use hecate_ipc::{BindLayers, LayerBind};
 use serde_json::{Map, Value};
@@ -134,12 +135,20 @@ pub fn is_none(value: &Value) -> bool {
     value == "none"
 }
 
+const STORE: &str = "/nix/store/";
+
 /// `/nix/store/<hash>-kitty/bin/kitty` → `kitty`.
 fn program(path: &str) -> &str {
-    match path.strip_prefix("/nix/store/") {
+    match path.strip_prefix(STORE) {
         Some(rest) => rest.rsplit('/').next().unwrap_or(path),
         None => path,
     }
+}
+
+/// A shell command with the programs it names cut the same way.
+fn plain_cmd(cmd: &str) -> String {
+    let words: Vec<&str> = cmd.split(' ').map(program).collect();
+    words.join(" ")
 }
 
 /// Without the `null`s hecate writes for fields that aren't set (TOML has none).
@@ -164,11 +173,13 @@ fn plain_action(action: &Value) -> Value {
         return serde_json::json!({ "spawn": argv.collect::<Vec<_>>() });
     }
     if let Some(cmd) = action.get("spawn_sh").and_then(Value::as_str) {
+        let cmd = plain_cmd(cmd);
         let special = |c: char| "|&;<>()$`\"'\\*?[]{}#~=\n".contains(c);
         if !cmd.contains(special) && !cmd.trim().is_empty() {
             let argv: Vec<&str> = cmd.split_whitespace().collect();
-            return plain_action(&serde_json::json!({ "spawn": argv }));
+            return serde_json::json!({ "spawn": argv });
         }
+        return serde_json::json!({ "spawn_sh": cmd });
     }
     without_nulls(action)
 }
@@ -469,6 +480,22 @@ struct AppKeys {
     value: Value,
 }
 
+/// Whether a program is there: an absolute path, or a name the session finds.
+#[derive(Clone)]
+struct Exists(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl Default for Exists {
+    fn default() -> Self {
+        Exists(Arc::new(|_| true))
+    }
+}
+
+impl std::fmt::Debug for Exists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Exists")
+    }
+}
+
 /// hecate's layers without the edits made here.
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
@@ -482,6 +509,7 @@ pub struct Layers {
     in_force: BTreeMap<Combo, Value>,
     /// Programs a bind names by path that aren't there.
     gone: BTreeSet<String>,
+    exists: Exists,
 }
 
 fn entries(binds: &[LayerBind], source: &str) -> Vec<Entry> {
@@ -510,7 +538,7 @@ impl Layers {
         without: Option<&BindLayers>,
         edits: &Edits,
         app_name: impl Fn(&str, &str) -> Option<String>,
-        exists: impl Fn(&str) -> bool,
+        exists: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Layers {
         let config = entries(&now.layers, "config");
         let nix = match without {
@@ -558,7 +586,14 @@ impl Layers {
                 .collect(),
             in_force: config.into_iter().map(|e| (e.combo, e.value)).collect(),
             gone,
+            exists: Exists(Arc::new(exists)),
         }
+    }
+
+    /// What a bind runs that has no name outside the Nix store. The file the edits go to
+    /// outlives updates and can't hold a store path, so such a bind can't be written to it.
+    pub fn store_only(&self, value: &Value) -> Option<String> {
+        store_only(value, &*self.exists.0)
     }
 
     /// What the keys do without the edits, `none` included.
@@ -830,7 +865,9 @@ impl Layers {
         let (had, has) = (self.bound(before), self.bound(&next));
         let live = |all: &[Bound], k: Kept| {
             all.iter()
-                .any(|b| b.beaten_by.is_none() && Kept::of(&b.value) == Some(k))
+                .filter(|b| b.beaten_by.is_none() && Kept::of(&b.value) == Some(k))
+                // keys that start nothing are no way back
+                .any(|b| program_path(&b.value).is_none_or(|p| !self.gone.contains(&p)))
         };
         match Kept::ALL.into_iter().find(|k| live(&had, *k) && !live(&has, *k)) {
             Some(lost) => Err(lost),
@@ -887,6 +924,26 @@ fn program_path(value: &Value) -> Option<String> {
     argv0.starts_with('/').then(|| argv0.to_owned())
 }
 
+/// The first thing a bind runs that [`portable`] can't write: a program without a name the
+/// session finds, or a store path that isn't the program itself.
+fn store_only(value: &Value, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+    let o = value.as_object()?;
+    let lost = |w: &&str| w.contains(STORE) && !(w.starts_with(STORE) && exists(program(w)));
+    let argv = o.get("spawn").and_then(Value::as_array);
+    let mut argv = argv.into_iter().flatten().filter_map(Value::as_str);
+    let cmd = o.get("spawn_sh").and_then(Value::as_str).unwrap_or_default();
+    argv.next()
+        .filter(lost)
+        .or_else(|| argv.find(|a| a.contains(STORE)))
+        .or_else(|| cmd.split(' ').find(lost))
+        .map(|w| w.rsplit('/').next().unwrap_or(w).to_owned())
+        .or_else(|| {
+            ["action", "on_press", "on_release", "tap"]
+                .iter()
+                .find_map(|slot| store_only(o.get(*slot)?, exists))
+        })
+}
+
 /// The value as it can be written to a file that outlives an update: a program in the Nix
 /// store by its name, which the next generation still has.
 fn portable(value: &Value) -> Value {
@@ -905,8 +962,7 @@ fn portable(value: &Value) -> Value {
             }
         }
         if let Some(Value::String(cmd)) = o.get_mut("spawn_sh") {
-            let words: Vec<&str> = cmd.split(' ').map(program).collect();
-            *cmd = words.join(" ");
+            *cmd = plain_cmd(cmd);
         }
     }
     let mut v = without_nulls(value);

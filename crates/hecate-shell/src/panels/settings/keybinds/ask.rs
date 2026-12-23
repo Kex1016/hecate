@@ -1,6 +1,8 @@
 //! What the keybinds page and the cheat sheet ask hecate: its binds by layer, and to read a
 //! pressed set of keys.
 
+use std::path::{Path, PathBuf};
+
 use haiiro_iced::iced;
 use hecate_ipc::{Chord, Payload, Request};
 use iced::futures::SinkExt;
@@ -40,8 +42,29 @@ pub async fn layers(own: Option<(&str, &Edits)>) -> Result<Layers, String> {
                 _ => owner.rsplit('.').next().unwrap_or(owner).to_owned(),
             })
         },
-        |p| std::path::Path::new(p).exists(),
+        exists,
     ))
+}
+
+/// Whether a program is there: an absolute path, or a name hecate would find. The shell's own
+/// PATH starts with tools from the Nix store that hecate doesn't have, and a user service may
+/// lack the profiles, so those are looked at instead.
+fn exists(program: &str) -> bool {
+    if program.starts_with('/') {
+        return Path::new(program).exists();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let user = std::env::var("USER").unwrap_or_default();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    std::env::split_paths(&path)
+        .filter(|d| !d.starts_with("/nix/store"))
+        .chain([
+            "/run/current-system/sw/bin".into(),
+            format!("/etc/profiles/per-user/{user}/bin").into(),
+            home.join(".nix-profile/bin"),
+            home.join(".local/state/nix/profile/bin"),
+        ])
+        .any(|d| d.join(program).is_file())
 }
 
 /// Run on the services' runtime (the socket needs its reactor).

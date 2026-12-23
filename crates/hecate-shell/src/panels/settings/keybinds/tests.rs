@@ -174,6 +174,20 @@ fn what_hecate_ignores_is_said_once_it_has_answered() {
 }
 
 #[test]
+fn a_bind_only_the_nix_store_can_run_keeps_its_keys_but_can_lose_them() {
+    let script = json!({ "spawn": ["/nix/store/0abc-missing-script"], "description": "script" });
+    let mut p = page_with(&[("Mod+F9", script)], &[]);
+    for key in ["enter", "a"] {
+        p.on("script").keys(key);
+        assert!(!p.s.waiting(), "{key}");
+        assert!(p.said().contains("0abc-missing-script"), "{}", p.said());
+    }
+    assert_eq!(p.file(), "");
+    p.on("script").keys("d");
+    assert!(p.file().contains(r#""Mod+F9" = "none""#), "{}", p.file());
+}
+
+#[test]
 fn hecate_refusing_a_change_puts_the_last_good_binds_back() {
     let mut p = page();
     p.on("close").keys("a");

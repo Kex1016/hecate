@@ -340,6 +340,19 @@ impl State {
         Task::batch([unfocus(), self.keep_in_view()])
     }
 
+    /// Wait for the keys of `t`, unless it couldn't be written with them.
+    fn ask_keys(&mut self, t: Target) -> Task<Msg> {
+        if let Some(program) = self.layers.as_ref().and_then(|l| l.store_only(&t.value)) {
+            self.editor = None;
+            self.complain(format!(
+                "{} runs {program}, which only the Nix store has: set its keys in your Nix config",
+                t.name
+            ));
+            return Task::none();
+        }
+        self.wait(Editor::Wait(t))
+    }
+
     /// The row's bind as something to give keys to, or why its keys can't be set here.
     fn target(&mut self, add: bool) -> Option<Target> {
         let row = self.current()?;
@@ -447,7 +460,7 @@ impl State {
                 // on the way back from "keeps a set", the row it was about
                 if let Some(Editor::Kept(t, _)) = &self.editor {
                     let t = t.clone();
-                    return self.wait(Editor::Wait(t));
+                    return self.ask_keys(t);
                 }
                 if let Some(row) = self.current()
                     && let Some(first) = row.run.first()
@@ -458,12 +471,12 @@ impl State {
                     return self.keep_in_view();
                 }
                 match self.target(false) {
-                    Some(t) => self.wait(Editor::Wait(t)),
+                    Some(t) => self.ask_keys(t),
                     None => Task::none(),
                 }
             }
             Do::Add => match self.target(true) {
-                Some(t) => self.wait(Editor::Wait(t)),
+                Some(t) => self.ask_keys(t),
                 None => Task::none(),
             },
             Do::Unbind => {
@@ -711,12 +724,12 @@ impl State {
             To::Bind(value) => value,
             To::App(app) => app_bind(&app, &ctx.config.apps.terminal),
         };
-        self.wait(Editor::Wait(Target {
+        self.ask_keys(Target {
             name: choice.name,
             value,
             old: None,
             new: true,
-        }))
+        })
     }
 
     // ── keys ─────────────────────────────────────────────────────────────────────────

@@ -362,6 +362,62 @@ fn a_program_that_is_gone_is_said() {
 }
 
 #[test]
+fn what_only_the_nix_store_has_cannot_be_written() {
+    let l = layers(&[], &[]);
+    let only = |v: Value| l.store_only(&v);
+    for (value, program) in [
+        // what `writeShellScript` gives
+        (
+            json!({ "spawn": ["/nix/store/0abc-missing-script"] }),
+            "0abc-missing-script",
+        ),
+        (
+            json!({ "spawn": ["/nix/store/0abc-tools/bin/missing", "-x"] }),
+            "missing",
+        ),
+        (
+            json!({ "spawn_sh": "sleep 1; /nix/store/0abc-tools/bin/missing" }),
+            "missing",
+        ),
+        (
+            json!({ "action": { "spawn": ["/nix/store/0abc-missing"] } }),
+            "0abc-missing",
+        ),
+        // an argument stays a path, and the path goes away
+        (
+            json!({ "spawn": ["kitty", "-e", "/nix/store/0abc-x/bin/htop"] }),
+            "htop",
+        ),
+        (
+            json!({ "spawn_sh": "x --file=/nix/store/0abc-x/a.conf" }),
+            "a.conf",
+        ),
+    ] {
+        assert_eq!(only(value.clone()).as_deref(), Some(program), "{value}");
+    }
+    for value in [
+        shell_bind("searchToggle"),
+        json!({ "spawn_sh": "timeout 1 /nix/store/0abc-x/bin/hecate-shell msg a || wpctl b" }),
+        json!({ "spawn": ["missing"] }),
+        json!("close"),
+    ] {
+        assert_eq!(only(value.clone()), None, "{value}");
+    }
+}
+
+#[test]
+fn a_moved_command_line_with_store_paths_is_still_the_same_action() {
+    let volume = json!({ "spawn_sh": "timeout 1 /nix/store/0abc-x/bin/hecate-shell msg a || wpctl b" });
+    let l = layers(&[("Mod+F7", volume.clone())], &[]);
+    let away = l.give(&Edits::new(), &volume, Some("Mod+F7"), "Mod+F8").unwrap();
+    let moved = json!({ "spawn_sh": "timeout 1 hecate-shell msg a || wpctl b" });
+    assert_eq!(What::of(&moved), What::of(&volume));
+    // and moving it back by hand leaves nothing changed
+    let back = l.give(&away, &moved, Some("Mod+F8"), "Mod+F7").unwrap();
+    assert!(back.is_empty(), "{back:?}");
+}
+
+#[test]
 fn searching_matches_name_keys_and_layer() {
     let l = layers(&[("Mod+B", json!({ "spawn": ["btop"] }))], &[]);
     let rows = rows(&l, &Edits::new());
@@ -538,6 +594,15 @@ fn keys_that_another_bind_beats_dont_count_as_kept() {
     let l = layers(&[("Alt+Escape", json!({ "spawn": ["x"] }))], &[]);
     assert!(l.take_away(&Edits::new(), "Alt+Escape").is_ok());
     assert_eq!(l.take_away(&Edits::new(), "Mod+Escape"), Err(Kept::Settings));
+}
+
+#[test]
+fn a_terminal_that_is_gone_is_no_way_back() {
+    let gone = json!({ "spawn": ["/nix/store/missing/bin/foot"] });
+    let l = layers(&[("Mod+F9", gone)], &[]);
+    assert_eq!(l.take_away(&Edits::new(), "Mod+Return"), Err(Kept::Terminal));
+    // the one that starts nothing can go
+    assert!(l.take_away(&Edits::new(), "Mod+F9").is_ok());
 }
 
 #[test]
