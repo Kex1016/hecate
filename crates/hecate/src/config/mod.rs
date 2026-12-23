@@ -1324,6 +1324,9 @@ pub struct LayerRule {
     /// Keep drawing the surface below the lock screen, like Hyprland's `session_lock_xray` but
     /// only for the layers that ask (a shell's wallpaper and clock). It gets no input.
     pub show_when_locked: Option<bool>,
+    /// Leave the surface out of screenshots, recordings and shares of a monitor. It stays in
+    /// the stream of a virtual output, whose capture is the only screen it has.
+    pub no_capture: Option<bool>,
     pub opacity: Option<f32>,
     pub animation: Option<LayerAnimation>,
 }

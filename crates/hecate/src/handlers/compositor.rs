@@ -111,6 +111,9 @@ impl CompositorHandler for State {
             {
                 tracing::warn!("error sending initial popup configure: {err}");
             }
+            if let PopupKind::InputMethod(ref popup) = popup {
+                self.place_input_method_popup(popup);
+            }
             self.hecate.queue_redraw_all();
             return;
         }
