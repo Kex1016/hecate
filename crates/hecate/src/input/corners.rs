@@ -16,5 +16,8 @@ impl State {
     ///
     /// Never called while the session is locked, a button is held or something is dragged, or a
     /// game holds the pointer.
-    pub(super) fn corner_motion(&mut self, _at: Point<f64, Logical>, _push: Point<f64, Logical>) {}
+    pub(super) fn corner_motion(&mut self, _at: Point<f64, Logical>, _push: Point<f64, Logical>) {
+        #[cfg(test)]
+        self.hecate.slot_calls.borrow_mut().push("corner".into());
+    }
 }

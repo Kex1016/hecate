@@ -43,6 +43,11 @@ impl State {
     /// The resize is over. `window` may be gone by now.
     pub(crate) fn snap_resize_end(&mut self, _window: &Window) {}
 
+    /// The session was locked: the picker closes.
+    pub(crate) fn snap_locked(&mut self) {
+        self.hecate.snap_layouts.picking = false;
+    }
+
     /// A key pressed while `picking`; its release is swallowed. Never called while the session is
     /// locked or a dialog has the keyboard to itself.
     pub(crate) fn snap_key(&mut self, _key: Keysym, _modifiers: Modifiers) {}

@@ -19,6 +19,9 @@ impl State {
     /// True takes the key: what should come of it (later, once, or as pointer motion) goes on
     /// through `handle_key`, `pointer_motion` and `pointer_button`, which keep their own rules
     /// for the lock and for private keys. A key whose press was taken has its release taken too.
+    ///
+    /// While an app captures the input (`eis`), no key comes here at all. One that was taken when a
+    /// capture starts never sees its release, so what is held then has to be let go.
     pub(super) fn a11y_key(&mut self, _code: Keycode, _state: KeyState, _time: InputTime) -> bool {
         false
     }

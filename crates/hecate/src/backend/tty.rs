@@ -45,6 +45,7 @@ use smithay::wayland::presentation::Refresh;
 use smithay_drm_extras::display_info;
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
+use super::Frame;
 use super::gamma::GammaProps;
 use crate::config::Config;
 use crate::render::HecateElement;
@@ -920,12 +921,12 @@ impl Tty {
         gamma.set_gamma(device.manager.device(), ramp)
     }
 
-    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> bool {
+    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> Frame {
         if !self.session.is_active() || hecate.output_state.get(output).is_some_and(|s| s.powered_off) {
-            return false;
+            return Frame::Unchanged;
         }
         let Some(id) = output.user_data().get::<TtyOutputId>().copied() else {
-            return false;
+            return Frame::Unchanged;
         };
         // `splash.hold`: the first frame would only be the splash, the picture the previous
         // compositor left on screen. Flipping to it changes nothing, so don't: the first flip
@@ -947,10 +948,10 @@ impl Tty {
                     output.name()
                 );
             }
-            return false;
+            return Frame::Unchanged;
         }
         let Some(mut renderer) = self.renderer.take() else {
-            return false;
+            return Frame::Failed;
         };
         let started = std::time::Instant::now();
         let elements = hecate.render_elements(&mut renderer, output);
@@ -966,7 +967,7 @@ impl Tty {
             // Away on a commit thread: it waits for its vblank anyway.
             .filter(|s| s.drm_output.is_some());
         let mut spawned = false;
-        let submitted = match surface {
+        let frame = match surface {
             Some(surface) => {
                 let drm_output = surface.drm_output.as_mut().unwrap();
                 // Primary-plane scanout is what direct scanout is for (a fullscreen game or
@@ -986,7 +987,7 @@ impl Tty {
                     Ok(res) => {
                         hecate.update_primary_scanout_output(output, &res.states);
                         if res.is_empty {
-                            false
+                            Frame::Unchanged
                         } else {
                             let feedback = hecate.take_presentation_feedback(output, &res.states);
                             drop(res);
@@ -1025,14 +1026,14 @@ impl Tty {
                                 match spawn {
                                     Ok(_) => {
                                         spawned = true;
-                                        true
+                                        Frame::Submitted
                                     }
                                     Err(err) => {
                                         // No thread: the frame is lost, the next one is drawn
                                         // from the main thread as before.
                                         tracing::warn!("couldn't start a commit thread: {err}");
                                         surface.modeset_pending = true;
-                                        false
+                                        Frame::Failed
                                     }
                                 }
                             } else {
@@ -1047,10 +1048,10 @@ impl Tty {
                                     );
                                 }
                                 match queued {
-                                    Ok(()) => true,
+                                    Ok(()) => Frame::Submitted,
                                     Err(err) => {
                                         tracing::warn!("error queueing frame: {err:?}");
-                                        false
+                                        Frame::Failed
                                     }
                                 }
                             }
@@ -1058,12 +1059,13 @@ impl Tty {
                     }
                     Err(err) => {
                         tracing::warn!("error rendering frame: {err:?}");
-                        false
+                        Frame::Failed
                     }
                 }
             }
-            None => false,
+            None => Frame::Failed,
         };
+        let submitted = frame == Frame::Submitted;
         if spawned {
             self.commits_in_flight += 1;
         }
@@ -1083,7 +1085,7 @@ impl Tty {
         {
             hecate.queue_redraw(output);
         }
-        submitted
+        frame
     }
 
     /// A commit thread finished: the output is ours again.
