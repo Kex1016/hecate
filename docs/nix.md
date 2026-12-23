@@ -279,9 +279,12 @@ What the HM module does with it:
   exits), restarted on failure. One process draws every panel.
 - Adds the shell keybind profile to the generated hecate config (your own
   `settings.binds` still win).
-- Adds `include = [ "shell.toml" ]` so the shell's settings UI can write
-  compositor tweaks to `~/.config/hecate/shell.toml` without touching the
-  Nix-made file.
+- Includes `~/.config/hecate/shell.toml` and then `keybinds.toml`, so the
+  shell's settings UI can write compositor tweaks and binds without touching
+  the Nix-made file. `extraConfigFiles` come after both and win over them.
+  The binds are kept in a file of their own because an older hecate can't read
+  a `"none"` bind: after a rollback it doesn't include that file, so the rest
+  of the config still loads.
 - Installs the dotfiles above into `~/.config` and the haiiro templates
   (see Fixed haiiro templates).
 - Leaves mutable shell state alone: `~/.config/illogical-impulse/`
