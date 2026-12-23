@@ -418,7 +418,18 @@ impl<M> Widget<M, iced::Theme, Renderer> for Beside<'_, M> {
 /// Scrolls `scroll` until the row in the container `cursor` is in view. It measures the rows
 /// as they are laid out, so it holds where they wrap or stack.
 pub fn reveal<M: Send + 'static>(scroll: &'static str, cursor: &'static str) -> Task<M> {
+    iced::advanced::widget::operate(Reveal {
+        scroll,
+        cursor,
+        ..Reveal::default()
+    })
+    .discard()
+}
+
+/// [`reveal`] with the row at the top, so that what opens under it shows too.
+pub fn reveal_top<M: Send + 'static>(scroll: &'static str, cursor: &'static str) -> Task<M> {
     let find = Reveal {
+        top: true,
         scroll,
         cursor,
         ..Reveal::default()
@@ -428,6 +439,8 @@ pub fn reveal<M: Send + 'static>(scroll: &'static str, cursor: &'static str) -> 
 
 #[derive(Default)]
 struct Reveal {
+    /// The row goes to the top of the page, shown already or not.
+    top: bool,
     /// The ids of the scrolling page and of the row to show.
     scroll: &'static str,
     cursor: &'static str,
@@ -482,7 +495,11 @@ impl Operation for Reveal {
 
     fn finish(&self) -> Outcome<()> {
         match (self.to, self.window, self.row) {
-            (None, Some((window, by)), Some(row)) => match offset(window, row, by.y) {
+            (None, Some((window, by)), Some(row)) => match if self.top {
+                Some((row.y - window.y).max(0.)).filter(|t| (t - by.y).abs() > 0.5)
+            } else {
+                offset(window, row, by.y)
+            } {
                 Some(y) => Outcome::Chain(Box::new(Reveal {
                     to: Some(y),
                     scroll: self.scroll,

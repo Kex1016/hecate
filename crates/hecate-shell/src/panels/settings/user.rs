@@ -438,7 +438,7 @@ impl State {
 
     fn open(&mut self, what: Open, s: &mut Settings, ctx: &Ctx) -> Task<Msg> {
         let task = self.open_form(what, s, ctx);
-        Task::batch([parts::reveal(self.row.depth()), task])
+        Task::batch([parts::reveal_form(self.row.depth()), task])
     }
 
     fn open_form(&mut self, what: Open, s: &mut Settings, ctx: &Ctx) -> Task<Msg> {

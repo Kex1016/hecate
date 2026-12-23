@@ -77,6 +77,14 @@ const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
 /// The home page, where it scrolls (a small screen).
 pub const HOME_SCROLL: &str = "settings-home";
+
+/// Scrolls the page by `y`.
+fn scroll_page(y: f32) -> Task<Message> {
+    iced::widget::operation::scroll_by(
+        iced::widget::Id::new(PAGE_SCROLL),
+        iced::widget::scrollable::AbsoluteOffset { x: 0., y },
+    )
+}
 pub const RAIL_SCROLL: &str = "settings-rail";
 
 /// Where the keys go.
@@ -1504,6 +1512,9 @@ impl Settings {
                 Task::none()
             }
             Zone::Rail => match key.as_ref() {
+                // about has no rows to walk: the arrows that reach it go on to scroll it
+                Key::Named(Named::ArrowUp) if self.page == "about" && self.scroll.0 > 0. => scroll_page(-96.),
+                Key::Named(Named::ArrowDown) if self.page == "about" => scroll_page(96.),
                 Key::Named(Named::ArrowUp) => self.move_rail(-1, ctx),
                 Key::Named(Named::ArrowDown) => self.move_rail(1, ctx),
                 Key::Named(Named::ArrowRight | Named::Enter) => self.enter_page(ctx),

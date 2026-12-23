@@ -14,8 +14,10 @@ use iced::widget::{Column, Row, Space, container, mouse_area, row, stack};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use serde_json::{Map, Value, json};
 
+use super::PAGE_SCROLL;
 use super::model::{Body, Group, Page};
 use super::slot::{Keyed, Slot, SlotId};
+use super::view::PAGE_CURSOR;
 use super::{Settings, Zone};
 use crate::config::Config;
 use crate::config::schema::section;
@@ -103,6 +105,15 @@ const HOUR_MS: i64 = 3_600_000;
 const ROW_H: f32 = 24.;
 const ROWS: usize = 10;
 const LIST: &str = "settings-notifications-apps";
+/// A row's height: with larger text the name has a line of its own, or two letters of it are
+/// left beside the columns.
+fn row_h() -> f32 {
+    if haiiro_iced::access::scale() > 1. {
+        ROW_H * 2. - 4.
+    } else {
+        ROW_H
+    }
+}
 /// Widths of the table's columns after the name.
 const COLS: [f32; 4] = [64., 56., 96., 96.];
 
@@ -514,7 +525,7 @@ impl State {
     /// Keeps the table's row in sight.
     fn follow(&self, rules: &Rules) -> Task<Msg> {
         let i = self.apps(rules).iter().position(|a| *a == self.app).unwrap_or(0);
-        let y = (i as f32 - (ROWS / 2) as f32).max(0.) * ROW_H;
+        let y = (i as f32 - (ROWS / 2) as f32).max(0.) * row_h();
         iced::widget::operation::scroll_to(
             LIST,
             iced::widget::operation::AbsoluteOffset {
@@ -584,6 +595,108 @@ impl State {
             }
         };
         self.act(settings, Stop::Its(field), act, ctx);
+    }
+}
+
+impl State {
+    fn press_key(
+        &mut self,
+        settings: &mut Settings,
+        key: &Key,
+        mods: keyboard::Modifiers,
+        captured: bool,
+        ctx: &Ctx,
+    ) -> Keyed<Msg> {
+        if captured || mods.control() || mods.alt() || mods.logo() {
+            return Keyed::Pass;
+        }
+        let now = now_ms();
+        let rules = rules_of(settings);
+        let parts = self.parts(&rules, now);
+        let on_app = matches!(self.at, Stop::App | Stop::Its(_)) && self.app != ANY;
+        let side = match key.as_ref() {
+            Key::Named(Named::ArrowDown) | Key::Character("j") => {
+                return Keyed::Done(self.move_by(1, &rules));
+            }
+            Key::Named(Named::ArrowUp) | Key::Character("k") => return Keyed::Done(self.move_by(-1, &rules)),
+            Key::Named(Named::ArrowLeft) | Key::Character("h") => -1,
+            Key::Named(Named::ArrowRight) | Key::Character("l") => 1,
+            Key::Named(Named::Escape) => {
+                if let Stop::Its(_) = self.at {
+                    self.go(Stop::App);
+                    return Keyed::Done(Task::none());
+                }
+                return Keyed::Back;
+            }
+            Key::Named(Named::Enter) if self.at == Stop::App => {
+                self.go(Stop::Its(Field::Popups));
+                return Keyed::Done(Task::none());
+            }
+            Key::Named(Named::Space) if self.at == Stop::App => {
+                self.cell(settings, &rules, self.sub, ctx);
+                return Keyed::Done(Task::none());
+            }
+            Key::Named(Named::Enter | Named::Space) => {
+                self.press(settings, &rules, ctx);
+                return Keyed::Done(Task::none());
+            }
+            Key::Character("m") if on_app => {
+                self.act(settings, Stop::Its(Field::Mute), Act::Press(2), ctx);
+                return Keyed::Done(Task::none());
+            }
+            Key::Character(c @ ("1" | "2" | "3")) if on_app => {
+                let i = c.parse::<usize>().unwrap_or(1) - 1;
+                if rules.app(&self.app, now).muted.is_some() {
+                    // from one mute to another, not off
+                    self.act(settings, Stop::Its(Field::Mute), Act::Press(0), ctx);
+                }
+                self.act(settings, Stop::Its(Field::Mute), Act::Press(i), ctx);
+                return Keyed::Done(Task::none());
+            }
+            Key::Character("x") if on_app => {
+                let apps = settings.get("notifications.apps");
+                if let Some(apps) = apps.as_object().filter(|a| own_rule(a, &self.app).is_some()) {
+                    let left = with_rule(apps, &self.app, None);
+                    settings.write_cfg("notifications.apps", left);
+                }
+                return Keyed::Done(Task::none());
+            }
+            _ => return Keyed::Pass,
+        };
+        // ← →: along the row, and over its edge to the rail or the table
+        if parts > 0 || self.picked(&rules, now).is_some() {
+            let (i, n) = self.picked(&rules, now).unwrap_or((self.sub, parts));
+            let to = i as i32 + side;
+            if (0..n as i32).contains(&to) {
+                if parts > 0 {
+                    self.sub = to as usize;
+                } else {
+                    self.act(settings, self.at, Act::Pick(to as usize), ctx);
+                }
+            } else {
+                match (self.at, side) {
+                    (Stop::Its(_), _) | (Stop::App, 1) => {}
+                    (Stop::App, _) => self.go(Stop::Dnd),
+                    (_, -1) => return Keyed::Back,
+                    _ => {
+                        self.go(Stop::App);
+                        return Keyed::Done(self.follow(&rules));
+                    }
+                }
+            }
+        } else {
+            self.act(settings, self.at, Act::Step(side), ctx);
+        }
+        Keyed::Done(Task::none())
+    }
+}
+
+/// What [`crate::panels::common::reveal`] looks for, when it has the keys.
+fn marked<'a>(on: bool, e: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+    if on {
+        container(e).id(PAGE_CURSOR).into()
+    } else {
+        e.into()
     }
 }
 
@@ -728,87 +841,15 @@ impl Slot for State {
         captured: bool,
         ctx: &Ctx,
     ) -> Keyed<Msg> {
-        if captured || mods.control() || mods.alt() || mods.logo() {
-            return Keyed::Pass;
+        let at = self.at;
+        match self.press_key(settings, key, mods, captured, ctx) {
+            // the page follows the keys
+            Keyed::Done(task) if self.at != at => Keyed::Done(Task::batch([
+                task,
+                crate::panels::common::reveal(PAGE_SCROLL, PAGE_CURSOR),
+            ])),
+            other => other,
         }
-        let now = now_ms();
-        let rules = rules_of(settings);
-        let parts = self.parts(&rules, now);
-        let on_app = matches!(self.at, Stop::App | Stop::Its(_)) && self.app != ANY;
-        let side = match key.as_ref() {
-            Key::Named(Named::ArrowDown) | Key::Character("j") => {
-                return Keyed::Done(self.move_by(1, &rules));
-            }
-            Key::Named(Named::ArrowUp) | Key::Character("k") => return Keyed::Done(self.move_by(-1, &rules)),
-            Key::Named(Named::ArrowLeft) | Key::Character("h") => -1,
-            Key::Named(Named::ArrowRight) | Key::Character("l") => 1,
-            Key::Named(Named::Escape) => {
-                if let Stop::Its(_) = self.at {
-                    self.go(Stop::App);
-                    return Keyed::Done(Task::none());
-                }
-                return Keyed::Back;
-            }
-            Key::Named(Named::Enter) if self.at == Stop::App => {
-                self.go(Stop::Its(Field::Popups));
-                return Keyed::Done(Task::none());
-            }
-            Key::Named(Named::Space) if self.at == Stop::App => {
-                self.cell(settings, &rules, self.sub, ctx);
-                return Keyed::Done(Task::none());
-            }
-            Key::Named(Named::Enter | Named::Space) => {
-                self.press(settings, &rules, ctx);
-                return Keyed::Done(Task::none());
-            }
-            Key::Character("m") if on_app => {
-                self.act(settings, Stop::Its(Field::Mute), Act::Press(2), ctx);
-                return Keyed::Done(Task::none());
-            }
-            Key::Character(c @ ("1" | "2" | "3")) if on_app => {
-                let i = c.parse::<usize>().unwrap_or(1) - 1;
-                if rules.app(&self.app, now).muted.is_some() {
-                    // from one mute to another, not off
-                    self.act(settings, Stop::Its(Field::Mute), Act::Press(0), ctx);
-                }
-                self.act(settings, Stop::Its(Field::Mute), Act::Press(i), ctx);
-                return Keyed::Done(Task::none());
-            }
-            Key::Character("x") if on_app => {
-                let apps = settings.get("notifications.apps");
-                if let Some(apps) = apps.as_object().filter(|a| own_rule(a, &self.app).is_some()) {
-                    let left = with_rule(apps, &self.app, None);
-                    settings.write_cfg("notifications.apps", left);
-                }
-                return Keyed::Done(Task::none());
-            }
-            _ => return Keyed::Pass,
-        };
-        // ← →: along the row, and over its edge to the rail or the table
-        if parts > 0 || self.picked(&rules, now).is_some() {
-            let (i, n) = self.picked(&rules, now).unwrap_or((self.sub, parts));
-            let to = i as i32 + side;
-            if (0..n as i32).contains(&to) {
-                if parts > 0 {
-                    self.sub = to as usize;
-                } else {
-                    self.act(settings, self.at, Act::Pick(to as usize), ctx);
-                }
-            } else {
-                match (self.at, side) {
-                    (Stop::Its(_), _) | (Stop::App, 1) => {}
-                    (Stop::App, _) => self.go(Stop::Dnd),
-                    (_, -1) => return Keyed::Back,
-                    _ => {
-                        self.go(Stop::App);
-                        return Keyed::Done(self.follow(&rules));
-                    }
-                }
-            }
-        } else {
-            self.act(settings, self.at, Act::Step(side), ctx);
-        }
-        Keyed::Done(Task::none())
     }
 
     fn view<'a>(&'a self, settings: &'a Settings, _ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -826,7 +867,7 @@ impl Slot for State {
             ],
             32.,
         );
-        scroll(halves).height(Length::Fill).into()
+        scroll(halves).id(PAGE_SCROLL).height(Length::Fill).into()
     }
 }
 
@@ -892,7 +933,7 @@ impl<'a> View<'a> {
         let controls = Row::with_children(controls)
             .spacing(10)
             .align_y(Alignment::Center);
-        deco(crate::panels::common::label_row(words, controls, 12.))
+        let row = deco(crate::panels::common::label_row(words, controls, 12.))
             .width(Length::Fill)
             .padding([7., 8.])
             .under(move |r, b| {
@@ -902,8 +943,8 @@ impl<'a> View<'a> {
                 if ruled {
                     draw::hline(r, b.x, b.y, b.width, Ink::InkHairline);
                 }
-            })
-            .into()
+            });
+        marked(on, row)
     }
 
     fn off_on(&self, stop: Stop, on: bool) -> Element<'a, Msg> {
@@ -1057,7 +1098,8 @@ impl<'a> View<'a> {
         let apps = self.s.apps(&self.rules);
         let head = |words: &'a str, width: f32| label(words).width(width);
         let head = deco(row![
-            label("app").width(Length::Fill),
+            // with the name on its own line there is no column to head
+            label(if row_h() > ROW_H { "" } else { "app" }).width(Length::Fill),
             head("popups", COLS[0]),
             head("sound", COLS[1]),
             head("on lock", COLS[2]),
@@ -1066,13 +1108,17 @@ impl<'a> View<'a> {
         .width(Length::Fill)
         .padding([4., 8.])
         .under(|r, b| draw::hline(r, b.x, b.y + b.height - 1., b.width, Ink::InkHairline));
-        let shown = apps.len().min(ROWS) as f32 * ROW_H;
+        let shown = apps.len().min(ROWS) as f32 * row_h();
         let rows = Column::with_children(apps.into_iter().map(|app| self.app(app)));
         let note = "an app appears here after its first notification".to_owned();
         Column::new()
             .push(self.heading("apps", note, true))
             .push(head)
-            .push(scroll(rows.width(Length::Fill)).id(LIST).height(shown))
+            // the page brings the whole table into view: a row's place is the table's own
+            .push(marked(
+                self.on(Stop::App),
+                scroll(rows.width(Length::Fill)).id(LIST).height(shown),
+            ))
             .push(Space::new().height(12))
             .push(self.its())
     }
@@ -1095,15 +1141,15 @@ impl<'a> View<'a> {
         };
         let quiet = muted.is_some();
         let ink = if any || quiet { Ink::Subtle } else { Ink::Text };
-        let line = row![
-            body(if any {
-                "any other app".to_owned()
-            } else {
-                app.clone()
-            })
-            .ink(ink)
-            .truncate()
-            .width(Length::Fill),
+        let name = body(if any {
+            "any other app".to_owned()
+        } else {
+            app.clone()
+        })
+        .ink(ink)
+        .truncate()
+        .width(Length::Fill);
+        let cells = row![
             cell(0, COLS[0], tick(popups)),
             cell(1, COLS[1], tick(sound)),
             cell(2, COLS[2], body(lock.words()).ink(Ink::Subtle).into()),
@@ -1112,9 +1158,14 @@ impl<'a> View<'a> {
                 .width(COLS[3]),
         ]
         .align_y(Alignment::Center);
+        let line: Element<'a, Msg> = if row_h() > ROW_H {
+            iced::widget::column![name, row![Space::new().width(Length::Fill), cells]].into()
+        } else {
+            row![name, cells].align_y(Alignment::Center).into()
+        };
         let line = deco(line)
             .width(Length::Fill)
-            .height(ROW_H)
+            .height(row_h())
             .padding([3., 8.])
             .under(move |r, b| {
                 if selected {
