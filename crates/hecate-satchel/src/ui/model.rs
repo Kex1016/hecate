@@ -259,18 +259,17 @@ impl Folder {
                 .iter()
                 .map(|r| (r.entry.name.clone(), (r.items, r.git)))
                 .collect();
-            self.rows = rows;
-            for r in &mut self.rows {
+            self.rows.clear();
+            self.by_name.clear();
+            for mut r in rows {
                 if let Some((items, git)) = old.get(&r.entry.name) {
                     r.items = *items;
                     r.git = *git;
                 }
+                self.add(r);
             }
-            self.play();
-        } else if self.unsorted {
-            self.play();
         }
-        self.replay.clear();
+        self.play();
         self.listing = match result {
             Ok(()) => Listing::Done,
             Err(e) => Listing::Failed(e),
@@ -291,21 +290,33 @@ impl Folder {
             self.replay.extend(changes);
             return;
         }
-        if self.incoming.is_some() {
+        if self.incoming.is_some() || matches!(self.listing, Listing::Loading | Listing::Slow) {
             self.replay.extend(changes.iter().cloned());
         }
         self.merge(changes);
     }
 
+    /// Adds a row, or renews the one of that name: a listing also brings what the watcher told
+    /// of while it ran. Only the trash holds different things under one name.
     fn add(&mut self, r: Row) -> u32 {
+        let trashed = matches!(r.entry.extra, hecate_satchel::core::vfs::Extra::Trash { .. });
+        if let Some(&i) = self.by_name.get(&r.entry.name)
+            && !trashed
+        {
+            self.rows[i as usize].refresh(r);
+            return i;
+        }
         let i = self.rows.len() as u32;
         self.by_name.insert(r.entry.name.clone(), i);
         self.rows.push(r);
         i
     }
 
-    /// Plays the changes kept during a listing over its unsorted rows.
+    /// Plays the changes kept during a listing over its rows; they need sorting after.
     fn play(&mut self) {
+        if self.replay.is_empty() {
+            return;
+        }
         // the last word on each name
         let mut last: HashMap<OsString, Option<Row>> = std::mem::take(&mut self.replay).into_iter().collect();
         self.rows.retain_mut(|r| match last.remove(&r.entry.name) {
@@ -360,23 +371,26 @@ impl Folder {
             return;
         }
 
-        // the last rows move into the holes
+        // the last rows move into the holes: as many stay past `left` as go before it
         let left = (self.rows.len() - gone.len()) as u32;
-        let mut moved: HashMap<u32, u32> = HashMap::new();
-        let holes = gone.iter().copied().filter(|i| *i < left);
-        let movers = (left..self.rows.len() as u32)
-            .filter(|i| self.by_name.get(self.rows[*i as usize].name()) == Some(i));
-        for (hole, from) in holes.zip(movers) {
-            moved.insert(from, hole);
+        let mut dead = vec![false; self.rows.len()];
+        for i in &gone {
+            dead[*i as usize] = true;
         }
-        for (from, hole) in &moved {
-            self.rows.swap(*from as usize, *hole as usize);
-            if let Some(at) = self.by_name.get_mut(&self.rows[*hole as usize].entry.name) {
-                *at = *hole;
+        let mut place: Vec<u32> = (0..self.rows.len() as u32).collect();
+        let holes = gone.iter().copied().filter(|i| *i < left);
+        let movers = (left..self.rows.len() as u32).filter(|i| !dead[*i as usize]);
+        for (hole, from) in holes.zip(movers) {
+            place[from as usize] = hole;
+            self.rows.swap(from as usize, hole as usize);
+            if let Some(at) = self.by_name.get_mut(&self.rows[hole as usize].entry.name)
+                && *at == from
+            {
+                *at = hole;
             }
         }
         self.rows.truncate(left as usize);
-        let now_at = |i: u32| if i < left { i } else { moved[&i] };
+        let now_at = |i: u32| place[i as usize];
         for list in [&mut self.sorted, &mut self.order] {
             list.retain(|i| !taken[*i as usize]);
             for i in list.iter_mut() {
@@ -740,6 +754,113 @@ mod tests {
                     (f.sorted.clone(), f.order.clone()),
                     "round {round}, {by:?}"
                 );
+            }
+        }
+    }
+
+    /// Every row once, found by its name, and the lists in the view's order.
+    fn holds_together(f: &mut Folder, what: &str) {
+        for (i, r) in f.rows.iter().enumerate() {
+            assert_eq!(
+                f.by_name.get(r.name()),
+                Some(&(i as u32)),
+                "{what}: {:?}",
+                r.name()
+            );
+        }
+        assert_eq!(f.by_name.len(), f.rows.len(), "{what}");
+        let lists = (f.sorted.clone(), f.order.clone());
+        f.resort();
+        assert_eq!(lists, (f.sorted.clone(), f.order.clone()), "{what}");
+    }
+
+    #[test]
+    fn a_name_the_watcher_and_the_listing_both_bring_is_one_row() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let row = |n: &str| Row::new(entry(n, false, 1), &mimes);
+        for reload in [false, true] {
+            let mut f = local();
+            f.push(vec![row("a"), row("b")]);
+            if reload {
+                f.done(Ok(()));
+                f.incoming = Some(Vec::new());
+                f.push(vec![row("a"), row("b")]);
+            }
+            // made while the listing runs, which then gets to it too
+            f.apply(vec![("c".into(), Some(row("c"))), ("d".into(), Some(row("d")))]);
+            f.push(vec![row("c"), row("d"), row("e"), row("e")]);
+            f.done(Ok(()));
+            assert_eq!(names(&f), ["a", "b", "c", "d", "e"], "reload {reload}");
+            holds_together(&mut f, "listed");
+            f.apply(vec![("a".into(), None), ("c".into(), None), ("d".into(), None)]);
+            assert_eq!(names(&f), ["b", "e"], "reload {reload}");
+            holds_together(&mut f, "deleted");
+        }
+    }
+
+    #[test]
+    fn a_file_deleted_before_the_listing_brings_it_stays_away() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let row = |n: &str| Row::new(entry(n, false, 1), &mimes);
+        let mut f = local();
+        f.push(vec![row("a")]);
+        f.apply(vec![("b".into(), None), ("a".into(), None)]);
+        f.push(vec![row("b"), row("c")]);
+        f.done(Ok(()));
+        assert_eq!(names(&f), ["c"]);
+    }
+
+    /// The listing reads the folder in pieces while files come and go, and the watcher tells of
+    /// each change at some point after it: whatever the order, the end is what is on disk.
+    #[test]
+    fn a_folder_that_changes_while_it_is_listed_ends_as_it_is() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let file = entry("f", false, 1);
+        let row = |n: u64, size: u64| {
+            let mut e = file.clone();
+            e.name = format!("n{n}").into();
+            e.size = size;
+            Row::new(e, &mimes)
+        };
+        for seed in 1..=200u64 {
+            let mut dice = Dice(seed * 0x9e37_79b9);
+            let mut disk: std::collections::BTreeMap<u64, u64> =
+                (0..40).filter(|_| dice.below(3) > 0).map(|n| (n, 1)).collect();
+            let mut f = local();
+            if seed % 2 == 0 {
+                f.push(disk.iter().map(|(n, s)| row(*n, *s)).collect());
+                f.done(Ok(()));
+                f.incoming = Some(Vec::new());
+            }
+            let mut told: Vec<(OsString, Option<Row>)> = Vec::new();
+            for piece in 0..10 {
+                for _ in 0..dice.below(8) {
+                    let n = dice.below(40);
+                    let now = (dice.below(2) > 0).then(|| dice.below(50) + 2);
+                    match now {
+                        Some(s) => disk.insert(n, s),
+                        None => disk.remove(&n),
+                    };
+                    told.push((format!("n{n}").into(), now.map(|s| row(n, s))));
+                }
+                if dice.below(2) > 0 {
+                    f.apply(std::mem::take(&mut told));
+                }
+                let read = disk.range(piece * 4..(piece + 1) * 4);
+                f.push(read.map(|(n, s)| row(*n, *s)).collect());
+            }
+            f.apply(std::mem::take(&mut told));
+            f.done(Ok(()));
+            for _ in 0..2 {
+                holds_together(&mut f, &format!("seed {seed}"));
+                let on_screen: HashMap<String, u64> =
+                    f.rows.iter().map(|r| (r.shown.clone(), r.entry.size)).collect();
+                let there: HashMap<String, u64> = disk.iter().map(|(n, s)| (format!("n{n}"), *s)).collect();
+                assert_eq!(on_screen, there, "seed {seed}");
+                // and then `rm` of half of it
+                let dead: Vec<u64> = disk.keys().copied().filter(|_| dice.below(2) > 0).collect();
+                disk.retain(|n, _| !dead.contains(n));
+                f.apply(dead.iter().map(|n| (format!("n{n}").into(), None)).collect());
             }
         }
     }
