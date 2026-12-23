@@ -10,6 +10,7 @@ use super::client::{ClientId, KeyboardEvent};
 use super::fixture::Fixture;
 use crate::config::action::{Action, Edge};
 use crate::config::keys::BTN_LEFT;
+use crate::input::touch::TouchSlot;
 use crate::wm::WindowExt;
 use crate::wm::window::{Maximized, ResizeEdge};
 
@@ -353,6 +354,127 @@ fn clicks_pick_a_zone_or_put_the_picker_away() {
     assert!(idle(&mut f));
     assert_eq!(asked(&w), rect(964, 544, 948, 528));
     assert_eq!(buttons(&mut f), before, "no click reached the window");
+}
+
+fn finger(i: u32) -> TouchSlot {
+    Some(i).into()
+}
+
+fn touch_down(f: &mut Fixture, i: u32, at: Point<f64, Logical>) {
+    f.hecate().touch_down(finger(i), at, InputTime::now());
+    f.hecate().touch_frame();
+    f.dispatch();
+}
+
+fn touch_up(f: &mut Fixture, i: u32) {
+    f.hecate().touch_up(finger(i), InputTime::now());
+    f.hecate().touch_frame();
+    f.dispatch();
+}
+
+/// The picker by its key, over a window that would see any touch that got through.
+fn picker_over(f: &mut Fixture, id: ClientId) -> Window {
+    let (_, w) = window(f, id, "app");
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    f.dispatch();
+    w
+}
+
+fn tile_zone(f: &mut Fixture, layout: usize, zone: usize) -> Point<f64, Logical> {
+    f.hecate().hecate.snap_layouts.tile_zone(layout, zone)
+}
+
+#[test]
+fn a_finger_picks_the_zone_it_lifts_from() {
+    let (mut f, id) = setup("");
+    let w = picker_over(&mut f, id);
+    let (first, second) = (tile_zone(&mut f, 0, 0), tile_zone(&mut f, 0, 1));
+    touch_down(&mut f, 0, first);
+    assert_eq!(picked(&mut f), Some(("halves", 1)), "shown while it is down");
+    // A second finger neither picks nor closes.
+    touch_down(&mut f, 1, (5., 5.).into());
+    f.hecate().touch_motion(finger(0), second, InputTime::now());
+    touch_up(&mut f, 1);
+    assert_eq!(picked(&mut f), Some(("halves", 2)));
+    touch_up(&mut f, 0);
+    assert_eq!(asked(&w), rect(964, 8, 948, 1064));
+    assert!(idle(&mut f));
+    // The next one is the window's again.
+    f.double_roundtrip(id);
+    assert!(f.client(id).state.touch_serial.is_none(), "no touch got through");
+    touch_down(&mut f, 0, (1000., 100.).into());
+    f.double_roundtrip(id);
+    assert!(f.client(id).state.touch_serial.is_some());
+}
+
+#[test]
+fn a_tap_beside_the_picker_closes_it() {
+    let (mut f, id) = setup("");
+    let w = picker_over(&mut f, id);
+    let before = asked(&w);
+    // Off a zone and back beside the panel: nothing.
+    let zone = tile_zone(&mut f, 0, 0);
+    touch_down(&mut f, 0, zone);
+    f.hecate()
+        .touch_motion(finger(0), (960., 1000.).into(), InputTime::now());
+    touch_up(&mut f, 0);
+    assert!(picked(&mut f).is_some(), "still out");
+    touch_down(&mut f, 0, (960., 1000.).into());
+    touch_up(&mut f, 0);
+    assert!(idle(&mut f));
+    assert_eq!(asked(&w), before);
+    f.double_roundtrip(id);
+    assert!(f.client(id).state.touch_serial.is_none(), "no touch got through");
+}
+
+/// The picker goes while a finger is on it: lifting it places nothing, there or in the next one.
+#[test]
+fn a_finger_picks_only_in_the_picker_it_came_down_on() {
+    let (mut f, id) = setup("");
+    let w = picker_over(&mut f, id);
+    let before = asked(&w);
+    let zone = tile_zone(&mut f, 0, 0);
+    touch_down(&mut f, 0, zone);
+    tap(&mut f, ESC);
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    f.dispatch();
+    touch_up(&mut f, 0);
+    assert!(picked(&mut f).is_some(), "the new one stays");
+    touch_down(&mut f, 0, zone);
+    let locker = f.add_client();
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    touch_up(&mut f, 0);
+    assert_eq!(asked(&w), before);
+    assert!(idle(&mut f));
+}
+
+#[test]
+fn the_pen_picks_a_zone() {
+    use super::popup_grab::pen;
+    use smithay::backend::input::{InputEvent, TabletToolTipState::*};
+    use smithay::input::tablet::TabletSeatTrait;
+    let (mut f, id) = setup("");
+    let w = picker_over(&mut f, id);
+    f.hecate().hecate.seat.tablet_seat().add_tool(&pen::tool());
+    let tip = |f: &mut Fixture, at: Point<f64, Logical>| {
+        for state in [Down, Up] {
+            f.hecate().hecate.pointer_location = at;
+            let event = pen::Tip(state);
+            f.hecate()
+                .process_input_event(InputEvent::<pen::Pen>::TabletToolTip { event });
+            f.dispatch();
+        }
+    };
+    let zone = tile_zone(&mut f, 0, 0);
+    tip(&mut f, zone);
+    assert_eq!(asked(&w), rect(8, 8, 948, 1064));
+    assert!(idle(&mut f), "and its lifting was taken too");
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    f.dispatch();
+    tip(&mut f, (960., 1000.).into());
+    assert!(idle(&mut f));
+    assert_eq!(asked(&w), rect(8, 8, 948, 1064));
 }
 
 /// Hovering, scrolling and focus that follows the mouse: none of it reaches the app below.

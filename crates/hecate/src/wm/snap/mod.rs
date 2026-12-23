@@ -7,6 +7,7 @@
 pub mod layout;
 mod render;
 mod seam;
+mod touch;
 
 use std::time::Duration;
 
@@ -43,6 +44,8 @@ pub struct SnapLayouts {
     together: Option<seam::Together>,
     /// The pointer was the picker's at the last look.
     took_pointer: bool,
+    /// The fingers and the pen the picker took.
+    touches: touch::Touches,
     /// What drawing keeps between frames (stable buffers and ids, for damage).
     cache: render::Cache,
 }
@@ -137,7 +140,11 @@ impl SnapLayouts {
     /// Nothing is out and nothing is drawn.
     #[cfg(test)]
     pub fn idle(&self) -> bool {
-        !self.picking && self.picker.is_none() && self.drag.is_none() && self.together.is_none()
+        !self.picking
+            && self.picker.is_none()
+            && self.drag.is_none()
+            && self.together.is_none()
+            && self.touches.none()
     }
 
     /// The picked layout and zone, as the picker names them.
@@ -348,6 +355,7 @@ impl State {
             closing: false,
         };
         let s = &mut self.hecate.snap_layouts;
+        s.touches.forget_tap();
         s.picker = Some(picker);
         s.picking = true;
         self.hecate.queue_redraw_all();
@@ -371,6 +379,7 @@ impl State {
         let anim = self.picker_transition(true);
         let s = &mut self.hecate.snap_layouts;
         s.picking = false;
+        s.touches.forget_tap();
         match &mut s.picker {
             Some(p) if anim.is_some() => {
                 p.anim = anim;
@@ -485,6 +494,7 @@ impl State {
         s.picking = false;
         s.picker = None;
         s.drag = None;
+        s.touches.forget_tap();
     }
 
     /// A key pressed while `picking`; its release is swallowed. Never called while the session is
@@ -536,15 +546,21 @@ impl State {
     }
 
     /// A button press or release while the picker is out by its key. True when the picker took
-    /// it: a zone places the window, a press beside the panel puts the picker away.
+    /// it.
     pub(crate) fn snap_button(&mut self, at: Point<f64, Logical>, button: u32, pressed: bool) -> bool {
-        let Some(p) = self
-            .hecate
-            .snap_layouts
-            .picker
-            .as_mut()
-            .filter(|p| pressed && !p.closing && p.by == By::Key)
-        else {
+        let took = pressed && self.snap_press(at, button);
+        if took {
+            // Its release goes to no client either.
+            self.hecate.swallowed_buttons.push(button);
+        }
+        took
+    }
+
+    /// A press at `at` while the picker is out by its key: a zone places the window, a press
+    /// beside the panel puts the picker away. False when no such picker is out.
+    fn snap_press(&mut self, at: Point<f64, Logical>, button: u32) -> bool {
+        let picker = self.hecate.snap_layouts.picker.as_mut();
+        let Some(p) = picker.filter(|p| !p.closing && p.by == By::Key) else {
             return false;
         };
         let inside = p.geometry.panel.to_f64().contains(at);
@@ -552,8 +568,6 @@ impl State {
         if hit.is_some() {
             p.at = hit;
         }
-        // Its release goes to no client either.
-        self.hecate.swallowed_buttons.push(button);
         if !inside {
             self.close_snap_picker();
         } else if hit.is_some() && button == BTN_LEFT {

@@ -162,7 +162,7 @@ surface with the keyboard to itself, the lock and the overview close it. See
 | `Tab` / `Shift+Tab`          | next / previous zone           |
 | `Return`                     | put the window in the picked zone |
 | `Esc` / `Mod+S`              | close, the window stays where it is |
-| click a zone / click outside | put the window there / close   |
+| click or tap a zone / outside | put the window there / close   |
 
 ## Conflicts
 
