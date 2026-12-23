@@ -370,6 +370,51 @@ const INDIRECT: &[(&str, &str, &str)] = &[
         "cfg.save_path",
     ),
     ("tray.filterPassive", "services/tray/mod.rs", "c.filter_passive"),
+    (
+        "schedule.alarmSnooze",
+        "services/schedule/engine.rs",
+        "cfg.alarm_snooze",
+    ),
+    (
+        "schedule.allDayAt",
+        "services/schedule/reminders.rs",
+        "cfg.all_day_at",
+    ),
+    (
+        "schedule.calendarLeads",
+        "services/schedule/reminders.rs",
+        "cfg.calendar_leads",
+    ),
+    (
+        "schedule.eventAlarms",
+        "services/schedule/reminders.rs",
+        "cfg.event_alarms",
+    ),
+    (
+        "schedule.reminderSnooze",
+        "services/schedule/engine.rs",
+        "cfg.reminder_snooze",
+    ),
+    (
+        "schedule.reminderSound",
+        "services/schedule/mod.rs",
+        "cfg.reminder_sound",
+    ),
+    (
+        "schedule.reminders",
+        "services/schedule/engine.rs",
+        "cfg.reminders",
+    ),
+    (
+        "schedule.ringMinutes",
+        "services/schedule/engine.rs",
+        "cfg.ring_minutes",
+    ),
+    (
+        "schedule.throughDnd",
+        "services/schedule/mod.rs",
+        "cfg.through_dnd",
+    ),
 ];
 
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.

@@ -479,6 +479,19 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
             let id2 = id.clone();
             spin(t.clone(), 6, move |d| Message::Step(id2.clone(), 0, d))
         }
+        Control::Sound { name } => {
+            let id2 = id.clone();
+            let heard = name.clone();
+            row![
+                spin(name.clone(), 6, move |d| Message::Step(id2.clone(), 0, d)),
+                haiiro_iced::InkButton::new("hear it")
+                    .muted()
+                    .on_press(Message::Hear(heard)),
+            ]
+            .spacing(16.)
+            .align_y(iced::Alignment::Center)
+            .into()
+        }
         Control::Pair { a, b } => {
             let (i1, i2) = (id.clone(), id);
             row![
