@@ -19,8 +19,13 @@ name: CI
 
 on:
   push:
-    branches: [master, feat/native-shell]
+    branches: [master, feat/desktop-gaps]
   pull_request:
+
+# A newer push to a branch or pull request replaces its running checks; every run on master finishes.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   ATTIC_ENDPOINT: https://attic.haiiro.moe
