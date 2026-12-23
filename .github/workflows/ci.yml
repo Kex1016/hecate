@@ -3,7 +3,7 @@ name: CI
 # check         the flake's checks against hecate's own lock, all but the NixOS VM tests.
 # vm            one runner per VM test (every check named vm or vm-*). They used to share the
 #               check job's runner, where several KVM guests under software rendering missed
-#               their deadlines in turn (issuedb Kex1016/hecate/vm-portal-services-flaky-in-full-check).
+#               their deadlines in turn (almanac issues/Kex1016/hecate/vm-portal-services-flaky-in-full-check).
 # cakeos-build  the packages again against the nixpkgs CakeOS has locked, which is what a CakeOS
 #               machine, the cakeos desktop CI and `./hecate-vm.sh` build from (cakeos's
 #               hecate input follows its nixpkgs).
@@ -15,7 +15,7 @@ name: CI
 # compiles just those. Pushing needs the ATTIC_TOKEN secret (a push token for the `cakeos`
 # cache) and never happens for pull requests from forks; without it everything still builds.
 # The cache is a convenience, never a gate: a failed download builds from source (fallback) and
-# a failed push is retried, then left as a warning (issuedb Kex1016/hecate/attic-errors-fail-ci).
+# a failed push is retried, then left as a warning (almanac issues/Kex1016/hecate/attic-errors-fail-ci).
 
 on:
   push:
