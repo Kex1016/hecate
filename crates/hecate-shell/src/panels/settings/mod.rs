@@ -72,6 +72,8 @@ pub use items::fmt_num;
 /// The one text field of the page being edited, and the grep prompt.
 pub const EDIT_ID: &str = "settings-edit";
 pub const GREP_ID: &str = "settings-grep";
+/// No widget has this id, so focusing it takes the focus from whatever has it.
+const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
 pub const RAIL_SCROLL: &str = "settings-rail";
 
@@ -816,9 +818,21 @@ impl Settings {
     }
 
     fn back_to_rail(&mut self, ctx: &Ctx) -> Task<Message> {
+        let left = self.leave_field();
         self.finish_edit(ctx);
         self.zone = Zone::Rail;
-        Task::none()
+        left
+    }
+
+    /// Takes the keys back from the text field of the row the cursor is leaving: iced keeps a
+    /// field focused, and typing into it, until something else takes the focus.
+    fn leave_field(&self) -> Task<Message> {
+        match self.setting(&self.cursor) {
+            Some(s) if matches!(s.ctl, Control::Text { .. }) => {
+                iced::widget::operation::focus(iced::widget::Id::new(NO_FIELD))
+            }
+            _ => Task::none(),
+        }
     }
 
     fn start_search(&mut self, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -869,12 +883,14 @@ impl Settings {
     /// Puts the cursor on a row, committing what the last one was typing, and brings it into
     /// view.
     fn focus_row(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        let mut tasks = Vec::new();
         if self.cursor != id {
+            tasks.push(self.leave_field());
             self.finish_edit(ctx);
             self.sub = 0;
         }
         self.cursor = id.to_owned();
-        let mut tasks = vec![self.ensure_visible(id)];
+        tasks.push(self.ensure_visible(id));
         if let Some(s) = self.setting(id)
             && let Control::Text { value, .. } = &s.ctl
         {

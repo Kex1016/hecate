@@ -112,7 +112,9 @@ pub const LOCKED_SCREEN_OFF: usize = 3;
 /// A one-second input-idle notification that tells how long the seat has been idle (for
 /// `GetSessionIdleTime` and Mutter's `GetIdletime`).
 pub const PROBE: usize = 4;
-pub const SLOTS: usize = 5;
+/// Shortly before [`LOCK`] or [`SCREEN_OFF`], whichever comes first.
+pub const DIM: usize = 5;
+pub const SLOTS: usize = 6;
 
 /// How long the probe waits: the idle time is the time since it fired, plus this.
 pub const PROBE_MS: u32 = 1000;
@@ -132,6 +134,21 @@ pub struct Seconds {
     pub screen_off: u32,
     pub suspend: u32,
     pub locked_screen_off: u32,
+    /// How long before the lock or the screens turning off they dim.
+    pub dim: u32,
+}
+
+/// When the screens dim: `dim` seconds before the first of the lock and the screens turning
+/// off that isn't held. `None` when neither will come, or it comes too soon to warn of.
+fn dim_after(s: Seconds, locked: bool, held: Slots) -> Option<u32> {
+    if locked || s.dim == 0 {
+        return None;
+    }
+    let first = [(s.lock, held.lock), (s.screen_off, held.screen_off)]
+        .into_iter()
+        .filter_map(|(secs, held)| (secs > 0 && !held).then_some(secs))
+        .min()?;
+    first.checked_sub(s.dim).filter(|after| *after > 0)
 }
 
 /// The notifications to hold now. `input_idle` is whether hecate offers ext-idle-notify v2.
@@ -158,6 +175,7 @@ pub fn plan(s: Seconds, locked: bool, held: Slots, input_idle: bool) -> [Option<
             ms: PROBE_MS,
             input: input_idle,
         }),
+        normal(dim_after(s, locked, held).unwrap_or(0), false),
     ]
 }
 
@@ -192,6 +210,7 @@ mod tests {
         screen_off: 600,
         suspend: 10800,
         locked_screen_off: 30,
+        dim: 10,
     };
 
     fn ms(w: Option<Want>) -> Option<u32> {
@@ -293,6 +312,34 @@ mod tests {
         };
         let p = plan(never, true, Slots::default(), true);
         assert!(p[..4].iter().all(Option::is_none), "0 = never");
+    }
+
+    #[test]
+    fn dims_before_whichever_comes_first() {
+        let dim = |s: Seconds, locked: bool, holds: &[Hold]| ms(plan(s, locked, held(holds), true)[DIM]);
+        assert_eq!(dim(S, false, &[]), Some(290_000), "before the lock");
+        let no_lock = Seconds { lock: 0, ..S };
+        assert_eq!(
+            dim(no_lock, false, &[]),
+            Some(590_000),
+            "before the screens go off"
+        );
+        let sooner = Seconds { screen_off: 60, ..S };
+        assert_eq!(dim(sooner, false, &[]), Some(50_000));
+        assert_eq!(dim(S, true, &[]), None, "not over the lock screen");
+        assert_eq!(dim(S, false, &[Hold::Capture]), None, "both are held");
+        let neither = Seconds {
+            screen_off: 0,
+            ..no_lock
+        };
+        assert_eq!(dim(neither, false, &[]), None, "never locks, never turns off");
+        assert_eq!(dim(Seconds { dim: 0, ..S }, false, &[]), None, "0 = never");
+        let short = Seconds { lock: 10, ..S };
+        assert_eq!(dim(short, false, &[]), None, "no room for a warning");
+        assert!(
+            !plan(S, false, Slots::default(), true)[DIM].unwrap().input,
+            "a video holds it like the lock"
+        );
     }
 
     #[test]

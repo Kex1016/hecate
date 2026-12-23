@@ -20,9 +20,14 @@ pub struct Now {
 impl Now {
     /// The clock now, in the machine's time zone.
     pub fn local() -> Now {
-        // SAFETY: `time` with a null pointer only returns; `localtime_r` writes the `tm` we own.
+        // SAFETY: `time` with a null pointer only returns.
+        Now::at(unsafe { libc::time(std::ptr::null_mut()) })
+    }
+
+    /// The clock at a moment in Unix seconds.
+    pub fn at(t: i64) -> Now {
+        // SAFETY: `localtime_r` writes the `tm` we own.
         unsafe {
-            let t = libc::time(std::ptr::null_mut());
             let mut tm: libc::tm = std::mem::zeroed();
             if libc::localtime_r(&t, &mut tm).is_null() {
                 return Now::default();

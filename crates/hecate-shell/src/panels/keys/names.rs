@@ -199,7 +199,7 @@ const SOUND: &[Line] = &[
         "mute",
     ),
     (
-        r#"{"spawn":["wpctl","set-mute","@DEFAULT_AUDIO_SOURCE@","toggle"]}"#,
+        r#"{"spawn_sh":"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${HECATE_LOCKED:-toggle}"}"#,
         "mute the microphone",
     ),
 ];

@@ -76,10 +76,7 @@ pub const PANELS: &[PanelName] = &[
     p("keys", "the keybind cheat sheet (Mod+F1)"),
     p("windowList", "the windows in the bar (not built yet)"),
     p("windowMenu", "a window's menu (not built yet)"),
-    p(
-        "privacy",
-        "the microphone and camera watch, a service (not built yet)",
-    ),
+    p("privacy", "who uses the microphone and the camera, a service"),
     p(
         "schedule",
         "calendar reminders and alarms: the scheduler and the ringing window",
