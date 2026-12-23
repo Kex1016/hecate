@@ -49,7 +49,8 @@ fn src_key(r: &model::Row) -> Option<&'static str> {
     }
 }
 
-/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone.
+/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone, or
+/// they moved to a page of their own.
 /// (page, name, key), as in the fixture.
 const DROPPED: &[(&str, &str, &str)] = &[
     ("Bar", "hide when not in use", "bar.autoHide.enable"),
@@ -59,9 +60,18 @@ const DROPPED: &[(&str, &str, &str)] = &[
         "bar.autoHide.showWhenPressingSuper.enable",
     ),
     ("Desktop", "corner", "background.clock.corner"),
+    ("Desktop", "show notifications", "lock.notifications"),
+    (
+        "Desktop",
+        "silent in fullscreen",
+        "notifications.silentInFullscreen",
+    ),
     ("Desktop", "sounds", "notifications.sounds"),
     ("Desktop", "style", "background.clock.style"),
+    ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
+    ("General", "loudest", "audio.protection.maxAllowed"),
+    ("General", "volume protection", "audio.protection.enable"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
     ("Panels", "sloppy matching", "search.sloppy"),
@@ -212,7 +222,11 @@ fn every_key_a_page_writes_has_a_default() {
             let rest: Vec<_> = parts.collect();
             let is_key = !rest.is_empty()
                 && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
-                && sections.contains_key(head)
+                // a section with no keys of its own (`keyboard`) only names hecate's
+                && sections
+                    .get(head)
+                    .and_then(Value::as_object)
+                    .is_some_and(|o| !o.is_empty())
                 // `calendars.toml` and `keyboard.rs` are files
                 && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
             if is_key {
@@ -300,12 +314,6 @@ fn has(code: &str, needle: &str) -> bool {
 
 /// Reads through a local name or a struct passed on: (key, file, the expression in it).
 const INDIRECT: &[(&str, &str, &str)] = &[
-    ("audio.protection.enable", "services/audio/model.rs", "c.enable"),
-    (
-        "audio.protection.maxAllowed",
-        "services/audio/model.rs",
-        "c.max_allowed",
-    ),
     (
         "background.widgets.screens",
         "panels/widgets/state.rs",

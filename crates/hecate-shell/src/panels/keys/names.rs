@@ -199,7 +199,7 @@ const SOUND: &[Line] = &[
         "mute",
     ),
     (
-        r#"{"spawn":["wpctl","set-mute","@DEFAULT_AUDIO_SOURCE@","toggle"]}"#,
+        r#"{"spawn_sh":"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${HECATE_LOCKED:-toggle}"}"#,
         "mute the microphone",
     ),
 ];
@@ -209,6 +209,7 @@ const SOUND: &[Line] = &[
 pub const SHORTCUTS: &[(&str, &str, Group)] = &[
     ("searchToggle", "launcher", Group::Shell),
     ("sidebarRightToggle", "quick panel", Group::Shell),
+    ("notificationReply", "reply to a notification", Group::Shell),
     ("mediaControlsToggle", "media", Group::Shell),
     ("overviewClipboardToggle", "clipboard", Group::Shell),
     ("overviewEmojiToggle", "emoji", Group::Shell),

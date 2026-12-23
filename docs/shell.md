@@ -119,14 +119,16 @@ Switch name in brackets where it differs from the panel's module.
 
 - **probe**: a label per output, to check the core.
 - **bar** (`bar`): the 40px bar on every output. Workspaces, the focused window, clock and date,
-  now playing, tray, the updates count, keyboard layout, Claude, volume, AirPods, network,
-  battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
+  now playing, tray, the updates count, what senses you (see below), keyboard layout, Claude,
+  volume, AirPods, network, battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
   shows while updates wait (`updates.enableCheck`), Claude while `claude.enable` and
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
 - **osd** (`osdVolume`): volume, mic, brightness and layout changes, bottom centre of the
   focused output.
-- **notify** (`notify`): notification popups top right. Critical and permission requests stay
-  until answered.
+- **notify** (`notify`): notification popups, top right unless `notifications.corner` says
+  otherwise. Critical and permission requests stay until answered. A popup whose app takes a
+  reply has a reply line (click it, or Mod+Y): it has the keyboard only while it is open, and
+  never while the screen is locked.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
   calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
   the clipboard service keeps; Enter copies the entry back, and pastes it too only with
@@ -137,12 +139,12 @@ Switch name in brackets where it differs from the panel's module.
   Settings: `clipboard.max` (200), `clipboard.days` (7), `clipboard.ignore` (app ids whose
   copies are skipped), `clipboard.paste` (false).
 - **lens** (`lens`, IPC `lens`): everything the capture path does, in three windows. `lens open`
-  (or `toggle`) shows them; `lens capturing` opens on the second, which the bar's capture mark
-  calls. **record**: a screen (with its live picture), a window (picked from a list) or a region
+  (or `toggle`) shows them; `lens capturing` opens on the second, which a right click on the bar's
+  marks calls. **record**: a screen (with its live picture), a window (picked from a list) or a region
   (the region tool takes over), what you hear, the microphone and the replay buffer (the same
   keys as Settings › recording), record, pause and "save the last 30 s". **who is looking**:
-  every live capture: hecate's capture sessions and Crossroads' portal casts (what the bar's dot
-  counts) and what the shell itself records (your recording, the replay buffer), each with a
+  every live capture: hecate's capture sessions and Crossroads' portal casts (what the bar's square dots
+  count) and what the shell itself records (your recording, the replay buffer), each with a
   stop and "stop all". **library**: the newest 60 of `rec-*`, `clip-*` and `screenshot-*` in the
   recordings, clips and screenshots folders, with thumbnails (a video's frame needs
   `ffmpegthumbnailer`), the length from an MP4's header, open (`hecate-scry` when installed,
@@ -184,9 +186,15 @@ Switch name in brackets where it differs from the panel's module.
   Settings › network (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections
   and their editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio
   services. The
-  "Network" and "Bluetooth" launcher entries open them. With the pad, every page walks with the
+  "Network" and "Bluetooth" launcher entries open them. Settings › sound (also the bar's volume and
+  the quick settings' mixer button) has the outputs and inputs with their volume, default, card
+  profile, speaker test and microphone level, the volume and output of every app, and the rules:
+  how far a volume key goes, louder than 100 %, the hearing protection. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
+  Settings › power has the power profile, what the power button and the lid do, dimming before
+  the lock or the screens turning off, and the battery's charge limit; the lid and the limit
+  only show on a machine that has them.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
   focused window through `zwp_virtual_keyboard_v1` (its own keymap, so the layout doesn't
   matter). The pad chord `keyboard` (View+Menu+X) or `osk toggle` opens it; View closes it,
@@ -223,7 +231,7 @@ Switch name in brackets where it differs from the panel's module.
 - **greeter**: the login screen, `hecate-shell greeter` only. See below.
 - **altTab** (`altTab`): no surfaces. Alt+Tab is hecate's own switcher, next to the overview.
   The name only keeps the old binds quiet.
-- **mpris**, **brightness**: services that answer their old targets with no surfaces.
+- **mpris**, **brightness**, **audio**: services that answer their old targets with no surfaces.
 - **apple**: the `airpods`, `icloudDrive` and `cider` targets, with no surfaces.
 - **greeterSync**: runs `hecate-greetd sync --json` at start and 2 s after a change to what it
   reads (`illogical-impulse/config.json`, `~/.face`, hecate's `config.toml` and `shell.toml`),
@@ -243,9 +251,40 @@ Cider and its library, iCloud Photos, the calendars and their contacts through
 bridge's Python stays Python), `images` (thumbnails, region detection, text colour, in Rust with
 the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custom order),
 `greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
-check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below).
+check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below), `privacy` (who
+uses the microphone and the camera, see below),
+`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
+
+What the audio service keeps itself, in `audio.json` in the state directory: the output each app
+was sent to, and the names of devices seen. When an output that apps were sent to comes back, it
+sends them there again (PipeWire leaves them on the output they moved to). The default is
+WirePlumber's to keep. The shell's own streams (meters, the speaker test, sounds) carry the
+property `hecate.shell`, and the service leaves them out of its lists.
+
+### Notifications
+
+`services/notifications` keeps the list, `rules.rs` decides. Settings › notifications writes the
+`notifications` section of the shell's config:
+
+- `popups`, `sound.enable`, `sound.name`: the rule for any app. `apps.<name in small letters>`
+  holds what differs for one: `popups`, `sound`, `soundName`, `lock`, `through` (comes through
+  do not disturb), `reply`, `muted` (until then in milliseconds, 0 for good). A muted app's
+  notifications still sit in the quick panel, without a popup, a sound or an unread mark.
+- `quiet.enable`, `quiet.from`, `quiet.to`, `quiet.days` (1 is Monday, the day it starts on): do
+  not disturb by the clock. The switch in the quick panel is the same do not disturb; turned by
+  hand it holds until the clock's next change. `through.urgent`, `through.alarms` and
+  `through.calls` say what comes through, `held` whether the rest waits in the quick panel
+  (`wait`) or pops up when the quiet ends (`after`).
+- `silentInFullscreen`, `silentWhileShared`: no popups over a window that fills the focused
+  screen, or while the screen is shared or recorded.
+- `lock.notifications`: `none`, `count`, `app` (who and how many, the default) or `all`. An app's
+  `lock` can show less than that, never more.
+
+A notification that only updates its progress never counts as unread again. Replies follow KDE's
+`inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
+asked and to no one else.
 
 ## Scripts
 
@@ -273,11 +312,35 @@ back to x264 on the CPU. Stopped, nothing of it runs.
 - IPC `recorder`: `status` (JSON), `toggle`, `start`, `stop`, `pause`, `save`; shortcuts
   `recorderToggle`, `recorderPause`, `recorderSave`. Lens (`lens open`) is its panel; `region
   recordRegion` starts the region tool for a recording whatever the record key would do.
-- The bar's centre shows a running recording (red dot and time; click stops, right-click
-  pauses) and an armed replay buffer (click saves). Toasts carry "Open" and "Show in folder".
+- The bar shows a running recording among the marks of what senses you (red dot and time; click
+  stops, right-click pauses), and an armed replay buffer right of the clock (click saves). Toasts carry "Open" and "Show in folder".
 - Settings › recording: folders, container, codec, quality, frame rate, pointer, sound, the
   replay buffer's length and the memory it would take.
 - A recording holds idle off like any capture (S3's rule); the replay buffer does not.
+
+## Microphone and camera marks
+
+`services/privacy/` knows which programs use the microphone or a camera, and `panels/bar/senses.rs`
+draws them next to who sees the screen. No setting hides them.
+
+- **PipeWire's graph** (`pipewire.rs`, `graph.rs`): every stream that listens to a source or watches
+  a camera, on a thread that sleeps until the graph changes. Recording the speakers' sound is not the
+  microphone. A filter (noise suppression, a virtual source) gives way to the program behind it.
+- **Devices opened past PipeWire** (`devices.rs`): V4L2 cameras and ALSA capture devices. inotify tells
+  when one is opened or closed, and only then is `/proc` searched for who has it. It counts once the
+  picture or the sound runs, or after a second (programs open cameras to list them). A program of
+  another user is not seen.
+- Left out: PipeWire, WirePlumber and the PulseAudio server (`names::DAEMONS`, by an executable that
+  isn't the user's own file), which hold the devices for the programs listed, and the shell's own
+  level meter, known by its process and not by what it says. Nothing else is.
+- **In the bar**: one entry a program, its marks side by side; more than two programs are counted. An
+  outline is a program on a muted microphone. The hover window says who, with what and since when, and
+  has one button for each: `mute` (the microphone, for every program), `stop` (the stream), or `quit`
+  (pressed twice) for a program that has the device itself, which nothing else ends.
+- **With the bar out of sight** (closed, or behind a fullscreen window) the marks sit in the screen's
+  corner, on a layer of their own that clicks go through and captures leave out
+  (`hecate-shell:senses`). A muted microphone or your own recording alone doesn't bring them up.
+- **On the lock screen** they stay in the corner. A click or Alt+M mutes; nothing there unmutes.
 
 ## Lock screen
 
@@ -328,6 +391,17 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
 - **While locked**: the screens turn off after `hyprland.idle.lockedScreenOff` seconds (default
   30) without input, through an input-idle notification, so a video or game behind the lock
   doesn't keep them on. A running capture does.
+- **Dimming** (`dim.rs`): the screens dim `power.dim` seconds (default 10, 0 = never) before the
+  lock or the screens turning off, whichever comes first, and any input takes it back. It is an
+  overlay surface on every output, on a connection of its own that lives only while it shows.
+  What holds idle off holds it off too.
+- **Power button and lid** (`services/login/buttons.rs`): logind handles both (`power.button`
+  and `power.lid` are `system`) until Settings › power says otherwise. Then the shell takes a
+  block inhibitor on that one switch (`handle-power-key`, `handle-lid-switch`), which ends with
+  the shell, so logind has them back if it dies. The button comes from the shell profile's
+  `XF86PowerOff` bind (`signal = "power-button"`); without that bind logind keeps the button. On
+  the lock screen the button can sleep, but it opens no menu. A closed lid is left alone while
+  another monitor is connected, and locks once the last one is unplugged.
 - **Session menu**: log out, reboot, shut down and firmware settings ask Crossroads'
   `QueryEnd` first and list the apps keeping the session ("Zen is keeping the session:
   Download in progress"); sleep and hibernate list the apps that asked not to sleep.

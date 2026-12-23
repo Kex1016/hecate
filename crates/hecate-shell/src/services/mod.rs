@@ -31,6 +31,7 @@ pub mod polkit;
 pub mod privacy;
 pub mod recorder;
 pub mod schedule;
+pub mod sounds;
 pub mod sunset;
 pub mod targets;
 pub mod tray;

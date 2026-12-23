@@ -614,8 +614,63 @@ fn the_view_draws_with_and_without_everything() {
         low: true,
     });
     s.unread = 3;
-    s.recent = vec!["app: hello".into()];
+    s.recent = vec![("app".into(), "2".into())];
+    s.senses = vec![Default::default()];
+    s.can_mute = true;
     let _ = view::view(s);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn the_lock_marks_and_mutes_the_microphone_and_never_unmutes_it() {
+    use crate::services::privacy::{Command, End, Sense, State, Use};
+    let call = |muted: bool| {
+        Message::Senses(Arc::new(State {
+            uses: vec![Use {
+                sense: Sense::Microphone,
+                app: "discord".into(),
+                device: "Mic".into(),
+                muted,
+                since: 1,
+                sources: vec!["mv7".into()],
+                silenced: if muted { vec!["mv7".into()] } else { vec![] },
+                streams: vec![1],
+                holders: vec![],
+            }],
+            ..Default::default()
+        }))
+    };
+    let ctx = ctx();
+    let (mut lock, _) = lock_with("marks");
+    let _ = lock.activate(&ctx);
+    assert!(lock.shown(&ctx).senses.is_empty() && !lock.shown(&ctx).can_mute);
+
+    let _ = lock.update(call(false), &ctx);
+    let s = lock.shown(&ctx);
+    assert_eq!(s.senses[0].name, "discord");
+    assert!(s.can_mute);
+    assert!(matches!(lock.silence(), Some(Command::End(End::Mute(m))) if m == ["mv7"]));
+
+    // muted, it is still marked, and nothing here gives it back
+    let _ = lock.update(call(true), &ctx);
+    let s = lock.shown(&ctx);
+    assert_eq!(s.senses[0].microphone, Some(false));
+    assert!(!s.can_mute);
+    assert!(lock.silence().is_none());
+
+    // Alt+M is not a letter of the password; m is
+    let alt_m = Message::Key(KeyPress {
+        physical: view::physical(&Key::Character("m".into())),
+        key: Key::Character("m".into()),
+        text: Some("m".into()),
+        modifiers: Modifiers::ALT,
+        repeat: false,
+    });
+    let _ = lock.update(alt_m, &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&Key::Character("m".into()))), &ctx);
+    assert!(lock.shown(&ctx).typed.is_empty());
+    tap(&mut lock, Key::Character("m".into()), Some("m"), &ctx);
+    assert_eq!(lock.shown(&ctx).typed, "*");
     let _ = std::fs::remove_file(&lock.flag);
 }
 

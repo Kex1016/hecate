@@ -76,10 +76,7 @@ pub const PANELS: &[PanelName] = &[
     p("keys", "the keybind cheat sheet (Mod+F1)"),
     p("windowList", "the windows in the bar (not built yet)"),
     p("windowMenu", "a window's menu (not built yet)"),
-    p(
-        "privacy",
-        "the microphone and camera watch, a service (not built yet)",
-    ),
+    p("privacy", "who uses the microphone and the camera, a service"),
     p("schedule", "reminders and alarms, a service (not built yet)"),
     p(
         "health",
@@ -95,6 +92,7 @@ pub const OTHER: &[PanelName] = &[
         "a label per output, to check the core (HECATE_SHELL_PANELS=probe)",
     ),
     p("mpris", "the `mpris` IPC target, a service"),
+    p("audio", "the `audio` IPC target (the volume keys), a service"),
     p(
         "brightness",
         "the `brightness` IPC target and shortcuts, a service",
