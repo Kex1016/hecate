@@ -116,7 +116,7 @@ impl XdgShellHandler for State {
             return;
         }
         if can_focus {
-            keyboard.set_focus(self, grab.current_grab(), serial);
+            self.set_keyboard_focus(grab.current_grab(), serial);
             keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
         pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
