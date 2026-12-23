@@ -179,7 +179,14 @@ impl State {
             || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized));
         let fullscreen = rules.iter().rev().find_map(|r| r.fullscreen).unwrap_or(false)
             || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
-        let size = rules.iter().rev().find_map(|r| r.size);
+        let size = rules
+            .iter()
+            .rev()
+            .find_map(|r| r.size.map(|[w, h]| Size::from((w, h))))
+            .or_else(|| {
+                let place = self.remembered_place(window, output.as_ref()?)?;
+                Some(place.size)
+            });
         let mode = self.decoration_mode_for(&toplevel);
 
         if let Some(output) = &output {
@@ -194,8 +201,8 @@ impl State {
                 } else if maximized {
                     s.states.set(xdg_toplevel::State::Maximized);
                     s.size = Some(self.maximized_rect(output, Maximized::Both, None).size);
-                } else if let Some([w, h]) = size {
-                    s.size = Some((w, h).into());
+                } else if size.is_some() {
+                    s.size = size;
                 }
             });
             let scale = output.current_scale();
@@ -268,6 +275,9 @@ impl State {
             placed = true;
             let pr = self.hecate.wm.window_rect(&pw);
             clamp_into(area, Rectangle::new(centered(pr, size), size))
+        } else if let Some(place) = self.remembered_place(&window, &output) {
+            placed = true;
+            clamp_into(area, Rectangle::new(place.loc, size))
         } else {
             placed = true;
             self.place(&output, size, ws_id)
@@ -425,7 +435,8 @@ impl State {
         self.hecate.wm.workspaces_dirty = true;
     }
 
-    pub fn on_window_closed(&mut self, _window: &Window) {
+    pub fn on_window_closed(&mut self, window: &Window) {
+        self.remember_place(window);
         self.hecate.wm.workspaces_dirty = true;
         self.refresh_idle_inhibit();
     }

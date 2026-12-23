@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod label;
 pub mod pixelate;
 pub mod screencopy;
+pub mod zoom;
 
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::{SolidColorBuffer, SolidColorRenderElement};
@@ -43,6 +44,7 @@ render_elements! {
     Blur = blur::BlurElement,
     Blobs = blobs::BlobsElement,
     Mirror = crate::backend::mirror::MirrorElement,
+    Zoom = zoom::ZoomElement,
 }
 
 /// A layer surface that wants blur behind it, found while building the element list.
@@ -236,7 +238,8 @@ pub fn layer_rules_for(config: &Config, namespace: &str) -> LayerRule {
 impl Hecate {
     /// Render elements for an output, topmost first.
     pub fn render_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<HecateElement> {
-        self.render_elements_for(renderer, output, true, false)
+        let elements = self.render_elements_for(renderer, output, true, false);
+        self.zoom_elements(renderer, output, elements)
     }
 
     /// Render elements for an output, topmost first, optionally without the cursor (captures).
@@ -261,8 +264,12 @@ impl Hecate {
         output: &Output,
         include_cursor: bool,
     ) -> Vec<HecateElement> {
-        let hide = !crate::virtual_output::is_virtual(output);
-        self.scene_elements(renderer, output, include_cursor, false, hide)
+        if crate::virtual_output::is_virtual(output) {
+            let elements = self.scene_elements(renderer, output, include_cursor, false, false);
+            self.zoom_elements(renderer, output, elements)
+        } else {
+            self.scene_elements(renderer, output, include_cursor, false, true)
+        }
     }
 
     fn scene_elements(
@@ -471,6 +478,7 @@ impl Hecate {
         if !desktop_only {
             // The Alt+Tab switcher, over the shell's overlays.
             self.push_alt_tab(renderer, &mut out, output, now);
+            self.push_snap_picker(renderer, &mut out, output);
             push_layer(&mut out, &mut markers, renderer, Layer::Overlay);
         }
 

@@ -2,6 +2,8 @@
 
 pub mod geometry;
 pub mod ops;
+pub mod placement;
+pub mod snap;
 mod takeover;
 pub mod window;
 

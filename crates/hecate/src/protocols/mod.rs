@@ -8,6 +8,7 @@ pub mod gamma_control;
 pub mod output_management;
 pub mod output_power;
 pub mod screencopy;
+pub mod session_management;
 pub mod tearing_control;
 pub mod virtual_pointer;
 

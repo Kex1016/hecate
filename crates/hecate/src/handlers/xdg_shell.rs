@@ -7,7 +7,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Rectangle, Serial};
+use smithay::utils::{Logical, Point, Rectangle, Serial};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::dialog::XdgDialogHandler;
 use smithay::wayland::shell::xdg::{
@@ -143,6 +143,28 @@ impl XdgShellHandler for State {
     ) {
         if let Some(window) = self.hecate.window_for_surface(surface.wl_surface()) {
             self.start_interactive_resize(&window, ResizeEdge::from(edges), Some(serial));
+        }
+    }
+
+    fn show_window_menu(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        serial: Serial,
+        location: Point<i32, Logical>,
+    ) {
+        use smithay::reexports::wayland_server::Resource;
+        // Only for the press the app just got, like its own menus.
+        let fresh = surface.wl_surface().client().is_some_and(|c| {
+            let last = self.hecate.last_press.as_ref();
+            last.is_some_and(|p| p.client == c.id() && p.serial == serial)
+        });
+        if !fresh || self.hecate.wm.is_locked() {
+            return;
+        }
+        if let Some(window) = self.hecate.window_for_surface(surface.wl_surface()) {
+            let at = self.hecate.wm.window_rect(&window).loc + location;
+            self.open_window_menu(&window, at.to_f64());
         }
     }
 

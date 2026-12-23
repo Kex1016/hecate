@@ -1,7 +1,10 @@
 //! Input handling: keyboard binds, pointer focus, mouse binds.
 
+pub mod a11y;
+pub mod corners;
 pub mod gestures;
 pub mod grabs;
+pub mod menu;
 pub mod pointer_lock;
 pub mod shortcuts;
 pub mod tablet;
@@ -136,6 +139,8 @@ enum KeyResult {
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
     /// A press that drives the open Alt+Tab switcher.
     AltTab(crate::alttab::Key),
+    /// A press while the snap picker has the keyboard.
+    Snap(smithay::input::keyboard::Keysym, Modifiers),
     /// A press of a client's shortcut (index into the registered list).
     ShortcutDown(usize),
     /// The release of a key whose press was a client's shortcut.
@@ -331,7 +336,10 @@ impl State {
     }
 
     fn on_keyboard<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
-        self.handle_key(event.key_code(), event.state(), Event::time(&event));
+        let (code, state, time) = (event.key_code(), event.state(), Event::time(&event));
+        if !self.a11y_key(code, state, time) {
+            self.handle_key(code, state, time);
+        }
     }
 
     /// A key press or release, from any input backend.
@@ -382,6 +390,7 @@ impl State {
         // prompt is that prompt's alone, even before the overview has closed for it.
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
         let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
+        let snap_picker = self.hecate.snap_layouts.picking && !locked && !self.keyboard_on_exclusive_layer();
         // Client shortcuts: only while nothing private, modal or inhibiting has the keys.
         let shortcuts = self.hecate.ipc.as_ref().map(|s| &s.shortcuts);
         let shortcut_held = !pressed && shortcuts.is_some_and(|s| s.is_held(raw_code));
@@ -389,6 +398,7 @@ impl State {
             && !private
             && !overview
             && !alt_tab
+            && !snap_picker
             && keybinds_enabled
             && !inhibited
             && shortcuts.is_some_and(|s| !s.is_empty());
@@ -497,6 +507,10 @@ impl State {
 
             if alt_tab && let Some(k) = crate::alttab::key_for(handle.modified_sym(), modifiers) {
                 return FilterResult::Intercept(KeyResult::AltTab(k));
+            }
+
+            if snap_picker && !is_modifier_key {
+                return FilterResult::Intercept(KeyResult::Snap(handle.modified_sym(), modifiers));
             }
 
             for b in &binds {
@@ -639,6 +653,11 @@ impl State {
                 // Its release is swallowed too.
                 self.hecate.suppressed_keys.push(raw_code);
                 self.alt_tab_key(k);
+            }
+            Some(KeyResult::Snap(key, modifiers)) => {
+                // Its release is swallowed too.
+                self.hecate.suppressed_keys.push(raw_code);
+                self.snap_key(key, modifiers);
             }
             Some(KeyResult::ShortcutDown(idx)) => {
                 self.hecate.pending_mod_tap = None;
@@ -837,6 +856,7 @@ impl State {
         if self.hecate.overview.open {
             let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
+            self.pointer_in_corner(new_pos, delta);
             return;
         }
 
@@ -907,7 +927,16 @@ impl State {
         pointer.frame(self);
         self.maybe_activate_constraint();
         self.update_focused_output_from_pointer();
+        self.pointer_in_corner(new_pos, delta);
         self.hecate.queue_redraw_all();
+    }
+
+    /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
+    fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
+        let pointer = self.hecate.seat.get_pointer().unwrap();
+        if !self.hecate.wm.is_locked() && !pointer.is_grabbed() {
+            self.corner_motion(at, push);
+        }
     }
 
     /// The output an absolute pointer covers. A virtual one (Sunshine's `… (Absolute)` mouse,
@@ -944,7 +973,9 @@ impl State {
         };
         let geo = Wm::output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
+        let push = pos - self.hecate.pointer_location;
         if self.overview_motion(pos) {
+            self.pointer_in_corner(pos, push);
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -963,6 +994,7 @@ impl State {
         );
         pointer.frame(self);
         self.update_focused_output_from_pointer();
+        self.pointer_in_corner(pos, push);
         self.hecate.queue_redraw_all();
     }
 
@@ -1125,6 +1157,17 @@ impl State {
                     Action::Move | Action::Resize => self.do_action(action, under.window.clone()),
                     other => self.do_action(other, under.window.clone()),
                 }
+                return;
+            }
+
+            // A right click on the frame with nothing bound to it asks for the window's menu.
+            if button == crate::config::keys::BTN_RIGHT
+                && under.on_border
+                && !self.hecate.wm.is_locked()
+                && let Some(window) = &under.window
+                && self.open_window_menu(window, pos)
+            {
+                self.hecate.swallowed_buttons.push(button);
                 return;
             }
         }
