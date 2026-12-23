@@ -109,8 +109,16 @@ impl State {
         );
     }
 
+    /// A gesture begins: whether hecate may take it. Not while the session is locked, and with
+    /// keybinds off the app gets them all, like the keys. What an earlier gesture left behind goes:
+    /// its end never comes when the touchpad goes away.
+    fn takes_gestures(&mut self) -> bool {
+        self.hecate.gestures = GestureState::default();
+        !self.hecate.wm.is_locked() && self.hecate.keybinds_enabled
+    }
+
     pub fn swipe_begin(&mut self, fingers: u32, time: InputTime) {
-        if !self.hecate.wm.is_locked() {
+        if self.takes_gestures() {
             let ours = self.hecate.config.gestures.workspace_swipe_fingers;
             let swipe = Swipe {
                 total: Point::default(),
@@ -191,7 +199,7 @@ impl State {
     }
 
     pub fn pinch_begin(&mut self, fingers: u32, time: InputTime) {
-        if !self.hecate.wm.is_locked() {
+        if self.takes_gestures() {
             let binds: Vec<_> = resolved_gesture_binds(&self.hecate.config)
                 .into_iter()
                 .filter_map(|(g, action)| match g {

@@ -5,6 +5,10 @@ use smithay::backend::input::{ButtonState, InputTime};
 use super::client::ClientId;
 use super::fixture::Fixture;
 use super::virtual_output::move_abs;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+};
+
 use crate::config::keys::BTN_LEFT;
 use crate::wm::WindowExt;
 
@@ -163,4 +167,24 @@ fn corners_do_nothing_under_the_lock() {
     motion(&mut f, 300., 300.);
     motion(&mut f, -900., -900.);
     assert_eq!(workspace(&mut f), 2);
+}
+
+/// Keybinds are off for a program that gets everything, and a prompt has the input to itself.
+#[test]
+fn corners_wait_for_keybinds_and_prompts() {
+    let (mut f, id) = setup("[hot_corners]\ntop_left = \"toggle_show_desktop\"");
+    let shown = |f: &mut Fixture| f.hecate().hecate.wm.show_desktop;
+    f.hecate().hecate.keybinds_enabled = false;
+    motion(&mut f, -3000., -3000.);
+    assert!(!shown(&mut f), "keybinds are off");
+    f.hecate().hecate.keybinds_enabled = true;
+    motion(&mut f, 300., 300.);
+    let prompt = super::client_death::map_layer(&mut f, id, Layer::Overlay, KeyboardInteractivity::Exclusive);
+    motion(&mut f, -3000., -3000.);
+    assert!(!shown(&mut f), "a prompt is up");
+    motion(&mut f, 300., 300.);
+    prompt.destroy();
+    f.double_roundtrip(id);
+    motion(&mut f, -3000., -3000.);
+    assert!(shown(&mut f));
 }

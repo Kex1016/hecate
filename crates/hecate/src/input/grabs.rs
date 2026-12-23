@@ -266,7 +266,7 @@ impl PointerGrab<State> for MoveGrab {
 
         let mut loc = (self.initial.loc.to_f64() + delta).to_i32_round();
         loc = resist(data, &self.window, loc);
-        self.window.data().loc = loc;
+        self.window.data().place(loc);
         data.snap_drag_motion(&self.window, event.location);
         if let Some(o) = data.hecate.wm.output_at(event.location).cloned() {
             data.hecate.wm.focused_output = Some(o);
@@ -291,6 +291,9 @@ impl PointerGrab<State> for MoveGrab {
         data.hecate.cursor_status = CursorImageStatus::default_named();
         self.window.data().moving = false;
         let landing = data.snap_drag_end(&self.window);
+        // Where it goes when it is let go of again: where it was before the drag, on the screen it
+        // lands on.
+        let back = landing.as_ref().map(|l| data.moved_onto(self.initial, &l.output));
         if !self.window.alive() {
             return;
         }
@@ -310,7 +313,17 @@ impl PointerGrab<State> for MoveGrab {
             }
         }
         if let Some(l) = landing {
+            let placed = self.window.data().restore.is_some();
             data.snap_to_zone(&self.window, &l.output, l.zone);
+            if !placed && let Some(back) = back {
+                self.window.data().restore = Some(back);
+            }
+        } else if let Some(o) = &target
+            && !Wm::output_geometry(o).overlaps(data.hecate.wm.window_rect(&self.window))
+        {
+            // Its screen went away under it.
+            let rect = data.moved_onto(data.hecate.wm.window_rect(&self.window), o);
+            self.window.data().place(rect.loc);
         }
         data.remember_place(&self.window);
         data.hecate.queue_redraw_all();

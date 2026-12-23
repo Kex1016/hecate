@@ -272,12 +272,8 @@ impl State {
         window.data().resize_limits = Some(((w.0, h.0).into(), (w.1, h.1).into()));
 
         for m in &members[1..] {
-            {
-                let mut d = m.window.data();
-                d.resize_edge = Some(edge_of(m.x, m.y));
-                d.resize_initial = Some(m.initial);
-                d.resizing = true;
-            }
+            m.hold();
+            m.window.data().resizing = true;
             m.window
                 .toplevel_surface()
                 .with_pending_state(|s| s.states.set(xdg_toplevel::State::Resizing));
@@ -338,7 +334,27 @@ impl State {
             s.moved = dy;
         }
         for m in t.members[1..].iter().filter(|m| m.follows()) {
+            m.hold();
             m.window.resize_step(m.size(dx, dy));
+        }
+    }
+
+    /// The screen went away during the resize: its neighbours take no more part in it, and fill
+    /// their zones on the screen they are on now.
+    pub(super) fn keep_seams_on_a_screen(&mut self) {
+        let here = |t: &Together| self.hecate.wm.outputs().any(|o| *o == t.output);
+        let together = self.hecate.snap_layouts.together.as_mut();
+        let Some(t) = together.filter(|t| !here(t)) else {
+            return;
+        };
+        (t.x, t.y) = (None, None);
+        let window = t.window.clone();
+        let others: Vec<Window> = t.members[1..].iter().map(|m| m.window.clone()).collect();
+        self.snap_resize_end(&window);
+        for w in others.iter().filter(|w| w.alive()) {
+            if let Some(output) = self.hecate.wm.output_for_window(w).cloned() {
+                self.refit_window(w, &output);
+            }
         }
     }
 
@@ -411,6 +427,13 @@ impl State {
 }
 
 impl Member {
+    /// Its far edge stays where it is while the one at the seam moves.
+    fn hold(&self) {
+        let mut d = self.window.data();
+        d.resize_edge = Some(edge_of(self.x, self.y));
+        d.resize_initial = Some(self.initial);
+    }
+
     /// Still where the resize found it.
     fn follows(&self) -> bool {
         self.window.alive() && {

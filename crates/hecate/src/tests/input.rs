@@ -535,3 +535,26 @@ fn a_touch_that_moves_away_is_not_a_tap() {
     }
     assert!(!f.hecate().hecate.overview.open, "a tap picks the window");
 }
+
+#[test]
+fn the_app_gets_every_gesture_while_keybinds_are_off() {
+    let (mut f, id) = setup("");
+    f.map_window(id, (400, 300), RED, Some("a"));
+    f.hecate().hecate.keybinds_enabled = false;
+    for fingers in [3, 4] {
+        f.hecate().swipe_begin(fingers, time());
+        assert!(f.hecate().hecate.gestures_idle(), "{fingers} fingers");
+        f.hecate().swipe_end(false, time());
+    }
+}
+
+/// The touchpad went away in the middle of a swipe: its end never came.
+#[test]
+fn a_swipe_without_an_end_is_forgotten_by_the_next() {
+    let (mut f, id) = setup("");
+    f.map_window(id, (400, 300), RED, Some("a"));
+    f.hecate().swipe_begin(4, time());
+    swipe(&mut f, 5, 0., -500.);
+    assert!(!f.hecate().hecate.overview.open);
+    assert!(f.hecate().hecate.gestures_idle());
+}

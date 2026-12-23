@@ -177,6 +177,15 @@ pub struct ResolvedRules {
 }
 
 impl WindowData {
+    /// Put the window at `loc`, unless its resize does that itself. A resize that is over but
+    /// that the app never answered to the pixel would otherwise pull it back to the edge that was
+    /// held, on whatever it draws next.
+    pub fn place(&mut self, loc: Point<i32, Logical>) {
+        self.loc = loc;
+        self.resize_edge = None;
+        self.resize_initial = None;
+    }
+
     fn new() -> Self {
         WindowData {
             id: NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed),

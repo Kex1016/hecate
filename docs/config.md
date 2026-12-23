@@ -299,9 +299,14 @@ swipes reach apps again with `"swipe:4:up" = "none"`. Horizontal swipes with
 
 `hot_corners` runs an action when the pointer goes into a corner of the
 screen, once per visit. Nothing happens while a button is held, while an app
-holds the pointer, over a fullscreen window, or in a corner where another
-screen goes on. Neither gestures nor corners do anything while the session is
-locked.
+holds the pointer, over a fullscreen window, in a corner where another
+screen goes on, or while a prompt or the region tool has the keyboard to
+itself.
+
+Neither gestures nor corners do anything while the session is locked. With
+keybinds off (`toggle_keybinds`) the app gets every gesture, the workspace
+swipe too, and corners do nothing. An app that asks for the shortcuts gets
+only the keys: gestures and corners go on, like mouse binds.
 
 ## Haiiro look
 

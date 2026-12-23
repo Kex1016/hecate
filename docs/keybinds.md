@@ -154,8 +154,9 @@ click. See
 ## snap picker
 
 While the picker (`Mod+S`) is out it takes the keyboard and the pointer. A layer
-surface with the keyboard to itself, the lock and the overview close it. See
-[config.md](config.md#snap-layouts).
+surface with the keyboard to itself, the lock and the overview close it. Binds
+with `allow_when_locked` (locking, volume, brightness, media) work meanwhile;
+other binds don't. See [config.md](config.md#snap-layouts).
 
 | key                          | does                           |
 | ---------------------------- | ------------------------------ |

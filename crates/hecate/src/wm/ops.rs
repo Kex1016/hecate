@@ -774,7 +774,7 @@ impl State {
 
     /// Move and resize a window to a rect (geometry, border excluded).
     pub fn set_window_rect(&mut self, window: &Window, rect: Rectangle<i32, Logical>) {
-        window.data().loc = rect.loc;
+        window.data().place(rect.loc);
         window.request_size(Some(rect.size));
         self.hecate.queue_redraw_all();
     }
@@ -1012,7 +1012,7 @@ impl State {
         };
         let area = Wm::usable_area(&output, &self.hecate.config);
         let size = window.geometry().size;
-        window.data().loc = centered(area, size);
+        window.data().place(centered(area, size));
         self.hecate.queue_redraw_all();
     }
 

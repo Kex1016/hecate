@@ -175,6 +175,7 @@ fn leaving_or_escape_puts_a_drags_picker_back() {
     assert!(told.is_empty(), "escape was the picker's: {told:?}");
     go(&mut f, 970., 0.);
     assert!(!picking(&mut f), "not while the pointer stays at the edge");
+    assert_eq!(landing(&mut f), None, "nor does the edge itself maximize");
     go(&mut f, 970., 300.);
     go(&mut f, 970., 0.);
     assert!(picking(&mut f));
@@ -813,4 +814,207 @@ fn an_open_picker_is_idle() {
     let now = f.hecate().hecate.wm.clock.now();
     assert!(!f.hecate().hecate.snap_layouts.animating(now));
     assert!(picking(&mut f), "the transition ends, the picker stays");
+}
+
+/// Drag to an edge of the second screen, unplug it, let go without another motion: the window is on
+/// the screen that is left.
+#[test]
+fn a_dragged_window_outlives_the_screen_it_would_land_on() {
+    for scope in ["per_output", "global"] {
+        for (edges, lands) in [("true", rect(964, 8, 948, 1064)), ("false", rect(0, 0, 0, 0))] {
+            let (mut f, id) = setup(&format!(
+                "[workspaces]\nscope = \"{scope}\"\n[snapping]\nedges = {edges}\nlayouts = true\n"
+            ));
+            f.add_output("headless-2", (1920, 1080));
+            let (_, w) = window(&mut f, id, "app");
+            hold(&mut f, &w);
+            go(&mut f, 3000., 0.);
+            let zone = tile_zone(&mut f, 0, 1);
+            go_to(&mut f, zone);
+            assert_eq!(landing(&mut f), Some(rect(2884, 8, 948, 1064)));
+            let second = f.hecate().hecate.wm.output_by_name("headless-2").unwrap().clone();
+            f.hecate().hecate.remove_output(&second);
+            button(&mut f, ButtonState::Released);
+            f.dispatch();
+            let what = format!("{scope}, edges {edges}");
+            assert!(f.windows().contains(&w), "{what}: in no workspace");
+            let at = f.hecate().hecate.wm.window_rect(&w);
+            assert!(rect(0, 0, 1920, 1080).contains(at.loc), "{what}: {at:?}");
+            if edges == "true" {
+                assert_eq!(asked(&w), lands, "{what}");
+            } else {
+                assert!(rect(0, 0, 1920, 1080).contains_rect(at), "{what}: {at:?}");
+            }
+            assert!(idle(&mut f));
+        }
+    }
+}
+
+/// The screen goes away while the edge between two windows is dragged.
+#[test]
+fn neighbours_outlive_the_screen_they_are_resized_on() {
+    let (mut f, id) = setup("");
+    f.add_output("headless-2", (1000, 800));
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    f.hecate().warp_pointer((960., 540.).into());
+    button(&mut f, ButtonState::Pressed);
+    f.hecate()
+        .start_interactive_resize(&all[0].1, ResizeEdge::Right, None);
+    go(&mut f, 1060., 540.);
+    let first = f.hecate().hecate.wm.output_by_name("headless-1").unwrap().clone();
+    f.hecate().hecate.remove_output(&first);
+    f.dispatch();
+    assert!(idle(&mut f));
+    button(&mut f, ButtonState::Released);
+    let left = f.hecate().hecate.wm.outputs().next().unwrap().clone();
+    let screen = crate::wm::Wm::output_geometry(&left);
+    assert!(screen.contains_rect(asked(&all[1].1)), "{:?}", asked(&all[1].1));
+    assert!(!all[1].1.data().resizing);
+}
+
+/// Locking and the volume keys work from everywhere; other binds wait.
+#[test]
+fn keys_for_the_lock_screen_work_under_the_picker() {
+    const F9: u32 = 67;
+    const F10: u32 = 68;
+    let binds = "[binds]\n\"F9\" = { action = \"toggle_keybinds\", allow_when_locked = true }\n\
+                 \"F10\" = \"toggle_overview\"\n";
+    for drag in [false, true] {
+        let (mut f, id) = setup(binds);
+        let (_, w) = window(&mut f, id, "app");
+        if drag {
+            hold(&mut f, &w);
+            go(&mut f, 960., 0.);
+        } else {
+            mod_s(&mut f);
+        }
+        assert!(picking(&mut f));
+        tap(&mut f, F10);
+        assert!(!f.hecate().hecate.overview.open);
+        tap(&mut f, F9);
+        assert!(!f.hecate().hecate.keybinds_enabled, "drag: {drag}");
+        assert!(picking(&mut f), "and the picker stays");
+    }
+}
+
+/// The key that opened it closes it, whatever Caps Lock and Shift make of its letter.
+#[test]
+fn the_pickers_own_key_closes_it() {
+    const CAPS: u32 = 58;
+    const SHIFT: u32 = 42;
+    let (mut f, id) = setup("");
+    window(&mut f, id, "app");
+    tap(&mut f, CAPS);
+    mod_s(&mut f);
+    assert!(picking(&mut f));
+    mod_s(&mut f);
+    assert!(!picking(&mut f), "with caps lock");
+
+    let (mut f, id) = setup("[binds]\n\"Mod+Shift+S\" = \"snap_picker\"\n");
+    window(&mut f, id, "app");
+    for out in [true, false] {
+        key(&mut f, SHIFT, KeyState::Pressed);
+        mod_s(&mut f);
+        key(&mut f, SHIFT, KeyState::Released);
+        assert_eq!(picking(&mut f), out, "with shift");
+    }
+}
+
+/// A French number row has the digits behind Shift.
+#[test]
+fn the_number_row_picks_by_its_place() {
+    let (mut f, id) = setup("[keyboard]\nlayout = \"fr\"\n");
+    let (_, w) = window(&mut f, id, "app");
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    f.dispatch();
+    tap(&mut f, KEY_1);
+    assert_eq!(asked(&w), rect(8, 8, 948, 1064));
+}
+
+/// An app that doesn't take the exact size it is given, a terminal say, stays where it is put next.
+#[test]
+fn a_resized_neighbour_is_not_pulled_back() {
+    let smaller = |f: &mut Fixture, id: ClientId, s: &WlSurface| {
+        let window = f.client(id).window(s);
+        let (w, h) = window.configures_received.last().unwrap().1.size;
+        window.set_size(w as u16 - 10, h as u16 - 10);
+        window.attach_color(RED);
+        window.ack_last_and_commit();
+        f.double_roundtrip(id);
+    };
+    let (mut f, id) = setup("");
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    let (surface, w) = &all[1];
+    f.hecate().warp_pointer((960., 540.).into());
+    button(&mut f, ButtonState::Pressed);
+    f.hecate()
+        .start_interactive_resize(&all[0].1, ResizeEdge::Right, None);
+    go(&mut f, 1060., 540.);
+    f.double_roundtrip(id);
+    smaller(&mut f, id, surface);
+    assert_eq!(w.data().loc.x, 1912 - 838, "its far edge stays during the resize");
+    button(&mut f, ButtonState::Released);
+    f.double_roundtrip(id);
+    smaller(&mut f, id, surface);
+    f.hecate().snap_to_edge(w, Edge::Left);
+    f.double_roundtrip(id);
+    smaller(&mut f, id, surface);
+    assert_eq!(w.data().loc, (8, 8).into(), "snapped elsewhere");
+
+    // Fullscreen in the middle of it.
+    f.hecate().snap_to_edge(w, Edge::Right);
+    f.hecate().snap_to_edge(&all[0].1, Edge::Left);
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, surface, RED);
+    f.ack_and_resize(id, &all[0].0, RED);
+    f.hecate().warp_pointer((960., 540.).into());
+    button(&mut f, ButtonState::Pressed);
+    f.hecate()
+        .start_interactive_resize(&all[0].1, ResizeEdge::Right, None);
+    go(&mut f, 1060., 540.);
+    f.hecate().set_fullscreen(w, true, None);
+    go(&mut f, 1080., 540.);
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, surface, RED);
+    button(&mut f, ButtonState::Released);
+    f.double_roundtrip(id);
+    smaller(&mut f, id, surface);
+    assert_eq!(w.data().loc, (0, 0).into(), "fullscreen");
+}
+
+/// Let go of after a drag to another screen, a window goes to where it was, seen from there.
+#[test]
+fn a_dropped_window_goes_back_on_the_screen_it_was_dropped_on() {
+    let (mut f, id) = setup("");
+    f.add_output("headless-2", (1920, 1080));
+    let (_, w) = window(&mut f, id, "app");
+    let before = f.hecate().hecate.wm.window_rect(&w);
+    for (x, y) in [(3000., 0.), (3839., 540.)] {
+        hold(&mut f, &w);
+        go(&mut f, x, y);
+        button(&mut f, ButtonState::Released);
+        assert!(w.data().restore.is_some());
+        f.hecate().unsnap(&w);
+        let at = asked(&w);
+        assert_eq!(at.size, before.size);
+        assert_eq!(at.loc, before.loc + Point::from((1920, 0)), "from {x}, {y}");
+        f.dispatch();
+    }
+    // On its own screen it goes back to where the drag began.
+    hold(&mut f, &w);
+    go(&mut f, 1925., 540.);
+    button(&mut f, ButtonState::Released);
+    f.hecate().unsnap(&w);
+    assert_eq!(asked(&w).loc, before.loc + Point::from((1920, 0)));
+}
+
+/// A workspace that has gone in the meantime takes no window with it.
+#[test]
+fn a_window_stays_when_its_new_workspace_is_gone() {
+    let (mut f, id) = setup("");
+    let (_, w) = window(&mut f, id, "app");
+    let before = w.data().workspace;
+    f.hecate().hecate.wm.move_window_to_workspace(&w, u64::MAX);
+    assert!(f.windows().contains(&w));
+    assert_eq!(w.data().workspace, before);
 }

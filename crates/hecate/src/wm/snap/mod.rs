@@ -17,10 +17,8 @@ use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 
 use self::layout::{Geometry, Layout, Zone, edge_name, layouts_for};
-#[cfg(test)]
-use super::geometry;
 use super::window::Maximized;
-use super::{WindowExt, Wm};
+use super::{WindowExt, Wm, geometry};
 use crate::anim::Animation;
 use crate::config::Config;
 use crate::config::action::{Action, Edge};
@@ -215,6 +213,23 @@ impl State {
         }
     }
 
+    /// Where a window that was at `rect` belongs on `output`: when that was on another screen, the
+    /// same spot seen from the screen, and all of it in view.
+    pub(crate) fn moved_onto(
+        &self,
+        rect: Rectangle<i32, Logical>,
+        output: &Output,
+    ) -> Rectangle<i32, Logical> {
+        let from = self.hecate.wm.output_at(geometry::center(rect).to_f64());
+        if from == Some(output) {
+            return rect;
+        }
+        let area = Wm::usable_area(output, &self.hecate.config);
+        let area = self.frame_extents().inside(area);
+        let from = from.map(Wm::output_geometry);
+        Rectangle::new(super::takeover::place(rect.loc, rect.size, from, area), rect.size)
+    }
+
     // ---------------------------------------------------------------- drag
 
     /// `window` is dragged and the pointer is at `at`: bring the picker out at the top edge, and
@@ -259,7 +274,8 @@ impl State {
         let open = self.hecate.snap_layouts.open_picker();
         let picked = open.and_then(|p| p.landing(gap));
         let landing = picked.or_else(|| {
-            let edge = edge.filter(|_| edges)?;
+            // Put away with Escape: this edge does nothing until the pointer has left it.
+            let edge = edge.filter(|_| edges && !dismissed)?;
             let (zone, name) = if edge == Edge::Top && top_maximize {
                 (Zone::WHOLE, layout::WHOLE_NAME)
             } else {
@@ -280,10 +296,33 @@ impl State {
     /// The drag of `window` is over: dropped, or cut short by the lock. Where it lands, if
     /// anywhere; the caller puts it there.
     pub(crate) fn snap_drag_end(&mut self, window: &Window) -> Option<Landing> {
+        self.keep_landing_on_a_screen();
         let drag = self.hecate.snap_layouts.drag.take();
         self.close_snap_picker();
         drag.filter(|d| d.window == *window && window.alive() && !self.hecate.wm.is_locked())
             .and_then(|d| d.landing)
+    }
+
+    /// Screens come and go during a drag. When the one the window would land on is gone, work the
+    /// landing out again from where the pointer is now.
+    fn keep_landing_on_a_screen(&mut self) {
+        let here = |o: &Output| self.hecate.wm.outputs().any(|have| have == o);
+        let drag = self.hecate.snap_layouts.drag.as_ref();
+        let Some(window) = drag
+            .filter(|d| d.landing.as_ref().is_some_and(|l| !here(&l.output)))
+            .map(|d| d.window.clone())
+        else {
+            return;
+        };
+        if let Some(drag) = &mut self.hecate.snap_layouts.drag {
+            drag.landing = None;
+        }
+        self.close_snap_picker();
+        if window.alive() && !self.hecate.wm.is_locked() {
+            let at = self.hecate.pointer_location;
+            self.snap_drag_motion(&window, self.clamp_to_outputs(at, at));
+        }
+        self.hecate.queue_redraw_all();
     }
 
     // -------------------------------------------------------------- picker
@@ -420,6 +459,8 @@ impl State {
     /// Once per loop iteration: close the picker for whatever takes its window or its screen
     /// away, follow the pointer and the usable area, and drop a finished transition.
     pub(crate) fn refresh_snap_layouts(&mut self) {
+        self.keep_landing_on_a_screen();
+        self.keep_seams_on_a_screen();
         self.close_or_follow_picker();
         // The app under the pointer loses it to the picker, and has it back when that closes,
         // without waiting for the pointer to move.
@@ -499,7 +540,10 @@ impl State {
 
     /// A key pressed while `picking`; its release is swallowed. Never called while the session is
     /// locked or a dialog has the keyboard to itself.
-    pub(crate) fn snap_key(&mut self, key: Keysym, modifiers: Modifiers) {
+    ///
+    /// `key` is the symbol binds are matched with, whatever Caps Lock and the layout make of it.
+    /// `digit`: the number on the key, also where the layout has that behind Shift.
+    pub(crate) fn snap_key(&mut self, key: Keysym, digit: Option<usize>, modifiers: Modifiers) {
         // The bind that opened it closes it.
         let mod_key = self.hecate.mod_key;
         let toggles = self.hecate.binds.iter().any(|b| {
@@ -535,8 +579,7 @@ impl State {
             Keysym::Tab | Keysym::ISO_Left_Tab => p.at = Some((i, step(j, zones, back))),
             Keysym::Return | Keysym::KP_Enter => return self.place_picked(),
             _ => {
-                let digit = key.key_char().and_then(|c| c.to_digit(10)).unwrap_or(0) as usize;
-                if (1..=zones).contains(&digit) {
+                if let Some(digit) = digit.filter(|d| (1..=zones).contains(d)) {
                     p.at = Some((i, digit - 1));
                     return self.place_picked();
                 }
