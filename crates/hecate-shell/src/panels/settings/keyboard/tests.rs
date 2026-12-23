@@ -296,6 +296,10 @@ fn a_list_with_no_latin_layout_says_so() {
     };
     assert!(warned("ru", ""));
     assert!(warned("ru,gr", ","));
+    assert!(warned("eg", ""));
+    assert!(warned("us", "rus"));
     assert!(!warned("ru,us", ","));
     assert!(!warned("rs", "latin"));
+    assert!(!warned("iq", "ku"));
+    assert!(!warned("de", ""));
 }
