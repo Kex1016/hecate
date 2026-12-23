@@ -3475,6 +3475,7 @@ dependencies = [
  "log",
  "unicode-segmentation",
  "unicode-width",
+ "wayland-client",
  "zeroize",
 ]
 

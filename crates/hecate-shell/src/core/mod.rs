@@ -85,6 +85,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         );
     }
     wayland_reachable()?;
+    haiiro_iced::gpu::prefer_vulkan();
     let fonts = haiiro_iced::fonts::files();
     if !fonts.missing.is_empty() {
         tracing::warn!("haiiro fonts missing: {}", fonts.missing.join(", "));
@@ -915,6 +916,7 @@ impl Shell {
     }
 
     fn view(&self, id: Id) -> Element<'_, Message> {
+        haiiro_iced::gpu::drawing();
         if let Some(window) = self.lock_windows.get(&id) {
             let Some(i) = self.lock_owner else {
                 return iced::widget::Space::new().into();

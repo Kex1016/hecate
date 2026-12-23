@@ -15,6 +15,7 @@ pub mod focus;
 pub mod fonts;
 pub mod frame;
 pub mod free;
+pub mod gpu;
 pub mod held;
 pub mod input;
 pub mod list;
@@ -78,6 +79,7 @@ pub fn theme() -> iced::Theme {
 /// Adds the haiiro fonts, the default face (IBM VGA at 16px) and the theme to an iced
 /// application.
 pub fn app<P: iced::Program + 'static>(mut application: iced::Application<P>) -> iced::Application<P> {
+    gpu::prefer_vulkan();
     for font in fonts::files().fonts {
         application = application.font(font);
     }
