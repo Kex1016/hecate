@@ -119,14 +119,45 @@ fn settings_sources() {
     assert!(settings::reduced_from_json(r#"{"motion":{"reduced":true}}"#));
     assert!(!settings::reduced_from_json(r#"{"motion":{"reduced":"yes"}}"#));
     assert!(!settings::reduced_from_json("not json"));
-    assert!(settings::game_mode_from(&json!(false)));
-    assert!(!settings::game_mode_from(&json!(true)));
-    assert!(!settings::game_mode_from(&json!(null)));
-    assert!(settings::gamepad_from_state(
-        r#"{"mode":"pad","owner":{"kind":"free"}}"#
-    ));
-    assert!(!settings::gamepad_from_state(r#"{"mode":"game"}"#));
-    assert!(!settings::gamepad_from_state(""));
+}
+
+/// Game Mode is the shell's own state, not "animations are off" (which the config may ask for).
+#[tokio::test]
+async fn game_mode_is_the_shells_own_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("hecate.sock");
+    let file = dir.path().join("game-mode");
+    let animations = Arc::new(Mutex::new(false));
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let enabled = animations.clone();
+    let hecate = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let line = BufReader::new(read).lines().next_line().await.unwrap().unwrap();
+            assert!(line.contains("animations.enable"), "{line}");
+            let value = *enabled.lock().unwrap();
+            let reply =
+                serde_json::to_string(&hecate_ipc::Reply::Ok(hecate_ipc::Payload::Value(json!(value))));
+            write
+                .write_all(format!("{}\n", reply.unwrap()).as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+
+    // Animations are off, but Game Mode was never turned on.
+    assert!(!settings::read_game_mode(&file).await);
+    std::fs::write(&file, socket.as_os_str().as_encoded_bytes()).unwrap();
+    assert!(settings::read_game_mode(&file).await);
+    // `hecate msg unset` by hand: nothing is held off any more.
+    *animations.lock().unwrap() = true;
+    assert!(!settings::read_game_mode(&file).await);
+    // The state of a hecate that is gone.
+    *animations.lock().unwrap() = false;
+    std::fs::write(&file, dir.path().join("old.sock").as_os_str().as_encoded_bytes()).unwrap();
+    assert!(!settings::read_game_mode(&file).await);
+    hecate.abort();
 }
 
 #[test]
@@ -477,7 +508,8 @@ impl FakeNotify {
 type Script = Arc<Mutex<Box<dyn FnMut(&Json) -> Option<Json> + Send>>>;
 
 /// A fake shell socket: records every call; `portal ask` answers from the script (`None`:
-/// never answer, as a person who hasn't clicked yet); `gamepad state` answers `pad`.
+/// never answer, as a person who hasn't clicked yet); `gamepad waitMode` answers `pad`, and holds
+/// whoever already has that, as the shell does until the mode changes.
 fn fake_shell(path: &Path, script: Script, calls: Arc<Mutex<Vec<Json>>>) -> tokio::task::JoinHandle<()> {
     let _ = std::fs::remove_file(path);
     let listener = tokio::net::UnixListener::bind(path).unwrap();
@@ -498,7 +530,13 @@ fn fake_shell(path: &Path, script: Script, calls: Arc<Mutex<Vec<Json>>>) -> toki
                 let call = req["call"].clone();
                 calls.lock().unwrap().push(call.clone());
                 let answer = match (call["target"].as_str(), call["function"].as_str()) {
-                    (Some("gamepad"), Some("state")) => json!({"ok": r#"{"mode":"pad"}"#}),
+                    (Some("gamepad"), Some("waitMode")) => {
+                        if call["args"][0] == "pad" {
+                            let _ = lines.next_line().await;
+                            return;
+                        }
+                        json!({"ok": "pad"})
+                    }
                     (Some("portal"), Some("ask")) => {
                         let q: Json = serde_json::from_str(call["args"][0].as_str().unwrap()).unwrap();
                         let answer = (script.lock().unwrap())(&q);
@@ -1314,7 +1352,7 @@ async fn portal_walk() {
         [("remember".to_owned(), "true".to_owned())]
     );
 
-    // gamepad-mode from the shell's pad state, on the poll.
+    // gamepad-mode from the shell's pad mode.
     loop {
         let msg = next(&mut changed).await;
         let (_, key, value): (String, String, OwnedValue) = msg.body().deserialize().unwrap();
