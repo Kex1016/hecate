@@ -7,6 +7,7 @@
 //!                                   until EOF; the pad goes away on exit
 //! hecate-testpad hold <node>... [--app-id <id>] -- <command>...
 //!                                   hold the nodes open and run the command as the "game"
+//! hecate-testpad rumble <node> [ms]  rumble a pad as the shell does (120 ms)
 //! ```
 
 use std::io::{BufRead, Write};
@@ -20,8 +21,11 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("pad") => pad(&args[1..]),
         Some("hold") => hold(&args[1..]),
+        Some("rumble") => rumble(&args[1..]),
         _ => {
-            eprintln!("usage: hecate-testpad pad [--steam] | hold <node>... [--app-id <id>] -- <command>...");
+            eprintln!(
+                "usage: hecate-testpad pad [--steam] | hold <node>... [--app-id <id>] -- <command>... | rumble <node> [ms]"
+            );
             ExitCode::from(2)
         }
     }
@@ -56,6 +60,21 @@ fn pad(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn rumble(args: &[String]) -> ExitCode {
+    let ms = args.get(1).map_or(Ok(120), |s| s.parse());
+    let (Some(node), Ok(ms)) = (args.first(), ms) else {
+        eprintln!("hecate-testpad rumble: <node> [ms]");
+        return ExitCode::from(2);
+    };
+    match testpad::rumble(node.as_ref(), ms) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hecate-testpad rumble: {node}: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn hold(args: &[String]) -> ExitCode {
