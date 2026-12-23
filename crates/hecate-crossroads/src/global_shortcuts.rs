@@ -993,7 +993,7 @@ impl Interface {
                 return (2, HashMap::new());
             }
         };
-        let session = OwnedObjectPath::from(session_handle.into_owned());
+        let session = self.sessions.of_caller(session_handle, &header);
         let (response, bound) = self
             .shortcuts
             .bind(&request, &session, &shortcuts, parent_window)
@@ -1016,7 +1016,7 @@ impl Interface {
     ) -> Out {
         let sender = header.sender().map(|s| s.to_string());
         let request = self.requests.export(handle, sender.as_deref()).await.ok();
-        let session = OwnedObjectPath::from(session_handle.into_owned());
+        let session = self.sessions.of_caller(session_handle, &header);
         let (app_id, bound) = {
             let live = self.shortcuts.live.lock().unwrap();
             match live.get(&session) {
@@ -1052,11 +1052,12 @@ impl Interface {
 
     async fn configure_shortcuts(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         parent_window: &str,
         _options: HashMap<String, OwnedValue>,
     ) {
-        let session = OwnedObjectPath::from(session_handle.into_owned());
+        let session = self.sessions.of_caller(session_handle, &header);
         let shortcuts = self.shortcuts.clone();
         let sessions = self.sessions.clone();
         let parent_window = parent_window.to_owned();

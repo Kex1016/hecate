@@ -7,7 +7,8 @@
 //! Screens and windows are small live captures through Lens (`hecate_lens::Preview`), windows
 //! on other workspaces included; until a source's first frame comes it shows the dither. The
 //! frame is gold, because another program is asking. When a remembered choice couldn't be
-//! found the picker first says so ("asks again") and opens on Enter.
+//! found the picker first says so ("asks again") and opens on Enter, with what is left of the
+//! choice (or the window whose title changed) selected.
 //!
 //! Keys: arrows or h j k l move, Tab switches between screens and windows, Space adds or drops
 //! the selected one (several only), Enter shares, Esc or a click on the veil cancels; a double
@@ -30,6 +31,7 @@ use crate::core::arm::Arm;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
+use crate::panels::portal::question::{plain, true_id};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Category {
@@ -56,6 +58,8 @@ pub struct Choice {
 pub struct Ask {
     pub id: String,
     pub app_name: String,
+    /// Who it really is, when that isn't the name ([`true_id`]).
+    pub app_id: String,
     pub monitors: bool,
     pub windows: bool,
     pub multiple: bool,
@@ -65,24 +69,41 @@ pub struct Ask {
     pub persist: u64,
     /// A remembered choice that is gone, in words.
     pub again: String,
+    /// The keys of the choices to select first ([`Choice::key`]).
+    pub preselect: Vec<String>,
 }
 
 impl Ask {
     pub fn from_question(id: &str, q: &Value) -> Ask {
         let s = |k: &str| q.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
         let b = |k: &str, d: bool| q.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let app_name = match plain(&s("app_name")) {
+            n if n.is_empty() => "a program".into(),
+            n => n,
+        };
         Ask {
             id: id.to_owned(),
-            app_name: match s("app_name") {
-                n if n.is_empty() => "a program".into(),
-                n => n,
-            },
+            app_id: true_id(&s("app_id"), &app_name),
+            app_name,
             monitors: b("monitors", true),
             windows: b("windows", false),
             multiple: b("multiple", false),
             cursor: s("cursor"),
             persist: q.get("persist").and_then(Value::as_u64).unwrap_or(0),
             again: s("again"),
+            preselect: q
+                .get("preselect")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(
+                    |p| match (p.get("output").and_then(Value::as_str), p.get("window")) {
+                        (Some(o), _) => Some(format!("o:{o}")),
+                        (None, Some(w)) => w.as_u64().map(|w| format!("w:{w}")),
+                        _ => None,
+                    },
+                )
+                .collect(),
         }
     }
 
@@ -96,6 +117,8 @@ pub enum Message {
     Key(Key),
     /// A key went down on the picker (keys the arm hasn't cleared don't share).
     Press(Key, Physical, bool),
+    /// A key went down, but a focused button already acted on it.
+    Taken(Physical, bool),
     KeyUp(Physical),
     Tab(Category),
     Select(String),
@@ -237,17 +260,7 @@ impl Share {
         } else {
             Vec::new()
         };
-        self.category = if self.screens.is_empty() {
-            Category::Windows
-        } else {
-            Category::Screens
-        };
-        self.selected = self.current().first().map(|c| c.key.clone()).unwrap_or_default();
-        self.chosen = if ask.multiple && !self.selected.is_empty() {
-            vec![self.selected.clone()]
-        } else {
-            Vec::new()
-        };
+        self.preselect(&ask);
         self.pointer_shown = ask.pointer_asked();
         self.remember = false;
         self.again = !ask.again.is_empty();
@@ -255,6 +268,46 @@ impl Share {
         self.generation += 1;
         self.ask = Some(ask);
         self.mapped = true;
+    }
+
+    /// Select what was remembered and is still on offer, else the first screen or window.
+    fn preselect(&mut self, ask: &Ask) {
+        let kept: Vec<(String, bool)> = ask
+            .preselect
+            .iter()
+            .enumerate()
+            // Once each: Space has to take a choice out for good.
+            .filter(|(i, k)| !ask.preselect[..*i].contains(k))
+            .filter_map(|(_, k)| self.find(k))
+            .map(|c| (c.key.clone(), c.screen))
+            .collect();
+        let screens = kept
+            .first()
+            .map_or(!self.screens.is_empty(), |(_, screen)| *screen);
+        self.category = if screens {
+            Category::Screens
+        } else {
+            Category::Windows
+        };
+        self.selected = kept
+            .first()
+            .map(|(k, _)| k.clone())
+            .or_else(|| self.current().first().map(|c| c.key.clone()))
+            .unwrap_or_default();
+        self.chosen = match (ask.multiple, kept.is_empty()) {
+            (false, _) => Vec::new(),
+            (true, false) => kept.into_iter().map(|(k, _)| k).collect(),
+            (true, true) => Some(self.selected.clone())
+                .filter(|k| !k.is_empty())
+                .into_iter()
+                .collect(),
+        };
+    }
+
+    /// From "asks again" to the picker. The key that did it doesn't share as well.
+    fn pick_again(&mut self) {
+        self.again = false;
+        self.arm.start();
     }
 
     /// Answer and close.
@@ -337,7 +390,7 @@ impl Share {
         if self.again {
             match key.as_ref() {
                 Key::Named(Named::Escape) => self.cancel(),
-                Key::Named(Named::Enter) => self.again = false,
+                Key::Named(Named::Enter) => self.pick_again(),
                 _ => {}
             }
             return;
@@ -390,7 +443,11 @@ fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Optio
             physical_key,
             repeat,
             ..
-        }) if status == event::Status::Ignored => Some(Message::Press(key, physical_key, repeat)),
+        }) => Some(match status {
+            event::Status::Ignored => Message::Press(key, physical_key, repeat),
+            // A focused button took it.
+            event::Status::Captured => Message::Taken(physical_key, repeat),
+        }),
         iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
             Some(Message::KeyUp(physical_key))
         }
@@ -510,7 +567,12 @@ impl Panel for Share {
             return Task::none();
         }
         match message {
+            // The share button, when several are chosen.
+            Message::Key(Key::Named(Named::Enter)) if !self.arm.may_click() => {}
             Message::Key(key) => self.key(key),
+            Message::Taken(physical, repeat) => {
+                self.arm.press(&physical, repeat);
+            }
             Message::Press(key, physical, repeat) => {
                 let may = self.arm.press(&physical, repeat);
                 if may || !matches!(key.as_ref(), Key::Named(Named::Enter)) {
@@ -527,9 +589,10 @@ impl Panel for Share {
                 };
                 self.selected = key;
             }
-            Message::Share(key) => self.share(Some(&key)),
+            Message::Share(key) if self.arm.may_click() => self.share(Some(&key)),
+            Message::Share(_) => {}
             Message::Cancel => self.cancel(),
-            Message::PickAgain => self.again = false,
+            Message::PickAgain => self.pick_again(),
             Message::Pointer(i) => self.pointer_shown = i == 1,
             Message::Remember(i) => self.remember = i == 1,
             Message::Frame(key, handle) => {
@@ -721,6 +784,9 @@ fn window(s: &Share) -> Element<'_, Message> {
         "Another program wants to see your screen.",
         Ink::Rose,
     )]));
+    if !ask.app_id.is_empty() {
+        body = body.push(app_id(ask));
+    }
     body = body.push(rich([
         seg(app, Ink::Iris),
         seg(" wants to share ", Ink::Text),
@@ -836,6 +902,13 @@ fn window(s: &Share) -> Element<'_, Message> {
     frame.foot(hint("enter", "share")).into()
 }
 
+/// Who asks, whatever it calls itself.
+fn app_id(ask: &Ask) -> Element<'_, Message> {
+    haiiro_iced::caption(format!("app id {}", ask.app_id))
+        .ink(Ink::Muted)
+        .into()
+}
+
 /// A remembered choice is gone: say so before the picker.
 fn again_window(s: &Share) -> Element<'_, Message> {
     let Some(ask) = &s.ask else {
@@ -847,16 +920,28 @@ fn again_window(s: &Share) -> Element<'_, Message> {
     } else {
         "screen"
     };
-    Frame::new()
+    let now = if s
+        .find(&s.selected)
+        .is_some_and(|c| ask.preselect.contains(&c.key))
+    {
+        " before. It isn't as it was: the picker has what comes closest selected.".to_owned()
+    } else {
+        format!(" before. That {what} is gone.")
+    };
+    let mut frame = Frame::new()
         .gold()
         .label(format!("share: {app} asks again"))
         .width(640.)
-        .gap(12.)
+        .gap(12.);
+    if !ask.app_id.is_empty() {
+        frame = frame.push(app_id(ask));
+    }
+    frame
         .push(rich([
             seg(app, Ink::Iris),
             seg(" shared ", Ink::Text),
             seg(ask.again.as_str(), Ink::Foam),
-            seg(format!(" before. That {what} is gone."), Ink::Text),
+            seg(now, Ink::Text),
         ]))
         .push(
             haiiro_iced::caption(

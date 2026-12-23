@@ -868,6 +868,40 @@ mod tests {
     }
 
     #[test]
+    fn a_file_changed_in_place_asks_before_a_save_as_root() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.conf");
+        std::fs::write(&a, "one\n").unwrap();
+        let (mut app, _) = App::new(crate::app::Start {
+            files: vec![(a.clone(), None)],
+        });
+        let append = |t: &str| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&a)
+                .unwrap()
+                .write_all(t.as_bytes())
+                .unwrap()
+        };
+        append("two\n");
+        let _ = app.write(0, None, true);
+        assert!(matches!(
+            app.prompt,
+            Some(crate::app::prompt::Prompt::Changed { root: true, .. })
+        ));
+        assert!(app.saving.is_empty(), "the helper wasn't asked");
+        // As the user too.
+        app.prompt = None;
+        let _ = app.write(0, None, false);
+        assert!(matches!(
+            app.prompt,
+            Some(crate::app::prompt::Prompt::Changed { root: false, .. })
+        ));
+        assert_eq!(std::fs::read(&a).unwrap(), b"one\ntwo\n");
+    }
+
+    #[test]
     fn pad_route_commands_only_while_on() {
         use haiiro_iced::pad::{Cmd, Kind, route::Routed};
         let d = tempfile::tempdir().unwrap();

@@ -176,6 +176,20 @@ fn a_portal_board_hands_nothing_over_at_once() {
 #[test]
 fn a_portal_screenshot_needs_a_path() {
     assert!(PortalShot::from_question("x", &serde_json::json!({ "app_name": "zen" })).is_none());
+    // An app picks its own name, not its id.
+    let p = PortalShot::from_question(
+        "x",
+        &serde_json::json!({ "path": "/tmp/a.png", "app_name": "Fire\u{202e}fox", "app_id": "com.example.Thief" }),
+    )
+    .unwrap();
+    assert_eq!(p.app_id, "com.example.Thief");
+    assert!(!p.app.contains('\u{202e}'), "{}", p.app);
+    let p = PortalShot::from_question(
+        "x",
+        &serde_json::json!({ "path": "/tmp/a.png", "app_name": "Zen", "app_id": "zen" }),
+    )
+    .unwrap();
+    assert_eq!(p.app_id, "");
     let p = PortalShot::from_question("x", &serde_json::json!({ "path": "/tmp/a.png" })).unwrap();
     assert_eq!(p.app, "an app");
 }

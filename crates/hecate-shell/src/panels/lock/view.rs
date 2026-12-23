@@ -16,7 +16,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
-use iced::keyboard::{self, Key, Modifiers};
+use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack};
 use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
 
@@ -31,8 +31,34 @@ pub struct KeyPress {
     pub key: Key,
     pub text: Option<iced::advanced::graphics::core::SmolStr>,
     pub modifiers: Modifiers,
-    /// Sent by key repeat (a held key); the greeter doesn't cycle on those.
+    /// Sent by key repeat (a held key), as far as the toolkit says ([`LastKey`]).
     pub repeat: bool,
+}
+
+/// The last key pressed, until it is let go: pressed again before that, it is a repeat.
+/// `iced_exwlshell` marks its own repeats as fresh presses, and a shell that stalls (applying a
+/// user's monitors, waking the screens) can repeat a tapped key, which would double a letter of
+/// the password. Only Backspace repeats.
+#[derive(Debug, Default)]
+pub struct LastKey(Option<Key>);
+
+impl LastKey {
+    /// A key went down: does it count?
+    pub fn press(&mut self, press: &KeyPress) -> bool {
+        let repeat = press.repeat || self.0.as_ref() == Some(&press.key);
+        if repeat && press.key != Key::Named(key::Named::Backspace) {
+            return false;
+        }
+        self.0 = Some(press.key.clone());
+        true
+    }
+
+    /// A key went up. A late release of an earlier key changes nothing.
+    pub fn release(&mut self, key: &Key) {
+        if self.0.as_ref() == Some(key) {
+            self.0 = None;
+        }
+    }
 }
 
 impl std::fmt::Debug for KeyPress {
