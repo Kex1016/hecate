@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use haiiro_iced::{Ink, pixel, text};
+use haiiro_iced::{Ink, Role, pixel, text};
 use iced::widget::{Row, Space, container, row};
 use iced::{Element, Length};
 
@@ -520,11 +520,10 @@ impl Line {
         let button: Element<'a, M> = match self.act {
             Some(act) => {
                 let word = if sure { "sure?" } else { act.word() };
-                let ends = !matches!(act, Act::Unmute(_));
                 let b = haiiro_iced::InkButton::new(word)
                     .show_focus(false)
                     .on_press(press(act));
-                if ends { b.love() } else { b }.into()
+                if sure { b.love() } else { b }.into()
             }
             None => Space::new().into(),
         };
@@ -540,6 +539,22 @@ impl Line {
         .align_y(iced::Alignment::Center)
         .into()
     }
+}
+
+/// How tall the window's inside is: the lines, how many more there are, a line on remote control,
+/// and the way to Settings under its rule.
+pub fn window_height(lines: &[Line]) -> f32 {
+    let small = |yes: bool| if yes { Role::Caption.line_box() } else { 0. };
+    lines.len().clamp(1, LINES) as f32 * LINE
+        + small(lines.len() > LINES)
+        + small(controls(lines))
+        + 13.
+        + Role::Body.line_box()
+}
+
+/// Something controls this PC.
+pub fn controls(lines: &[Line]) -> bool {
+    lines.iter().any(|l| l.icon == Icon::Screen(Dot::Controls))
 }
 
 /// The command behind a button that the privacy service answers.

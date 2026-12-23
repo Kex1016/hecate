@@ -388,8 +388,12 @@ fn quitting_a_program_takes_two_presses() {
         "a click opens it at once"
     );
     let act = senses::Act::Privacy(u.end().unwrap());
+    let _ = bar.update(Message::Sense(act.clone()), &ctx);
+    let asked = bar.quitting.clone();
+    assert_eq!(asked.as_ref().map(|(p, _)| p), Some(&u.holders));
+    // the second half of a double click is no answer
     let _ = bar.update(Message::Sense(act), &ctx);
-    assert_eq!(bar.quitting, Some(u.holders.clone()));
+    assert_eq!(bar.quitting, asked);
     // another look later starts over
     bar.close_popup();
     assert!(bar.quitting.is_none());

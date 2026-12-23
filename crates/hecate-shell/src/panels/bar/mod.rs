@@ -174,8 +174,8 @@ pub struct Bar {
     casts: Arc<casts::State>,
     recorder: Arc<recorder::State>,
     senses: Arc<privacy::State>,
-    /// The programs whose "quit" was pressed once.
-    quitting: Option<Vec<privacy::Process>>,
+    /// The programs whose "quit" was pressed once, and when.
+    quitting: Option<(Vec<privacy::Process>, std::time::Instant)>,
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
@@ -196,8 +196,8 @@ pub struct Bar {
     pad_flash: Option<(u32, std::time::Instant)>,
     /// cava's last frame for the media hover.
     bars: cava::Frame,
-    /// Lines in the senses window, as last drawn (its height).
-    sense_lines: std::cell::Cell<usize>,
+    /// The senses window's height, as last drawn.
+    sense_height: std::cell::Cell<f32>,
 }
 
 struct Handles {
@@ -243,7 +243,7 @@ impl Default for Bar {
             pads: Default::default(),
             pad_crumb: pp::crumb(),
             pad_flash: None,
-            sense_lines: Default::default(),
+            sense_height: Default::default(),
         }
     }
 }
@@ -464,6 +464,8 @@ pub fn charge_word(d: &upower::Device, on_battery: bool) -> &'static str {
     }
 }
 
+/// How long a first "quit" has to be up before the second counts.
+const ARM: Duration = Duration::from_millis(500);
 /// The surface key of the marks in a screen's corner.
 const CORNER: &str = "corner";
 
@@ -580,11 +582,19 @@ impl Bar {
     }
 
     fn sense(&mut self, act: senses::Act) -> Task<Message> {
-        if let Some(who) = act.quits()
-            && self.quitting.as_deref() != Some(who)
-        {
-            self.quitting = Some(who.to_vec());
-            return Task::none();
+        if let Some(who) = act.quits() {
+            match &self.quitting {
+                Some((asked, at)) if asked == who => {
+                    // a double click is one answer, not two
+                    if at.elapsed() < ARM {
+                        return Task::none();
+                    }
+                }
+                _ => {
+                    self.quitting = Some((who.to_vec(), std::time::Instant::now()));
+                    return Task::none();
+                }
+            }
         }
         self.quitting = None;
         match act {
@@ -748,7 +758,8 @@ impl Bar {
                 text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
             ));
         }
-        self.sense_lines.set(self.sense_window(ctx).len());
+        self.sense_height
+            .set(senses::window_height(&self.sense_window(ctx)));
         let entries = self.sense_entries(ctx);
         if let Some(counted) = senses::counts(&entries) {
             let r = Row::with_children(counted.into_iter().map(|p| p.view(senses::Scale::BAR)))
@@ -889,15 +900,7 @@ impl Bar {
                 (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
-            Seg::Senses => {
-                let n = self.sense_lines.get();
-                let more = if n > senses::LINES { line } else { 0. };
-                (
-                    senses::WIDTH,
-                    // the lines, the way to Settings under its rule, and a line on remote control
-                    n.clamp(1, senses::LINES) as f32 * senses::LINE + more + 30. + line,
-                )
-            }
+            Seg::Senses => (senses::WIDTH, self.sense_height.get()),
             Seg::Memento => (380., lines(4) + 30.),
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
@@ -1221,8 +1224,8 @@ impl Bar {
             }
             Seg::Senses => {
                 let lines = self.sense_window(ctx);
-                self.sense_lines.set(lines.len());
-                let control = self.capture_marks(ctx).iter().any(|m| m.control);
+                self.sense_height.set(senses::window_height(&lines));
+                let control = senses::controls(&lines);
                 let more = lines.len().saturating_sub(senses::LINES);
                 let mut c = Column::new();
                 if lines.is_empty() {
@@ -1233,7 +1236,7 @@ impl Bar {
                         .act
                         .as_ref()
                         .and_then(senses::Act::quits)
-                        .is_some_and(|p| self.quitting.as_deref() == Some(p));
+                        .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
                     c = c.push(l.view(sure, Message::Sense));
                 }
                 if more > 0 {
