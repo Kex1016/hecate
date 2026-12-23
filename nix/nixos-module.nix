@@ -175,11 +175,10 @@ in
         };
         services.geoclue2.enable = lib.mkDefault true;
         services.upower.enable = lib.mkDefault true;
-        # The bar's and widgets' power profiles. Not beside another power manager: NixOS
-        # refuses tlp and auto-cpufreq with it, and tuned answers to the same D-Bus name.
-        services.power-profiles-daemon.enable = lib.mkDefault (
-          !(config.services.tlp.enable || config.services.auto-cpufreq.enable || config.services.tuned.enable)
-        );
+        # The bar's and widgets' power profiles, on as GNOME and Plasma have it. A fixed
+        # default: reading tlp's switch here loops with nixos-hardware's laptop profile,
+        # which reads this one. With tlp turned on by hand, turn this off (NixOS says so).
+        services.power-profiles-daemon.enable = lib.mkDefault true;
         networking.networkmanager.enable = lib.mkDefault true;
         hardware.i2c.enable = lib.mkDefault true;
         hardware.bluetooth.enable = lib.mkDefault true;
