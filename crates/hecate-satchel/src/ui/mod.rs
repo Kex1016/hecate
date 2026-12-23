@@ -397,7 +397,7 @@ pub struct App {
     pub chooser: Option<crate::portal::Chooser>,
 }
 
-const CONFIG_FILE: &str = "hecate-satchel.toml";
+pub const CONFIG_FILE: &str = "hecate-satchel.toml";
 
 impl App {
     pub fn new(start: Start, chooser: Option<crate::portal::Chooser>) -> (App, Task<Message>) {

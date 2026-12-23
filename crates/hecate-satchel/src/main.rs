@@ -29,8 +29,9 @@ Satchel opens them in new tabs instead.
   -h, --help           this text
   -V, --version        the version
 
-Keys follow yazi's: ~ or F1 lists them. Settings: ~/.config/hecate/hecate-satchel.toml,
-keys: ~/.config/hecate/keymap.toml (yazi's keymap.toml format).";
+Keys follow yazi's: ~ or F1 lists them. Settings:
+~/.config/hecate-satchel/hecate-satchel.toml, keys: ~/.config/hecate-satchel/keymap.toml (yazi's
+keymap.toml format).";
 
 /// The command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -228,6 +229,17 @@ mod tests {
     fn start(v: &[&OsStr], cwd: &Path) -> ui::Start {
         let v: Vec<OsString> = v.iter().map(|a| a.to_os_string()).collect();
         start_at(&v, cwd, Path::new("/home/x"))
+    }
+
+    #[test]
+    fn the_help_names_the_files_that_are_read() {
+        let dirs = hecate_satchel::core::config::Dirs::under(std::path::Path::new("/h"));
+        let folder = dirs.satchel_config();
+        let folder = folder.strip_prefix(&dirs.home).unwrap().display();
+        for file in [ui::CONFIG_FILE, "keymap.toml"] {
+            let path = format!("~/{folder}/{file}");
+            assert!(USAGE.contains(&path), "{path}");
+        }
     }
 
     #[test]
