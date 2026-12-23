@@ -30,6 +30,7 @@ mod format;
 mod index;
 mod path;
 mod sevenz;
+mod sevenz_check;
 mod spool;
 
 #[cfg(test)]
