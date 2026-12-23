@@ -220,10 +220,88 @@ mod tests {
                 ('m', 300., 8.),
             ],
         );
-        let [Msg::Value(a), Msg::Value(b), Msg::B] = said.as_slice() else {
+        let [Msg::Value(a), Msg::B] = said.as_slice() else {
             panic!("{said:?}")
         };
-        assert!(0. < *a && a < b, "{said:?}");
+        assert!(40. < *a && *a < 60., "{said:?}");
+        let said = touches(&mut ui, &[('d', 100., 8.), ('u', 100., 8.)]);
+        assert!(
+            matches!(said.as_slice(), [Msg::Value(v), Msg::B] if *v > 15. && *v < 35.),
+            "a tap: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_swipe_over_a_slider_scrolls() {
+        let slider = Slider::new(0f32..=100., 0., Msg::Value).on_release(Msg::B);
+        let mut ui = Ui::new(scroll(column![slider, rows()]).height(200));
+        let row = |ui: &mut Ui<'_, Msg>| touches(ui, &[('d', 20., 60.), ('u', 20., 60.)]);
+        let before = row(&mut ui);
+        let up = [
+            ('d', 200., 8.),
+            ('m', 201., 2.),
+            ('m', 203., -60.),
+            ('u', 203., -60.),
+        ];
+        assert_eq!(touches(&mut ui, &up), vec![]);
+        assert_ne!(row(&mut ui), before);
+    }
+
+    /// The lift went missing; the next finger has the same number.
+    #[test]
+    fn a_lift_that_never_came_holds_nothing() {
+        let parts: [Element<'_, Msg>; 2] = [
+            Slider::new(0f32..=100., 0., Msg::Value).into(),
+            TextInput::new("abcdefghijkl").on_input(Msg::Typed).into(),
+        ];
+        for part in parts {
+            let mut ui = Ui::new(scroll(column![part, rows()]).height(200));
+            let _ = touches(&mut ui, &[('d', 100., 8.), ('m', 120., 8.)]);
+            let row = |ui: &mut Ui<'_, Msg>| touches(ui, &[('d', 20., 60.), ('u', 20., 60.)]);
+            let before = row(&mut ui);
+            let _ = touches(&mut ui, &[('d', 100., 8.), ('m', 120., 8.)]);
+            let swipe = [
+                ('d', 20., 180.),
+                ('m', 60., 100.),
+                ('m', 90., 60.),
+                ('u', 90., 60.),
+            ];
+            assert_eq!(touches(&mut ui, &swipe), vec![]);
+            assert_ne!(row(&mut ui), before);
+        }
+    }
+
+    #[test]
+    fn a_list_with_nothing_left_lets_the_one_around_it_scroll() {
+        let inner = |n: usize| -> Element<'_, Msg> {
+            scroll(column((100..100 + n).map(|i| {
+                ListRow::new(format!("in {i}")).on_press(Msg::Row(i)).into()
+            })))
+            .height(100)
+            .into()
+        };
+        let tap = |ui: &mut Ui<'_, Msg>, y| touches(ui, &[('d', 20., y), ('u', 20., y)]);
+        let swipe = [('d', 20., 90.), ('m', 20., 50.), ('m', 20., 10.), ('u', 20., 10.)];
+        // it fits
+        let mut ui = Ui::new(scroll(column![inner(3), rows()]).height(200));
+        assert_eq!(tap(&mut ui, 20.), vec![Msg::Row(100)]);
+        let short = [
+            ('d', 20., 70.),
+            ('m', 20., 40.),
+            ('m', 20., -10.),
+            ('u', 20., -10.),
+        ];
+        assert_eq!(touches(&mut ui, &short), vec![]);
+        assert_ne!(tap(&mut ui, 20.), vec![Msg::Row(100)]);
+        // it scrolls first, then the page does
+        let mut ui = Ui::new(scroll(column![inner(8), rows()]).height(200));
+        let below = tap(&mut ui, 150.);
+        assert_eq!(touches(&mut ui, &swipe), vec![]);
+        assert_eq!(tap(&mut ui, 150.), below);
+        for _ in 0..4 {
+            let _ = touches(&mut ui, &swipe);
+        }
+        assert_ne!(tap(&mut ui, 150.), below);
     }
 
     #[test]

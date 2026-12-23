@@ -101,6 +101,31 @@ impl Operation for By {
     }
 }
 
+/// Is there anything left to scroll to that way? Asked of the list itself.
+struct Room {
+    down: bool,
+    left: bool,
+}
+
+impl Operation for Room {
+    fn traverse(&mut self, _: &mut dyn FnMut(&mut dyn Operation)) {}
+
+    fn scrollable(
+        &mut self,
+        _: Option<&widget::Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        self.left = if self.down {
+            translation.y + bounds.height + 0.5 < content_bounds.height
+        } else {
+            translation.y > 0.5
+        };
+    }
+}
+
 impl<M> Widget<M, iced::Theme, Renderer> for Swipe<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Option<Drag>>()
@@ -168,6 +193,15 @@ impl<M> Widget<M, iced::Theme, Renderer> for Swipe<'_, M> {
                 content.update(child, event, layout, cursor, renderer, clipboard, shell, viewport);
                 // a slider under the finger, or a list inside this one, takes the move
                 if shell.is_event_captured() || dy.abs() < SLOP {
+                    return;
+                }
+                // a list around this one may still have some
+                let mut room = Room {
+                    down: dy > 0.,
+                    left: false,
+                };
+                content.operate(child, layout, renderer, &mut room);
+                if !room.left {
                     return;
                 }
                 next.scrolling = true;

@@ -129,6 +129,8 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Bands<'a, M> {
         };
         match pointer::act(event) {
             Some(Act::Down(by)) => {
+                // it may never have come up
+                state.dragging.take_if(|(b, _)| *b == by);
                 if let Some(p) = cursor.position_over(bounds)
                     && let Some(i) = band_at(bounds, p.x)
                 {

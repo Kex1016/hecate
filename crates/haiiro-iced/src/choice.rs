@@ -349,12 +349,17 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
         _: &Rectangle,
     ) {
         crate::held::watch(event);
+        let state = tree.state.downcast_mut::<SelectState>();
+        let act = pointer::act(event);
+        if let Some(Act::Down(by)) = act {
+            // it may never have come up
+            state.finger.take_if(|b| *b == by);
+        }
         if self.disabled {
             return;
         }
-        let state = tree.state.downcast_mut::<SelectState>();
         let bounds = layout.bounds();
-        match pointer::act(event) {
+        match act {
             Some(Act::Down(by)) => {
                 if state.focused {
                     state.focused = false;

@@ -8,7 +8,7 @@ use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{column, row};
-use iced::{Element, Event, Length, Rectangle, Size, mouse};
+use iced::{Element, Event, Length, Point, Rectangle, Size, mouse};
 
 use crate::deco::deco;
 use crate::draw::{self, Renderer};
@@ -132,7 +132,13 @@ impl<'a, M: Clone> Slider<'a, M> {
 struct SliderState {
     focused: bool,
     dragging: Option<By>,
+    /// A finger that is down here and hasn't gone sideways: it may be a swipe through the list the
+    /// slider is in.
+    waiting: Option<(By, Point)>,
 }
+
+/// How far a finger goes sideways before it drags. Less than a list waits for a swipe.
+const SIDEWAYS: f32 = 6.;
 
 impl widget::operation::Focusable for SliderState {
     fn is_focused(&self) -> bool {
@@ -182,27 +188,61 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
         shell: &mut Shell<'_, M>,
         _: &Rectangle,
     ) {
+        let state = tree.state.downcast_mut::<SliderState>();
+        let act = pointer::act(event);
+        if let Some(Act::Down(by)) = act {
+            // it may never have come up
+            state.dragging.take_if(|b| *b == by);
+            state.waiting.take_if(|(b, _)| *b == by);
+        }
         if self.disabled {
             return;
         }
         let bounds = layout.bounds();
-        let state = tree.state.downcast_mut::<SliderState>();
         let change = |shell: &mut Shell<'_, M>, this: &Self, v: f32| {
             if (v - this.value).abs() > f32::EPSILON {
                 shell.publish((this.on_change)(v));
             }
         };
-        match pointer::act(event) {
+        match act {
             Some(Act::Down(by)) => {
                 if state.focused {
                     state.focused = false;
                     shell.request_redraw();
                 }
                 if let Some(p) = cursor.position_over(bounds) {
-                    state.dragging = Some(by);
-                    change(shell, self, self.at(bounds, p.x));
+                    if by == By::Mouse {
+                        state.dragging = Some(by);
+                        change(shell, self, self.at(bounds, p.x));
+                    } else {
+                        state.waiting = Some((by, p));
+                    }
                     shell.capture_event();
                 }
+            }
+            Some(Act::Moved(by, position)) if state.waiting.is_some_and(|(b, _)| b == by) => {
+                let Some((_, from)) = state.waiting else { return };
+                let here = cursor.position().unwrap_or(position);
+                let (dx, dy) = ((here.x - from.x).abs(), (here.y - from.y).abs());
+                if dx >= SIDEWAYS && dx > dy {
+                    state.waiting = None;
+                    state.dragging = Some(by);
+                    change(shell, self, self.at(bounds, position.x));
+                    shell.capture_event();
+                }
+            }
+            Some(Act::Up(by)) if state.waiting.is_some_and(|(b, _)| b == by) => {
+                state.waiting = None;
+                if let Some(p) = cursor.position_over(bounds) {
+                    change(shell, self, self.at(bounds, p.x));
+                    if let Some(m) = &self.on_release {
+                        shell.publish(m.clone());
+                    }
+                    shell.capture_event();
+                }
+            }
+            Some(Act::Lost(by)) if state.waiting.is_some_and(|(b, _)| b == by) => {
+                state.waiting = None;
             }
             Some(Act::Moved(by, position)) if state.dragging == Some(by) => {
                 change(shell, self, self.at(bounds, position.x));

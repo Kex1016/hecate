@@ -481,6 +481,11 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         let state = tree.state.downcast_mut::<State>();
         state.last_value_len = self.value.len();
         state.edit.clamp(&self.value);
+        let act = pointer::act(event);
+        if let Some(Act::Down(by)) = act {
+            // it may never have come up
+            state.dragging.take_if(|b| *b == by);
+        }
         if self.disabled {
             state.focused = false;
             return;
@@ -490,7 +495,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         let mut value = self.value.clone();
         let mut changed = false;
         let mut moved = false;
-        match pointer::act(event) {
+        match act {
             Some(Act::Down(by)) => {
                 if let Some(at) = cursor.position_over(bounds) {
                     let was = state.focused;
