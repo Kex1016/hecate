@@ -603,6 +603,52 @@ fn passwords() {
     assert!(!tmp.path().join("x.tar.gz").exists());
 }
 
+#[test]
+fn a_wrong_password_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("two.zip");
+    build(
+        &archive,
+        WriteFormat::Zip,
+        filter::NONE,
+        Some("hunter2"),
+        &[file("a.txt", b"one"), file("b.txt", b"two")],
+    );
+    let loc = Loc::Local(archive.clone());
+    let to = tmp.path().join("deep/out");
+    for (want, extract) in [
+        (
+            "deep/out",
+            &(|a| Extract::to(a, loc.clone(), to.clone())) as &dyn Fn(_) -> Extract,
+        ),
+        ("two", &|a| Extract::here(a, archive.clone())),
+    ] {
+        let a = backend(tmp.path());
+        a.set_password(&loc, "wrong".into());
+        let f = run(Box::new(extract(a.clone())), never);
+        assert_eq!(problems(&f), vec![Problem::WrongPassword]);
+        assert!(f.undo_step.is_none(), "there is nothing to undo");
+        let top = tmp.path().join(Path::new(want).iter().next().unwrap());
+        assert!(!top.exists(), "{want} stayed");
+        a.set_password(&loc, "hunter2".into());
+        let f = run(Box::new(extract(a)), never);
+        assert!(
+            f.fatal.is_none() && f.failed.is_empty(),
+            "{:?} {:?}",
+            f.fatal,
+            f.failed
+        );
+        assert_eq!(fs::read(tmp.path().join(want).join("b.txt")).unwrap(), b"two");
+    }
+    let mut left: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.retain(|n| n == "two" || n == "deep" || n.to_string_lossy().starts_with("two ("));
+    left.sort();
+    assert_eq!(left, ["deep", "two"]);
+}
+
 /// Encrypted 7z made by 7-Zip itself (`7zz a -pSECRET`, with and without `-mhe=on`), read
 /// with `sevenz-rust2`.
 #[test]
