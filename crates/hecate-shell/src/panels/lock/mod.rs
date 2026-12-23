@@ -32,9 +32,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use haiiro_iced::iced;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::key::{Named, Physical};
+use iced::keyboard::{Key, Modifiers};
 use iced::{Element, Subscription, Task};
 
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, LockEvent, Panel};
 use crate::core::surfaces::SurfaceKey;
 use crate::ipc::Checked;
@@ -44,7 +46,7 @@ use crate::panels::common;
 use crate::services::privacy::{self, Privacy};
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
-use view::{KeyPress, LastKey};
+use view::KeyPress;
 
 /// Seconds after the last keystroke before the field clears (`passwordClearTimer`).
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10);
@@ -59,8 +61,8 @@ const RELOCK_MOST: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(KeyPress),
-    /// A key let go: what tells a held key from a new press ([`LastKey`]).
-    KeyUp(Key),
+    /// A key let go: what tells a held key from a new press ([`Held`]).
+    KeyUp(Physical),
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
     Auth(u64, auth::Event),
@@ -111,7 +113,7 @@ pub struct Lock {
     finger_backend: Option<Arc<dyn Backend>>,
     finger: Finger,
     ctrl: bool,
-    down: LastKey,
+    down: Held,
     clear_generation: u64,
     now: Now,
     /// When the lock came up, in minutes since the epoch.
@@ -151,7 +153,7 @@ impl Lock {
             finger_backend,
             finger: Finger::default(),
             ctrl: false,
-            down: LastKey::default(),
+            down: Held::default(),
             clear_generation: 0,
             now: Now::local(),
             locked_at: 0,
@@ -190,7 +192,7 @@ impl Lock {
         self.locked_at = minutes_now();
         self.finger.failures = 0;
         self.found_account(account());
-        self.down = LastKey::default();
+        self.down = Held::default();
         if let Some(dir) = self.flag.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -219,7 +221,7 @@ impl Lock {
 
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
-        if !self.down.press(&press) {
+        if !press.counts(&mut self.down) {
             return Task::none();
         }
         let m = press.modifiers;
