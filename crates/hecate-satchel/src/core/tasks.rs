@@ -122,18 +122,23 @@ impl Job {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.display().to_string())
         }
-        fn items(v: &[PathBuf]) -> String {
+        // One item goes by its name, more by their number: every job that takes a list says
+        // it through here.
+        fn named<T>(v: &[T], of: impl Fn(&T) -> &Path) -> String {
             match v {
-                [one] => name(one),
+                [one] => name(of(one)),
                 _ => format!("{} items", v.len()),
             }
+        }
+        fn items(v: &[PathBuf]) -> String {
+            named(v, PathBuf::as_path)
         }
         match self {
             Job::Copy { sources, dest, .. } => format!("copy {} to {}", items(sources), name(dest)),
             Job::Move { sources, dest, .. } => format!("move {} to {}", items(sources), name(dest)),
             Job::Pairs { mode, pairs, .. } => {
                 let verb = if *mode == Mode::Copy { "copy" } else { "move" };
-                format!("{verb} {} items", pairs.len())
+                format!("{verb} {}", named(pairs, |(from, _)| from))
             }
             Job::Link { sources, .. } => format!("link {}", items(sources)),
             Job::Rename { from, to } => format!("rename {} to {}", name(from), name(to)),
@@ -143,8 +148,10 @@ impl Job {
             Job::Delete { paths } => format!("delete {}", items(paths)),
             Job::Chmod { paths, .. } => format!("change the permissions of {}", items(paths)),
             Job::Chown { paths, .. } => format!("change the owner of {}", items(paths)),
-            Job::Restore { items: i } => format!("restore {} items", i.len()),
-            Job::DeleteFromTrash { items: i } => format!("delete {} items from the trash", i.len()),
+            Job::Restore { items: i } => format!("restore {}", named(i, |t| &t.original)),
+            Job::DeleteFromTrash { items: i } => {
+                format!("delete {} from the trash", named(i, |t| &t.original))
+            }
             Job::EmptyTrash => "empty the trash".into(),
             Job::Undo => "undo".into(),
             Job::Redo => "redo".into(),
@@ -1145,6 +1152,39 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("f (1)")).unwrap(), b"new");
         assert_eq!(std::fs::read(dst.join("f")).unwrap(), b"old");
         s.shutdown();
+    }
+
+    #[test]
+    fn a_title_names_one_item_and_counts_more() {
+        let item = |n: &str| Trashed {
+            trash_dir: "/t".into(),
+            name: format!("{n}.2").into(),
+            original: Path::new("/home/d").join(n),
+        };
+        let one = || vec![item("a.txt")];
+        let two = || vec![item("a.txt"), item("b.txt")];
+        let paths = |n: usize| -> Vec<PathBuf> { (0..n).map(|i| format!("/x/{i}").into()).collect() };
+        let pairs = |n: usize| paths(n).into_iter().map(|p| (p, "/y/z".into())).collect();
+        let title = |j: Job| j.title();
+        assert_eq!(title(Job::Restore { items: one() }), "restore a.txt");
+        assert_eq!(title(Job::Restore { items: two() }), "restore 2 items");
+        assert_eq!(
+            title(Job::DeleteFromTrash { items: one() }),
+            "delete a.txt from the trash"
+        );
+        assert_eq!(
+            title(Job::DeleteFromTrash { items: two() }),
+            "delete 2 items from the trash"
+        );
+        let move_pairs = |n| Job::Pairs {
+            mode: Mode::Move,
+            pairs: pairs(n),
+            opts: CopyOpts::default(),
+        };
+        assert_eq!(title(move_pairs(1)), "move 0");
+        assert_eq!(title(move_pairs(3)), "move 3 items");
+        assert_eq!(title(Job::Trash { paths: paths(1) }), "trash 0");
+        assert_eq!(title(Job::Trash { paths: paths(2) }), "trash 2 items");
     }
 
     /// The next state event of task `id`, skipping others, with what came on the way.
