@@ -24,9 +24,14 @@ struct Found {
     /// How each file or request ended, and one file it happened with.
     ends: BTreeMap<String, (usize, String)>,
     first_page: Vec<(Duration, String)>,
+    /// The same for files of 200 pages and more.
+    book: Vec<Duration>,
     page: Vec<Duration>,
     text: Vec<Duration>,
     slowest: Duration,
+    /// The most address space and the most memory a helper used, in MiB.
+    space: u64,
+    memory: u64,
 }
 
 impl Found {
@@ -102,8 +107,13 @@ fn main() {
         .collect();
     let first: Vec<Duration> = found.first_page.iter().map(|(t, _)| *t).collect();
     summary("first page", first);
+    summary("of a book", found.book.clone());
     summary("another page", found.page.clone());
     summary("text", found.text.clone());
+    println!(
+        "a helper used at most {} MiB, {} MiB of address space",
+        found.memory, found.space
+    );
     println!(
         "slowest request {:.1?}\nfirst page over 200 ms: {}: {}",
         found.slowest,
@@ -171,7 +181,12 @@ fn check(source: Source, name: &str, found: &Mutex<Found>, damage: Option<usize>
                 let took = timed(drawing);
                 let mut found = found.lock().unwrap();
                 if i == 0 {
-                    found.first_page.push((started.elapsed(), name.into()));
+                    if last >= 199 {
+                        found.book.push(started.elapsed());
+                    }
+                    found
+                        .first_page
+                        .push((started.elapsed(), format!("{name} ({} pages)", last + 1)));
                 } else {
                     found.page.push(took);
                 }
@@ -199,6 +214,29 @@ fn check(source: Source, name: &str, found: &Mutex<Found>, damage: Option<usize>
     if let Err(e) = doc.outline().wait() {
         note("contents", &e);
     }
+    let (space, memory) = (used("VmPeak:"), used("VmHWM:"));
+    let mut found = found.lock().unwrap();
+    found.space = found.space.max(space);
+    found.memory = found.memory.max(memory);
+}
+
+/// What `/proc` says about the helpers, when files are read one at a time.
+fn used(what: &str) -> u64 {
+    let children = std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten();
+    let children = children.filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok());
+    let status = children.flat_map(|c| {
+        c.split_whitespace()
+            .filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/status")).ok())
+            .collect::<Vec<_>>()
+    });
+    let number = |s: String| {
+        s.lines()
+            .find_map(|l| l.strip_prefix(what)?.split_whitespace().next()?.parse().ok())
+    };
+    status.filter_map(number).max().unwrap_or(0) / 1024
 }
 
 fn check_image(image: &Image, name: &str) {
