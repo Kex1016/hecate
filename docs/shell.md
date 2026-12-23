@@ -151,7 +151,7 @@ Switch name in brackets where it differs from the panel's module.
   nothing, runs no previews and answers no IPC while the screen is locked, and keeps no list of
   files after it closes. No pad layout.
 - **keys** (`keys`, IPC `keys`): the cheat sheet (Mod+F1): every bind by family, the ones that
-  don't work left out. Typing searches, Tab finds a bind by pressing its keys, `e` opens
+  don't work left out. Typing searches, Tab finds a bind by pressing its keys, Enter opens
   Settings › keybinds. It also shows a note while another program reads the keyboard through
   hecate's `chord` request. A new action needs a line in `panels/keys/names.rs` (a test says so).
 - **wisp** (`wisp`, IPC `wisp`): Wisp's Game Mode overlay (the process monitor's compact view).

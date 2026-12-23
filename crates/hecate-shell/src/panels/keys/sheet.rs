@@ -79,7 +79,7 @@ const FAMILIES: &[Family] = &[
         &[r#"{"snap_to_edge":"left"}"#, r#"{"snap_to_edge":"right"}"#],
     ),
     arrows(
-        "focus the screen that way",
+        "focus that screen",
         &[
             r#"{"focus_output":"left"}"#,
             r#"{"focus_output":"right"}"#,
@@ -88,7 +88,7 @@ const FAMILIES: &[Family] = &[
         ],
     ),
     arrows(
-        "move to the screen that way",
+        "move to that screen",
         &[
             r#"{"move_to_output":"left"}"#,
             r#"{"move_to_output":"right"}"#,
@@ -111,7 +111,7 @@ const FAMILIES: &[Family] = &[
         ],
     ),
     pair(
-        "next, previous workspace",
+        "next, previous",
         &[r#"{"workspace":"next"}"#, r#"{"workspace":"prev"}"#],
     ),
     pair(
@@ -122,7 +122,7 @@ const FAMILIES: &[Family] = &[
         ],
     ),
     pair(
-        "move it to the next, previous screen",
+        "move it to another screen",
         &[
             r#"{"move_workspace_to_output":"next"}"#,
             r#"{"move_workspace_to_output":"prev"}"#,
@@ -195,7 +195,13 @@ impl Family {
 fn single(r: &Row) -> Option<Line> {
     if !r.run.is_empty() {
         let keys = r.keys();
-        return Some(Line::new(keys, &r.name, r.yours(), &[r]));
+        // its heading and its keys say the rest
+        let name = if r.name.starts_with("go") {
+            "go to workspace"
+        } else {
+            "take the window there"
+        };
+        return Some(Line::new(keys, name, r.yours(), &[r]));
     }
     if r.held {
         // a modifier held alone: both sides are the same key to a person

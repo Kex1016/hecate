@@ -580,8 +580,9 @@ mod sheet_tests {
         for (name, want) in [
             ("focus that way", "Mod+arrows"),
             ("snap to a half", "Mod+Ctrl+left right"),
-            ("next, previous workspace", "Mod+U, I"),
-            ("go to workspace 1 to 10", "Mod+1 .. 0"),
+            ("next, previous", "Mod+U, I"),
+            ("go to workspace", "Mod+1 .. 0"),
+            ("take the window there", "Mod+Shift+1 .. 0"),
             ("close", "Mod+Q, Alt+F4"),
             ("show the workspace numbers", "hold Mod"),
         ] {
@@ -615,8 +616,8 @@ mod sheet_tests {
             lines.filter(|l| l.matches(q)).map(|l| l.name.clone()).collect()
         };
         assert_eq!(found("alt+f4"), ["close"]);
-        assert_eq!(found("previous workspace"), ["next, previous workspace"]);
-        assert!(found("page_up").contains(&"next, previous workspace".to_owned()));
+        assert_eq!(found("previous workspace"), ["next, previous"]);
+        assert!(found("page_up").contains(&"next, previous".to_owned()));
     }
 
     fn open(ctx: &Ctx) -> Keys {
@@ -647,6 +648,16 @@ mod sheet_tests {
         assert!(k.open && k.query.is_empty() && k.find.is_none());
         press(&mut k, Named::Escape, &ctx);
         assert!(!k.open);
+    }
+
+    #[test]
+    fn every_letter_can_start_a_search() {
+        let ctx = Ctx::new(Arc::new(Config::default()));
+        for c in 'a'..='z' {
+            let mut k = open(&ctx);
+            let _ = k.update(Message::Input(c.into()), &ctx);
+            assert!(k.open && k.query == c.to_string(), "{c}");
+        }
     }
 
     #[test]

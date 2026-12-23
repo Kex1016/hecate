@@ -1,6 +1,7 @@
 //! `keys`: the keybind cheat sheet, Mod+F1 or `hecate-shell msg keys toggle`. Every bind over
 //! any app, from the same list as Settings › keybinds, so it is never out of date. Typing dims
-//! what doesn't match, Tab asks for keys and says what they do. It never changes a bind.
+//! what doesn't match, Tab asks for keys and says what they do, Enter opens the page that changes
+//! them. It never changes a bind itself.
 //!
 //! The panel also says when a program other than the shell reads the keyboard (hecate's
 //! `chord` request), so that nobody presses keys into something they can't see.
@@ -131,9 +132,6 @@ impl Keys {
     }
 
     fn input(&mut self, text: String) -> Task<Message> {
-        if self.query.is_empty() && text == "e" {
-            return self.settings();
-        }
         self.query = text;
         self.find = None;
         Task::none()

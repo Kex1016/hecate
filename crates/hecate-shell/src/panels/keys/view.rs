@@ -19,11 +19,14 @@ use crate::panels::common;
 pub const NOTE: &str = "note";
 pub const NOTE_SIZE: (u32, u32) = (560, 56);
 
+/// The window's width: the board's, and up to the wider one with room on both sides.
 const WIDTH: f32 = 1200.;
+const WIDER: f32 = 1360.;
 const TOP: f32 = BAR_HEIGHT + 24.;
 const ROW: f32 = 22.;
 /// The keys' part of a column.
-const KEYS: f32 = 184.;
+const KEYS: f32 = 176.;
+const GUTTER: f32 = 36.;
 /// What the window takes besides the columns.
 const AROUND: f32 = 150.;
 
@@ -39,13 +42,14 @@ pub fn view<'a>(k: &'a Keys, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
     if surface.key == NOTE {
         return note(k);
     }
-    let height = surface
+    let (width, height) = surface
         .output
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref())
-        .map_or(1080., |g| g.height as f32);
-    let window = Pixelate::new(window(k, height - TOP - AROUND), k.open)
+        .map_or((1920., 1080.), |g| (g.width as f32, g.height as f32));
+    let width = (width - 240.).clamp(WIDTH, WIDER).min(width - 48.);
+    let window = Pixelate::new(window(k, width, height - TOP - AROUND), k.open)
         .reduced_motion(reduced)
         .on_closed(Message::Closed);
     let veil = column![
@@ -83,7 +87,7 @@ fn note<'a>(k: &'a Keys) -> Element<'a, Message> {
     .into()
 }
 
-fn window<'a>(k: &'a Keys, tallest: f32) -> Element<'a, Message> {
+fn window<'a>(k: &'a Keys, width: f32, tallest: f32) -> Element<'a, Message> {
     let right = if k.query.is_empty() {
         haiiro_iced::rich([
             seg(format!("{} binds · ", k.count()), Ink::Subtle),
@@ -105,14 +109,16 @@ fn window<'a>(k: &'a Keys, tallest: f32) -> Element<'a, Message> {
         TextInput::new(&k.query)
             .id(FIELD)
             .show_focus(false)
-            .on_input(Message::Input),
+            .on_input(Message::Input)
+            .on_submit(Message::Settings),
+        Space::new().width(2. * CH),
         right,
     ]
     .align_y(Alignment::Center);
     let mut frame = Frame::new()
         .label("keys")
         .width(Length::Fill)
-        .max_width(WIDTH)
+        .max_width(width)
         .gap(10.)
         .push(prompt);
     if let Some(find) = &k.find {
@@ -125,53 +131,64 @@ fn window<'a>(k: &'a Keys, tallest: f32) -> Element<'a, Message> {
         .map(|c| column_height(k, c))
         .into_iter()
         .fold(0., f32::max);
-    let columns = Row::with_children(COLUMNS.map(|groups| sheet_column(k, groups)))
-        .spacing(36.)
+    // frame, columns and a line's own padding aside, what is left for a name
+    let column = (width - 40. - 2. * GUTTER) / 3.;
+    let room = ((column - KEYS - 8.) / CH) as usize;
+    let columns = Row::with_children(COLUMNS.map(|groups| sheet_column(k, groups, room)))
+        .spacing(GUTTER)
         .width(Length::Fill);
     frame = frame.push(haiiro_iced::list::scroll(columns).height(tall.min(tallest)));
     frame
         .foot(hint("type", "filter"))
         .foot(hint("tab", "find by key"))
-        .foot(hint("e", "change them in settings"))
+        .foot(hint("enter", "change them in settings"))
         .foot(hint("esc", "close"))
         .foot_right(caption("the same keys again close it too").ink(Ink::Subtle))
         .into()
 }
 
-const HEAD: f32 = 34.;
+/// A group's heading, and the space above all but a column's first.
+const HEAD: f32 = 26.;
+const GAP: f32 = 14.;
 
 fn column_height(k: &Keys, groups: &[Group]) -> f32 {
-    groups
+    let heights = groups
         .iter()
         .filter_map(|g| k.sections.iter().find(|(s, _)| s == g))
-        .map(|(_, lines)| HEAD + lines.len() as f32 * ROW)
-        .sum()
+        .map(|(_, lines)| HEAD + lines.len() as f32 * ROW);
+    heights.reduce(|a, b| a + GAP + b).unwrap_or_default()
 }
 
-fn sheet_column<'a>(k: &'a Keys, groups: &[Group]) -> Element<'a, Message> {
-    let mut col = Column::new().width(Length::FillPortion(1));
+fn sheet_column<'a>(k: &'a Keys, groups: &[Group], room: usize) -> Element<'a, Message> {
+    let mut col = Column::new().width(Length::FillPortion(1)).spacing(GAP);
     for g in groups {
         let Some((_, lines)) = k.sections.iter().find(|(s, _)| s == g) else {
             continue;
         };
-        let head = column![haiiro_iced::label(g.word()).ink(Ink::Subtle), hr()].spacing(3.);
-        col = col.push(
-            container(head)
-                .height(HEAD)
-                .align_y(Alignment::End)
-                .padding(Padding {
-                    bottom: 4.,
-                    ..Padding::ZERO
-                }),
-        );
+        let word = match g {
+            Group::Spaces => "workspaces",
+            g => g.word(),
+        };
+        let head = column![haiiro_iced::label(word).ink(Ink::Subtle), hr()].spacing(4.);
+        let mut group = column![container(head).height(HEAD)];
         for l in lines {
-            col = col.push(line(l, &k.query));
+            group = group.push(line(l, &k.query, room));
         }
+        col = col.push(group);
     }
     col.into()
 }
 
-fn line<'a>(l: &'a Line, query: &str) -> Element<'a, Message> {
+/// `name` in `room` letters.
+fn cut(name: &str, room: usize) -> String {
+    if name.chars().count() <= room {
+        return name.to_owned();
+    }
+    let kept: String = name.chars().take(room.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+fn line<'a>(l: &'a Line, query: &str, room: usize) -> Element<'a, Message> {
     let typed = !query.trim().is_empty();
     let lit = l.matches(query);
     let ink = |ink: Ink| if lit { ink } else { Ink::HighlightHigh };
@@ -182,7 +199,7 @@ fn line<'a>(l: &'a Line, query: &str) -> Element<'a, Message> {
     }
     let content = row![
         container(keys).width(KEYS).clip(true),
-        container(look::marked(&l.name, query, ink(Ink::Text)))
+        container(look::marked(&cut(&l.name, room), query, ink(Ink::Text)))
             .width(Length::Fill)
             .clip(true),
     ]
