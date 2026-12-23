@@ -5,8 +5,7 @@
 //! - [`Store::load`] is lenient like Config.qml: a missing file is the defaults, a key of the
 //!   wrong type falls back to its default with a warning, and nothing else is lost.
 //! - [`Store::set`] follows Config.qml's `setNestedValue` (dotted keys, `"true"`/numbers in
-//!   strings become JSON values) and writes the file in place, as Quickshell's `FileView` does,
-//!   so the QML shell's watch on the file keeps working.
+//!   strings become JSON values) and replaces the file whole (a new one renamed over it).
 //! - [`watch`] reloads when the file changes on disk, from either shell.
 
 pub mod schema;
@@ -14,6 +13,7 @@ pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use schema::Config;
 use serde_json::{Map, Value};
@@ -78,7 +78,14 @@ impl Store {
     /// (the caller keeps what it had).
     pub fn load(path: &Path) -> anyhow::Result<Store> {
         let raw = match std::fs::read(path) {
-            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Value::Object(Map::new()),
+            // an editor or a crash mid-write leaves this: taking it for the defaults would let
+            // the next `set` replace the user's file with its one key
+            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {
+                return Err(anyhow::anyhow!(
+                    "{}: the file is empty (delete it to start from the defaults)",
+                    path.display()
+                ));
+            }
             Ok(bytes) => {
                 serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
             }
@@ -160,15 +167,58 @@ impl Store {
         text
     }
 
-    /// Write the file in place (not through a rename): Quickshell's FileView watches the
-    /// file itself, and a rename would end that watch.
+    /// Write the file whole: a new one beside it, renamed over it, so a reader never sees half
+    /// of it. A symlink is written through and stays a link, and the file keeps its mode.
     pub fn write(&self) -> anyhow::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&self.path, self.to_text())
+        replace(&self.path, self.to_text().as_bytes())
             .map_err(|e| anyhow::anyhow!("{}: {e}", self.path.display()))
     }
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        // a link to a file that isn't there yet
+        match std::fs::read_link(path) {
+            Ok(to) => path.parent().unwrap_or(Path::new("")).join(to),
+            Err(_) => path.to_owned(),
+        }
+    });
+    let dir = target.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let old = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    if old.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(
+        ".{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = dir.join(name);
+    let written = (|| {
+        // private until it has the old file's mode: the file can hold a token
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if old.is_some() { 0o600 } else { 0o644 })
+            .open(&tmp)?;
+        if let Some(mode) = old {
+            file.set_permissions(mode)?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn qt_indented(v: &Value, depth: usize, out: &mut String) {
@@ -196,6 +246,11 @@ fn qt_indented(v: &Value, depth: usize, out: &mut String) {
             pad(depth, out);
             out.push(']');
         }
+        // Qt keeps every number as a double and writes a whole one without the point
+        Value::Number(n) if n.is_f64() => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 9e15 => out.push_str(&(f as i64).to_string()),
+            _ => out.push_str(&n.to_string()),
+        },
         scalar => out.push_str(&scalar.to_string()),
     }
 }

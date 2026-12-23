@@ -4,28 +4,53 @@ use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size};
 
 use super::geometry::{self, centered, clamp_into, snap_rect};
 use super::window::{Maximized, ResizeEdge, ResolvedRules, Snap, clamp_size};
 use super::{WindowExt, Wm};
 use crate::anim::Animation;
 use crate::config::action::Edge;
-use crate::config::{PlacementPolicy, WindowRule};
+use crate::config::{BorderOverride, PlacementPolicy, WindowMatch, WindowRule};
 use crate::state::State;
 
+/// What a window rule can match on.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowFacts<'a> {
+    pub app_id: &'a str,
+    pub title: &'a str,
+    pub sandbox_engine: Option<&'a str>,
+    /// Set by the app through xdg-toplevel-tag.
+    pub tag: Option<&'a str>,
+    pub is_x11: bool,
+}
+
 /// Does a window rule's match block apply?
-pub fn rule_matches(rule: &WindowRule, app_id: &str, title: &str, sandbox: Option<&str>) -> bool {
-    let m = &rule.matches;
-    let glob = |pat: &Option<String>, value: &str| {
+pub fn rule_matches(rule: &WindowRule, window: WindowFacts) -> bool {
+    // No `..`: a match field nothing reads would make its rules apply to every window.
+    let WindowMatch {
+        app_id,
+        title,
+        sandbox_engine,
+        tag,
+        is_x11,
+    } = &rule.matches;
+    let glob = |pat: &Option<String>, value: Option<&str>| {
         pat.as_ref()
-            .is_none_or(|p| glob::Pattern::new(p).is_ok_and(|g| g.matches(value)))
+            .is_none_or(|p| value.is_some_and(|value| glob::Pattern::new(p).is_ok_and(|g| g.matches(value))))
     };
-    glob(&m.app_id, app_id)
-        && glob(&m.title, title)
-        && m.sandbox_engine
-            .as_ref()
-            .is_none_or(|s| sandbox == Some(s.as_str()))
+    glob(app_id, Some(window.app_id))
+        && glob(title, Some(window.title))
+        && glob(sandbox_engine, window.sandbox_engine)
+        && glob(tag, window.tag)
+        && is_x11.is_none_or(|x11| x11 == window.is_x11)
+}
+
+/// Is this surface's client being torn down, with the surface still to come? Naming the surface
+/// in an event then panics in wayland-backend (`State::set_keyboard_focus`).
+fn client_is_dying(surface: &WlSurface) -> bool {
+    surface.is_alive() && surface.client().is_none()
 }
 
 impl State {
@@ -34,27 +59,38 @@ impl State {
         let app_id = window.app_id();
         let title = window.title();
         let sandbox = self.sandbox_engine_of(window);
+        let tag = window.tag();
+        let facts = WindowFacts {
+            app_id: &app_id,
+            title: &title,
+            sandbox_engine: sandbox.as_deref(),
+            tag: tag.as_deref(),
+            is_x11: self.is_x11(window),
+        };
         let mut resolved = ResolvedRules::default();
         let mut initial_props: Vec<WindowRule> = Vec::new();
         for (i, rule) in self.hecate.config.window_rules.iter().enumerate() {
-            if !rule_matches(rule, &app_id, &title, sandbox.as_deref()) {
+            if !rule_matches(rule, facts) {
                 continue;
             }
             resolved.matched.push(i);
-            if let Some(b) = &rule.border {
+            if let Some(border) = rule.border.clone() {
+                // No `..`: a property left out here would be a rule that does nothing.
+                let BorderOverride {
+                    width,
+                    style,
+                    radius,
+                    color,
+                    clip_content,
+                    label,
+                } = border;
                 let merged = resolved.border.get_or_insert_with(Default::default);
-                if b.width.is_some() {
-                    merged.width = b.width;
-                }
-                if b.radius.is_some() {
-                    merged.radius = b.radius;
-                }
-                if b.color.is_some() {
-                    merged.color = b.color;
-                }
-                if b.clip_content.is_some() {
-                    merged.clip_content = b.clip_content;
-                }
+                merged.width = width.or(merged.width);
+                merged.style = style.or(merged.style);
+                merged.radius = radius.or(merged.radius);
+                merged.color = color.or(merged.color);
+                merged.clip_content = clip_content.or(merged.clip_content);
+                merged.label = label.or(merged.label);
             }
             if let Some(v) = rule.decorations {
                 resolved.decorations = Some(v);
@@ -108,6 +144,15 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
+    }
+
+    /// An X11 window: its Wayland client is the xwayland-satellite hecate started.
+    pub fn is_x11(&self, window: &Window) -> bool {
+        window
+            .toplevel()
+            .and_then(|t| t.wl_surface().client())
+            .and_then(|c| c.get_credentials(&self.hecate.display_handle).ok())
+            .is_some_and(|c| self.hecate.satellite_pids.contains(c.pid))
     }
 
     fn sandbox_engine_of(&self, window: &Window) -> Option<String> {
@@ -396,6 +441,26 @@ impl State {
             .window_for_surface(&crate::utils::root_surface(&focus))
     }
 
+    /// Give `target` the keyboard. Every focus change goes through here, never through
+    /// `KeyboardHandle::set_focus` (clippy.toml forbids it).
+    ///
+    /// When a client goes away, libwayland destroys its objects one by one, and the first ones
+    /// already move the focus (a window or layer surface closed). The client is gone by then,
+    /// but its other surfaces still look alive, and a `leave` or `enter` naming one of them
+    /// panics inside a C callback, which aborts the session. So nothing happens while a dying
+    /// surface has the keyboard: once the client is torn down, the same loop iteration finds
+    /// the focus dead and picks the next one (`update_keyboard_focus_if_needed`). A dying
+    /// target never gets it.
+    pub(crate) fn set_keyboard_focus(&mut self, target: Option<WlSurface>, serial: Serial) {
+        let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        let current = keyboard.current_focus();
+        if [&current, &target].into_iter().flatten().any(client_is_dying) {
+            return;
+        }
+        #[allow(clippy::disallowed_methods)]
+        keyboard.set_focus(self, target, serial);
+    }
+
     /// Focus a window (raising per config). Doesn't switch workspaces.
     pub fn focus_window(&mut self, window: &Window) {
         if self.hecate.wm.is_locked() {
@@ -403,8 +468,7 @@ impl State {
         }
         // An exclusive layer surface on top keeps the keyboard.
         if let Some(layer) = self.exclusive_layer_focus() {
-            let keyboard = self.hecate.seat.get_keyboard().unwrap();
-            keyboard.set_focus(self, Some(layer), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(layer), SERIAL_COUNTER.next_serial());
             return;
         }
         let surface = window.toplevel_surface().wl_surface().clone();
@@ -427,8 +491,7 @@ impl State {
         if let Some(o) = self.hecate.wm.output_for_window(window).cloned() {
             self.hecate.wm.focused_output = Some(o);
         }
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+        self.set_keyboard_focus(Some(surface), SERIAL_COUNTER.next_serial());
         self.hecate.queue_redraw_all();
     }
 
@@ -483,7 +546,7 @@ impl State {
             .or_else(|| wm.lock_surfaces().next())
             .map(|s| s.wl_surface().clone());
         if let Some(surface) = target {
-            keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(surface), SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -573,7 +636,7 @@ impl State {
         self.hecate.wm.focused_output = Some(output);
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         if keyboard.current_focus().as_ref() != Some(&surface) {
-            keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(surface), SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -584,8 +647,7 @@ impl State {
         }
         // Keep focus on an exclusive layer surface if there is one.
         if let Some(layer) = self.exclusive_layer_focus() {
-            let keyboard = self.hecate.seat.get_keyboard().unwrap();
-            keyboard.set_focus(self, Some(layer), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(layer), SERIAL_COUNTER.next_serial());
             return;
         }
         let output = self
@@ -597,7 +659,8 @@ impl State {
         let top = output.and_then(|o| {
             let mru = self.hecate.wm.mru();
             let on_output = self.hecate.wm.windows_on_output(&o);
-            mru.into_iter().find(|w| on_output.contains(w))
+            mru.into_iter()
+                .find(|w| on_output.contains(w) && !client_is_dying(w.toplevel_surface().wl_surface()))
         });
         match top {
             Some(w) => self.focus_window(&w),
@@ -605,8 +668,7 @@ impl State {
                 if let Some(prev) = self.focused_window() {
                     prev.set_activated_state(false);
                 }
-                let keyboard = self.hecate.seat.get_keyboard().unwrap();
-                keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+                self.set_keyboard_focus(None, SERIAL_COUNTER.next_serial());
             }
         }
     }
@@ -629,6 +691,7 @@ impl State {
                 if let Some(l) = map.layers_on(layer).rev().find(|l| {
                     l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
                         && crate::utils::is_mapped(l.wl_surface())
+                        && !client_is_dying(l.wl_surface())
                 }) {
                     // With one per output (the greeter's lock screen), the keyboard stays on
                     // the one it's on rather than jumping to the first output's.
@@ -977,7 +1040,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::WindowMatch;
 
     fn rule(app_id: Option<&str>, title: Option<&str>) -> WindowRule {
         WindowRule {
@@ -990,33 +1052,82 @@ mod tests {
         }
     }
 
+    fn facts<'a>(app_id: &'a str, title: &'a str) -> WindowFacts<'a> {
+        WindowFacts {
+            app_id,
+            title,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn matching() {
-        assert!(rule(Some("steam_app_*"), None).matches.app_id.is_some());
-        assert!(rule_matches(
-            &rule(Some("steam_app_*"), None),
-            "steam_app_1234",
-            "x",
-            None
-        ));
+        let steam = rule(Some("steam_app_*"), None);
+        assert!(rule_matches(&steam, facts("steam_app_1234", "x")));
+        assert!(!rule_matches(&steam, facts("steam", "x")));
+        let pip = rule(Some("zen-beta"), Some("Picture-in-Picture"));
+        assert!(rule_matches(&pip, facts("zen-beta", "Picture-in-Picture")));
+        assert!(!rule_matches(&pip, facts("zen-beta", "Mail")));
+        assert!(rule_matches(&rule(None, None), facts("anything", "")));
+    }
+
+    #[test]
+    fn matching_on_what_only_some_windows_have() {
+        let with = |matches: WindowMatch| WindowRule {
+            matches,
+            ..Default::default()
+        };
+        let plain = facts("app", "");
+
+        let tag = with(WindowMatch {
+            tag: Some("over*".into()),
+            ..Default::default()
+        });
+        assert!(!rule_matches(&tag, plain));
         assert!(!rule_matches(
-            &rule(Some("steam_app_*"), None),
-            "steam",
-            "x",
-            None
+            &tag,
+            WindowFacts {
+                tag: Some("main"),
+                ..plain
+            }
         ));
         assert!(rule_matches(
-            &rule(Some("zen-beta"), Some("Picture-in-Picture")),
-            "zen-beta",
-            "Picture-in-Picture",
-            None
+            &tag,
+            WindowFacts {
+                tag: Some("overlay"),
+                ..plain
+            }
         ));
-        assert!(!rule_matches(
-            &rule(Some("zen-beta"), Some("Picture-in-Picture")),
-            "zen-beta",
-            "Mail",
-            None
+
+        let any_flatpak = with(WindowMatch {
+            sandbox_engine: Some("org.flatpak".into()),
+            ..Default::default()
+        });
+        assert!(!rule_matches(&any_flatpak, plain));
+        assert!(rule_matches(
+            &any_flatpak,
+            WindowFacts {
+                sandbox_engine: Some("org.flatpak"),
+                ..plain
+            }
         ));
-        assert!(rule_matches(&rule(None, None), "anything", "", None));
+
+        for x11 in [true, false] {
+            let r = with(WindowMatch {
+                is_x11: Some(x11),
+                ..Default::default()
+            });
+            assert_eq!(rule_matches(&r, plain), !x11);
+            assert_eq!(
+                rule_matches(
+                    &r,
+                    WindowFacts {
+                        is_x11: true,
+                        ..plain
+                    }
+                ),
+                x11
+            );
+        }
     }
 }

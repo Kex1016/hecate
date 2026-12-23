@@ -20,12 +20,11 @@ fn empty_file_is_the_defaults() {
 #[test]
 fn reads_qml_keys() {
     let s = store(json!({
-        "bar": { "weather": { "enableGPS": false, "useUSCS": true, "city": "Oslo" } },
+        "bar": { "weather": { "useUSCS": true, "city": "Oslo" } },
         "time": { "format": "h:mm ap" },
         "audio": { "protection": { "maxAllowed": 80 } },
     }));
     let c = s.config();
-    assert!(!c.bar.weather.enable_gps);
     assert!(c.bar.weather.use_uscs);
     assert_eq!(c.bar.weather.city, "Oslo");
     assert_eq!(c.time.format, "h:mm ap");
@@ -86,10 +85,10 @@ fn set_follows_set_nested_value() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sub").join("config.json");
     let mut s = Store::load(&path).unwrap();
-    s.set("bar.autoHide.enable", json!("true")).unwrap();
+    s.set("bar.weather.enable", json!("true")).unwrap();
     s.set("osd.timeout", json!(" 1200 ")).unwrap();
     s.set("profile.displayName", json!("cakes")).unwrap();
-    assert!(s.config().bar.auto_hide.enable);
+    assert!(s.config().bar.weather.enable);
     assert_eq!(s.config().osd.timeout, 1200);
     assert_eq!(s.config().profile.display_name, "cakes");
     let again = Store::load(&path).unwrap();
@@ -101,8 +100,8 @@ fn set_follows_set_nested_value() {
 fn set_replaces_a_non_object_parent() {
     let mut s = store(json!({ "bar": 5 }));
     s.path = tempfile::tempdir().unwrap().keep().join("c.json");
-    s.set("bar.autoHide.enable", json!(true)).unwrap();
-    assert!(s.config().bar.auto_hide.enable);
+    s.set("bar.weather.enable", json!(true)).unwrap();
+    assert!(s.config().bar.weather.enable);
 }
 
 #[test]
@@ -119,8 +118,51 @@ fn broken_json_is_an_error() {
     let path = dir.path().join("config.json");
     std::fs::write(&path, "{ not json").unwrap();
     assert!(Store::load(&path).is_err());
-    std::fs::write(&path, "  \n").unwrap();
-    assert_eq!(**Store::load(&path).unwrap().config(), Config::default());
+    // empty is broken too: a file caught mid-write must not read as the defaults
+    for empty in ["", "  \n"] {
+        std::fs::write(&path, empty).unwrap();
+        assert!(Store::load(&path).is_err(), "{empty:?}");
+    }
+}
+
+#[test]
+fn whole_numbers_are_written_without_a_point() {
+    let s = store(json!({ "a": 1.0, "b": -2.0, "c": 0.35, "d": [3.0], "e": 7 }));
+    assert_eq!(
+        s.to_text(),
+        "{\n    \"a\": 1,\n    \"b\": -2,\n    \"c\": 0.35,\n    \"d\": [\n        3\n    ],\n    \"e\": 7\n}\n"
+    );
+}
+
+#[test]
+fn a_write_replaces_the_file_whole_and_keeps_links_and_modes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.json");
+    let link = dir.path().join("config.json");
+    std::fs::write(&real, "{}").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let before = std::fs::metadata(&real).unwrap().ino();
+    let mut s = Store::load(&link).unwrap();
+    s.set("osd.timeout", json!(900)).unwrap();
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    let after = std::fs::metadata(&real).unwrap();
+    assert_ne!(after.ino(), before, "a new file renamed over the old one");
+    assert_eq!(after.permissions().mode() & 0o777, 0o600);
+    assert_eq!(Store::load(&real).unwrap().config().osd.timeout, 900);
+    // nothing left beside it
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn the_qml_mixer_script_reads_as_pavucontrol() {
+    let dead = "~/.config/hypr/hyprland/scripts/launch_first_available.sh \"pavucontrol-qt\" \"pavucontrol\"";
+    let s = store(json!({ "apps": { "volumeMixer": dead } }));
+    assert_eq!(s.config().apps.volume_mixer, "pavucontrol");
+    assert_eq!(s.raw()["apps"]["volumeMixer"], dead, "the file is left as it is");
+    let s = store(json!({ "apps": { "volumeMixer": "pwvucontrol" } }));
+    assert_eq!(s.config().apps.volume_mixer, "pwvucontrol");
 }
 
 #[test]
@@ -171,7 +213,7 @@ fn strip_extra(c: &mut Config) {
 #[test]
 fn schema_names_the_qml_keys() {
     let schema = json_schema().to_string();
-    for key in ["enableGPS", "useUSCS", "autoHide", "monitorWallpapers"] {
+    for key in ["useUSCS", "showNumberDelay", "monitorWallpapers"] {
         assert!(
             schema.contains(&format!("\"{key}\"")),
             "{key} missing from the schema"

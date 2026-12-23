@@ -38,6 +38,15 @@ use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::e
 use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use smithay::reexports::wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_manager_v1::WpTearingControlManagerV1;
 use smithay::reexports::wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_v1::WpTearingControlV1;
+use smithay::reexports::wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
+use smithay::reexports::wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+use smithay::reexports::wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1};
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_v1::XdgToplevelIconV1;
+use smithay::reexports::wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1;
+use smithay::reexports::wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
+use smithay::reexports::wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1;
+use smithay::reexports::wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
@@ -88,6 +97,7 @@ use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_display::WlDisplay;
+use wayland_client::protocol::wl_fixes::WlFixes;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
@@ -95,6 +105,8 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
@@ -112,6 +124,11 @@ pub struct State {
     pub qh: QueueHandle<State>,
 
     pub globals: Vec<Global>,
+    pub registry: Option<WlRegistry>,
+    /// Every wl_pointer event of the seat's pointer, in order.
+    pub pointer_events: Vec<wl_pointer::Event>,
+    /// Sizes the toplevel icon manager asked for.
+    pub icon_sizes: Vec<i32>,
     pub outputs: HashMap<WlOutput, String>,
     pub surfaces: HashMap<WlSurface, Surface>,
     pub seats: HashMap<WlSeat, Seat>,
@@ -637,6 +654,9 @@ impl Client {
         let state = State {
             qh: qh.clone(),
             globals: Vec::new(),
+            registry: None,
+            pointer_events: Vec::new(),
+            icon_sizes: Vec::new(),
             outputs: HashMap::new(),
             surfaces: HashMap::new(),
             seats: HashMap::new(),
@@ -752,6 +772,37 @@ impl Client {
 }
 
 impl State {
+    /// Use up the freed object ids below `surface`'s, so the next object gets a higher one and
+    /// a disconnect destroys it after that surface.
+    pub fn use_ids_below(&mut self, surface: &WlSurface) {
+        while self.create_surface().id().protocol_id() < surface.id().protocol_id() {}
+    }
+
+    /// Swap the wl_keyboard for a new one with a higher object id than `surface`.
+    pub fn renew_keyboard_after(&mut self, surface: &WlSurface) {
+        self.use_ids_below(surface);
+        for (seat, data) in &mut self.seats {
+            if let Some(old) = data.keyboard.take() {
+                old.proxy.release();
+            }
+            data.keyboard = Some(Keyboard {
+                proxy: seat.get_keyboard(&self.qh, seat.clone()),
+                surface: None,
+            });
+        }
+    }
+
+    /// Swap the wl_pointer for a new one with a higher object id than `surface`.
+    pub fn renew_pointer_after(&mut self, surface: &WlSurface) {
+        self.use_ids_below(surface);
+        for (seat, data) in &mut self.seats {
+            if let Some(old) = data.pointer.take() {
+                old.release();
+            }
+            data.pointer = Some(seat.get_pointer(&self.qh, ()));
+        }
+    }
+
     pub fn create_surface(&mut self) -> WlSurface {
         let compositor = self.compositor.as_ref().unwrap();
         let surface = compositor.create_surface(&self.qh, ());
@@ -767,7 +818,11 @@ impl State {
 
     pub fn create_window(&mut self) -> &mut Window {
         let surface = self.create_surface();
+        self.create_window_on(surface)
+    }
 
+    /// Give an existing surface the toplevel role.
+    pub fn create_window_on(&mut self, surface: WlSurface) -> &mut Window {
         let xdg_wm_base = self.xdg_wm_base.as_ref().unwrap();
         let viewporter = self.viewporter.as_ref().unwrap();
 
@@ -875,13 +930,46 @@ impl State {
         surface.recent_keyboard_events()
     }
 
-    /// A persistent pointer lock on `surface` (mouse-look in a game).
-    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
-        let pointer = self
-            .seats
+    /// Bind a global most tests don't use.
+    pub fn bind<I>(&self) -> I
+    where
+        I: wayland_client::Proxy + 'static,
+        State: Dispatch<I, ()>,
+    {
+        let global = self
+            .globals
+            .iter()
+            .find(|g| g.interface == I::interface().name)
+            .unwrap_or_else(|| panic!("no {}", I::interface().name));
+        let version = min(global.version, I::interface().version);
+        self.registry
+            .as_ref()
+            .unwrap()
+            .bind(global.name, version, &self.qh, ())
+    }
+
+    pub fn pointer(&self) -> WlPointer {
+        self.seats
             .values()
             .find_map(|s| s.pointer.clone())
-            .expect("a wl_pointer");
+            .expect("a wl_pointer")
+    }
+
+    /// The serial of the last `wl_pointer.enter`.
+    pub fn enter_serial(&self) -> u32 {
+        self.pointer_events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                wl_pointer::Event::Enter { serial, .. } => Some(*serial),
+                _ => None,
+            })
+            .expect("the pointer entered")
+    }
+
+    /// A persistent pointer lock on `surface` (mouse-look in a game).
+    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
+        let pointer = self.pointer();
         let lock = self.pointer_constraints.as_ref().unwrap().lock_pointer(
             surface,
             &pointer,
@@ -1229,6 +1317,7 @@ impl Dispatch<WlRegistry, ()> for State {
                     version,
                 };
                 state.globals.push(global);
+                state.registry = Some(registry.clone());
             }
             wl_registry::Event::GlobalRemove { .. } => (),
             _ => unreachable!(),
@@ -1446,6 +1535,32 @@ impl Dispatch<ZwlrLayerShellV1, ()> for State {
 
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerV1);
+wayland_client::delegate_noop!(State: WpPointerWarpV1);
+wayland_client::delegate_noop!(State: WpAlphaModifierV1);
+wayland_client::delegate_noop!(State: WpAlphaModifierSurfaceV1);
+wayland_client::delegate_noop!(State: XdgToplevelIconV1);
+wayland_client::delegate_noop!(State: XdgToplevelTagManagerV1);
+wayland_client::delegate_noop!(State: XdgWmDialogV1);
+wayland_client::delegate_noop!(State: XdgDialogV1);
+wayland_client::delegate_noop!(State: XdgSystemBellV1);
+wayland_client::delegate_noop!(State: WlFixes);
+wayland_client::delegate_noop!(State: WlSubcompositor);
+wayland_client::delegate_noop!(State: WlSubsurface);
+
+impl Dispatch<XdgToplevelIconManagerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &XdgToplevelIconManagerV1,
+        event: xdg_toplevel_icon_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel_icon_manager_v1::Event::IconSize { size } = event {
+            state.icon_sizes.push(size);
+        }
+    }
+}
 
 impl Dispatch<WlSurface, ()> for State {
     fn event(
@@ -1758,13 +1873,14 @@ impl Dispatch<ZwpLockedPointerV1, ()> for State {
 
 impl Dispatch<WlPointer, ()> for State {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &WlPointer,
-        _event: wl_pointer::Event,
+        event: wl_pointer::Event,
         _data: &(),
         _conn: &Connection,
         _qhandle: &QueueHandle<Self>,
     ) {
+        state.pointer_events.push(event);
     }
 }
 

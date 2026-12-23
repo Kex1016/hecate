@@ -299,16 +299,39 @@ fn the_replay_buffer_arms_holds_and_saves() {
     assert!(j["recording"].is_null());
 }
 
+#[test]
+fn a_stop_before_the_first_frame_says_nothing_was_recorded() {
+    let nothing = || Event::Stopped {
+        path: None,
+        seconds: 0.0,
+        bytes: 0,
+    };
+    let mut s = State {
+        recording: Some(recording("DP-1")),
+        ..State::default()
+    };
+    s.recording.as_mut().unwrap().phase = Phase::Stopping;
+    let note = apply(&mut s, Who::Recording, nothing(), Instant::now(), 1).expect("said");
+    assert_eq!(note.summary, "nothing was recorded");
+    assert!(s.recording.is_none() && s.saved.is_empty());
+    // one that failed on its own said why already
+    s.recording = Some(recording("DP-1"));
+    assert_eq!(apply(&mut s, Who::Recording, nothing(), Instant::now(), 2), None);
+}
+
 /// A stand-in `hecate-memento`: answers `stop`, `pause` and `resume` the way the real one does,
-/// and records its arguments.
+/// records its arguments, and is slow to exit, as the real one can be. With a file `crash`
+/// beside it, it dies at once instead.
 fn fake(dir: &std::path::Path) -> std::path::PathBuf {
     let bin = dir.join("hecate-memento");
     let args = dir.join("args");
     let file = dir.join("rec.mp4");
-    std::fs::write(
+    let crash = dir.join("crash");
+    crate::services::testing::write_script(
         &bin,
-        format!(
+        &format!(
             r#"#!/bin/sh
+if [ -e {crash} ]; then exit 3; fi
 echo "$@" > {args}
 printf 'x' > {file}
 echo '{{"event":"started","path":"{file}","encoder":"x264enc","codec":"h264","width":640,"height":360,"fallback":null}}'
@@ -320,14 +343,13 @@ while read -r word; do
   esac
 done
 echo '{{"event":"stopped","path":"{file}","seconds":3.0,"bytes":1}}'
+sleep 2
 "#,
             args = args.display(),
             file = file.display(),
+            crash = crash.display(),
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     bin
 }
 
@@ -335,7 +357,11 @@ echo '{{"event":"stopped","path":"{file}","seconds":3.0,"bytes":1}}'
 fn the_service_runs_memento_and_follows_it() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake(dir.path());
-    // SAFETY: set before the service starts, read only by it; no other test reads it.
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // SAFETY: held under ENV_LOCK with the other tests that set variables; set before the
+    // service starts and read only by it.
     unsafe { std::env::set_var("HECATE_MEMENTO", &bin) };
     let rt = crate::services::hub::runtime();
     rt.block_on(async {
@@ -387,8 +413,9 @@ fn the_service_runs_memento_and_follows_it() {
             .await
             .expect("error");
         assert!(s.error.as_ref().unwrap().1.contains("replay buffer"));
-        // a memento that dies mid-recording leaves no recording behind
-        std::fs::write(&bin, "#!/bin/sh\nexit 3\n").unwrap();
+        // a memento that dies mid-recording leaves no recording behind, and one that is still
+        // exiting after its `stopped` doesn't hold up the next start
+        std::fs::write(dir.path().join("crash"), "").unwrap();
         h.send(Command::Start(Request::output("DP-1")));
         let s = h
             .wait_for(Duration::from_secs(5), |s| {

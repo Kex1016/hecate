@@ -158,7 +158,7 @@ impl State {
         }
         if let Some(target) = list.first().cloned() {
             let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-            keyboard.set_focus(self, Some(target), serial);
+            self.set_keyboard_focus(Some(target), serial);
         }
     }
 
