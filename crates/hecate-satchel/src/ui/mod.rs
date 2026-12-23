@@ -414,7 +414,10 @@ impl App {
         let mut vfs = Vfs::new();
         vfs.set_archive(archives.clone());
         let lister = Lister::new(vfs.clone());
+        #[cfg(not(test))]
         let mimes = Mimes::system();
+        #[cfg(test)]
+        let mimes = rig::mimes();
 
         let watch_mimes = mimes.clone();
         let watcher = Watcher::new(move |ev| {

@@ -4,17 +4,51 @@
 //!
 //! The workers talk through one process-wide channel ([`super::bus`]), so one rig runs at a time.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
 
 use hecate_satchel::core::config::Dirs;
+use hecate_satchel::core::mime::{MimeLookup, Mimes, NameGuess};
 
 use super::prompt::{InputFor, Prompt};
 use super::{App, Event, Message, Start, bus};
 use crate::dbus::udisks::{ASKED, Op};
+
+/// File types by ending, whatever the machine has installed (the Nix sandbox has no database).
+struct Types;
+
+impl MimeLookup for Types {
+    fn by_name(&self, name: &OsStr) -> NameGuess {
+        let ending = Path::new(name).extension().and_then(OsStr::to_str);
+        let mime = match ending {
+            Some("txt") => "text/plain",
+            Some("png") => "image/png",
+            Some("zip") => "application/zip",
+            Some("7z") => "application/x-7z-compressed",
+            _ => return NameGuess::default(),
+        };
+        NameGuess {
+            mime: Some(mime.into()),
+            ambiguous: false,
+        }
+    }
+
+    fn by_content(&self, _: &[u8]) -> Option<String> {
+        None
+    }
+
+    fn is_subclass(&self, mime: &str, of: &str) -> bool {
+        mime == of
+    }
+}
+
+pub fn mimes() -> Mimes {
+    Mimes::new(Arc::new(Types))
+}
 
 type Events = UnboundedReceiver<Event>;
 
