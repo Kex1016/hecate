@@ -143,8 +143,8 @@ enum KeyResult {
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
     /// A press that drives the open Alt+Tab switcher.
     AltTab(crate::alttab::Key),
-    /// A press while the snap picker has the keyboard.
-    Snap(smithay::input::keyboard::Keysym, Modifiers),
+    /// A press while the snap picker has the keyboard: its key, the digit on it, modifiers.
+    Snap(smithay::input::keyboard::Keysym, Option<usize>, Modifiers),
     /// A press of a client's shortcut (index into the registered list).
     ShortcutDown(usize),
     /// The release of a key whose press was a client's shortcut.
@@ -526,10 +526,6 @@ impl State {
                 return FilterResult::Intercept(KeyResult::AltTab(k));
             }
 
-            if snap_picker && !is_modifier_key {
-                return FilterResult::Intercept(KeyResult::Snap(handle.modified_sym(), modifiers));
-            }
-
             for b in &binds {
                 if b.combo.trigger != Trigger::Keysym(sym) {
                     continue;
@@ -561,10 +557,22 @@ impl State {
                 if overview && !f.allow_when_locked && !passes {
                     continue;
                 }
+                // So does the snap picker: locking and the volume keys work from everywhere.
+                if snap_picker && !is_modifier_key && !f.allow_when_locked {
+                    continue;
+                }
                 if (!keybinds_enabled || inhibited) && !f.allow_when_inhibited {
                     continue;
                 }
                 return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), true));
+            }
+            if snap_picker && !is_modifier_key {
+                // The number row by its place: some layouts have the digits behind Shift.
+                const KEY_1: u32 = 2 + 8;
+                let typed = handle.modified_sym().key_char().and_then(|c| c.to_digit(10));
+                let row = raw_code.checked_sub(KEY_1).map(|n| n + 1).filter(|n| *n <= 9);
+                let digit = typed.or(row).map(|d| d as usize);
+                return FilterResult::Intercept(KeyResult::Snap(sym, digit, modifiers));
             }
             if shortcuts_live
                 && let Some(idx) = st
@@ -671,10 +679,10 @@ impl State {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.alt_tab_key(k);
             }
-            Some(KeyResult::Snap(key, modifiers)) => {
+            Some(KeyResult::Snap(key, digit, modifiers)) => {
                 // Its release is swallowed too.
                 self.hecate.suppressed_keys.push(raw_code);
-                self.snap_key(key, modifiers);
+                self.snap_key(key, digit, modifiers);
             }
             Some(KeyResult::ShortcutDown(idx)) => {
                 self.hecate.pending_mod_tap = None;
@@ -769,6 +777,9 @@ impl State {
                     out.surface = Some((s, (loc + output_geo.loc).to_f64()));
                 }
             }
+            return out;
+        }
+        if self.hecate.snap_layouts.takes_pointer() {
             return out;
         }
 
@@ -874,7 +885,7 @@ impl State {
         if self.hecate.overview.open {
             let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
-            self.pointer_in_corner(new_pos, delta);
+            self.pointer_in_corner(new_pos);
             return;
         }
 
@@ -945,22 +956,24 @@ impl State {
         pointer.frame(self);
         self.maybe_activate_constraint();
         self.update_focused_output_from_pointer();
-        self.pointer_in_corner(new_pos, delta);
+        self.pointer_in_corner(new_pos);
         self.hecate.queue_redraw_all();
     }
 
-    /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
-    fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
+    /// Tell the hot corners where the pointer went, and whether it is free to use them.
+    fn pointer_in_corner(&mut self, at: Point<f64, Logical>) {
         let pointer = self.hecate.seat.get_pointer().unwrap();
-        if !self.hecate.wm.is_locked()
+        let free = !self.hecate.wm.is_locked()
+            && self.hecate.keybinds_enabled
+            // A prompt or the region tool has the input to itself, and corners are touched by
+            // accident.
+            && !self.keyboard_on_exclusive_layer()
             && !pointer.is_grabbed()
             // The overview drags without a grab, and an absolute device moves on inside a
             // pointer lock.
             && self.hecate.overview.drag.is_none()
-            && !self.pointer_constraint_active()
-        {
-            self.corner_motion(at, push);
-        }
+            && !self.pointer_constraint_active();
+        self.corner_motion(at, free);
     }
 
     /// The output an absolute pointer covers. A virtual one (Sunshine's `… (Absolute)` mouse,
@@ -997,9 +1010,8 @@ impl State {
         };
         let geo = Wm::output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
-        let push = pos - self.hecate.pointer_location;
         if self.overview_motion(pos) {
-            self.pointer_in_corner(pos, push);
+            self.pointer_in_corner(pos);
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -1018,7 +1030,7 @@ impl State {
         );
         pointer.frame(self);
         self.update_focused_output_from_pointer();
-        self.pointer_in_corner(pos, push);
+        self.pointer_in_corner(pos);
         self.hecate.queue_redraw_all();
     }
 
@@ -1117,6 +1129,9 @@ impl State {
             return;
         }
         if self.alt_tab_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
+        if self.snap_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
         }
 

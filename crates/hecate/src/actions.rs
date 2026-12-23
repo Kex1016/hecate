@@ -200,7 +200,7 @@ impl State {
             Action::MoveRelative(d) => {
                 if let Some(w) = window {
                     let loc = w.data().loc;
-                    w.data().loc = (loc.x + d.x, loc.y + d.y).into();
+                    w.data().place((loc.x + d.x, loc.y + d.y).into());
                     self.hecate.queue_redraw_all();
                 }
             }
@@ -209,7 +209,7 @@ impl State {
                     && let Some(output) = self.hecate.wm.output_for_window(&w).cloned()
                 {
                     let og = Wm::output_geometry(&output);
-                    w.data().loc = (og.loc.x + p.x, og.loc.y + p.y).into();
+                    w.data().place((og.loc.x + p.x, og.loc.y + p.y).into());
                     self.hecate.queue_redraw_all();
                 }
             }
@@ -291,6 +291,7 @@ impl State {
                 self.focus_topmost();
                 self.hecate.queue_redraw_all();
             }
+            Action::SnapPicker => self.toggle_snap_picker(window),
             Action::ToggleOverview => self.toggle_overview(),
             Action::AltTabNext => self.alt_tab(1),
             Action::AltTabPrev => self.alt_tab(-1),

@@ -1,8 +1,10 @@
 //! systemd-logind calls the services share: suspend, this session, backlight brightness.
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
 use super::hub::bus;
+
+pub mod buttons;
 
 const DEST: &str = "org.freedesktop.login1";
 const PATH: &str = "/org/freedesktop/login1";
@@ -61,4 +63,29 @@ pub async fn set_brightness(subsystem: &str, name: &str, value: u32) -> zbus::Re
     )
     .await
     .map(|_| ())
+}
+
+/// Take a *block* inhibitor on `what` (`handle-power-key`, `handle-lid-switch`): logind leaves
+/// it alone until the descriptor closes, so a crash gives it back.
+async fn block(conn: &zbus::Connection, dest: &str, what: &str, why: &str) -> zbus::Result<OwnedFd> {
+    conn.call_method(
+        Some(dest),
+        PATH,
+        Some(MANAGER),
+        "Inhibit",
+        &(what, "hecate-shell", why, "block"),
+    )
+    .await?
+    .body()
+    .deserialize()
+}
+
+/// What logind itself does on a key or the lid (`HandlePowerKey`, `HandleLidSwitch`): one of
+/// logind.conf's words, like `poweroff` or `suspend`.
+pub async fn handles(property: &str) -> Option<String> {
+    let conn = bus::system().await.ok()?;
+    let v = super::dbus::get(&conn, DEST, PATH, MANAGER, property)
+        .await
+        .ok()?;
+    super::value::str(&v)
 }

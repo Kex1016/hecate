@@ -98,6 +98,7 @@ const WINDOWS: &[Line] = &[
     (r#"{"snap_to_edge":"top_right"}"#, "snap to the top right"),
     (r#"{"snap_to_edge":"bottom_left"}"#, "snap to the bottom left"),
     (r#"{"snap_to_edge":"bottom_right"}"#, "snap to the bottom right"),
+    (r#""snap_picker""#, "snap layouts"),
     (r#""unsnap""#, "unsnap"),
     (r#"{"focus_output":"left"}"#, "focus the screen to the left"),
     (r#"{"focus_output":"right"}"#, "focus the screen to the right"),
@@ -199,7 +200,7 @@ const SOUND: &[Line] = &[
         "mute",
     ),
     (
-        r#"{"spawn":["wpctl","set-mute","@DEFAULT_AUDIO_SOURCE@","toggle"]}"#,
+        r#"{"spawn_sh":"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${HECATE_LOCKED:-toggle}"}"#,
         "mute the microphone",
     ),
 ];

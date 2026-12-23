@@ -512,6 +512,8 @@ impl Greeter {
             battery,
             unread: 0,
             recent: Vec::new(),
+            senses: Vec::new(),
+            can_mute: false,
             reduced_motion: common::reduced_motion(ctx),
             users: if users.len() > 1 {
                 users

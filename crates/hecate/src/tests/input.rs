@@ -185,6 +185,99 @@ fn three_finger_swipe_switches_workspaces() {
     assert_eq!(active_index(&mut f), 1, "three fingers no longer ours");
 }
 
+/// Whether the overview is open; closes it.
+fn overview(f: &mut Fixture) -> bool {
+    let open = f.hecate().hecate.overview.open;
+    f.hecate().close_overview(None);
+    open
+}
+
+fn pinch(f: &mut Fixture, fingers: u32, scale: f64) {
+    let s = f.hecate();
+    s.pinch_begin(fingers, time());
+    for i in 1..=10 {
+        let scale = 1. + (scale - 1.) * f64::from(i) / 10.;
+        s.pinch_update((0., 0.).into(), scale, 0., time());
+    }
+    s.pinch_end(false, time());
+}
+
+#[test]
+fn four_fingers_up_open_the_overview() {
+    let (mut f, id) = setup("");
+    f.map_window(id, (400, 300), RED, Some("a"));
+    swipe(&mut f, 4, 10., -60.);
+    assert!(!overview(&mut f), "too short");
+    swipe(&mut f, 4, 0., 300.);
+    assert!(!overview(&mut f), "down");
+    swipe(&mut f, 4, -400., -300.);
+    assert!(!overview(&mut f), "mostly sideways");
+    swipe(&mut f, 3, 0., -300.);
+    assert!(!overview(&mut f), "three fingers");
+    swipe(&mut f, 4, 30., -1000.);
+    assert!(f.hecate().hecate.overview.open, "once, however far it goes");
+    swipe(&mut f, 4, 0., -300.);
+    assert!(!overview(&mut f), "and closed again");
+    assert!(f.hecate().hecate.gestures_idle());
+
+    for off in [
+        "[gesture_binds]\n\"swipe:4:up\" = \"none\"",
+        "default_binds = false",
+    ] {
+        let (mut f, id) = setup(off);
+        f.map_window(id, (400, 300), RED, Some("a"));
+        f.hecate().swipe_begin(4, time());
+        assert!(f.hecate().hecate.gestures_idle(), "{off}: the app's");
+        f.hecate().swipe_end(false, time());
+    }
+}
+
+#[test]
+fn swipes_and_pinches_run_their_binds() {
+    let (mut f, id) = setup(
+        "[gesture_binds]\n\"swipe:3:up\" = \"toggle_overview\"\n\"swipe:3:left\" = { workspace = 5 }\n\
+         \"pinch:4:in\" = { workspace = 3 }\n\"pinch:4:out\" = { workspace = 4 }",
+    );
+    f.map_window(id, (400, 300), RED, Some("a"));
+    swipe(&mut f, 3, 0., -300.);
+    assert!(overview(&mut f));
+    swipe(&mut f, 3, -300., 0.);
+    assert_eq!(active_index(&mut f), 4, "instead of the next workspace");
+    swipe(&mut f, 3, 300., 0.);
+    assert_eq!(active_index(&mut f), 3, "the other way still switches");
+    pinch(&mut f, 4, 0.5);
+    assert_eq!(active_index(&mut f), 2);
+    pinch(&mut f, 4, 0.9);
+    pinch(&mut f, 4, 1.2);
+    pinch(&mut f, 3, 2.);
+    assert_eq!(active_index(&mut f), 2, "too little, or other fingers");
+    pinch(&mut f, 4, 2.);
+    assert_eq!(active_index(&mut f), 3);
+    assert!(f.hecate().hecate.gestures_idle());
+}
+
+/// Also one that began before the lock.
+#[test]
+fn gestures_do_nothing_under_the_lock() {
+    let (mut f, _) =
+        setup("[gesture_binds]\n\"swipe:4:up\" = { workspace = 5 }\n\"pinch:4:in\" = { workspace = 6 }");
+    f.hecate().swipe_begin(4, time());
+    let locker = f.add_client();
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    f.hecate().swipe_update((0., -500.).into(), time());
+    f.hecate().swipe_end(false, time());
+    swipe(&mut f, 4, 0., -500.);
+    swipe(&mut f, 3, -500., 0.);
+    pinch(&mut f, 4, 0.3);
+    assert_eq!(active_index(&mut f), 0);
+    f.client(locker).unlock_session();
+    f.double_roundtrip(locker);
+    swipe(&mut f, 4, 0., -500.);
+    assert_eq!(active_index(&mut f), 4);
+}
+
 #[test]
 fn absolute_devices_map_to_their_output() {
     let mut f = Fixture::with_toml(
@@ -441,4 +534,27 @@ fn a_touch_that_moves_away_is_not_a_tap() {
         s.touch_frame();
     }
     assert!(!f.hecate().hecate.overview.open, "a tap picks the window");
+}
+
+#[test]
+fn the_app_gets_every_gesture_while_keybinds_are_off() {
+    let (mut f, id) = setup("");
+    f.map_window(id, (400, 300), RED, Some("a"));
+    f.hecate().hecate.keybinds_enabled = false;
+    for fingers in [3, 4] {
+        f.hecate().swipe_begin(fingers, time());
+        assert!(f.hecate().hecate.gestures_idle(), "{fingers} fingers");
+        f.hecate().swipe_end(false, time());
+    }
+}
+
+/// The touchpad went away in the middle of a swipe: its end never came.
+#[test]
+fn a_swipe_without_an_end_is_forgotten_by_the_next() {
+    let (mut f, id) = setup("");
+    f.map_window(id, (400, 300), RED, Some("a"));
+    f.hecate().swipe_begin(4, time());
+    swipe(&mut f, 5, 0., -500.);
+    assert!(!f.hecate().hecate.overview.open);
+    assert!(f.hecate().hecate.gestures_idle());
 }

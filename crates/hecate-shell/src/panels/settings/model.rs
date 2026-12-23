@@ -410,8 +410,6 @@ const MINUTES: Num = Num::new(0.0, 240.0).div(60.0).unit("m").zero("never");
 
 const GENERAL: [&[Item]; 2] = [
     &[
-        section("you"),
-        text("name", "profile.displayName", "", 24).desc("What the dashboard and the narrator call you."),
         section("night light"),
         toggle("automatic", "light.night.automatic").desc("Warm the screens between the two times below."),
         text("from", "light.night.from", "", 6).when(&[When::On("light.night.automatic")]),
@@ -675,8 +673,13 @@ const SERVICES: [&[Item]; 2] = [
 const WINDOWS: [&[Item]; 2] = [
     &[
         section("windows"),
-        hnumber("gaps", "general.gaps", Fb::Int(0), Num::new(0.0, 64.0).unit("px"))
-            .desc("Between windows when snapping and maximising."),
+        hnumber(
+            "gap between snapped windows",
+            "general.gaps",
+            Fb::Int(0),
+            Num::new(0.0, 64.0).unit("px"),
+        )
+        .desc("Also the gap to the screen's edges and the bar."),
         hchoice_l(
             "new windows open",
             "placement.policy",
@@ -695,6 +698,11 @@ const WINDOWS: [&[Item]; 2] = [
     ],
     &[
         section("snapping"),
+        htoggle("snap layouts", "snapping.layouts", true).desc("The picker at the top edge and on Mod+S."),
+        htoggle("edges snap", "snapping.edges", true)
+            .desc("Left and right edge: that half. Corners: that quarter."),
+        htoggle("neighbours resize together", "snapping.resize_together", true)
+            .desc("Off: each snapped window resizes alone."),
         htoggle("drag to the top to maximise", "snapping.top_maximize", true),
         hnumber(
             "snap distance",

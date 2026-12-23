@@ -268,7 +268,8 @@ impl Wm {
                     self.move_window_to_workspace_raw(&w, target);
                     let size = w.geometry().size;
                     let mut d = w.data();
-                    d.loc = takeover::place(d.loc, size, Some(from), to);
+                    let loc = takeover::place(d.loc, size, Some(from), to);
+                    d.place(loc);
                     d.restore = d
                         .restore
                         .map(|r| Rectangle::new(takeover::place(r.loc, r.size, Some(from), to), r.size));
@@ -917,7 +918,11 @@ impl Wm {
 
     /// Move a window to another workspace. In per_output scope, the window also moves to that
     /// workspace's output (keeping its relative position).
+    /// A workspace that doesn't exist (any more) changes nothing.
     pub fn move_window_to_workspace(&mut self, window: &Window, ws_id: u64) {
+        if self.workspace(ws_id).is_none() {
+            return;
+        }
         let target_output = self
             .workspace(ws_id)
             .and_then(|w| w.output.clone())
@@ -952,7 +957,7 @@ impl Wm {
         let mut y = tg.loc.y + (rel_y * tg.size.h as f64) as i32;
         x = x.clamp(tg.loc.x, (tg.loc.x + tg.size.w - size.w).max(tg.loc.x));
         y = y.clamp(tg.loc.y, (tg.loc.y + tg.size.h - size.h).max(tg.loc.y));
-        d.loc = (x, y).into();
+        d.place((x, y).into());
         if let Some(r) = d.restore.as_mut() {
             r.loc = (x, y).into();
         }
