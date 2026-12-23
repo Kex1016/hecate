@@ -200,7 +200,7 @@ impl State {
             Action::MoveRelative(d) => {
                 if let Some(w) = window {
                     let loc = w.data().loc;
-                    w.data().loc = (loc.x + d.x, loc.y + d.y).into();
+                    w.data().place((loc.x + d.x, loc.y + d.y).into());
                     self.hecate.queue_redraw_all();
                 }
             }
@@ -209,7 +209,7 @@ impl State {
                     && let Some(output) = self.hecate.wm.output_for_window(&w).cloned()
                 {
                     let og = Wm::output_geometry(&output);
-                    w.data().loc = (og.loc.x + p.x, og.loc.y + p.y).into();
+                    w.data().place((og.loc.x + p.x, og.loc.y + p.y).into());
                     self.hecate.queue_redraw_all();
                 }
             }
@@ -285,11 +285,13 @@ impl State {
                 let target = self.hecate.wm.active_workspace_id(&to);
                 for w in windows {
                     self.hecate.wm.move_window_to_workspace(&w, target);
+                    self.refit_window(&w, &to);
                 }
                 self.hecate.wm.focused_output = Some(to);
                 self.focus_topmost();
                 self.hecate.queue_redraw_all();
             }
+            Action::SnapPicker => self.toggle_snap_picker(window),
             Action::ToggleOverview => self.toggle_overview(),
             Action::AltTabNext => self.alt_tab(1),
             Action::AltTabPrev => self.alt_tab(-1),
@@ -322,9 +324,11 @@ impl State {
                 if let Some(to) = self.hecate.wm.resolve_output(&from, &r.0) {
                     let target_ws = self.hecate.wm.active_workspace_id(&to);
                     if self.hecate.wm.scope == crate::config::WorkspaceScope::PerOutput {
+                        // Takes it to the same spot on that output as well.
                         self.hecate.wm.move_window_to_workspace(&w, target_ws);
+                    } else {
+                        self.hecate.wm.translate_between_outputs(&w, &from, &to);
                     }
-                    self.hecate.wm.translate_between_outputs(&w, &from, &to);
                     self.hecate.wm.focused_output = Some(to.clone());
                     self.on_usable_area_changed(&to);
                     self.focus_window(&w);

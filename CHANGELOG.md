@@ -12,6 +12,15 @@
   (`clipboard.forgetOnLock`). The defaults are what it did before.
 - The shell package no longer brings `pavucontrol`; Settings › sound does its work. A config with
   `apps.volumeMixer = "pavucontrol"` still tries to run it: install it yourself or drop the line.
+- Snap layouts: drag a window to the top edge, or press `Mod+S` (`snap_picker`), and pick a zone of
+  a layout. A dashed frame shows where a dragged window will land, also at the edges and corners.
+  Snapped neighbours resize together when you drag the edge they share. `snapping.layouts`,
+  `.edges` and `.resize_together` turn each part off.
+- A window dropped at a screen's edge lands on the screen the pointer is on, not the one that
+  holds most of the window.
+- `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
+  Four-finger swipes no longer reach apps unless that bind is `"none"`.
+- `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
@@ -21,6 +30,13 @@
 - The lock screen names the apps that sent something instead of only counting. A config file that
   already has `lock.notifications` keeps it.
 - Urgent notifications pop up over a fullscreen window too.
+- A window whose screen is unplugged or switched off moves to one that is left, and goes home when
+  its screen is back, unless you moved it meanwhile. With `global` workspaces it used to stay where
+  no screen shows it; with `per_output` ones minimized windows came up and full-screen ones kept the
+  old size.
+- Changing `workspaces.scope` keeps every window on its screen and minimized ones minimized. With
+  `per_output` workspaces a screen that comes back shows the workspace it showed, and windows sent to
+  another screen fit it and keep their spot.
 - A notification that updates its progress no longer counts as unread again, and pictures of
   notifications that are gone are deleted.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share

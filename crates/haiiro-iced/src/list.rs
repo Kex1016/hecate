@@ -7,6 +7,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::chip::Status as BadgeStatus;
 use crate::draw;
 use crate::press::{Ring, Status, press};
+use crate::scroll::Scroll;
 use crate::text::{body, caption, text};
 use crate::tokens::{CH, Ink, Role};
 
@@ -227,8 +228,8 @@ pub fn stage_status(state: StageState) -> BadgeStatus {
 }
 
 /// A scrolling column with the window's thin scrollbar: foam thumb on a muted track, 3px,
-/// square.
-pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> scrollable::Scrollable<'a, M> {
+/// square. A finger scrolls it from anywhere, its buttons included.
+pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Scroll<'a, M> {
     scrollable(content)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(3).scroller_width(3).spacing(6),
@@ -255,4 +256,5 @@ pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> scrollable::Scro
                 },
             }
         })
+        .into()
 }
