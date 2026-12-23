@@ -554,7 +554,7 @@ fn publish(io: &Io<UPower>, k: &Known) {
 async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
-    let mut changes = dbus::properties_changed(&conn, PATH).await?;
+    let mut changes = dbus::properties_changed(&conn, PATH, IFACE).await?;
     let mut added = dbus::signals(&conn, PATH, IFACE, "DeviceAdded").await?;
     let mut removed = dbus::signals(&conn, PATH, IFACE, "DeviceRemoved").await?;
 

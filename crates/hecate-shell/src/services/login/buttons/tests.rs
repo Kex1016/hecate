@@ -173,8 +173,7 @@ async fn takes_and_gives_back_the_inhibitor() {
 
     let mut config = Config::default();
     let (tx, rx) = watch::channel(Arc::new(config.clone()));
-    // On the runtime that outlives this test: `serve` may be the first to open the shared bus
-    // connection, which lives on the runtime that opened it.
+    // where the shell runs it
     let serving = hub::runtime().spawn(serve(rx, FAKE, fake_bound));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(logind.now().is_empty(), "logind keeps the button by default");
