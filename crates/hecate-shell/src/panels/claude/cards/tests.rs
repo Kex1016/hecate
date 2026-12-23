@@ -242,6 +242,12 @@ fn the_queue_only_keeps_library_tracks() {
 
 // ── the panel ────────────────────────────────────────────────────────────────────────────
 
+/// Held by every test that turns the `?` route on or off: it is one switch for the process.
+fn switch() -> std::sync::MutexGuard<'static, ()> {
+    static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SWITCH.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn ctx() -> Ctx {
     let mut c = crate::config::Config::default();
     c.claude.enable = true;
@@ -250,6 +256,7 @@ fn ctx() -> Ctx {
 
 #[test]
 fn an_event_card_waits_for_the_press_then_proposes_and_edits() {
+    let _switch = switch();
     let ctx = ctx();
     let mut p = AppleCards::default();
     let _ = p.event(&Event::Enabled(true), &ctx);
@@ -283,6 +290,7 @@ fn an_event_card_waits_for_the_press_then_proposes_and_edits() {
 
 #[test]
 fn errors_say_what_to_do() {
+    let _switch = switch();
     let ctx = ctx();
     let mut p = AppleCards::default();
     let _ = p.event(&Event::Enabled(true), &ctx);
@@ -310,6 +318,7 @@ fn a_queue_without_a_library_says_why() {
 
 #[test]
 fn the_note_comes_up_once_ten_minutes_before() {
+    let _switch = switch();
     let ctx = ctx();
     let mut p = AppleCards::default();
     let _ = p.event(&Event::Enabled(true), &ctx);
@@ -338,6 +347,7 @@ fn the_note_comes_up_once_ten_minutes_before() {
 
 #[test]
 fn route_takes_only_card_words_and_only_when_on() {
+    let _switch = switch();
     ON.store(false, Ordering::Relaxed);
     assert!(!route("dinner with kuro sat 8"));
     ON.store(true, Ordering::Relaxed);
