@@ -1813,7 +1813,7 @@ impl Panel for Bar {
             }
             Message::ShowHeld => {
                 self.close_popup();
-                return call_shell("sidebarRight", "open");
+                return call_shell("sidebarRight", "open", &[]);
             }
             Message::Pods(s) => {
                 if !s.connected && matches!(self.popup, Some(Open { seg: Seg::Pods, .. })) {
