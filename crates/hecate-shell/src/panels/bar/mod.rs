@@ -198,6 +198,8 @@ pub struct Bar {
     bars: cava::Frame,
     /// The senses window's height, as last drawn.
     sense_height: std::cell::Cell<f32>,
+    /// When a new line last made that window taller while it was open.
+    sense_grew: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 struct Handles {
@@ -244,6 +246,7 @@ impl Default for Bar {
             pad_crumb: pp::crumb(),
             pad_flash: None,
             sense_height: Default::default(),
+            sense_grew: Default::default(),
         }
     }
 }
@@ -611,6 +614,31 @@ impl Bar {
         Task::none()
     }
 
+    /// The senses window's height for these lines. A popup of another size is a new surface, and
+    /// the pointer resting on the old one leaves it: while the window is open it only grows.
+    fn fit_senses(&self, lines: &[senses::Line]) {
+        let mut h = senses::window_height(lines);
+        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) {
+            let was = self.sense_height.get();
+            if h > was {
+                self.sense_grew.set(Some(std::time::Instant::now()));
+            }
+            h = h.max(was);
+        }
+        self.sense_height.set(h);
+    }
+
+    /// How long a hover window outlives the pointer, in ms. The senses window that just grew
+    /// stays for the pointer's next move, which finds the new surface under it.
+    fn linger(&self) -> u64 {
+        let grew = matches!(self.popup, Some(Open { seg: Seg::Senses, .. }))
+            && self
+                .sense_grew
+                .get()
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        if grew { 3000 } else { 200 }
+    }
+
     /// The senses window closes with the last thing in it.
     fn senses_changed(&mut self, ctx: &Ctx) {
         if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) && self.sense_window(ctx).is_empty() {
@@ -758,8 +786,7 @@ impl Bar {
                 text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
             ));
         }
-        self.sense_height
-            .set(senses::window_height(&self.sense_window(ctx)));
+        self.fit_senses(&self.sense_window(ctx));
         let entries = self.sense_entries(ctx);
         if let Some(counted) = senses::counts(&entries) {
             let r = Row::with_children(counted.into_iter().map(|p| p.view(senses::Scale::BAR)))
@@ -1224,7 +1251,7 @@ impl Bar {
             }
             Seg::Senses => {
                 let lines = self.sense_window(ctx);
-                self.sense_height.set(senses::window_height(&lines));
+                self.fit_senses(&lines);
                 let control = senses::controls(&lines);
                 let more = lines.len().saturating_sub(senses::LINES);
                 let mut c = Column::new();
@@ -1799,7 +1826,7 @@ impl Panel for Bar {
                 }
                 self.hovered = None;
                 self.hover_gen += 1;
-                return later(200, Message::CloseAfter(self.hover_gen));
+                return later(self.linger(), Message::CloseAfter(self.hover_gen));
             }
             Message::PopupEnter => {
                 self.popup_hovered = true;
@@ -1808,7 +1835,7 @@ impl Panel for Bar {
             Message::PopupExit => {
                 self.popup_hovered = false;
                 self.hover_gen += 1;
-                return later(200, Message::CloseAfter(self.hover_gen));
+                return later(self.linger(), Message::CloseAfter(self.hover_gen));
             }
             Message::OpenAfter(g) => {
                 if g == self.hover_gen
