@@ -197,6 +197,17 @@ fn focus(id: u64, pid: Option<i32>, app_id: &str, fullscreen: bool) -> Focus {
         app_id: Some(app_id.to_owned()),
         title: None,
         fullscreen,
+        others: Default::default(),
+        shared: false,
+    }
+}
+
+/// The same with the pids of the other open windows.
+fn focus_among(id: u64, pid: i32, app_id: &str, others: &[i32]) -> Focus {
+    Focus {
+        others: others.iter().copied().filter(|p| *p != pid).collect(),
+        shared: others.contains(&pid),
+        ..focus(id, Some(pid), app_id, false)
     }
 }
 
@@ -387,6 +398,151 @@ fn holder_outside_the_tree_matches_by_app_id() {
         Owner::Game {
             pid: winedevice,
             app_id: Some("3357650".into()),
+            window: Some(4)
+        }
+    );
+}
+
+/// `foot --server` (or `kitty -1`): one process owns every terminal window, and a game started
+/// from one of them is below all of them.
+#[test]
+fn a_game_started_from_a_terminal_is_not_the_terminals() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let foot = m.proc_(P {
+        pid: 500,
+        ppid: 1,
+        name: "foot",
+        args: &["--server"],
+        ..Default::default()
+    });
+    let shell = m.proc_(P {
+        pid: 501,
+        ppid: foot,
+        name: "nu",
+        ..Default::default()
+    });
+    let stk = m.proc_(P {
+        pid: 502,
+        ppid: shell,
+        name: "supertuxkart",
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    let game = |window| Owner::Game {
+        pid: stk,
+        app_id: None,
+        window: Some(window),
+    };
+    // three terminals and the game's own window: only that one is the game
+    let open = [foot, foot, stk];
+    assert_eq!(
+        decide(&m, Some(&focus_among(1, foot, "foot", &open))),
+        Owner::Free
+    );
+    assert_eq!(
+        decide(
+            &m,
+            Some(&focus_among(3, stk, "supertuxkart", &[foot, foot, foot]))
+        ),
+        game(3)
+    );
+    // the last terminal left, with the game's window open beside it
+    assert_eq!(
+        decide(&m, Some(&focus_among(1, foot, "foot", &[stk]))),
+        Owner::Free
+    );
+    // a game with no window of its own plays in its terminal, but not in one of several: which
+    // of them can't be told
+    assert_eq!(decide(&m, Some(&focus_among(1, foot, "foot", &[]))), game(1));
+    assert_eq!(
+        decide(&m, Some(&focus_among(1, foot, "foot", &[foot]))),
+        Owner::Free
+    );
+}
+
+/// Steam or a Proton game started from a terminal: neither the client's games nor Proton's
+/// helpers make the terminal a game.
+#[test]
+fn steam_and_proton_below_a_terminal_are_not_the_terminals() {
+    let m = Machine::new();
+    let pad = m.real_pad();
+    let kitty = m.proc_(P {
+        pid: 500,
+        ppid: 1,
+        name: "kitty",
+        ..Default::default()
+    });
+    let steam = m.proc_(P {
+        pid: 1000,
+        ppid: kitty,
+        name: "steam",
+        args: &["-gamepadui"],
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 2000,
+        ppid: steam,
+        name: "Celeste.bin.x86_64",
+        env: &["SteamAppId=504230"],
+        holds: vec![pad.clone()],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus_among(1, kitty, "kitty", &[]))),
+        Owner::Free
+    );
+    // gamescope runs Big Picture as its child: there it does count
+    let gamescope = m.proc_(P {
+        pid: 3000,
+        ppid: 1,
+        name: "gamescope",
+        ..Default::default()
+    });
+    m.proc_(P {
+        pid: 3001,
+        ppid: gamescope,
+        name: "steam",
+        args: &["-gamepadui"],
+        ..Default::default()
+    });
+    assert!(matches!(
+        decide(&m, Some(&focus_among(2, gamescope, "gamescope", &[kitty]))),
+        Owner::Game { pid: 3001, .. }
+    ));
+
+    // the game's window is its .exe; winedevice, its sibling, holds the pad for it
+    let foot = m.proc_(P {
+        pid: 600,
+        ppid: 1,
+        name: "foot",
+        ..Default::default()
+    });
+    let exe = m.proc_(P {
+        pid: 601,
+        ppid: foot,
+        name: "Game.exe",
+        env: &["STEAM_COMPAT_APP_ID=77"],
+        ..Default::default()
+    });
+    let wine = m.proc_(P {
+        pid: 602,
+        ppid: foot,
+        name: "winedevice.exe",
+        env: &["STEAM_COMPAT_APP_ID=77"],
+        holds: vec![pad],
+        ..Default::default()
+    });
+    assert_eq!(
+        decide(&m, Some(&focus_among(3, foot, "foot", &[exe]))),
+        Owner::Free
+    );
+    assert_eq!(
+        decide(&m, Some(&focus_among(4, exe, "game.exe", &[foot]))),
+        Owner::Game {
+            pid: wine,
+            app_id: Some("77".into()),
             window: Some(4)
         }
     );

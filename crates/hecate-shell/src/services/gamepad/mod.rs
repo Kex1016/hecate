@@ -341,7 +341,9 @@ impl Run {
     }
 
     fn focus(&self) -> Option<Focus> {
-        self.comp.focused_window().map(Focus::from_window)
+        self.comp
+            .focused_window()
+            .map(|w| Focus::from_window(w, &self.comp.windows))
     }
 
     /// Run the owner check (only with a pad connected) and fold it into the mode.
