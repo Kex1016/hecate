@@ -5,6 +5,7 @@ use super::slot::{Slot, SlotId};
 use crate::config::schema::section;
 
 pub mod fingers;
+pub mod parts;
 pub mod passwd;
 pub mod picture;
 

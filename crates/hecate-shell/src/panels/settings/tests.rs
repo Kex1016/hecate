@@ -214,7 +214,9 @@ fn every_key_a_page_writes_has_a_default() {
                 && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
                 && sections.contains_key(head)
                 // `calendars.toml` and `keyboard.rs` are files
-                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
+                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
+                // a NixOS option the region page names
+                && literal != "time.timeZone";
             if is_key {
                 assert!(
                     hecate::lookup(&defaults, literal).is_some(),
