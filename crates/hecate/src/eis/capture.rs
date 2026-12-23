@@ -64,6 +64,8 @@ impl State {
     }
 
     fn capture_begin(&mut self, session: u64, barrier_id: u32, at: (f64, f64)) {
+        // Modifiers held down for the user would never be let go: their keys go to the app now.
+        self.a11y_let_go();
         let activation_id = self.hecate.remote.next_activation();
         let local_keys: Vec<u32> = self
             .hecate

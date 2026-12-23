@@ -20,6 +20,7 @@ path = "src/helper/main.rs"
 
 [dependencies]
 haiiro-iced = { path = "../haiiro-iced" }
+hecate-ipc = { path = "../hecate-ipc" }
 hecate-keys = { path = "../hecate-keys" }
 hecate-preview = { path = "../hecate-preview", default-features = false, features = ["syntax"] }
 ec4rs = "1"

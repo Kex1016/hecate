@@ -20,7 +20,9 @@ impl State {
         };
         let output = self.absolute_output(&event.device().name(), kind)?;
         let geo = Wm::output_geometry(&output);
-        Some(event.position_transformed(geo.size) + geo.loc.to_f64())
+        // A finger points at what is seen there, zoomed or not.
+        let at = self.seen_to_desktop(&output, event.position_transformed(geo.size));
+        Some(at + geo.loc.to_f64())
     }
 
     pub(super) fn on_touch_down<I: InputBackend>(&mut self, event: I::TouchDownEvent) {

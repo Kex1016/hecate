@@ -87,6 +87,7 @@ impl State {
         );
         pointer.frame(self);
         self.hecate.pointer_location = pos;
+        self.hecate.zoom.absolute = true;
         self.hecate.queue_redraw_all();
         under
     }
