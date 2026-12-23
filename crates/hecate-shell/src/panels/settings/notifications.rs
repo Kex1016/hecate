@@ -627,14 +627,14 @@ impl Slot for State {
     fn meta(&self, settings: &Settings) -> Option<String> {
         if let Some(hush) = self.quiet() {
             return Some(match hush.until {
-                Some(t) => format!("quiet until {}", rules::clock(t)),
+                Some(t) => format!("until {}", rules::clock(t)),
                 None => "quiet".into(),
             });
         }
         let hours = rules_of(settings).hours;
         let next = hours
             .next(now_ms())
-            .map(|t| format!("quiet at {}", rules::clock(t)));
+            .map(|t| format!("from {}", rules::clock(t)));
         Some(next.unwrap_or_default())
     }
 
