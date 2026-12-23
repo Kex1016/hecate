@@ -83,6 +83,11 @@ pub const TARGETS: &[Target] = &[
         functions: &[fr("status", Str), fa("noise", &[("mode", Str)])],
     },
     Target {
+        name: "audio",
+        panel: None,
+        functions: &[f("increment"), f("decrement")],
+    },
+    Target {
         name: "bar",
         panel: Some("bar"),
         functions: OPEN_CLOSE,
