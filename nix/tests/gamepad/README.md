@@ -5,7 +5,7 @@ test; this folder is its harness.
 
 | File | What it is |
 | --- | --- |
-| `pads.py` | Root service: two uinput pads with xpad's capabilities, a 360 pad (`045e:028e`, "Microsoft X-Box 360 pad") and Steam's virtual pad (`28de:11ff`, "Microsoft X-Box 360 pad 0", G0's ids). Commands from the FIFO `/run/gamepad-pads` (`tap 360 a`, `chord 360 view+menu`, `hold`/`release`, `wait`, `stick`, `trigger`, `dpad`); every report is a line in `/run/gamepad-marks` with both clocks. |
+| `pads.py` | Root service: two uinput pads with xpad's capabilities, a 360 pad (`045e:028e`, "Microsoft X-Box 360 pad") and Steam's virtual pad (`28de:11ff`, "Microsoft X-Box 360 pad 0", G0's ids). Commands from the FIFO `/run/gamepad-pads` (`tap 360 a`, `chord 360 view+menu`, `hold`/`release`, `wait`, `stick`, `trigger`, `dpad`); every report, and every rumble played on a pad, is a line in `/run/gamepad-marks` with both clocks. |
 | `fakes.py` | One script under three names, so `/proc/<pid>/comm` is what an owner check expects: `steam` (the client: holds every pad, never counts; with `steam://rungameid/<id>` it launches the fixture's game), `fake-game` (opens the pad, logs every event it reads to `/tmp/gamepad/game-<appid>.log`, runs inside a `foot` window so it descends from the window's pid), `winedevice.exe` (Wine's service: holds Steam's virtual pad with `SteamAppId`). A Proton game is a `foot --app-id gamescope` window around a pad-less `fake-game` and a `winedevice.exe`. |
 | `owner.py` | The owner rules of part 2 as G0 corrected them, in plain Python: the oracle G1's owner check is compared with, and the baseline for the 5 ms scan budget. |
 | `steam-fixture.py` | `~/.local/share/Steam` for the games service (G4): `libraryfolders.vdf`, four `appmanifest_*.acf` (two native, two Proton), `localconfig.vdf` with last played and playtime, a binary `shortcuts.vdf` with one non-Steam game, `config/loginusers.vdf`, and placeholder cover, hero and logo art per game in `appcache/librarycache/<appid>/`. Also `games.json` for `fakes.py`. |
@@ -13,7 +13,7 @@ test; this folder is its harness.
 uinput devices all live under `/devices/virtual/input`, where only Steam's pads count, so the
 test sets `HECATE_TEST_PADS=1` for every process: G1's shell and `owner.py` then count virtual
 pads as real ones. Nothing else sets it. G1 also ships `hecate-testpad` (a uinput pad driven
-from stdin, and `hold` for a stand-in game); this test keeps `pads.py` for its FIFO (steps from
+from stdin, `hold` for a stand-in game, and `rumble`); this test keeps `pads.py` for its FIFO (steps from
 the test script at any time, two pads in one process) and its marks file with both clocks, which
 the press-to-frame budget needs.
 
@@ -40,6 +40,7 @@ Shell steps, each on when its source is in the tree (`gamepad.nix` checks the pa
 | --- | --- | --- |
 | owner agrees | G1 | In every owner step above, `hecate-shell msg gamepad state` gives the same owner and holder pid as `owner.py` (30 s to come round: `recheck` is asynchronous) |
 | shell-start | G1 | The shell sees both pads (`vendor:product`), mode `desktop` |
+| pad-threads | G1 | `hecate-pads` and `gilrs` sleep for 10 s with two pads lying still and with none (fewer than 20 wakeups each), pads plugged in after that are listed within 20 s, and `hecate-testpad rumble` (the shell's own rumble) plays on the 360 pad |
 | enter-pad-mode | G1 (G5) | A pad press with nothing focused: mode `pad`, and the home opens (`hecate-shell:padHome`) |
 | home-moves | G5 | D-pad moves, RB to the games page, B closes, `padHomeOpen` reopens; a screenshot per move |
 | dpad-release | G1 | The D-pad (a hat) tapped and held past the repeat delay: afterwards `gamepad state` has nothing in `held` |

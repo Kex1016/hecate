@@ -390,6 +390,47 @@ pkgs.testers.runNixOSTest {
 
         step("shell-start", shell_start)
 
+        def pad_threads():
+            """The pad threads sleep while nothing happens, with pads and without, a pad plugged in
+            wakes them, and a rumble reaches the pad."""
+            pid = sh("systemctl --user show -p MainPID --value hecate-shell-gamepad").strip()
+
+            def woke(seconds=10):
+                # thread id and name, how often it went to sleep
+                count = (
+                    f"for t in /proc/{pid}/task/*; do read -r n < $t/comm; case $n in hecate-pads|gilrs) "
+                    "echo ''${t##*/}-$n $(awk '/^voluntary/{print $2}' $t/status);; esac; done"
+                )
+                out = machine.succeed(f"({count}); echo --; sleep {seconds}; ({count})")
+                before, after = (dict(l.split() for l in part.split("\n") if l) for part in out.split("--\n"))
+                assert any("hecate-pads" in t for t in after), f"no pad thread: {out}"
+                return {t: int(n) - int(before.get(t, n)) for t, n in after.items()}
+
+            def wait_pads(n, timeout):
+                start = time.monotonic()
+                while len(state(recheck=False)["pads"]) != n:
+                    assert time.monotonic() < start + timeout, f"not {n} pads within {timeout}s: {state()}"
+                return time.monotonic() - start
+
+            quiet = {"with two pads": woke()}
+            machine.systemctl("stop gamepad-test-pads")
+            wait_pads(0, 60)
+            quiet["with no pad"] = woke()
+            machine.succeed("rm -f /run/gamepad-pads")
+            machine.systemctl("start gamepad-test-pads")
+            machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+            took = wait_pads(2, 20)
+            budgets["pad thread wakeups in 10 s"] = quiet
+            budgets["pads listed after a replug (s)"] = round(took, 1)
+            for when, threads in quiet.items():
+                assert all(n < 20 for n in threads.values()), f"{when}: {threads}"
+            node = next(p for p in state()["pads"] if p["vendor"] == "045e")["nodes"][0]
+            sh(f"hecate-testpad rumble {node} 120")
+            machine.succeed("grep -q '360 rumble 40000 0 120$' /run/gamepad-marks")
+            time.sleep(3)  # the shell menu's reader looks for new pads every 2 s
+
+        step("pad-threads", pad_threads)
+
         # Nothing focused, a pad press: gamepad mode, and the home opens with it (G5).
         def enter_pad_mode():
             pad("tap 360 a")
