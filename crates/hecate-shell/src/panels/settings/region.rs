@@ -201,14 +201,7 @@ impl State {
         if mark == Some(Mark::NixOnly) || to == size(s) {
             return;
         }
-        // the Nix config's own value is not a change to keep
-        let nix = s.hecate.nix.value(SIZE).and_then(serde_json::Value::as_i64);
-        let changed = if nix == Some(to) {
-            s.hecate.unset(SIZE)
-        } else {
-            s.hecate.set(SIZE, json!(to))
-        };
-        if changed {
+        if s.hecate.set(SIZE, json!(to)) {
             self.reload(s);
         }
     }
