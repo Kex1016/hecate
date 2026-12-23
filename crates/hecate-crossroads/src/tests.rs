@@ -725,6 +725,40 @@ async fn portal_walk() {
     let _ = next(&mut listed).await;
     assert_eq!(services.inhibits.list().len(), 2);
 
+    // Another peer can't close it, nor put its own request in its place.
+    {
+        let stranger = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let err = stranger
+            .call_method(
+                Some(BUS_NAME),
+                handle,
+                Some(format!("{IMPL}Request").as_str()),
+                "Close",
+                &(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("AccessDenied"), "{err}");
+        let _ = call(
+            &stranger,
+            &format!("{IMPL}Inhibit"),
+            "Inhibit",
+            &(
+                OwnedObjectPath::try_from(handle).unwrap(),
+                "stranger",
+                "",
+                inhibit::IDLE,
+                HashMap::<&str, Value<'_>>::new(),
+            ),
+        )
+        .await;
+        assert_eq!(services.inhibits.list().len(), 2, "the first one still holds");
+    }
+
     // Close ends an inhibition.
     frontend
         .call_method(
@@ -876,7 +910,25 @@ async fn portal_walk() {
         )
         .await
         .unwrap();
-    // Closing the monitor session.
+    // Closing the monitor session: not for another peer.
+    {
+        let stranger = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let err = stranger
+            .call_method(
+                Some(BUS_NAME),
+                session.as_str(),
+                Some(format!("{IMPL}Session").as_str()),
+                "Close",
+                &(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("AccessDenied"), "{err}");
+    }
     frontend
         .call_method(
             Some(BUS_NAME),
