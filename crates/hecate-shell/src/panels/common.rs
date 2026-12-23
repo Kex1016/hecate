@@ -41,10 +41,9 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
 }
 
 /// Focus the field `id` now, and again until it is focused: a new layer surface has no widget
-/// tree until its first configure, and haiiro's `Pixelate` passes operations to its content only
-/// once it is sharp (500 ms after it starts coming in, later on a slow renderer or a loaded
-/// machine), so one focus right away misses, and so did a fixed set of tries (N16 bug 2: under
-/// TCG the Claude ask and polkit fields never got focus). It asks iced whether the field is
+/// tree until its first configure, which comes later on a slow renderer or a loaded machine, so one
+/// focus right away misses, and so did a fixed set of tries (N16 bug 2: under TCG the Claude ask
+/// and polkit fields never got focus). It asks iced whether the field is
 /// focused after each try and stops at the first yes, so a field the user leaves afterwards is
 /// not taken back. It also stops when another `focus` starts (any panel's), when the panel that
 /// asked has no surface left ([`focus_settle`]), and after [`FOCUS_FOR`]. Each try unfocuses

@@ -9,7 +9,8 @@
 //!
 //! While the menu is open the shell holds every pad with `EVIOCGRAB`, so the game sees no
 //! presses, and reads them itself; closing gives them back (see [`evdev`] for every path that
-//! releases a grab). It never takes the keyboard (that would take focus from the game). Up
+//! releases a grab). Where the game can still see them (a grab that failed, a game reading the
+//! pad's hidraw node) the menu says so under its title. It never takes the keyboard (that would take focus from the game). Up
 //! and down move, A does it (held 1 s for quit game and the session
 //! choices that end things), left and right change the volume, X dismisses a notification,
 //! B goes back, and the shell button closes it again.
@@ -58,6 +59,8 @@ use crate::services::{self, audio, gamepad, hub::Handle, notifications};
 pub const HOLD_A: Duration = Duration::from_secs(1);
 /// How long a chord's toast stays.
 pub const TOAST_FOR: Duration = Duration::from_millis(1500);
+/// Gamepad mode that began this shortly before a tap was woken by the tap's own press.
+const WOKEN: Duration = Duration::from_millis(500);
 /// After the menu closed, wait this long before a screenshot, so it isn't in it.
 const AFTER_CLOSE: Duration = Duration::from_millis(120);
 
@@ -147,6 +150,8 @@ pub enum Message {
     WispSampled(Arc<hecate_sysinfo::Snapshot>, Option<f64>),
     /// What ending an app or changing its priority came to.
     WispDone(String),
+    /// The programs reading a pad's hidraw node ([`hid_readers`]), looked for as the menu opened.
+    HidReaders(Vec<String>),
 }
 
 /// The chord toast.
@@ -191,6 +196,10 @@ pub struct ShellMenu {
     pub wisp: Option<Box<wisp::State>>,
     /// When the Wisp page was last ticked (a held X fills its ring by the time between).
     wisp_tick: Option<Instant>,
+    /// Who reads a pad past the grab, through its hidraw node.
+    pub hid_readers: Vec<String>,
+    /// When gamepad mode last began.
+    pad_mode_since: Option<Instant>,
 }
 
 impl ShellMenu {
@@ -280,6 +289,8 @@ impl ShellMenu {
             self.last_input = Some(now);
             self.grab_wait = true;
             self.try_grab(now);
+            self.hid_readers.clear();
+            return Task::perform(find_hid_readers(), Message::HidReaders);
         } else {
             evdev::grab(None);
             self.last_input = None;
@@ -414,10 +425,12 @@ impl ShellMenu {
                 }
             }
             Action::Wisp => {
-                if !self.open {
-                    let _ = self.set_open(true, ctx);
-                }
-                self.enter_wisp(ctx)
+                let opened = if self.open {
+                    Task::none()
+                } else {
+                    self.set_open(true, ctx)
+                };
+                Task::batch([opened, self.enter_wisp(ctx)])
             }
             Action::QuitGame => {
                 self.note = quit_game(self.game.clone().or_else(|| self.game_now(ctx)), ctx).err();
@@ -475,7 +488,7 @@ impl ShellMenu {
                         None => Task::none(),
                     }
                 } else {
-                    actions::run(&Action::Home, &ctx.config, None);
+                    actions::shortcut(self.home_shortcut(Instant::now()));
                     Task::none()
                 }
             }
@@ -508,6 +521,40 @@ impl ShellMenu {
                 }
             },
         }
+    }
+
+    /// What a tap does to the controller home. Its first press may itself have woken gamepad mode,
+    /// which opens the home: the tap must not close it again.
+    fn home_shortcut(&self, now: Instant) -> &'static str {
+        match self.pad_mode_since {
+            Some(t) if now.saturating_duration_since(t) < WOKEN => "padHomeOpen",
+            _ => "padHome",
+        }
+    }
+
+    /// The line under the menu's title: the game, and who sees the pad now.
+    pub fn pad_line(&self, leaking: bool) -> (String, bool) {
+        let (pad, warn) = if leaking {
+            ("the game still sees the pad".to_owned(), true)
+        } else if let Some(who) = self.hid_readers.first() {
+            (format!("{who} still sees the pad"), true)
+        } else if self.grabbed {
+            ("pad held by the shell".to_owned(), false)
+        } else {
+            (String::new(), false)
+        };
+        let game = self
+            .game
+            .as_ref()
+            .map(|g| if g.title.is_empty() { &g.app_id } else { &g.title })
+            .cloned()
+            .unwrap_or_default();
+        let line = [game, pad]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        (line, warn)
     }
 
     /// A button inside the open menu.
@@ -796,6 +843,33 @@ fn game_in_gamescope(gamescope: u32) -> Vec<u32> {
     out
 }
 
+/// Programs that read a pad through its `hidrawN` node, which the grab doesn't cover. Steam's
+/// client is left out: it reads every pad this way, and games get its virtual pad, which the
+/// shell holds.
+pub fn hid_readers(holders: &[gamepad::Holder]) -> Vec<String> {
+    let mut out: Vec<String> = holders
+        .iter()
+        .filter(|h| {
+            h.node
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("hidraw"))
+        })
+        .filter(|h| h.pid != std::process::id() as i32 && h.name != "steam")
+        .map(|h| h.name.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// [`hid_readers`] now. It reads every process's descriptors, so not on the UI thread.
+async fn find_hid_readers() -> Vec<String> {
+    services::hub::runtime()
+        .spawn_blocking(|| hid_readers(&gamepad::holders(&gamepad::Paths::default())))
+        .await
+        .unwrap_or_default()
+}
+
 /// The pads, as a stream for the subscription. The reader runs while it is subscribed.
 fn pads() -> impl futures::Stream<Item = Input> {
     stream::channel(64, async move |mut out| {
@@ -901,6 +975,9 @@ impl Panel for ShellMenu {
                 Task::none()
             }
             Message::Gamepad(g) => {
+                if g.mode == gamepad::Mode::Pad && self.service.mode != gamepad::Mode::Pad {
+                    self.pad_mode_since = Some(Instant::now());
+                }
                 self.service = g;
                 Task::none()
             }
@@ -921,6 +998,13 @@ impl Panel for ShellMenu {
                 if let Some(w) = self.wisp.as_mut() {
                     w.overlay.notice = Some(note);
                 }
+                Task::none()
+            }
+            Message::HidReaders(who) => {
+                if !who.is_empty() {
+                    tracing::debug!("gamepad: the shell menu can't hide the pad from {who:?} (hidraw)");
+                }
+                self.hid_readers = who;
                 Task::none()
             }
             Message::Notes(n) => {
@@ -1192,16 +1276,13 @@ fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
             }
         }
     }
-    let sub = match &s.game {
-        Some(g) if !g.title.is_empty() => format!("{} · pad held by the shell", g.title),
-        Some(g) => format!("{} · pad held by the shell", g.app_id),
-        None => "pad held by the shell".to_owned(),
-    };
+    let (sub, warn) = s.pad_line(evdev::leaking());
+    let sub_ink = if warn { Ink::Gold } else { Ink::Muted };
     let mut f = Frame::new()
         .label(label)
         .width(560.)
         .gap(4.)
-        .push(haiiro_iced::body(sub).ink(Ink::Muted))
+        .push(haiiro_iced::body(sub).ink(sub_ink))
         .push(Space::new().height(8.))
         .push(rows);
     if let Some(note) = &s.note {

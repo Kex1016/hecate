@@ -490,7 +490,7 @@ impl State {
             crate::utils::set_child_env(k, Some(v));
         }
         if old.keyboard != self.hecate.config.keyboard {
-            self.apply_keyboard_config();
+            self.apply_keyboard_config(&old.keyboard);
         }
         if old.cursor.theme != self.hecate.config.cursor.theme
             || old.cursor.size != self.hecate.config.cursor.size

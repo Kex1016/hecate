@@ -5,6 +5,7 @@
 //! - `{ spawn = ["foo"], allow_when_locked = true }`: action plus flags
 //! - `{ action = "toggle_keybinds", allow_when_inhibited = true }`
 //! - `{ on_press = ..., on_release = ... }`: hold-style binds
+//! - `"none"`: nothing; takes the keys from the layers below
 //! - `{ tap = ... }`: modifier-only tap binds (`"Super" = { tap = ... }`)
 
 use schemars::JsonSchema;
@@ -39,6 +40,16 @@ pub struct BindFlags {
     pub repeat: Option<bool>,
 }
 
+/// The bind that does nothing.
+const NONE: &str = "none";
+
+impl BindValue {
+    /// `"none"`: the keys are bound to nothing, and go to the focused window.
+    pub fn is_none(&self) -> bool {
+        self.action.is_none() && self.on_press.is_none() && self.on_release.is_none() && self.tap.is_none()
+    }
+}
+
 const FLAG_KEYS: &[&str] = &[
     "allow_when_locked",
     "allow_when_inhibited",
@@ -57,6 +68,7 @@ impl TryFrom<Value> for BindValue {
 
     fn try_from(v: Value) -> Result<Self, String> {
         match v {
+            Value::String(s) if s == NONE => Ok(BindValue::default()),
             Value::String(_) => Ok(BindValue {
                 action: Some(parse_action(v)?),
                 ..Default::default()
@@ -117,11 +129,7 @@ impl TryFrom<Value> for BindValue {
                         _ => unreachable!(),
                     }
                 }
-                if out.action.is_none()
-                    && out.on_press.is_none()
-                    && out.on_release.is_none()
-                    && out.tap.is_none()
-                {
+                if out.is_none() {
                     return Err("bind has no action".into());
                 }
                 if out.action.is_some() && (out.on_press.is_some() || out.on_release.is_some()) {
@@ -146,6 +154,9 @@ impl<'de> Deserialize<'de> for BindValue {
 impl Serialize for BindValue {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::Error;
+        if self.is_none() {
+            return NONE.serialize(s);
+        }
         let simple = self.flags == BindFlags::default()
             && self.description.is_none()
             && self.on_press.is_none()
@@ -187,8 +198,9 @@ impl JsonSchema for BindValue {
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let action = generator.subschema_for::<Action>();
         schemars::json_schema!({
-            "description": "An action, or a table with an action plus flags, or on_press/on_release/tap actions.",
+            "description": "An action, or a table with an action plus flags, or on_press/on_release/tap actions, or \"none\" to bind the keys to nothing.",
             "anyOf": [
+                { "const": NONE },
                 action,
                 {
                     "type": "object",
@@ -303,5 +315,15 @@ mod tests {
             let back = BindValue::try_from(v).unwrap();
             assert_eq!(back, b);
         }
+    }
+
+    #[test]
+    fn none_is_a_bind_without_actions() {
+        let b = parse(r#"b = "none""#).unwrap();
+        assert!(b.is_none());
+        assert_eq!(serde_json::to_value(&b).unwrap(), Value::String("none".into()));
+        assert!(!parse(r#"b = "close""#).unwrap().is_none());
+        // a table without an action stays an error: more likely a typo than an unbind
+        assert!(parse(r#"b = { repeat = true }"#).is_err());
     }
 }

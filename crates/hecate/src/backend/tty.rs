@@ -45,6 +45,7 @@ use smithay::wayland::presentation::Refresh;
 use smithay_drm_extras::display_info;
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
+use super::Frame;
 use super::gamma::GammaProps;
 use crate::config::Config;
 use crate::render::HecateElement;
@@ -920,12 +921,12 @@ impl Tty {
         gamma.set_gamma(device.manager.device(), ramp)
     }
 
-    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> bool {
+    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> Frame {
         if !self.session.is_active() || hecate.output_state.get(output).is_some_and(|s| s.powered_off) {
-            return false;
+            return Frame::Unchanged;
         }
         let Some(id) = output.user_data().get::<TtyOutputId>().copied() else {
-            return false;
+            return Frame::Unchanged;
         };
         // `splash.hold`: the first frame would only be the splash, the picture the previous
         // compositor left on screen. Flipping to it changes nothing, so don't: the first flip
@@ -947,10 +948,10 @@ impl Tty {
                     output.name()
                 );
             }
-            return false;
+            return Frame::Unchanged;
         }
         let Some(mut renderer) = self.renderer.take() else {
-            return false;
+            return Frame::Failed;
         };
         let started = std::time::Instant::now();
         let elements = hecate.render_elements(&mut renderer, output);
@@ -966,7 +967,7 @@ impl Tty {
             // Away on a commit thread: it waits for its vblank anyway.
             .filter(|s| s.drm_output.is_some());
         let mut spawned = false;
-        let submitted = match surface {
+        let frame = match surface {
             Some(surface) => {
                 let drm_output = surface.drm_output.as_mut().unwrap();
                 // Primary-plane scanout is what direct scanout is for (a fullscreen game or
@@ -986,7 +987,7 @@ impl Tty {
                     Ok(res) => {
                         hecate.update_primary_scanout_output(output, &res.states);
                         if res.is_empty {
-                            false
+                            Frame::Unchanged
                         } else {
                             let feedback = hecate.take_presentation_feedback(output, &res.states);
                             drop(res);
@@ -1025,14 +1026,14 @@ impl Tty {
                                 match spawn {
                                     Ok(_) => {
                                         spawned = true;
-                                        true
+                                        Frame::Submitted
                                     }
                                     Err(err) => {
                                         // No thread: the frame is lost, the next one is drawn
                                         // from the main thread as before.
                                         tracing::warn!("couldn't start a commit thread: {err}");
                                         surface.modeset_pending = true;
-                                        false
+                                        Frame::Failed
                                     }
                                 }
                             } else {
@@ -1047,10 +1048,10 @@ impl Tty {
                                     );
                                 }
                                 match queued {
-                                    Ok(()) => true,
+                                    Ok(()) => Frame::Submitted,
                                     Err(err) => {
                                         tracing::warn!("error queueing frame: {err:?}");
-                                        false
+                                        Frame::Failed
                                     }
                                 }
                             }
@@ -1058,12 +1059,13 @@ impl Tty {
                     }
                     Err(err) => {
                         tracing::warn!("error rendering frame: {err:?}");
-                        false
+                        Frame::Failed
                     }
                 }
             }
-            None => false,
+            None => Frame::Failed,
         };
+        let submitted = frame == Frame::Submitted;
         if spawned {
             self.commits_in_flight += 1;
         }
@@ -1083,7 +1085,7 @@ impl Tty {
         {
             hecate.queue_redraw(output);
         }
-        submitted
+        frame
     }
 
     /// A commit thread finished: the output is ours again.
@@ -1494,6 +1496,53 @@ fn pick_mode(
     modes[super::pick_mode_index(&triples, preferred, wanted)]
 }
 
+/// What libinput gives `device` when nothing is configured. None where the device has no such
+/// setting.
+fn libinput_defaults(device: &smithay::reexports::input::Device) -> crate::config::InputDevice {
+    use crate::config::{AccelProfile, ClickMethod, InputDevice, ScrollMethod};
+    use smithay::reexports::input as li;
+
+    InputDevice {
+        accel_profile: device.config_accel_default_profile().and_then(|p| match p {
+            li::AccelProfile::Flat => Some(AccelProfile::Flat),
+            li::AccelProfile::Adaptive => Some(AccelProfile::Adaptive),
+            _ => None,
+        }),
+        pointer_speed: Some(device.config_accel_default_speed()),
+        natural_scroll: Some(device.config_scroll_default_natural_scroll_enabled()),
+        left_handed: Some(device.config_left_handed_default()),
+        tap: Some(device.config_tap_default_enabled()),
+        tap_and_drag: Some(device.config_tap_default_drag_enabled()),
+        drag_lock: Some(device.config_tap_default_drag_lock_enabled() != li::DragLockState::Disabled),
+        middle_emulation: Some(device.config_middle_emulation_default_enabled()),
+        disable_while_typing: Some(device.config_dwt_default_enabled()),
+        click_method: Some(match device.config_click_default_method() {
+            Some(li::ClickMethod::Clickfinger) => ClickMethod::Clickfinger,
+            Some(_) => ClickMethod::ButtonAreas,
+            None => ClickMethod::None,
+        }),
+        scroll_method: device.config_scroll_default_method().and_then(|m| match m {
+            li::ScrollMethod::NoScroll => Some(ScrollMethod::None),
+            li::ScrollMethod::TwoFinger => Some(ScrollMethod::TwoFinger),
+            li::ScrollMethod::Edge => Some(ScrollMethod::Edge),
+            li::ScrollMethod::OnButtonDown => Some(ScrollMethod::OnButton),
+            _ => None,
+        }),
+        scroll_button: Some(device.config_scroll_default_button()),
+        // None here means the default is to change nothing.
+        calibration_matrix: device.config_calibration_has_matrix().then(|| {
+            device
+                .config_calibration_default_matrix()
+                .unwrap_or([1., 0., 0., 0., 1., 0.])
+        }),
+        // libinput has no call for this one: every device starts out sending events.
+        enabled: Some(true),
+        // hecate's own, not libinput's.
+        scroll_factor: None,
+        map_to_output: None,
+    }
+}
+
 /// Apply `[input]` settings to a libinput device. Order: `"*"`, `"type:..."`, then the name.
 pub fn apply_libinput_config(device: &mut smithay::reexports::input::Device, config: &Config) {
     use crate::config::{AccelProfile, ClickMethod, ScrollMethod};
@@ -1505,7 +1554,10 @@ pub fn apply_libinput_config(device: &mut smithay::reexports::input::Device, con
         touch: device.has_capability(DeviceCapability::Touch),
         tablet: device.has_capability(DeviceCapability::TabletTool),
     };
-    let c = config.input_for(&device.name(), kind);
+    let mut c = config.input_for(&device.name(), kind);
+    // Every setting is written, the unset ones too: a device keeps what it was told last, so a
+    // setting taken out of the config would otherwise stay until the device is plugged in again.
+    c.merge_from(&libinput_defaults(device));
     if let Some(p) = c.accel_profile {
         let _ = device.config_accel_set_profile(match p {
             AccelProfile::Flat => li::AccelProfile::Flat,
@@ -1540,12 +1592,25 @@ pub fn apply_libinput_config(device: &mut smithay::reexports::input::Device, con
     if let Some(v) = c.disable_while_typing {
         let _ = device.config_dwt_set_enabled(v);
     }
-    if let Some(m) = c.click_method {
-        let _ = device.config_click_set_method(match m {
-            ClickMethod::None => li::ClickMethod::ButtonAreas,
-            ClickMethod::ButtonAreas => li::ClickMethod::ButtonAreas,
-            ClickMethod::Clickfinger => li::ClickMethod::Clickfinger,
-        });
+    match c.click_method {
+        Some(ClickMethod::ButtonAreas) => {
+            let _ = device.config_click_set_method(li::ClickMethod::ButtonAreas);
+        }
+        Some(ClickMethod::Clickfinger) => {
+            let _ = device.config_click_set_method(li::ClickMethod::Clickfinger);
+        }
+        Some(ClickMethod::None) => {
+            use li::AsRaw;
+            // SAFETY: a live libinput device, and a method every device takes. The wrapper's enum
+            // has no name for it.
+            unsafe {
+                li::ffi::libinput_device_config_click_set_method(
+                    device.as_raw_mut(),
+                    li::ffi::libinput_config_click_method_LIBINPUT_CONFIG_CLICK_METHOD_NONE,
+                );
+            }
+        }
+        None => {}
     }
     if let Some(m) = c.scroll_method {
         let _ = device.config_scroll_set_method(match m {

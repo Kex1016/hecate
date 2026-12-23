@@ -49,10 +49,11 @@ fn ages() {
 #[test]
 fn body_is_cut_at_four_lines() {
     let long = "x".repeat(200);
-    let cut = clip_body(&long);
+    let cut = clip_body(&long, 47, 0);
     assert_eq!(cut.lines().count(), 4);
     assert!(cut.ends_with('…'));
-    assert_eq!(clip_body("short\ntwo"), "short\ntwo");
+    assert!(cut.lines().all(|l| l.chars().count() <= 47));
+    assert_eq!(clip_body("short\ntwo", 47, 0), "short\ntwo");
 }
 
 #[test]

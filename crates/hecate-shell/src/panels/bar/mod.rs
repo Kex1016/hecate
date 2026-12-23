@@ -448,6 +448,14 @@ pub fn charge_word(d: &upower::Device, on_battery: bool) -> &'static str {
     }
 }
 
+/// Where a hover window `full_w` wide (its notch margins included) starts on a bar `screen` wide:
+/// centred under the pointer, with the usual gap kept at both ends.
+fn popup_x(at: f32, full_w: f32, screen: Option<f32>) -> i32 {
+    let edge = GAP - NOTCH;
+    let right = screen.map_or(f32::MAX, |w| w - full_w - edge);
+    (at - full_w / 2.).min(right).max(edge).round() as i32
+}
+
 impl Bar {
     /// Who sees the screen, the shell's own captures left out.
     pub fn capture_marks(&self, ctx: &Ctx) -> Vec<captures::Mark> {
@@ -1455,7 +1463,13 @@ impl Panel for Bar {
         if let Some(open) = &self.popup {
             let (w, h) = self.popup_size(&open.seg);
             let full_w = w + 2. * NOTCH;
-            let x = (open.x - full_w / 2.).max(GAP - NOTCH).round() as i32;
+            let screen = open
+                .output
+                .as_ref()
+                .and_then(|o| ctx.compositor.outputs.get(o))
+                .and_then(|o| o.logical.as_ref())
+                .map(|g| g.width as f32);
+            let x = popup_x(open.x, full_w, screen);
             let mut s = Surface::popup(
                 "hover",
                 "main",

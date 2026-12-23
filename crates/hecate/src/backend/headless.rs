@@ -14,6 +14,7 @@ use smithay::backend::renderer::{Bind, ExportMem, ImportDma, Offscreen, Renderer
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::utils::{Buffer, Rectangle, Size};
 
+use super::Frame;
 use crate::state::Hecate;
 
 pub struct Headless {
@@ -23,6 +24,8 @@ pub struct Headless {
     pub frames: HashMap<String, (Vec<u8>, i32, i32)>,
     /// Read back every frame into `frames` (tests).
     pub capture: bool,
+    /// Every frame fails to draw (tests).
+    pub fail_frames: bool,
     /// Gamma ramp set per output (tests).
     pub gamma: HashMap<String, Vec<u16>>,
     /// VRR state per output (tests).
@@ -44,6 +47,7 @@ impl Headless {
             targets: HashMap::new(),
             frames: HashMap::new(),
             capture: false,
+            fail_frames: false,
             gamma: HashMap::new(),
             known: Vec::new(),
             vrr: HashMap::new(),
@@ -189,12 +193,15 @@ impl Headless {
         hecate.queue_redraw_all();
     }
 
-    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> bool {
+    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> Frame {
         if hecate.output_state.get(output).is_some_and(|s| s.powered_off) {
-            return false;
+            return Frame::Unchanged;
+        }
+        if self.fail_frames {
+            return Frame::Failed;
         }
         let Some(renderer) = self.renderer.as_mut() else {
-            return true;
+            return Frame::Submitted;
         };
         let size = output
             .current_mode()
@@ -211,7 +218,7 @@ impl Headless {
                 Ok(t) => t,
                 Err(err) => {
                     tracing::warn!("error creating offscreen buffer: {err:?}");
-                    return false;
+                    return Frame::Failed;
                 }
             };
             self.targets
@@ -223,13 +230,13 @@ impl Headless {
             Ok(fb) => fb,
             Err(err) => {
                 tracing::warn!("error binding offscreen buffer: {err:?}");
-                return false;
+                return Frame::Failed;
             }
         };
         let res = tracker.render_output(renderer, &mut fb, 0, &elements, [0., 0., 0., 1.]);
         if let Err(err) = res {
             tracing::warn!("headless render error: {err:?}");
-            return false;
+            return Frame::Failed;
         }
         if self.capture {
             let region = Rectangle::from_size((size.w, size.h).into());
@@ -244,7 +251,7 @@ impl Headless {
             }
         }
         let _ = renderer.wait(&smithay::backend::renderer::sync::SyncPoint::signaled());
-        true
+        Frame::Submitted
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {

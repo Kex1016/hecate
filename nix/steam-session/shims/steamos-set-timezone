@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Safe: the same thing the desktop's own settings do, and polkit still asks.
+# The same thing the desktop's own settings do, and polkit still asks. It only works where the
+# system leaves the zone open: with `time.timeZone` set (as CakeOS does) timedated refuses.
 echo "[hecate-steam] steamos-set-timezone $*" >&2
 [ $# -eq 1 ] || exit 1
-exec timedatectl set-timezone "$1"
+timedatectl set-timezone "$1" && exit 0
+echo "[hecate-steam] the time zone comes from the system configuration, change it there (time.timeZone, cakeos.timeZone on CakeOS)" >&2
+exit 1
