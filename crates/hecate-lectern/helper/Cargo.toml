@@ -1,0 +1,43 @@
+[package]
+name = "hecate-lectern-helper"
+description = "Reads PDF files for Lectern's engine in a process that can do nothing else"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "hecate_lectern_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hecate-lectern-helper"
+path = "src/main.rs"
+
+[dependencies]
+hecate-lectern-engine = { path = "../engine" }
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "mm"] }
+landlock = "0.4"
+seccompiler = "0.5"
+
+[build-dependencies]
+bindgen = { version = "0.72", default-features = false, features = ["runtime"] }
+
+[dev-dependencies]
+tempfile = "3"
+futures-core = "0.3"
+postcard = { version = "1", features = ["use-std"] }
+rustix = { version = "1", features = ["net"] }
+zeroize = "1"
+
+[[test]]
+name = "sandbox"
+# it starts itself again as the process that gets locked down
+harness = false
+
+[[test]]
+name = "process"
+# it counts its children, and is started again as a helper that lies
+harness = false
