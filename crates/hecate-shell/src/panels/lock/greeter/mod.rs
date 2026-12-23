@@ -179,7 +179,7 @@ impl Default for Greeter {
             host: hostname(),
             exit_on_close: true,
             reduced: false,
-            down: Held::default(),
+            down: Held::until_released(),
             stranger: false,
             naming: false,
             entry: Entry::default(),
@@ -901,7 +901,7 @@ impl Greeter {
 
     fn view_message(&mut self, m: LockMessage) -> Task<Message> {
         match &m {
-            LockMessage::Key(_) | LockMessage::KeyUp(_) => {}
+            LockMessage::Key(_) | LockMessage::KeyUp(_) | LockMessage::KeyboardMoved => {}
             LockMessage::Touch(on) => {
                 self.touching = *on;
                 self.waking_finger = *on && self.wakes();
@@ -913,6 +913,10 @@ impl Greeter {
         }
         match m {
             LockMessage::Key(press) => self.key(press),
+            LockMessage::KeyboardMoved => {
+                self.down.clear();
+                Task::none()
+            }
             LockMessage::KeyUp(key) => {
                 self.down.release(&key);
                 Task::none()

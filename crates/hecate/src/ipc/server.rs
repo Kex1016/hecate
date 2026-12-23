@@ -25,6 +25,10 @@ pub struct IpcServer {
     pub activity: super::activity::Activity,
     /// Shortcuts clients registered (`shortcuts register`), and which of them are down.
     pub shortcuts: crate::input::shortcuts::Shortcuts,
+    /// The `chord` request that is reading the keyboard.
+    pub chord: Option<crate::input::chord::Waiting>,
+    /// How many there were.
+    pub chord_serial: u64,
 }
 
 #[derive(Default, PartialEq)]
@@ -110,6 +114,8 @@ impl IpcServer {
             last: Snapshot::default(),
             activity: Default::default(),
             shortcuts: Default::default(),
+            chord: None,
+            chord_serial: 0,
         });
         Ok(())
     }
@@ -290,6 +296,7 @@ impl State {
         }
         for id in ids {
             self.remote_connection_closed(id);
+            self.chord_connection_closed(id);
         }
     }
 
@@ -467,6 +474,11 @@ impl State {
                 }))
             }
             Request::Binds => Reply::ok(Payload::Binds(self.ipc_binds())),
+            Request::BindLayers { without } => match self.ipc_bind_layers(without.as_deref()) {
+                Ok(layers) => Reply::ok(Payload::BindLayers(layers)),
+                Err(e) => Reply::error(e),
+            },
+            Request::Chord => return self.chord_start(id),
             Request::Config => match serde_json::to_value(&self.hecate.config) {
                 Ok(v) => Reply::ok(Payload::Value(v)),
                 Err(e) => Reply::error(e.to_string()),
@@ -643,6 +655,7 @@ impl State {
             },
             Event::AccessibilityChanged(self.ipc_accessibility()),
             Event::CapsLockChanged { on: self.caps_lock() },
+            self.chord_event(),
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -651,6 +664,7 @@ impl State {
 
     /// Diff the state against the last snapshot and notify event streams. Called each loop.
     pub fn ipc_refresh(&mut self) {
+        self.chord_check();
         let has_streams = self
             .hecate
             .ipc

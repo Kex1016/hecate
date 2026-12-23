@@ -548,6 +548,7 @@ impl Panel for Session {
             Message::Key(key, physical, repeat, captured) => self.key(key, &physical, repeat, captured, ctx),
             Message::KeyUp(physical) => {
                 self.arm.release(&physical);
+                held::released(&physical);
                 Task::none()
             }
             Message::Hover(i) => {
@@ -1085,6 +1086,8 @@ mod tests {
         assert!(s.boot.open);
         let w = crate::panels::lock::view::physical(&Key::Character("w".into()));
         assert!(!held::fresh(&w, false), "held on, it doesn't type in the field");
+        let _ = s.update(Message::KeyUp(w), &ctx());
+        assert!(held::fresh(&w, false), "let go, it types");
         // keys go to the field, Esc cancels the dialog only
         let _ = s.update(tap(Key::Named(Named::Escape)), &ctx());
         assert!(!s.boot.open && s.open);

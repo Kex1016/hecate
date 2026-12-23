@@ -73,6 +73,8 @@ pub enum Message {
     Key(KeyPress),
     /// A key let go: what tells a held key from a new press ([`Held`]).
     KeyUp(Physical),
+    /// The keyboard came to this surface or left it: the keys that were down are let go elsewhere.
+    KeyboardMoved,
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
     Auth(u64, auth::Event),
@@ -189,7 +191,7 @@ impl Lock {
             entry: Entry::default(),
             touching: false,
             portrait: None,
-            down: Held::default(),
+            down: Held::until_released(),
             clear_generation: 0,
             now: Now::local(),
             locked_at: 0,
@@ -230,7 +232,7 @@ impl Lock {
         self.locked_at = minutes_now();
         self.finger.failures = 0;
         self.found_account(account());
-        self.down = Held::default();
+        self.down = Held::until_released();
         if let Some(dir) = self.flag.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -937,11 +939,15 @@ impl Panel for Lock {
                 }
                 self.activate(ctx)
             }
-            // The greeter's chips; the lock has none.
+            Message::KeyboardMoved => {
+                self.down.clear();
+                Task::none()
+            }
             Message::KeyUp(key) => {
                 self.down.release(&key);
                 Task::none()
             }
+            // The greeter's; the lock has none.
             Message::PickUser(_) | Message::PickSession(_) | Message::OpenAccess | Message::Access(_) => {
                 Task::none()
             }

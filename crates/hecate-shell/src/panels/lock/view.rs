@@ -29,7 +29,7 @@ use iced::keyboard::key::Physical;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::image::{self, Handle};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack};
-use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, touch};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, touch, window};
 
 use super::Message;
 use super::arrange::Arrange;
@@ -859,6 +859,9 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Window(window::Event::Focused | window::Event::Unfocused) = event {
+            shell.publish(Message::KeyboardMoved);
+        }
         match event {
             Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key,

@@ -574,8 +574,10 @@ impl Settings {
             t
         };
         let t = Task::batch([t, self.follow_rail()]);
-        // Ley's pages take the keys straight away: what was asked for is on them
-        self.zone = if self.ley_page().is_some() {
+        self.query.clear();
+        // Ley's pages and the keybinds, which the cheat sheet leads to, take the keys straight
+        // away: what was asked for is on them
+        self.zone = if self.ley_page().is_some() || self.slot_page() == Some(SlotId::Keybinds) {
             Zone::Page
         } else {
             Zone::Rail
