@@ -93,7 +93,12 @@ pub enum MsgCommand {
         /// Only show binds that override a base bind
         #[arg(long)]
         conflicts: bool,
+        /// Every layer's binds, those another layer wins over included
+        #[arg(long, conflicts_with = "conflicts")]
+        layers: bool,
     },
+    /// Print the next key combination pressed, spelled as a bind's (Esc cancels)
+    Chord,
     /// Keyboard layouts
     KeyboardLayouts,
     /// Pointer position
@@ -824,7 +829,24 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 }
             }
         }),
-        MsgCommand::Binds { conflicts } => out(request(Request::Binds)?, &|v| {
+        MsgCommand::Binds { layers: true, .. } => out(request(Request::BindLayers { without: None })?, &|v| {
+            for b in v["layers"].as_array().into_iter().flatten() {
+                let mark = if b["active"] == true { ' ' } else { '-' };
+                println!("{mark} {:<28} {:<7} {}", s(b, "key"), s(b, "source"), b["action"]);
+            }
+        }),
+        MsgCommand::Chord => {
+            eprintln!("press the keys (Esc cancels)…");
+            let v = request(Request::Chord)?;
+            if json {
+                print_json(&v);
+            } else if let Some(keys) = v["chord"]["keys"].as_str() {
+                println!("{keys}");
+            } else {
+                anyhow::bail!("{}", s(&v, "chord"));
+            }
+        }
+        MsgCommand::Binds { conflicts, .. } => out(request(Request::Binds)?, &|v| {
             for b in v.as_array().into_iter().flatten() {
                 if conflicts && s(b, "source") == "base" {
                     continue;

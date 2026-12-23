@@ -1,6 +1,7 @@
 //! Input handling: keyboard binds, pointer focus, mouse binds.
 
 pub mod a11y;
+pub mod chord;
 pub mod corners;
 pub mod gestures;
 pub mod grabs;
@@ -135,6 +136,8 @@ enum KeyResult {
     /// Ctrl+Alt+Fn: switch virtual terminal.
     Vt(i32),
     CancelPick,
+    /// A key a `chord` request reads.
+    Chord(crate::config::keys::KeyCombo),
     /// A press while the overview is open: its key, modifiers and typed character.
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
     /// A press that drives the open Alt+Tab switcher.
@@ -386,6 +389,7 @@ impl State {
         };
 
         let picking = self.has_pending_pick();
+        let chord = self.chord_takes(raw_code, pressed);
         // Not while a layer surface has the keyboard to itself: what is typed into a polkit
         // prompt is that prompt's alone, even before the overview has closed for it.
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
@@ -434,6 +438,19 @@ impl State {
                 // modifiers are now.
                 return FilterResult::Intercept(KeyResult::ShortcutUp);
             }
+            let modified = handle.modified_sym().raw();
+            let vt_key = (smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_1
+                ..=smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_12)
+                .contains(&modified);
+            if chord && !(pressed && vt_key) {
+                let sym = handle
+                    .raw_latin_sym_or_raw_current_sym()
+                    .unwrap_or_else(|| handle.modified_sym());
+                return FilterResult::Intercept(KeyResult::Chord(crate::config::keys::KeyCombo {
+                    modifiers,
+                    trigger: Trigger::Keysym(sym),
+                }));
+            }
             if picking {
                 if pressed && handle.modified_sym() == smithay::input::keyboard::Keysym::Escape {
                     return FilterResult::Intercept(KeyResult::CancelPick);
@@ -476,11 +493,7 @@ impl State {
                 return FilterResult::Forward;
             }
 
-            let modified = handle.modified_sym().raw();
-            if (smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_1
-                ..=smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_12)
-                .contains(&modified)
-            {
+            if vt_key {
                 let vt = (modified - smithay::input::keyboard::keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                 return FilterResult::Intercept(KeyResult::Vt(vt));
             }
@@ -687,6 +700,7 @@ impl State {
                 self.hecate.pending_mod_tap = None;
                 self.remote_take_back();
             }
+            Some(KeyResult::Chord(combo)) => self.chord_key(raw_code, pressed, combo),
             Some(KeyResult::CancelPick) => {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.finish_picks(true);

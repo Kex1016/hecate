@@ -74,8 +74,12 @@ pub fn load(path: Option<&Path>) -> Loaded {
 }
 
 pub fn load_file(path: &Path) -> Result<Config, LoadError> {
-    let mut stack = Vec::new();
-    from_value(path, read_merged(path, &mut stack)?)
+    from_value(path, read_merged(path, None, &mut Vec::new())?)
+}
+
+/// The config at `path` as it would be without its includes named `include`.
+pub fn load_file_without(path: &Path, include: &str) -> Result<Config, LoadError> {
+    from_value(path, read_merged(path, Some(include), &mut Vec::new())?)
 }
 
 /// The config at `path` with only the includes that leave it valid, and why the others don't.
@@ -86,7 +90,7 @@ fn load_without_broken_includes(path: &Path) -> Result<(Config, Vec<String>), Lo
     let mut left_out = Vec::new();
     for inc in includes(path, &value) {
         let depth = stack.len();
-        let tried = read_merged(&inc, &mut stack).and_then(|included| {
+        let tried = read_merged(&inc, None, &mut stack).and_then(|included| {
             let mut with = value.clone();
             merge_file(&mut with, included);
             Ok((from_value(&inc, with.clone())?, with))
@@ -136,7 +140,11 @@ fn parse_file(path: &Path) -> Result<serde_json::Value, LoadError> {
     }
 }
 
-fn read_merged(path: &Path, stack: &mut Vec<PathBuf>) -> Result<serde_json::Value, LoadError> {
+fn read_merged(
+    path: &Path,
+    without: Option<&str>,
+    stack: &mut Vec<PathBuf>,
+) -> Result<serde_json::Value, LoadError> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if stack.contains(&canonical) {
         return Err(LoadError::IncludeCycle(canonical));
@@ -145,7 +153,10 @@ fn read_merged(path: &Path, stack: &mut Vec<PathBuf>) -> Result<serde_json::Valu
 
     let mut value = parse_file(path)?;
     for inc in includes(path, &value) {
-        let included = read_merged(&inc, stack)?;
+        if without.is_some_and(|name| inc.file_name().is_some_and(|f| f == name)) {
+            continue;
+        }
+        let included = read_merged(&inc, without, stack)?;
         merge_file(&mut value, included);
     }
 
@@ -402,56 +413,79 @@ pub fn parse_mode(s: &str) -> Option<(i32, i32, Option<f64>)> {
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?, refresh))
 }
 
-/// Base binds (unless disabled) overlaid with the user's, parsed. A `"none"` takes its keys
-/// from the layers below and binds nothing itself.
-pub fn resolved_binds(config: &Config) -> Vec<Bind> {
-    let mut merged: BTreeMap<String, (String, BindValue)> = BTreeMap::new();
-    let mut insert = |k: &String, v: &BindValue, source: &str| {
-        // Normalise the key so "Mod+q" and "Mod+Q" collide.
-        let norm = k
-            .parse::<KeyCombo>()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|_| k.clone());
-        merged.insert(norm, (source.to_string(), v.clone()));
-    };
-    if config.default_binds {
-        for (k, v) in base_binds() {
-            insert(k, v, "base");
+/// A bind as one layer has it, and whether its keys do that: no later layer has them too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layered<T> {
+    pub source: &'static str,
+    pub combo: KeyCombo,
+    pub value: T,
+    pub active: bool,
+}
+
+/// Every bind of `layers`, lowest first. The last one on the same keys is the active one,
+/// however it spells them ("Mod+q" and "Mod+Q" collide).
+fn layered<'a, T: Clone + 'a>(
+    layers: impl IntoIterator<Item = (&'static str, &'a BTreeMap<String, T>)>,
+) -> Vec<Layered<T>> {
+    let mut all: Vec<Layered<T>> = Vec::new();
+    for (source, binds) in layers {
+        for (k, value) in binds {
+            let Ok(combo) = k.parse::<KeyCombo>() else {
+                continue;
+            };
+            for lower in all.iter_mut().filter(|b| b.combo == combo) {
+                lower.active = false;
+            }
+            all.push(Layered {
+                source,
+                combo,
+                value: value.clone(),
+                active: true,
+            });
         }
     }
-    for (k, v) in &config.shell_binds {
-        insert(k, v, "shell");
-    }
-    for (k, v) in &config.binds {
-        insert(k, v, "config");
-    }
-    merged
+    all
+}
+
+/// Base binds (unless disabled), the shell's and the user's.
+pub fn bind_layers(config: &Config) -> Vec<Layered<BindValue>> {
+    let base = config.default_binds.then(|| ("base", base_binds()));
+    layered(
+        base.into_iter()
+            .chain([("shell", &config.shell_binds), ("config", &config.binds)]),
+    )
+}
+
+/// The binds in force. A `"none"` takes its keys from the layers below and binds nothing
+/// itself.
+pub fn resolved_binds(config: &Config) -> Vec<Bind> {
+    let mut binds: Vec<Bind> = bind_layers(config)
         .into_iter()
-        .filter(|(_, (_, value))| !value.is_none())
-        .filter_map(|(k, (source, value))| {
-            Some(Bind {
-                combo: k.parse().ok()?,
-                source,
-                value,
-            })
+        .filter(|b| b.active && !b.value.is_none())
+        .map(|b| Bind {
+            combo: b.combo,
+            source: b.source.into(),
+            value: b.value,
         })
-        .collect()
+        .collect();
+    binds.sort_by_cached_key(|b| b.combo.to_string());
+    binds
+}
+
+/// As [`bind_layers`], for mouse binds.
+pub fn mouse_bind_layers(config: &Config) -> Vec<Layered<MouseBind>> {
+    let base = config.default_binds.then(|| ("base", base_mouse_binds()));
+    layered(base.into_iter().chain([("config", &config.mouse_binds)]))
 }
 
 pub fn resolved_mouse_binds(config: &Config) -> Vec<(KeyCombo, MouseBind)> {
-    let mut merged: BTreeMap<String, MouseBind> = BTreeMap::new();
-    if config.default_binds {
-        for (k, v) in base_mouse_binds() {
-            merged.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in &config.mouse_binds {
-        merged.insert(k.clone(), v.clone());
-    }
-    merged
+    let mut binds: Vec<_> = mouse_bind_layers(config)
         .into_iter()
-        .filter_map(|(k, v)| Some((k.parse().ok()?, v)))
-        .collect()
+        .filter(|b| b.active)
+        .map(|b| (b.combo, b.value))
+        .collect();
+    binds.sort_by_cached_key(|(combo, _)| combo.to_string());
+    binds
 }
 
 /// `outputs.*.mirror`: `false` or another output's name, and no output in a loop of mirrors.
@@ -730,5 +764,51 @@ mod tests {
         let l = load(Some(&d.main()));
         assert_eq!(l.config.border.width, 7.);
         assert_eq!(l.error, None);
+    }
+
+    #[test]
+    fn layers_keep_the_binds_that_lose() {
+        let c = from_toml_str(
+            "[shell_binds]\n\"Mod+Q\" = \"close\"\n[binds]\n\"Mod+q\" = \"none\"\n[mouse_binds]\n\"mod+mouseleft\" = { action = \"resize\" }",
+        )
+        .unwrap();
+        let q: KeyCombo = "Mod+Q".parse().unwrap();
+        let on_q: Vec<_> = bind_layers(&c)
+            .into_iter()
+            .filter(|b| b.combo == q)
+            .map(|b| (b.source, b.active, b.value.is_none()))
+            .collect();
+        assert_eq!(
+            on_q,
+            [
+                ("base", false, false),
+                ("shell", false, false),
+                ("config", true, true)
+            ]
+        );
+        // a mouse bind spelled another way is still the same bind
+        let left: KeyCombo = "Mod+BTN_LEFT".parse().unwrap();
+        let mouse = resolved_mouse_binds(&c);
+        let on_left: Vec<_> = mouse.iter().filter(|(k, _)| *k == left).collect();
+        assert_eq!(on_left.len(), 1);
+        assert_eq!(on_left[0].1.action, crate::config::action::Action::Resize);
+    }
+
+    #[test]
+    fn a_config_without_one_of_its_includes() {
+        let d = Dir::new(
+            "without",
+            &[
+                (
+                    "config.toml",
+                    "include = [\"shell.toml\", \"more.toml\"]\n[binds]\n\"Mod+J\" = \"close\"\n",
+                ),
+                ("shell.toml", "[binds]\n\"Mod+J\" = \"kill\"\n"),
+                ("more.toml", "[binds]\n\"Mod+K\" = \"center\"\n"),
+            ],
+        );
+        let c = load_file_without(&d.main(), "shell.toml").unwrap();
+        assert_eq!(action_at(&c, "Mod+J"), Some(serde_json::json!("close")));
+        assert_eq!(action_at(&c, "Mod+K"), Some(serde_json::json!("center")));
     }
 }
