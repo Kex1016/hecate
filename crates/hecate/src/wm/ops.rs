@@ -4,7 +4,8 @@ use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size};
 
 use super::geometry::{self, centered, clamp_into, snap_rect};
 use super::window::{Maximized, ResizeEdge, ResolvedRules, Snap, clamp_size};
@@ -26,6 +27,12 @@ pub fn rule_matches(rule: &WindowRule, app_id: &str, title: &str, sandbox: Optio
         && m.sandbox_engine
             .as_ref()
             .is_none_or(|s| sandbox == Some(s.as_str()))
+}
+
+/// Is this surface's client being torn down, with the surface still to come? Naming the surface
+/// in an event then panics in wayland-backend (`State::set_keyboard_focus`).
+fn client_is_dying(surface: &WlSurface) -> bool {
+    surface.is_alive() && surface.client().is_none()
 }
 
 impl State {
@@ -396,6 +403,26 @@ impl State {
             .window_for_surface(&crate::utils::root_surface(&focus))
     }
 
+    /// Give `target` the keyboard. Every focus change goes through here, never through
+    /// `KeyboardHandle::set_focus` (clippy.toml forbids it).
+    ///
+    /// When a client goes away, libwayland destroys its objects one by one, and the first ones
+    /// already move the focus (a window or layer surface closed). The client is gone by then,
+    /// but its other surfaces still look alive, and a `leave` or `enter` naming one of them
+    /// panics inside a C callback, which aborts the session. So nothing happens while a dying
+    /// surface has the keyboard: once the client is torn down, the same loop iteration finds
+    /// the focus dead and picks the next one (`update_keyboard_focus_if_needed`). A dying
+    /// target never gets it.
+    pub(crate) fn set_keyboard_focus(&mut self, target: Option<WlSurface>, serial: Serial) {
+        let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        let current = keyboard.current_focus();
+        if [&current, &target].into_iter().flatten().any(client_is_dying) {
+            return;
+        }
+        #[allow(clippy::disallowed_methods)]
+        keyboard.set_focus(self, target, serial);
+    }
+
     /// Focus a window (raising per config). Doesn't switch workspaces.
     pub fn focus_window(&mut self, window: &Window) {
         if self.hecate.wm.is_locked() {
@@ -403,8 +430,7 @@ impl State {
         }
         // An exclusive layer surface on top keeps the keyboard.
         if let Some(layer) = self.exclusive_layer_focus() {
-            let keyboard = self.hecate.seat.get_keyboard().unwrap();
-            keyboard.set_focus(self, Some(layer), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(layer), SERIAL_COUNTER.next_serial());
             return;
         }
         let surface = window.toplevel_surface().wl_surface().clone();
@@ -427,8 +453,7 @@ impl State {
         if let Some(o) = self.hecate.wm.output_for_window(window).cloned() {
             self.hecate.wm.focused_output = Some(o);
         }
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+        self.set_keyboard_focus(Some(surface), SERIAL_COUNTER.next_serial());
         self.hecate.queue_redraw_all();
     }
 
@@ -483,7 +508,7 @@ impl State {
             .or_else(|| wm.lock_surfaces().next())
             .map(|s| s.wl_surface().clone());
         if let Some(surface) = target {
-            keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(surface), SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -573,7 +598,7 @@ impl State {
         self.hecate.wm.focused_output = Some(output);
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         if keyboard.current_focus().as_ref() != Some(&surface) {
-            keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(surface), SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -584,8 +609,7 @@ impl State {
         }
         // Keep focus on an exclusive layer surface if there is one.
         if let Some(layer) = self.exclusive_layer_focus() {
-            let keyboard = self.hecate.seat.get_keyboard().unwrap();
-            keyboard.set_focus(self, Some(layer), SERIAL_COUNTER.next_serial());
+            self.set_keyboard_focus(Some(layer), SERIAL_COUNTER.next_serial());
             return;
         }
         let output = self
@@ -597,7 +621,8 @@ impl State {
         let top = output.and_then(|o| {
             let mru = self.hecate.wm.mru();
             let on_output = self.hecate.wm.windows_on_output(&o);
-            mru.into_iter().find(|w| on_output.contains(w))
+            mru.into_iter()
+                .find(|w| on_output.contains(w) && !client_is_dying(w.toplevel_surface().wl_surface()))
         });
         match top {
             Some(w) => self.focus_window(&w),
@@ -605,8 +630,7 @@ impl State {
                 if let Some(prev) = self.focused_window() {
                     prev.set_activated_state(false);
                 }
-                let keyboard = self.hecate.seat.get_keyboard().unwrap();
-                keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+                self.set_keyboard_focus(None, SERIAL_COUNTER.next_serial());
             }
         }
     }
@@ -629,6 +653,7 @@ impl State {
                 if let Some(l) = map.layers_on(layer).rev().find(|l| {
                     l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
                         && crate::utils::is_mapped(l.wl_surface())
+                        && !client_is_dying(l.wl_surface())
                 }) {
                     // With one per output (the greeter's lock screen), the keyboard stays on
                     // the one it's on rather than jumping to the first output's.
