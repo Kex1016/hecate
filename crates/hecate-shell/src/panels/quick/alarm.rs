@@ -169,13 +169,13 @@ impl Alarms {
         }
     }
 
-    pub fn view<'a>(&'a self, config: &'a Config, now: Ms) -> Element<'a, Message> {
+    pub fn view<'a>(&'a self, now: Ms) -> Element<'a, Message> {
         if !running() {
             return caption("Alarms are switched off.").ink(Ink::Muted).into();
         }
         match &self.form {
             Some(f) => form(f),
-            None => self.list(config, now),
+            None => self.list(now),
         }
     }
 
@@ -194,12 +194,13 @@ impl Alarms {
         })
     }
 
-    fn list<'a>(&'a self, config: &'a Config, now: Ms) -> Element<'a, Message> {
+    fn list<'a>(&'a self, now: Ms) -> Element<'a, Message> {
         let s = &self.state;
         let mut top = Column::new().spacing(8.);
-        if let Some(window) = self.ringing(config, now) {
-            top = top.push(window);
-        } else if let Some((at, label)) = next(s, now) {
+        // a ringing one is at the top of the panel
+        if s.ringing.is_empty()
+            && let Some((at, label)) = next(s, now)
+        {
             let l = crate::panels::widgets::time::Local::at(at);
             top = top.push(
                 row![

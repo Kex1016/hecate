@@ -311,6 +311,44 @@ fn the_ringing_window_stays_away_while_the_quick_panel_is_open() {
     assert_eq!(face::ringing_height(), 0);
     face::quick_panel(false);
     assert_eq!(target.surfaces(&ctx).len(), 1);
+
+    // over a fullscreen window the panel opens underneath, unseen: the alarm stays above
+    let mut ctx = Ctx::new(Default::default());
+    ctx.compositor = fullscreen_window();
+    let _ = target.event(&crate::core::panel::Event::Outputs, &ctx);
+    face::quick_panel(true);
+    assert_eq!(target.surfaces(&ctx).len(), 1);
+    face::quick_panel(false);
+}
+
+/// A compositor with a fullscreen window on the focused screen.
+fn fullscreen_window() -> crate::ipc::compositor::State {
+    use serde_json::json;
+    crate::ipc::compositor::State {
+        focused_output: Some("DP-1".into()),
+        workspaces: vec![
+            serde_json::from_value(json!({
+                "id": 1, "idx": 1, "name": null, "output": "DP-1", "is_urgent": false,
+                "is_active": true, "is_focused": true, "active_window_id": 1, "window_ids": [1],
+            }))
+            .unwrap(),
+        ],
+        windows: vec![
+            serde_json::from_value(json!({
+                "id": 1, "title": "t", "app_id": "game", "pid": null, "workspace_id": 1,
+                "is_focused": true, "is_floating": false, "is_urgent": false,
+                "layout": {
+                    "window_size": [1, 1], "tile_size": [0.0, 0.0], "pos_in_scrolling_layout": null,
+                    "tile_pos_in_workspace_view": null, "window_offset_in_tile": [0.0, 0.0],
+                },
+                "output": "DP-1", "geometry": { "x": 0, "y": 0, "width": 1, "height": 1 },
+                "stacking": 0, "is_maximized": false, "is_fullscreen": true, "is_minimized": false,
+                "always_on_top": false, "always_on_bottom": false, "omnipresent": false, "is_x11": false,
+            }))
+            .unwrap(),
+        ],
+        ..Default::default()
+    }
 }
 
 // ── sound ───────────────────────────────────────────────────────────────────────────────────
