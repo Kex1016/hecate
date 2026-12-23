@@ -9,6 +9,10 @@ trap 'rm -rf "$tmp"' EXIT
 export STATE=$tmp/state
 mkdir -p "$tmp/bin" "$STATE"
 
+real_timeout=$(command -v timeout)
+real_sleep=$(command -v sleep)
+export real_timeout real_sleep
+
 stub() {
     printf '#!%s\n%s\n' "$BASH" "$2" >"$tmp/bin/$1"
     chmod +x "$tmp/bin/$1"
@@ -23,6 +27,7 @@ case "$*" in
 *" stop "*) rm -f "$STATE/unit" "$STATE/steam" "$STATE/game" ;;
 esac'
     stub steam 'echo "steam $*" >>"$STATE/log"
+[ ! -e "$STATE/stuck" ] || exec "$real_sleep" 600
 [ "$1" != -shutdown ] || [ -e "$STATE/hung" ] || rm -f "$STATE/steam" "$STATE/unit"'
     stub pgrep 'case "$*" in
 *"-x steam"*) [ -e "$STATE/steam" ] ;;
@@ -31,6 +36,9 @@ esac'
     stub notify-send 'echo "notify $*" >>"$STATE/log"'
     stub systemd-run 'echo "systemd-run $*" >>"$STATE/log"'
     stub sleep ':'
+    # a second is enough here
+    stub timeout 'echo "timeout $*" >>"$STATE/log"
+exec "$real_timeout" -k 1 1 "${@:4}"'
 }
 export PATH=$tmp/bin:$PATH HECATE_STEAM_SHIMS=$dir/shims HECATE_STEAM_MANGOAPP=/none/mangoapp
 
@@ -45,7 +53,7 @@ session() {
     touch "$STATE/log"
     for f in "$@"; do touch "$STATE/$f"; done
 }
-run() { code=0; "$dir/hecate-steam" "$@" 2>"$STATE/err" || code=$?; }
+run() { code=0; "$real_timeout" 20 "$dir/hecate-steam" "$@" 2>"$STATE/err" || code=$?; }
 logged() { grep -qF -- "$1" "$STATE/log"; }
 
 session
@@ -74,6 +82,18 @@ session unit steam hung
 run --stop
 [ "$code" = 0 ] || fail "--stop with a hung Steam exits $code"
 logged "stop hecate-steam.service" || fail "a hung Steam was left running"
+
+# ... nor does the command that asks it
+session unit steam stuck
+run --stop
+[ "$code" = 0 ] || fail "--stop with a Steam that never answers exits $code"
+logged "timeout -k 5 30 steam -shutdown" || fail "asking Steam to quit has no time limit"
+logged "stop hecate-steam.service" || fail "a Steam that never answers was left running"
+
+# the same for desktop Steam, before the session starts
+session steam stuck
+run --output X --width 1280 --height 720 --refresh 60
+[ "$code" = 4 ] || fail "starting beside a Steam that never answers exits $code"
 
 # --force: asked first all the same
 session unit steam game hung

@@ -87,6 +87,10 @@ until_not() {
     ! "$@"
 }
 
+# Ask Steam to quit, for 30 s at most: beside a Steam that hangs, `steam -shutdown` may never
+# return, and Sunshine waits for `--stop` before it ends a stream.
+quit_steam() { timeout -k 5 30 steam -shutdown >/dev/null 2>&1 || true; }
+
 # App ids of games Steam has started (each runs under a `reaper SteamLaunch AppId=<n>`).
 running_games() {
     { pgrep -u "$(id -u)" -af 'reaper SteamLaunch AppId=' || true; } |
@@ -120,7 +124,7 @@ if [ "$stop" = 1 ]; then
     fi
     if steam_runs && command -v steam >/dev/null 2>&1; then
         say "asking Steam to quit"
-        steam -shutdown >/dev/null 2>&1 || true
+        quit_steam
         until_not session_up || say "Steam did not quit within 30 s; ending it"
     fi
     if session_up; then
@@ -158,7 +162,7 @@ if steam_runs; then
     if [ "$dry" = 1 ]; then
         say "would run: steam -shutdown"
     else
-        steam -shutdown >/dev/null 2>&1 || true
+        quit_steam
         until_not steam_runs || die 4 "desktop Steam did not shut down within 30 s"
     fi
 fi
