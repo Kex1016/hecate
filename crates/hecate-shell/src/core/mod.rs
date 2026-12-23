@@ -368,6 +368,8 @@ impl Shell {
                 Task::none()
             }
             Message::Ipc(ServerEvent::Request(incoming)) => self.ipc(incoming),
+            // Its question ends in `pump_portal`.
+            Message::Ipc(ServerEvent::HungUp) => Task::none(),
             Message::Panel(i, m) => match self.panels.get_mut(i) {
                 Some(p) if self.enabled[i] => {
                     self.touched.panel(i);
