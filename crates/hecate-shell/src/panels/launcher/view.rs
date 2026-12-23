@@ -166,7 +166,11 @@ fn prompt<'a>(l: &'a Launcher) -> Element<'a, Message> {
     }
     row![
         haiiro_iced::rich_role(Role::Nav, segs),
-        TextInput::new(l.text()).id(FIELD).big().on_input(Message::Input),
+        TextInput::new(l.text())
+            .id(FIELD)
+            .big()
+            .share_arrows(l.inputs.unfolded.is_some())
+            .on_input(Message::Input),
     ]
     .align_y(Alignment::Center)
     .into()

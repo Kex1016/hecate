@@ -68,6 +68,7 @@ impl State {
             is_x11: self.is_x11(w),
             focus_serial: d.focus_serial,
             border_tint: self.ipc_border_tint(w),
+            skip_taskbar: d.rules.skip_taskbar,
         }
     }
 

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use haiiro_iced::text::cells;
 use hecate_ipc::Workspace;
 
 use crate::config::Config;
@@ -12,7 +13,7 @@ use crate::ipc::compositor;
 use crate::panels::bar::fmt;
 use crate::panels::launcher::apps::App;
 
-/// A character of the bar's text, an icon's side and the room in and between entries, in px.
+/// A cell of the bar's text, an icon's side and the room in and between entries, in px.
 const CH: f32 = 8.;
 const ICON: f32 = 16.;
 pub const PAD: f32 = 8.;
@@ -186,7 +187,7 @@ pub fn entries(
 ) -> Vec<Entry> {
     let active = |w: &&Workspace| w.is_active && (w.output.is_none() || w.output.as_deref() == output);
     let shown = c.workspaces.iter().find(active).map(|w| w.id);
-    let mut windows: Vec<&hecate_ipc::Window> = c.windows.iter().collect();
+    let mut windows: Vec<&hecate_ipc::Window> = c.windows.iter().filter(|w| !w.skip_taskbar).collect();
     windows.sort_by_key(|w| w.id);
 
     let mut open: Vec<Entry> = Vec::new();
@@ -296,7 +297,7 @@ pub struct Fit {
     pub shown: Vec<usize>,
     /// Those behind `+N`.
     pub hidden: Vec<usize>,
-    /// How many characters the title of the app in use gets; 0 for none.
+    /// How many cells ([`cells`]) the title of the app in use gets; 0 for none.
     pub title: usize,
 }
 
@@ -324,7 +325,7 @@ pub fn fit(entries: &[Entry], unread: &[usize], title: bool, width: f32) -> Fit 
     let wanted = used
         .filter(|_| title)
         .and_then(|i| entries[i].in_use())
-        .map_or(0, |w| w.title.chars().count());
+        .map_or(0, |w| cells(&w.title));
     let least = wanted.min(TITLE_MIN);
     let mut shown: Vec<usize> = (0..entries.len()).collect();
     let mut hidden: Vec<usize> = Vec::new();
@@ -333,7 +334,7 @@ pub fn fit(entries: &[Entry], unread: &[usize], title: bool, width: f32) -> Fit 
         let more = if hidden == 0 { 0. } else { more_width(hidden) };
         width - shown.iter().map(icons).sum::<f32>() - more
     };
-    let words = |chars: usize| if chars == 0 { 0. } else { PAD + CH * chars as f32 };
+    let words = |cells: usize| if cells == 0 { 0. } else { PAD + CH * cells as f32 };
     while room(&shown, hidden.len()) < words(least) {
         let from_end = |open: bool| {
             shown
@@ -360,13 +361,15 @@ fn more_width(hidden: usize) -> f32 {
     12. + CH * (1 + hidden.to_string().len()) as f32
 }
 
-/// `title` in `chars` characters, ending in `...` where it is cut.
-pub fn cut(title: &str, chars: usize) -> String {
-    if title.chars().count() <= chars {
+/// `title` in `room` cells, ending in `...` where it is cut.
+pub fn cut(title: &str, room: usize) -> String {
+    if cells(title) <= room {
         return title.to_owned();
     }
-    let kept: String = title.chars().take(chars.saturating_sub(3)).collect();
-    format!("{}...", kept.trim_end())
+    let room = room.saturating_sub(3);
+    let fits = |end: &usize| cells(&title[..*end]) <= room;
+    let end = title.char_indices().map(|(i, _)| i).take_while(fits).last();
+    format!("{}...", title[..end.unwrap_or(0)].trim_end())
 }
 
 /// The list this bar shows with `cfg`.

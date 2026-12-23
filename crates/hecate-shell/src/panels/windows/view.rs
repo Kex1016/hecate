@@ -176,12 +176,11 @@ impl List {
         )
     }
 
-    /// An app's menu: its own actions, its pin, closing what is open.
-    pub fn menu<'a>(&self, e: &Entry) -> Element<'a, Message> {
-        let mut rows = Column::new();
-        for (label, start) in menu_actions(e) {
-            rows = rows.push(menu_row(label, Ink::Text, None, Msg::Start(e.key.clone(), start)));
-        }
+    /// An app's menu, at most `room` high: its own actions, its pin, closing what is open.
+    pub fn menu<'a>(&self, e: &Entry, room: f32) -> Element<'a, Message> {
+        let action = |(label, start)| menu_row(label, Ink::Text, None, Msg::Start(e.key.clone(), start));
+        let actions = menu_actions(e).into_iter().map(action).collect();
+        let mut rows = Column::new().push(scrolled(actions, menu_rows(e, room)));
         if e.app.is_some() {
             rows = rows.push(haiiro_iced::list::hr());
             let (words, mark) = if e.pinned {
@@ -221,11 +220,23 @@ const MENU_PAD: f32 = 4.;
 /// [`haiiro_iced::list::hr`]'s height.
 const RULE: f32 = 13.;
 
-/// The menu's height on the screen, without its shadow.
-pub fn menu_height(e: &Entry) -> f32 {
+/// The menu's height on a screen with `room` for it, without its shadow.
+pub fn menu_height(e: &Entry, room: f32) -> f32 {
+    menu_rows(e, room) as f32 * ROW + menu_rest(e)
+}
+
+/// How many of the menu's actions show at once in a menu at most `room` high. The others are a
+/// scroll away; the pin and "close" always show.
+fn menu_rows(e: &Entry, room: f32) -> usize {
+    let fit = ((room - menu_rest(e)) / ROW).floor().max(1.) as usize;
+    menu_actions(e).len().min(fit)
+}
+
+/// What the menu has besides the actions.
+fn menu_rest(e: &Entry) -> f32 {
     let app = if e.app.is_some() { RULE + ROW } else { 0. };
     let close = if e.windows.is_empty() { 0. } else { ROW };
-    menu_actions(e).len() as f32 * ROW + app + close + 2. * MENU_PAD
+    app + close + 2. * MENU_PAD
 }
 
 /// The menu's first rows and the action each runs (none: the app itself). An app that has no
@@ -290,19 +301,26 @@ fn window_row<'a>(w: &Win, label: String) -> Element<'a, Message> {
         .into()
 }
 
-fn listed<'a>(rows: Vec<Element<'a, Message>>, words: &'static str) -> Element<'a, Message> {
-    let many = rows.len() > ROWS;
+/// `rows`, scrolled when there are more than `most`.
+fn scrolled<'a>(rows: Vec<Element<'a, Message>>, most: usize) -> Element<'a, Message> {
+    let many = rows.len() > most;
     let list = Column::with_children(rows);
-    let list: Element<'a, Message> = if many {
+    if many {
         haiiro_iced::list::scroll(list.padding(Padding::default().right(12.)))
-            .height(ROWS as f32 * ROW)
+            .height(most as f32 * ROW)
             .into()
     } else {
         list.into()
-    };
-    column![list, text(Role::Caption, words).ink(Ink::InkMuted)]
-        .spacing(12)
-        .into()
+    }
+}
+
+fn listed<'a>(rows: Vec<Element<'a, Message>>, words: &'static str) -> Element<'a, Message> {
+    column![
+        scrolled(rows, ROWS),
+        text(Role::Caption, words).ink(Ink::InkMuted)
+    ]
+    .spacing(12)
+    .into()
 }
 
 /// A line for every window at the bottom of the entry: text for the one in use, hollow while

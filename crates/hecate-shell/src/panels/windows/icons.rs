@@ -31,14 +31,20 @@ pub fn load(app: Option<&App>, app_id: &str, dirs: &[PathBuf], own_colours: bool
     if let Some(art) = of_hecate(id) {
         return Some(draw(art));
     }
+    // an installed entry may name a file; an app id is whatever a window says it is
+    let file = app
+        .map(|a| PathBuf::from(&a.icon))
+        .filter(|f| f.is_absolute() && f.is_file());
     let name = app.map_or(app_id, |a| a.icon.as_str());
     let steam = app_id
         .strip_prefix("steam_app_")
         .map(|n| format!("steam_icon_{n}"));
-    [Some(name.to_owned()), steam]
+    let themed = [Some(name.to_owned()), steam]
         .into_iter()
         .flatten()
-        .filter_map(|name| find(&name, dirs))
+        .filter_map(|name| find(&name, dirs));
+    file.into_iter()
+        .chain(themed)
         .find_map(|file| read(&file))
         .map(|img| if own_colours { own(&img) } else { pressed(&img) })
         .or_else(|| of_kind(app?).map(draw))
@@ -92,12 +98,9 @@ fn draw(art: &Art) -> Pixels {
     }
 }
 
-/// The file of an icon: a path as it is, else the best size `hicolor` has, else `pixmaps`.
+/// The file of the icon with this name: the best size `hicolor` has, else `pixmaps`. Never a
+/// path: the name may be a window's own word.
 fn find(icon: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let path = Path::new(icon);
-    if path.is_absolute() {
-        return path.is_file().then(|| path.to_owned());
-    }
     if icon.is_empty() || icon.contains('/') {
         return None;
     }
