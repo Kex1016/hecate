@@ -808,10 +808,7 @@ async fn follows_network_manager() {
     bad.id = "Bad".into();
     h.send(Command::SaveProfile {
         profile: Box::new(bad),
-        secrets: Box::new(Secrets {
-            psk: Some("short".into()),
-            ..Secrets::default()
-        }),
+        secrets: Box::new(Secrets::with(|s| s.psk = Some("short".into()))),
         activate: false,
     });
     let s = h
@@ -914,10 +911,7 @@ async fn follows_network_manager() {
             autoconnect: true,
             ..Profile::default()
         }),
-        secrets: Box::new(Secrets {
-            eap_password: Some("hunter2".into()),
-            ..Secrets::default()
-        }),
+        secrets: Box::new(Secrets::with(|s| s.eap_password = Some("hunter2".into()))),
         activate: false,
     });
     assert!(
