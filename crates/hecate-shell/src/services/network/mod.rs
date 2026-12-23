@@ -103,14 +103,14 @@ pub enum Command {
     /// password, for a secured network).
     Connect {
         ssid: String,
-        password: Option<String>,
+        password: Option<haiiro_iced::Typed>,
     },
     /// Take the wifi connection down.
     Disconnect,
     /// Store a new password in the saved profile and connect again.
     ChangePassword {
         ssid: String,
-        password: String,
+        password: haiiro_iced::Typed,
     },
     /// The password prompt was dismissed.
     CancelPassword,

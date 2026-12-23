@@ -141,8 +141,6 @@ pub enum Then {
 pub enum Message {
     Nop,
     Key(Key, keyboard::Modifiers, bool),
-    /// Tab and Shift+Tab walk the chips, sliders and buttons.
-    Focus(haiiro_iced::focus::Step),
     Close,
     Closed,
     Notes(Arc<notifications::State>),
@@ -171,7 +169,7 @@ pub enum Message {
     Rescan,
     Settings(&'static str),
     WifiTap(String),
-    WifiPassword(String),
+    WifiPassword(haiiro_iced::Typed),
     WifiSubmit,
     BtTap(String),
     BtForget(String),
@@ -244,7 +242,7 @@ pub struct Quick {
     pub(crate) cal: (i32, u32),
     pub(crate) now: Now,
     pub(crate) now_ms: i64,
-    pub(crate) wifi_password: String,
+    pub(crate) wifi_password: haiiro_iced::Typed,
     pub(crate) drag: Option<(Knob, f32)>,
     pub(crate) user: String,
     pub(crate) host: String,
@@ -284,7 +282,7 @@ impl Default for Quick {
             cal: (now.year, now.month),
             now,
             now_ms: support::now_ms(),
-            wifi_password: String::new(),
+            wifi_password: Default::default(),
             drag: None,
             user: String::new(),
             host: String::new(),
@@ -639,16 +637,16 @@ impl Panel for Quick {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        if pp::on(ctx) {
-            return pad::view(self, ctx);
-        }
-        view::view(self, ctx)
+        haiiro_iced::focus::walk(if pp::on(ctx) {
+            pad::view(self, ctx)
+        } else {
+            view::view(self, ctx)
+        })
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Nop => {}
-            Message::Focus(step) => return haiiro_iced::focus::apply(step),
             Message::Key(key, modifiers, captured) => return self.key(key, modifiers, captured, ctx),
             Message::Close => return self.set_open(false, ctx),
             Message::Closed => {
@@ -1024,10 +1022,7 @@ impl Panel for Quick {
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.mapped && self.open {
-            Subscription::batch([
-                event::listen_with(keys),
-                haiiro_iced::focus::listen().map(Message::Focus),
-            ])
+            event::listen_with(keys)
         } else {
             Subscription::none()
         }

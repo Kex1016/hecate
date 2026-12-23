@@ -46,9 +46,10 @@ keymap = [
     { on = "g", run = "gallery", desc = "The folder as a grid" },
     { on = "s", run = "slideshow", desc = "Start or stop the slideshow" },
 
-    { on = "y", run = "copy path", desc = "Copy the path" },
+    { on = "y", run = "yank", desc = "Yank the file (copy)" },
+    { on = [ "c", "c" ], run = "copy path", desc = "Copy the path" },
     { on = "d", run = "remove", desc = "Move it to the trash" },
-    { on = "o", run = "open --interactive", desc = "Open with..." },
+    { on = "O", run = "open --interactive", desc = "Open with..." },
     { on = "e", run = "reveal", desc = "Show it in the file manager" },
 ]
 
@@ -96,9 +97,10 @@ keymap = [
     { on = "i", run = "info", desc = "Show or hide the side pane" },
     { on = "f", run = "fullscreen", desc = "Fullscreen" },
     { on = "g", run = "gallery", desc = "The folder as a grid" },
-    { on = "y", run = "copy path", desc = "Copy the path" },
+    { on = "y", run = "yank", desc = "Yank the file (copy)" },
+    { on = [ "c", "c" ], run = "copy path", desc = "Copy the path" },
     { on = "d", run = "remove", desc = "Move it to the trash" },
-    { on = "o", run = "open --interactive", desc = "Open with..." },
+    { on = "O", run = "open --interactive", desc = "Open with..." },
     { on = "e", run = "reveal", desc = "Show it in the file manager" },
 ]
 
@@ -123,6 +125,7 @@ keymap = [
     { on = "G", run = "arrow bot", desc = "Go to the bottom" },
 
     { on = "<Enter>", run = "open", desc = "Open it" },
+    { on = "o", run = "open", desc = "Open it" },
     { on = "g", run = "gallery", desc = "Back to the picture" },
     { on = "<Space>", run = [ "toggle", "arrow 1" ], desc = "Select it, then move on" },
     { on = "<C-a>", run = "toggle_all --state=on", desc = "Select everything shown" },
@@ -136,10 +139,11 @@ keymap = [
     { on = "i", run = "info", desc = "Show or hide the facts" },
     { on = "f", run = "fullscreen", desc = "Fullscreen" },
 
-    { on = "y", run = "copy path", desc = "Copy the paths" },
+    { on = "y", run = "yank", desc = "Yank the files (copy)" },
+    { on = [ "c", "c" ], run = "copy path", desc = "Copy the paths" },
     { on = "d", run = "remove", desc = "Move them to the trash" },
     { on = "r", run = "rename", desc = "Rename it" },
-    { on = "o", run = "open --interactive", desc = "Open with..." },
+    { on = "O", run = "open --interactive", desc = "Open with..." },
     { on = "e", run = "reveal", desc = "Show it in the file manager" },
 ]
 

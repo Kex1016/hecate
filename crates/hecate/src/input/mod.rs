@@ -1,7 +1,11 @@
 //! Input handling: keyboard binds, pointer focus, mouse binds.
 
+pub mod a11y;
+pub mod corners;
 pub mod gestures;
 pub mod grabs;
+pub mod keyboard;
+pub mod menu;
 pub mod pointer_lock;
 pub mod shortcuts;
 pub mod tablet;
@@ -17,14 +21,16 @@ use smithay::backend::input::{
     TabletToolButtonEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
 };
 use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
-use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::keyboard::FilterResult;
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
+use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 use smithay::wayland::shell::wlr_layer::Layer;
 
-use crate::config::action::{Action, LayoutRef};
+use crate::config::action::Action;
 use crate::config::binds::{BindValue, MouseContext};
 use crate::config::keys::{Modifiers, Trigger};
 use crate::state::State;
@@ -116,6 +122,13 @@ pub struct PointContents {
     pub on_border: bool,
 }
 
+/// The last press a client was given: a key, a button, a finger or the pen's tip.
+#[derive(Debug, Clone)]
+pub struct LastPress {
+    pub client: ClientId,
+    pub serial: Serial,
+}
+
 /// What a key event resolved to inside the keyboard filter.
 enum KeyResult {
     Bind(BindValue, bool),
@@ -127,6 +140,8 @@ enum KeyResult {
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
     /// A press that drives the open Alt+Tab switcher.
     AltTab(crate::alttab::Key),
+    /// A press while the snap picker has the keyboard.
+    Snap(smithay::input::keyboard::Keysym, Modifiers),
     /// A press of a client's shortcut (index into the registered list).
     ShortcutDown(usize),
     /// The release of a key whose press was a client's shortcut.
@@ -136,6 +151,15 @@ enum KeyResult {
 }
 
 impl State {
+    /// A press goes to `surface` with `serial`: from now on that is the user's latest word, and
+    /// any press before it (another client's, or this one's own) is stale.
+    pub(super) fn note_press(&mut self, surface: Option<&WlSurface>, serial: Serial) {
+        self.hecate.last_press = surface.and_then(|s| s.client()).map(|c| LastPress {
+            client: c.id(),
+            serial,
+        });
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         self.hecate.idle_notifier_state.notify_activity(&self.hecate.seat);
         if let Some(origin) = self.classify_wake_input(&event) {
@@ -313,7 +337,10 @@ impl State {
     }
 
     fn on_keyboard<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
-        self.handle_key(event.key_code(), event.state(), Event::time(&event));
+        let (code, state, time) = (event.key_code(), event.state(), Event::time(&event));
+        if !self.a11y_key(code, state, time) {
+            self.handle_key(code, state, time);
+        }
     }
 
     /// A key press or release, from any input backend.
@@ -323,6 +350,8 @@ impl State {
         state: KeyState,
         time: smithay::backend::input::InputTime,
     ) {
+        // The focus may have moved since the last turn of the event loop.
+        self.sync_layout();
         let serial = SERIAL_COUNTER.next_serial();
         let pressed = state == KeyState::Pressed;
         let raw_code = keycode.raw();
@@ -365,6 +394,7 @@ impl State {
         // prompt is that prompt's alone, even before the overview has closed for it.
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
         let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
+        let snap_picker = self.hecate.snap_layouts.picking && !locked && !self.keyboard_on_exclusive_layer();
         // Client shortcuts: only while nothing private, modal or inhibiting has the keys.
         let shortcuts = self.hecate.ipc.as_ref().map(|s| &s.shortcuts);
         let shortcut_held = !pressed && shortcuts.is_some_and(|s| s.is_held(raw_code));
@@ -372,6 +402,7 @@ impl State {
             && !private
             && !overview
             && !alt_tab
+            && !snap_picker
             && keybinds_enabled
             && !inhibited
             && shortcuts.is_some_and(|s| !s.is_empty());
@@ -482,6 +513,10 @@ impl State {
                 return FilterResult::Intercept(KeyResult::AltTab(k));
             }
 
+            if snap_picker && !is_modifier_key {
+                return FilterResult::Intercept(KeyResult::Snap(handle.modified_sym(), modifiers));
+            }
+
             for b in &binds {
                 if b.combo.trigger != Trigger::Keysym(sym) {
                     continue;
@@ -547,6 +582,9 @@ impl State {
             }
             FilterResult::Forward => {
                 self.send_pending_modifiers(serial);
+                if pressed {
+                    self.note_press(keyboard.current_focus().as_ref(), serial);
+                }
                 keyboard.input_forward(self, keycode, state, serial, time, mods_changed);
                 None
             }
@@ -590,6 +628,7 @@ impl State {
                         let kb = self.hecate.seat.get_keyboard().unwrap();
                         // Not pending: this key's own modifier change goes with it.
                         self.hecate.mods_changed_pending = false;
+                        self.note_press(kb.current_focus().as_ref(), serial);
                         kb.input_forward(self, keycode, state, serial, time, mods_changed);
                         self.hecate.suppressed_keys.retain(|k| *k != raw_code);
                         // Its release goes to the client too, so remember the release action
@@ -618,6 +657,11 @@ impl State {
                 // Its release is swallowed too.
                 self.hecate.suppressed_keys.push(raw_code);
                 self.alt_tab_key(k);
+            }
+            Some(KeyResult::Snap(key, modifiers)) => {
+                // Its release is swallowed too.
+                self.hecate.suppressed_keys.push(raw_code);
+                self.snap_key(key, modifiers);
             }
             Some(KeyResult::ShortcutDown(idx)) => {
                 self.hecate.pending_mod_tap = None;
@@ -816,6 +860,7 @@ impl State {
         if self.hecate.overview.open {
             let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
+            self.pointer_in_corner(new_pos, delta);
             return;
         }
 
@@ -886,7 +931,22 @@ impl State {
         pointer.frame(self);
         self.maybe_activate_constraint();
         self.update_focused_output_from_pointer();
+        self.pointer_in_corner(new_pos, delta);
         self.hecate.queue_redraw_all();
+    }
+
+    /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
+    fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
+        let pointer = self.hecate.seat.get_pointer().unwrap();
+        if !self.hecate.wm.is_locked()
+            && !pointer.is_grabbed()
+            // The overview drags without a grab, and an absolute device moves on inside a
+            // pointer lock.
+            && self.hecate.overview.drag.is_none()
+            && !self.pointer_constraint_active()
+        {
+            self.corner_motion(at, push);
+        }
     }
 
     /// The output an absolute pointer covers. A virtual one (Sunshine's `… (Absolute)` mouse,
@@ -923,7 +983,9 @@ impl State {
         };
         let geo = Wm::output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
+        let push = pos - self.hecate.pointer_location;
         if self.overview_motion(pos) {
+            self.pointer_in_corner(pos, push);
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -942,6 +1004,7 @@ impl State {
         );
         pointer.frame(self);
         self.update_focused_output_from_pointer();
+        self.pointer_in_corner(pos, push);
         self.hecate.queue_redraw_all();
     }
 
@@ -1043,10 +1106,11 @@ impl State {
             return;
         }
 
-        // A click in a window whose lock was released hands the lock back.
+        // A click in a window whose lock was released hands the lock back, and does only that.
+        let mut retakes_lock = false;
         if state == ButtonState::Pressed && self.hecate.pointer_lock_released.is_some() {
             let under = self.contents_under(pointer.current_location());
-            self.rearm_pointer_lock(under.surface.as_ref().map(|(s, _)| s));
+            retakes_lock = self.rearm_pointer_lock(under.surface.as_ref().map(|(s, _)| s));
         }
 
         if state == ButtonState::Pressed && self.hecate.focus_grab_state.is_active() {
@@ -1105,6 +1169,17 @@ impl State {
                 }
                 return;
             }
+
+            // A right click on the frame with nothing bound to it asks for the window's menu.
+            if button == crate::config::keys::BTN_RIGHT
+                && under.on_border
+                && !self.hecate.wm.is_locked()
+                && let Some(window) = &under.window
+                && self.open_window_menu(window, pos)
+            {
+                self.hecate.swallowed_buttons.push(button);
+                return;
+            }
         }
 
         if state == ButtonState::Released && self.hecate.suppressed_buttons.contains(&button) {
@@ -1123,6 +1198,19 @@ impl State {
             return;
         }
 
+        if retakes_lock {
+            self.hecate.swallowed_buttons.push(button);
+            return;
+        }
+        if state == ButtonState::Released
+            && let Some(i) = self.hecate.swallowed_buttons.iter().position(|b| *b == button)
+        {
+            self.hecate.swallowed_buttons.remove(i);
+            return;
+        }
+        if state == ButtonState::Pressed {
+            self.note_press(pointer.current_focus().as_ref(), serial);
+        }
         pointer.button(
             self,
             &ButtonEvent {
@@ -1146,6 +1234,18 @@ impl State {
         if let Some(s) = target {
             self.set_keyboard_focus(Some(s), SERIAL_COUNTER.next_serial());
         }
+    }
+
+    /// How much further than it says `device` scrolls (`scroll_factor` in its settings).
+    fn scroll_factor<D: Device>(&self, device: &D, source: AxisSource) -> f64 {
+        let kind = crate::config::DeviceKind {
+            // Only touchpads scroll with fingers.
+            touchpad: source == AxisSource::Finger,
+            pointer: true,
+            ..Default::default()
+        };
+        let settings = self.hecate.config.input_for(&device.name(), kind);
+        settings.scroll_factor.unwrap_or(1.)
     }
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
@@ -1187,17 +1287,18 @@ impl State {
             }
         }
 
+        let factor = self.scroll_factor(&event.device(), source);
         let mut frame = AxisFrame::new(event.time()).source(source);
         if h != 0. {
-            frame = frame.value(Axis::Horizontal, h);
+            frame = frame.value(Axis::Horizontal, h * factor);
             if let Some(d) = event.amount_v120(Axis::Horizontal) {
-                frame = frame.v120(Axis::Horizontal, d as i32);
+                frame = frame.v120(Axis::Horizontal, (d * factor).round() as i32);
             }
         }
         if v != 0. {
-            frame = frame.value(Axis::Vertical, v);
+            frame = frame.value(Axis::Vertical, v * factor);
             if let Some(d) = event.amount_v120(Axis::Vertical) {
-                frame = frame.v120(Axis::Vertical, d as i32);
+                frame = frame.v120(Axis::Vertical, (d * factor).round() as i32);
             }
         }
         if source == AxisSource::Finger {
@@ -1211,44 +1312,6 @@ impl State {
         let pointer = self.hecate.seat.get_pointer().unwrap();
         pointer.axis(self, frame);
         pointer.frame(self);
-    }
-
-    pub fn apply_keyboard_config(&mut self) {
-        let kb = self.hecate.config.keyboard.clone();
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        let xkb = XkbConfig {
-            rules: &kb.rules,
-            model: &kb.model,
-            layout: &kb.layout,
-            variant: &kb.variant,
-            options: if kb.options.is_empty() {
-                None
-            } else {
-                Some(kb.options.clone())
-            },
-        };
-        if let Err(err) = keyboard.set_xkb_config(self, xkb) {
-            tracing::warn!("error applying keymap: {err:?}");
-        }
-        keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
-    }
-
-    pub fn switch_layout(&mut self, r: LayoutRef) {
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        keyboard.with_xkb_state(self, |mut ctx| match &r {
-            LayoutRef::Named(n) if n == "next" => ctx.cycle_next_layout(),
-            LayoutRef::Named(n) if n == "prev" => ctx.cycle_prev_layout(),
-            LayoutRef::Index(i) => ctx.set_layout(smithay::input::keyboard::Layout(*i)),
-            LayoutRef::Named(name) => {
-                let found = {
-                    let xkb = ctx.xkb().lock().unwrap();
-                    xkb.layouts().find(|l| xkb.layout_name(*l) == name)
-                };
-                if let Some(l) = found {
-                    ctx.set_layout(l);
-                }
-            }
-        });
     }
 
     /// Focused toplevel's surface or any keyboard focus.

@@ -56,7 +56,6 @@ struct Gallery {
 
 #[derive(Debug, Clone)]
 enum Message {
-    Focus(focus::Step),
     Page(usize),
     Wifi(bool),
     Dnd(bool),
@@ -121,7 +120,6 @@ impl Gallery {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Focus(step) => return focus::apply(step),
             Message::Page(p) => self.page = p.min(PAGES.len() - 1),
             Message::Wifi(v) => self.wifi = v,
             Message::Dnd(v) => self.dnd = v,
@@ -183,6 +181,10 @@ impl Gallery {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        focus::walk(self.page())
+    }
+
+    fn page(&self) -> Element<'_, Message> {
         let page = match PAGES[self.page] {
             "type" => self.type_page(),
             "controls" => self.controls(),
@@ -202,7 +204,6 @@ impl Gallery {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            focus::listen().map(Message::Focus),
             keyboard::listen().filter_map(|e| match e {
                 keyboard::Event::KeyPressed {
                     key: Key::Named(n), ..
@@ -485,6 +486,17 @@ impl Gallery {
             .gap(8.)
             .label("setup: ~/account")
             .width(600)
+            .push(label("the big prompt"))
+            .push(row![
+                rich_role(
+                    Role::Nav,
+                    [seg("@ ", Ink::Love), seg("~ ", Ink::Foam), seg("» ", Ink::Rose)],
+                ),
+                TextInput::new(&self.search)
+                    .big()
+                    .id("big")
+                    .on_input(Message::Search),
+            ])
             .push(label("prompt fields"))
             .push(
                 TextInput::new(&self.user)

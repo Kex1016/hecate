@@ -375,10 +375,11 @@ async fn wait(h: &Handle<Clipboard>, f: impl Fn(&State) -> bool) -> Arc<State> {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::await_holding_lock)]
 async fn keeps_the_history() {
+    // the bus first: starting it takes ENV_LOCK itself
+    let Some(bus) = testing::bus() else { return };
     let _env = crate::services::claude::ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Some(bus) = testing::bus() else { return };
     if !bus.compositor {
         eprintln!("no HECATE_TEST_COMPOSITOR: skipping the clipboard service test");
         return;
