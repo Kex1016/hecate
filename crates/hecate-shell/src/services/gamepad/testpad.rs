@@ -244,6 +244,11 @@ impl TestPad {
     }
 }
 
+/// The shell's own rumble on one pad: returns when it is over.
+pub fn rumble(node: &Path, ms: u16) -> io::Result<()> {
+    super::pads::rumble(node, ms)
+}
+
 /// The stand-in game: open `nodes` (kept open across exec), put `app_id` in the environment
 /// as Steam does (`SteamAppId`), and become `command`. Returns only on failure.
 pub fn hold_and_exec(nodes: &[PathBuf], app_id: Option<&str>, command: &[String]) -> io::Error {

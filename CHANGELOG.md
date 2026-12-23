@@ -37,6 +37,8 @@
 - Changing `workspaces.scope` keeps every window on its screen and minimized ones minimized. With
   `per_output` workspaces a screen that comes back shows the workspace it showed, and windows sent to
   another screen fit it and keep their spot.
+- A window goes back to its half of the screen after full screen if it was snapped, and to its own size
+  if it was unmaximized while full screen.
 - A notification that updates its progress no longer counts as unread again, and pictures of
   notifications that are gone are deleted.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share

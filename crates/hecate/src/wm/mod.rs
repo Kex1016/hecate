@@ -917,7 +917,8 @@ impl Wm {
     }
 
     /// Move a window to another workspace. In per_output scope, the window also moves to that
-    /// workspace's output (keeping its relative position).
+    /// workspace's output (keeping its relative position), but not to its size: that is
+    /// `State::send_to_workspace`.
     /// A workspace that doesn't exist (any more) changes nothing.
     pub fn move_window_to_workspace(&mut self, window: &Window, ws_id: u64) {
         if self.workspace(ws_id).is_none() {
