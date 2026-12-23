@@ -1,0 +1,8 @@
+[package]
+name = "e-hayro"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+common = { path = "../common" }
+hayro = "=0.10.0"

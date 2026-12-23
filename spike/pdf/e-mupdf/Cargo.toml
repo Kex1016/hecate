@@ -1,0 +1,9 @@
+[package]
+name = "e-mupdf"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+common = { path = "../common" }
+# What Lectern would switch on: PDF, EPUB, comics and pictures. No JavaScript, no OCR.
+mupdf = { version = "=0.8.0", default-features = false, features = ["base14-fonts", "epub", "html", "cbz", "img", "system-fonts"] }

@@ -1,0 +1,10 @@
+[package]
+name = "e-poppler"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+common = { path = "../common" }
+poppler-rs = "=0.26.0"
+cairo-rs = "0.22"
+glib = "0.22"

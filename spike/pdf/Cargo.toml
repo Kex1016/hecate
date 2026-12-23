@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["common", "e-hayro", "e-mupdf", "e-pdfium", "e-poppler"]
+
+[profile.release]
+debug = false
+strip = true
+lto = "thin"

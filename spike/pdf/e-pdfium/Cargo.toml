@@ -1,0 +1,8 @@
+[package]
+name = "e-pdfium"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+common = { path = "../common" }
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_7881", "thread_safe"] }
