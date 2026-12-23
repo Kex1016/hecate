@@ -480,6 +480,10 @@ fn a_stall_does_not_double_a_letter() {
     assert_eq!(lock.auth.typed.chars(), 1);
     let _ = lock.update(press(e(), Some("e")), &ctx);
     assert_eq!(lock.auth.typed.chars(), 2, "pressed again");
+    // the release went to another surface
+    let _ = lock.update(Message::KeyboardMoved, &ctx);
+    let _ = lock.update(press(e(), Some("e")), &ctx);
+    assert_eq!(lock.auth.typed.chars(), 3, "a lost release costs no letter");
 }
 
 #[test]

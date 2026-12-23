@@ -18,26 +18,57 @@ use iced::{Event, keyboard, window};
 const FORGET: Duration = Duration::from_secs(5);
 
 /// The keys that are down.
-#[derive(Default)]
-pub struct Held(HashMap<Physical, Instant>);
+pub struct Held {
+    down: HashMap<Physical, Instant>,
+    /// When a key that isn't let go is forgotten. Never: only a release or [`Held::clear`] ends it.
+    forget: Option<Duration>,
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            down: HashMap::new(),
+            forget: Some(FORGET),
+        }
+    }
+}
 
 /// Says how many, not which: they may be a password's.
 impl std::fmt::Debug for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Held({})", self.0.len())
+        write!(f, "Held({})", self.down.len())
     }
 }
 
 impl Held {
+    /// Time doesn't end a hold, however long a stall lasts. For a panel that hears of the keyboard
+    /// coming and going, and calls [`Held::clear`] then.
+    pub fn until_released() -> Self {
+        Self {
+            down: HashMap::new(),
+            forget: None,
+        }
+    }
+
+    fn holds(&self, since: Instant) -> bool {
+        self.forget.is_none_or(|f| since.elapsed() < f)
+    }
+
+    /// The keyboard went to another window or came back. The toolkit has stopped repeating, and the
+    /// releases went elsewhere.
+    pub fn clear(&mut self) {
+        self.down.clear();
+    }
+
     /// A key went down: is it a new press, not a held key repeating?
     pub fn press(&mut self, key: &Physical, repeat: bool) -> bool {
-        let last = self.0.insert(*key, Instant::now());
-        !repeat && !last.is_some_and(|t| t.elapsed() < FORGET)
+        let last = self.down.insert(*key, Instant::now());
+        !repeat && !last.is_some_and(|t| self.holds(t))
     }
 
     /// A key went up.
     pub fn release(&mut self, key: &Physical) {
-        self.0.remove(key);
+        self.down.remove(key);
     }
 
     /// Is a key down that presses a focused button? The press that starts the hold reaches the
@@ -45,11 +76,7 @@ impl Held {
     pub fn presses_buttons(&self) -> bool {
         [Code::Enter, Code::NumpadEnter, Code::Space]
             .into_iter()
-            .any(|k| {
-                self.0
-                    .get(&Physical::Code(k))
-                    .is_some_and(|t| t.elapsed() < FORGET)
-            })
+            .any(|k| self.down.get(&Physical::Code(k)).is_some_and(|t| self.holds(*t)))
     }
 }
 
@@ -60,9 +87,16 @@ thread_local! {
 }
 
 /// Whether a widget's key was pressed anew, and isn't the repeat of a held one. A panel whose own
-/// key opens a field asks too, or a held key goes on to type in that field.
+/// key opens a field asks too, or a held key goes on to type in that field. It must pass on the
+/// release with [`released`]: its messages come after the widgets have seen a whole batch of events,
+/// so a quick tap is let go here before the panel marks it as down.
 pub fn fresh(key: &Physical, repeat: bool) -> bool {
     DOWN.with_borrow_mut(|d| d.press(key, repeat))
+}
+
+/// A panel that asked [`fresh`] saw the key let go.
+pub fn released(key: &Physical) {
+    DOWN.with_borrow_mut(|d| d.release(key));
 }
 
 /// Every widget that asks [`fresh`], or that keeps events from its content, hands its events here
@@ -72,7 +106,7 @@ pub(crate) fn watch(event: &Event) {
         // The toolkit stops repeating when the keyboard goes to another window, and the release goes
         // there too.
         Event::Window(window::Event::Focused | window::Event::Unfocused) => {
-            DOWN.with_borrow_mut(|d| d.0.clear());
+            DOWN.with_borrow_mut(|d| d.clear());
         }
         Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
             DOWN.with_borrow_mut(|d| d.release(physical_key));
@@ -173,8 +207,15 @@ mod tests {
         assert!(held.press(&ENTER, false));
         assert!(!held.press(&ENTER, false));
         assert!(held.presses_buttons());
-        *held.0.get_mut(&ENTER).unwrap() -= FORGET;
+        *held.down.get_mut(&ENTER).unwrap() -= FORGET;
         assert!(!held.presses_buttons());
+        assert!(held.press(&ENTER, false));
+
+        let mut held = Held::until_released();
+        assert!(held.press(&ENTER, false));
+        *held.down.get_mut(&ENTER).unwrap() -= FORGET * 10;
+        assert!(!held.press(&ENTER, false), "a stall, however long");
+        held.clear();
         assert!(held.press(&ENTER, false));
     }
 
@@ -187,7 +228,7 @@ mod tests {
             if secret { t.secret() } else { t }
         };
         let sent = |secret, value: &str, events: &[Event]| {
-            DOWN.with_borrow_mut(|d| d.0.clear());
+            DOWN.with_borrow_mut(|d| d.clear());
             let mut ui = Ui::new(field(secret, value));
             ui.focus("f");
             let last = ui.send(events).pop();
@@ -209,7 +250,7 @@ mod tests {
         );
         assert_eq!(sent(false, "", &[typed('s'), typed('s')]), "ss");
         // a key that opened the field, still held
-        DOWN.with_borrow_mut(|d| d.0.clear());
+        DOWN.with_borrow_mut(|d| d.clear());
         let w = typed('w');
         let Event::Keyboard(keyboard::Event::KeyPressed { physical_key, .. }) = &w else {
             unreachable!()
@@ -218,6 +259,9 @@ mod tests {
         let mut ui = Ui::new(field(true, ""));
         ui.focus("f");
         assert_eq!(ui.send(std::slice::from_ref(&w)), vec![]);
+        // a quick tap: the widgets saw the release before the panel asked, and the panel's comes after
+        released(physical_key);
+        assert_eq!(ui.send(std::slice::from_ref(&w)), vec![Msg::Typed("w".into())]);
         let back = || named(Named::Backspace);
         assert_eq!(sent(true, "abcd", &[back(), back()]), "ab");
     }

@@ -19,7 +19,7 @@ use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::key::Physical;
 use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack};
-use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
 
 use super::Message;
 use super::auth::Target;
@@ -452,6 +452,9 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Window(window::Event::Focused | window::Event::Unfocused) = event {
+            shell.publish(Message::KeyboardMoved);
+        }
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
