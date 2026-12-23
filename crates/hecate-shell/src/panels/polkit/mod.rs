@@ -13,25 +13,57 @@ use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput, hint};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{column, container, row, stack};
 use iced::{Element, Length, Subscription, Task, event};
+use zeroize::Zeroizing;
 
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::panels::common;
+use crate::panels::lock::secret::Secret;
 use crate::services::Handle;
 use crate::services::polkit::{Command, Polkit as Agent, Request, State};
 use haiiro_iced::tokens::BAR_HEIGHT;
 
 pub const FIELD: &str = "polkit-field";
 
-#[derive(Debug, Clone)]
+/// What the field holds after a keystroke: zeroed when dropped, never printed.
+#[derive(Clone)]
+pub struct Typed(Zeroizing<String>);
+
+impl From<String> for Typed {
+    fn from(text: String) -> Typed {
+        Typed(Zeroizing::new(text))
+    }
+}
+
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Typed(..)")
+    }
+}
+
+#[derive(Clone)]
 pub enum Message {
     State(Arc<State>),
-    Input(String),
+    Input(Typed),
     Allow,
     Deny,
     Key(Key, Modifiers, bool),
     Closed,
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Message::State(s) => f.debug_tuple("State").field(s).finish(),
+            Message::Input(t) => f.debug_tuple("Input").field(t).finish(),
+            Message::Allow => f.write_str("Allow"),
+            Message::Deny => f.write_str("Deny"),
+            // A key may be a letter of the password.
+            Message::Key(_, m, captured) => write!(f, "Key(…, {m:?}, {captured})"),
+            Message::Closed => f.write_str("Closed"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -40,7 +72,7 @@ pub struct Polkit {
     /// The request being drawn; kept while the window pixelates out.
     shown: Option<Request>,
     mapped: bool,
-    pub typed: String,
+    pub typed: Secret,
     /// The last answer was refused, until the next keystroke.
     pub refused: bool,
 }
@@ -54,7 +86,11 @@ impl Polkit {
         match message {
             Message::State(s) => self.set_state(s),
             Message::Input(t) => {
-                self.typed = t;
+                // Longer than a password gets: the field stays as it was.
+                let mut typed = Secret::new();
+                if typed.push_str(&t.0) {
+                    self.typed = typed;
+                }
                 self.refused = false;
                 Task::none()
             }
@@ -124,7 +160,7 @@ impl Polkit {
             return Task::none();
         }
         self.refused = false;
-        let answer = std::mem::take(&mut self.typed);
+        let answer = self.typed.take();
         Handle::<Agent>::get().send(Command::Submit(answer));
         Task::none()
     }
@@ -269,12 +305,12 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     if !req.action_id.is_empty() {
         body = body.push(haiiro_iced::label(req.action_id.as_str()).ink(Ink::Muted));
     }
-    let mut field = TextInput::new(&p.typed)
+    let mut field = TextInput::new(p.typed.as_str())
         .id(FIELD)
         .prompt(user, prompt_label(req))
         .disabled(!ready)
         .bad(p.refused)
-        .on_input(Message::Input)
+        .on_input(|t| Message::Input(t.into()))
         .on_submit(Message::Allow);
     if !req.prompt.as_ref().is_some_and(|pr| pr.echo) {
         field = field.secret();
@@ -356,7 +392,7 @@ mod tests {
         assert!(p.surfaces(&ctx()).is_empty());
         let _ = p.update(state(Some(request(1, true, 0))), &ctx());
         assert_eq!(p.surfaces(&ctx()).len(), 1);
-        let _ = p.update(Message::Input("hunter2".into()), &ctx());
+        let _ = p.update(typed("hunter2"), &ctx());
         let _ = p.update(state(None), &ctx());
         // still drawn while it pixelates out
         assert_eq!(p.surfaces(&ctx()).len(), 1);
@@ -371,11 +407,33 @@ mod tests {
         let _ = p.update(state(Some(request(1, false, 0))), &ctx());
         let _ = p.update(state(Some(request(1, true, 1))), &ctx());
         assert!(p.refused);
-        let _ = p.update(Message::Input("x".into()), &ctx());
+        let _ = p.update(typed("x"), &ctx());
         assert!(!p.refused);
         // a new request starts clean
         let _ = p.update(state(Some(request(2, true, 0))), &ctx());
         assert!(!p.refused && p.typed.is_empty());
+    }
+
+    fn typed(text: &str) -> Message {
+        Message::Input(text.to_owned().into())
+    }
+
+    #[test]
+    fn what_was_typed_is_never_printed_and_never_moves() {
+        let shown = format!("{:?}", typed("hunter2"));
+        assert!(!shown.contains("hunter2"), "{shown}");
+        let key = Message::Key(Key::Character("h".into()), Modifiers::empty(), false);
+        assert!(!format!("{key:?}").contains("\"h\""), "{key:?}");
+        let mut p = Polkit::default();
+        let _ = p.update(state(Some(request(1, true, 0))), &ctx());
+        let _ = p.update(typed("hunter2"), &ctx());
+        assert_eq!(p.typed.as_str(), "hunter2");
+        // the type that holds it is the lock's: one buffer, zeroed when cleared or dropped
+        assert_eq!(format!("{:?}", p.typed), "Secret(..)");
+        let _ = p.update(typed(&"x".repeat(4096)), &ctx());
+        assert_eq!(p.typed.as_str(), "hunter2", "past the buffer, nothing changes");
+        // answered: the pad, blocked for the whole process, is free again
+        let _ = p.update(state(None), &ctx());
     }
 
     #[test]

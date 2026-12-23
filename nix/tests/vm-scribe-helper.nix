@@ -4,8 +4,8 @@
 # changed since it was read. The client is a few lines of Python making Scribe's one call.
 { self, pkgs }:
 let
-  # `save <path> <text> [--ino N]`: what Scribe's client does (crates/hecate-scribe/src/helper/
-  # client.rs): the text in a memfd, the file's (dev, ino) when it exists.
+  # `save <path> <text> [--ino N] [--size N]`: what Scribe's client does (crates/hecate-scribe/
+  # src/helper/client.rs): the text in a memfd, the file as it was read when it exists.
   client =
     pkgs.writers.writePython3Bin "scribe-save"
       {
@@ -19,14 +19,26 @@ let
         import dbus
 
         path, text = sys.argv[1], sys.argv[2]
-        exists, dev, ino = False, 0, 0
+        exists, dev, ino, size, mtime = False, 0, 0, 0, 0
         try:
             st = os.lstat(path)
-            exists, dev, ino = True, st.st_dev, st.st_ino
+            exists, dev, ino, size, mtime = True, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
         except FileNotFoundError:
             pass
         if "--ino" in sys.argv:
             ino = int(sys.argv[sys.argv.index("--ino") + 1])
+        if "--size" in sys.argv:
+            size = int(sys.argv[sys.argv.index("--size") + 1])
+        seen = dbus.Struct(
+            (
+                dbus.UInt64(dev),
+                dbus.UInt64(ino),
+                dbus.UInt64(size),
+                dbus.Int64(mtime // 10**9),
+                dbus.Int64(mtime % 10**9),
+            ),
+            signature="tttxx",
+        )
         fd = os.memfd_create("scribe")
         os.write(fd, text.encode())
         bus = dbus.SystemBus()
@@ -35,7 +47,7 @@ let
             "org.hecate.ScribeHelper1",
         )
         try:
-            got = helper.Save(path, dbus.types.UnixFd(fd), exists, dbus.UInt64(dev), dbus.UInt64(ino), timeout=120)
+            got = helper.Save(path, dbus.types.UnixFd(fd), exists, seen, timeout=120)
             print("saved", int(got[0]), int(got[1]))
         except dbus.DBusException as e:
             print(e.get_dbus_name(), e.get_dbus_message())
@@ -93,6 +105,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a file that changed since it was read is stale"):
         out = save("alice", "/etc/scribe-test.conf late --ino 1", ok=False)
+        assert "Stale" in out, out
+        # The same inode, written to in place: it was shorter when the editor read it.
+        out = save("alice", "/etc/scribe-test.conf late --size 4", ok=False)
         assert "Stale" in out, out
 
     with subtest("a new file is root's, 0644"):

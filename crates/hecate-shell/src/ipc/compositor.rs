@@ -108,6 +108,8 @@ impl State {
             | Event::KeyboardLayoutSwitched { .. }
             | Event::ConfigReloaded { .. }
             | Event::Signal { .. }
+            // The keys panel's, which says that a program reads the keyboard.
+            | Event::ChordChanged { .. }
             // Only on `input_activity_stream` connections (the gamepad service's own).
             | Event::InputActivity { .. }
             // Only on the connection that registered the shortcut (the portal's).

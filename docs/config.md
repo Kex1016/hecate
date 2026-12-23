@@ -24,7 +24,12 @@ in the config.
 - `include = ["binds.toml", "rules.toml"]` merges other files (relative to
   the including file), later wins. Tables merge, arrays replace. Missing
   included files are skipped with a warning, so `shell.toml` can be listed
-  before the shell has ever written it.
+  before the shell has ever written it. A bind is replaced whole, and by its
+  keys: `"mod+q"` and `"Mod+Q"` in two files are the same bind. `Super+Q` and
+  `Mod+Q` are not, so write `Mod`.
+- An included file with an error in it is left out when hecate starts, with
+  the error in the journal, and the rest of the config still loads: one bad
+  bind doesn't cost you the others.
 - `hecate validate <file>` validates without starting. The Nix modules run
   it at build time.
 - `hecate schema` prints a JSON Schema (via `schemars`). Point taplo / Even
@@ -39,7 +44,7 @@ This is roughly your niri setup translated, with the bundled shell instead of No
 
 ```toml
 # top-level keys must come before the first [table]
-include = ["shell.toml"]   # optional; written by the bundled shell's settings UI, so the Nix-made file stays read-only
+include = ["shell.toml", "keybinds.toml"]   # optional; written by the bundled shell's settings UI, so the Nix-made file stays read-only
 autostart = [            # the bundled shell starts as a user service, not from here
   ["sh", "-c", "QT_STYLE_OVERRIDE=Fusion QT_QPA_PLATFORM=xcb synology-drive autostart"],
 ]
@@ -196,6 +201,7 @@ QT_QPA_PLATFORM = "wayland"
 # inline table for actions with arguments.
 [binds]
 "Mod+Q" = "close"
+"Mod+M" = "none"          # takes the key away from the layer below (base or shell)
 "Mod+Return" = { spawn = ["kitty"] }
 "Mod+B" = { spawn = ["zen-beta"] }
 "Mod+Backspace" = { spawn = ["loginctl", "lock-session"] }
@@ -476,6 +482,10 @@ works unchanged once action names are mapped, because binds have the same
 
 ## Notes
 
+- **`"none"`** as a bind's value means the key does nothing in hecate and goes
+  to the focused window. Use it to switch off a bind of the base or shell
+  layer, spelled with `Mod` as they are: `"Super+Q" = "none"` doesn't switch
+  off `Mod+Q`. `[mouse_binds]` has no `"none"`, and hecate refuses it there.
 - **Binds**: value is either an action string, a single-key table
   (`{ workspace = 3 }`), or a table with `action` plus flags. Instead of
   `action`, a table can give `on_press` and/or `on_release` (separate
