@@ -30,10 +30,10 @@ const KEY_LEFTMETA: u32 = 125;
 // ---- a fake input backend, for physical input in tests ----
 
 #[derive(Debug)]
-struct Fake;
+pub(super) struct Fake;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct FakeDevice;
+pub(super) struct FakeDevice;
 
 impl si::Device for FakeDevice {
     fn id(&self) -> String {
@@ -53,7 +53,7 @@ impl si::Device for FakeDevice {
     }
 }
 
-struct Key(u32, KeyState);
+pub(super) struct Key(u32, KeyState);
 
 impl Event<Fake> for Key {
     fn time(&self) -> InputTime {
@@ -76,7 +76,7 @@ impl KeyboardKeyEvent<Fake> for Key {
     }
 }
 
-struct Motion(f64, f64);
+pub(super) struct Motion(f64, f64);
 
 impl Event<Fake> for Motion {
     fn time(&self) -> InputTime {
@@ -102,10 +102,37 @@ impl PointerMotionEvent<Fake> for Motion {
     }
 }
 
+/// A wheel turned down by this many v120 units (120 a notch).
+pub(super) struct Wheel(pub f64);
+
+impl Event<Fake> for Wheel {
+    fn time(&self) -> InputTime {
+        InputTime::now()
+    }
+    fn device(&self) -> FakeDevice {
+        FakeDevice
+    }
+}
+
+impl si::PointerAxisEvent<Fake> for Wheel {
+    fn amount(&self, _: si::Axis) -> Option<f64> {
+        None
+    }
+    fn amount_v120(&self, axis: si::Axis) -> Option<f64> {
+        (axis == si::Axis::Vertical).then_some(self.0)
+    }
+    fn source(&self) -> si::AxisSource {
+        si::AxisSource::Wheel
+    }
+    fn relative_direction(&self, _: si::Axis) -> si::AxisRelativeDirection {
+        si::AxisRelativeDirection::Identical
+    }
+}
+
 impl InputBackend for Fake {
     type Device = FakeDevice;
     type KeyboardKeyEvent = Key;
-    type PointerAxisEvent = UnusedEvent;
+    type PointerAxisEvent = Wheel;
     type PointerButtonEvent = UnusedEvent;
     type PointerMotionEvent = Motion;
     type PointerMotionAbsoluteEvent = UnusedEvent;

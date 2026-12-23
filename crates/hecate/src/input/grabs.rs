@@ -174,6 +174,7 @@ pub fn start_resize(state: &mut State, window: &Window, edge: ResizeEdge, serial
     if window.data().maximized != Maximized::No {
         state.set_maximized(window, Maximized::No);
     }
+    state.snap_resize_start(window, edge);
     let initial = state.hecate.wm.window_rect(window);
     {
         let mut d = window.data();
@@ -296,7 +297,11 @@ impl PointerGrab<State> for MoveGrab {
         let mut loc = (self.initial.loc.to_f64() + delta).to_i32_round();
         loc = resist(data, &self.window, loc);
         self.window.data().loc = loc;
-        self.snap = snap_zone(data, event.location);
+        self.snap = if data.snap_drag_motion(&self.window, event.location) {
+            None
+        } else {
+            snap_zone(data, event.location)
+        };
         if let Some(o) = data.hecate.wm.output_at(event.location).cloned() {
             data.hecate.wm.focused_output = Some(o);
         }
@@ -319,6 +324,7 @@ impl PointerGrab<State> for MoveGrab {
     fn unset(&mut self, data: &mut State) {
         data.hecate.cursor_status = CursorImageStatus::default_named();
         self.window.data().moving = false;
+        let picked = data.snap_drag_end(&self.window);
         if !self.window.alive() {
             return;
         }
@@ -334,9 +340,10 @@ impl PointerGrab<State> for MoveGrab {
                 // move_window_to_workspace translates; keep the dropped position.
             }
         }
-        if let Some(edge) = self.snap.take() {
+        if let Some(edge) = self.snap.take().filter(|_| !picked) {
             data.snap_to_edge(&self.window, edge);
         }
+        data.remember_place(&self.window);
         data.hecate.queue_redraw_all();
     }
 }
@@ -446,6 +453,7 @@ impl PointerGrab<State> for ResizeGrab {
         let (w, h) = resized(self.initial, self.edge, delta);
         let size = clamp_size(&self.window, (w, h).into());
         self.window.resize_step(size);
+        data.snap_resize_motion(&self.window);
         data.hecate.queue_redraw_all();
     }
 
@@ -475,6 +483,7 @@ impl PointerGrab<State> for ResizeGrab {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
+        data.snap_resize_end(&self.window);
     }
 }
 

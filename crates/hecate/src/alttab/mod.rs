@@ -16,6 +16,7 @@ use std::time::Duration;
 use smithay::desktop::Window;
 use smithay::input::keyboard::Keysym;
 use smithay::output::Output;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point};
 
 use crate::anim::Animation;
@@ -80,10 +81,10 @@ impl AltTab {
         (self.open && self.shown) || self.anim.as_ref().is_some_and(|a| !a.is_done(now))
     }
 
-    /// Something changes on screen without input: waiting out the show delay, or a
-    /// transition running.
+    /// Something changes on screen without input: a transition is running. Waiting out the
+    /// show delay is a timer's job (`wait_to_show_alt_tab`), not a redraw per frame.
     pub fn animating(&self, now: Duration) -> bool {
-        (self.open && !self.shown) || self.anim.as_ref().is_some_and(|a| !a.is_done(now))
+        self.anim.as_ref().is_some_and(|a| !a.is_done(now))
     }
 
     /// How far it is shown: 0 → 1 while opening, 1 → 0 while closing.
@@ -162,6 +163,30 @@ impl State {
         t.pressed.clear();
         self.relayout_alt_tab();
         self.hecate.queue_redraw_all();
+        self.wait_to_show_alt_tab();
+    }
+
+    /// Wake up when the show delay is over: `refresh_alt_tab`, which runs on every turn of the
+    /// event loop, then shows the switcher.
+    fn wait_to_show_alt_tab(&mut self) {
+        let opened_at = self.hecate.alt_tab.opened_at;
+        let timer = Timer::from_duration(SHOW_DELAY);
+        let armed = self.hecate.event_loop.insert_source(timer, move |_, _, state| {
+            let t = &state.hecate.alt_tab;
+            if !t.open || t.shown || t.opened_at != opened_at {
+                return TimeoutAction::Drop;
+            }
+            // The timer's clock and the animations' are read apart: not early.
+            let left = (opened_at + SHOW_DELAY).saturating_sub(state.hecate.wm.clock.now());
+            if left.is_zero() {
+                TimeoutAction::Drop
+            } else {
+                TimeoutAction::ToDuration(left.max(Duration::from_millis(1)))
+            }
+        });
+        if let Err(err) = armed {
+            tracing::warn!("no timer for the Alt+Tab delay: {err}");
+        }
     }
 
     /// Switch to the selected window and close.

@@ -69,3 +69,5 @@ evdev = "0.13"
 
 [dev-dependencies]
 tempfile = "3"
+# paused time, for the updater's waits and retries
+tokio = { version = "1", features = ["test-util"] }

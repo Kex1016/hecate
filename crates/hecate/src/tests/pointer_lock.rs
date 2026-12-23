@@ -3,6 +3,7 @@
 
 use smithay::backend::input::{ButtonState, InputTime, KeyState};
 use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::ZwpLockedPointerV1;
+use smithay::reexports::wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::{ClientId, KeyboardEvent};
@@ -190,8 +191,81 @@ fn a_deny_rule_added_later_drops_an_active_lock() {
     assert!(!gaming_window(&mut f).pointer_locked);
 }
 
+/// An app that puts the pointer back on every motion (pointer-warp) has no lock to release.
+#[test]
+fn mod_escape_stops_a_window_that_holds_the_pointer_by_warping_it() {
+    let (mut f, id, s) = game("");
+    let warp = |f: &mut Fixture, x: f64| {
+        let state = &f.client(id).state;
+        let manager: WpPointerWarpV1 = state.bind();
+        manager.warp_pointer(&s, &state.pointer(), x, 150., state.enter_serial());
+        f.double_roundtrip(id);
+        f.hecate().hecate.pointer_location
+    };
+    let _ = f.client(id).state.recent_keyboard_events(&s).count();
+    let held = warp(&mut f, 200.);
+    let there = warp(&mut f, 100.);
+    assert_ne!(there, held);
+
+    mod_escape(&mut f, id);
+    let escape_reached = f
+        .client(id)
+        .state
+        .recent_keyboard_events(&s)
+        .any(|e| matches!(e, KeyboardEvent::Key { key: 1, .. }));
+    assert!(!escape_reached, "the release keys are the compositor's");
+    assert_eq!(warp(&mut f, 200.), there, "no more warps");
+    click(&mut f, id);
+    assert_eq!(warp(&mut f, 200.), held, "until a click in the window");
+}
+
 #[test]
 fn a_bad_release_key_is_a_config_error() {
     let err = crate::config::load::from_toml_str("[gaming]\nrelease_pointer_lock = \"Mod+Nope+X\"\n");
     assert!(err.is_err());
+}
+
+/// RG2 #10: the click that takes the lock back is the user's way back into the game, not a shot.
+#[test]
+fn the_click_that_takes_the_lock_back_does_not_reach_the_game() {
+    use wayland_client::protocol::wl_pointer::Event;
+    let (mut f, id, s) = game("");
+    let l = lock(&mut f, id, &s);
+    mod_escape(&mut f, id);
+    let _ = events(&mut f, id, &l);
+    let buttons = |f: &mut Fixture| {
+        std::mem::take(&mut f.client(id).state.pointer_events)
+            .iter()
+            .filter(|e| matches!(e, Event::Button { .. }))
+            .count()
+    };
+    buttons(&mut f);
+
+    click(&mut f, id);
+    assert_eq!(events(&mut f, id, &l), vec![true], "locked again");
+    assert_eq!(buttons(&mut f), 0, "neither its press nor its release");
+    click(&mut f, id);
+    assert_eq!(buttons(&mut f), 2, "the next click is the game's");
+}
+
+/// A game that let go of the lock itself while it was released (it opened a menu) gets the
+/// click: there is no lock to take back.
+#[test]
+fn a_click_reaches_a_game_that_has_no_lock_left_to_take_back() {
+    use wayland_client::protocol::wl_pointer::Event;
+    let (mut f, id, s) = game("");
+    let l = lock(&mut f, id, &s);
+    mod_escape(&mut f, id);
+    l.destroy();
+    f.double_roundtrip(id);
+    f.client(id).state.pointer_events.clear();
+    click(&mut f, id);
+    let n = f
+        .client(id)
+        .state
+        .pointer_events
+        .iter()
+        .filter(|e| matches!(e, Event::Button { .. }))
+        .count();
+    assert_eq!(n, 2);
 }
