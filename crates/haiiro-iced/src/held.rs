@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
-use iced::{Event, keyboard};
+use iced::{Event, keyboard, window};
 
-/// Longer than the wait before the first repeat (hecate's is 600 ms). A release that never came,
-/// because the window closed first, is forgotten after this.
-const GAP: Duration = Duration::from_millis(1200);
+/// Longer than the wait before the first repeat (hecate's is 600 ms), with room for a frame that
+/// takes seconds. A release that never came is forgotten after this.
+const GAP: Duration = Duration::from_secs(5);
 
 thread_local! {
     /// The key that last pressed something, until it is let go. One for all widgets: what a press
@@ -29,8 +29,14 @@ pub(crate) fn fresh(key: &Key) -> bool {
     !held
 }
 
-/// Every widget that asks [`fresh`] hands its events here first, focused or not.
+/// Every widget that asks [`fresh`], or that keeps events from its content, hands its events here
+/// first, focused or not.
 pub(crate) fn watch(event: &Event) {
+    // The toolkit stops repeating when the keyboard goes to another window, and the release goes
+    // there too.
+    if let Event::Window(window::Event::Focused | window::Event::Unfocused) = event {
+        DOWN.set(None);
+    }
     if let Event::Keyboard(keyboard::Event::KeyReleased {
         key: Key::Named(key), ..
     }) = event
@@ -85,6 +91,39 @@ mod tests {
         assert_eq!(
             ui.send(&[release(Named::Enter), named(Named::Enter)]),
             [Msg::Submit]
+        );
+    }
+
+    /// Let go while a window fades out, which keeps keys from what is in it.
+    #[test]
+    fn a_release_during_the_fade_counts() {
+        let sheet = |shown| crate::Pixelate::new(InkButton::new("ok").on_press(Msg::Ask), shown);
+        assert!(fresh(&Key::Named(Named::Enter)));
+        let mut ui = Ui::new(sheet(false));
+        ui.send(&[release(Named::Enter)]);
+        assert!(fresh(&Key::Named(Named::Enter)));
+    }
+
+    /// The window that took the Enter closed with the key still down.
+    #[test]
+    fn a_window_that_gets_the_keyboard_starts_afresh() {
+        let mut ui = Ui::new(focus::walk(InkButton::new("ok").on_press(Msg::Ask)));
+        ui.send(&[named(Named::Tab)]);
+        assert!(fresh(&Key::Named(Named::Enter)));
+        let sent = ui.send(&[Event::Window(window::Event::Focused), named(Named::Enter)]);
+        assert_eq!(sent, [Msg::Ask]);
+    }
+
+    /// One held Enter opened the list and picked from it.
+    #[test]
+    fn a_held_enter_opens_a_list_and_leaves_it_open() {
+        let mut ui = Ui::new(focus::walk(crate::Select::new(["a", "b"], Some(1), |_| Msg::Ask)));
+        ui.send(&[named(Named::Tab)]);
+        assert_eq!(ui.send(&[named(Named::Enter)]), []);
+        assert_eq!(ui.send_overlay(&[named(Named::Enter)]), []);
+        assert_eq!(
+            ui.send_overlay(&[release(Named::Enter), named(Named::Enter)]),
+            [Msg::Ask]
         );
     }
 
