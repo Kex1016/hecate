@@ -604,6 +604,21 @@ impl Settings {
         self.open && !self.home && self.page == "gamepad"
     }
 
+    /// Whether the page reads the pads now: never under the lock, where nobody sees what a press
+    /// would set.
+    pub(super) fn pad_listens(&self, ctx: &Ctx) -> bool {
+        self.pad_page_open() && !ctx.locking
+    }
+
+    /// The session is being locked: what waited for a press is given up, so it doesn't go on
+    /// waiting after the unlock, and nothing counts as down (its release won't be heard).
+    pub(super) fn pad_locked(&mut self) {
+        if self.pads.listen.is_some() || self.pads.learn.is_some() || self.pads.learned.is_some() {
+            self.pad_cancel();
+        }
+        self.pads.down.clear();
+    }
+
     /// Keep G1's holders current while the page shows.
     pub(super) fn pad_holders(&mut self) {
         let want = self.pad_page_open();
@@ -617,7 +632,12 @@ impl Settings {
     }
 
     /// What the pad reader said.
-    pub(super) fn pad_input(&mut self, input: evdev::Input, _ctx: &Ctx) -> Task<Message> {
+    pub(super) fn pad_input(&mut self, input: evdev::Input, ctx: &Ctx) -> Task<Message> {
+        // read before the page stopped listening
+        if ctx.locking && !matches!(input, evdev::Input::Pads(_)) {
+            self.pad_locked();
+            return Task::none();
+        }
         match input {
             evdev::Input::Pads(nodes) => {
                 self.pads.down.retain(|id, _| nodes.iter().any(|n| n.id == *id));
@@ -794,6 +814,78 @@ mod tests {
             peak: set(&[Button::A]),
         };
         assert!(remap(binds, &l, Which::ViewMenu).is_err());
+    }
+
+    use crate::core::panel::Panel;
+
+    fn listening() -> Settings {
+        let mut s = Settings {
+            open: true,
+            home: false,
+            page: "gamepad".into(),
+            ..Settings::default()
+        };
+        s.pads.nodes = vec![evdev::Node {
+            id: 3,
+            path: "/dev/input/event3".into(),
+            name: "Xbox Wireless Controller".into(),
+            vendor: 0x045e,
+            product: 0x0b13,
+            virtual_: false,
+        }];
+        s
+    }
+
+    fn press(s: &mut Settings, ctx: &Ctx, b: Button, pressed: bool) {
+        let _ = s.pad_input(
+            evdev::Input::Event(menu::button::PadEvent {
+                pad: 3,
+                button: b,
+                pressed,
+            }),
+            ctx,
+        );
+    }
+
+    #[test]
+    fn nothing_is_bound_under_the_lock() {
+        let mut ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+        let mut s = listening();
+        assert!(s.pad_listens(&ctx));
+        s.pads.listen = Some(Listen {
+            key: None,
+            peak: BTreeSet::new(),
+        });
+        press(&mut s, &ctx, Button::View, true);
+        press(&mut s, &ctx, Button::Menu, true);
+        ctx.locking = true;
+        assert!(!s.pad_listens(&ctx));
+        // read before the page stopped listening
+        press(&mut s, &ctx, Button::X, true);
+        for b in [Button::X, Button::Menu, Button::View] {
+            press(&mut s, &ctx, b, false);
+        }
+        assert!(s.pads.listen.is_none(), "still waiting after the lock");
+        assert!(s.pads.down.is_empty());
+        assert!(!s.shadow.contains_key("gamepad.binds"), "a bind was written");
+
+        // the same for one button
+        s.pads.learn = Some(Button::L4);
+        let key = |pressed| evdev::Input::Key {
+            pad: 3,
+            code: 0x13b,
+            pressed,
+        };
+        let _ = s.pad_input(key(true), &ctx);
+        assert!(s.pads.learn.is_none());
+        assert!(!s.shadow.contains_key("gamepad.controllers"));
+
+        // no press at all: the compositor's word that it locked is enough
+        s.pads.learn = Some(Button::L4);
+        let _ = s.event(&crate::core::panel::Event::Outputs, &ctx);
+        assert!(s.pads.learn.is_none(), "still waiting after the unlock");
+        ctx.locking = false;
+        assert!(s.pad_listens(&ctx));
     }
 
     #[test]
