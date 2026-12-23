@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use crate::draw::{self, Renderer};
 use crate::edit::{self, Edit, Filter};
 use crate::fonts;
+use crate::pointer::{self, Act, By};
 use crate::text::{Seg, caption, cells, draw_segs};
 use crate::tokens::{CH, DISABLED, Ink, Role, alpha};
 
@@ -372,7 +373,7 @@ pub struct State {
     edit: Edit,
     scroll_x: f32,
     scroll_rows: usize,
-    dragging: bool,
+    dragging: Option<By>,
     preedit: Option<(Zeroizing<String>, Option<Range<usize>>)>,
     last_value_len: usize,
 }
@@ -480,6 +481,11 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         let state = tree.state.downcast_mut::<State>();
         state.last_value_len = self.value.len();
         state.edit.clamp(&self.value);
+        let act = pointer::act(event);
+        if let Some(Act::Down(by)) = act {
+            // it may never have come up
+            state.dragging.take_if(|b| *b == by);
+        }
         if self.disabled {
             state.focused = false;
             return;
@@ -489,14 +495,14 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         let mut value = self.value.clone();
         let mut changed = false;
         let mut moved = false;
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        match act {
+            Some(Act::Down(by)) => {
                 if let Some(at) = cursor.position_over(bounds) {
                     let was = state.focused;
                     state.focused = true;
                     let offset = self.offset_for(state, text, at);
                     state.edit = Edit::at(offset);
-                    state.dragging = true;
+                    state.dragging = Some(by);
                     if !was {
                         state.preedit = None;
                     }
@@ -508,16 +514,23 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let offset = self.offset_for(state, text, *position);
+            Some(Act::Moved(by, position)) if state.dragging == Some(by) => {
+                let offset = self.offset_for(state, text, position);
                 if offset != state.edit.cursor {
                     state.edit.move_to(offset, true);
                     moved = true;
                 }
+                if by != By::Mouse {
+                    // the finger selects; the list around the field stays
+                    shell.capture_event();
+                }
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.dragging = false;
+            Some(Act::Up(by) | Act::Lost(by)) if state.dragging == Some(by) => {
+                state.dragging = None;
             }
+            _ => {}
+        }
+        match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.multiline() => {
                 if cursor.is_over(bounds) {
                     let dy = match delta {
