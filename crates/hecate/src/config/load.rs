@@ -689,8 +689,14 @@ mod tests {
             ],
         );
         let c = load_file(&d.main()).unwrap();
-        assert_eq!(action_at(&c, "Mod+V"), Some(serde_json::json!({ "workspace": 3 })));
-        assert_eq!(action_at(&c, "Mod+G"), Some(serde_json::json!({ "spawn_sh": "x" })));
+        assert_eq!(
+            action_at(&c, "Mod+V"),
+            Some(serde_json::json!({ "workspace": 3 }))
+        );
+        assert_eq!(
+            action_at(&c, "Mod+G"),
+            Some(serde_json::json!({ "spawn_sh": "x" }))
+        );
         assert_eq!(
             action_at(&c, "Mod+B"),
             Some(serde_json::json!("kill")),
@@ -741,9 +747,20 @@ mod tests {
                 &[("config.toml", main), ("good.toml", good), ("shell.toml", broken)],
             );
             let l = load(Some(&d.main()));
-            assert_eq!(action_at(&l.config, "Mod+J"), Some(serde_json::json!("kill")), "{name}");
-            assert_eq!(l.config.border.width, 7., "{name}: the other include still counts");
-            assert_eq!(l.path, Some(d.main()), "{name}: still watched, so a fix is picked up");
+            assert_eq!(
+                action_at(&l.config, "Mod+J"),
+                Some(serde_json::json!("kill")),
+                "{name}"
+            );
+            assert_eq!(
+                l.config.border.width, 7.,
+                "{name}: the other include still counts"
+            );
+            assert_eq!(
+                l.path,
+                Some(d.main()),
+                "{name}: still watched, so a fix is picked up"
+            );
             let e = l.error.expect(name);
             assert!(e.contains("shell.toml"), "{name}: {e}");
         }

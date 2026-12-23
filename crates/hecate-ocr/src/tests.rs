@@ -130,3 +130,73 @@ fn output_formats() {
     assert_eq!(tsv(&p), "1\t2\t30\t21\t0.900\ta b c\n1\t60\t20\t10\t0.900\td\n");
     assert_eq!(plain(&p), "a\tb\nc\n\nd");
 }
+
+/// What the recognizers really gave for one Russian and one Thai line.
+#[test]
+fn another_scripts_lookalikes_do_not_count() {
+    assert!(!Script::Korean.wrote("CeroAHA B MocKBe conHeyHo"));
+    assert!(!Script::Thai.wrote("QM λ±| =µ|= E|I [xL|F."));
+    assert!(Script::Cyrillic.wrote("Сегодня в Москве"));
+    assert!(Script::Korean.wrote("Steam 설정 메뉴"));
+
+    let mut general = line(0., 0., 300., 30., "uun");
+    general.confidence = 0.53;
+    let mut thai = line(0., 0., 300., 30., "วันนี้อากาศดีมาก");
+    thai.confidence = 0.97;
+    assert!(replaces(&general, &thai, Script::Thai, false));
+    let mut korean = line(0., 0., 300., 30., "CeroAHA");
+    korean.confidence = 0.87;
+    assert!(!replaces(&general, &korean, Script::Korean, true));
+}
+
+#[test]
+fn arabic_comes_out_in_reading_order() {
+    assert_eq!(
+        logical_order("ةميدقلا ةنيدملا يف مكب ابحرم"),
+        "مرحبا بكم في المدينة القديمة"
+    );
+    // numbers and Latin words keep their own order
+    assert_eq!(logical_order("Steam 2 رادصإ"), "إصدار Steam 2");
+    assert_eq!(logical_order("50% (ابحرم)"), "(مرحبا) 50%");
+}
+
+/// With a language set, a mixed line is taken whole even though the general model is surer of
+/// its Latin half.
+#[test]
+fn the_chosen_language_keeps_mixed_lines() {
+    let read = |text: &str, confidence| {
+        let mut l = line(0., 0., 300., 30., text);
+        l.confidence = confidence;
+        l
+    };
+    for (general, mixed, script) in [
+        ("Steam Deck OLED", "Steam Deck OLED 설정", Script::Korean),
+        ("a YouTube Premium", "เปิด YouTube Premium", Script::Thai),
+        ("O YouTube Premium", "Oткрыть YouTube Premium", Script::Cyrillic),
+    ] {
+        let (general, mixed) = (read(general, 0.99), read(mixed, 0.96));
+        assert!(replaces(&general, &mixed, script, true), "{}", mixed.text);
+        // only for the chosen language
+        assert!(!replaces(&general, &mixed, script, false), "{}", mixed.text);
+    }
+    // Latin read as Cyrillic lookalikes proves nothing
+    assert!(!Script::Cyrillic.appears_in("САТ МАТ НАТ"));
+    assert!(!Script::Korean.appears_in("Steam Deck OLED"));
+}
+
+#[test]
+fn arabic_keeps_addresses_accents_and_prices_whole() {
+    for latin in [
+        "user@mail.com",
+        "https://a.b/c?q=1&r=_x",
+        "Pokémon",
+        "$50",
+        "50€",
+        "C++",
+    ] {
+        let visual = format!("{latin} ابحرم");
+        assert_eq!(logical_order(&visual), format!("مرحبا {latin}"));
+    }
+    // a full stop left of a Latin word ends the Arabic sentence
+    assert_eq!(logical_order(".Steam ابحرم"), "مرحبا Steam.");
+}
