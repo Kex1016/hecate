@@ -1,8 +1,8 @@
 //! The D-Bus service: `org.hecate.WispHelper1` on the system bus.
 //!
 //! Every method asks polkit about its own action first (the caller is the bus name that sent the
-//! message, which polkit resolves to a user and a process itself), and only then touches a
-//! process or a unit. The password prompt belongs to the polkit agent of the caller's session:
+//! message, which polkit resolves to a user and a process itself), saying which processes or
+//! which unit it is for ([`crate::message`]), and only then touches one. The password prompt belongs to the polkit agent of the caller's session:
 //! the shell's.
 
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use zbus::message::Header;
 use zbus::{Connection, interface};
 
+use crate::message;
 use crate::names::*;
 use crate::polkit::{self, Denied};
 use crate::target::{SIGNALS, Target, TargetError, Verified};
@@ -100,11 +101,11 @@ pub struct Helper {
     pub idle: Arc<Idle>,
 }
 
-async fn authorize(conn: &Connection, hdr: &Header<'_>, action: &str) -> Result<(), Error> {
+async fn authorize(conn: &Connection, hdr: &Header<'_>, action: &str, message: &str) -> Result<(), Error> {
     let Some(sender) = hdr.sender() else {
         return Err(Error::NotAuthorized("a call without a sender".into()));
     };
-    polkit::check(conn, sender.as_str(), action).await?;
+    polkit::check(conn, sender.as_str(), action, message).await?;
     Ok(())
 }
 
@@ -132,7 +133,13 @@ impl Helper {
         if !SIGNALS.contains(&signal) {
             return Err(Error::Invalid(format!("signal {signal} is not offered")));
         }
-        authorize(conn, &hdr, ACTION_SIGNAL).await?;
+        // Nothing left to act on: no password for that.
+        let who = match message::processes(&targets) {
+            Ok(who) => who,
+            Err(gone) => return Ok(gone.into_iter().map(|(pid, e)| outcome(pid, Err(e))).collect()),
+        };
+        let msg = format!("Wisp wants to send {} to {who}", message::signal(signal));
+        authorize(conn, &hdr, ACTION_SIGNAL, &msg).await?;
         Ok(targets
             .into_iter()
             .map(|(pid, start_time)| {
@@ -157,7 +164,13 @@ impl Helper {
         if !(-20..=19).contains(&nice) {
             return Err(Error::Invalid(format!("nice {nice} is outside -20 to 19")));
         }
-        authorize(conn, &hdr, ACTION_RENICE).await?;
+        // Nothing left to act on: no password for that.
+        let who = match message::processes(&targets) {
+            Ok(who) => who,
+            Err(gone) => return Ok(gone.into_iter().map(|(pid, e)| outcome(pid, Err(e))).collect()),
+        };
+        let msg = format!("Wisp wants to set the priority of {who} to {nice}");
+        authorize(conn, &hdr, ACTION_RENICE, &msg).await?;
         Ok(targets
             .into_iter()
             .map(|(pid, start_time)| {
@@ -183,7 +196,13 @@ impl Helper {
         if !(1..=3).contains(&class) || level > 7 {
             return Err(Error::Invalid(format!("class {class} level {level}")));
         }
-        authorize(conn, &hdr, ACTION_IOPRIO).await?;
+        // Nothing left to act on: no password for that.
+        let who = match message::processes(&targets) {
+            Ok(who) => who,
+            Err(gone) => return Ok(gone.into_iter().map(|(pid, e)| outcome(pid, Err(e))).collect()),
+        };
+        let msg = format!("Wisp wants to change the disk priority of {who}");
+        authorize(conn, &hdr, ACTION_IOPRIO, &msg).await?;
         Ok(targets
             .into_iter()
             .map(|(pid, start_time)| {
@@ -204,7 +223,8 @@ impl Helper {
     ) -> Result<(), Error> {
         let _busy = self.idle.enter();
         unit::check_name(&name).map_err(Error::Invalid)?;
-        authorize(conn, &hdr, ACTION_UNIT_STOP).await?;
+        let msg = format!("Wisp wants to stop the system service {name}");
+        authorize(conn, &hdr, ACTION_UNIT_STOP, &msg).await?;
         let m = ManagerProxy::new(conn).await?;
         m.stop_unit(&name, "replace")
             .await
@@ -225,7 +245,11 @@ impl Helper {
         if !SIGNALS.contains(&signal) {
             return Err(Error::Invalid(format!("signal {signal} is not offered")));
         }
-        authorize(conn, &hdr, ACTION_UNIT_KILL).await?;
+        let msg = format!(
+            "Wisp wants to send {} to every process of the system service {name}",
+            message::signal(signal)
+        );
+        authorize(conn, &hdr, ACTION_UNIT_KILL, &msg).await?;
         let m = ManagerProxy::new(conn).await?;
         m.kill_unit(&name, "all", signal)
             .await
@@ -256,7 +280,8 @@ impl Helper {
         if props.is_empty() {
             return Err(Error::Invalid("no weight to set".into()));
         }
-        authorize(conn, &hdr, ACTION_UNIT_WEIGHT).await?;
+        let msg = format!("Wisp wants to change the CPU or disk weight of the system service {name}");
+        authorize(conn, &hdr, ACTION_UNIT_WEIGHT, &msg).await?;
         let m = ManagerProxy::new(conn).await?;
         m.set_unit_properties(&name, true, &props)
             .await

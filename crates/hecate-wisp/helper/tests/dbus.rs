@@ -84,11 +84,15 @@ async fn connect(bus: &Bus) -> Connection {
         .unwrap()
 }
 
+/// The words of each prompt (`polkit.message`), in order.
+type Said = Arc<Mutex<Vec<String>>>;
+
 /// What polkit was asked: `(who, action, flags)`.
 type Asked = Arc<Mutex<Vec<(String, String, u32)>>>;
 
 struct FakePolkit {
     asked: Asked,
+    said: Said,
     deny: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -98,7 +102,7 @@ impl FakePolkit {
         &self,
         subject: (String, HashMap<String, OwnedValue>),
         action_id: String,
-        _details: HashMap<String, String>,
+        details: HashMap<String, String>,
         flags: u32,
         _cancellation_id: String,
     ) -> (bool, bool, HashMap<String, String>) {
@@ -106,6 +110,8 @@ impl FakePolkit {
         let who: String = subject.1["name"].clone().try_into().unwrap();
         let ok = !self.deny.lock().unwrap().contains(&action_id);
         self.asked.lock().unwrap().push((who, action_id, flags));
+        let said = details.get("polkit.message").cloned().unwrap_or_default();
+        self.said.lock().unwrap().push(said);
         (ok, false, HashMap::new())
     }
 }
@@ -150,6 +156,7 @@ struct Rig {
     _systemd: Connection,
     client: Connection,
     asked: Asked,
+    said: Said,
     deny: Arc<Mutex<HashSet<String>>>,
     calls: Calls,
 }
@@ -157,6 +164,7 @@ struct Rig {
 async fn rig(with_polkit: bool) -> Option<Rig> {
     let bus = bus()?;
     let asked = Asked::default();
+    let said = Said::default();
     let deny = Arc::new(Mutex::new(HashSet::new()));
     let calls = Calls::default();
     let polkit = if with_polkit {
@@ -169,6 +177,7 @@ async fn rig(with_polkit: bool) -> Option<Rig> {
                     "/org/freedesktop/PolicyKit1/Authority",
                     FakePolkit {
                         asked: asked.clone(),
+                        said: said.clone(),
                         deny: deny.clone(),
                     },
                 )
@@ -203,6 +212,7 @@ async fn rig(with_polkit: bool) -> Option<Rig> {
         _systemd: systemd,
         client,
         asked,
+        said,
         deny,
         calls,
     })
@@ -261,6 +271,49 @@ fn a_reused_pid_is_stale_and_nothing_is_signalled() {
             matches!(status(&out[0].1), Status::Gone | Status::Stale),
             "{out:?}"
         );
+    });
+}
+
+#[test]
+fn the_prompt_says_which_process_or_service() {
+    run(async {
+        let Some(rig) = rig(true).await else { return };
+        let proxy = HelperProxy::new(&rig.client).await.unwrap();
+        let (mut a, ta) = sleeper();
+        let (mut b, tb) = sleeper();
+        // Not before both are `sleep`: until the exec they carry this test's name.
+        for t in [ta, tb] {
+            let comm = format!("/proc/{}/comm", t.0);
+            while std::fs::read_to_string(&comm).unwrap().trim() != "sleep" {
+                std::thread::yield_now();
+            }
+        }
+        proxy.renice(&[ta], 5).await.unwrap();
+        proxy.set_io_priority(&[ta, tb], 2, 5).await.unwrap();
+        proxy.signal(&[ta, tb], libc::SIGKILL).await.unwrap();
+        a.wait().unwrap();
+        b.wait().unwrap();
+        proxy.stop_unit("foo.service").await.unwrap();
+        proxy.kill_unit("foo.service", libc::SIGHUP).await.unwrap();
+        proxy.set_unit_weights("foo.service", 50, 0).await.unwrap();
+        let one = |t: (u32, u64)| format!("\u{201c}sleep\u{201d} (process {})", t.0);
+        let both = format!("{} and {}", one(ta), one(tb));
+        assert_eq!(
+            *rig.said.lock().unwrap(),
+            [
+                format!("Wisp wants to set the priority of {} to 5", one(ta)),
+                format!("Wisp wants to change the disk priority of {both}"),
+                format!("Wisp wants to send SIGKILL to {both}"),
+                "Wisp wants to stop the system service foo.service".to_owned(),
+                "Wisp wants to send SIGHUP to every process of the system service foo.service".to_owned(),
+                "Wisp wants to change the CPU or disk weight of the system service foo.service".to_owned(),
+            ]
+        );
+
+        // Both are gone: nothing to ask a password for.
+        let out = proxy.signal(&[ta, tb], libc::SIGKILL).await.unwrap();
+        assert!(out.iter().all(|o| status(&o.1) != Status::Ok), "{out:?}");
+        assert_eq!(rig.said.lock().unwrap().len(), 6);
     });
 }
 
