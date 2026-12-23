@@ -34,8 +34,8 @@ const MAX_NODES: u32 = 1_000_000;
 const MAX_ELEMENTS: u64 = 1_000_000;
 /// What those come from, in bytes, counted the same way.
 const MAX_BYTES: u64 = 128 << 20;
-/// A letter that is drawn, as bytes: usvg places and outlines each on its own.
-const LETTER: u64 = 512;
+/// A letter that is drawn, as bytes: usvg places and outlines each on its own, which takes long.
+const LETTER: u64 = 2048;
 /// References, with every element that one could mean.
 const MAX_WAYS: usize = 4_000_000;
 /// Style rules times elements, each pair of which is tried.
@@ -397,6 +397,7 @@ fn references(doc: &Document) -> Result<(), Error> {
     let mut paints: Vec<Rc<Vec<(usize, NodeId)>>> = vec![Rc::default(); nodes];
     // A line under a text has the colour of the element that asks for it, however far up.
     let mut lines = paints.clone();
+    let mut functions = vec![0; nodes];
     // usvg keeps the fonts and the dashes with each shape.
     let mut longest = 0;
     let steps = Steps::default();
@@ -436,11 +437,25 @@ fn references(doc: &Document) -> Result<(), Error> {
         for rule in &sheet.rules {
             if rule.selector.matches(&Styled::new(e, &steps)) {
                 rule.declarations.iter().for_each(|d| set(d.name, d.value));
+                // usvg copies them to the element
+                cost.bytes += rule
+                    .declarations
+                    .iter()
+                    .map(|d| d.value.len() as u64)
+                    .sum::<u64>();
             }
         }
         if steps.exceeded.get() {
             return Err(refused("has styles that take too long to match"));
         }
+        // each function of a filter is a filter of its own
+        for (_, value) in own.iter().filter(|(l, _)| LINKS[*l] == "filter") {
+            functions[at] += value.matches('(').count() as u64;
+            if value.trim() == "inherit" {
+                functions[at] += parent.map_or(0, |p| functions[p]);
+            }
+        }
+        cost.elements += functions[at];
         let targets = |value| {
             urls(value)
                 .flat_map(named)
@@ -491,9 +506,6 @@ fn references(doc: &Document) -> Result<(), Error> {
         // Markers and paints come last, for they count what else is in the element. One that only
         // hands its own on counts as well, for a circle.
         let drawn = DRAWN.contains(&name);
-        if drawn {
-            own_cost[at].bytes += longest;
-        }
         if drawn || own.iter().any(|(l, _)| *l < INHERITED) {
             let (markers, fills): (Vec<_>, Vec<_>) = paints[at].iter().partition(|(l, _)| *l >= FIRST_MARKER);
             let lines = lines[at].iter().filter(|(l, _)| drawn && *l < FIRST_MARKER);
@@ -507,6 +519,9 @@ fn references(doc: &Document) -> Result<(), Error> {
             return Err(refused("has too many references"));
         }
         links[at] = to;
+    }
+    for e in elements().filter(|e| DRAWN.contains(&e.tag_name().name())) {
+        own_cost[e.id().get_usize()].bytes += longest;
     }
     let templates = elements().filter(|e| TEMPLATES.contains(&e.tag_name().name()));
     follow_hrefs(&hrefs, templates.map(|e| e.id()).collect(), nodes)?;
@@ -1124,6 +1139,21 @@ mod tests {
             "1 ".repeat(20_000)
         );
         refuses(&used(dashes, 5_000), "too many times");
+        let dashes = format!(r##"<use href="#a" stroke-dasharray="{}"/>"##, "1 ".repeat(20_000));
+        let shapes = format!(r#"<g id="a">{}</g>"#, RECT.repeat(5_000));
+        refuses(&svg(&(shapes + &dashes)), "too many times");
+        let style = format!("<style>*{{color:{}}}</style>", "a".repeat(100_000));
+        refuses(&svg(&(style + &"<g/>".repeat(5_000))), "too many times");
+        let functions = "blur(0)".repeat(5_000);
+        refuses(
+            &used(format!(r#"<g id="a" filter="{functions}"/>"#), 300),
+            "too many times",
+        );
+        let inherit = r#"<g filter="inherit"/>"#.repeat(300);
+        refuses(
+            &svg(&format!(r#"<g filter="{functions}">{inherit}</g>"#)),
+            "too many times",
+        );
     }
 
     #[test]
