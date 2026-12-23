@@ -185,8 +185,9 @@ section! {
         /// Run as root (after a password prompt) by the session menu's Boot Windows.
         boot_windows: String = s("~/.local/bin/boot-windows"),
         terminal: String = s("kitty -1"),
+        /// The quick panel's mixer button: a program, or empty for Settings › sound.
         #[serde(deserialize_with = "volume_mixer")]
-        volume_mixer: String = s("pavucontrol"),
+        volume_mixer: String = String::new(),
     }
 }
 
@@ -432,8 +433,9 @@ section! {
         /// does the machine sleep unlocked.
         before_sleep: bool = true,
         show_media: bool = true,
-        /// "none", "count" or "all".
-        notifications: String = s("count"),
+        /// How much of a notification shows: "none", "count", "app" (who and how many) or "all".
+        /// An app's rule can show less, never more.
+        notifications: String = s("app"),
         security: LockSecurity = LockSecurity::default(),
     }
 }

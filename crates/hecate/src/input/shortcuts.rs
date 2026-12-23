@@ -104,13 +104,9 @@ pub fn check_combo(key: &str) -> Result<KeyCombo, String> {
     Ok(combo)
 }
 
-fn same_keys(a: &KeyCombo, b: &KeyCombo, mod_key: Modifiers) -> bool {
-    a.trigger == b.trigger && a.modifiers.resolve(mod_key) == b.modifiers.resolve(mod_key)
-}
-
 /// Which config bind holds this combo, if one does.
 pub fn taken_by_bind<'a>(combo: &KeyCombo, binds: &'a [Bind], mod_key: Modifiers) -> Option<&'a Bind> {
-    binds.iter().find(|b| same_keys(&b.combo, combo, mod_key))
+    binds.iter().find(|b| b.combo.same_keys(combo, mod_key))
 }
 
 impl Shortcuts {
@@ -167,10 +163,10 @@ impl Shortcuts {
                 if let Some(b) = taken_by_bind(&combo, binds, mod_key) {
                     return Err(format!("{combo} is a {} bind", b.source));
                 }
-                if release_combo.is_some_and(|c| same_keys(&c, &combo, mod_key)) {
+                if release_combo.is_some_and(|c| c.same_keys(&combo, mod_key)) {
                     return Err(format!("{combo} releases the pointer lock"));
                 }
-                if let Some(s) = self.list.iter().find(|s| same_keys(&s.combo, &combo, mod_key)) {
+                if let Some(s) = self.list.iter().find(|s| s.combo.same_keys(&combo, mod_key)) {
                     return Err(format!("{combo} is already {}'s shortcut", s.owner));
                 }
                 Ok(combo)
@@ -252,7 +248,7 @@ impl Shortcuts {
         };
         self.list
             .iter()
-            .position(|s| same_keys(&s.combo, &pressed, mod_key))
+            .position(|s| s.combo.same_keys(&pressed, mod_key))
     }
 
     pub fn is_held(&self, keycode: u32) -> bool {

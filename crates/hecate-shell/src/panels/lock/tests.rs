@@ -221,6 +221,7 @@ impl Backend for Fake {
 
 fn press(key: Key, text: Option<&str>) -> Message {
     Message::Key(KeyPress {
+        physical: view::physical(&key),
         key,
         text: text.map(Into::into),
         modifiers: Modifiers::empty(),
@@ -231,7 +232,7 @@ fn press(key: Key, text: Option<&str>) -> Message {
 /// A key pressed and let go.
 fn tap(lock: &mut Lock, key: Key, text: Option<&str>, ctx: &Ctx) {
     let _ = lock.update(press(key.clone(), text), ctx);
-    let _ = lock.update(Message::KeyUp(key), ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&key)), ctx);
 }
 
 /// Drives the panel the way the core would, feeding the backend's events back by hand.
@@ -475,15 +476,20 @@ fn a_stall_does_not_double_a_letter() {
     let e = || Key::Character("e".into());
     let _ = lock.update(press(e(), Some("e")), &ctx);
     let _ = lock.update(press(e(), Some("e")), &ctx);
-    let _ = lock.update(Message::KeyUp(e()), &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&e())), &ctx);
     assert_eq!(lock.auth.typed.chars(), 1);
     let _ = lock.update(press(e(), Some("e")), &ctx);
     assert_eq!(lock.auth.typed.chars(), 2, "pressed again");
+    // the release went to another surface
+    let _ = lock.update(Message::KeyboardMoved, &ctx);
+    let _ = lock.update(press(e(), Some("e")), &ctx);
+    assert_eq!(lock.auth.typed.chars(), 3, "a lost release costs no letter");
 }
 
 #[test]
 fn key_presses_never_print_what_was_typed() {
     let k = KeyPress {
+        physical: view::physical(&Key::Character("s".into())),
         key: Key::Character("s".into()),
         text: Some("s".into()),
         modifiers: Modifiers::empty(),
@@ -608,7 +614,7 @@ fn the_view_draws_with_and_without_everything() {
         low: true,
     });
     s.unread = 3;
-    s.recent = vec!["app: hello".into()];
+    s.recent = vec![("app".into(), "2".into())];
     let _ = view::view(s);
     let _ = std::fs::remove_file(&lock.flag);
 }

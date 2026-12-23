@@ -50,11 +50,13 @@ let
       xdg-user-dirs
       dbus
       pythonEnv
-      # audio: the volume mixer's default command falls back to this when pavucontrol-qt is not
-      # installed (the Qt build would bring Qt back into the shell's closure)
+      # the volume mixer of a config that names it; the button opens Settings › sound otherwise
       pavucontrol
-      # pactl: the volume, and turning a bluetooth card profile back on
+      # pactl, parec, pacat and paplay: volumes, profiles, level meters, the speaker test and the
+      # shell's own sounds
       pulseaudio
+      # pw-metadata: which output was picked, while it is unplugged
+      pipewire
       # backlight
       ddcutil
       # capture
@@ -102,7 +104,8 @@ stdenv.mkDerivation {
 
     makeWrapper ${hecate-shell-native}/bin/hecate-shell $out/bin/hecate-shell \
       --prefix PATH : ${lib.makeBinPath runtimeTools} \
-      --set-default HAIIRO_FONTS_DIR ${haiiro-fonts}
+      --set-default HAIIRO_FONTS_DIR ${haiiro-fonts} \
+      --set-default HECATE_SHELL_SOUNDS ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo
 
     # Ley's launcher entries: Settings › network and Settings › bluetooth
     install -Dm644 ${../crates/hecate-shell/data/hecate-network.desktop} \

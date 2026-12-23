@@ -267,7 +267,7 @@ impl ClaudeSessions {
 
     fn silent(&self) -> bool {
         // Do-not-disturb lives in the notification server: known while the native one runs.
-        Handle::<Notifications>::is_running() && Handle::<Notifications>::get().state().silent
+        Handle::<Notifications>::is_running() && Handle::<Notifications>::get().state().keeps_quiet()
     }
 
     fn sync_toasts(&mut self) {

@@ -94,8 +94,11 @@ impl State {
                 self.hecate
                     .layer_mapped(&layer, &output, crate::utils::is_mapped(root));
             }
-            if !crate::utils::is_mapped(root) && keyboard.current_focus().as_ref() == Some(root) {
-                // Unmapped with a null buffer: give the keyboard back.
+            let done = !crate::utils::is_mapped(root)
+                || layer.cached_state().keyboard_interactivity == wlr_layer::KeyboardInteractivity::None;
+            if done && keyboard.current_focus().as_ref() == Some(root) {
+                // Unmapped with a null buffer, or still shown but done with the keys (a
+                // notification whose reply line closed): give the keyboard back.
                 self.focus_topmost();
             }
             if !initial_sent {

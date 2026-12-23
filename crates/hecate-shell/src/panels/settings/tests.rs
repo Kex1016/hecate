@@ -49,7 +49,8 @@ fn src_key(r: &model::Row) -> Option<&'static str> {
     }
 }
 
-/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone.
+/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone, or
+/// they moved to a page of their own.
 /// (page, name, key), as in the fixture.
 const DROPPED: &[(&str, &str, &str)] = &[
     ("Bar", "hide when not in use", "bar.autoHide.enable"),
@@ -59,9 +60,18 @@ const DROPPED: &[(&str, &str, &str)] = &[
         "bar.autoHide.showWhenPressingSuper.enable",
     ),
     ("Desktop", "corner", "background.clock.corner"),
+    ("Desktop", "show notifications", "lock.notifications"),
+    (
+        "Desktop",
+        "silent in fullscreen",
+        "notifications.silentInFullscreen",
+    ),
     ("Desktop", "sounds", "notifications.sounds"),
     ("Desktop", "style", "background.clock.style"),
+    ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
+    ("General", "loudest", "audio.protection.maxAllowed"),
+    ("General", "volume protection", "audio.protection.enable"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
     ("Panels", "sloppy matching", "search.sloppy"),
@@ -300,12 +310,6 @@ fn has(code: &str, needle: &str) -> bool {
 
 /// Reads through a local name or a struct passed on: (key, file, the expression in it).
 const INDIRECT: &[(&str, &str, &str)] = &[
-    ("audio.protection.enable", "services/audio/model.rs", "c.enable"),
-    (
-        "audio.protection.maxAllowed",
-        "services/audio/model.rs",
-        "c.max_allowed",
-    ),
     (
         "background.widgets.screens",
         "panels/widgets/state.rs",
@@ -1026,6 +1030,23 @@ fn the_cakeos_section_shows_only_on_cakeos() {
     );
     p.cakeos_installed = true;
     assert!(sections(&p).iter().any(|s| s == model::CAKEOS_SECTION));
+}
+
+#[test]
+fn open_keybinds_from_the_cheat_sheet_leaves_a_search_behind() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.open_page("general", &ctx);
+    press(&mut p, Key::Character("x".into()), &ctx);
+    assert_eq!((p.zone, p.query.as_str()), (Zone::Search, "x"));
+    // every key looks for hecate's socket again, and the page is only there under hecate
+    p.is_hecate = true;
+    let call = crate::ipc::Call::new("settings", "open", &["keybinds"])
+        .check()
+        .unwrap();
+    let _ = p.ipc(&call, &ctx);
+    assert_eq!(p.page, "keybinds");
+    assert_eq!((p.zone, p.query.as_str()), (Zone::Page, ""));
 }
 
 #[test]
