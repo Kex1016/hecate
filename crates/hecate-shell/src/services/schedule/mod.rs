@@ -137,6 +137,8 @@ pub struct Paths {
     /// The calendar accounts, and the local calendar: with neither there is nothing to remind of.
     pub accounts: PathBuf,
     pub local: PathBuf,
+    /// What says which time zone this is.
+    pub zone: PathBuf,
 }
 
 impl Paths {
@@ -148,6 +150,7 @@ impl Paths {
             memory: state.join("schedule.json"),
             accounts: calendars.config,
             local: calendars.local,
+            zone: "/etc/localtime".into(),
         }
     }
 
@@ -570,6 +573,7 @@ pub async fn service(
         Box::pin(crate::panels::widgets::files::watch(vec![
             paths.accounts.clone(),
             paths.local.clone(),
+            paths.zone.clone(),
         ]));
     let mut has_calendars = paths.has_calendars();
     let mut calendar: Option<(Handle<Calendars>, BoxStream<'static, Arc<calendars::State>>)> = None;
@@ -636,7 +640,13 @@ pub async fn service(
                 Some((_, changes)) => { changes.next().await; }
                 None => std::future::pending().await,
             } } => {}
-            Some(_) = files.next() => has_calendars = paths.has_calendars(),
+            Some(file) = files.next() => {
+                if file.path == paths.zone {
+                    // every time of day is another moment now
+                    clock::new_zone();
+                }
+                has_calendars = paths.has_calendars();
+            }
             () = at(ring_at) => {
                 if playing.as_ref().is_none_or(|p| p.ended())
                     && let Some(name) = l.ringing_sound()

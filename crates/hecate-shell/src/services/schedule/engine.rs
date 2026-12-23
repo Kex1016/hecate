@@ -106,7 +106,18 @@ fn ring_for(cfg: &Config) -> Ms {
     cfg.ring_minutes.clamp(1, 60) * MINUTE
 }
 
+fn alarm_snooze(cfg: &Config) -> Ms {
+    cfg.alarm_snooze.clamp(1, 120) * MINUTE
+}
+
+fn reminder_snooze(cfg: &Config) -> Ms {
+    cfg.reminder_snooze.clamp(1, 120) * MINUTE
+}
+
 const KEEP_MISSED: usize = 5;
+
+/// A clock that steps back further than this was wrong and is being put right.
+const STEP_BACK: Ms = 30_000;
 
 impl Engine {
     /// Everything that has come due by `now`. `events` is `None` while the calendars have not
@@ -114,6 +125,7 @@ impl Engine {
     pub fn step(&mut self, now: Ms, events: Option<&[Event]>, cfg: &Config) -> Vec<Out> {
         let mut out = Vec::new();
         let mut late = Vec::new();
+        self.unwind(now, cfg);
         self.step_alarms(now, cfg, &mut out, &mut late);
         if !cfg.reminders {
             self.memory.seen = now;
@@ -126,6 +138,34 @@ impl Engine {
             out.push(Out::Late(late));
         }
         out
+    }
+
+    /// What was noted by a clock that ran ahead: the times that are ahead again are owed
+    /// again, and nothing waits longer than it was asked to. (Reminders given are forgotten in
+    /// [`Engine::step_reminders`], which has the events.)
+    fn unwind(&mut self, now: Ms, cfg: &Config) {
+        let m = &mut self.memory;
+        let ahead = now + STEP_BACK;
+        for a in &mut self.alarms {
+            a.since = if a.since > ahead { now } else { a.since };
+            if m.rang.get(&a.id).is_some_and(|&at| at > ahead) {
+                m.rang.remove(&a.id);
+                // switched off by ringing: a change by hand would have cleared the note
+                a.on |= a.days == 0;
+            }
+        }
+        m.missed.retain(|x| x.at <= ahead);
+        for r in &mut m.ringing {
+            r.at = if r.at > ahead { now } else { r.at };
+        }
+        let snooze = alarm_snooze(cfg);
+        for s in &mut m.snoozed {
+            s.at = if s.at > ahead + snooze { now + snooze } else { s.at };
+        }
+        let snooze = reminder_snooze(cfg);
+        for l in &mut m.later {
+            l.at = if l.at > ahead + snooze { now + snooze } else { l.at };
+        }
     }
 
     fn step_alarms(&mut self, now: Ms, cfg: &Config, out: &mut Vec<Out>, late: &mut Vec<Late>) {
@@ -222,7 +262,12 @@ impl Engine {
 
         for e in events {
             let Some(start) = e.start_ms() else { continue };
-            let overdue: Vec<Ms> = dues(e, start, cfg)
+            let all = dues(e, start, cfg);
+            // one "given" before its time was given by a clock that ran ahead
+            for d in all.iter().filter(|d| **d > now + STEP_BACK) {
+                m.fired.remove(&Reminder::of(e, start, *d).key);
+            }
+            let overdue: Vec<Ms> = all
                 .into_iter()
                 .take_while(|d| *d <= now)
                 .filter(|d| !m.fired.contains_key(&Reminder::of(e, start, *d).key))
@@ -329,7 +374,7 @@ impl Engine {
         };
         let ring = self.memory.ringing.remove(at);
         self.memory.snoozed.push(Ring {
-            at: now + cfg.alarm_snooze.clamp(1, 120) * MINUTE,
+            at: now + alarm_snooze(cfg),
             ..ring
         });
     }
@@ -341,7 +386,7 @@ impl Engine {
     pub fn snooze_reminder(&mut self, reminder: Reminder, now: Ms, cfg: &Config) {
         self.memory.later.retain(|l| l.reminder.key != reminder.key);
         self.memory.later.push(Later {
-            at: now + cfg.reminder_snooze.clamp(1, 120) * MINUTE,
+            at: now + reminder_snooze(cfg),
             reminder,
         });
     }
