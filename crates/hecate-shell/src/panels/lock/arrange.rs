@@ -4,7 +4,9 @@
 //! On a tall enough screen the clock and the login window stand where the design puts them. What
 //! doesn't fit gives way in this order: the login window moves up until it, and the failure
 //! window under it, end above the bottom; the clock moves up, then a smaller one takes its place,
-//! then there is none. The password is always there.
+//! then there is none. Where the whole login window still doesn't fit, which takes a small screen
+//! with the on-screen keyboard up, a window with only the password line stands in for it, and an
+//! alarm goes when there is no room beside that. The password is always there.
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
@@ -23,26 +25,32 @@ const CLOCK: usize = 0;
 const SMALL_CLOCK: usize = 1;
 const ALARM: usize = 2;
 const LOGIN: usize = 3;
-const BOTTOM: usize = 4;
+const SMALL_LOGIN: usize = 4;
+const BOTTOM: usize = 5;
+const PARTS: usize = 6;
 
 /// Where the parts end up. `None`: left out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Tops {
     clock: Option<f32>,
     small_clock: Option<f32>,
-    alarm: f32,
-    login: f32,
+    alarm: Option<f32>,
+    login: Option<f32>,
+    small_login: Option<f32>,
     bottom: f32,
 }
 
 /// From the parts' heights. `clock_top` and `login_top` are where they want to be.
-fn tops(room: f32, heights: [f32; 5], clock_top: f32, login_top: f32) -> Tops {
-    let [clock, small, alarm, login, bottom] = heights;
+fn tops(room: f32, heights: [f32; PARTS], clock_top: f32, login_top: f32) -> Tops {
+    let [clock, small, alarm, login, small_login, bottom] = heights;
     let bottom_top = (room - bottom).max(0.);
     let over = if alarm > 0. { alarm + GAP } else { 0. };
-    let last = (bottom_top - GAP - login).max(0.);
+    let whole = over + login <= bottom_top;
+    let login = if whole { login } else { small_login };
+    let over = if over + login <= bottom_top { over } else { 0. };
+    let last = (bottom_top - GAP - login).max(over);
     // an alarm that has no room over the login window pushes it down, as far as there is room
-    let first = if alarm > 0. { over + GAP } else { 0. };
+    let first = if over > 0. { over + GAP } else { 0. };
     let login_at = login_top.max(first).min(last);
     let ceiling = login_at - over;
     let fits = |h: f32| {
@@ -50,17 +58,19 @@ fn tops(room: f32, heights: [f32; 5], clock_top: f32, login_top: f32) -> Tops {
         (top >= GAP).then_some(top.round())
     };
     let clock = fits(clock);
+    let login_at = login_at.round();
     Tops {
         clock,
         small_clock: if clock.is_none() { fits(small) } else { None },
-        alarm: (ceiling).max(0.).round(),
-        login: login_at.round(),
+        alarm: (over > 0.).then_some(ceiling.round()),
+        login: whole.then_some(login_at),
+        small_login: (!whole).then_some(login_at),
         bottom: bottom_top.round(),
     }
 }
 
 pub(super) struct Arrange<'a> {
-    parts: [Element<'a, Message>; 5],
+    parts: [Element<'a, Message>; PARTS],
     clock_top: f32,
     login_top: f32,
 }
@@ -69,11 +79,11 @@ impl<'a> Arrange<'a> {
     pub(super) fn new(
         [clock, small_clock]: [Element<'a, Message>; 2],
         alarm: Element<'a, Message>,
-        login: Element<'a, Message>,
+        [login, small_login]: [Element<'a, Message>; 2],
         bottom: Element<'a, Message>,
     ) -> Self {
         Arrange {
-            parts: [clock, small_clock, alarm, login, bottom],
+            parts: [clock, small_clock, alarm, login, small_login, bottom],
             clock_top: 0.,
             login_top: 0.,
         }
@@ -122,8 +132,9 @@ impl Widget<Message, iced::Theme, Renderer> for Arrange<'_> {
         for (i, top) in [
             (CLOCK, at.clock),
             (SMALL_CLOCK, at.small_clock),
-            (ALARM, Some(at.alarm)),
-            (LOGIN, Some(at.login)),
+            (ALARM, at.alarm),
+            (LOGIN, at.login),
+            (SMALL_LOGIN, at.small_login),
             (BOTTOM, Some(at.bottom)),
         ] {
             let Some(top) = top else {
@@ -223,47 +234,82 @@ impl<'a> From<Arrange<'a>> for Element<'a, Message> {
 mod tests {
     use super::*;
 
-    /// The heights at normal text: clock, small clock, no alarm, login and failure, the strip.
-    const PARTS: [f32; 5] = [248., 170., 0., 320., 50.];
+    /// The heights at normal text: clock, small clock, no alarm, login and failure, the login
+    /// window with only the password in it, the strip.
+    const HEIGHTS: [f32; PARTS] = [248., 170., 0., 320., 60., 50.];
 
     #[test]
     fn a_tall_screen_has_everything_where_it_was_drawn() {
-        let at = tops(1080., PARTS, 144., 564.);
-        assert_eq!((at.clock, at.login, at.bottom), (Some(144.), 564., 1030.));
+        let at = tops(1080., HEIGHTS, 144., 564.);
+        assert_eq!((at.clock, at.login, at.bottom), (Some(144.), Some(564.), 1030.));
         assert_eq!(at.small_clock, None);
     }
 
     #[test]
     fn what_does_not_fit_moves_up_and_the_clock_gives_way() {
         for room in [900., 768., 720., 600., 480., 384., 360.] {
-            let at = tops(room, PARTS, room * 120. / 900., room * 470. / 900.);
+            let at = tops(room, HEIGHTS, room * 120. / 900., room * 470. / 900.);
             if room > 400. {
-                assert!(at.login + PARTS[LOGIN] + GAP <= at.bottom, "{room}: {at:?}");
+                assert!(
+                    at.login.unwrap() + HEIGHTS[LOGIN] + GAP <= at.bottom,
+                    "{room}: {at:?}"
+                );
+                assert_eq!(at.small_login, None, "{room}");
             }
-            assert!(at.login >= 0., "{room}");
-            for (top, height) in [(at.clock, PARTS[CLOCK]), (at.small_clock, PARTS[SMALL_CLOCK])] {
+            let login = at.login.or(at.small_login).unwrap();
+            assert!(login >= 0., "{room}");
+            for (top, height) in [(at.clock, HEIGHTS[CLOCK]), (at.small_clock, HEIGHTS[SMALL_CLOCK])] {
                 if let Some(top) = top {
-                    assert!(top >= GAP && top + height + GAP <= at.login, "{room}: {at:?}");
+                    assert!(top >= GAP && top + height + GAP <= login, "{room}: {at:?}");
                 }
             }
         }
         // 720 keeps a clock, 480 has no room for one
-        let at = tops(720., PARTS, 96., 376.);
+        let at = tops(720., HEIGHTS, 96., 376.);
         assert!(at.clock.is_some() || at.small_clock.is_some(), "{at:?}");
-        let at = tops(480., PARTS, 64., 251.);
+        let at = tops(480., HEIGHTS, 64., 251.);
         assert_eq!((at.clock, at.small_clock), (None, None));
     }
 
     #[test]
     fn an_alarm_stands_between_the_clock_and_the_login_window() {
-        let mut parts = PARTS;
+        let mut parts = HEIGHTS;
         parts[ALARM] = 110.;
         let at = tops(1080., parts, 144., 564.);
-        assert_eq!(at.alarm, 564. - GAP - 110.);
-        assert!(at.clock.unwrap() + PARTS[CLOCK] + GAP <= at.alarm);
+        assert_eq!(at.alarm, Some(564. - GAP - 110.));
+        assert!(at.clock.unwrap() + HEIGHTS[CLOCK] + GAP <= at.alarm.unwrap());
         // where the clock has no room the alarm still does
         let at = tops(600., parts, 80., 313.);
         assert_eq!((at.clock, at.small_clock), (None, None));
-        assert!(at.alarm >= 0. && at.alarm + 110. <= at.login, "{at:?}");
+        assert!(
+            at.alarm.unwrap() >= 0. && at.alarm.unwrap() + 110. <= at.login.unwrap(),
+            "{at:?}"
+        );
+    }
+
+    /// The touch keyboard on a small screen: whatever else goes, the password stays readable.
+    #[test]
+    fn the_password_is_never_under_the_keyboard() {
+        let mut parts = HEIGHTS;
+        parts[BOTTOM] = 300.;
+        for alarm in [0., 78.] {
+            parts[ALARM] = alarm;
+            for room in [360., 384., 480., 533., 600., 768., 1080.] {
+                let at = tops(room, parts, room * 96. / 1080., room * 420. / 1080.);
+                let (login, height) = match (at.login, at.small_login) {
+                    (Some(top), None) => (top, parts[LOGIN]),
+                    (None, Some(top)) => (top, parts[SMALL_LOGIN]),
+                    both => panic!("{room}: {both:?}"),
+                };
+                assert!(login >= 0. && login + height <= at.bottom, "{room}: {at:?}");
+                if let Some(top) = at.alarm {
+                    assert!(top >= 0. && top + alarm <= login, "{room}: {at:?}");
+                }
+            }
+        }
+        // the alarm goes only where it has no room beside the password
+        let at = |room: f32| tops(room, parts, 0., room * 420. / 1080.);
+        assert_eq!(at(360.).alarm, None);
+        assert!(at(480.).alarm.is_some());
     }
 }

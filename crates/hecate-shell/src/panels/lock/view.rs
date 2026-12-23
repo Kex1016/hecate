@@ -367,6 +367,9 @@ fn frame<'a>(s: &Shown, width: f32) -> Frame<'a, Message> {
         .width(width)
 }
 
+/// What the lock says when the authenticator gives no reason.
+const NOT_IT: &str = "That's not it.";
+
 /// The login window.
 fn login<'a>(s: &Shown, width: f32) -> Element<'a, Message> {
     let (name, ground) = if s.stranger {
@@ -505,11 +508,22 @@ fn pad_login<'a>(s: &Shown, hands: Hands<'_>, width: f32) -> Element<'a, Message
     login.into()
 }
 
+/// The login window where nothing else fits: the password line, and what went wrong as its title.
+fn small_login<'a>(s: &Shown, width: f32) -> Element<'a, Message> {
+    let window = if s.failed {
+        let what = s.failure.clone().unwrap_or_else(|| NOT_IT.to_owned());
+        Frame::new().label(what).love().width(width)
+    } else {
+        frame(s, width)
+    };
+    window.push(questions(s, Role::Body)).into()
+}
+
 /// What went wrong, under the login window.
 fn failure<'a>(s: &Shown, width: f32) -> Element<'a, Message> {
     let (what, advice) = match &s.failure {
         Some(w) => (w.clone(), s.advice.clone().unwrap_or_default()),
-        None => ("That's not it.".to_owned(), "Try again.".to_owned()),
+        None => (NOT_IT.to_owned(), "Try again.".to_owned()),
     };
     let words = vec![seg(what, Ink::Love), seg(" ", Ink::Text), seg(advice, Ink::Muted)];
     Frame::new()
@@ -551,6 +565,9 @@ fn screen<'a>(s: &Shown, hands: Hands<'_>, size: Size) -> Element<'a, Message> {
         Space::new().height(20.),
         Pixelate::new(failure(s, width), s.failed && shown).reduced_motion(still),
     ];
+    let small = Pixelate::new(small_login(s, width), shown)
+        .reduced_motion(still)
+        .into();
     let ringing = match &s.alarm {
         Some(a) => Pixelate::new(alarm(a), shown).reduced_motion(still).into(),
         None => Space::new().into(),
@@ -574,7 +591,7 @@ fn screen<'a>(s: &Shown, hands: Hands<'_>, size: Size) -> Element<'a, Message> {
     let parts = Arrange::new(
         [leaves(clock(s, clock_size)), leaves(clock(s, 72.))],
         ringing,
-        windows.into(),
+        [windows.into(), small],
         strip.into(),
     )
     .at(clock_top, login_top);
