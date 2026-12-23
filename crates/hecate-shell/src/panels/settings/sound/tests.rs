@@ -439,8 +439,10 @@ fn every_state_draws() {
         ..Default::default()
     };
     states.push(empty);
-    let mut down = audio::State::default();
-    down.status = crate::services::hub::Status::Unavailable("no".into());
+    let down = audio::State {
+        status: crate::services::hub::Status::Unavailable("no".into()),
+        ..Default::default()
+    };
     states.push(down);
     for a in states {
         let mut rig = Rig::new(a);
