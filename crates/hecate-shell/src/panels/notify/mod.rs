@@ -193,7 +193,7 @@ pub fn age(time_ms: i64, now_ms: i64) -> String {
 /// The body broken into lines of `cols` cells and cut to four of them, with `…` when it was longer.
 /// The first line starts after `taken` cells (the sender).
 pub fn clip_body(body: &str, cols: usize, taken: usize) -> String {
-    let mut lines = haiiro_iced::text::wrapped(body, cols, taken);
+    let mut lines = haiiro_iced::text::wrapped(body, cols, taken, BODY_LINES + 1);
     if lines.len() > BODY_LINES {
         lines.truncate(BODY_LINES);
         if let Some(last) = lines.last_mut() {

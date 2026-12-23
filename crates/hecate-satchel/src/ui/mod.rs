@@ -6,6 +6,7 @@
 //! - `ops.rs`: what turns into tasks (paste, trash, rename, archives, open);
 //! - `view.rs`: the header, the columns, the status and prompt lines, overlays.
 
+mod actions;
 pub mod bulk;
 pub mod bus;
 pub mod connect;
@@ -16,6 +17,7 @@ pub mod icons;
 pub mod list;
 pub mod menu;
 pub mod model;
+mod osk;
 pub mod prompt;
 pub mod session;
 pub mod spot;
@@ -26,6 +28,8 @@ pub mod trash;
 mod nav;
 mod ops;
 mod pad_route;
+#[cfg(test)]
+mod rig;
 mod update;
 mod view;
 
@@ -125,9 +129,10 @@ pub enum Event {
         path: PathBuf,
         free: u64,
     },
-    Checksum {
-        loc: Loc,
-        sum: Result<String, String>,
+    /// Something the open spot asked for (`id` says which spot).
+    Spot {
+        id: u64,
+        fact: spot::Fact,
     },
     Wl(WlEvent),
     Notice(String, bool),
@@ -188,6 +193,8 @@ pub enum Message {
     MenuHover(usize),
     MenuPick(usize),
     MenuClose,
+    /// The wheel over a menu that doesn't fit the window.
+    MenuStep(i32),
     TabClick(usize),
     Tick,
     CloseRequested,
@@ -204,6 +211,15 @@ pub struct Notice {
     pub text: String,
     pub error: bool,
     pub until: Instant,
+}
+
+/// An archive that wants its password.
+pub struct Locked {
+    pub archive: Loc,
+    /// The password it had didn't open it.
+    pub wrong: bool,
+    /// The job that needs it; without one, the listing of the folder on screen does.
+    pub job: Option<ops::Retry>,
 }
 
 /// What `y` or `x` took.
@@ -228,11 +244,32 @@ pub struct PendingDrop {
     pub offer: Option<dnd::Dropped>,
 }
 
+/// A folder to open, and the file in it the cursor goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub dir: PathBuf,
+    pub select: Option<OsString>,
+}
+
+impl Place {
+    pub fn folder(dir: PathBuf) -> Place {
+        Place { dir, select: None }
+    }
+
+    /// The path it stands for: the file, else the folder.
+    pub fn path(&self) -> PathBuf {
+        match &self.select {
+            Some(n) => self.dir.join(n),
+            None => self.dir.clone(),
+        }
+    }
+}
+
 /// Where Satchel starts, and how.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
-    pub dir: PathBuf,
-    pub select: Option<OsString>,
+    /// One tab each, the first one shown.
+    pub places: Vec<Place>,
     /// Bring back the last session's tabs (no PATH was given).
     pub restore: bool,
     /// `--chooser-file`: opening files writes their paths here and quits.
@@ -246,8 +283,7 @@ pub struct Start {
 impl Start {
     pub fn at(dir: PathBuf, select: Option<OsString>) -> Start {
         Start {
-            dir,
-            select,
+            places: vec![Place { dir, select }],
             ..Start::default()
         }
     }
@@ -256,6 +292,8 @@ impl Start {
 pub struct App {
     pub window: Option<window::Id>,
     pub size: Size,
+    /// The shell's on-screen keyboard, for the pad.
+    pub osk: osk::Osk,
     pub mods: keyboard::Modifiers,
     pub cfg: Config,
     pub dirs: Dirs,
@@ -311,6 +349,8 @@ pub struct App {
     pub paste_wanted: Option<(Loc, bool)>,
     /// An archive job to submit again once its password is typed.
     pub after_password: Option<ops::Retry>,
+    /// Archives whose password is still to be asked for, once no other prompt is open.
+    pub locked: Vec<Locked>,
     /// `P`: tasks whose conflicts are answered "overwrite" without asking.
     pub force_tasks: HashSet<u64>,
     /// Where the cursor was when find opened (find moves from there as you type).
@@ -344,6 +384,8 @@ pub struct App {
     pub service: Option<crate::dbus::Service>,
     /// The drives goto lists (udisks).
     pub drives: Vec<crate::dbus::udisks::Drive>,
+    /// Drives waiting for their tasks to end before they are ejected.
+    pub ejecting: Vec<goto::Ejecting>,
     /// What the places in the `g` panel answer to, while it is up.
     pub goto_keys: Vec<(String, goto::Jump)>,
     /// The connect prompt's saved addresses and its panel.
@@ -355,11 +397,14 @@ pub struct App {
     pub chooser: Option<crate::portal::Chooser>,
 }
 
-const CONFIG_FILE: &str = "hecate-satchel.toml";
+pub const CONFIG_FILE: &str = "hecate-satchel.toml";
 
 impl App {
     pub fn new(start: Start, chooser: Option<crate::portal::Chooser>) -> (App, Task<Message>) {
-        let dirs = Dirs::from_env();
+        App::with_dirs(start, chooser, Dirs::from_env())
+    }
+
+    fn with_dirs(start: Start, chooser: Option<crate::portal::Chooser>, dirs: Dirs) -> (App, Task<Message>) {
         let loaded = Config::load(&dirs.satchel_config().join(CONFIG_FILE));
         let cfg = loaded.config;
         let mut warnings = loaded.warnings;
@@ -369,7 +414,10 @@ impl App {
         let mut vfs = Vfs::new();
         vfs.set_archive(archives.clone());
         let lister = Lister::new(vfs.clone());
+        #[cfg(not(test))]
         let mimes = Mimes::system();
+        #[cfg(test)]
+        let mimes = rig::mimes();
 
         let watch_mimes = mimes.clone();
         let watcher = Watcher::new(move |ev| {
@@ -439,17 +487,23 @@ impl App {
             active = a;
         }
         if tabs.is_empty() {
-            let mut tab = Tab::new(Loc::Local(start.dir.clone()));
-            if let Some(name) = start.select.clone() {
-                tab.cursors.insert(tab.cwd.clone(), name);
+            for p in &start.places {
+                let mut tab = Tab::new(Loc::Local(p.dir.clone()));
+                if let Some(name) = p.select.clone() {
+                    tab.cursors.insert(tab.cwd.clone(), name);
+                }
+                tabs.push(tab);
             }
-            tabs.push(tab);
             active = 0;
+        }
+        if tabs.is_empty() {
+            tabs.push(Tab::new(Loc::Local(dirs.home.clone())));
         }
 
         let mut app = App {
             window: None,
             size: Size::new(1280., 800.),
+            osk: osk::Osk::default(),
             mods: keyboard::Modifiers::empty(),
             cfg,
             dirs,
@@ -496,6 +550,7 @@ impl App {
             paste_as: None,
             paste_wanted: None,
             after_password: None,
+            locked: Vec::new(),
             force_tasks: HashSet::new(),
             find_origin: 0,
             prompt_tag: None,
@@ -513,6 +568,7 @@ impl App {
             service: None,
             pending_spot: false,
             drives: Vec::new(),
+            ejecting: Vec::new(),
             goto_keys: Vec::new(),
             connect_saved: Vec::new(),
             connect_hints: Vec::new(),

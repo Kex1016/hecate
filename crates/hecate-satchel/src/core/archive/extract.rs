@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,7 +95,7 @@ impl Extract {
         Self::new(archives, Loc::Local(archive), Selection::All, dest).layout(Layout::Smart)
     }
 
-    /// "Extract to": the whole archive into `dest`, the smart way.
+    /// "Extract to": the whole archive into `dest`, the smart way; made if it isn't there.
     pub fn to(archives: Arc<Archives>, archive: Loc, dest: PathBuf) -> Self {
         Self::new(archives, archive, Selection::All, dest).layout(Layout::Smart)
     }
@@ -149,9 +149,15 @@ impl CustomJob for Extract {
             }
         };
         let result = run.extract(self);
-        if let Err(e) = &result
-            && super::problem(e) == Some(super::Problem::Bomb)
-        {
+        use super::Problem::{Bomb, NeedsPassword, WrongPassword};
+        let start_over = match result.as_ref().err().and_then(super::problem) {
+            Some(Bomb) => true,
+            // the right password runs it again from the start; what replaced a file stays, or
+            // neither the old one nor the new one would be there
+            Some(NeedsPassword | WrongPassword) => run.replaced.is_empty(),
+            _ => false,
+        };
+        if start_over {
             run.undo_all();
         } else {
             run.finish_dirs();
@@ -176,6 +182,8 @@ struct Run<'a> {
     shown: PathBuf,
     /// The folder "extract here" made: everything is inside it, so undo needs only it.
     made_folder: Option<PathBuf>,
+    /// The folders above it that weren't there either, the deepest first.
+    made_above: Vec<PathBuf>,
     created: Vec<PathBuf>,
     replaced: Vec<PathBuf>,
     created_dirs: HashSet<PathBuf>,
@@ -284,9 +292,31 @@ impl<'a> Run<'a> {
         p.bytes_total.store(bytes, Ordering::Relaxed);
         p.files_total.store(files, Ordering::Relaxed);
 
-        let mut root = Beneath::open(&job.dest)?;
+        let smart = job.selection == Selection::All && job.layout == Layout::Smart;
         let mut made_folder = None;
-        if job.selection == Selection::All && job.layout == Layout::Smart {
+        let mut made_above = vec![];
+        // a folder that isn't there yet is the one to extract into: no second one in it
+        if smart
+            && job
+                .dest
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            let made = |e| Error::io(Op::Mkdir, &job.dest, e);
+            let missing = |p: &&Path| !p.as_os_str().is_empty() && p.symlink_metadata().is_err();
+            made_above = job
+                .dest
+                .ancestors()
+                .skip(1)
+                .take_while(missing)
+                .map(Path::to_path_buf)
+                .collect();
+            std::fs::create_dir_all(job.dest.parent().unwrap_or(&job.dest)).map_err(made)?;
+            std::fs::create_dir(&job.dest).map_err(made)?;
+            made_folder = Some(job.dest.clone());
+        }
+        let mut root = Beneath::open(&job.dest)?;
+        if smart && made_folder.is_none() {
             let top: Vec<_> = index.children(super::index::ROOT).into_iter().flatten().collect();
             let one_folder = matches!(top.as_slice(), [id] if index.node(*id).entry.kind == Kind::Dir);
             if !one_folder {
@@ -327,6 +357,7 @@ impl<'a> Run<'a> {
             opened,
             root,
             made_folder,
+            made_above,
             created: vec![],
             replaced: vec![],
             created_dirs: HashSet::new(),
@@ -650,13 +681,19 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// After a bomb: removes everything this task made.
+    /// Removes everything this task made.
     fn undo_all(&mut self) {
         if let Some(folder) = self.made_folder.take() {
             if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name())
                 && let Ok(b) = Beneath::open(parent)
             {
                 let _ = Beneath::remove(&b.root(), name, &folder);
+            }
+            // only while they are empty
+            for above in std::mem::take(&mut self.made_above) {
+                if std::fs::remove_dir(above).is_err() {
+                    break;
+                }
             }
         } else {
             for shown in std::mem::take(&mut self.created).into_iter().rev() {
