@@ -192,8 +192,8 @@ Switch name in brackets where it differs from the panel's module.
   the picks go to `~/.config/hecate-mimeapps.list`, the file Satchel and Crossroads use, and only
   where they differ from the `mimeapps.list` files under it (text is always written). Settings ›
   startup apps lists what starts at login as XDG autostart entries, each on or off, and adds
-  installed apps; it writes only `~/.config/autostart`, never over a Home Manager link, and a
-  change applies at the next login. With the pad, every page walks with the
+  installed apps as a link to their desktop file, so they follow updates; it writes only
+  `~/.config/autostart`, never over a Home Manager link, and a change applies at the next login. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
