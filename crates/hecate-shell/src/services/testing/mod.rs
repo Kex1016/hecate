@@ -225,9 +225,9 @@ pub fn write_script(path: &Path, contents: &str) {
 fn fake_polkit_helper(home: &Path) -> std::io::Result<PathBuf> {
     let script = home.join("polkit-agent-helper-1");
     let log = home.join("polkit-helper.log");
-    std::fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             r#"#!/bin/sh
 read cookie
 if [ "$cookie" = broken ]; then exit 1; fi
@@ -241,9 +241,7 @@ echo FAILURE
 "#,
             log = log.display()
         ),
-    )?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    );
     Ok(script)
 }
 
@@ -295,9 +293,9 @@ fn fake_brightness(home: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     let ddc_value = home.join("ddc-value");
     std::fs::write(&ddc_value, "30")?;
     let script = home.join("ddcutil");
-    std::fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             r#"#!/bin/sh
 case "$*" in
   "detect --brief") printf 'Display 1\n   I2C bus:  /dev/i2c-7\n   DRM connector:  card1-DP-2\n   Monitor:  FAKE\n\n' ;;
@@ -308,8 +306,6 @@ esac
 "#,
             v = ddc_value.display()
         ),
-    )?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    );
     Ok((class, script))
 }
