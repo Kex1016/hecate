@@ -103,10 +103,12 @@ pkgs.testers.runNixOSTest {
         seen = machine.succeed(f"cat /tmp/autostart-{name}").strip()
         assert seen == "tray", f"second login: the {name} entry ran before the tray was there: {seen}"
 
-    # A login after a compositor crash: nothing stopped the targets, the shell is gone.
+    # A login after a compositor crash: nothing stopped the targets, the shell is gone. The
+    # commands are the ones hecate runs as it starts.
     machine.succeed("rm /tmp/autostart-*")
     machine.succeed(as_alice("systemctl --user stop hecate-shell.service"))
     machine.succeed(as_alice("systemctl --user daemon-reload"))
+    machine.succeed(as_alice("systemctl --user stop xdg-desktop-autostart.target"))
     machine.succeed(as_alice("systemctl --user start hecate-session.target"))
     for name in ["system", "user", "later"]:
         machine.wait_until_succeeds(f"test -s /tmp/autostart-{name}", timeout=120)

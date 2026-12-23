@@ -37,6 +37,9 @@ fn start_units(mut run: impl FnMut(&[&str]) -> bool) {
     // XDG autostart entries become units when the user manager reads them. A manager that
     // outlives logins (lingering) would otherwise start the list it read the first time.
     run(&["systemctl", "--user", "daemon-reload"]);
+    // After a crash the autostart target is still up, and starting an active target does
+    // not run its entries again.
+    run(&["systemctl", "--user", "stop", "xdg-desktop-autostart.target"]);
     run(&["systemctl", "--user", "start", "hecate-session.target"]);
 }
 
@@ -123,6 +126,7 @@ mod tests {
                 "cat hecate-session.target",
                 "reset-failed",
                 "daemon-reload",
+                "stop xdg-desktop-autostart.target",
                 "start hecate-session.target"
             ]
         );
