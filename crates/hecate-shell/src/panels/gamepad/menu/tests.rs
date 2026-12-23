@@ -1052,6 +1052,129 @@ fn the_menu_grabs_and_always_gives_back() {
     let _ = m.update(Message::Close, &ctx);
     assert!(!m.open);
     assert_eq!(evdev::grab_until(), None);
+
+    // a grab nobody gave back dies with its reader: the next one starts without it
+    evdev::grab(Some(Instant::now() + evdev::GRAB_FOR));
+    let rx = evdev::subscribe();
+    assert_eq!(evdev::grab_until(), None);
+    // and while one runs, a second listener leaves the grab alone
+    let until = Instant::now() + evdev::GRAB_FOR;
+    evdev::grab(Some(until));
+    let second = evdev::subscribe();
+    assert_eq!(evdev::grab_until(), Some(until));
+    drop((rx, second));
+    for _ in 0..100 {
+        if evdev::grab_until().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(evdev::grab_until(), None, "the reader stopping lets go");
+}
+
+/// The listeners hear what the grabs came to, not what was asked for.
+#[test]
+fn a_failed_grab_is_not_reported_as_held() {
+    use evdev::Hold;
+    let mut h = Hold::default();
+    assert_eq!(h.turn(false, &[false]), None);
+    // one of two pads could not be taken: not held, and not the menu's end either
+    assert_eq!(h.turn(true, &[true, false]), None);
+    assert_eq!(h.turn(true, &[true, false]), None);
+    // taken after all
+    assert_eq!(h.turn(true, &[true, true]), Some(true));
+    assert_eq!(h.turn(true, &[true, true]), None);
+    // a pad plugged in meanwhile that can't be taken doesn't close the menu
+    assert_eq!(h.turn(true, &[true, true, false]), None);
+    assert_eq!(h.turn(true, &[true, true, true]), None);
+    assert_eq!(h.turn(false, &[false, false, false]), Some(false));
+    assert_eq!(h.turn(false, &[false]), None);
+    // never held: the menu still hears when its time is up
+    let mut h = Hold::default();
+    assert_eq!(h.turn(true, &[false]), None);
+    assert_eq!(h.turn(true, &[]), None, "no pad is no grab");
+    assert_eq!(h.turn(false, &[false]), Some(false));
+}
+
+/// A pad that goes lets go of its keys, so Settings › gamepad stops waiting for one.
+#[test]
+fn a_pad_that_goes_releases_its_keys() {
+    let ups = evdev::ups(3, &[0x130, 0x2c4].into());
+    let got: Vec<(u32, u16, bool)> = ups
+        .into_iter()
+        .map(|i| match i {
+            Input::Key { pad, code, pressed } => (pad, code, pressed),
+            i => panic!("{i:?}"),
+        })
+        .collect();
+    assert_eq!(got, [(3, 0x130, false), (3, 0x2c4, false)]);
+}
+
+#[test]
+fn the_menu_says_who_still_sees_the_pad() {
+    let holder = |pid, name: &str, node: &str| gamepad::Holder {
+        pid,
+        name: name.into(),
+        node: node.into(),
+        app_id: None,
+    };
+    let me = std::process::id() as i32;
+    let holders = [
+        holder(10, "steam", "/dev/hidraw9"),
+        holder(11, "Game.x86_64", "/dev/input/event30"),
+        holder(12, "sdl-game", "/dev/hidraw9"),
+        holder(12, "sdl-game", "/dev/hidraw10"),
+        holder(me, "hecate-shell", "/dev/hidraw9"),
+    ];
+    assert_eq!(hid_readers(&holders), ["sdl-game"]);
+    assert!(hid_readers(&holders[..2]).is_empty());
+
+    let mut m = ShellMenu {
+        game: Some(Game {
+            window: 1,
+            pid: None,
+            title: "Celeste".into(),
+            app_id: "celeste".into(),
+        }),
+        ..ShellMenu::default()
+    };
+    // nothing claimed before the reader has the pads
+    assert_eq!(m.pad_line(false), ("Celeste".into(), false));
+    assert_eq!(
+        m.pad_line(true),
+        ("Celeste · the game still sees the pad".into(), true)
+    );
+    m.grabbed = true;
+    assert_eq!(
+        m.pad_line(false),
+        ("Celeste · pad held by the shell".into(), false)
+    );
+    m.hid_readers = hid_readers(&holders);
+    assert_eq!(
+        m.pad_line(false),
+        ("Celeste · sdl-game still sees the pad".into(), true)
+    );
+}
+
+/// View+Menu from the desktop: its first press wakes gamepad mode, which opens the home, and
+/// the tap must leave it open.
+#[test]
+fn the_tap_that_woke_gamepad_mode_keeps_the_home_open() {
+    let ctx = ctx_with(false);
+    let mut m = ShellMenu::default();
+    let now = Instant::now();
+    assert_eq!(m.home_shortcut(now), "padHome");
+    let pad_mode = Arc::new(gamepad::State {
+        mode: gamepad::Mode::Pad,
+        ..Default::default()
+    });
+    let _ = m.update(Message::Gamepad(pad_mode.clone()), &ctx);
+    let now = Instant::now();
+    assert_eq!(m.home_shortcut(now), "padHomeOpen");
+    // later taps open and close it as before
+    assert_eq!(m.home_shortcut(ms(now, 600)), "padHome");
+    let _ = m.update(Message::Gamepad(pad_mode), &ctx);
+    assert_eq!(m.home_shortcut(ms(now, 600)), "padHome", "the mode didn't change");
 }
 
 #[test]
