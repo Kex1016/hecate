@@ -22,6 +22,7 @@ fn note(id: u32, time: i64) -> Notification {
         progress: None,
         expires: None,
         live: true,
+        ..Default::default()
     }
 }
 
