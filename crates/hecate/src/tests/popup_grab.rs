@@ -240,3 +240,163 @@ fn a_sibling_grabbing_popup_replaces_the_grab_instead_of_killing_the_client() {
     );
     assert!(has_keyboard(&mut f, app, &second), "and the keyboard");
 }
+
+/// A strip along the top of the screen, like the bar. `interactivity` is what it wants of the
+/// keyboard.
+fn bar(f: &mut Fixture, interactivity: KeyboardInteractivity) -> (ClientId, WlSurface) {
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+    let id = f.add_client();
+    let layer = f.client(id).create_layer(None, Layer::Top, "bar");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        size: Some((1920, 40)),
+        anchor: Some(Anchor::Top),
+        kb_interactivity: Some(interactivity),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color(BLUE);
+    layer.set_size(1920, 40);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    (id, surface)
+}
+
+/// `id` opens a grabbing popup on `parent` with `serial` and maps it, 100×100, unless it was
+/// refused.
+fn popup_with_serial(f: &mut Fixture, id: ClientId, parent: &WlSurface, serial: u32) -> WlSurface {
+    let popup = f.client(id).state.create_popup(parent, Some(serial));
+    f.double_roundtrip(id);
+    let p = f.client(id).state.popup(&popup);
+    if !p.done {
+        p.xdg_surface
+            .ack_configure(*p.configures_received.last().unwrap());
+        f.client(id).state.fill_surface(&popup, (100, 100), BLUE);
+    }
+    f.double_roundtrip(id);
+    popup
+}
+
+fn tap(f: &mut Fixture, id: ClientId, at: (f64, f64)) {
+    use smithay::backend::input::TouchSlot;
+    let slot: TouchSlot = Some(0).into();
+    f.hecate().touch_down(slot, at.into(), InputTime::now());
+    f.hecate().touch_frame();
+    f.hecate().touch_up(slot, InputTime::now());
+    f.hecate().touch_frame();
+    f.double_roundtrip(id);
+}
+
+fn click(f: &mut Fixture, id: ClientId, at: (f64, f64)) {
+    use smithay::backend::input::ButtonState;
+    f.hecate().warp_pointer(at.into());
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        f.hecate()
+            .pointer_button(crate::config::keys::BTN_LEFT, state, InputTime::now());
+    }
+    f.double_roundtrip(id);
+}
+
+/// R4 #20: a tap gives a bar that wants no keyboard neither the keyboard nor the pointer, so
+/// its menu was refused the grab and nothing closed it.
+#[test]
+fn a_menu_opened_by_a_tap_gets_its_grab_and_closes_on_a_click_outside() {
+    let (mut f, _app, _window) = app();
+    let (bar, surface) = bar(&mut f, KeyboardInteractivity::None);
+    tap(&mut f, bar, (100., 10.));
+    let serial = f.client(bar).state.touch_serial.expect("the bar got the tap");
+    let popup = popup_with_serial(&mut f, bar, &surface, serial);
+    assert!(!f.client(bar).state.popup(&popup).done, "granted");
+
+    click(&mut f, bar, (1800., 1000.));
+    assert!(
+        f.client(bar).state.popup(&popup).done,
+        "a click outside closes it"
+    );
+}
+
+#[test]
+fn a_tap_outside_closes_a_menu_and_a_tap_inside_does_not() {
+    let (mut f, _app, _window) = app();
+    let (bar, surface) = bar(&mut f, KeyboardInteractivity::None);
+    tap(&mut f, bar, (100., 10.));
+    let serial = f.client(bar).state.touch_serial.unwrap();
+    let popup = popup_with_serial(&mut f, bar, &surface, serial);
+
+    // the popup is centred on the strip's top left corner, 50 px each way
+    tap(&mut f, bar, (30., 50.));
+    assert!(!f.client(bar).state.popup(&popup).done, "a tap in the menu");
+    tap(&mut f, bar, (1800., 1000.));
+    assert!(f.client(bar).state.popup(&popup).done, "a tap outside");
+}
+
+/// A layer surface's popup has no parent until after `get_popup`, and a refused one was never
+/// told: it stayed up with nothing to close it.
+#[test]
+fn a_refused_layer_popup_is_dismissed() {
+    let (mut f, _app, _window) = app();
+    let (bar, surface) = bar(&mut f, KeyboardInteractivity::None);
+    // Neither the pointer, the keyboard nor a finger was ever on the bar.
+    let popup = popup_with_serial(&mut f, bar, &surface, 1);
+    assert!(f.client(bar).state.popup(&popup).done);
+
+    lock(&mut f);
+    let popup = popup_with_serial(&mut f, bar, &surface, 1);
+    assert!(f.client(bar).state.popup(&popup).done, "locked");
+}
+
+/// Two windows; the pointer rests on the first client's, the second has the keyboard and was
+/// typed into. Returns the first client's old press serial with them.
+fn pointer_here_typing_there() -> (Fixture, ClientId, WlSurface, ClientId, WlSurface, u32) {
+    let (mut f, here, window) = app();
+    let w = f.windows()[0].clone();
+    let r = f.hecate().hecate.wm.window_rect(&w);
+    let mid = (
+        f64::from(r.loc.x + r.size.w / 2),
+        f64::from(r.loc.y + r.size.h / 2),
+    );
+    click(&mut f, here, mid);
+    let old = f.client(here).state.press_serial();
+    let there = f.add_client();
+    let typed = f.map_window(there, (100, 100), RED, Some("typed"));
+    // keep the pointer on the first window, wherever the second one went
+    let second = f.windows()[1].clone();
+    f.hecate().hecate.wm.raise(&w);
+    f.hecate().focus_window(&second);
+    f.hecate().hecate.wm.raise(&w);
+    f.hecate().warp_pointer(mid.into());
+    f.double_roundtrip(here);
+    type_keys(&mut f, 1);
+    f.double_roundtrip(there);
+    assert!(has_keyboard(&mut f, there, &typed));
+    (f, here, window, there, typed, old)
+}
+
+/// R4 #19: having the pointer over a window was enough to take the keyboard from the one being
+/// typed in, with any serial.
+#[test]
+fn a_stale_serial_does_not_take_the_keyboard_from_the_window_being_typed_in() {
+    for guessed in [false, true] {
+        let (mut f, here, window, there, typed, old) = pointer_here_typing_there();
+        let serial = if guessed {
+            // the other window's own last key
+            f.client(there).state.key_serial.unwrap()
+        } else {
+            old
+        };
+        let popup = popup_with_serial(&mut f, here, &window, serial);
+        f.double_roundtrip(there);
+        assert!(
+            has_keyboard(&mut f, there, &typed),
+            "the typed-in window keeps it (guessed: {guessed})"
+        );
+        // hecate-shell's hover popups reuse the bar's last click: they stay, without the grab
+        assert!(!f.client(here).state.popup(&popup).done, "the popup itself stays");
+        let _ = f.client(there).state.recent_keyboard_events(&typed).count();
+        type_keys(&mut f, 2);
+        f.double_roundtrip(there);
+        assert_eq!(key_events(&mut f, there, &typed), 4);
+    }
+}

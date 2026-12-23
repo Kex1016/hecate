@@ -19,8 +19,10 @@ use smithay::backend::input::{
 use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::{FilterResult, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
+use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 use smithay::wayland::shell::wlr_layer::Layer;
 
@@ -116,6 +118,13 @@ pub struct PointContents {
     pub on_border: bool,
 }
 
+/// The last press a client was given: a key, a button, a finger or the pen's tip.
+#[derive(Debug, Clone)]
+pub struct LastPress {
+    pub client: ClientId,
+    pub serial: Serial,
+}
+
 /// What a key event resolved to inside the keyboard filter.
 enum KeyResult {
     Bind(BindValue, bool),
@@ -136,6 +145,15 @@ enum KeyResult {
 }
 
 impl State {
+    /// A press goes to `surface` with `serial`: from now on that is the user's latest word, and
+    /// any press before it (another client's, or this one's own) is stale.
+    pub(super) fn note_press(&mut self, surface: Option<&WlSurface>, serial: Serial) {
+        self.hecate.last_press = surface.and_then(|s| s.client()).map(|c| LastPress {
+            client: c.id(),
+            serial,
+        });
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         self.hecate.idle_notifier_state.notify_activity(&self.hecate.seat);
         if let Some(origin) = self.classify_wake_input(&event) {
@@ -546,6 +564,9 @@ impl State {
             }
             FilterResult::Forward => {
                 self.send_pending_modifiers(serial);
+                if pressed {
+                    self.note_press(keyboard.current_focus().as_ref(), serial);
+                }
                 keyboard.input_forward(self, keycode, state, serial, time, mods_changed);
                 None
             }
@@ -589,6 +610,7 @@ impl State {
                         let kb = self.hecate.seat.get_keyboard().unwrap();
                         // Not pending: this key's own modifier change goes with it.
                         self.hecate.mods_changed_pending = false;
+                        self.note_press(kb.current_focus().as_ref(), serial);
                         kb.input_forward(self, keycode, state, serial, time, mods_changed);
                         self.hecate.suppressed_keys.retain(|k| *k != raw_code);
                         // Its release goes to the client too, so remember the release action
@@ -1042,10 +1064,11 @@ impl State {
             return;
         }
 
-        // A click in a window whose lock was released hands the lock back.
+        // A click in a window whose lock was released hands the lock back, and does only that.
+        let mut retakes_lock = false;
         if state == ButtonState::Pressed && self.hecate.pointer_lock_released.is_some() {
             let under = self.contents_under(pointer.current_location());
-            self.rearm_pointer_lock(under.surface.as_ref().map(|(s, _)| s));
+            retakes_lock = self.rearm_pointer_lock(under.surface.as_ref().map(|(s, _)| s));
         }
 
         if state == ButtonState::Pressed && self.hecate.focus_grab_state.is_active() {
@@ -1122,6 +1145,19 @@ impl State {
             return;
         }
 
+        if retakes_lock {
+            self.hecate.swallowed_buttons.push(button);
+            return;
+        }
+        if state == ButtonState::Released
+            && let Some(i) = self.hecate.swallowed_buttons.iter().position(|b| *b == button)
+        {
+            self.hecate.swallowed_buttons.remove(i);
+            return;
+        }
+        if state == ButtonState::Pressed {
+            self.note_press(pointer.current_focus().as_ref(), serial);
+        }
         pointer.button(
             self,
             &ButtonEvent {

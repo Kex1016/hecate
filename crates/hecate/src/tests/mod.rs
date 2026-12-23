@@ -18,6 +18,7 @@ mod gamma;
 mod haiiro;
 mod image_copy_capture;
 mod input;
+mod input_method;
 mod ipc;
 mod layers;
 mod lock;
