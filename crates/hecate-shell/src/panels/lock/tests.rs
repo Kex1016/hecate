@@ -660,13 +660,14 @@ fn the_lock_marks_and_mutes_the_microphone_and_never_unmutes_it() {
 
     // Alt+M is not a letter of the password; m is
     let alt_m = Message::Key(KeyPress {
+        physical: view::physical(&Key::Character("m".into())),
         key: Key::Character("m".into()),
         text: Some("m".into()),
         modifiers: Modifiers::ALT,
         repeat: false,
     });
     let _ = lock.update(alt_m, &ctx);
-    let _ = lock.update(Message::KeyUp(Key::Character("m".into())), &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&Key::Character("m".into()))), &ctx);
     assert!(lock.shown(&ctx).typed.is_empty());
     tap(&mut lock, Key::Character("m".into()), Some("m"), &ctx);
     assert_eq!(lock.shown(&ctx).typed, "*");

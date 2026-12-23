@@ -1,5 +1,6 @@
 //! What to call a program that listens or watches: the word its window would carry, never a blank.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 /// The daemons that hand the devices out. They hold a microphone or a camera for whoever asked
@@ -107,17 +108,31 @@ pub struct Process {
 
 /// `/proc`, or a stand-in for it.
 #[derive(Debug, Clone)]
-pub struct Proc(pub PathBuf);
+pub struct Proc {
+    pub root: PathBuf,
+    /// The user whose files don't vouch for anything.
+    pub me: u32,
+}
+
+/// Whether a program in a file of `owner`'s may be taken for a daemon by its name. A file of the
+/// user's own can have any name.
+fn vouched(owner: u32, me: u32) -> bool {
+    owner == 0 || owner != me
+}
 
 impl Default for Proc {
     fn default() -> Self {
-        Proc("/proc".into())
+        Proc {
+            root: "/proc".into(),
+            // SAFETY: only reads the process's own credentials.
+            me: unsafe { libc::geteuid() },
+        }
     }
 }
 
 impl Proc {
     pub fn dir(&self, pid: i32) -> PathBuf {
-        self.0.join(pid.to_string())
+        self.root.join(pid.to_string())
     }
 
     fn read(&self, pid: i32, file: &str) -> String {
@@ -133,10 +148,22 @@ impl Proc {
             .map(|p| p.to_string_lossy().into_owned())
     }
 
-    /// Whether it is one of [`DAEMONS`], by its executable rather than what it says.
+    /// Whether it is one of [`DAEMONS`], by its executable rather than what it says, and only
+    /// where that isn't a file the user could have put there.
     pub fn is_daemon(&self, pid: i32) -> bool {
         self.exe(pid)
             .is_some_and(|e| DAEMONS.contains(&clean(&e).as_str()))
+            && std::fs::metadata(self.dir(pid).join("exe")).is_ok_and(|m| vouched(m.uid(), self.me))
+    }
+
+    /// Whether it is the player and recorder this very process started ([`crate::services::audio`]
+    /// reads levels and plays sounds with it).
+    pub fn is_our_sound(&self, pid: i32) -> bool {
+        let parent = self
+            .read(pid, "status")
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:")?.trim().parse::<u32>().ok());
+        parent == Some(std::process::id()) && self.exe(pid).is_some_and(|e| clean(&e) == "pacat")
     }
 
     pub fn process(&self, pid: i32) -> Option<Process> {
@@ -235,6 +262,14 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_the_users_own_is_no_daemon() {
+        assert!(vouched(0, 1000));
+        assert!(vouched(65534, 1000), "the store in a sandbox");
+        assert!(!vouched(1000, 1000));
+        assert!(vouched(0, 0));
+    }
+
+    #[test]
     fn a_process_is_told_apart_by_its_start() {
         let me = std::process::id() as i32;
         let proc = Proc::default();
@@ -243,6 +278,7 @@ mod tests {
         assert_eq!(proc.process(me), Some(p));
         assert!(proc.process(-1).is_none());
         assert!(!proc.is_daemon(me));
+        assert!(!proc.is_our_sound(me));
         assert_eq!(proc.leader(me), me);
     }
 }

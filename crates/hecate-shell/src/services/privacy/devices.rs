@@ -154,7 +154,7 @@ fn open_cameras(r: &Roots, cameras: &[Camera], before: &[(i32, String)]) -> Vec<
     if cameras.is_empty() {
         return out;
     }
-    for pid in names(&r.proc.0).iter().filter_map(|n| n.parse::<i32>().ok()) {
+    for pid in names(&r.proc.root).iter().filter_map(|n| n.parse::<i32>().ok()) {
         let fds = r.proc.dir(pid).join("fd");
         let Ok(dir) = std::fs::read_dir(&fds) else {
             continue; // somebody else's
@@ -201,7 +201,7 @@ fn open_cameras(r: &Roots, cameras: &[Camera], before: &[(i32, String)]) -> Vec<
 
 /// One capture device in use: (who, its name, whether sound runs).
 fn open_captures(r: &Roots) -> Vec<(i32, String, bool)> {
-    let asound = r.proc.0.join("asound");
+    let asound = r.proc.root.join("asound");
     let cards = std::fs::read_to_string(asound.join("cards")).unwrap_or_default();
     let mut out = Vec::new();
     for card in names(&asound) {
@@ -469,7 +469,10 @@ mod tests {
             proc: if real {
                 Proc::default()
             } else {
-                Proc(p.join("proc"))
+                Proc {
+                    root: p.join("proc"),
+                    me: u32::MAX, // whoever owns the stand-ins, it isn't the user
+                }
             },
             sys: std::fs::canonicalize(p.join("sys")).unwrap(),
         };
@@ -497,7 +500,10 @@ mod tests {
             let zeros = "0 ".repeat(18);
             std::fs::write(d.join("stat"), format!("{pid} (a ) b) S {zeros}{started} 0")).unwrap();
             std::fs::write(d.join("status"), format!("Name:\tx\nTgid:\t{pid}\n")).unwrap();
-            std::os::unix::fs::symlink(exe, d.join("exe")).unwrap();
+            let at = self.dir.path().join(exe.trim_start_matches('/'));
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, "").unwrap();
+            std::os::unix::fs::symlink(at, d.join("exe")).unwrap();
         }
 
         fn capture(&self, owner: &str) {

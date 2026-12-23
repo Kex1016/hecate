@@ -176,6 +176,29 @@ async fn follows_a_real_pipewire() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
+    // the shell's own meter isn't either, but somebody else who says so is
+    let mark = format!("--property={}=1", crate::services::audio::MARK);
+    let mut meter = run("parecord", &[&mark, "--raw", "-d", "e2-mic", "/dev/null"]);
+    let claim =
+        format!("parecord {mark} --raw --client-name=liar -d e2-mic /dev/null & trap \"kill $!\" TERM; wait");
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(1) {
+        assert_eq!(h.state().uses.len(), 2, "{:?}", h.state());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut shell = run("sh", &["-c", &claim]);
+    h.wait_for(wait, |s| {
+        s.uses.len() == 3 && s.uses.iter().any(|u| u.app == "liar")
+    })
+    .await
+    .expect("a claim alone hides nobody");
+    let _ = meter.kill();
+    let _ = meter.wait();
+    // SAFETY: a signal to our own child, not waited for yet.
+    unsafe { libc::kill(shell.id() as i32, libc::SIGTERM) };
+    let _ = shell.wait();
+    h.wait_for(wait, |s| s.uses.len() == 2).await.expect("it is gone");
+
     h.send(Command::End(u.end().unwrap()));
     h.wait_for(wait, |s| s.uses.len() == 2 && s.uses.iter().all(|u| u.muted))
         .await
