@@ -26,6 +26,10 @@
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.
+- Settings › default apps picks what opens links, mail, folders, archives, text, documents,
+  pictures, video and music. Settings › startup apps turns login programs on or off and adds
+  installed apps. Satchel and Crossroads now share one `mimeapps.list` reader and writer with
+  them.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).

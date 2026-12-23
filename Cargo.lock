@@ -3647,6 +3647,7 @@ dependencies = [
  "futures",
  "hecate-ipc",
  "hecate-lens",
+ "hecate-mimeapps",
  "libc",
  "notify",
  "serde",
@@ -3763,6 +3764,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-mimeapps"
+version = "1.0.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hecate-mpv"
 version = "1.0.0"
 dependencies = [
@@ -3793,6 +3802,7 @@ dependencies = [
 name = "hecate-preview"
 version = "1.0.0"
 dependencies = [
+ "flate2",
  "haiiro-iced",
  "image",
  "jxl-oxide",
@@ -3801,6 +3811,7 @@ dependencies = [
  "md5",
  "png 0.17.16",
  "resvg",
+ "simplecss",
  "syntect",
  "tempfile",
  "thiserror 2.0.21",
@@ -3821,6 +3832,7 @@ dependencies = [
  "haiiro-iced",
  "hecate-ipc",
  "hecate-keys",
+ "hecate-mimeapps",
  "hecate-mpv",
  "hecate-preview",
  "hecate-satchel-helper",
@@ -3922,6 +3934,7 @@ dependencies = [
  "hecate-ipc",
  "hecate-lens",
  "hecate-memento-model",
+ "hecate-mimeapps",
  "hecate-preview",
  "hecate-sysinfo",
  "hecate-wisp",
