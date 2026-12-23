@@ -208,6 +208,8 @@
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
+          # The session wiring: portal backends and the power daemon, by evaluation only.
+          session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
