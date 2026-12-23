@@ -476,7 +476,7 @@ fn a_refused_grab_leaves_another_apps_menu_open() {
     assert!(has_keyboard(&mut f, app, &menu), "with the keyboard");
 }
 
-mod pen {
+pub(super) mod pen {
     use smithay::backend::input::*;
 
     /// A pen's tip, down or up, at the pointer.

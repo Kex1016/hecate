@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Snap layouts: drag a window to the top edge, or press `Mod+S` (`snap_picker`), and pick a zone of
+  a layout. A dashed frame shows where a dragged window will land, also at the edges and corners.
+  Snapped neighbours resize together when you drag the edge they share. `snapping.layouts`,
+  `.edges` and `.resize_together` turn each part off.
+- A window dropped at a screen's edge lands on the screen the pointer is on, not the one that
+  holds most of the window.
+- `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
+  Four-finger swipes no longer reach apps unless that bind is `"none"`.
+- `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
