@@ -1093,6 +1093,9 @@ pub struct Accessibility {
     /// How far in, or how far `toggle_zoom` would go.
     pub zoom_level: f64,
     pub modifiers: StickyModifiers,
+    /// How long a key is held before it counts (slow keys). 0 when every press counts at once.
+    #[serde(default)]
+    pub slow_key_ms: u32,
 }
 
 /// Modifiers down with nobody holding them: `ctrl`, `shift`, `alt`, `super` or `altgr`.

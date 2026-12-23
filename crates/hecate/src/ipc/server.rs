@@ -624,6 +624,10 @@ impl State {
             } else {
                 self.hecate.a11y_keys.stuck_modifiers()
             },
+            slow_key_ms: {
+                let delay = self.hecate.config.accessibility.slow_keys.delay();
+                delay.map_or(0, |d| d.as_millis() as u32)
+            },
         }
     }
 

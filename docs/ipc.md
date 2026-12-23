@@ -323,9 +323,11 @@ what must not show through the lock screen on it.
 
 `AccessibilityChanged` carries the live screen zoom and the modifiers that sticky keys hold down:
 `{"AccessibilityChanged": {"zoomed": true, "zoom_level": 2.0, "modifiers": {"latched": ["ctrl"],
-"locked": ["shift"]}}}`. A latched modifier is down for the next key, a locked one until it is
+"locked": ["shift"]}, "slow_key_ms": 0}}`. A latched modifier is down for the next key, a locked one until it is
 pressed again. The names are `ctrl`, `shift`, `alt`, `super` and `altgr`. A stream starts with it.
 While what is typed is private (the lock, a password prompt), both lists are empty.
+`slow_key_ms` is how long a key is held before it counts, 0 without slow keys: a dialog that ignores
+keys for a moment after it opened waits that much longer.
 
 `ChordChanged` says a `chord` request started or stopped reading the keyboard,
 and for whom: `{"ChordChanged": {"waiting": true, "pid": 4242}}`. It is part of
