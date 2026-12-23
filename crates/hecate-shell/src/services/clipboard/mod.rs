@@ -5,10 +5,13 @@
 //! - **Watching**: an `ext-data-control-v1` client on the seat. Each new selection is looked
 //!   at by the types it offers ([`select`]): files, text or an image up to 10 MB, one entry
 //!   each. Primary selection is not looked at.
-//! - **Secrets are never stored**: an offer with `x-kde-passwordManagerHint` = `secret` is
-//!   skipped (a hint that can't be read, or is empty, counts as secret), and so is a copy made while the
-//!   focused app is in `clipboard.ignore`. History pauses while locked: the lock panel calls
-//!   [`set_locked`]. Nothing from before the pause is kept in memory.
+//! - **Secrets are not stored**: an offer with `x-kde-passwordManagerHint` = `secret` is
+//!   skipped (a hint that can't be read, or is empty, counts as secret) unless
+//!   `clipboard.skipSecrets` is off, and so is a copy made while the focused app is in
+//!   `clipboard.ignore`. What the shell itself copies as a secret is never stored. History pauses
+//!   while locked: the lock panel calls [`set_locked`]. Nothing from before the pause is kept in
+//!   memory, and with `clipboard.forgetOnLock` only the pinned entries stay on disk.
+//!   `clipboard.keep` off keeps nothing new.
 //! - **Store**: [`store`], `$XDG_STATE_HOME/hecate/clipboard/`, user-only. Limits are
 //!   `clipboard.max` (200) and `clipboard.days` (7); pinned entries never expire. The history
 //!   starts empty (no cliphist import).
@@ -16,7 +19,8 @@
 //!   the entry's own types (text also as `UTF8_STRING` and the other aliases). Sending Ctrl+V
 //!   afterwards (`clipboard.paste`) is the panel's job.
 //!
-//! The settings are the shell config's `clipboard` object (`max`, `days`, `ignore`, `paste`).
+//! The settings are the shell config's `clipboard` object (`max`, `days`, `ignore`, `paste`,
+//! `keep`, `skipSecrets`, `forgetOnLock`).
 //!
 //! The shell must keep the service running for the history to grow: the first
 //! [`Handle`](super::hub::Handle) starts it, and the shell holds one for the session.
@@ -54,6 +58,12 @@ pub struct Settings {
     pub limits: Limits,
     /// App ids (parts of them) whose copies are never kept.
     pub ignore: Vec<String>,
+    /// Whether anything new is kept.
+    pub keep: bool,
+    /// Leave out what an app marks as secret.
+    pub skip_secrets: bool,
+    /// Forget what isn't pinned when the screen locks.
+    pub forget_on_lock: bool,
 }
 
 /// Password managers, until the user lists their own (a user's `clipboard.ignore` replaces
@@ -82,6 +92,9 @@ impl Settings {
                 days: u64::from(c.days).clamp(1, 3650),
             },
             ignore: c.ignore.clone(),
+            keep: c.keep,
+            skip_secrets: c.skip_secrets,
+            forget_on_lock: c.forget_on_lock,
         }
     }
 }
@@ -202,8 +215,16 @@ fn publish(io: &Io<Clipboard>, store: &Store, paused: bool) {
     });
 }
 
-/// A selection read: the copy to keep, or nothing.
-struct Captured(Option<Copy>);
+/// A selection read: the copy to keep, or nothing, and how often the history had been forgotten
+/// when the read began.
+struct Captured(Option<Copy>, u64);
+
+/// What the screen's lock leaves of the history when it is told to forget: the pinned entries.
+fn forget_for_lock(store: &mut Store) {
+    if let Err(e) = store.clear(false) {
+        tracing::warn!("clipboard: forgetting for the lock: {e}");
+    }
+}
 
 async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> {
     let mut paused = LOCKED.load(Ordering::SeqCst);
@@ -211,6 +232,12 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
     store
         .prune_and_save(now(), settings.limits)
         .map_err(|e| e.to_string())?;
+    // it started under a lock that should have found the history empty
+    if paused && settings.forget_on_lock {
+        forget_for_lock(store);
+    }
+    // a read that began before the history was forgotten must not bring its copy back
+    let mut forgotten = 0u64;
     publish(io, store, paused);
 
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland: {e}"))?;
@@ -247,16 +274,18 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
             // The selection was cleared: nothing to keep.
             Some(None) | None => {}
             Some(Some(selected)) => {
-                if paused {
+                if paused || !settings.keep {
                     selected.offer.destroy();
                 } else {
                     let time = now();
                     let (conn, tx, ignore) = (conn.clone(), done_tx.clone(), settings.ignore.clone());
+                    let (secrets, since) = (settings.skip_secrets, forgotten);
                     tokio::spawn(async move {
-                        let copy = capture(&conn, &selected.offer, &selected.mimes, &ignore, time).await;
+                        let (offer, mimes) = (&selected.offer, &selected.mimes);
+                        let copy = capture(&conn, offer, mimes, &ignore, secrets, time).await;
                         selected.offer.destroy();
                         let _ = conn.flush();
-                        let _ = tx.send(Captured(copy));
+                        let _ = tx.send(Captured(copy, since));
                     });
                 }
             }
@@ -283,10 +312,10 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
                     }
                 }
             }
-            Some(Captured(copy)) = done_rx.recv() => {
+            Some(Captured(copy, since)) = done_rx.recv() => {
                 if let Some(copy) = copy {
-                    if paused {
-                        // Locked while the read was running: drop it.
+                    if paused || !settings.keep || since != forgotten {
+                        // Locked, forgotten or switched off while the read was running: drop it.
                     } else if let Err(e) = store.add(copy, settings.limits) {
                         tracing::warn!("clipboard: keeping a copy: {e}");
                     }
@@ -305,6 +334,11 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
                 let next = Settings::from_config(&config.borrow_and_update());
                 if next != settings {
                     settings = next;
+                    if paused && settings.forget_on_lock {
+                        forget_for_lock(store);
+                        forgotten += 1;
+                        publish(io, store, paused);
+                    }
                     if store.prune_and_save(now(), settings.limits).unwrap_or(false) {
                         publish(io, store, paused);
                     }
@@ -315,6 +349,10 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
                 match command {
                     Command::Locked(on) => {
                         paused = on;
+                        if on && settings.forget_on_lock {
+                            forget_for_lock(store);
+                            forgotten += 1;
+                        }
                         publish(io, store, paused);
                     }
                     Command::CopySecret(text) => {
@@ -338,7 +376,10 @@ async fn serve(io: &mut Io<Clipboard>, store: &mut Store) -> Result<(), String> 
                         let r = match other {
                             Command::Pin(id, on) => store.set_pinned(id, on).map(|_| ()),
                             Command::Delete(id) => store.delete(id).map(|_| ()),
-                            Command::Clear { include_pinned } => store.clear(include_pinned),
+                            Command::Clear { include_pinned } => {
+                                forgotten += 1;
+                                store.clear(include_pinned)
+                            }
                             Command::Select(_) | Command::Locked(_) | Command::CopySecret(_) => Ok(()),
                         };
                         if let Err(e) = r {
@@ -435,13 +476,14 @@ async fn capture(
     offer: &Offer,
     mimes: &[String],
     ignore: &[String],
+    skip_secrets: bool,
     time: u64,
 ) -> Option<Copy> {
     if mimes.iter().any(|m| m == OWN_MARKER) {
         return None;
     }
     let plan = select::plan(mimes)?;
-    if select::has_secret_hint(mimes) {
+    if skip_secrets && select::has_secret_hint(mimes) {
         let hint = mimes
             .iter()
             .find(|m| m.eq_ignore_ascii_case(select::SECRET_HINT))?;
