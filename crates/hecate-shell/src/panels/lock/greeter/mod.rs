@@ -500,7 +500,9 @@ impl Greeter {
             return Task::none();
         }
         let m = press.modifiers;
-        self.entry.typed();
+        if press.does_something() || self.access.open.is_some() {
+            self.entry.typed();
+        }
         if self.access.open.is_some() {
             self.list_key(press.key.as_ref());
             return Task::none();

@@ -58,6 +58,16 @@ impl KeyPress {
     pub fn counts(&self, held: &mut Held) -> bool {
         held.press(&self.physical, self.repeat) || self.key == Key::Named(key::Named::Backspace)
     }
+
+    /// Does this key do anything here? An arrow or a modifier alone types nothing and moves nothing.
+    /// Steam's desktop layout can make arrows of the stick that aims the keyboard on the screen.
+    pub fn does_something(&self) -> bool {
+        use key::Named;
+        match self.key {
+            Key::Named(Named::Escape | Named::Backspace | Named::Enter | Named::Tab) => true,
+            _ => self.text.as_ref().is_some_and(|t| !t.is_empty()),
+        }
+    }
 }
 
 /// Tests: where `key` would be on a keyboard, one place for each.

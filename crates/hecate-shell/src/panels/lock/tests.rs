@@ -1033,6 +1033,12 @@ fn what_steam_makes_of_a_pad_press_is_not_a_key_or_a_click() {
     let _ = lock.update(press(back.clone(), None), &ctx);
     assert_eq!((lock.entry.way, lock.auth.typed.as_str()), (Way::Pad, "d"));
     let _ = lock.update(Message::KeyUp(view::physical(&back)), &ctx);
+    // where a stick is Steam's arrow keys, aiming it is no hand on the keyboard either
+    tap(&mut lock, Key::Named(Named::ArrowLeft), None, &ctx);
+    assert_eq!(
+        (lock.entry.way, lock.entry.keyboard().is_open()),
+        (Way::Pad, true)
+    );
     // and a hand on the keyboard is one again
     tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
     assert_eq!((lock.entry.way, lock.auth.typed.as_str()), (Way::Keys, "da"));

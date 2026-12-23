@@ -314,7 +314,9 @@ impl Lock {
             self.mute();
             return Task::none();
         }
-        self.entry.typed();
+        if press.does_something() {
+            self.entry.typed();
+        }
         let effect = match press.key.as_ref() {
             Key::Named(Named::Escape) => self.back(),
             Key::Named(Named::Backspace) => {

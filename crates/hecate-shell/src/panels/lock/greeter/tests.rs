@@ -927,6 +927,9 @@ fn what_steam_makes_of_a_pad_press_is_not_a_key_or_a_click() {
     r.type_word("x");
     assert_eq!(r.greeter.auth.typed.as_str(), "d");
     r.sup.quiet();
+    r.greeter.entry.pad_was(super::super::entry::ECHO);
+    r.named(Named::ArrowLeft);
+    assert!(r.greeter.entry.keyboard().is_open(), "a stick that is arrow keys");
     // a finger is a hand, whatever the pad does
     r.tap(LockMessage::PickUser("guest".into()));
     assert_eq!(r.sup.expect(), json!({ "type": "select", "user": "guest" }));
