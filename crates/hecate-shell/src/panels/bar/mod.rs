@@ -1655,7 +1655,7 @@ impl Panel for Bar {
                 .as_ref()
                 .and_then(|o| ctx.compositor.outputs.get(o))
                 .and_then(|o| o.logical.as_ref())
-                .map(|g| g.width as f32);
+                .map(|g| haiiro_iced::access::px(g.width as f32));
             let x = popup_x(open.x, full_w, screen);
             let mut s = Surface::popup(
                 "hover",

@@ -628,9 +628,17 @@ impl Panel for Widgets {
                 } else {
                     Grab::Top(WINDOW_HANDLE)
                 };
+                // dropped places are kept in the screen's units, whatever the text size
+                let place = match self.saved.place(e.key, form) {
+                    state::Place::At(x, y) => {
+                        use haiiro_iced::access::px;
+                        state::Place::At(px(x), px(y))
+                    }
+                    board => board,
+                };
                 Item {
                     content: content.into(),
-                    place: self.saved.place(e.key, form),
+                    place,
                     z: self.z(e.key),
                     grab,
                     clearing: shared,
@@ -639,6 +647,7 @@ impl Panel for Widgets {
             .collect();
         let out = output.clone();
         let mut d = Desk::new(items, Message::Drop, Message::Raise)
+            .tight(haiiro_iced::access::scale() != 1.)
             .on_menu(move |w, p| Message::OpenMenu(out.clone(), w, p));
         if let Some(m) = self.menu.as_ref().filter(|m| m.output == output && !ctx.locking) {
             d = d.menu(m.at, views::menu(&v, m), Message::CloseMenu);
@@ -652,7 +661,8 @@ impl Panel for Widgets {
             Message::Drop(i, x, y) => {
                 let key = CATALOG[i].key;
                 let z = self.z(key);
-                self.saved.set_pos(key, x, y, z);
+                let k = haiiro_iced::access::scale();
+                self.saved.set_pos(key, x * k, y * k, z);
                 self.save()
             }
             Message::Raise(i) => {

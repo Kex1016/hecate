@@ -13,6 +13,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
 use iced::{Color, Element, Length, Rectangle, Size, mouse};
 
+use crate::access;
 use crate::draw::{self, Renderer};
 use crate::tokens::{DITHER_TILE, Ink, VEIL_HEAVY};
 
@@ -158,8 +159,12 @@ impl<'a, M: 'a> From<Checker> for Element<'a, M> {
 
 /// The veil: the 2x2 checker of base over what is behind, which dims it. `heavy` adds base at
 /// 55% under the checker, for a panel that covers the whole screen (dashboard, session menu).
-/// Never a blur and never a fade.
+/// Never a blur and never a fade. Under stronger contrast it is flat, and hides more.
 pub fn veil(heavy: bool) -> Checker {
+    if access::strong() {
+        let base = crate::tokens::alpha(Ink::Base.color(), if heavy { 0.9 } else { 0.75 });
+        return checker(base, base);
+    }
     checker(Ink::Base, if heavy { VEIL_HEAVY } else { Color::TRANSPARENT })
 }
 
@@ -176,7 +181,11 @@ pub enum Dith {
 }
 
 /// A dithered placeholder square or box (`.dith`): app art, an icon with no haiiro version.
+/// Under stronger contrast it is flat highlight-med.
 pub fn dith(kind: Dith) -> Checker {
+    if access::strong() {
+        return checker(Ink::HighlightMed, Ink::HighlightMed);
+    }
     let on = match kind {
         Dith::Muted => Ink::Muted,
         Dith::Low => Ink::HighlightMed,
@@ -185,13 +194,20 @@ pub fn dith(kind: Dith) -> Checker {
     checker(on, Ink::Base)
 }
 
-/// A dashed hairline one pixel high (`.ruled` lines, the 2x2 checker at one row).
+/// A dashed hairline one pixel high (`.ruled` lines, the 2x2 checker at one row). Solid under
+/// stronger contrast.
 pub fn dashed_line(renderer: &mut Renderer, x: f32, y: f32, width: f32, color: Color) {
+    if access::strong() {
+        return draw::hline(renderer, x, y, width, color);
+    }
     let mut at = x;
     while at < x + width {
         draw::rect(
             renderer,
-            Rectangle::new(iced::Point::new(at, y), Size::new(2f32.min(x + width - at), 1.)),
+            Rectangle::new(
+                iced::Point::new(at, y),
+                Size::new(2f32.min(x + width - at), access::px(1.)),
+            ),
             color,
         );
         at += 4.;

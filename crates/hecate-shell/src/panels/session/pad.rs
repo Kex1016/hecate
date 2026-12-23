@@ -4,7 +4,7 @@
 use haiiro_iced::iced;
 use haiiro_iced::pad::{self, Actions, Icon, Look, RingInk};
 use haiiro_iced::tokens::Ink;
-use iced::widget::{Column, Space, column};
+use iced::widget::{Column, Space, column, sensor};
 use iced::{Element, Length};
 
 use super::{Choice, ITEMS, Message, Session};
@@ -119,6 +119,11 @@ fn warning<'a>(s: &'a Session) -> Element<'a, Message> {
             )
             .look(Look::Row)
             .on_a(Message::Refuse),
+        // nothing says yes until the end of the question has been on screen
+        sensor(Space::new().width(Length::Fill).height(1.))
+            .key(s.asked)
+            .on_show(|_| Message::Seen(true))
+            .on_hide(Message::Seen(false)),
     ]
     .spacing(8.)
     .into()
@@ -141,7 +146,17 @@ pub fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
         ]
         .into()
     };
-    pp::frame("hecate: ~/session", 760., body, &[], &actions(s), pp::kind(ctx))
+    let width = 760_f32.min(super::screen(ctx).0 - 48.);
+    let frame = pp::frame("hecate: ~/session", width, body, &[], &actions(s), pp::kind(ctx));
+    if haiiro_iced::access::scale() > 1. {
+        // larger text on a small screen: the rows scroll
+        haiiro_iced::scroll(frame)
+            .id(iced::widget::Id::new(super::MIDDLE))
+            .height(Length::Shrink)
+            .into()
+    } else {
+        frame
+    }
 }
 
 #[cfg(test)]

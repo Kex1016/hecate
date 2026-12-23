@@ -41,7 +41,7 @@
 //! column![panel, keyboard::view(&self.keyboard, self.pad.kind())]
 //! ```
 
-use iced::widget::{Column, Row, Space, column, container, row};
+use iced::widget::{Column, Row, Space, column, container, responsive, row};
 use iced::{Alignment, Element, Length, Padding, Point, Rectangle, Size, Task};
 
 use super::glyph::{Glyph, Scale, glyph_ink};
@@ -604,6 +604,12 @@ pub const KEY_GAP: f32 = 8.;
 /// The keyboard strip's height, padding included.
 pub const HEIGHT: f32 = ROWS as f32 * KEY_H + (ROWS - 1) as f32 * KEY_GAP + 2. * PAD;
 const PAD: f32 = 16.;
+/// A stick column's width.
+const SIDE_W: f32 = 88.;
+/// The layers and hints in the middle.
+const CENTRE_W: f32 = 180.;
+/// The narrowest key that still leaves the hints in.
+const NARROW_KEY_W: f32 = 32.;
 /// The lit key grows this much on each side.
 const LIT_GROW: f32 = 3.;
 
@@ -614,14 +620,49 @@ fn half_ink(half: Half) -> Ink {
     }
 }
 
-fn key<'a, M: 'a>(label: &'static str, lit: Option<Half>) -> Element<'a, M> {
+/// How the strip fits a width: at [`KEY_W`] with room between its parts where it can, closer
+/// and with narrower keys where it can't, and without the middle column when even that is too
+/// wide (larger text on a small screen).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fit {
+    key_w: f32,
+    spacing: f32,
+    hints: bool,
+}
+
+impl Fit {
+    fn within(width: f32) -> Self {
+        // the ten keys get what the rest leaves
+        let key_w = |spacing: f32, hints: bool| {
+            let middle = if hints {
+                CENTRE_W + 4. * spacing
+            } else {
+                3. * spacing
+            };
+            let rest = 2. * SIDE_W + 2. * (COLS - 1) as f32 * KEY_GAP + middle;
+            ((width - rest) / (2 * COLS) as f32).floor().clamp(0., KEY_W)
+        };
+        let (spacing, hints) = if key_w(36., true) >= KEY_W {
+            (36., true)
+        } else {
+            (12., key_w(12., true) >= NARROW_KEY_W)
+        };
+        Self {
+            key_w: key_w(spacing, hints),
+            spacing,
+            hints,
+        }
+    }
+}
+
+fn key<'a, M: 'a>(label: &'static str, width: f32, lit: Option<Half>) -> Element<'a, M> {
     let face = text(Role::Body, label).size(24.).center().width(Length::Fill);
     let face = match lit {
         Some(h) => face.bold().ink(half_ink(h)),
         None => face.ink(Ink::Text),
     };
     deco(container(face).center(Length::Fill))
-        .width(KEY_W)
+        .width(width)
         .height(KEY_H)
         .under(move |r, b| match lit {
             Some(h) => {
@@ -635,13 +676,13 @@ fn key<'a, M: 'a>(label: &'static str, lit: Option<Half>) -> Element<'a, M> {
         .into()
 }
 
-fn half<'a, M: 'a>(model: &Model, h: Half) -> Element<'a, M> {
+fn half<'a, M: 'a>(model: &Model, h: Half, key_w: f32) -> Element<'a, M> {
     let keys = model.keys(h);
     let lit = model.index(h);
     let rows = (0..ROWS).map(|r| {
         Row::with_children((0..COLS).map(|c| {
             let i = r * COLS + c;
-            key(keys[i], (i == lit).then_some(h))
+            key(keys[i], key_w, (i == lit).then_some(h))
         }))
         .spacing(KEY_GAP)
         .into()
@@ -724,7 +765,7 @@ fn side<'a, M: 'a>(kb: &Keyboard, h: Half, kind: Kind) -> Element<'a, M> {
     ]
     .spacing(8)
     .align_x(Alignment::Center)
-    .width(88)
+    .width(SIDE_W)
     .into()
 }
 
@@ -768,7 +809,7 @@ fn centre<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
         hint(glyphs_for(map.buttons(Does::Close), kind), "close"),
     ]
     .spacing(4)
-    .width(180)
+    .width(CENTRE_W)
     .into()
 }
 
@@ -779,16 +820,24 @@ pub fn view<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
     if !kb.open {
         return Space::new().height(0).into();
     }
-    let strip = row![
-        side(kb, Half::Left, kind),
-        half(&kb.model, Half::Left),
-        centre(kb, kind),
-        half(&kb.model, Half::Right),
-        side(kb, Half::Right, kind),
-    ]
-    .spacing(36)
-    .align_y(Alignment::Center);
-    deco(container(strip).center_x(Length::Fill).padding(PAD))
+    let kb = kb.clone();
+    let strip = responsive(move |size| {
+        let fit = Fit::within(size.width);
+        let mut strip = row![
+            side(&kb, Half::Left, kind),
+            half(&kb.model, Half::Left, fit.key_w)
+        ]
+        .spacing(fit.spacing)
+        .align_y(Alignment::Center);
+        if fit.hints {
+            strip = strip.push(centre(&kb, kind));
+        }
+        let strip = strip
+            .push(half(&kb.model, Half::Right, fit.key_w))
+            .push(side(&kb, Half::Right, kind));
+        container(strip).center(Length::Fill).into()
+    });
+    deco(container(strip).padding(PAD))
         .width(Length::Fill)
         .height(HEIGHT)
         .under(|r, b| {
@@ -818,6 +867,29 @@ mod tests {
     }
 
     // CakeTV's tests, ported.
+
+    #[test]
+    fn the_strip_fits_the_width_it_has() {
+        // normal text on a full-width screen: the board's sizes
+        let full = Fit {
+            key_w: KEY_W,
+            spacing: 36.,
+            hints: true,
+        };
+        assert_eq!(Fit::within(1888.), full);
+        assert_eq!(Fit::within(1204.), full);
+        // larger text on 1920 wide, then on 1280 wide
+        for (width, hints) in [(928., true), (608., false)] {
+            let fit = Fit::within(width);
+            assert_eq!(fit.hints, hints, "{width}");
+            let parts = if fit.hints { 5. } else { 4. };
+            let used = 2. * SIDE_W
+                + if fit.hints { CENTRE_W } else { 0. }
+                + 2. * (5. * fit.key_w + 4. * KEY_GAP)
+                + (parts - 1.) * fit.spacing;
+            assert!(used <= width && fit.key_w >= 24., "{width}: {fit:?} {used}");
+        }
+    }
 
     #[test]
     fn resting_stick_selects_the_home_row() {
