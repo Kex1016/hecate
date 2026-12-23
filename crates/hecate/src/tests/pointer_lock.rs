@@ -224,3 +224,48 @@ fn a_bad_release_key_is_a_config_error() {
     let err = crate::config::load::from_toml_str("[gaming]\nrelease_pointer_lock = \"Mod+Nope+X\"\n");
     assert!(err.is_err());
 }
+
+/// RG2 #10: the click that takes the lock back is the user's way back into the game, not a shot.
+#[test]
+fn the_click_that_takes_the_lock_back_does_not_reach_the_game() {
+    use wayland_client::protocol::wl_pointer::Event;
+    let (mut f, id, s) = game("");
+    let l = lock(&mut f, id, &s);
+    mod_escape(&mut f, id);
+    let _ = events(&mut f, id, &l);
+    let buttons = |f: &mut Fixture| {
+        std::mem::take(&mut f.client(id).state.pointer_events)
+            .iter()
+            .filter(|e| matches!(e, Event::Button { .. }))
+            .count()
+    };
+    buttons(&mut f);
+
+    click(&mut f, id);
+    assert_eq!(events(&mut f, id, &l), vec![true], "locked again");
+    assert_eq!(buttons(&mut f), 0, "neither its press nor its release");
+    click(&mut f, id);
+    assert_eq!(buttons(&mut f), 2, "the next click is the game's");
+}
+
+/// A game that let go of the lock itself while it was released (it opened a menu) gets the
+/// click: there is no lock to take back.
+#[test]
+fn a_click_reaches_a_game_that_has_no_lock_left_to_take_back() {
+    use wayland_client::protocol::wl_pointer::Event;
+    let (mut f, id, s) = game("");
+    let l = lock(&mut f, id, &s);
+    mod_escape(&mut f, id);
+    l.destroy();
+    f.double_roundtrip(id);
+    f.client(id).state.pointer_events.clear();
+    click(&mut f, id);
+    let n = f
+        .client(id)
+        .state
+        .pointer_events
+        .iter()
+        .filter(|e| matches!(e, Event::Button { .. }))
+        .count();
+    assert_eq!(n, 2);
+}

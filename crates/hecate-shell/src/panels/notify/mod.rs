@@ -40,7 +40,9 @@ pub const MAX_SHOWN: usize = 3;
 const PAD: f32 = 12.;
 const WIDTH: f32 = haiiro_iced::tokens::TOAST_WIDTH;
 /// Characters per body line beside the 48px art (the 380px inside less 60px).
-const BODY_COLS: usize = 40;
+const BODY_COLS: usize = ((WIDTH - 40.) / haiiro_iced::tokens::CH) as usize;
+/// The same beside the app's 48px picture.
+const BODY_COLS_ART: usize = ((WIDTH - 40. - 60.) / haiiro_iced::tokens::CH) as usize;
 /// Body lines at most (`maximumLineCount: 4`).
 const BODY_LINES: usize = 4;
 
@@ -150,31 +152,30 @@ pub fn age(time_ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// The body cut to four lines of the toast's width, with `…` when it was longer.
-pub fn clip_body(body: &str) -> String {
-    let mut lines = 0;
-    let mut out = String::new();
-    for para in body.lines() {
-        let chars: Vec<char> = para.chars().collect();
-        let mut start = 0;
-        loop {
-            if lines == BODY_LINES {
-                let trimmed = out.trim_end().to_owned();
-                return format!("{trimmed}…");
+/// The body broken into lines of `cols` cells and cut to four of them, with `…` when it was longer.
+/// The first line starts after `taken` cells (the sender).
+pub fn clip_body(body: &str, cols: usize, taken: usize) -> String {
+    let mut lines = haiiro_iced::text::wrapped(body, cols, taken);
+    if lines.len() > BODY_LINES {
+        lines.truncate(BODY_LINES);
+        if let Some(last) = lines.last_mut() {
+            while haiiro_iced::text::cells(last) >= cols {
+                last.pop();
             }
-            let end = (start + BODY_COLS).min(chars.len());
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.extend(&chars[start..end]);
-            lines += 1;
-            start = end;
-            if start >= chars.len() {
-                break;
-            }
+            last.push('…');
         }
     }
-    out
+    lines.join("\n")
+}
+
+/// A toast's body, as it is drawn and measured.
+fn toast_body(n: &Notification) -> String {
+    let cols = if n.image.is_empty() {
+        BODY_COLS
+    } else {
+        BODY_COLS_ART
+    };
+    clip_body(&plain(&n.body), cols, 0)
 }
 
 /// What should be on screen now: urgent first, then newest. `None` when muted.
@@ -341,9 +342,9 @@ impl Notify {
             ]
             .spacing(8),
         );
-        let body = plain(&n.body);
+        let body = toast_body(n);
         if !body.is_empty() {
-            t = t.body(clip_body(&body));
+            t = t.body(body);
         }
         if let Some(p) = n.progress {
             t = t.push(progress_bar(p));
@@ -413,12 +414,7 @@ pub fn progress_words(percent: u8) -> (&'static str, Job) {
 
 /// How tall a toast draws: the frame (40px), the title, the body lines, the buttons.
 pub fn toast_height(n: &Notification) -> f32 {
-    let body = plain(&n.body);
-    let lines = if body.is_empty() {
-        0
-    } else {
-        clip_body(&body).lines().count()
-    };
+    let lines = toast_body(n).lines().count();
     let mut h = 40. + 18. + lines as f32 * (18. + 6.);
     let has_art = !n.image.is_empty();
     if has_art {

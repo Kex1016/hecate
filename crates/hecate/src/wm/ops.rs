@@ -179,7 +179,17 @@ impl State {
             || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized));
         let fullscreen = rules.iter().rev().find_map(|r| r.fullscreen).unwrap_or(false)
             || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
-        let size = rules.iter().rev().find_map(|r| r.size);
+        let size = rules
+            .iter()
+            .rev()
+            .find_map(|r| r.size.map(|[w, h]| Size::from((w, h))))
+            .or_else(|| {
+                if toplevel.parent().is_some() {
+                    return None;
+                }
+                let place = self.remembered_place(window, output.as_ref()?)?;
+                Some(place.size)
+            });
         let mode = self.decoration_mode_for(&toplevel);
 
         if let Some(output) = &output {
@@ -194,8 +204,8 @@ impl State {
                 } else if maximized {
                     s.states.set(xdg_toplevel::State::Maximized);
                     s.size = Some(self.maximized_rect(output, Maximized::Both, None).size);
-                } else if let Some([w, h]) = size {
-                    s.size = Some((w, h).into());
+                } else if size.is_some() {
+                    s.size = size;
                 }
             });
             let scale = output.current_scale();
@@ -268,6 +278,11 @@ impl State {
             placed = true;
             let pr = self.hecate.wm.window_rect(&pw);
             clamp_into(area, Rectangle::new(centered(pr, size), size))
+        } else if window.toplevel().is_none_or(|t| t.parent().is_none())
+            && let Some(place) = self.remembered_place(&window, &output)
+        {
+            placed = true;
+            clamp_into(area, Rectangle::new(place.loc, size))
         } else {
             placed = true;
             self.place(&output, size, ws_id)
@@ -416,8 +431,12 @@ impl State {
         // The grab ended and the client caught up: drop the anchors.
         let pending = window.toplevel_surface().with_pending_state(|s| s.size);
         if !d.resizing && (pending.is_none() || pending == Some(new_size)) {
-            d.resize_edge = None;
+            let resized = d.resize_edge.take().is_some();
             d.resize_initial = None;
+            drop(d);
+            if resized {
+                self.remember_place(window);
+            }
         }
     }
 
@@ -425,7 +444,8 @@ impl State {
         self.hecate.wm.workspaces_dirty = true;
     }
 
-    pub fn on_window_closed(&mut self, _window: &Window) {
+    pub fn on_window_closed(&mut self, window: &Window) {
+        self.remember_place(window);
         self.hecate.wm.workspaces_dirty = true;
         self.refresh_idle_inhibit();
     }
@@ -459,6 +479,14 @@ impl State {
         }
         #[allow(clippy::disallowed_methods)]
         keyboard.set_focus(self, target, serial);
+        // The keyboard went to another client than the one pressed last. A press that moves it
+        // is noted after this, so something else did (a bind, a window that opened or closed),
+        // and the old press must not win it back with a popup grab.
+        let client = |s: &Option<WlSurface>| s.as_ref().and_then(|s| s.client()).map(|c| c.id());
+        let now = client(&keyboard.current_focus());
+        if now != client(&current) && self.hecate.last_press.as_ref().map(|p| &p.client) != now.as_ref() {
+            self.hecate.last_press = None;
+        }
     }
 
     /// Focus a window (raising per config). Doesn't switch workspaces.

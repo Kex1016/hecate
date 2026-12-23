@@ -106,7 +106,7 @@ pub enum Message {
     /// What `QueryEnd` said for a choice that ends the session.
     Queried(Choice, Vec<Blocker>),
     /// The boot-to-Windows dialog.
-    Password(String),
+    Password(haiiro_iced::Typed),
     BootSubmit,
     BootCancel,
     BootDone(Result<(), String>),
@@ -121,7 +121,7 @@ pub enum Message {
 #[derive(Debug, Default, Clone)]
 pub struct Boot {
     pub open: bool,
-    pub password: String,
+    pub password: haiiro_iced::Typed,
     pub busy: bool,
     pub error: String,
 }
@@ -411,7 +411,7 @@ fn close_all_then(windows: Vec<u64>, then: Option<&'static str>) {
 }
 
 /// The boot-to-Windows script as root: `sudo -S -k`, the password on stdin, the user's PATH.
-async fn boot_windows(script: String, password: String) -> Result<(), String> {
+async fn boot_windows(script: String, password: haiiro_iced::Typed) -> Result<(), String> {
     let fut = async move {
         use tokio::io::AsyncWriteExt;
         let path = std::env::var("PATH").unwrap_or_default();
@@ -423,11 +423,8 @@ async fn boot_windows(script: String, password: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
         if let Some(mut stdin) = child.stdin.take() {
-            let mut line = password;
-            line.push('\n');
-            let _ = stdin.write_all(line.as_bytes()).await;
-            // SAFETY: zeroing keeps the string valid UTF-8.
-            unsafe { line.as_bytes_mut().fill(0) };
+            let _ = stdin.write_all(password.as_bytes()).await;
+            let _ = stdin.write_all(b"\n").await;
         }
         let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
         if out.status.success() {
@@ -788,7 +785,7 @@ fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
                     .id(PASSWORD)
                     .secret()
                     .disabled(b.busy)
-                    .on_input(Message::Password)
+                    .on_input(|text| Message::Password(text.into()))
                     .on_submit(Message::BootSubmit),
             ]
             .align_y(Alignment::Center),

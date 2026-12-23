@@ -1068,12 +1068,12 @@ impl Ley {
                 let cmd = if *again {
                     network::Command::ChangePassword {
                         ssid: ssid.clone(),
-                        password: value,
+                        password: value.into(),
                     }
                 } else {
                     network::Command::Connect {
                         ssid: ssid.clone(),
-                        password: Some(value),
+                        password: Some(value.into()),
                     }
                 };
                 net().send(cmd);
