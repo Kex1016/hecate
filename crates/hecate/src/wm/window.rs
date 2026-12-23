@@ -137,6 +137,8 @@ pub struct WindowData {
     pub border_hidden: bool,
     /// Last focus time, for MRU ordering.
     pub focus_serial: u64,
+    /// The keyboard layout to go back to, by name, with `keyboard.layout_scope = "window"`.
+    pub keyboard_layout: Option<String>,
     /// An interactive move grab is active (moves follow the pointer, unanimated).
     pub moving: bool,
     /// When and where the window was placed on map, if hecate chose the spot (no rule,
@@ -201,6 +203,7 @@ impl WindowData {
             rules: ResolvedRules::default(),
             border_hidden: false,
             focus_serial: 0,
+            keyboard_layout: None,
             moving: false,
             placed: None,
             anims: WindowAnims::default(),

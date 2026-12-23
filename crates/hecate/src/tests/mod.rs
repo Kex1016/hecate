@@ -19,6 +19,7 @@ mod haiiro;
 mod image_copy_capture;
 mod input;
 mod input_method;
+mod input_settings;
 mod ipc;
 mod layers;
 mod lock;

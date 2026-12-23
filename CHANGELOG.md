@@ -11,6 +11,10 @@
 - The click that gives a game its pointer lock back no longer reaches the game.
 - A menu opened with an old press shows without a grab, one opened by touch gets its grab, and a
   tap outside closes it.
+- `keyboard.layout_scope = "window"` and an input device's `scroll_factor` do what they say; both
+  were read and ignored. `click_method = "none"` no longer means button areas.
+- A reload applies a changed `numlock`, keeps the current layout, caps lock and num lock through any
+  other keyboard change, and gives a device its default back when a setting is removed.
 - Alt+Tab no longer redraws the screens while it waits to appear, and forgets old titles.
 
 - Window rules: `tag` and `is_x11` match the windows they name. Until now a rule with either one
