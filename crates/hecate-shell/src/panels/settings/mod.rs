@@ -12,17 +12,30 @@
 //! rail, Tab swaps home and settings, typing anywhere searches.
 
 pub(crate) mod about;
+pub mod accessibility;
 mod bluetooth;
 pub(crate) mod calendars;
+pub mod defaults;
 mod gamepad;
 mod hecate;
 mod home;
 mod items;
+pub mod keybinds;
+pub mod keyboards;
 pub mod model;
 pub mod network;
+pub mod notifications;
 pub(crate) mod orrery;
+pub mod pointer;
+pub mod power;
+pub mod privacy;
+pub mod region;
 mod search;
 mod shortcuts;
+pub mod slot;
+pub mod sound;
+pub mod startup;
+pub mod user;
 mod view;
 
 #[cfg(test)]
@@ -48,6 +61,7 @@ use crate::panels::pad as pp;
 use items::{Control, Field, Op, Setting};
 use model::{Act, Body, Page};
 use network::{LeyMsg, LeyPage, Outcome};
+use slot::{Keyed, SlotId, SlotMsg, Slots, Use};
 
 pub use items::fmt_num;
 
@@ -55,6 +69,7 @@ pub use items::fmt_num;
 pub const EDIT_ID: &str = "settings-edit";
 pub const GREP_ID: &str = "settings-grep";
 pub const PAGE_SCROLL: &str = "settings-page";
+pub const RAIL_SCROLL: &str = "settings-rail";
 
 /// Where the keys go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -132,6 +147,8 @@ pub enum Message {
     Ley(LeyMsg),
     /// Settings › displays (Orrery).
     Orrery(orrery::Msg),
+    /// A page that lives in its own module.
+    Slot(SlotMsg),
     Nothing,
 }
 
@@ -177,6 +194,10 @@ pub struct Settings {
     pub ley: network::Ley,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
+    /// The pages that live in their own modules.
+    pub slots: Slots,
+    /// Work a slot asked for where there was no task to add it to.
+    pending: Vec<Task<Message>>,
 }
 
 impl Default for Settings {
@@ -222,6 +243,8 @@ impl Settings {
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
             orrery: orrery::Orrery::default(),
+            slots: Slots::default(),
+            pending: Vec::new(),
         }
     }
 
@@ -330,6 +353,10 @@ impl Settings {
     }
 
     pub fn current_page(&self) -> &'static Page {
+        #[cfg(test)]
+        if self.page == tests::PROBE.id {
+            return &tests::PROBE;
+        }
         let pages = self.pages();
         pages
             .iter()
@@ -344,6 +371,11 @@ impl Settings {
 
     /// The rail's quiet text after a page: how many settings it has, or what is worth knowing.
     pub fn meta(&self, page: &Page) -> String {
+        if let Body::Slot(id) = page.body
+            && let Some(meta) = self.slots.meta(id, self)
+        {
+            return meta;
+        }
         match page.id {
             "calendars" => {
                 let mut kinds: Vec<&str> = Vec::new();
@@ -495,9 +527,15 @@ impl Settings {
         } else {
             Task::none()
         };
+        let slot = if self.home {
+            Task::none()
+        } else {
+            self.slot_came_up(ctx)
+        };
         Task::batch([
             start,
             home,
+            slot,
             self.fetch_hecate(),
             self.fetch_info(),
             shortcuts::fetch(),
@@ -506,13 +544,20 @@ impl Settings {
     }
 
     fn open_page(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
-        let t = self.set_open(true, ctx);
+        let was_open = self.open;
         self.home = false;
         // Settings › network is its first page
         let id = if id == "network" { LeyPage::Wifi.id() } else { id };
         if model::page_by_id(id).is_some() {
             self.page = id.to_owned();
         }
+        // opening brings a slot's page up itself
+        let t = self.set_open(true, ctx);
+        let t = if was_open {
+            Task::batch([t, self.slot_came_up(ctx)])
+        } else {
+            t
+        };
         // Ley's pages take the keys straight away: what was asked for is on them
         self.zone = if self.ley_page().is_some() {
             Zone::Page
@@ -527,6 +572,30 @@ impl Settings {
         match self.current_page().body {
             Body::Ley(p) => Some(p),
             _ => None,
+        }
+    }
+
+    /// The slot of the page being shown, if it is one.
+    pub fn slot_page(&self) -> Option<SlotId> {
+        match self.current_page().body {
+            Body::Slot(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The slot on screen: open, on the settings side, not searching.
+    fn slot_shown_now(&self) -> Option<SlotId> {
+        if self.open && !self.home && self.zone != Zone::Search {
+            self.slot_page()
+        } else {
+            None
+        }
+    }
+
+    fn slot_came_up(&mut self, ctx: &Ctx) -> Task<Message> {
+        match self.slot_page() {
+            Some(id) => self.slot_shown(id, ctx).map(Message::Slot),
+            None => Task::none(),
         }
     }
 
@@ -627,7 +696,7 @@ impl Settings {
             self.home_data.refresh(&self.accounts);
             return self.fetch_weather(ctx);
         }
-        Task::none()
+        self.slot_came_up(ctx)
     }
 
     /// The home's weather, behind the widgets' switch (`bar.weather.enable` and a city), at
@@ -673,6 +742,7 @@ impl Settings {
             }
             _ => {}
         }
+        tasks.push(self.slot_came_up(ctx));
         Task::batch(tasks)
     }
 
@@ -681,11 +751,19 @@ impl Settings {
         let i = pages.iter().position(|p| p.id == self.page).unwrap_or(0) as i32;
         let next = (i + dir).clamp(0, pages.len() as i32 - 1) as usize;
         let id = pages[next].id;
-        self.select(id, ctx)
+        // as far down the rail's list as the page is among the pages, which keeps it in view
+        let follow = iced::widget::operation::snap_to(
+            iced::widget::Id::new(RAIL_SCROLL),
+            iced::widget::scrollable::RelativeOffset {
+                x: 0.,
+                y: next as f32 / (pages.len() - 1).max(1) as f32,
+            },
+        );
+        Task::batch([follow, self.select(id, ctx)])
     }
 
     fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
-        if self.ley_page().is_some() {
+        if self.ley_page().is_some() || self.slot_page().is_some_and(|id| self.slots.draws(id)) {
             self.zone = Zone::Page;
             return Task::none();
         }
@@ -784,7 +862,25 @@ impl Settings {
         let Some((id, text)) = self.edit.take() else {
             return;
         };
-        let _ = self.commit_text(&id, &text, ctx);
+        let task = self.commit_text(&id, &text, ctx);
+        // most callers have no task of their own to add it to: `update` runs it
+        self.pending.push(task);
+    }
+
+    fn with_pending(&mut self, task: Task<Message>) -> Task<Message> {
+        if self.pending.is_empty() {
+            return task;
+        }
+        self.pending.push(task);
+        Task::batch(std::mem::take(&mut self.pending))
+    }
+
+    /// What was done to a row of the slot on screen.
+    fn use_slot_row(&mut self, key: &str, what: Use, ctx: &Ctx) -> Task<Message> {
+        match self.slot_page() {
+            Some(id) => self.slot_used(id, key, what, ctx).map(Message::Slot),
+            None => Task::none(),
+        }
     }
 
     fn commit_text(&mut self, id: &str, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -800,6 +896,7 @@ impl Settings {
         }
         let _ = clear;
         match &s.op {
+            Op::Slot(key) => return self.use_slot_row(key, Use::Text(text.to_owned()), ctx),
             Op::Cfg(key) => {
                 let key = key.clone();
                 self.write_cfg(&key, json!(text));
@@ -899,6 +996,13 @@ impl Settings {
             self.orrery.toggle(f);
             return tail;
         }
+        if let Op::Slot(key) = &s.op {
+            let on = match s.ctl {
+                Control::Toggle { on, .. } | Control::Chip { on, .. } => on,
+                _ => return tail,
+            };
+            return Task::batch([tail, self.use_slot_row(key, Use::Toggle(!on), ctx)]);
+        }
         match &s.ctl {
             Control::Toggle { on, .. } => {
                 // the model's `inverted` flag flips both sides, so the written value is simply
@@ -936,6 +1040,9 @@ impl Settings {
             self.orrery.pick(f, index);
             return tail;
         }
+        if let Op::Slot(key) = &s.op {
+            return Task::batch([tail, self.use_slot_row(key, Use::Pick(index), ctx)]);
+        }
         match s.values.get(index).cloned() {
             Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
             None => tail,
@@ -954,6 +1061,9 @@ impl Settings {
         if let Op::Orrery(f) = s.op {
             self.orrery.step(f, dir);
             return tail;
+        }
+        if let Op::Slot(key) = &s.op {
+            return Task::batch([tail, self.use_slot_row(key, Use::Step(dir), ctx)]);
         }
         let Some((from, to, _)) = s.range else {
             return tail;
@@ -1010,6 +1120,7 @@ impl Settings {
         }
         let tail = self.focus_row(id, ctx);
         match s.op.clone() {
+            Op::Slot(key) => Task::batch([tail, self.use_slot_row(&key, Use::Press(button), ctx)]),
             Op::Act(act) => {
                 self.act(act, button, ctx);
                 if matches!(act, Act::Wallpapers | Act::Updater) {
@@ -1246,6 +1357,17 @@ impl Settings {
                 Outcome::Done(t) => return t.map(Message::Ley),
                 Outcome::Back => return self.back_to_rail(ctx),
                 Outcome::Pass => {}
+            }
+        }
+        if let Some(id) = self.slot_page()
+            && !self.home
+            && self.zone == Zone::Page
+            && self.slots.draws(id)
+        {
+            match self.slot_key(id, &key, mods, captured, ctx) {
+                Keyed::Done(t) => return t.map(Message::Slot),
+                Keyed::Back => return self.back_to_rail(ctx),
+                Keyed::Pass => {}
             }
         }
         if esc {
@@ -1538,7 +1660,7 @@ impl Panel for Settings {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         let task = self.route(message, ctx);
         self.ley_follow(ctx);
-        task
+        self.with_pending(task)
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
@@ -1617,6 +1739,9 @@ impl Panel for Settings {
                 .subscription()
                 .map(|t| Message::Ley(LeyMsg::PadTick(t))),
         );
+        if let Some(id) = self.slot_shown_now() {
+            subs.push(self.slots.subscription(id, ctx).map(Message::Slot));
+        }
         if self.home {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));
@@ -1661,7 +1786,7 @@ impl Panel for Settings {
             _ => return Answer::Pass,
         };
         self.ley_follow(ctx);
-        Answer::ok(task)
+        Answer::ok(self.with_pending(task))
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
@@ -1673,7 +1798,7 @@ impl Panel for Settings {
             let open = !self.open;
             let t = self.set_open(open, ctx);
             self.ley_follow(ctx);
-            return t;
+            return self.with_pending(t);
         }
         // Mod+T: Ley's VPN page (Tailscale), or closed when it is the page on screen
         if pressed && name == "tailscaleToggle" {
@@ -1683,7 +1808,7 @@ impl Panel for Settings {
                 self.open_page(network::LeyPage::Vpn.id(), ctx)
             };
             self.ley_follow(ctx);
-            return t;
+            return self.with_pending(t);
         }
         Task::none()
     }
@@ -1696,6 +1821,14 @@ impl Settings {
         self.pad_holders();
         match message {
             Message::Ley(msg) => self.ley(msg, ctx),
+            Message::Slot(msg) => {
+                // the mouse on a page that draws itself: the page has the keys from now on
+                if msg.from_pointer() && self.slot_shown_now().is_some() {
+                    self.finish_edit(ctx);
+                    self.zone = Zone::Page;
+                }
+                self.slot_update(msg, ctx).map(Message::Slot)
+            }
             Message::Pad(input) => self.pad_input(input, ctx),
             Message::PadService(s) => {
                 self.pads.service = s;

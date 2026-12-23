@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
+use haiiro_iced::slider::{Job, progress};
 use hecate_sysinfo::{Snapshot, Want, shared};
+use iced::Element;
 
 pub use hecate_sysinfo::cpu::cpu_counters;
 pub use hecate_sysinfo::gib;
@@ -25,6 +27,22 @@ pub struct Usage {
 /// How old a sample the window accepts instead of reading a new one: the widgets read once a
 /// second or so, and this is the half it shares with them.
 const MAX_AGE: Duration = Duration::from_millis(1000);
+
+/// Whether a meter at `frac` (0..1) is above `warn` percent, going by the whole percent shown.
+pub fn over(frac: f32, warn: i64) -> bool {
+    (f64::from(frac) * 100.0).round() > warn as f64
+}
+
+/// One meter of the ☼ window: love once it is above its warning threshold.
+pub fn meter<'a, M: 'a>(word: &str, count: String, frac: f32, warn: i64) -> Element<'a, M> {
+    let job = if over(frac, warn) {
+        // the kit's love meter is a failed job, which shows its reason where the count goes
+        Job::Failed(frac, count.clone())
+    } else {
+        Job::Running(frac)
+    };
+    progress(word, count, job)
+}
 
 /// The usage a snapshot holds.
 pub fn usage(s: &Snapshot) -> Usage {
@@ -91,6 +109,16 @@ mod tests {
                 counters: (5, 20)
             }
         );
+    }
+
+    #[test]
+    fn a_meter_warns_above_its_threshold() {
+        assert!(!over(0.0, 90));
+        assert!(!over(0.90, 90), "at the threshold is not above it");
+        assert!(!over(0.904, 90), "shows 90%");
+        assert!(over(0.906, 90), "shows 91%");
+        assert!(over(1.0, 95));
+        assert!(!over(1.0, 100));
     }
 
     #[tokio::test]

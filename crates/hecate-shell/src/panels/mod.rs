@@ -17,6 +17,7 @@ pub mod devices;
 pub mod distro_logo;
 pub mod eq;
 pub mod gamepad;
+pub mod keys;
 pub mod launcher;
 pub mod lens;
 pub mod lock;
@@ -33,6 +34,8 @@ pub mod translator;
 pub mod updater;
 pub mod wallpapers;
 pub mod widgets;
+pub mod window_menu;
+pub mod windows;
 pub mod wisp;
 
 /// Every native panel, switched on or off by the core.
@@ -80,5 +83,8 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(gamepad::menu::ShellMenu::default()),
         Box::new(osk::Osk::default()),
         Box::new(wisp::Wisp::default()),
+        Box::new(keys::Keys::default()),
+        Box::new(windows::Windows::default()),
+        Box::new(window_menu::WindowMenu::default()),
     ]
 }

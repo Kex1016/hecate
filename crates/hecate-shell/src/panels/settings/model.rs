@@ -8,6 +8,7 @@
 use haiiro_iced::Ink;
 
 use super::network::LeyPage;
+use super::slot::SlotId;
 use serde_json::{Value, json};
 
 /// Where a row's value lives.
@@ -376,6 +377,8 @@ pub enum Body {
     Shortcuts,
     /// Ley: Settings › network's pages and Settings › bluetooth (their own module).
     Ley(super::network::LeyPage),
+    /// A page whose own module builds it ([`super::slot`]).
+    Slot(SlotId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -386,6 +389,8 @@ pub struct Page {
     /// What the window's footer says is saved where.
     pub note: &'static str,
     pub body: Body,
+    /// Not built yet: left out of the rail, the search and `settings page`.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,7 +425,6 @@ const GENERAL: [&[Item]; 2] = [
         number("low", "battery.low", Num::new(5.0, 50.0).unit("%")).desc("A warning at this charge."),
         number("critical", "battery.critical", Num::new(1.0, 25.0).unit("%")),
         toggle("suspend when critical", "battery.automaticSuspend"),
-        toggle("battery sounds", "sounds.battery"),
         section("audio"),
         toggle("volume protection", "audio.protection.enable").desc("Holds back sudden jumps in volume."),
         number(
@@ -434,14 +438,6 @@ const GENERAL: [&[Item]; 2] = [
 
 const BAR: [&[Item]; 2] = [
     &[
-        section("visibility"),
-        toggle("hide when not in use", "bar.autoHide.enable")
-            .desc("The bar slides away and comes back at the top edge. Mod+J hides and shows it either way."),
-        toggle(
-            "show while holding super",
-            "bar.autoHide.showWhenPressingSuper.enable",
-        )
-        .when(&[When::On("bar.autoHide.enable")]),
         section("workspaces"),
         number("shown", "bar.workspaces.shown", Num::new(1.0, 20.0)),
         number(
@@ -454,11 +450,12 @@ const BAR: [&[Item]; 2] = [
     &[
         section("warnings"),
         number("cpu", "bar.resources.cpuWarningThreshold", PCT)
-            .desc("The bar's meters turn love above these."),
+            .desc("The meters under the bar's ☼ turn love above these."),
         number("memory", "bar.resources.memoryWarningThreshold", PCT),
         number("swap", "bar.resources.swapWarningThreshold", PCT),
         section("tray"),
-        toggle("monochrome icons", "tray.monochromeIcons"),
+        toggle("monochrome icons", "tray.monochromeIcons")
+            .desc("Dithered into the bar's two inks. Off: icons keep their own colours."),
         toggle("hide passive items", "tray.filterPassive")
             .desc("Apps that only sit there idle stay out of the tray."),
     ],
@@ -488,13 +485,6 @@ const DESKTOP: [&[Item]; 2] = [
         toggle("narration line", "background.clock.narration")
             .desc("The rose sentence under the clock (weather, battery, what's next).")
             .when(CLOCK_ON),
-        choice_l(
-            "corner",
-            "background.clock.corner",
-            &["bottomLeft", "bottomRight", "centre"],
-            &["bottom left", "bottom right", "centre"],
-        )
-        .when(CLOCK_ON),
     ],
     &[
         section("lock screen"),
@@ -550,8 +540,6 @@ const PANELS: [&[Item]; 2] = [
         row("new alias", Src::Own, Kind::NewAlias).desc("alias = app, then enter: files = yazi"),
         section("search"),
         text("web search", "search.engineBaseUrl", "", 30).desc("The query goes after this address."),
-        toggle("sloppy matching", "search.sloppy")
-            .desc("Scores by edit distance instead of fuzzy order. Finds typos, and odd things."),
         text("translate to", "language.translator.targetLanguage", "", 10)
             .desc("The tr prefix and Mod+Shift+T. auto follows your locale."),
     ],
@@ -672,10 +660,9 @@ const SERVICES: [&[Item]; 2] = [
         section("weather"),
         toggle("weather", "bar.weather.enable")
             .desc("The clock's hover, the dashboard and the weather widget."),
-        toggle("use my location", "bar.weather.enableGPS").when(&[When::On("bar.weather.enable")]),
         text("city", "bar.weather.city", "", 20)
-            .desc("When the location is off.")
-            .when(&[When::On("bar.weather.enable"), When::Off("bar.weather.enableGPS")]),
+            .desc("Where the weather is for.")
+            .when(&[When::On("bar.weather.enable")]),
         row(
             "units",
             Src::Config("bar.weather.useUSCS"),
@@ -701,13 +688,6 @@ const SERVICES: [&[Item]; 2] = [
             Num::new(30.0, 1440.0).step(30.0).unit("m"),
         )
         .when(&[When::On("updates.enableCheck")]),
-        section("other daemons"),
-        toggle(
-            "stop other notification daemons",
-            "conflictKiller.autoKillNotificationDaemons",
-        )
-        .desc("So toasts only come from the shell."),
-        toggle("stop other trays", "conflictKiller.autoKillTrays"),
     ],
 ];
 
@@ -798,30 +778,6 @@ const EFFECTS: [&[Item]; 2] = [
     ],
 ];
 
-const MOUSE: [&[Item]; 2] = [
-    &[
-        section("pointer"),
-        hchoice(
-            "acceleration",
-            "input.type:pointer.accel_profile",
-            "adaptive",
-            &["flat", "adaptive"],
-        ),
-        hnumber(
-            "speed",
-            "input.type:pointer.pointer_speed",
-            Fb::Int(0),
-            Num::new(-1.0, 1.0).step(0.1),
-        )
-        .desc("-1 is slowest, 1 fastest."),
-    ],
-    &[
-        section("scrolling"),
-        htoggle("natural scrolling", "input.type:pointer.natural_scroll", false)
-            .desc("Content follows your fingers, as on a phone."),
-    ],
-];
-
 const IDLE: [&[Item]; 2] = [
     &[
         section("idle"),
@@ -852,13 +808,7 @@ const LOGIN: [&[Item]; 2] = [
         toggle("monitor layout", "greeter.displays").when(&[When::On("greeter.share")]),
         toggle("keyboard and mouse", "greeter.input").when(&[When::On("greeter.share")]),
     ],
-    &[
-        section("status line"),
-        toggle("status line", "greeter.showStatusText").desc("The line under the clock."),
-        text("status text", "greeter.statusText", "Locked", 24)
-            .desc("Empty: Locked, like the lock screen.")
-            .when(&[When::On("greeter.showStatusText")]),
-    ],
+    &[],
 ];
 
 /// Settings › about's CakeOS section (branch, revision, updates): hidden off CakeOS.
@@ -898,6 +848,7 @@ const fn page(id: &'static str, group: Group, keywords: &'static str, body: Body
             _ => CONFIG_NOTE,
         },
         body,
+        hidden: false,
     }
 }
 
@@ -909,6 +860,7 @@ pub const PAGES: &[Page] = &[
         "name night light battery volume",
         Body::Columns(GENERAL),
     ),
+    super::user::PAGE,
     page("bar", Group::Shell, "", Body::Columns(BAR)),
     page(
         "desktop",
@@ -922,6 +874,13 @@ pub const PAGES: &[Page] = &[
         "launcher alias search translate osd screenshot",
         Body::Columns(PANELS),
     ),
+    super::notifications::PAGE,
+    super::sound::PAGE,
+    super::power::PAGE,
+    super::defaults::PAGE,
+    super::startup::PAGE,
+    super::region::PAGE,
+    super::privacy::PAGE,
     Page {
         note: "accounts in ~/.config/hecate/calendars.toml · secrets in the keyring",
         ..page(
@@ -1006,6 +965,7 @@ pub const PAGES: &[Page] = &[
             Body::Shortcuts,
         )
     },
+    super::keybinds::PAGE,
     page(
         "windows",
         Group::Hecate,
@@ -1031,12 +991,10 @@ pub const PAGES: &[Page] = &[
             Body::Displays,
         )
     },
-    page(
-        "mouse",
-        Group::Hecate,
-        "pointer touchpad acceleration scroll",
-        Body::Columns(MOUSE),
-    ),
+    super::keyboards::PAGE,
+    super::pointer::PAGE,
+    super::pointer::TABLET,
+    super::accessibility::PAGE,
     Page {
         note: CONFIG_NOTE,
         ..page(
@@ -1067,7 +1025,7 @@ pub const PAGES: &[Page] = &[
 pub fn pages(hecate: bool) -> Vec<&'static Page> {
     PAGES
         .iter()
-        .filter(|p| hecate || p.group != Group::Hecate)
+        .filter(|p| !p.hidden && (hecate || p.group != Group::Hecate))
         .collect()
 }
 
@@ -1077,7 +1035,7 @@ pub fn is_network(page: &Page) -> bool {
 }
 
 pub fn page_by_id(id: &str) -> Option<&'static Page> {
-    PAGES.iter().find(|p| p.id == id)
+    PAGES.iter().find(|p| p.id == id && !p.hidden)
 }
 
 /// Every settable row of a page's fixed columns, with the section it sits under.
