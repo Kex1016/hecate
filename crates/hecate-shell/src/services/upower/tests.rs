@@ -55,6 +55,7 @@ fn alerts_fire_once_on_the_way_in() {
 
 struct Daemon {
     on_battery: bool,
+    lid_closed: bool,
     devices: Vec<OwnedObjectPath>,
 }
 
@@ -70,20 +71,53 @@ impl Daemon {
     fn on_battery(&self) -> bool {
         self.on_battery
     }
+    #[zbus(property)]
+    fn lid_is_present(&self) -> bool {
+        true
+    }
+    #[zbus(property)]
+    fn lid_is_closed(&self) -> bool {
+        self.lid_closed
+    }
     #[zbus(signal)]
     async fn device_added(emitter: &SignalEmitter<'_>, path: OwnedObjectPath) -> zbus::Result<()>;
 }
 
+#[derive(Default)]
 struct Dev {
     kind: u32,
     power_supply: bool,
     percentage: f64,
     state: u32,
     model: String,
+    /// Has a charge limit, and whether it is on.
+    limit: Option<bool>,
+    /// The policy refuses.
+    refuses: bool,
 }
 
 #[interface(name = "org.freedesktop.UPower.Device")]
 impl Dev {
+    /// Says nothing about the change, as some versions do.
+    fn enable_charge_threshold(&mut self, on: bool) -> zbus::fdo::Result<()> {
+        if self.refuses {
+            return Err(zbus::fdo::Error::AccessDenied("Not authorized".into()));
+        }
+        self.limit = Some(on);
+        Ok(())
+    }
+    #[zbus(property)]
+    fn charge_threshold_supported(&self) -> bool {
+        self.limit.is_some()
+    }
+    #[zbus(property)]
+    fn charge_threshold_enabled(&self) -> bool {
+        self.limit == Some(true)
+    }
+    #[zbus(property)]
+    fn charge_end_threshold(&self) -> u32 {
+        if self.limit.is_some() { 80 } else { u32::MAX }
+    }
     #[zbus(property, name = "Type")]
     fn kind(&self) -> u32 {
         self.kind
@@ -107,6 +141,39 @@ impl Dev {
     #[zbus(property)]
     fn model(&self) -> String {
         self.model.clone()
+    }
+}
+
+/// power-profiles-daemon.
+struct Ppd {
+    active: String,
+    offered: Vec<&'static str>,
+}
+
+#[interface(name = "org.freedesktop.UPower.PowerProfiles")]
+impl Ppd {
+    #[zbus(property)]
+    fn active_profile(&self) -> String {
+        self.active.clone()
+    }
+    #[zbus(property)]
+    fn set_active_profile(&mut self, id: String) -> zbus::fdo::Result<()> {
+        if !self.offered.contains(&id.as_str()) {
+            return Err(zbus::fdo::Error::InvalidArgs(format!("no profile {id}")));
+        }
+        self.active = id;
+        Ok(())
+    }
+    #[zbus(property)]
+    fn performance_degraded(&self) -> String {
+        String::new()
+    }
+    #[zbus(property)]
+    fn profiles(&self) -> Vec<std::collections::HashMap<String, Value<'static>>> {
+        self.offered
+            .iter()
+            .map(|p| [("Profile".to_owned(), Value::from(*p))].into())
+            .collect()
     }
 }
 
@@ -135,6 +202,7 @@ async fn follows_the_daemon() {
             percentage: 50.0,
             state: 2,
             model: String::new(),
+            ..Dev::default()
         },
     )
     .await
@@ -147,6 +215,8 @@ async fn follows_the_daemon() {
             percentage: 50.0,
             state: 2,
             model: "BAT".into(),
+            limit: Some(false),
+            ..Dev::default()
         },
     )
     .await
@@ -155,6 +225,7 @@ async fn follows_the_daemon() {
         PATH,
         Daemon {
             on_battery: true,
+            lid_closed: false,
             devices: vec![OwnedObjectPath::try_from(bat).unwrap()],
         },
     )
@@ -194,6 +265,7 @@ async fn follows_the_daemon() {
             percentage: 80.0,
             state: 2,
             model: "Pad".into(),
+            ..Dev::default()
         },
     )
     .await
@@ -208,12 +280,84 @@ async fn follows_the_daemon() {
         .expect("pad listed");
     assert_eq!(s.peripherals().count(), 1);
 
-    // The daemon goes away.
+    // The lid closes.
+    assert!(s.lid_present && !s.lid_closed);
+    let daemon = srv.interface::<_, Daemon>(PATH).await.unwrap();
+    daemon.get_mut().await.lid_closed = true;
+    daemon
+        .get()
+        .await
+        .lid_is_closed_changed(daemon.signal_emitter())
+        .await
+        .unwrap();
+    assert!(h.wait_for(t, |s| s.lid_closed).await.is_some());
+
+    // The charge limit is read back, and a refusal says why and changes nothing.
+    let limited = s
+        .limitable()
+        .map(|d| (d.limit_enabled, d.limit_end))
+        .collect::<Vec<_>>();
+    assert_eq!(limited, [(false, 80)], "the battery, not the pad");
+    h.send(Command::ChargeLimit(true));
+    let on = |s: &State| s.limitable().all(|d| d.limit_enabled);
+    let s = h.wait_for(t, on).await.expect("the limit is on");
+    assert_eq!(s.problem, None);
+    let battery = srv.interface::<_, Dev>(bat).await.unwrap();
+    battery.get_mut().await.refuses = true;
+    h.send(Command::ChargeLimit(false));
+    let s = h.wait_for(t, |s| s.problem.is_some()).await.expect("refused");
+    assert_eq!(s.problem, Some(Problem::ChargeLimit("Not authorized".into())));
+    assert!(on(&s));
+
+    // power-profiles-daemon comes: its own process, under UPower's path.
+    assert_eq!(s.profiles, None);
+    let ppd = testing::client(bus).await;
+    ppd.object_server()
+        .at(
+            PROFILES_PATH,
+            Ppd {
+                active: "balanced".into(),
+                offered: vec!["power-saver", "balanced"],
+            },
+        )
+        .await
+        .unwrap();
+    ppd.request_name(PROFILES).await.unwrap();
+    let s = h.wait_for(t, |s| s.profiles.is_some()).await.expect("profiles");
+    let p = s.profiles.clone().unwrap();
+    assert_eq!((p.active.as_str(), p.offered.len()), ("balanced", 2));
+    let active = |id: &'static str| move |s: &State| s.profiles.as_ref().is_some_and(|p| p.active == id);
+    h.send(Command::SetProfile("power-saver".into()));
+    let s = h.wait_for(t, active("power-saver")).await.expect("switched");
+    assert_eq!(s.problem, None, "a change that works clears the last problem");
+    h.send(Command::SetProfile("performance".into()));
+    let s = h.wait_for(t, |s| s.problem.is_some()).await.expect("refused");
+    assert_eq!(s.problem, Some(Problem::Profile("no profile performance".into())));
+    // Someone else switches.
+    let iface = ppd
+        .object_server()
+        .interface::<_, Ppd>(PROFILES_PATH)
+        .await
+        .unwrap();
+    iface.get_mut().await.active = "balanced".into();
+    iface
+        .get()
+        .await
+        .active_profile_changed(iface.signal_emitter())
+        .await
+        .unwrap();
+    assert!(h.wait_for(t, active("balanced")).await.is_some());
+
+    // The daemon goes away; the profiles are not its.
     conn.release_name(DEST).await.unwrap();
     assert!(
         h.wait_for(t, |s| matches!(s.status, Status::Unavailable(_))
-            && s.display.is_none())
+            && s.display.is_none()
+            && !s.lid_present
+            && s.profiles.is_some())
             .await
             .is_some()
     );
+    ppd.release_name(PROFILES).await.unwrap();
+    assert!(h.wait_for(t, |s| s.profiles.is_none()).await.is_some());
 }
