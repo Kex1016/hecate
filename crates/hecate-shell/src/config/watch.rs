@@ -4,6 +4,7 @@
 //! by a rename (an editor's save) or rewritten in place (Quickshell) is all seen. Changes are
 //! gathered for 50 ms, Config.qml's `readWriteDelay`, then the file is read once.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -23,6 +24,12 @@ pub enum Update {
 
 const SETTLE: Duration = Duration::from_millis(50);
 
+/// Whether `event` may have changed the file called `name`. Being read doesn't count: whoever reads
+/// the file on an event would wake itself, over and over.
+pub(crate) fn touches(event: &notify::Event, name: Option<&OsStr>) -> bool {
+    !event.kind.is_access() && (event.paths.is_empty() || event.paths.iter().any(|p| p.file_name() == name))
+}
+
 /// Load `path` now and again every time it changes.
 pub fn watch(path: PathBuf) -> impl Stream<Item = Update> {
     iced::stream::channel(8, async move |mut out: futures::channel::mpsc::Sender<Update>| {
@@ -34,7 +41,7 @@ pub fn watch(path: PathBuf) -> impl Stream<Item = Update> {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(event) = res
-                && (event.paths.is_empty() || event.paths.iter().any(|p| p.file_name() == name.as_deref()))
+                && touches(&event, name.as_deref())
             {
                 let _ = tx.send(());
             }
@@ -76,5 +83,33 @@ fn load(path: &std::path::Path) -> Update {
             Update::Loaded(Box::new(store))
         }
         Err(e) => Update::Failed(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads a file each time something happened to it, and counts.
+    #[test]
+    fn reading_the_file_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        let name = path.file_name().map(OsStr::to_owned);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let _ = tx.send(touches(&res.unwrap(), name.as_deref()));
+        })
+        .unwrap();
+        watcher.watch(dir.path(), RecursiveMode::NonRecursive).unwrap();
+
+        std::fs::read(&path).unwrap();
+        // Opened, and closed again: seen, and neither is a change.
+        for _ in 0..2 {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(false));
+        }
+        std::fs::write(&path, r#"{"a":1}"#).unwrap();
+        assert!(rx.iter().take(4).any(|changed| changed));
     }
 }
