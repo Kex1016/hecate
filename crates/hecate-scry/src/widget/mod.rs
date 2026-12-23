@@ -33,6 +33,7 @@
 
 pub mod dither;
 pub mod font;
+pub mod font_helper;
 pub mod font_view;
 pub mod info;
 pub mod media;
@@ -436,6 +437,8 @@ impl Scry {
             cur.derived = Some(s.clone());
             cur.still = Some(s);
         }
+        // the helper of the font left behind stops
+        self.fonts.reading = None;
         self.cur = Some(cur);
         let db = self.db.clone();
         Task::perform(blocking(move || pick::pick(&path, &db)), move |p| {
@@ -570,7 +573,7 @@ impl Scry {
         let path = c.path.clone();
         let mut tasks = vec![self.meta_task(generation, &path, &pick)];
         if pick.kind == Kind::Font {
-            tasks.push(font_view::load_task(generation, &path));
+            tasks.push(font_view::load_task(generation, &path, &mut self.fonts));
             return Task::batch(tasks);
         }
         let draw = pick.draw;

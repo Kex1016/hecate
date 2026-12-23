@@ -8,6 +8,8 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCach
 use haiiro_iced::fonts::{DISPLAY_FAMILY, FALLBACK, MONO_FAMILY};
 use ttf_parser::name_id;
 
+use super::font_helper::{self, Ask};
+
 /// The sizes of the sample rows, in logical pixels.
 pub const SIZES: [u16; 5] = [96, 64, 40, 24, 16];
 /// The letters of the grid under the rows (the ScryFont board).
@@ -55,6 +57,13 @@ pub(super) fn file(path: &Path) -> Result<Vec<u8>, String> {
 /// thumbnail of a font. A face without those letters shows its own first two. Blocks.
 pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<Bitmap> {
     let data = Arc::new(file(path).ok()?);
+    let ask = Ask::Thumbnail { width, height };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    font_helper::pictures(&ask, data, &stop).ok()?.pop()?
+}
+
+/// The card of [`thumbnail`], drawn here.
+pub(super) fn card(data: Arc<Vec<u8>>, width: u32, height: u32) -> Option<Bitmap> {
     let face = read(&data).ok()?;
     let letters: String = if has(&face.chars, 'A') && has(&face.chars, 'g') {
         "Ag".into()
@@ -62,7 +71,7 @@ pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<Bitmap> {
         face.chars.iter().take(2).collect()
     };
     let ink = Pen::new(data)?.draw(&letters, height as f32 * 0.45, haiiro_iced::tokens::palette::TEXT)?;
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
     // Centred; whatever hangs over is cut.
     let (dx, dy) = (
         (width as i64 - ink.width as i64) / 2,
@@ -107,22 +116,25 @@ pub fn read(data: &[u8]) -> Result<Face, &'static str> {
             )
         })
     };
+    // each character once, however often the tables name it
+    let mut seen = vec![false; char::MAX as usize + 1];
     let mut chars = Vec::new();
     if let Some(cmap) = face.tables().cmap {
         for table in cmap.subtables.into_iter().filter(|t| t.is_unicode()) {
             table.codepoints(|c| {
                 if let Some(ch) = char::from_u32(c)
+                    && !seen[c as usize]
                     && !ch.is_control()
                     && !ch.is_whitespace()
                     && table.glyph_index(c).is_some_and(|g| g.0 != 0)
                 {
+                    seen[c as usize] = true;
                     chars.push(ch);
                 }
             });
         }
     }
     chars.sort_unstable();
-    chars.dedup();
     let (covers, lacks) = coverage(&chars);
     Ok(Face {
         family: name(&[name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY]).unwrap_or_default(),
@@ -183,7 +195,7 @@ fn has(chars: &[char], c: char) -> bool {
 }
 
 /// The scripts a face has letters for, and the common ones it lacks.
-fn coverage(chars: &[char]) -> (Vec<&'static str>, Vec<&'static str>) {
+pub(super) fn coverage(chars: &[char]) -> (Vec<&'static str>, Vec<&'static str>) {
     // At least nine in ten of the sample, so one odd missing letter doesn't hide a script.
     let most = |sample: &mut dyn Iterator<Item = char>| {
         let (mut all, mut there) = (0, 0);

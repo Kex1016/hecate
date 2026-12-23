@@ -122,6 +122,8 @@ fn start_at(args: &[OsString], cwd: &Path, home: &Path) -> ui::Start {
 }
 
 fn main() -> std::process::ExitCode {
+    // the preview reads font files in a process of their own, which is this program again
+    hecate_scry::widget::font_helper::run_if_asked();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

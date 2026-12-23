@@ -3,6 +3,7 @@
 //! ([`super::font::Pen`]); a change of size, words, page or paper draws them again.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 use cosmic_text::fontdb;
@@ -13,7 +14,8 @@ use haiiro_iced::iced::{Alignment, Border, Color, Element, Length, Task, mouse};
 use haiiro_iced::tokens::{hex, palette};
 use haiiro_iced::{Ink, Role, scroll, text};
 
-use super::font::{self, Face, Installed, Pen};
+use super::font::{self, Face, Installed};
+use super::font_helper::{self, Ask};
 use super::info::FontFacts;
 use super::{Current, Message, Mode, Scry, blocking};
 
@@ -72,6 +74,17 @@ pub(super) struct FontSettings {
     paper: FontBackground,
     /// Of the newest drawing job: older pictures are dropped.
     pub(super) serial: u64,
+    /// The helper at work for the file on show.
+    pub(super) reading: Option<Stopper>,
+}
+
+/// Dropped when the file is left or something newer is asked for: the helper is killed.
+pub(super) struct Stopper(Arc<AtomicBool>);
+
+impl Drop for Stopper {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl FontSettings {
@@ -84,6 +97,7 @@ impl FontSettings {
             page: 0,
             paper: FontBackground::default(),
             serial: 0,
+            reading: None,
         }
     }
 }
@@ -108,19 +122,25 @@ fn system_fonts() -> &'static fontdb::Database {
 
 /// Read a font file and what it says. Blocks.
 pub fn load(path: &Path) -> Result<LoadedFont, String> {
-    let data = font::file(path)?;
-    let face = font::read(&data)?;
+    load_until(path, &AtomicBool::new(false))
+}
+
+fn load_until(path: &Path, stop: &AtomicBool) -> Result<LoadedFont, String> {
+    let data = Arc::new(font::file(path)?);
+    let face = font_helper::face(data.clone(), stop)?;
     let installed = font::installed(path, &face.family, system_fonts());
     Ok(LoadedFont {
-        data: Arc::new(data),
+        data,
         face,
         installed,
     })
 }
 
-pub(super) fn load_task(generation: u64, path: &Path) -> Task<Message> {
+pub(super) fn load_task(generation: u64, path: &Path, fonts: &mut FontSettings) -> Task<Message> {
     let path = path.to_path_buf();
-    Task::perform(blocking(move || load(&path)), move |f| {
+    let stop = Arc::new(AtomicBool::new(false));
+    fonts.reading = Some(Stopper(stop.clone()));
+    Task::perform(blocking(move || load_until(&path, &stop)), move |f| {
         Message::Font(
             generation,
             Arc::new(f.unwrap_or_else(|| Err("not a font scry can read".into()))),
@@ -137,6 +157,7 @@ pub struct FontJob {
     pub cells: Vec<char>,
     pub scale: f32,
     pub ink: u32,
+    stop: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,30 +172,47 @@ pub struct Picture {
 pub struct FontShot {
     pub rows: Vec<(u16, Option<Picture>)>,
     pub cells: Vec<Option<Picture>>,
+    /// Why there are no pictures.
+    pub error: Option<String>,
 }
 
 impl FontJob {
     /// Draw it. Blocks.
     pub fn run(&self) -> FontShot {
-        let Some(mut pen) = Pen::new(self.data.clone()) else {
-            return FontShot::default();
+        let ask = Ask::Draw {
+            rows: self
+                .rows
+                .iter()
+                .map(|(size, words)| (f32::from(*size) * self.scale * SHARP, words.clone()))
+                .collect(),
+            cells: self.cells.clone(),
+            cell: GLYPH * SHARP,
+            ink: self.ink,
         };
-        let ink = self.ink;
-        let mut draw = |words: &str, size: f32| {
-            let b = pen.draw(words, size * SHARP, ink)?;
-            Some(Picture {
+        let drawn = match font_helper::pictures(&ask, self.data.clone(), &self.stop) {
+            Ok(drawn) => drawn,
+            Err(why) => {
+                return FontShot {
+                    error: Some(why),
+                    ..FontShot::default()
+                };
+            }
+        };
+        let mut drawn = drawn.into_iter().map(|b| {
+            b.map(|b| Picture {
                 width: b.width as f32 / SHARP,
                 height: b.height as f32 / SHARP,
                 handle: Handle::from_rgba(b.width, b.height, b.rgba),
             })
-        };
+        });
         FontShot {
             rows: self
                 .rows
                 .iter()
-                .map(|(size, words)| (*size, draw(words, f32::from(*size) * self.scale)))
+                .map(|(size, _)| (*size, drawn.next().flatten()))
                 .collect(),
-            cells: self.cells.iter().map(|c| draw(&c.to_string(), GLYPH)).collect(),
+            cells: drawn.collect(),
+            error: None,
         }
     }
 }
@@ -263,6 +301,7 @@ impl Scry {
                 cells,
                 scale: s.scale,
                 ink: s.paper.ink(),
+                stop: Arc::new(AtomicBool::new(false)),
             },
         ))
     }
@@ -276,6 +315,7 @@ impl Scry {
         let Some((serial, job)) = self.font_job() else {
             return Task::none();
         };
+        self.fonts.reading = Some(Stopper(job.stop.clone()));
         Task::perform(blocking(move || job.run()), move |shot| {
             Message::Drawn(generation, serial, Arc::new(shot.unwrap_or_default()))
         })
@@ -340,6 +380,9 @@ impl Scry {
         }
         let paper = self.fonts.paper;
         let shot = c.shot.as_deref();
+        if let Some(err) = shot.and_then(|s| s.error.as_deref()) {
+            return self.note(&c.path, err, None);
+        }
         let mut col = Column::new().spacing(14).padding([16, 20]);
         if let Some(shot) = shot {
             if !shot.rows.is_empty() {

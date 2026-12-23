@@ -26,6 +26,8 @@ hecate-keys = { path = "../hecate-keys" }
 # the trash Satchel uses too (checks for planted trash folders)
 hecate-trash = { path = "../hecate-trash" }
 serde.workspace = true
+# what goes between the viewer and its font helper
+serde_json.workspace = true
 toml = "0.9"
 zbus = "5"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

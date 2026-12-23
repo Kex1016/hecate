@@ -783,7 +783,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the font helper of the other tests"]
+    fn serve_fonts() {
+        hecate_scry::widget::font_helper::serve_as_a_test();
+    }
+
+    #[test]
     fn a_fonts_thumbnail_is_two_letters_it_draws_itself() {
+        hecate_scry::widget::font_helper::use_test_helper(&["gallery::tests::serve_fonts"]);
         let font = Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/fonts/haiiro/Jacquard24-Regular.ttf"
