@@ -16,6 +16,20 @@ pub struct Face {
     pub ringing: u32,
     /// The quick panel is open: it shows a ringing alarm itself, where the window would be.
     pub panel: bool,
+    /// A fullscreen window is on the screen in use: it covers the quick panel, not the window.
+    pub fullscreen: bool,
+}
+
+impl Face {
+    /// Whether the ringing window leaves its place to the quick panel.
+    pub fn in_the_panel(&self) -> bool {
+        self.panel && !self.fullscreen
+    }
+
+    /// The height the ringing window takes right now.
+    pub fn height(&self) -> u32 {
+        if self.in_the_panel() { 0 } else { self.ringing }
+    }
 }
 
 fn channel() -> &'static watch::Sender<Face> {
@@ -43,8 +57,7 @@ pub fn face() -> Face {
 
 /// How far down the other things at the top right have to start while an alarm rings.
 pub fn ringing_height() -> u32 {
-    let face = channel().borrow();
-    if face.panel { 0 } else { face.ringing }
+    channel().borrow().height()
 }
 
 /// Every [`Face`] from now on, the current one first. It starts nothing.

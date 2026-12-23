@@ -115,6 +115,7 @@ impl Target {
             crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
         if on != self.fullscreen {
             self.fullscreen = on;
+            face::publish(|f| f.fullscreen = on);
             self.send(Command::Fullscreen(on));
         }
     }
@@ -128,10 +129,7 @@ impl Panel for Target {
     }
 
     fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
-        // the quick panel shows the alarm itself, but a fullscreen window covers the panel and
-        // not this one
-        let in_the_panel = face::face().panel && !self.fullscreen;
-        if ctx.locked || in_the_panel || self.state.loud().next().is_none() {
+        if ctx.locked || face::face().in_the_panel() || self.state.loud().next().is_none() {
             return Vec::new();
         }
         let bar = pp::bar_height(ctx) as i32;
