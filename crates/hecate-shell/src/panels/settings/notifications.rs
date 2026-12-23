@@ -654,6 +654,7 @@ impl Slot for State {
                 ("space", "tick"),
                 ("enter", "its rule"),
                 ("m", "mute the app"),
+                ("1 2 3", "for how long"),
                 ("x", "back to the rule for any app"),
                 ("/", "search"),
             ],
@@ -661,6 +662,7 @@ impl Slot for State {
                 ("j k", "row"),
                 ("h l", "change"),
                 ("m", "mute the app"),
+                ("1 2 3", "for how long"),
                 ("x", "back to the rule for any app"),
                 ("esc", "the apps"),
             ],
@@ -858,14 +860,26 @@ impl<'a> View<'a> {
         .into()
     }
 
-    /// A row: its name left, its controls right, a hairline over it, a band while it has the
-    /// keys.
+    /// A row with a hairline over it.
     fn row(
         &self,
         name: &'a str,
         desc: &'a str,
         stops: &[Stop],
         live: bool,
+        controls: Vec<Element<'a, Msg>>,
+    ) -> Element<'a, Msg> {
+        self.line(name, desc, stops, live, true, controls)
+    }
+
+    /// A row: its name left, its controls right, a band while it has the keys.
+    fn line(
+        &self,
+        name: &'a str,
+        desc: &'a str,
+        stops: &[Stop],
+        live: bool,
+        ruled: bool,
         controls: Vec<Element<'a, Msg>>,
     ) -> Element<'a, Msg> {
         let on = stops.iter().any(|s| self.on(*s));
@@ -886,7 +900,9 @@ impl<'a> View<'a> {
                 if on {
                     draw::rect(r, b, Ink::Overlay);
                 }
-                draw::hline(r, b.x, b.y, b.width, Ink::InkHairline);
+                if ruled {
+                    draw::hline(r, b.x, b.y, b.width, Ink::InkHairline);
+                }
             })
             .into()
     }
@@ -1121,7 +1137,7 @@ impl<'a> View<'a> {
             (is.popups, is.sound, is.sound_name.as_str(), is.lock)
         };
         let mut rows = Column::new().width(Length::Fill);
-        for field in self.s.fields(r) {
+        for (i, field) in self.s.fields(r).into_iter().enumerate() {
             let stop = Stop::Its(field);
             let (words, desc, control): (&str, &str, Vec<Element<'a, Msg>>) = match field {
                 Field::Popups => ("popups", "", vec![self.off_on(stop, popups)]),
@@ -1169,7 +1185,7 @@ impl<'a> View<'a> {
                     }
                 }
             };
-            rows = rows.push(self.row(words, desc, &[stop], true, control));
+            rows = rows.push(self.line(words, desc, &[stop], true, i > 0, control));
         }
         let seen = if any {
             "the rule for an app with none of its own".to_owned()
