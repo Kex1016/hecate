@@ -220,7 +220,28 @@ fn screens(held: &Held, name: &str, rows: &mut Vec<Grant>) {
             act: forget(Target::Token(r.token.clone()), &what),
         });
     }
-    for e in held.entries.iter().filter(|e| e.table == "screencast") {
+    kept(
+        held,
+        "screencast",
+        "share the screen",
+        "share the screen",
+        name,
+        rows,
+    );
+    if rows.len() == before {
+        rows.push(Grant {
+            may: "share the screen",
+            how: "asks every time".into(),
+            since: None,
+            act: Act::None,
+        });
+    }
+}
+
+/// The lines for what the store keeps in `table` and Crossroads doesn't know of, or can't be
+/// asked about: forgettable all the same.
+fn kept(held: &Held, table: &str, may: &'static str, ask: &str, name: &str, rows: &mut Vec<Grant>) {
+    for e in held.entries.iter().filter(|e| e.table == table) {
         let known = |t: &String| held.remembered.iter().any(|r| r.token == *t);
         if e.token.as_ref().is_some_and(known) {
             continue;
@@ -230,18 +251,13 @@ fn screens(held: &Held, name: &str, rows: &mut Vec<Grant>) {
             None => held.perm(e),
         };
         rows.push(Grant {
-            may: "share the screen",
+            may,
             how: "a choice kept from before".into(),
             since: None,
-            act: forget(target, "the screen"),
-        });
-    }
-    if rows.len() == before {
-        rows.push(Grant {
-            may: "share the screen",
-            how: "asks every time".into(),
-            since: None,
-            act: Act::None,
+            act: Act::Forget {
+                targets: vec![target],
+                ask: format!("forget that {name} may {ask}?"),
+            },
         });
     }
 }
@@ -276,9 +292,9 @@ fn location(held: &Held, name: &str) -> Grant {
 fn rows(held: &Held, name: &str, around: &Around) -> Vec<Grant> {
     let mut rows = Vec::new();
     screens(held, name, &mut rows);
-    for (kind, may, ask) in [
-        ("desktop", "control the desktop", "control the desktop"),
-        ("capture", "take over the input", "take over the input"),
+    for (kind, table, may) in [
+        ("desktop", "remote-desktop", "control the desktop"),
+        ("capture", "input-capture", "take over the input"),
     ] {
         for r in held.of_kind(Some(kind)) {
             rows.push(Grant {
@@ -287,10 +303,11 @@ fn rows(held: &Held, name: &str, around: &Around) -> Vec<Grant> {
                 since: r.created.filter(|t| *t > 0),
                 act: Act::Forget {
                     targets: vec![Target::Token(r.token.clone())],
-                    ask: format!("forget that {name} may {ask}?"),
+                    ask: format!("forget that {name} may {may}?"),
                 },
             });
         }
+        kept(held, table, may, may, name, &mut rows);
     }
     rows.push(held.answered(
         "use the camera",
@@ -412,16 +429,17 @@ fn rows(held: &Held, name: &str, around: &Around) -> Vec<Grant> {
 fn holds(held: &Held) -> Holds {
     let yes = |table, id| held.entry(table, id).and_then(|e| held.answer(e)) == Some("yes");
     let live = |s| held.live.contains(&s);
+    let stored = |table| held.entries.iter().any(|e| e.table == table);
     Holds {
         mic: live(Sense::Microphone) || yes("devices", "microphone"),
         camera: live(Sense::Camera) || yes("devices", "camera"),
-        screen: live(Sense::Screen)
-            || held.of_kind(None).next().is_some()
-            || held.entries.iter().any(|e| e.table == "screencast"),
+        screen: live(Sense::Screen) || held.of_kind(None).next().is_some() || stored("screencast"),
         keys: held.shortcuts > 0,
         remote: live(Sense::Control)
             || held.of_kind(Some("desktop")).next().is_some()
-            || held.of_kind(Some("capture")).next().is_some(),
+            || held.of_kind(Some("capture")).next().is_some()
+            || stored("remote-desktop")
+            || stored("input-capture"),
         background: yes("background", "background"),
     }
 }

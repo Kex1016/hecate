@@ -102,15 +102,55 @@ fn kde_gets_the_section_it_lacks() {
 }
 
 #[test]
-fn a_kdeglobals_of_the_system_is_left_alone() {
+fn a_kdeglobals_of_the_system_is_left_alone_and_said() {
     let dir = tempfile::tempdir().unwrap();
     let at = places(dir.path());
     std::fs::create_dir_all(at.kdeglobals.parent().unwrap()).unwrap();
     // a link into the store, as Home Manager makes them
     std::os::unix::fs::symlink("/nix/store/none-kdeglobals", &at.kdeglobals).unwrap();
-    set_remember(&at, false).unwrap();
+    let said = set_remember(&at, false).unwrap_err();
+    assert!(said.contains("Nix") && said.contains("KDE"), "{said}");
     assert!(std::fs::symlink_metadata(&at.kdeglobals).unwrap().is_symlink());
     assert!(!read(&at).unwrap().remember, "gtk was still told");
+    // it remembers already, which is what "on" asks for
+    set_remember(&at, true).unwrap();
+}
+
+#[test]
+fn a_linked_kdeglobals_is_written_where_it_leads() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let at = places(dir.path());
+    let config = at.kdeglobals.parent().unwrap().to_owned();
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(dir.path().join("dotfiles")).unwrap();
+    let own = dir.path().join("dotfiles/kdeglobals");
+    std::fs::write(&own, "[General]\nName=haiiro\n").unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o644)).unwrap();
+    symlink("hop", &at.kdeglobals).unwrap();
+    symlink("../dotfiles/kdeglobals", config.join("hop")).unwrap();
+    set_remember(&at, false).unwrap();
+    assert!(std::fs::symlink_metadata(&at.kdeglobals).unwrap().is_symlink());
+    assert!(std::fs::read_to_string(&own).unwrap().contains("UseRecent=false"));
+    assert_eq!(
+        std::fs::metadata(&own).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[test]
+fn a_link_that_ends_in_the_store_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = places(dir.path());
+    let config = at.kdeglobals.parent().unwrap().to_owned();
+    std::fs::create_dir_all(&config).unwrap();
+    std::os::unix::fs::symlink("hop", &at.kdeglobals).unwrap();
+    std::os::unix::fs::symlink("/nix/store/none-kdeglobals", config.join("hop")).unwrap();
+    assert!(set_remember(&at, false).is_err());
+    assert_eq!(
+        std::fs::read_link(config.join("hop")).unwrap(),
+        std::path::Path::new("/nix/store/none-kdeglobals")
+    );
 }
 
 #[test]

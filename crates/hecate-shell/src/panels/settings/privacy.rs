@@ -120,7 +120,8 @@ pub enum Msg {
     Read(Result<Box<Known>, String>),
     /// The same after something was taken back, with what went wrong doing it.
     Revoked(Vec<Target>, Option<String>, Result<Box<Known>, String>),
-    Recent(Result<Recent, String>),
+    /// The recent files as they are, and what could not be done to them.
+    Recent(Result<Recent, String>, Option<String>),
     /// The store says one of its tables changed.
     Changed,
     Senses(Arc<privacy::State>),
@@ -209,14 +210,17 @@ fn recent(f: impl FnOnce(&Places) -> Result<(), String> + Send + 'static) -> Tas
         async move {
             tokio::task::spawn_blocking(move || {
                 let at = Places::session();
-                f(&at)?;
-                history::read(&at)
+                // read after a failure too: part of it may have been done
+                let failed = f(&at).err();
+                (history::read(&at), failed)
             })
             .await
             .map_err(|e| e.to_string())
-            .and_then(|r| r)
         },
-        |r| Msg::Recent(r.and_then(|r| r)),
+        |r| match r.and_then(|r| r) {
+            Ok((read, failed)) => Msg::Recent(read, failed),
+            Err(e) => Msg::Recent(Err(e), None),
+        },
     )
 }
 
@@ -615,20 +619,16 @@ impl State {
         self.set_item(settings, item, next)
     }
 
-    /// m or s: the line under the cursor if it can, else one of the chosen app, else the first.
+    /// m or s: the line under the cursor, or on an app the line of that app. A key that ends
+    /// something acts on what the cursor is on, or does nothing.
     fn end_one(&mut self, ctx: &Ctx, app: Option<&str>, wants: impl Fn(&senses::Act) -> bool) {
         let all = self.uses(ctx);
-        let under = match self.cursor {
-            Cursor::Use(i) => all.get(i).filter(|l| l.act.as_ref().is_some_and(&wants)),
-            _ => None,
+        let fits = |l: &&senses::Line| l.act.as_ref().is_some_and(&wants);
+        let line = match self.cursor {
+            Cursor::Use(i) => all.get(i).filter(fits),
+            _ => app.and_then(|a| all.iter().filter(fits).find(|l| l.name.eq_ignore_ascii_case(a))),
         };
-        let mine = || {
-            all.iter().find(|l| {
-                l.act.as_ref().is_some_and(&wants) && app.is_some_and(|a| l.name.eq_ignore_ascii_case(a))
-            })
-        };
-        let any = || all.iter().find(|l| l.act.as_ref().is_some_and(&wants));
-        if let Some(l) = under.or_else(mine).or_else(any)
+        if let Some(l) = line
             && let Some(act) = l.act.clone()
         {
             let name = l.name.clone();
@@ -800,12 +800,14 @@ impl Slot for State {
                 };
                 self.known = Some(known.map(|k| *k));
             }
-            Msg::Recent(Ok(r)) => self.recent = Some(Ok(r)),
-            Msg::Recent(Err(e)) => {
-                if matches!(self.recent, Some(Ok(_))) {
-                    self.error = Some(e);
-                } else {
-                    self.recent = Some(Err(e));
+            Msg::Recent(read, failed) => {
+                match read {
+                    Ok(r) => self.recent = Some(Ok(r)),
+                    Err(e) if matches!(self.recent, Some(Ok(_))) => self.error = Some(e),
+                    Err(e) => self.recent = Some(Err(e)),
+                }
+                if failed.is_some() {
+                    self.error = failed;
                 }
             }
             Msg::Changed => return fetch(),
@@ -937,9 +939,14 @@ impl Slot for State {
                     self.ask_forget_all(app);
                 }
             }
-            (Cursor::Grant(i), Key::Named(Named::Enter)) => {
-                if let Some(Act::Open(page)) = app.and_then(|a| a.rows.get(i)).map(|r| &r.act) {
-                    return Keyed::Done(open(page));
+            // what the line offers, since Enter is all a pad has
+            (Cursor::Grant(i), Key::Named(Named::Enter | Named::Space)) => {
+                if let Some(app) = app {
+                    match app.rows.get(i).map(|r| &r.act) {
+                        Some(Act::Open(page)) => return Keyed::Done(open(page)),
+                        Some(Act::Forget { .. }) => self.ask_forget(app, i),
+                        _ => {}
+                    }
                 }
             }
             _ => {}

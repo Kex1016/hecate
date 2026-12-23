@@ -118,7 +118,7 @@ fn with(text: &str, section: &str, key: &str, value: &str) -> String {
 /// Write `body` whole: beside the file, then over it.
 fn replace(path: &Path, body: &str, mode: u32) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
     let dir = path.parent().ok_or("no directory")?;
     std::fs::create_dir_all(dir).map_err(failed)?;
@@ -131,7 +131,12 @@ fn replace(path: &Path, body: &str, mode: u32) -> Result<(), String> {
         .create_new(true)
         .mode(mode)
         .open(&new)
-        .and_then(|mut f| f.write_all(body.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|mut f| {
+            // the umask has no say over a mode that is being kept
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            f.write_all(body.as_bytes())?;
+            f.sync_all()
+        })
         .and_then(|()| std::fs::rename(&new, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&new);
@@ -162,15 +167,39 @@ pub fn read(at: &Places) -> Result<Recent, String> {
 }
 
 pub fn set_remember(at: &Places, on: bool) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
     let value = if on { "true" } else { "false" };
     dconf(at, &["write", REMEMBER, value])?;
+    let file = target(&at.kdeglobals);
+    let now = text(&file)?;
     // a kdeglobals that Nix links into the store says what it says
-    let linked = std::fs::read_link(&at.kdeglobals).is_ok_and(|to| to.starts_with("/nix/store"));
-    if !linked {
-        let now = text(&at.kdeglobals)?;
-        replace(&at.kdeglobals, &with(&now, KDE.0, KDE.1, value), 0o600)?;
+    if file.starts_with("/nix/store") {
+        let remembers = ini(&now, KDE.0, KDE.1) != Some("false");
+        return match remembers {
+            _ if remembers == on => Ok(()),
+            true => Err("Nix sets kdeglobals, so KDE apps still remember what you open.".into()),
+            false => Err("Nix sets kdeglobals, so KDE apps don't remember what you open.".into()),
+        };
     }
-    Ok(())
+    let mode = std::fs::metadata(&file).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    replace(&file, &with(&now, KDE.0, KDE.1, value), mode)
+}
+
+/// The file `path` leads to through its links, so that writing it keeps them. It need not exist.
+fn target(path: &Path) -> PathBuf {
+    let mut at = path.to_owned();
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&at) else {
+            break;
+        };
+        at = at.parent().unwrap_or(Path::new("/")).join(to);
+    }
+    // the directories on the way may be links too
+    let dir = at.parent().and_then(|d| std::fs::canonicalize(d).ok());
+    match (dir, at.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => at,
+    }
 }
 
 pub fn set_days(at: &Places, days: Option<u32>) -> Result<(), String> {

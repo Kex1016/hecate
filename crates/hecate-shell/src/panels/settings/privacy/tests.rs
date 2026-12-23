@@ -363,3 +363,74 @@ fn leaving_the_page_drops_the_question() {
     rig.page.hidden(&mut rig.settings, &rig.ctx);
     assert!(rig.page.ask.is_none());
 }
+
+/// A program that only quitting ends, so what `s` picks shows as a question.
+fn holds_a_camera(app: &str) -> crate::services::privacy::Use {
+    crate::services::privacy::Use {
+        sense: crate::services::privacy::Sense::Camera,
+        app: app.into(),
+        device: "cam".into(),
+        muted: false,
+        since: 0,
+        sources: Vec::new(),
+        silenced: Vec::new(),
+        streams: Vec::new(),
+        holders: vec![crate::services::privacy::Process { pid: 7, started: 1 }],
+    }
+}
+
+#[test]
+fn s_ends_only_what_the_cursor_is_on() {
+    let mut rig = Rig::new();
+    Arc::make_mut(&mut rig.page.senses).uses = vec![holds_a_camera("gamma")];
+    // alpha has nothing to stop: another program's line is not taken instead
+    assert_eq!(rig.chosen(), "alpha");
+    rig.typed("s");
+    assert!(rig.page.ask.is_none());
+    rig.typed("ls");
+    assert!(rig.page.ask.is_none(), "nor from a line of what alpha may");
+    // on the line itself it is
+    rig.page.cursor = Cursor::Use(0);
+    rig.typed("s");
+    assert_eq!(rig.page.ask.take().unwrap().title, "quit gamma?");
+}
+
+#[test]
+fn s_on_an_app_ends_its_own_line() {
+    let mut rig = Rig::new();
+    Arc::make_mut(&mut rig.page.senses).uses = vec![holds_a_camera("gamma"), holds_a_camera("Alpha")];
+    rig.page.app = Some("alpha".into());
+    rig.typed("s");
+    assert_eq!(rig.page.ask.take().unwrap().title, "quit Alpha?");
+}
+
+#[test]
+fn enter_and_space_on_a_line_that_can_be_forgotten_ask() {
+    for key in [Named::Enter, Named::Space] {
+        let mut rig = Rig::new();
+        rig.typed("l");
+        for _ in 0..rig.background_row() {
+            rig.typed("j");
+        }
+        rig.named(key);
+        let ask = rig.page.ask.as_ref().expect("asks");
+        assert!(matches!(ask.doing, Doing::Revoke(_)) && !ask.yes, "{key:?}");
+    }
+}
+
+#[test]
+fn a_switch_that_only_half_worked_shows_where_it_stands_and_says_why() {
+    let mut rig = Rig::new();
+    let now = Recent {
+        remember: false,
+        days: None,
+        count: 0,
+    };
+    let _ = rig.page.update(
+        &mut rig.settings,
+        Msg::Recent(Ok(now), Some("Nix sets kdeglobals.".into())),
+        &rig.ctx,
+    );
+    assert!(matches!(&rig.page.recent, Some(Ok(r)) if !r.remember));
+    assert_eq!(rig.page.error.as_deref(), Some("Nix sets kdeglobals."));
+}

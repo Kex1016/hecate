@@ -311,3 +311,50 @@ fn starting_at_login_follows_the_first_entry_of_a_name() {
     let got = autostart(&[user, system], "hecate");
     assert_eq!(got.into_iter().collect::<Vec<_>>(), ["here", "on"]);
 }
+
+#[test]
+fn remote_control_only_the_store_knows_of_can_be_forgotten() {
+    for (table, may) in [
+        ("remote-desktop", "control the desktop"),
+        ("input-capture", "take over the input"),
+    ] {
+        let known = Known {
+            entries: vec![
+                token(entry(table, "f-1", &[("rustdesk", &["yes"])]), "lost"),
+                entry(table, "f-2", &[("rustdesk", &["yes"])]),
+            ],
+            ..Known::default()
+        };
+        let apps = made(&known, &[], &[]);
+        assert!(apps[0].holds.remote, "{table}");
+        let rows: Vec<_> = apps[0].rows.iter().filter(|r| r.may == may).collect();
+        assert_eq!(rows.len(), 2, "{table}: {rows:?}");
+        let targets = apps[0].everything();
+        assert!(targets.contains(&Target::Token("lost".into())), "{targets:?}");
+        assert!(targets.contains(&Target::Perm {
+            table,
+            id: "f-2".into(),
+            app: "rustdesk".into()
+        }));
+    }
+}
+
+#[test]
+fn every_table_the_page_reads_offers_something_to_forget() {
+    for &table in super::super::grants::TABLES {
+        let (id, answer): (&str, &[&str]) = match table {
+            "background" => ("background", &["yes"]),
+            "devices" => ("camera", &["yes"]),
+            "location" => ("location", &["EXACT", "0"]),
+            // a yes to notifications alone does not list an app
+            "notifications" => ("notification", &["no"]),
+            _ => ("x", &["yes"]),
+        };
+        let known = Known {
+            entries: vec![entry(table, id, &[("app", answer)])],
+            ..Known::default()
+        };
+        let apps = made(&known, &[], &[]);
+        assert!(!apps.is_empty() && !apps[0].everything().is_empty(), "{table}");
+    }
+}

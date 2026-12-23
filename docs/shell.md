@@ -346,6 +346,8 @@ draws them next to who sees the screen. No setting hides them.
 ## Settings › privacy
 
 `panels/settings/privacy.rs`. "In use now" is the senses window's list with the same buttons.
+`m` and `s` act on the line under the cursor, or on an app on that app's own line, and on nothing
+else. Enter does what a line offers, which is all a pad has.
 
 The apps are put together from the portal's permission store
 (`org.freedesktop.impl.portal.PermissionStore`, the tables in `privacy/grants.rs`), Crossroads'
@@ -359,8 +361,9 @@ Documents an app was handed through the file chooser are not listed.
 The clipboard rows are the `clipboard` settings above. The recent files are
 `~/.local/share/recently-used.xbel`; "remember" writes GTK's
 `org.gnome.desktop.privacy remember-recent-files` through `dconf` and KDE's
-`[RecentDocuments] UseRecent` in `kdeglobals` (unless that is a link into the Nix store), "keep
-them for" writes `recent-files-max-age`, which KDE has no like of.
+`[RecentDocuments] UseRecent` in `kdeglobals` (through your own links; where they end in the Nix
+store it is left alone and the page says so), "keep them for" writes `recent-files-max-age`, which
+KDE has no like of.
 
 ## Lock screen
 
