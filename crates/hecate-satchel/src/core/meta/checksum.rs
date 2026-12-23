@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -6,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use md5::Md5;
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
+
+use crate::core::vfs::open_regular;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Algo {
@@ -24,6 +25,16 @@ impl Algo {
             Algo::Sha1 => "SHA-1",
             Algo::Sha256 => "SHA-256",
             Algo::Sha512 => "SHA-512",
+        }
+    }
+
+    /// As the keymap writes it, and as `<id>sum` is called.
+    pub fn id(self) -> &'static str {
+        match self {
+            Algo::Md5 => "md5",
+            Algo::Sha1 => "sha1",
+            Algo::Sha256 => "sha256",
+            Algo::Sha512 => "sha512",
         }
     }
 
@@ -78,7 +89,7 @@ fn hex(b: &[u8]) -> String {
 /// The hex digest of the file, read in chunks; stops with `ErrorKind::Interrupted` when
 /// `state.cancel` is set. Run it on the task scheduler's threads, not the UI's.
 pub fn file_digest(path: &Path, algo: Algo, state: &Checksum) -> io::Result<String> {
-    let f = File::open(path)?;
+    let f = open_regular(path)?;
     match algo {
         Algo::Md5 => feed(Md5::new(), f, state),
         Algo::Sha1 => feed(Sha1::new(), f, state),

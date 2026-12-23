@@ -3,6 +3,9 @@
 //!
 //! The command line uses the desktop entry's file codes: `%f` is one file, `%F` is all of them,
 //! `%d` is the folder. With no code the files are appended.
+//!
+//! A shell gets its files as arguments: `sh -c 'sort "$1" > sorted' sh %f`. A code inside the
+//! script itself is refused, since a file named `$(...)` would run there.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -21,12 +24,20 @@ pub struct Subject<'a> {
 /// Does the action apply to this file? With no `match` it applies to every file; with both
 /// `mime` and `glob`, either is enough.
 pub fn applies(action: &UserAction, file: Subject<'_>) -> bool {
+    applies_to_all(action, [file])
+}
+
+/// Does the action apply to every one of these files?
+pub fn applies_to_all<'a>(action: &UserAction, files: impl IntoIterator<Item = Subject<'a>>) -> bool {
     let rule = &action.r#match;
     if rule.mime.is_empty() && rule.glob.is_empty() {
         return true;
     }
-    rule.mime.iter().any(|p| mime_matches(p, file.mime))
-        || rule.glob.iter().any(|g| glob_matches(g, file.path))
+    // compiled once: a selection can be a whole big folder
+    let globs: Vec<Glob> = rule.glob.iter().filter_map(|g| Glob::new(g)).collect();
+    files
+        .into_iter()
+        .all(|f| rule.mime.iter().any(|p| mime_matches(p, f.mime)) || globs.iter().any(|g| g.matches(f.path)))
 }
 
 fn mime_matches(pattern: &str, mime: &str) -> bool {
@@ -36,16 +47,27 @@ fn mime_matches(pattern: &str, mime: &str) -> bool {
     }
 }
 
-fn glob_matches(glob: &str, path: &Path) -> bool {
-    // A glob with no `/` matches the file name (`*.png`); with one it matches the whole path.
-    let Ok(g) = globset::GlobBuilder::new(glob).literal_separator(true).build() else {
-        return false;
-    };
-    let m = g.compile_matcher();
-    if glob.contains('/') {
-        m.is_match(path)
-    } else {
-        path.file_name().is_some_and(|n| m.is_match(n))
+struct Glob {
+    matcher: globset::GlobMatcher,
+    whole_path: bool,
+}
+
+impl Glob {
+    /// A glob with no `/` matches the file name (`*.png`); with one it matches the whole path.
+    fn new(glob: &str) -> Option<Glob> {
+        let g = globset::GlobBuilder::new(glob).literal_separator(true).build();
+        Some(Glob {
+            matcher: g.ok()?.compile_matcher(),
+            whole_path: glob.contains('/'),
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        if self.whole_path {
+            self.matcher.is_match(path)
+        } else {
+            path.file_name().is_some_and(|n| self.matcher.is_match(n))
+        }
     }
 }
 
@@ -54,6 +76,14 @@ pub fn commands(action: &UserAction, files: &[PathBuf]) -> Result<Vec<Vec<OsStri
     let words = split_words(&action.run).map_err(|e| e.to_string())?;
     if words.is_empty() {
         return Err("the action has an empty command".into());
+    }
+    if let Some(i) = script(&words)
+        && ["%f", "%F", "%d"].iter().any(|c| words[i].contains(c))
+    {
+        return Err(
+            "a file's name inside a script could run as a command: put %f after it, as in sh -c 'cat \"$1\"' sh %f"
+                .into(),
+        );
     }
     let has_one = words.iter().any(|w| w.contains("%f"));
     let has_all = words.iter().any(|w| w.contains("%F"));
@@ -69,6 +99,32 @@ pub fn commands(action: &UserAction, files: &[PathBuf]) -> Result<Vec<Vec<OsStri
             vec![expand(&words, files, true)]
         }
     })
+}
+
+/// Which word is a script that a shell or another interpreter runs (`sh -c <this>`), also behind
+/// other programs (`env A=b bash -lc <this>`).
+fn script(words: &[String]) -> Option<usize> {
+    let (at, flags) = words.iter().enumerate().find_map(|(i, w)| {
+        let name = Path::new(w).file_name()?.to_str()?;
+        let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let flags = match name {
+            "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh" | "fish" | "nu" | "su" | "script"
+            | "python" => "c",
+            "perl" | "ruby" | "node" | "lua" => "eE",
+            "nix-shell" => "",
+            _ => return None,
+        };
+        Some((i, flags))
+    })?;
+    let asks = |w: &String| match w.strip_prefix("--") {
+        Some(long) => ["command", "commands", "eval", "run"].contains(&long),
+        None => w
+            .strip_prefix('-')
+            .is_some_and(|f| f.ends_with(|c| flags.contains(c))),
+    };
+    let flag = at + 1 + words[at + 1..].iter().position(asks)?;
+    // more flags may come before the script
+    (flag + 1..words.len()).find(|i| !words[*i].starts_with('-'))
 }
 
 fn expand(words: &[String], files: &[PathBuf], all: bool) -> Vec<OsString> {
@@ -175,6 +231,23 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_must_match_as_a_whole() {
+        let png = action("x", ActionMode::Each, &["image/*"], &["*.svg"]);
+        let f = |path: &'static str, mime| Subject {
+            path: Path::new(path),
+            mime,
+        };
+        assert!(applies_to_all(
+            &png,
+            [f("/a.png", "image/png"), f("/b.svg", "text/xml")]
+        ));
+        assert!(!applies_to_all(
+            &png,
+            [f("/a.png", "image/png"), f("/b.txt", "text/plain")]
+        ));
+    }
+
+    #[test]
     fn glob_with_a_slash_matches_the_path() {
         let a = action("x", ActionMode::Each, &[], &["**/src/*.rs"]);
         assert!(applies(
@@ -228,6 +301,45 @@ mod tests {
         let a = action("echo 50%", ActionMode::Each, &[], &[]);
         let c = commands(&a, &files(&["/a/1"])).unwrap();
         assert_eq!(s(&c[0]), ["echo", "50%", "/a/1"]);
+    }
+
+    #[test]
+    fn a_name_never_ends_up_inside_a_script() {
+        let bad = files(&["/a/x $(touch pwned).txt"]);
+        for run in [
+            "sh -c 'cat %f > out'",
+            "sh -c %f",
+            "/usr/bin/env A=b bash -e -lc 'cat %F'",
+            "bash -c -e 'cd %d'",
+            "kitty -e zsh -ic 'less %f'",
+            "python3.12 -c 'open(\"%f\")'",
+            "perl -ne 'print \"%f\"'",
+            "nu --commands 'open %f'",
+            "nix-shell -p jq --run 'jq . %f'",
+        ] {
+            for mode in [ActionMode::Each, ActionMode::All] {
+                let e = commands(&action(run, mode, &[], &[]), &bad).unwrap_err();
+                assert!(e.contains("could run as a command"), "{run}: {e}");
+            }
+        }
+        // as an argument it is only a name, and a word that no shell reads takes it anywhere
+        for run in [
+            "sh -c 'cat \"$1\" > out' sh %f",
+            "bash script.sh %f",
+            "bash -e %f",
+            "gcc -c %f",
+            "cp %f %f.bak",
+            "notify-send 'sent (%f)'",
+            "viewer --file=%f",
+            "sh -c 'echo 100%%' sh %f",
+        ] {
+            let c = commands(&action(run, ActionMode::Each, &[], &[]), &bad).unwrap();
+            assert!(
+                c[0].iter()
+                    .any(|w| w.to_string_lossy().contains("$(touch pwned)")),
+                "{run}"
+            );
+        }
     }
 
     #[test]
