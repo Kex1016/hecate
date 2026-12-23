@@ -131,7 +131,8 @@ pub fn buttons(id: &str, name: &str, key: &str, labels: &[&str]) -> Setting {
 
 /// A row with the mark for where its value comes from. `paths` are where hecate looks for it,
 /// first wins, the first being the one the row writes. A value the row changed itself over Nix's
-/// gets `x` (`back:<path>`, see [`changed_at`]), and one only Nix can change is off.
+/// gets `x` (`back:<path>`, see [`changed_at`]), and one only Nix can change is off
+/// and names its option.
 pub fn row(settings: &Settings, mut s: Setting, paths: &[String]) -> Entry {
     let h = &settings.hecate;
     // the change that counts is one at the first key anything sets
@@ -151,7 +152,10 @@ pub fn row(settings: &Settings, mut s: Setting, paths: &[String]) -> Entry {
         (Some(Mark::Yours), Some(p)) if *p == paths[0] => {
             s.reset = Some(Op::Slot(format!("back:{p}")));
         }
-        (Some(Mark::NixOnly), _) => s.enabled = false,
+        (Some(Mark::NixOnly), _) => {
+            s.enabled = false;
+            s.option = Some(h.nix.only_option().to_owned());
+        }
         _ => {}
     }
     Entry::Setting(Box::new(s))
