@@ -358,3 +358,24 @@ fn input_capture_allows_once_armed() {
     assert_eq!(take(&mut p, "/ic/1"), vec![json!({"response": 0})]);
     assert_eq!(p.shown.as_ref().unwrap().title(), "input: deskflow asks");
 }
+
+#[test]
+fn an_app_can_not_hide_behind_its_name() {
+    let read = |id: &str, name: &str| {
+        let q = json!({"kind": "background", "app_id": id, "app_name": name});
+        super::question::Question::read("/q", &q, &[]).unwrap().app
+    };
+    // A sandboxed app that calls itself Firefox: its id says who it is.
+    let app = read("com.example.Thief", "Firefox");
+    assert_eq!(
+        (app.name.as_str(), app.true_id().as_str()),
+        ("firefox", "com.example.Thief")
+    );
+    // Nothing more to say.
+    assert_eq!(read("zen", "Zen").true_id(), "");
+    assert_eq!(read("", "").true_id(), "");
+    // Nor can the name break out of its line.
+    let app = read("a.b", "Fire\u{202e}fox\n is safe");
+    assert_eq!(app.name, "firefox is safe");
+    assert!(read("a.b", &"x".repeat(900)).name.chars().count() <= 64);
+}

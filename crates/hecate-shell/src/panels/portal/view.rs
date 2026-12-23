@@ -70,7 +70,12 @@ fn buttons<'a>(yes: InkButton<'a, Message>, no: InkButton<'a, Message>, busy: bo
 }
 
 pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool) -> Element<'a, Message> {
-    let frame = Frame::new().label(q.title()).gold();
+    let mut frame = Frame::new().label(q.title()).gold();
+    // Who it really is, first: the name in the words below is the program's own choice.
+    let id = q.app.true_id();
+    if !id.is_empty() {
+        frame = frame.push(note(format!("app id {id}")));
+    }
     match &q.kind {
         Kind::Access(a) => access(q, a, frame),
         Kind::Chooser(c) => chooser(q, c, frame),
