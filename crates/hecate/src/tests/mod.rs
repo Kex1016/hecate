@@ -39,6 +39,7 @@ mod shortcuts;
 mod slots;
 mod splash;
 mod sync;
+mod unplug;
 mod virtual_output;
 mod window_rules;
 mod windows;

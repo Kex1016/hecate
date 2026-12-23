@@ -19,7 +19,7 @@ use crate::state::{Hecate, State};
 use crate::virtual_output::{Away, Home, Parked, Takeover, is_virtual};
 
 /// Its rect comes from the output (maximized, fullscreen, snapped), not from the user.
-fn is_fitted(d: &WindowData) -> bool {
+pub(super) fn is_fitted(d: &WindowData) -> bool {
     d.fullscreen || d.maximized != Maximized::No || d.snapped.is_some()
 }
 
@@ -47,7 +47,7 @@ pub(super) fn place(
     (x, y).into()
 }
 
-fn move_rect(
+pub(super) fn move_rect(
     r: Rectangle<i32, Logical>,
     from: Option<Rectangle<i32, Logical>>,
     to: Rectangle<i32, Logical>,
@@ -170,7 +170,13 @@ fn shifted(r: Rectangle<i32, Logical>, delta: Point<i32, Logical>) -> Rectangle<
 /// Put a window back where `home` says, on `out` (its home output, None for a `global`
 /// window that was on no output), relative to where that output is now. `from` is the area
 /// it sits on now, for a restore rect it got there.
-fn put_home(wm: &mut Wm, w: &Window, home: &Home, out: Option<&Output>, from: Rectangle<i32, Logical>) {
+pub(super) fn put_home(
+    wm: &mut Wm,
+    w: &Window,
+    home: &Home,
+    out: Option<&Output>,
+    from: Rectangle<i32, Logical>,
+) {
     if let (Some(o), Some(i)) = (out, home.ws_index)
         && let Some(id) = wm.workspace_at_index(o, i)
     {
@@ -247,6 +253,13 @@ impl State {
         if let Some(p) = &parked {
             known.extend(p.takeover.homes.iter().cloned());
         }
+        // Windows whose monitor went away with none left to go to.
+        let stranded = std::mem::take(&mut self.hecate.virtual_outputs.stranded);
+        known.extend(
+            stranded
+                .iter()
+                .filter_map(|s| Some((s.window.clone(), s.home.clone()?))),
+        );
         known.retain(|(w, _)| w.alive());
 
         let wm = &mut self.hecate.wm;
@@ -302,7 +315,7 @@ impl State {
             // Moved from: its physical output, else the area a parked takeover left it on.
             let from: Option<Rectangle<i32, Logical>> = match &source {
                 Some(Some(o)) => Some(Wm::output_geometry(o)),
-                _ => left_parked,
+                _ => left_parked.or_else(|| stranded.iter().find(|s| s.window == w).map(|s| s.area)),
             };
             let home = match (known_home, &source) {
                 (Some(h), _) => Some(h),
@@ -631,7 +644,7 @@ impl State {
         self.hecate.queue_redraw_all();
     }
 
-    /// Windows a restore put elsewhere go back to their monitor once it exists again,
+    /// Windows put elsewhere go back to their monitor once it exists again,
     /// unless they were moved since. Dead windows are forgotten.
     fn bring_away_windows_home(&mut self) {
         let away = std::mem::take(&mut self.hecate.virtual_outputs.away);
@@ -639,7 +652,7 @@ impl State {
         let mut placed = Vec::new();
         for a in away {
             let wm = &mut self.hecate.wm;
-            if !a.window.alive() || wm.workspace_of(&a.window).is_none() || a.window.data().loc != a.put {
+            if !a.window.alive() || wm.workspace_of(&a.window).is_none() || !wm.is_where_put(&a) {
                 continue;
             }
             let Some(out) = a

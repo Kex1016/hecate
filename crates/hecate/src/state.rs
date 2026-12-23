@@ -339,6 +339,7 @@ impl State {
     pub fn refresh_and_flush_clients(&mut self) {
         self.hecate.popups.cleanup();
         self.on_monitors_added();
+        self.on_outputs_gone();
         self.hecate.wm.refresh();
         self.refresh_overview();
         self.refresh_alt_tab();

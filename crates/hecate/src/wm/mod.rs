@@ -5,6 +5,7 @@ pub mod ops;
 pub mod placement;
 pub mod snap;
 mod takeover;
+pub mod unplug;
 pub mod window;
 
 use std::collections::HashMap;

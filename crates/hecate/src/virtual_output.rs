@@ -27,6 +27,7 @@ use smithay::wayland::presentation::Refresh;
 
 use crate::backend::{Backend, Frame};
 use crate::state::{Hecate, State};
+use crate::wm::unplug::Stranded;
 
 /// Smallest and largest size, in pixels.
 pub const MIN_SIZE: (u32, u32) = (320, 200);
@@ -50,9 +51,11 @@ pub struct VirtualOutputs {
     /// A takeover whose virtual output went away while no other output was left, with the
     /// area that output had: put back when a monitor is added (`wm/takeover.rs`).
     pub parked: Option<Parked>,
-    /// Windows a restore put on another output because their monitor was gone: they go
-    /// home when it comes back, unless they were moved meanwhile.
+    /// Windows put on another output because their monitor was gone (by a restore, or by the
+    /// unplug itself): they go home when it comes back, unless they were moved meanwhile.
     pub away: Vec<Away>,
+    /// Windows whose output is gone, not moved yet (`wm/unplug.rs`).
+    pub stranded: Vec<Stranded>,
     /// Monitors added since the last `on_monitors_added`.
     pub monitors_added: Vec<Output>,
     /// Tests: no timerfd, ticks come from `virtual_output_tick` calls only.
@@ -74,7 +77,7 @@ pub struct Parked {
 pub struct Away {
     pub window: Window,
     pub home: Home,
-    /// Where the restore put it; moved since means the user placed it, and it stays.
+    /// Where it was put; moved since means the user placed it, and it stays.
     pub put: Point<i32, Logical>,
 }
 
