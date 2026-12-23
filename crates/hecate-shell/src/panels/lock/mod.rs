@@ -40,7 +40,7 @@ use crate::panels::bar::fmt::{Now, qt_format};
 use crate::panels::common;
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
-use view::KeyPress;
+use view::{KeyPress, LastKey};
 
 /// Seconds after the last keystroke before the field clears (`passwordClearTimer`).
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10);
@@ -55,7 +55,7 @@ const RELOCK_MOST: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(KeyPress),
-    /// A key let go (the greeter tells a held key from a new press by it).
+    /// A key let go: what tells a held key from a new press ([`LastKey`]).
     KeyUp(Key),
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
@@ -104,6 +104,7 @@ pub struct Lock {
     finger_backend: Option<Arc<dyn Backend>>,
     finger: Finger,
     ctrl: bool,
+    down: LastKey,
     clear_generation: u64,
     now: Now,
     /// When the lock came up, in minutes since the epoch.
@@ -142,6 +143,7 @@ impl Lock {
             finger_backend,
             finger: Finger::default(),
             ctrl: false,
+            down: LastKey::default(),
             clear_generation: 0,
             now: Now::local(),
             locked_at: 0,
@@ -179,6 +181,7 @@ impl Lock {
         self.locked_at = minutes_now();
         self.finger.failures = 0;
         self.found_account(account());
+        self.down = LastKey::default();
         if let Some(dir) = self.flag.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -207,6 +210,9 @@ impl Lock {
 
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
+        if !self.down.press(&press) {
+            return Task::none();
+        }
         let effect = match press.key.as_ref() {
             Key::Named(Named::Escape) => {
                 self.auth.clear();
@@ -740,7 +746,11 @@ impl Panel for Lock {
                 self.activate(ctx)
             }
             // The greeter's chips; the lock has none.
-            Message::PickUser(_) | Message::PickSession(_) | Message::KeyUp(_) => Task::none(),
+            Message::KeyUp(key) => {
+                self.down.release(&key);
+                Task::none()
+            }
+            Message::PickUser(_) | Message::PickSession(_) => Task::none(),
         }
     }
 

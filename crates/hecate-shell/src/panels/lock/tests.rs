@@ -228,14 +228,20 @@ fn press(key: Key, text: Option<&str>) -> Message {
     })
 }
 
+/// A key pressed and let go.
+fn tap(lock: &mut Lock, key: Key, text: Option<&str>, ctx: &Ctx) {
+    let _ = lock.update(press(key.clone(), text), ctx);
+    let _ = lock.update(Message::KeyUp(key), ctx);
+}
+
 /// Drives the panel the way the core would, feeding the backend's events back by hand.
 fn type_and_enter(lock: &mut Lock, backend: &Fake, ctx: &Ctx, word: &str) -> Vec<auth::Event> {
     for c in word.chars() {
         let s = c.to_string();
-        let _ = lock.update(press(Key::Character(s.as_str().into()), Some(&s)), ctx);
+        tap(lock, Key::Character(s.as_str().into()), Some(&s), ctx);
     }
     let before = *backend.started.lock().unwrap();
-    let _ = lock.update(press(Key::Named(Named::Enter), None), ctx);
+    tap(lock, Key::Named(Named::Enter), None, ctx);
     assert_eq!(
         *backend.started.lock().unwrap(),
         before + 1,
@@ -457,6 +463,22 @@ fn the_account_is_the_uid_s_not_the_environment_s() {
     // A lookup that fails later doesn't lose the name.
     lock.found_account(None);
     assert_eq!(lock.user, me);
+}
+
+/// A tap whose release comes after the toolkit's repeat timer fired (the screens coming back on
+/// stall the shell): one letter, though the repeat says it is none.
+#[test]
+fn a_stall_does_not_double_a_letter() {
+    let (mut lock, _) = lock_with("hunter2");
+    let ctx = ctx();
+    lock.want = true;
+    let e = || Key::Character("e".into());
+    let _ = lock.update(press(e(), Some("e")), &ctx);
+    let _ = lock.update(press(e(), Some("e")), &ctx);
+    let _ = lock.update(Message::KeyUp(e()), &ctx);
+    assert_eq!(lock.auth.typed.chars(), 1);
+    let _ = lock.update(press(e(), Some("e")), &ctx);
+    assert_eq!(lock.auth.typed.chars(), 2, "pressed again");
 }
 
 #[test]
