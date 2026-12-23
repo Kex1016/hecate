@@ -407,10 +407,18 @@ echo 'Changing password for cakes.'
 echo 'passwd: password updated successfully' >&2
 "#;
 
+    /// `change` starts the stand-in without a PATH, and the shell's own default finds nothing in a
+    /// Nix build. So it gets this test's, not exported.
+    fn stand_in(p: &Path, script: &str) {
+        let path = std::env::var("PATH").expect("no PATH for the stand-in's tools");
+        let body = script.strip_prefix("#!/bin/sh\n").expect("a sh script");
+        write_script(p, &format!("#!/bin/sh\nPATH='{path}'\n{body}"));
+    }
+
     fn run(script: &str, now: &str, new: &str, deadline: Duration) -> (Result<(), Refused>, String) {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("passwd");
-        write_script(&p, script);
+        stand_in(&p, script);
         let (now, new) = (t(now), t(new));
         let q = p.clone();
         let out =
@@ -451,7 +459,7 @@ echo 'passwd: password updated successfully' >&2
     fn the_keyring_can_be_found_and_nothing_else_of_the_environment_is_passed() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("passwd");
-        write_script(&p, "#!/bin/sh\nenv > \"$(dirname \"$0\")/log\"\n");
+        stand_in(&p, "#!/bin/sh\nenv > \"$(dirname \"$0\")/log\"\n");
         let _ = crate::services::hub::runtime()
             .block_on(async move { change_in(Some("/run/user/1".into()), &p, t("a"), t("b"), LONG).await });
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
