@@ -185,10 +185,19 @@ in
         programs.ydotool.enable = lib.mkDefault true;
         services.gnome.gnome-keyring.enable = lib.mkDefault true;
         # A changed password has to reach the keyring too, or the next login finds it locked.
-        # NixOS lets pam_unix end the stack (`sufficient`), before the keyring's turn.
+        # NixOS lets pam_unix end the stack (`sufficient`), before the keyring's turn; `requisite`
+        # goes on only once the password is really changed. Where passwords live somewhere else
+        # (LDAP, sssd, Kerberos, Kanidm) pam_unix fails for those users, so there NixOS' order stays.
         security.pam.services.passwd = {
           enableGnomeKeyring = lib.mkDefault true;
-          rules.password.unix.control = lib.mkOverride 90 "required";
+          rules.password.unix.control = lib.mkIf (
+            !(
+              config.users.ldap.enable
+              || config.services.sssd.enable
+              || config.security.pam.krb5.enable
+              || config.services.kanidm.unix.enable
+            )
+          ) (lib.mkOverride 90 "requisite");
         };
       })
     ]
