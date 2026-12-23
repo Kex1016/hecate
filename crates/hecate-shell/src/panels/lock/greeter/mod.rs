@@ -33,6 +33,7 @@ use iced::{Element, Subscription, Task};
 use super::auth::{self, Auth, Effect, Outcome, Target};
 use super::view::{self, KeyPress, Pick};
 use super::{CLEAR_AFTER, Message as LockMessage, hostname};
+use crate::core::arm::Held;
 use crate::core::panel::{Ctx, Event, LockEvent, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::bar::fmt::{Now, qt_format};
@@ -104,7 +105,7 @@ pub struct Greeter {
     exit_on_close: bool,
     /// Cut instead of pixelating (`motion.reduced`).
     reduced: bool,
-    down: view::LastKey,
+    down: Held,
 }
 
 /// A conversation with greetd, through the supervisor.
@@ -137,7 +138,7 @@ impl Default for Greeter {
             host: hostname(),
             exit_on_close: true,
             reduced: false,
-            down: view::LastKey::default(),
+            down: Held::default(),
         }
     }
 }
@@ -283,7 +284,7 @@ impl Greeter {
             return Task::none();
         }
         let m = press.modifiers;
-        if !self.down.press(&press) {
+        if !press.counts(&mut self.down) {
             return Task::none();
         }
         let effect = match press.key.as_ref() {
