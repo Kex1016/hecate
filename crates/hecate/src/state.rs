@@ -251,6 +251,7 @@ pub struct Hecate {
     pub pending_lock: Option<crate::handlers::lock_confirm::PendingLock>,
     pub gestures: crate::input::gestures::GestureState,
     pub a11y_keys: crate::input::a11y::A11yKeys,
+    pub window_layouts: crate::input::keyboard::WindowLayouts,
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
     /// The calls to the empty slots, for the tests of when they come.
@@ -342,6 +343,7 @@ impl State {
         self.refresh_overview();
         self.refresh_alt_tab();
         self.update_keyboard_focus_if_needed();
+        self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
             self.hecate.identify_until = None;
             self.hecate.queue_redraw_all();
@@ -699,6 +701,7 @@ impl Hecate {
             pending_lock: None,
             gestures: Default::default(),
             a11y_keys: Default::default(),
+            window_layouts: Default::default(),
             #[cfg(test)]
             slot_calls: Default::default(),
             corners: Default::default(),
@@ -875,6 +878,17 @@ impl Hecate {
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.wm.window_for_surface(surface)
+    }
+
+    /// The window `surface` belongs to: its own, a subsurface's or a popup's.
+    pub fn window_with_popups(&self, surface: &WlSurface) -> Option<Window> {
+        let mut root = crate::utils::root_surface(surface);
+        if let Some(popup) = self.popups.find_popup(&root)
+            && let Ok(parent) = smithay::desktop::find_popup_root_surface(&popup)
+        {
+            root = parent;
+        }
+        self.window_for_surface(&root)
     }
 
     /// Run a command with the compositor's environment.
