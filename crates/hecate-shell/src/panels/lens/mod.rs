@@ -668,6 +668,8 @@ impl Lens {
         repeat: bool,
         captured: bool,
     ) -> Decision {
+        // Every press, so that a key held from the filter or the list is known.
+        let may = self.arm.press(physical, repeat);
         if !self.open {
             return Decision::Nothing;
         }
@@ -704,7 +706,7 @@ impl Lens {
         let Some(found) = found else {
             return Decision::Nothing;
         };
-        if found.acts() && !self.arm.press(physical, repeat) {
+        if found.acts() && !may {
             return Decision::Nothing;
         }
         Decision::Do(found)
@@ -746,7 +748,7 @@ impl Lens {
 
     /// Whether a button may act now (a click right after the panel opened is ignored too).
     fn may_click(&self) -> bool {
-        self.arm.ready()
+        self.arm.may_click()
     }
 }
 

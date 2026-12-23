@@ -102,7 +102,8 @@ hecate's own socket and event stream are described in [ipc.md](ipc.md).
   `setNestedValue` (`"true"` and numbers in strings become JSON values).
 - **Which panels run**: every panel but `probe` and `greeter`. `$HECATE_SHELL_PANELS`
   (comma-separated) runs only the panels it names, for demo runs and tests. `hecate-shell panels`
-  prints the names. Panels that are not in the list are off, and their surfaces are closed. The
+  prints the names. Panels that are not in the list are off, and their surfaces are closed.
+  `greeter` is left out of such a list: only `hecate-shell greeter` runs the login screen. The
   config has no panel list: the old `nativeShell.panels` key is ignored.
 - **Settings page**: the shell's own settings writes the same keys. Rows that belong to hecate
   go to `~/.config/hecate/shell.json` and `shell.toml` instead.
@@ -333,8 +334,8 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
 - Enter opens a conversation for the selected user. Greetd's prompts and errors come back
   through the supervisor. A wrong password is shown as a failure.
 - Surfaces are the session lock, so the blobs show behind the screen. If hecate refuses the
-  lock, and always under `hecate-greetd preview` (inside a session), it is one overlay layer
-  surface on the focused output instead.
+  lock, and always under `hecate-greetd preview` (inside a session) or without hecate-greetd
+  (nobody could log in on it), it is one overlay layer surface on the focused output instead.
 - The greeter needs no crash flag and no sleep handling. Those belong to the lock.
 
 The supervisor, the greetd protocol and the package are in the hecate-greetd repository.

@@ -292,16 +292,20 @@ impl App {
             return Task::none();
         };
         let tab = &self.tabs[i];
-        let expect = if same {
-            OnDisk::expect(tab.disk)
-        } else {
-            OnDisk::expect(OnDisk::read(&real))
-        };
         let id = tab.id;
         if self.saving.contains(&id) {
             self.say("already saving this tab as root", false);
             return Task::none();
         }
+        let was = if same { tab.disk } else { OnDisk::read(&real) };
+        let Ok(expect) = OnDisk::expect_root(was, &real) else {
+            self.prompt = Some(Prompt::Changed {
+                tab: i,
+                root: true,
+                armed: Instant::now() + ARM,
+            });
+            return Task::none();
+        };
         self.saving.push(id);
         let rev = tab.editor.document().rev();
         self.say(
@@ -324,20 +328,20 @@ impl App {
         id: u64,
         rev: u64,
         path: PathBuf,
-        result: Result<helper::write::FileId, helper::client::SaveError>,
+        result: Result<helper::write::Seen, helper::client::SaveError>,
     ) -> Task<Message> {
         self.saving.retain(|t| *t != id);
         let Some(i) = self.index_of(id) else {
             return Task::none();
         };
         match result {
-            Ok(_) => {
+            Ok(new) => {
                 let same = self.tabs[i].path.as_deref() == Some(path.as_path());
                 if !same && self.tabs[i].path.is_some() {
                     self.say(format!("saved a copy as {} (as root)", path.display()), false);
                     return Task::none();
                 }
-                let disk = OnDisk::read(&path);
+                let disk = OnDisk::after_root(&path, new);
                 let t = &mut self.tabs[i];
                 t.path = Some(path);
                 t.draft = None;

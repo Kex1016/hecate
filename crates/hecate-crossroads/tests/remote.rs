@@ -516,6 +516,51 @@ async fn remote_desktop_and_input_capture_walk() {
             .any(|(_, r)| *r == Remote::Eis { session: 1 }),
         "for hecate's session 1"
     );
+    // ... and only for who made the session: anyone can guess its path and name the app
+    {
+        let stranger = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        assert!(
+            call(&stranger, rd, "ConnectToEIS", &(&s1, app, opts(&[])))
+                .await
+                .is_err()
+        );
+        let sent = hecate.lock().unwrap().got.len();
+        call(
+            &stranger,
+            rd,
+            "NotifyKeyboardKeycode",
+            &(&s1, opts(&[]), 31i32, 1u32),
+        )
+        .await
+        .unwrap();
+        let err = call(&stranger, "Clipboard", "SetSelection", &(&s1, opts(&[])))
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("Unknown"), "{err}");
+        // The frontend's next key is the only one hecate hears of.
+        call(
+            &frontend,
+            rd,
+            "NotifyKeyboardKeycode",
+            &(&s1, opts(&[]), 30i32, 0u32),
+        )
+        .await
+        .unwrap();
+        eventually("the key up", || hecate.lock().unwrap().got.len() > sent).await;
+        assert!(
+            !hecate
+                .lock()
+                .unwrap()
+                .got
+                .iter()
+                .any(|(_, r)| matches!(r, Remote::Input(RemoteInput::Key { key: 31, .. }))),
+            "a stranger's key"
+        );
+    }
     // ... and only for the app the session is
     assert!(
         call(
