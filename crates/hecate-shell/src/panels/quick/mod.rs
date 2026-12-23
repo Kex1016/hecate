@@ -592,9 +592,7 @@ impl Quick {
         let title = a.title;
         crate::panels::launcher::apps::sh_args("notify-send \"$1\" \"$2\" -a Shell", &[title, &message]);
         if ctx.config.sounds.pomodoro {
-            crate::panels::launcher::apps::sh(
-                "canberra-gtk-play -i alarm-clock-elapsed 2>/dev/null || paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga 2>/dev/null",
-            );
+            crate::services::sounds::play("alarm-clock-elapsed", &ctx.config);
         }
     }
 }
