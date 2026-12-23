@@ -155,4 +155,29 @@ mod tests {
         assert!(now.asks && !now.secret && !now.failed && now.after.is_none());
         assert!(!of(&Auth::default()).asks);
     }
+
+    #[test]
+    fn only_a_new_password_is_asked_for_as_one() {
+        for (text, what) in [
+            ("New password: ", Ask::New),
+            ("Enter new UNIX password: ", Ask::New),
+            ("Re-enter new password: ", Ask::Again),
+            ("Retype new password: ", Ask::Again),
+            ("(current) UNIX password: ", Ask::Old),
+            ("New password for harold: ", Ask::New),
+            ("One-time password (OATH) for `harold': ", Ask::Other),
+            ("Password for newton: ", Ask::Other),
+            ("Password for new: ", Ask::Other),
+            ("Verification code: ", Ask::Other),
+        ] {
+            let a = asked(&[ask("Password: "), ask(text)]);
+            assert_eq!(a.ask, Some(what), "{text}");
+        }
+        let code = of(&asked(&[
+            ask("Password: "),
+            ask("One-time password (OATH) for `harold': "),
+        ]));
+        assert_eq!(code.prompt, "one-time password (oath) for `harold'");
+        assert_eq!((code.info, code.status.as_str()), (None, ""));
+    }
 }

@@ -90,15 +90,18 @@ impl Ask {
     /// From PAM's words, `pam_unix`'s and `pam_pwquality`'s among them ("New password: ",
     /// "Retype new password: ", "Current password: ").
     fn of(prompt: &str) -> Ask {
-        let words = prompt.to_lowercase();
-        let has = |any: &[&str]| any.iter().any(|w| words.contains(w));
-        if !words.contains("password") {
+        let prompt = prompt.to_lowercase();
+        // whose it is comes after "for", and any word can be a name
+        let what = prompt.split(" for ").next().unwrap_or_default();
+        let words: Vec<_> = what.split(|c: char| !c.is_alphanumeric() && c != '-').collect();
+        let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+        if !has(&["password"]) {
             Ask::Other
-        } else if has(&["retype", "again", "repeat", "re-enter", "confirm"]) {
+        } else if has(&["retype", "again", "repeat", "re-enter", "reenter", "confirm"]) {
             Ask::Again
         } else if has(&["current", "old"]) {
             Ask::Old
-        } else if words.contains("new") {
+        } else if has(&["new"]) {
             Ask::New
         } else {
             Ask::Other
