@@ -1110,15 +1110,22 @@ impl<'a> View<'a> {
         .under(|r, b| draw::hline(r, b.x, b.y + b.height - 1., b.width, Ink::InkHairline));
         let shown = apps.len().min(ROWS) as f32 * row_h();
         let rows = Column::with_children(apps.into_iter().map(|app| self.app(app)));
+        // With larger text the rows are the page's own: a list inside it could be taller than
+        // the page, and the row with the keys below the edge of both.
+        let table: Element<'a, Msg> = if row_h() > ROW_H {
+            rows.width(Length::Fill).into()
+        } else {
+            // the page brings the whole table into view: a row's place is the table's own
+            marked(
+                self.on(Stop::App),
+                scroll(rows.width(Length::Fill)).id(LIST).height(shown),
+            )
+        };
         let note = "an app appears here after its first notification".to_owned();
         Column::new()
             .push(self.heading("apps", note, true))
             .push(head)
-            // the page brings the whole table into view: a row's place is the table's own
-            .push(marked(
-                self.on(Stop::App),
-                scroll(rows.width(Length::Fill)).id(LIST).height(shown),
-            ))
+            .push(table)
             .push(Space::new().height(12))
             .push(self.its())
     }
@@ -1172,7 +1179,10 @@ impl<'a> View<'a> {
                     draw::rect(r, b, Ink::Overlay);
                 }
             });
-        mouse_area(line).on_press(Msg::Row(app)).into()
+        marked(
+            selected && row_h() > ROW_H && self.on(Stop::App),
+            mouse_area(line).on_press(Msg::Row(app)),
+        )
     }
 
     /// The box under the table: the selected app's rule.

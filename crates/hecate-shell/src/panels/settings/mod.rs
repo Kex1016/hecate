@@ -819,7 +819,8 @@ impl Settings {
     fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
         if self.ley_page().is_some() || self.slot_page().is_some_and(|id| self.slots.draws(id)) {
             self.zone = Zone::Page;
-            return Task::none();
+            // the page was put at its top; the row it kept may be further down
+            return common::reveal(PAGE_SCROLL, view::PAGE_CURSOR);
         }
         let ids = self.walk_ids();
         let Some(first) = ids.first().cloned() else {
@@ -1457,6 +1458,13 @@ impl Settings {
             && self.slots.draws(id)
         {
             match self.slot_key(id, &key, mods, captured, ctx) {
+                // with larger text the page follows the row with the keys, whatever the key did
+                Keyed::Done(t) if !captured && haiiro_iced::access::scale() > 1. => {
+                    return Task::batch([
+                        t.map(Message::Slot),
+                        common::reveal(PAGE_SCROLL, view::PAGE_CURSOR),
+                    ]);
+                }
                 Keyed::Done(t) => return t.map(Message::Slot),
                 Keyed::Back => return self.back_to_rail(ctx),
                 Keyed::Pass => {}
