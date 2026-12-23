@@ -374,6 +374,19 @@ fn where_an_app_plays() {
     assert!(rig.page.picker.is_none());
 }
 
+/// Something else put cider on the screen: that is where the list says it is, and the default is
+/// one to pick.
+#[test]
+fn an_app_that_another_program_moved() {
+    let mut rig = Rig::new(desk());
+    rig.change(|a| a.sink_inputs[0].device = 2);
+    rig.page.cursor = Some(Row::App(10));
+    rig.typed("o");
+    let (picker, at) = rig.page.picker.clone().unwrap();
+    let now: Vec<_> = rig.page.picks(&picker).iter().map(|p| p.now).collect();
+    assert_eq!((now, at), (vec![false, true, false], 1));
+}
+
 #[test]
 fn a_recorder_of_what_plays_has_no_microphone_to_pick() {
     let mut rig = Rig::new(desk());

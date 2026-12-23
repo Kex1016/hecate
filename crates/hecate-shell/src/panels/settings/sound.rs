@@ -498,11 +498,22 @@ impl State {
                     (&a.sources, &a.default_source)
                 };
                 let routed = a.memory.routes.get(key);
+                // where it is without having been sent there: another program's doing
+                let stray = (if *playing {
+                    &a.sink_inputs
+                } else {
+                    &a.source_outputs
+                })
+                .iter()
+                .find(|s| s.key == *key)
+                .and_then(|s| nodes.iter().find(|n| n.index == s.device))
+                .filter(|n| routed.is_none() && n.name != *default)
+                .map(|n| &n.name);
                 let mut out = vec![Pick {
                     id: String::new(),
                     name: "default".into(),
                     note: a.known(default).map(|k| k.description).unwrap_or_default(),
-                    now: routed.is_none(),
+                    now: routed.or(stray).is_none(),
                     away: false,
                 }];
                 let mut nodes: Vec<&Node> = nodes.iter().collect();
@@ -511,7 +522,7 @@ impl State {
                     id: n.name.clone(),
                     name: n.description.clone(),
                     note: bus_words(n.bus).into(),
-                    now: routed == Some(&n.name),
+                    now: routed.or(stray) == Some(&n.name),
                     away: false,
                 }));
                 if let Some(r) = routed
@@ -538,7 +549,8 @@ impl State {
             .picks(&picker)
             .into_iter()
             .nth(at)
-            .filter(|p| !p.away && !p.now)
+            // an app can be told to stay where it is
+            .filter(|p| !p.away && !(p.now && matches!(picker, Picker::Profile(_))))
         else {
             return;
         };
