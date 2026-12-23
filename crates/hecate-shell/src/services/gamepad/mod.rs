@@ -187,17 +187,18 @@ pub fn blocked() -> bool {
     BLOCKED.load(Ordering::SeqCst)
 }
 
-/// Whether the lock alone blocks the pad: then its own screen may have it.
-fn only_the_lock(blockers: &[&'static str]) -> bool {
-    blockers == ["lock"]
+/// Whether the lock is among those who block the pad: then its own screen may have it. It is
+/// in front of whatever else is open, so a dialog that waits behind it doesn't count.
+fn the_lock_has_it(blockers: &[&'static str]) -> bool {
+    blockers.contains(&"lock")
 }
 
 fn lock_has_the_pad() -> bool {
-    only_the_lock(&BLOCKERS.lock().unwrap_or_else(|e| e.into_inner()))
+    the_lock_has_it(&BLOCKERS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Which buttons went down on [`lock_events`]: a press from before the lock, or from under a
-/// dialog, is never finished on it.
+/// Which buttons went down on [`lock_events`]: a press from before the lock is
+/// never finished on it.
 #[derive(Default)]
 struct LockPad(HashSet<(PadId, Button)>);
 

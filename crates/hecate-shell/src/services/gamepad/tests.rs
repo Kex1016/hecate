@@ -1211,11 +1211,17 @@ fn blockers_are_counted() {
 /// The lock's screen has the pad while the lock alone blocks it: never under a dialog, and never
 /// the end of a press it did not see begin.
 #[test]
-fn the_lock_gets_whole_presses_and_nothing_under_a_dialog() {
-    use super::{Button, Input, LockPad, PadEvent, only_the_lock};
-    assert!(only_the_lock(&["lock"]));
-    for blockers in [&[][..], &["polkit"], &["lock", "polkit"], &["polkit", "lock"]] {
-        assert!(!only_the_lock(blockers), "{blockers:?}");
+fn the_lock_gets_whole_presses_whatever_else_is_open() {
+    use super::{Button, Input, LockPad, PadEvent, the_lock_has_it};
+    // a dialog that is open is behind the lock, and can't be answered from there
+    for (blockers, has) in [
+        (&["lock"][..], true),
+        (&["lock", "polkit"], true),
+        (&["polkit", "lock"], true),
+        (&["polkit"], false),
+        (&[], false),
+    ] {
+        assert_eq!(the_lock_has_it(blockers), has, "{blockers:?}");
     }
     let ev = |input| PadEvent {
         pad: PadId(1),
@@ -1232,8 +1238,8 @@ fn the_lock_gets_whole_presses_and_nothing_under_a_dialog() {
     assert!(passes(Input::Axis(super::Axis::LeftX, 1.), true));
     assert!(passes(Input::Released(Button::A), true));
     assert!(passes(Input::Pressed(Button::A), true));
-    assert!(!passes(Input::Axis(super::Axis::LeftX, 0.), false), "a dialog");
-    assert!(!passes(Input::Released(Button::A), true), "the dialog's press");
+    assert!(!passes(Input::Axis(super::Axis::LeftX, 0.), false), "unlocked");
+    assert!(!passes(Input::Released(Button::A), true), "a press from before");
 }
 
 /// Everything else that takes the pad goes through `events`, which is silent under the lock.
