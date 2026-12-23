@@ -10,6 +10,7 @@ use super::secret::Secret;
 use super::view::KeyPress;
 use super::*;
 use crate::config::Config;
+use crate::core::panel::Event as PanelEvent;
 use crate::services::idle::Idled;
 
 fn ctx() -> Ctx {
@@ -379,6 +380,77 @@ fn a_denied_lock_lets_go() {
     let _ = lock.lock_event(LockEvent::Denied, &ctx);
     assert!(!lock.session_lock());
     assert!(!lock.flag.exists());
+}
+
+/// The shell died while locked, another locker took over, and the restarted shell is refused:
+/// it keeps asking until it gets the lock, or until the other one unlocks.
+#[test]
+fn a_shell_that_died_locked_takes_the_lock_back_once_the_other_locker_goes() {
+    let mut ctx = ctx();
+    ctx.compositor.lock_known = true;
+    ctx.compositor.session_locked = true;
+    let restarted = |ctx: &Ctx, name: &'static str| {
+        let (mut lock, _) = lock_with(name);
+        std::fs::write(&lock.flag, b"").unwrap();
+        let _ = lock.event(&PanelEvent::Enabled(true), ctx);
+        assert!(lock.session_lock(), "it was locked: lock again");
+        let _ = lock.lock_event(LockEvent::Denied, ctx);
+        assert!(
+            !lock.session_lock(),
+            "refused: the core has to see it let go first"
+        );
+        assert!(lock.flag.exists(), "but the session is still locked");
+        lock
+    };
+
+    // The other locker dies: the next try gets the lock.
+    let mut lock = restarted(&ctx, "takeover-dies");
+    for _ in 0..3 {
+        let _ = lock.update(Message::Relock, &ctx);
+        assert!(lock.session_lock(), "asks again");
+        let _ = lock.lock_event(LockEvent::Denied, &ctx);
+        assert!(lock.flag.exists());
+    }
+    let _ = lock.update(Message::Relock, &ctx);
+    let _ = lock.lock_event(LockEvent::Locked, &ctx);
+    assert!(lock.session_lock() && lock.locked);
+    let _ = lock.update(Message::Relock, &ctx);
+    assert!(lock.relock.is_none(), "it has the lock: nothing to take back");
+    let _ = std::fs::remove_file(&lock.flag);
+
+    // The other locker unlocks: the session stays unlocked.
+    let mut lock = restarted(&ctx, "takeover-unlocks");
+    ctx.compositor.session_locked = false;
+    let unlocked = hecate_ipc::Event::LockChanged { locked: false };
+    let _ = lock.event(&PanelEvent::Compositor(Arc::new(unlocked)), &ctx);
+    assert!(!lock.flag.exists(), "a later restart doesn't lock either");
+    let _ = lock.update(Message::Relock, &ctx);
+    assert!(!lock.session_lock());
+}
+
+#[test]
+fn the_account_is_the_uid_s_not_the_environment_s() {
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let old = std::env::var_os("USER");
+    // SAFETY: under the lock every test that changes the environment takes.
+    unsafe { std::env::set_var("USER", "somebody-else") };
+    let (mut lock, _) = lock_with("account");
+    let at_start = lock.user.clone();
+    let _ = lock.activate(&ctx());
+    // SAFETY: as above.
+    unsafe {
+        match old {
+            Some(u) => std::env::set_var("USER", u),
+            None => std::env::remove_var("USER"),
+        }
+    }
+    let _ = std::fs::remove_file(&lock.flag);
+    // SAFETY: getuid never fails.
+    let uid = unsafe { libc::getuid() };
+    let me = crate::services::polkit::user_name(uid).unwrap_or_else(|| uid.to_string());
+    assert_eq!((at_start, lock.user), (me.clone(), me));
 }
 
 #[test]
