@@ -35,6 +35,7 @@ mod remote;
 mod render;
 mod screencopy;
 mod shortcuts;
+mod slots;
 mod splash;
 mod sync;
 mod virtual_output;

@@ -3,6 +3,7 @@
 
 use smithay::backend::input::{ButtonState, InputTime, KeyState};
 use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::ZwpLockedPointerV1;
+use smithay::reexports::wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::{ClientId, KeyboardEvent};
@@ -188,6 +189,34 @@ fn a_deny_rule_added_later_drops_an_active_lock() {
         .unwrap();
     assert_eq!(events(&mut f, id, &l), vec![false]);
     assert!(!gaming_window(&mut f).pointer_locked);
+}
+
+/// An app that puts the pointer back on every motion (pointer-warp) has no lock to release.
+#[test]
+fn mod_escape_stops_a_window_that_holds_the_pointer_by_warping_it() {
+    let (mut f, id, s) = game("");
+    let warp = |f: &mut Fixture, x: f64| {
+        let state = &f.client(id).state;
+        let manager: WpPointerWarpV1 = state.bind();
+        manager.warp_pointer(&s, &state.pointer(), x, 150., state.enter_serial());
+        f.double_roundtrip(id);
+        f.hecate().hecate.pointer_location
+    };
+    let _ = f.client(id).state.recent_keyboard_events(&s).count();
+    let held = warp(&mut f, 200.);
+    let there = warp(&mut f, 100.);
+    assert_ne!(there, held);
+
+    mod_escape(&mut f, id);
+    let escape_reached = f
+        .client(id)
+        .state
+        .recent_keyboard_events(&s)
+        .any(|e| matches!(e, KeyboardEvent::Key { key: 1, .. }));
+    assert!(!escape_reached, "the release keys are the compositor's");
+    assert_eq!(warp(&mut f, 200.), there, "no more warps");
+    click(&mut f, id);
+    assert_eq!(warp(&mut f, 200.), held, "until a click in the window");
 }
 
 #[test]

@@ -400,3 +400,255 @@ fn a_stale_serial_does_not_take_the_keyboard_from_the_window_being_typed_in() {
         assert_eq!(key_events(&mut f, there, &typed), 4);
     }
 }
+
+/// A key a bind takes goes to no app, so it isn't a press of its own: the app switched away from
+/// still had the last one, and could take the keyboard back with it.
+#[test]
+fn an_app_switched_away_from_cannot_take_the_keyboard_with_its_last_key() {
+    use crate::config::action::Action;
+    for minimized in [false, true] {
+        let mut f = Fixture::new();
+        f.add_output("headless-1", (1920, 1080));
+        let there = f.add_client();
+        let terminal = f.map_window(there, (400, 300), RED, Some("terminal"));
+        let here = f.add_client();
+        let window = f.map_window(here, (400, 300), BLUE, Some("app"));
+        type_keys(&mut f, 1);
+        f.double_roundtrip(here);
+        let serial = f.client(here).state.key_serial.expect("the app got the key");
+
+        if minimized {
+            f.hecate().do_action(Action::Minimize, None);
+        } else {
+            f.hecate().do_action(Action::AltTabNext, None);
+            f.hecate().do_action(Action::AltTabCommit, None);
+        }
+        f.double_roundtrip(there);
+        assert!(has_keyboard(&mut f, there, &terminal), "switched");
+
+        popup_with_serial(&mut f, here, &window, serial);
+        f.double_roundtrip(there);
+        assert!(
+            has_keyboard(&mut f, there, &terminal),
+            "the terminal keeps it (minimized: {minimized})"
+        );
+        let _ = f.client(there).state.recent_keyboard_events(&terminal).count();
+        type_keys(&mut f, 2);
+        f.double_roundtrip(there);
+        assert_eq!(key_events(&mut f, there, &terminal), 4);
+    }
+}
+
+/// The bar was tapped, then the focus moved between two windows of one app: the menu the
+/// tap asked for still comes.
+#[test]
+fn a_tapped_bar_keeps_its_press_while_the_focus_stays_with_the_same_app() {
+    let (mut f, app, _window) = app();
+    f.map_window(app, (400, 300), RED, Some("app"));
+    let first = f.windows()[0].clone();
+    let (bar, surface) = bar(&mut f, KeyboardInteractivity::None);
+    tap(&mut f, bar, (100., 10.));
+    let serial = f.client(bar).state.touch_serial.unwrap();
+    f.hecate().focus_window(&first);
+    let popup = popup_with_serial(&mut f, bar, &surface, serial);
+    assert!(!f.client(bar).state.popup(&popup).done, "granted");
+    click(&mut f, bar, (1800., 1000.));
+    assert!(f.client(bar).state.popup(&popup).done, "with the grab");
+}
+
+/// A grab that is turned down changes nothing for anybody else: it used to end the grab of the
+/// menu that was open first.
+#[test]
+fn a_refused_grab_leaves_another_apps_menu_open() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let other = f.add_client();
+    let other_window = f.map_window(other, (400, 300), RED, Some("other"));
+    let app = f.add_client();
+    let window = f.map_window(app, (400, 300), BLUE, Some("app"));
+    let menu = grabbing_popup(&mut f, app, &window);
+    assert!(has_keyboard(&mut f, app, &menu));
+
+    let refused = popup_with_serial(&mut f, other, &other_window, 1);
+    f.double_roundtrip(app);
+    assert!(f.client(other).state.popup(&refused).done, "refused");
+    assert!(!f.client(app).state.popup(&menu).done, "the menu stays");
+    assert!(has_keyboard(&mut f, app, &menu), "with the keyboard");
+}
+
+mod pen {
+    use smithay::backend::input::*;
+
+    /// A pen's tip, down or up, at the pointer.
+    #[derive(Debug)]
+    pub struct Tip(pub TabletToolTipState);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Tablet;
+
+    pub fn tool() -> TabletToolDescriptor {
+        TabletToolDescriptor {
+            tool_type: TabletToolType::Pen,
+            hardware_serial: 1,
+            hardware_id_wacom: 1,
+            capabilities: TabletToolCapabilities::empty(),
+        }
+    }
+
+    impl Device for Tablet {
+        fn id(&self) -> String {
+            "tablet".into()
+        }
+        fn name(&self) -> String {
+            "tablet".into()
+        }
+        fn has_capability(&self, capability: DeviceCapability) -> bool {
+            capability == DeviceCapability::TabletTool
+        }
+        fn usb_id(&self) -> Option<(u32, u32)> {
+            None
+        }
+        fn syspath(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+    }
+
+    impl Event<Pen> for Tip {
+        fn time(&self) -> InputTime {
+            InputTime::now()
+        }
+        fn device(&self) -> Tablet {
+            Tablet
+        }
+    }
+
+    impl AbsolutePositionEvent<Pen> for Tip {
+        fn x(&self) -> f64 {
+            0.
+        }
+        fn y(&self) -> f64 {
+            0.
+        }
+        fn x_transformed(&self, _width: i32) -> f64 {
+            0.
+        }
+        fn y_transformed(&self, _height: i32) -> f64 {
+            0.
+        }
+    }
+
+    impl TabletToolEvent<Pen> for Tip {
+        fn tool(&self) -> TabletToolDescriptor {
+            tool()
+        }
+        fn delta_x(&self) -> f64 {
+            0.
+        }
+        fn delta_y(&self) -> f64 {
+            0.
+        }
+        fn distance(&self) -> f64 {
+            0.
+        }
+        fn distance_has_changed(&self) -> bool {
+            false
+        }
+        fn pressure(&self) -> f64 {
+            1.
+        }
+        fn pressure_has_changed(&self) -> bool {
+            false
+        }
+        fn slider_position(&self) -> f64 {
+            0.
+        }
+        fn slider_has_changed(&self) -> bool {
+            false
+        }
+        fn tilt_x(&self) -> f64 {
+            0.
+        }
+        fn tilt_x_has_changed(&self) -> bool {
+            false
+        }
+        fn tilt_y(&self) -> f64 {
+            0.
+        }
+        fn tilt_y_has_changed(&self) -> bool {
+            false
+        }
+        fn rotation(&self) -> f64 {
+            0.
+        }
+        fn rotation_has_changed(&self) -> bool {
+            false
+        }
+        fn wheel_delta(&self) -> f64 {
+            0.
+        }
+        fn wheel_delta_discrete(&self) -> i32 {
+            0
+        }
+        fn wheel_has_changed(&self) -> bool {
+            false
+        }
+    }
+
+    impl TabletToolTipEvent<Pen> for Tip {
+        fn tip_state(&self) -> TabletToolTipState {
+            self.0
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct Pen;
+
+    impl InputBackend for Pen {
+        type Device = Tablet;
+        type KeyboardKeyEvent = UnusedEvent;
+        type PointerAxisEvent = UnusedEvent;
+        type PointerButtonEvent = UnusedEvent;
+        type PointerMotionEvent = UnusedEvent;
+        type PointerMotionAbsoluteEvent = UnusedEvent;
+        type GestureSwipeBeginEvent = UnusedEvent;
+        type GestureSwipeUpdateEvent = UnusedEvent;
+        type GestureSwipeEndEvent = UnusedEvent;
+        type GesturePinchBeginEvent = UnusedEvent;
+        type GesturePinchUpdateEvent = UnusedEvent;
+        type GesturePinchEndEvent = UnusedEvent;
+        type GestureHoldBeginEvent = UnusedEvent;
+        type GestureHoldEndEvent = UnusedEvent;
+        type TouchDownEvent = UnusedEvent;
+        type TouchUpEvent = UnusedEvent;
+        type TouchMotionEvent = UnusedEvent;
+        type TouchCancelEvent = UnusedEvent;
+        type TouchFrameEvent = UnusedEvent;
+        type TabletToolAxisEvent = UnusedEvent;
+        type TabletToolProximityEvent = UnusedEvent;
+        type TabletToolTipEvent = Tip;
+        type TabletToolButtonEvent = UnusedEvent;
+        type SwitchToggleEvent = UnusedEvent;
+        type SpecialEvent = ();
+    }
+}
+
+#[test]
+fn a_pen_outside_closes_a_menu_and_a_pen_inside_does_not() {
+    use smithay::backend::input::{InputEvent, TabletToolTipState};
+    use smithay::input::tablet::TabletSeatTrait;
+    let (mut f, _app, _window) = app();
+    let (bar, surface) = bar(&mut f, KeyboardInteractivity::None);
+    tap(&mut f, bar, (100., 10.));
+    let serial = f.client(bar).state.touch_serial.unwrap();
+    let popup = popup_with_serial(&mut f, bar, &surface, serial);
+    f.hecate().hecate.seat.tablet_seat().add_tool(&pen::tool());
+    for (at, closed) in [((30., 50.), false), ((1800., 1000.), true)] {
+        f.hecate().hecate.pointer_location = at.into();
+        for tip in [TabletToolTipState::Down, TabletToolTipState::Up] {
+            f.hecate()
+                .process_input_event(InputEvent::<pen::Pen>::TabletToolTip { event: pen::Tip(tip) });
+        }
+        f.double_roundtrip(bar);
+        assert_eq!(f.client(bar).state.popup(&popup).done, closed, "a pen at {at:?}");
+    }
+}

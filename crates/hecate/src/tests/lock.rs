@@ -458,3 +458,40 @@ fn a_locker_that_dies_before_the_confirmation_leaves_the_session_locked() {
     assert!(f.client(second).state.session_locked);
     assert!(f.hecate().hecate.wm.is_locked());
 }
+
+/// A frame that could not be drawn leaves the desktop on the screen, unlike one that had
+/// nothing new to draw.
+#[test]
+fn a_frame_that_failed_does_not_confirm_the_lock() {
+    fn fail(f: &mut Fixture, on: bool) {
+        match &mut f.hecate().backend {
+            crate::backend::Backend::Headless(b) => b.fail_frames = on,
+            _ => unreachable!(),
+        }
+    }
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    fail(&mut f, true);
+    f.client(id).lock_session();
+    settle(&mut f, id);
+    assert!(f.hecate().hecate.wm.is_locked());
+    assert!(!f.client(id).state.session_locked, "no locked frame was drawn");
+
+    fail(&mut f, false);
+    f.hecate().hecate.queue_redraw_all();
+    settle(&mut f, id);
+    assert!(f.client(id).state.session_locked);
+}
+
+/// The snap picker holds the keyboard while it is open; the lock closes it, or it would still
+/// be open after the unlock.
+#[test]
+fn the_lock_closes_the_snap_picker() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    f.hecate().hecate.snap_layouts.picking = true;
+    lock_with_new_client(&mut f);
+    assert!(!f.hecate().hecate.snap_layouts.picking);
+}

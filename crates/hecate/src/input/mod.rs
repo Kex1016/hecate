@@ -382,7 +382,8 @@ impl State {
         } else {
             None
         };
-        let release_combo = if locked || !self.pointer_constraint_active() {
+        let held = self.pointer_constraint_active() || self.pointer_held_by_warps().is_some();
+        let release_combo = if locked || !held {
             None
         } else {
             self.release_pointer_lock_combo()
@@ -937,7 +938,13 @@ impl State {
     /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
     fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
         let pointer = self.hecate.seat.get_pointer().unwrap();
-        if !self.hecate.wm.is_locked() && !pointer.is_grabbed() {
+        if !self.hecate.wm.is_locked()
+            && !pointer.is_grabbed()
+            // The overview drags without a grab, and an absolute device moves on inside a
+            // pointer lock.
+            && self.hecate.overview.drag.is_none()
+            && !self.pointer_constraint_active()
+        {
             self.corner_motion(at, push);
         }
     }

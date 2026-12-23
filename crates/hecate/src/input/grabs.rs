@@ -484,9 +484,6 @@ impl PointerGrab<State> for ResizeGrab {
             toplevel.send_pending_configure();
         }
         data.snap_resize_end(&self.window);
-        if self.window.alive() {
-            data.remember_place(&self.window);
-        }
     }
 }
 

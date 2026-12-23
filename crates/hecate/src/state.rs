@@ -58,7 +58,7 @@ use smithay::wayland::xdg_system_bell::XdgSystemBellState;
 use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Frame};
 use crate::config::keys::{KeyCombo, Modifiers};
 use crate::config::{Bind, Config, MouseBind};
 use crate::cursor::CursorManager;
@@ -225,6 +225,8 @@ pub struct Hecate {
     /// Root surface whose pointer lock was released (`release_pointer_lock`): its constraints
     /// stay off until the next click in it.
     pub pointer_lock_released: Option<WlSurface>,
+    /// The last pointer warp a client asked for and got: its window, and when.
+    pub last_warp: Option<(WlSurface, std::time::Instant)>,
     /// Keys whose press triggered a bind; their release is swallowed.
     /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
     pub remote: crate::eis::Remote,
@@ -252,6 +254,9 @@ pub struct Hecate {
     pub window_layouts: crate::input::keyboard::WindowLayouts,
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
+    /// The calls to the empty slots, for the tests of when they come.
+    #[cfg(test)]
+    pub slot_calls: std::cell::RefCell<Vec<String>>,
     pub zoom: crate::render::zoom::Zoom,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -683,6 +688,7 @@ impl Hecate {
             idle_inhibitors: Vec::new(),
             shortcut_inhibitors: Vec::new(),
             pointer_lock_released: None,
+            last_warp: None,
             remote: Default::default(),
             suppressed_keys: Vec::new(),
             transparent_holds: Vec::new(),
@@ -696,6 +702,8 @@ impl Hecate {
             gestures: Default::default(),
             a11y_keys: Default::default(),
             window_layouts: Default::default(),
+            #[cfg(test)]
+            slot_calls: Default::default(),
             corners: Default::default(),
             snap_layouts: Default::default(),
             zoom: Default::default(),
@@ -736,8 +744,11 @@ impl Hecate {
             state.redraw_queued = false;
         }
         let started = crate::utils::monotonic_time();
-        let submitted = backend.render(self, output);
-        self.lock_frame_drawn(output, submitted && backend.waits_for_vblank(output));
+        let frame = backend.render(self, output);
+        let submitted = frame == Frame::Submitted;
+        if frame != Frame::Failed {
+            self.lock_frame_drawn(output, submitted && backend.waits_for_vblank(output));
+        }
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();

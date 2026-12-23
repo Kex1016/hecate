@@ -8,8 +8,7 @@
 //! Keys Config.qml marks "Legacy" are not typed: they stay in `extra` until their module is
 //! ported or deleted, so new code can't start reading them.
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
@@ -17,6 +16,8 @@ use serde_json::{Map, Value};
 /// Keys this version doesn't type, kept as they are.
 pub type Extra = Map<String, Value>;
 
+/// One object of the file: its keys with their defaults, and the ones it doesn't know. A
+/// module that owns a section declares it with this.
 macro_rules! section {
     (
         $(#[$meta:meta])*
@@ -28,7 +29,9 @@ macro_rules! section {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[derive(
+            Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+        )]
         #[serde(default, rename_all = "camelCase")]
         pub struct $name {
             $(
@@ -38,19 +41,20 @@ macro_rules! section {
             /// Keys this version doesn't know, written back unchanged.
             #[serde(flatten)]
             #[schemars(skip)]
-            pub extra: Extra,
+            pub extra: $crate::config::schema::Extra,
         }
 
         impl Default for $name {
             fn default() -> Self {
                 Self {
                     $( $field: $default, )*
-                    extra: Extra::new(),
+                    extra: $crate::config::schema::Extra::new(),
                 }
             }
         }
     };
 }
+pub(crate) use section;
 
 fn s(v: &str) -> String {
     v.to_owned()
@@ -71,7 +75,7 @@ section! {
         sounds: Sounds = Sounds::default(),
         time: Time = Time::default(),
         updates: Updates = Updates::default(),
-        /// Hyprland's names; on hecate these are the shell's own (autostart, idle).
+        /// Hyprland's names; on hecate this is the shell's own idle rules.
         hyprland: Hyprland = Hyprland::default(),
         // ── bar ──
         bar: Bar = Bar::default(),
@@ -79,7 +83,8 @@ section! {
         // ── desktop ──
         background: Background = Background::default(),
         lock: Lock = Lock::default(),
-        notifications: Notifications = Notifications::default(),
+        notifications: crate::panels::settings::notifications::Notifications =
+            Default::default(),
         osd: Osd = Osd::default(),
         /// The wallpaper picker (wallpaper mode).
         wallpaper_selector: WallpaperSelector = WallpaperSelector::default(),
@@ -96,7 +101,6 @@ section! {
         // ── services ──
         claude: Claude = Claude::default(),
         apple: Apple = Apple::default(),
-        conflict_killer: ConflictKiller = ConflictKiller::default(),
         hacks: Hacks = Hacks::default(),
         repos: Repos = Repos::default(),
         // ── login screen ──
@@ -108,6 +112,43 @@ section! {
         clipboard: Clipboard = Clipboard::default(),
         /// Removable drives.
         mounts: Mounts = Mounts::default(),
+        // ── sections declared by the modules that own them ──
+        keyboard: crate::panels::settings::keyboard_page::Keyboard =
+            Default::default(),
+        pointer: crate::panels::settings::pointer::Pointer =
+            Default::default(),
+        keybinds: crate::panels::settings::keybinds::Keybinds =
+            Default::default(),
+        sound: crate::panels::settings::sound::Sound =
+            Default::default(),
+        default_apps: crate::panels::settings::defaults::DefaultApps =
+            Default::default(),
+        startup_apps: crate::panels::settings::startup::StartupApps =
+            Default::default(),
+        power: crate::panels::settings::power::Power =
+            Default::default(),
+        user: crate::panels::settings::user::User =
+            Default::default(),
+        region: crate::panels::settings::region::Region =
+            Default::default(),
+        privacy: crate::panels::settings::privacy::Privacy =
+            Default::default(),
+        accessibility: crate::panels::settings::accessibility::Accessibility =
+            Default::default(),
+        keys: crate::panels::keys::Config =
+            Default::default(),
+        window_list: crate::panels::windows::Config =
+            Default::default(),
+        window_menu: crate::panels::window_menu::Config =
+            Default::default(),
+        capture_dots: crate::services::privacy::Config =
+            Default::default(),
+        schedule: crate::services::schedule::Config =
+            Default::default(),
+        health: crate::services::health::Config =
+            Default::default(),
+        sunset: crate::services::sunset::Config =
+            Default::default(),
     }
 }
 
@@ -144,10 +185,23 @@ section! {
         /// Run as root (after a password prompt) by the session menu's Boot Windows.
         boot_windows: String = s("~/.local/bin/boot-windows"),
         terminal: String = s("kitty -1"),
-        volume_mixer: String = s(
-            "~/.config/hypr/hyprland/scripts/launch_first_available.sh \"pavucontrol-qt\" \"pavucontrol\""
-        ),
+        #[serde(deserialize_with = "volume_mixer")]
+        volume_mixer: String = s("pavucontrol"),
     }
+}
+
+/// The mixer the QML shell wrote into every config: a script nothing installs.
+const DEAD_MIXER: &str =
+    "~/.config/hypr/hyprland/scripts/launch_first_available.sh \"pavucontrol-qt\" \"pavucontrol\"";
+
+/// A file that still holds [`DEAD_MIXER`] gets the default; anything else is the user's.
+fn volume_mixer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = String::deserialize(d)?;
+    Ok(if v == DEAD_MIXER {
+        Apps::default().volume_mixer
+    } else {
+        v
+    })
 }
 
 section! {
@@ -212,7 +266,6 @@ section! {
 
 section! {
     pub struct Sounds {
-        battery: bool = false,
         pomodoro: bool = false,
         theme: String = s("freedesktop"),
     }
@@ -253,15 +306,7 @@ section! {
 
 section! {
     pub struct Hyprland {
-        autostart_apps: AutostartApps = AutostartApps::default(),
         idle: Idle = Idle::default(),
-    }
-}
-
-section! {
-    pub struct AutostartApps {
-        enable: bool = false,
-        apps: Vec<Value> = Vec::new(),
     }
 }
 
@@ -279,27 +324,12 @@ section! {
 section! {
     /// One bar, always at the top, with fixed segments.
     pub struct Bar {
-        /// Mod+J hides and shows it.
-        auto_hide: BarAutoHide = BarAutoHide::default(),
         workspaces: BarWorkspaces = BarWorkspaces::default(),
         resources: BarResources = BarResources::default(),
         /// The weather service's settings.
         weather: Weather = Weather::default(),
         /// The Claude usage service's settings.
         ai_usage: AiUsage = AiUsage::default(),
-    }
-}
-
-section! {
-    pub struct BarAutoHide {
-        enable: bool = false,
-        show_when_pressing_super: Enable = Enable { enable: true, extra: Extra::new() },
-    }
-}
-
-section! {
-    pub struct Enable {
-        enable: bool = false,
     }
 }
 
@@ -322,9 +352,6 @@ section! {
 section! {
     pub struct Weather {
         enable: bool = false,
-        #[serde(rename = "enableGPS")]
-        enable_gps: bool = true,
-        /// When `enableGPS` is off.
         city: String = String::new(),
         /// US customary units instead of metric.
         #[serde(rename = "useUSCS")]
@@ -383,12 +410,8 @@ section! {
 
 section! {
     pub struct DesktopClock {
-        /// "display", "vga" or "none".
-        style: String = s("display"),
         /// The rose sentence under the clock.
         narration: bool = true,
-        /// "bottomLeft", "bottomRight" or "centre".
-        corner: String = s("bottomLeft"),
     }
 }
 
@@ -423,15 +446,6 @@ section! {
 }
 
 section! {
-    pub struct Notifications {
-        /// Milliseconds.
-        timeout: i64 = 5000,
-        silent_in_fullscreen: bool = true,
-        sounds: bool = false,
-    }
-}
-
-section! {
     pub struct Osd {
         /// Milliseconds.
         timeout: i64 = 1500,
@@ -451,7 +465,6 @@ section! {
         engine_base_url: String = s("https://duckduckgo.com/?q="),
         excluded_sites: Vec<String> = vec![s("quora.com"), s("facebook.com")],
         clipboard_pins: Vec<Value> = Vec::new(),
-        sloppy: bool = false,
         image_search: ImageSearch = ImageSearch::default(),
     }
 }
@@ -629,13 +642,6 @@ section! {
 }
 
 section! {
-    pub struct ConflictKiller {
-        auto_kill_notification_daemons: bool = false,
-        auto_kill_trays: bool = false,
-    }
-}
-
-section! {
     pub struct Hacks {
         /// Milliseconds.
         arbitrary_race_condition_delay: i64 = 20,
@@ -656,9 +662,6 @@ section! {
         share: bool = true,
         displays: bool = true,
         input: bool = true,
-        show_status_text: bool = true,
-        /// Empty means "Locked", like the lock screen.
-        status_text: String = String::new(),
     }
 }
 
