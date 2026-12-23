@@ -3,6 +3,8 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
     Anchor, KeyboardInteractivity,
 };
 
+use wayland_client::protocol::wl_surface::WlSurface;
+
 use super::client::LayerConfigureProps;
 use super::fixture::Fixture;
 use crate::config::action::Action;
@@ -100,6 +102,96 @@ fn exclusive_keyboard_layer_takes_focus() {
         f.focused().is_none(),
         "keyboard focus is on the layer, not the window"
     );
+}
+
+/// A mapped layer that asks for the whole keyboard.
+fn exclusive_layer(f: &mut Fixture, id: super::client::ClientId, namespace: &str) -> WlSurface {
+    let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        size: Some((600, 400)),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_color(BLUE);
+    layer.set_size(600, 400);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
+}
+
+/// It stays on the screen, done with the keyboard: a notification whose reply line closed.
+fn let_go(f: &mut Fixture, id: super::client::ClientId, surface: &WlSurface) {
+    let layer = f.client(id).layer(surface);
+    layer.set_configure_props(LayerConfigureProps {
+        kb_interactivity: Some(KeyboardInteractivity::None),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+}
+
+#[test]
+fn a_layer_done_with_the_keyboard_gives_it_to_the_window_that_had_it() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    f.map_window(id, (400, 300), RED, None);
+    // The one opened first has the keyboard, not the newest.
+    let had = f.windows()[0].clone();
+    f.hecate().focus_window(&had);
+    let layer = exclusive_layer(&mut f, id, "notify");
+    assert!(f.focused().is_none(), "the layer has the keyboard");
+    let_go(&mut f, id, &layer);
+    assert_eq!(f.focused(), Some(had));
+}
+
+#[test]
+fn a_layer_done_with_the_keyboard_leaves_it_with_another_that_has_it() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let notify = exclusive_layer(&mut f, id, "notify");
+    let on_notify = f.hecate().keyboard_focus();
+    let ask = exclusive_layer(&mut f, id, "polkit");
+    let on_ask = f.hecate().keyboard_focus();
+    assert_ne!(on_notify, on_ask, "the newest has it");
+    let_go(&mut f, id, &notify);
+    assert_eq!(f.hecate().keyboard_focus(), on_ask);
+
+    // The other way round: the one that has it lets go, and the one still asking gets it.
+    let_go(&mut f, id, &ask);
+    assert!(f.focused().is_some(), "nobody else asks: the window");
+    let ask = exclusive_layer(&mut f, id, "polkit");
+    let on_ask = f.hecate().keyboard_focus();
+    let later = exclusive_layer(&mut f, id, "session");
+    let_go(&mut f, id, &later);
+    assert_eq!(f.hecate().keyboard_focus(), on_ask);
+    let_go(&mut f, id, &ask);
+    assert!(f.focused().is_some());
+}
+
+#[test]
+fn a_layer_done_with_the_keyboard_moves_nothing_under_the_lock() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, None);
+    let layer = exclusive_layer(&mut f, id, "notify");
+    let locker = f.add_client();
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    let before = f.hecate().keyboard_focus();
+    let_go(&mut f, id, &layer);
+    assert_eq!(f.hecate().keyboard_focus(), before);
+    assert!(f.focused().is_none(), "no window behind the lock gets the keys");
 }
 
 #[test]
