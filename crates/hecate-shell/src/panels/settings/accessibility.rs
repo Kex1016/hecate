@@ -243,6 +243,9 @@ impl State {
         if set.mark == Some(Mark::Yours) {
             set.reset = Some(Op::Slot(format!("{BACK}{key}")));
         }
+        if set.mark == Some(Mark::NixOnly) {
+            set.option = Some(hecate.nix.only_option().to_owned());
+        }
         match key.as_str() {
             ENABLE => {
                 if let Control::Toggle { on, .. } = &mut set.ctl {

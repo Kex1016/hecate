@@ -211,6 +211,17 @@ fn rows_say_what_comes_from_nix_and_x_takes_a_change_back() {
     assert_eq!(f.words(LEVEL), "3x", "the live zoom goes back too");
 }
 
+#[test]
+fn a_row_only_nix_can_change_names_its_option() {
+    let mut f = Fixture::new("nix-only");
+    f.p.hecate.nix = Nix::after("[accessibility.mouse_keys]\nenable = true\n");
+    f.p.hecate.effective = json!({ "accessibility": { "mouse_keys": { "enable": true } } });
+    let row = f.row(MOUSE);
+    assert_eq!(row.option.as_deref(), Some("extraConfigFiles"));
+    assert!(!row.enabled && row.focusable());
+    assert_eq!(f.row(ENABLE).option, None);
+}
+
 /// What the page writes is what hecate reads.
 #[test]
 fn hecate_has_every_key_the_page_writes() {

@@ -38,6 +38,7 @@ percent-encoding = "2"
 rustix = { version = "1", features = ["fs", "process", "system"] }
 thiserror.workspace = true
 tracing.workspace = true
+hecate-ipc = { path = "../hecate-ipc" }
 hecate-keys = { path = "../hecate-keys" }
 hecate-satchel-helper = { path = "helper" }
 serde.workspace = true

@@ -422,17 +422,19 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
                 .width(Length::Fill),
         );
     }
-    let mut control = match set.option {
+    let control = match set.option {
         Some(_) => body(set.says()).into(),
         None => control(s, &set, selected),
     };
-    if !set.keys.is_empty() {
+    let control = if set.keys.is_empty() {
+        control
+    } else {
         let mut keys = Row::new().spacing(12.).align_y(Alignment::Center);
         for key in &set.keys {
             keys = keys.push(haiiro_iced::keycap(key.clone()));
         }
-        control = keys.push(control).into();
-    }
+        keys.push(control).into()
+    };
     // the mark sits at the row's right end, after the control
     let control = match set.mark {
         Some(mark) => Row::new()

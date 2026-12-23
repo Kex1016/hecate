@@ -7,9 +7,13 @@
 //! Window, workspace and output payloads use the same field names as niri's IPC where the
 //! concept exists, so shells with a niri backend need few changes.
 
+mod slow_keys;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+pub use slow_keys::slow_keys_delay;
 
 /// IPC protocol version. Additive changes keep the number.
 pub const VERSION: u32 = 1;
