@@ -1,7 +1,10 @@
 //! `pactl -f json` output, and the volume rules.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::config::schema::AudioProtection;
 
@@ -384,6 +387,47 @@ pub fn nudge(current: f64, by: i64, max: f64) -> f64 {
 pub fn step(current: f64, up: bool, max: f64) -> f64 {
     let by = if current < 0.1 { 1 } else { 2 };
     nudge(current, if up { by } else { -by }, max)
+}
+
+/// The volume the volume keys and the wheel last asked for. The server's answer to one press
+/// comes after the next ones, so those count from here and none is lost.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    sink: String,
+    volume: f64,
+    until: Option<Instant>,
+}
+
+impl Asked {
+    /// How long after the last press the server's word counts again.
+    const FOR: Duration = Duration::from_secs(1);
+
+    pub fn ask(&mut self, sink: &Node, volume: f64, now: Instant) {
+        *self = Asked {
+            sink: sink.name.clone(),
+            volume,
+            until: Some(now + Self::FOR),
+        };
+    }
+
+    fn holds(&self, sink: &Node, now: Instant) -> bool {
+        self.sink == sink.name && self.until.is_some_and(|t| now < t)
+    }
+
+    /// The volume the next press counts from.
+    pub fn from(&self, sink: &Node, now: Instant) -> f64 {
+        if self.holds(sink, now) {
+            self.volume
+        } else {
+            sink.volume
+        }
+    }
+
+    /// Whether `sink` is as loud as it is because of the keys: that is no sudden jump, however
+    /// many presses the server took at once.
+    pub fn covers(&self, sink: &Node, now: Instant) -> bool {
+        self.holds(sink, now) && sink.volume <= self.volume + 1e-6
+    }
 }
 
 /// `Audio.qml`'s guard against sudden volume jumps (an app or a remote setting 100 %).

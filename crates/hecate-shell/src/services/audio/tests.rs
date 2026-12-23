@@ -413,6 +413,31 @@ fn the_shells_own_streams_are_left_out() {
 }
 
 #[test]
+fn presses_count_from_the_volume_asked_for() {
+    let now = Instant::now();
+    let sink = |name: &str, volume| Node {
+        name: name.into(),
+        volume,
+        ..Default::default()
+    };
+    let mut asked = model::Asked::default();
+    let one = sink("one", 0.2);
+    assert_eq!(asked.from(&one, now), 0.2);
+    assert!(!asked.covers(&one, now));
+    asked.ask(&one, 0.5, now);
+    // the server is still at an earlier press
+    let behind = sink("one", 0.3);
+    assert_eq!(asked.from(&behind, now), 0.5);
+    assert!(asked.covers(&behind, now) && asked.covers(&sink("one", 0.5), now));
+    // louder than the keys asked for, another output, or later: not theirs
+    assert!(!asked.covers(&sink("one", 0.9), now));
+    assert_eq!(asked.from(&sink("two", 0.3), now), 0.3);
+    let later = now + Duration::from_secs(2);
+    assert_eq!(asked.from(&behind, later), 0.3);
+    assert!(!asked.covers(&behind, later));
+}
+
+#[test]
 fn louder_than_full() {
     assert_eq!(model::nudge(0.98, 5, model::ceiling(false)), 1.0);
     assert_eq!(model::nudge(0.98, 5, model::ceiling(true)), 1.03);
@@ -498,6 +523,17 @@ async fn drives_pipewire() {
             .is_some(),
         "a key goes 5 %"
     );
+
+    // Presses that come faster than the server answers all count.
+    h.send(Command::SetVolume(Target::DefaultSink, 0.2));
+    h.wait_for(t, |s| (s.value() - 0.2).abs() < 0.005).await.unwrap();
+    for _ in 0..10 {
+        h.send(Command::Key { up: true });
+        tokio::time::sleep(Duration::from_millis(33)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let v = h.state().value();
+    assert!((v - 0.7).abs() < 0.005, "ten presses of 5 % from 20: {v}");
 
     // An app put on an output that goes away and comes back.
     let mut app = tokio::process::Command::new("pacat")

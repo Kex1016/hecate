@@ -416,6 +416,7 @@ async fn follow(io: &mut Io<Audio>) -> Result<(), String> {
     let mut again = Again::default();
     again.add(moved);
     let mut guard = model::Protection::default();
+    let mut asked = model::Asked::default();
     guard.seen(io.state.get().sink().map(|n| n.volume));
     let mut serial = 0u64;
     // Dropping it stops the speaker test.
@@ -467,7 +468,7 @@ async fn follow(io: &mut Io<Audio>) -> Result<(), String> {
                 if matches!(command, Command::WakeOutput { .. } | Command::DefaultWhenReady { .. }) {
                     give_up = None;
                 }
-                match command_(io, command, &path, &mut test).await {
+                match command_(io, command, &path, &mut test, &mut asked).await {
                     Ok(moves) => again.add(moves),
                     Err(e) => tracing::debug!("audio: {e}"),
                 }
@@ -513,7 +514,9 @@ async fn follow(io: &mut Io<Audio>) -> Result<(), String> {
             // A new default sink: start over from its volume.
             guard = model::Protection::default();
         }
-        if let Some(sink) = &sink
+        if let Some(sink) = sink.as_ref().filter(|s| asked.covers(s, Instant::now())) {
+            guard.seen(Some(sink.volume));
+        } else if let Some(sink) = &sink
             && let Some((volume, reason)) = guard.check(sink.volume, &protection)
         {
             serial += 1;
@@ -603,6 +606,7 @@ async fn command_(
     command: Command,
     path: &Path,
     test: &mut JoinSet<()>,
+    asked: &mut model::Asked,
 ) -> Result<Vec<Move>, String> {
     let state = io.state.get();
     let target = |t: &Target| -> Option<(&'static str, String)> {
@@ -618,6 +622,9 @@ async fn command_(
     match command {
         Command::SetVolume(t, v) => {
             if let Some((kind, id)) = target(&t) {
+                if kind == "sink" {
+                    *asked = model::Asked::default();
+                }
                 run(&[&format!("set-{kind}-volume"), &id, &percent(v)]).await?;
             }
         }
@@ -631,22 +638,23 @@ async fn command_(
                 run(&[&format!("set-{kind}-mute"), &id, v]).await?;
             }
         }
-        Command::Increment | Command::Decrement => {
+        Command::Increment | Command::Decrement | Command::Key { .. } => {
             if let Some(sink) = state.sink() {
-                let up = matches!(command, Command::Increment);
-                let max = model::ceiling(io.config.borrow().sound.louder);
-                let v = model::step(sink.volume, up, max);
-                run(&["set-sink-volume", &sink.name, &percent(v)]).await?;
-            }
-        }
-        Command::Key { up } => {
-            if let Some(sink) = state.sink() {
+                let from = asked.from(sink, Instant::now());
                 let v = {
-                    let c = &io.config.borrow().sound;
-                    let by = c.step.clamp(1, 20);
-                    model::nudge(sink.volume, if up { by } else { -by }, model::ceiling(c.louder))
+                    let c = io.config.borrow();
+                    let mut max = model::ceiling(c.sound.louder);
+                    if c.audio.protection.enable {
+                        max = max.min(c.audio.protection.max_allowed / 100.0);
+                    }
+                    let by = c.sound.step.clamp(1, 20);
+                    match command {
+                        Command::Key { up } => model::nudge(from, if up { by } else { -by }, max),
+                        _ => model::step(from, matches!(command, Command::Increment), max),
+                    }
                 };
                 run(&["set-sink-volume", &sink.name, &percent(v)]).await?;
+                asked.ask(sink, v, Instant::now());
             }
         }
         Command::SetDefaultSink(n) => {
