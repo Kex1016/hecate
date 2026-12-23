@@ -248,11 +248,9 @@ impl Ley {
             't' => bt().send(bluetooth::Command::SetTrusted(d.path.clone(), !d.trusted)),
             'b' => bt().send(bluetooth::Command::SetBlocked(d.path.clone(), !d.blocked)),
             'r' => return self.bt_rename(d.path.clone()),
-            'D' => {
-                if self.arm(&d.path, &d.name) {
-                    bt().send(bluetooth::Command::Forget(d.path.clone()));
-                    self.bt_say(format!("forgot {}", d.name), Ink::Subtle);
-                }
+            'D' if self.arm(&d.path, &d.name) => {
+                bt().send(bluetooth::Command::Forget(d.path.clone()));
+                self.bt_say(format!("forgot {}", d.name), Ink::Subtle);
             }
             _ => {}
         }
