@@ -143,7 +143,7 @@ pub(crate) fn add_tree(
         // O_NOFOLLOW: a file swapped for a link since the walk is not read through
         let mut f = match fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(src)
         {
             Ok(f) => f,

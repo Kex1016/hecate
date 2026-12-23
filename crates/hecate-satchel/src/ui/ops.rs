@@ -506,7 +506,7 @@ impl App {
                 use std::io::Read;
                 // a template is a small file of the user's own; read it whole (up to 16 MiB)
                 let mut buf = Vec::new();
-                std::fs::File::open(t)
+                hecate_satchel::core::vfs::open_regular(t)
                     .and_then(|f| f.take(16 << 20).read_to_end(&mut buf))
                     .map_err(|e| format!("the template {}: {e}", super::fmt::tilde(t)))?;
                 buf

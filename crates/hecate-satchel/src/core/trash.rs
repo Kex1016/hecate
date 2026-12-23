@@ -33,6 +33,7 @@ use crate::core::ops::fault::Point;
 use crate::core::vfs::mounts::Mounts;
 use crate::core::vfs::{
     Backend, Cancel, Caps, Entry, Error, Extra, IoContext, Loc, Op, Result, WatchMode, list_local,
+    open_regular,
 };
 
 /// Putting things in the trash is `hecate-trash`'s (shared with Scry); its errors in ours.
@@ -426,7 +427,7 @@ impl Backend for TrashBackend {
     fn read(&self, loc: &Loc) -> Result<Box<dyn Read + Send>> {
         let real =
             Self::real(loc)?.ok_or_else(|| Error::unsupported(PathBuf::new(), "the trash is a folder"))?;
-        Ok(Box::new(fs::File::open(&real).ctx(Op::Open, &real)?))
+        Ok(Box::new(open_regular(&real).ctx(Op::Open, &real)?))
     }
 }
 

@@ -53,6 +53,7 @@ use self::index::{Index, NodeId};
 use self::path::browse_path;
 use crate::core::vfs::{
     Backend, Cancel, Caps, Entry, Error, IoContext, Kind, Loc, LocalBackend, Op, Result, WatchMode,
+    open_regular,
 };
 
 /// Rows per batch while listing.
@@ -342,11 +343,8 @@ impl Archives {
     pub(crate) fn open(&self, archive: &Loc, cancel: &Cancel) -> Result<Opened> {
         match archive {
             Loc::Local(p) => {
-                let file = File::open(p).ctx(Op::Open, p)?;
+                let file = open_regular(p).ctx(Op::Open, p)?;
                 let meta = file.metadata().ctx(Op::Stat, p)?;
-                if meta.is_dir() {
-                    return Err(Error::io(Op::Open, p, io::Error::from_raw_os_error(libc::EISDIR)));
-                }
                 let key = Key::of(&file).ctx(Op::Stat, p)?;
                 let name = p.file_name().map(|n| n.to_os_string()).unwrap_or_default();
                 let root = Entry::from_meta(name, &meta, None);
