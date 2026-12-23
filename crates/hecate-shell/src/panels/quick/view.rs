@@ -424,7 +424,7 @@ const MONTHS: [&str; 12] = [
     "december",
 ];
 
-fn tabs<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
+fn tabs<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     let mut head = Row::new().spacing(24).align_y(Alignment::Center);
     for t in super::Tab::ALL {
         let current = q.tab == t;
@@ -469,7 +469,13 @@ fn tabs<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     column![
         hr(),
         head,
-        container(content).height(TAB_BODY).width(Length::Fill)
+        container(content)
+            .height(if q.tab == super::Tab::Timer && q.timer_mode == super::ALARM_MODE {
+                super::alarm::BODY
+            } else {
+                TAB_BODY
+            })
+            .width(Length::Fill)
     ]
     .spacing(8)
     .into()
@@ -491,6 +497,9 @@ fn calendar<'a>(q: &Quick) -> Element<'a, Message> {
                 haiiro_iced::Day::Other
             } else if today && d == q.now.day {
                 haiiro_iced::Day::Today
+            } else if q.asked_day == Some((year, month, d)) {
+                // where a reminder's "open" pointed
+                haiiro_iced::Day::Event
             } else {
                 haiiro_iced::Day::Plain
             };
@@ -553,7 +562,24 @@ fn todo_tab<'a>(q: &'a Quick) -> Element<'a, Message> {
     column![input, list].spacing(4).height(Length::Fill).into()
 }
 
-fn timer_tab<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
+fn timer_modes<'a>(q: &Quick) -> Element<'a, Message> {
+    segmented(
+        ["pomodoro", "stopwatch", "countdown", "alarm"],
+        q.timer_mode,
+        Message::TimerMode,
+    )
+}
+
+fn timer_tab<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
+    if q.timer_mode == super::ALARM_MODE {
+        return column![
+            timer_modes(q),
+            q.alarms.view(&ctx.config, q.now_ms).map(Message::Alarm),
+        ]
+        .spacing(12)
+        .height(Length::Fill)
+        .into();
+    }
     let t = &q.timers;
     let cfg = &ctx.config.time.pomodoro;
     let (running, time, sub) = match q.timer_mode {
@@ -606,11 +632,7 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     }
     buttons = buttons.push(InkButton::new("reset").muted().on_press(Message::TimerReset));
     column![
-        segmented(
-            ["pomodoro", "stopwatch", "countdown"],
-            q.timer_mode,
-            Message::TimerMode
-        ),
+        timer_modes(q),
         text(Role::Nav, time).ink(if running { Ink::Text } else { Ink::Subtle }),
         caption(sub).ink(Ink::Muted),
         Space::new().height(Length::Fill),

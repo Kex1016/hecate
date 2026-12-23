@@ -14,6 +14,7 @@ mod lists;
 pub mod pad;
 pub mod support;
 pub mod timer;
+pub mod alarm;
 pub mod todo;
 pub mod toggles;
 mod view;
@@ -102,6 +103,9 @@ impl Tab {
         Tab::ALL.into_iter().find(|t| t.name() == name)
     }
 }
+
+/// The timer tab's mode after pomodoro, stopwatch and countdown.
+pub const ALARM_MODE: usize = 3;
 
 /// The toggle chips, in the grid's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +209,7 @@ pub enum Message {
     TimerLap,
     TimerAdd(i64),
     TimerReset,
+    Alarm(alarm::Message),
     // pad mode (plan part 5)
     Pad(kit::Input),
     PadTick(Instant),
@@ -239,6 +244,10 @@ pub struct Quick {
     pub(crate) todo_input: String,
     pub(crate) timers: Timers,
     pub(crate) timer_mode: usize,
+    /// The timer tab's alarm mode.
+    pub(crate) alarms: alarm::Alarms,
+    /// The day a reminder's "open" asked the calendar to show.
+    pub(crate) asked_day: Option<(i32, u32, u32)>,
     pub(crate) cal: (i32, u32),
     pub(crate) now: Now,
     pub(crate) now_ms: i64,
@@ -279,6 +288,8 @@ impl Default for Quick {
             todo_input: String::new(),
             timers: Timers::new(&Default::default()),
             timer_mode: 0,
+            alarms: Default::default(),
+            asked_day: None,
             cal: (now.year, now.month),
             now,
             now_ms: support::now_ms(),
@@ -348,6 +359,8 @@ impl Quick {
             let leaving = self.list;
             self.list = None;
             self.drag = None;
+            self.asked_day = None;
+            self.alarms.form = None;
             self.wifi_password.clear();
             let mut tasks = vec![];
             if let Some(h) = &self.notes_handle {
@@ -363,6 +376,13 @@ impl Quick {
         self.now = Now::local();
         self.now_ms = support::now_ms();
         self.cal = (self.now.year, self.now.month);
+        self.asked_day = crate::services::schedule::face::take_asked_day().map(|at| {
+            let day = crate::panels::widgets::time::Local::at(at);
+            (day.year, day.month, day.day)
+        });
+        if let Some((year, month, _)) = self.asked_day {
+            self.cal = (year, month);
+        }
         self.host = hostname();
         self.uptime = read_uptime();
         self.todo = todo::load();
@@ -565,7 +585,9 @@ impl Quick {
         }
         match key.as_ref() {
             Key::Named(Named::Escape) => {
-                if self.net.asking_password.is_some() {
+                if self.alarm_shown() && self.alarms.form.is_some() {
+                    self.alarms.form = None;
+                } else if self.net.asking_password.is_some() {
                     Handle::<network::Network>::get().send(network::Command::CancelPassword);
                     self.wifi_password.clear();
                 } else if self.list.is_some() {
@@ -577,9 +599,26 @@ impl Quick {
             Key::Named(Named::Enter) if !captured && modifiers.shift() => {
                 // handled by the focused chip (Shift+Enter opens its list)
             }
+            _ if !captured && modifiers.is_empty() && self.alarm_shown() => {
+                if let Some(message) = self.alarms.key(&key) {
+                    return self.alarm(message, ctx);
+                }
+            }
             _ => {}
         }
         Task::none()
+    }
+
+    /// Whether the timer tab shows the alarms.
+    fn alarm_shown(&self) -> bool {
+        self.tab == Tab::Timer && self.timer_mode == ALARM_MODE && self.list.is_none()
+    }
+
+    fn alarm(&mut self, message: alarm::Message, ctx: &Ctx) -> Task<Message> {
+        match self.alarms.update(message, &ctx.config) {
+            alarm::Then::FocusLabel => common::focus(alarm::LABEL_FIELD),
+            alarm::Then::Nothing => Task::none(),
+        }
     }
 
     fn timer_cfg<'a>(&self, ctx: &'a Ctx) -> &'a crate::config::schema::Pomodoro {
@@ -940,13 +979,15 @@ impl Panel for Quick {
                 }
             }
             Message::TimerMode(i) => self.timer_mode = i,
+            Message::Alarm(message) => return self.alarm(message, ctx),
             Message::TimerToggle => {
                 let (s, cs) = (self.now_ms_secs(), support::now_ms() / 10);
                 let cfg = self.timer_cfg(ctx).clone();
                 match self.timer_mode {
                     0 => self.timers.toggle_pomodoro(s, &cfg),
                     1 => self.timers.toggle_stopwatch(cs),
-                    _ => self.timers.toggle_countdown(s),
+                    2 => self.timers.toggle_countdown(s),
+                    _ => {}
                 }
             }
             Message::TimerLap => self.timers.lap(),
@@ -957,7 +998,8 @@ impl Panel for Quick {
                 match self.timer_mode {
                     0 => self.timers.reset_pomodoro(s, &cfg),
                     1 => self.timers.reset_stopwatch(),
-                    _ => self.timers.reset_countdown(),
+                    2 => self.timers.reset_countdown(),
+                    _ => {}
                 }
             }
         }
@@ -996,6 +1038,16 @@ impl Panel for Quick {
             // Tailscale only while the panel is up: the VPN chip and list
             if self.open {
                 subs.push(services::watch::<tailscale::Tailscale>(ctx).map(Message::Ts));
+                // never starts the scheduler: the alarm tab says when it is switched off
+                if alarm::running() {
+                    subs.push(
+                        services::watch::<crate::services::schedule::Schedule>(ctx)
+                            .map(|s| Message::Alarm(alarm::Message::State(s))),
+                    );
+                    if !self.alarms.state.ringing.is_empty() {
+                        subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+                    }
+                }
                 if self.tab == Tab::Timer && self.timers.stopwatch.running {
                     subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::StopwatchTick));
                 }
@@ -1043,9 +1095,14 @@ impl Panel for Quick {
                 Answer::ok(Task::batch([opened, self.open_list(kind)]))
             }
             ("quickPanel", "tab") => {
-                let Some(tab) = Tab::parse(call.str_arg(0)) else {
+                // `alarm` is the timer tab's fourth mode: the bar's bell opens it
+                let alarm = call.str_arg(0) == "alarm";
+                let Some(tab) = Tab::parse(if alarm { "timer" } else { call.str_arg(0) }) else {
                     return Answer::Done(Err(format!("no tab named {:?}", call.str_arg(0))), Task::none());
                 };
+                if alarm {
+                    self.timer_mode = ALARM_MODE;
+                }
                 self.tab = tab;
                 Answer::ok(self.set_open(true, ctx))
             }

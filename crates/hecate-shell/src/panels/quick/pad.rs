@@ -152,7 +152,18 @@ fn main<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     });
     let mic_muted = q.audio.source().is_some_and(|s| s.mute);
     let sink = q.audio.sink();
-    column![
+    // a ringing alarm on top: its window takes only the pointer, so the pad answers it here
+    let ringing = q.alarms.state.ringing.first().map(|r| {
+        crate::services::schedule::ringing_window(
+            r,
+            q.alarms.state.ringing.len() - 1,
+            q.now_ms,
+            &ctx.config.schedule,
+            Message::Alarm(super::alarm::Message::Snooze(r.id)),
+            Message::Alarm(super::alarm::Message::Stop(r.id)),
+        )
+    });
+    let toggles = column![
         toggle(q, WIFI, Icon::Wifi, "wifi", net_name, on_off(wifi_on), Chip::Wifi),
         toggle(
             q,
@@ -208,8 +219,12 @@ fn main<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
             Knob::Brightness,
         ),
     ]
-    .spacing(8.)
-    .into()
+    .spacing(8.);
+    iced::widget::Column::new()
+        .push(ringing)
+        .push(toggles)
+        .spacing(8.)
+        .into()
 }
 
 fn wifi_list<'a>(q: &'a Quick) -> Element<'a, Message> {
