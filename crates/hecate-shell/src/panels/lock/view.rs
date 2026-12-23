@@ -704,14 +704,13 @@ fn bottom<'a>(s: &Shown, hands: Hands<'_>, size: Size) -> Element<'a, Message> {
         strip = strip.push(distro_logo::view(logo, distro_logo::scale_for(logo, 32., 2)));
     }
     if let Some(list) = &s.access {
-        strip = strip.push(tappable(
+        strip = strip.push(
             InkButton::new("accessibility")
                 .flat()
                 .on(list.open.is_some())
                 .show_focus(list.button)
                 .on_press(Message::OpenAccess),
-            Message::OpenAccess,
-        ));
+        );
     }
     if let Some(m) = &s.media {
         strip = strip.push(
@@ -749,13 +748,10 @@ fn bottom<'a>(s: &Shown, hands: Hands<'_>, size: Size) -> Element<'a, Message> {
     }
     let armed = |t: Target, idle: Ink| if s.target == t { Ink::Text } else { idle };
     let button = |i: usize, name: &'static str, ink: Ink, message: Message| {
-        tappable(
-            InkButton::new(name)
-                .ink(ink)
-                .show_focus(hands.on(Spot::Power(i)))
-                .on_press(message.clone()),
-            message,
-        )
+        InkButton::new(name)
+            .ink(ink)
+            .show_focus(hands.on(Spot::Power(i)))
+            .on_press(message)
     };
     strip = strip
         .push(button(0, "sleep", Ink::Muted, Message::Suspend))
@@ -800,12 +796,6 @@ fn bottom<'a>(s: &Shown, hands: Hands<'_>, size: Size) -> Element<'a, Message> {
     ]
     .width(Length::Fill)
     .into()
-}
-
-/// The kit's buttons hear the mouse only: this lets a finger press them too. A click never gets
-/// here, the button takes it.
-fn tappable<'a>(button: impl Into<Element<'a, Message>>, message: Message) -> Element<'a, Message> {
-    mouse_area(button).on_press(message).into()
 }
 
 /// A row of chips, the one in use checked; a click on another sends `pick` with its id.

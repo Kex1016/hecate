@@ -1114,3 +1114,79 @@ fn a_stall_does_not_clear_what_is_typed() {
     assert!(lock.auth.typed.is_empty());
     let _ = std::fs::remove_file(&lock.flag);
 }
+
+/// What a finger sets off anywhere on the screen, each once.
+fn under_a_finger(shown: view::Shown) -> Vec<String> {
+    use haiiro_iced::iced;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{Layout, Shell, clipboard, layout, widget::Tree};
+    use iced::{Event, Point, Rectangle, Size, mouse::Cursor, touch};
+    let size = Size::new(1280., 720.);
+    let new = <iced::Renderer as Headless>::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let mut root = view::view(shown, &entry::Entry::default());
+    let mut tree = Tree::new(&root);
+    let node = root
+        .as_widget_mut()
+        .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    let mut out = Vec::new();
+    for (x, y) in (0..720)
+        .step_by(10)
+        .flat_map(|y| (0..1280).step_by(10).map(move |x| (x, y)))
+    {
+        let position = Point::new(x as f32, y as f32);
+        let id = touch::Finger(0);
+        for event in [
+            touch::Event::FingerPressed { id, position },
+            touch::Event::FingerLifted { id, position },
+        ] {
+            let mut said = Vec::new();
+            root.as_widget_mut().update(
+                &mut tree,
+                &Event::Touch(event),
+                Layout::new(&node),
+                Cursor::Available(position),
+                &renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut said),
+                &Rectangle::with_size(size),
+            );
+            out.extend(
+                said.iter()
+                    .filter(|m| !matches!(m, Message::Touch(_)))
+                    .map(|m| format!("{m:?}")),
+            );
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[test]
+fn a_finger_reaches_the_alarm_and_the_music() {
+    let (lock, _, _) = ringing_lock("finger", 1);
+    let mut shown = lock.shown(&ctx());
+    shown.reduced_motion = true;
+    let media = |can_next| view::Media {
+        words: "♪ song".into(),
+        playing: true,
+        can_previous: true,
+        can_toggle: true,
+        can_next,
+    };
+    shown.media = Some(media(true));
+    let all = under_a_finger(shown.clone());
+    for m in [
+        "SnoozeAlarm",
+        "Media(Previous(None))",
+        "Media(PlayPause(None))",
+        "Media(Next(None))",
+        "Arm(Reboot)",
+    ] {
+        assert!(all.iter().any(|a| a == m), "{m} in {all:?}");
+    }
+    shown.media = Some(media(false));
+    let all = under_a_finger(shown);
+    assert!(!all.iter().any(|a| a == "Media(Next(None))"), "{all:?}");
+}
