@@ -224,7 +224,11 @@ fn every_key_a_page_writes_has_a_default() {
             let rest: Vec<_> = parts.collect();
             let is_key = !rest.is_empty()
                 && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
-                && sections.contains_key(head)
+                // a section with no keys of its own (`keyboard`) only names hecate's
+                && sections
+                    .get(head)
+                    .and_then(Value::as_object)
+                    .is_some_and(|o| !o.is_empty())
                 // `calendars.toml` and `keyboard.rs` are files
                 && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
                 // a NixOS option the region page names
