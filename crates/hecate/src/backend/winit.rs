@@ -11,6 +11,7 @@ use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::WindowAttributes;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
+use super::Frame;
 use crate::state::{Hecate, State};
 
 pub struct Winit {
@@ -108,11 +109,11 @@ impl Winit {
         hecate.add_output(self.output.clone());
     }
 
-    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> bool {
+    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> Frame {
         let elements = hecate.render_elements(self.backend.renderer(), output);
         let res = {
             let Ok((renderer, mut fb)) = self.backend.bind() else {
-                return false;
+                return Frame::Failed;
             };
             match self
                 .damage_tracker
@@ -121,17 +122,20 @@ impl Winit {
                 Ok(r) => r,
                 Err(err) => {
                     tracing::warn!("render error: {err:?}");
-                    return false;
+                    return Frame::Failed;
                 }
             }
         };
         let submitted = if let Some(damage) = res.damage {
-            if let Err(err) = self.backend.submit(Some(damage)) {
-                tracing::warn!("submit error: {err:?}");
+            match self.backend.submit(Some(damage)) {
+                Ok(()) => Frame::Submitted,
+                Err(err) => {
+                    tracing::warn!("submit error: {err:?}");
+                    Frame::Failed
+                }
             }
-            true
         } else {
-            false
+            Frame::Unchanged
         };
         if hecate
             .output_state

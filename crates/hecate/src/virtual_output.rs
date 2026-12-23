@@ -25,7 +25,7 @@ use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_pre
 use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::presentation::Refresh;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Frame};
 use crate::state::{Hecate, State};
 
 /// Smallest and largest size, in pixels.
@@ -311,18 +311,18 @@ fn start_clock(
 }
 
 /// Draw one frame of a virtual output: build the scene and track its damage, without a GPU
-/// draw (capture clients render it into their own buffers). Returns true every time, so the
+/// draw (capture clients render it into their own buffers). Says `Submitted` every time, so the
 /// output waits for its next tick.
-pub fn render(hecate: &mut Hecate, renderer: &mut GlesRenderer, output: &Output) -> bool {
+pub fn render(hecate: &mut Hecate, renderer: &mut GlesRenderer, output: &Output) -> Frame {
     let elements = hecate.render_elements(renderer, output);
     let Some(vo) = hecate.virtual_outputs.get_mut(output) else {
-        return false;
+        return Frame::Unchanged;
     };
     let (damaged, states) = match vo.damage.damage_output(1, &elements) {
         Ok((damage, states)) => (damage.is_some(), states),
         Err(err) => {
             tracing::warn!("damage tracking on {}: {err:?}", output.name());
-            return true;
+            return Frame::Submitted;
         }
     };
     hecate.update_primary_scanout_output(output, &states);
@@ -339,7 +339,7 @@ pub fn render(hecate: &mut Hecate, renderer: &mut GlesRenderer, output: &Output)
             );
         }
     }
-    true
+    Frame::Submitted
 }
 
 impl Hecate {

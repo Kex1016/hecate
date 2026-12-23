@@ -61,6 +61,7 @@ impl State {
         // A slot the overview never saw lifted (its device went away) is a new touch now.
         self.hecate.overview.touches.retain(|s| *s != slot);
         let under = self.contents_under(pos);
+        self.popup_grab_on_touch(under.surface.as_ref().map(|(s, _)| s));
         if !touch.is_grabbed() && !self.hecate.wm.is_locked() {
             if let Some(w) = &under.window {
                 if self.focused_window().as_ref() != Some(w) {
@@ -72,13 +73,15 @@ impl State {
         }
         self.hecate.touch_points.retain(|(s, _)| *s != slot);
         self.hecate.touch_points.push((slot, pos));
+        let serial = SERIAL_COUNTER.next_serial();
+        self.note_press(under.surface.as_ref().map(|(s, _)| s), serial);
         touch.down(
             self,
             under.surface,
             &DownEvent {
                 slot,
                 location: pos,
-                serial: SERIAL_COUNTER.next_serial(),
+                serial,
                 time,
             },
         );
