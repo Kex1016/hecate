@@ -192,7 +192,7 @@ struct MapKey {
 /// The bar of a slow key: how far along it is, out of `SLOW_BAR` pixels, and in milliseconds.
 #[derive(Debug, Clone, PartialEq)]
 struct SlowKey {
-    /// What the key's cap says; None where a key pressed is nobody's business.
+    /// What the key's cap says; None where the key pressed is nobody's business.
     cap: Option<String>,
     filled: i32,
     ms: (u32, u32),
@@ -251,6 +251,17 @@ impl Zoom {
         }
         self.follow = new.zoom.follow;
         self.filter = Filter::new(&new.color_filter);
+    }
+
+    /// The screen is gone, and its last picture with it.
+    pub(crate) fn output_removed(&mut self, output: &Output) {
+        self.views.remove(output);
+        self.shown.get_mut().remove(output);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pictures(&self) -> usize {
+        self.shown.borrow().len()
     }
 
     /// Whether the view goes along with what is typed and with the focus.

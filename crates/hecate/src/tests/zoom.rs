@@ -75,6 +75,21 @@ fn chord(f: &mut Fixture, key: u32) {
 }
 
 #[test]
+fn the_picture_of_an_unplugged_screen_goes() {
+    let Some((mut f, _)) = fixture("[accessibility.color_filter]\nkind = \"grey\"\n") else {
+        return;
+    };
+    f.add_output("headless-2", (640, 480));
+    f.render("headless-1");
+    f.render("headless-2");
+    assert_eq!(f.hecate().hecate.zoom.pictures(), 2);
+    let second = f.hecate().hecate.wm.outputs().last().unwrap().clone();
+    f.hecate().hecate.remove_output(&second);
+    f.dispatch();
+    assert_eq!(f.hecate().hecate.zoom.pictures(), 1);
+}
+
+#[test]
 fn the_part_in_view_fills_the_screen_with_square_pixels() {
     let Some((mut f, _)) = fixture("") else { return };
     zoom_to(&mut f, 2.);
