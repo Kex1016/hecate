@@ -190,6 +190,7 @@ impl Setting {
             Control::Pair { a, b } => format!("{a} {b}"),
             Control::Text { secret: true, .. } | Control::Buttons { .. } => String::new(),
             Control::Text { value, .. } => value.clone(),
+            Control::Apps(ids) => ids.join(" "),
         };
         // as wide as a text field: the name and the option need the rest
         if all.chars().count() > SAYS {
