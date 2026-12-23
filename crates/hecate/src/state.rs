@@ -578,8 +578,8 @@ impl Hecate {
             .map_err(|e| anyhow::anyhow!("inserting timer: {e}"))?;
 
         let mod_key = backend.mod_key();
-        let binds = crate::config::load::resolved_binds(&config);
-        let mouse_binds = crate::config::load::resolved_mouse_binds(&config);
+        let binds = crate::config::load::resolved_binds(&config, mod_key);
+        let mouse_binds = crate::config::load::resolved_mouse_binds(&config, mod_key);
         let cursor_manager = CursorManager::new(&config.cursor.theme, config.cursor.size);
 
         Ok(Hecate {

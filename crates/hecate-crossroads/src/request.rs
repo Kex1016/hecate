@@ -6,14 +6,15 @@
 //! the object down when the call is over. Requests whose caller leaves the bus are closed too,
 //! so a frontend that crashes never leaves an inhibition behind.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use tokio::sync::watch;
+use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
-use zbus::{Connection, interface};
+use zbus::{Connection, fdo, interface};
 
 type OnClose = Box<dyn FnOnce() + Send + Sync>;
 
@@ -43,14 +44,18 @@ impl Registry {
     pub async fn export(&self, path: ObjectPath<'_>, sender: Option<&str>) -> zbus::Result<Request> {
         let path = OwnedObjectPath::from(path.into_owned());
         let (tx, rx) = watch::channel(false);
-        self.entries.lock().unwrap().insert(
-            path.clone(),
-            Entry {
+        match self.entries.lock().unwrap().entry(path.clone()) {
+            // Whoever holds it keeps it: a second call at the same handle can't take a live
+            // one's place (and its `Close`).
+            hash_map::Entry::Occupied(_) => {
+                return Err(fdo::Error::ObjectPathInUse(format!("{path} is in use")).into());
+            }
+            hash_map::Entry::Vacant(v) => v.insert(Entry {
                 sender: sender.map(str::to_owned),
                 closed: tx,
                 on_close: None,
-            },
-        );
+            }),
+        };
         let object = Object {
             path: path.clone(),
             registry: self.clone(),
@@ -102,6 +107,16 @@ impl Registry {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Whether the open request at `path` was made by `caller` (a unique name). True for one
+    /// that is gone: closing it does nothing.
+    fn owned_by(&self, path: &OwnedObjectPath, caller: Option<&str>) -> bool {
+        self.entries
+            .lock()
+            .unwrap()
+            .get(path)
+            .is_none_or(|e| e.sender.is_none() || e.sender.as_deref() == caller)
     }
 
     /// Close every request of a caller that leaves the bus.
@@ -182,6 +197,10 @@ impl Request {
 
     /// The call is answered: take the object down (if `Close` hasn't already).
     pub async fn finish(self) {
+        // Closed already: the path may be another call's by now.
+        if self.is_closed() {
+            return;
+        }
         let path = self.path.clone();
         let entry = self.registry.entries.lock().unwrap().remove(&path);
         drop(entry);
@@ -202,12 +221,22 @@ struct Object {
 
 #[interface(name = "org.freedesktop.impl.portal.Request")]
 impl Object {
-    async fn close(&self) {
+    /// Only for who made the call this belongs to: anyone on the bus can guess a handle.
+    async fn close(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        let caller = header.sender().map(|s| s.as_str());
+        if !self.registry.owned_by(&self.path, caller) {
+            tracing::warn!("request {}: {caller:?} may not close it", self.path);
+            return Err(fdo::Error::AccessDenied(format!(
+                "{} is not yours to close",
+                self.path
+            )));
+        }
         tracing::debug!("request {}: closed by the frontend", self.path);
         // The object can't remove itself while this call holds it: finish in a task.
         let registry = self.registry.clone();
         let path = self.path.clone();
         tokio::spawn(async move { registry.close(&path).await });
+        Ok(())
     }
 
     #[zbus(signal)]

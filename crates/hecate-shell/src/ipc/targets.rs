@@ -164,6 +164,11 @@ pub const TARGETS: &[Target] = &[
         functions: &[f("next"), f("sync"), fr("status", Str)],
     },
     Target {
+        name: "keys",
+        panel: Some("keys"),
+        functions: OPEN_CLOSE,
+    },
+    Target {
         name: "lens",
         panel: Some("lens"),
         // `capturing` opens on the window that lists who is looking (the bar's capture mark)
