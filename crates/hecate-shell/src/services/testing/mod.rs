@@ -65,7 +65,7 @@ fn start() -> Option<Bus> {
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("bus.conf");
     std::fs::write(&config, CONFIG.replace("@DIR@", &dir.path().to_string_lossy())).ok()?;
-    let mut child = Command::new(daemon)
+    let mut child = tied(&mut Command::new(daemon))
         .arg(format!("--config-file={}", config.display()))
         .args(["--nofork", "--print-address=1"])
         .stdout(Stdio::piped())
@@ -110,6 +110,7 @@ fn start() -> Option<Bus> {
         std::env::set_var("HECATE_SHELL_POLKIT_HELPER", &polkit_helper);
         if let Some(pulse) = &pulse {
             std::env::set_var("PULSE_SERVER", pulse);
+            // PipeWire's own clients (Lens, the privacy service) find it without XDG_RUNTIME_DIR
             std::env::set_var("PIPEWIRE_REMOTE", home.join("run/pipewire-0"));
             std::env::set_var("PATH", path);
         }
@@ -130,10 +131,37 @@ fn start() -> Option<Bus> {
     })
 }
 
+/// Have the kernel end a process with the test binary, however that ends: the [`Bus`] is in a
+/// static, so nothing drops it. The signal comes when the thread that spawned the process ends,
+/// so these are only spawned by [`bus`]'s own thread, which never does.
+fn tied(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: prctl is async-signal-safe and touches nothing of this process.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
 /// The test bus, or `None` without a `dbus-daemon`.
 pub fn bus() -> Option<&'static Bus> {
     static BUS: OnceLock<Option<Bus>> = OnceLock::new();
-    let bus = BUS.get_or_init(start).as_ref();
+    let bus = BUS
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(start());
+                loop {
+                    std::thread::park();
+                }
+            });
+            rx.recv().ok().flatten()
+        })
+        .as_ref();
     if bus.is_none() {
         eprintln!("no dbus-daemon: skipping a D-Bus test");
     }
@@ -178,7 +206,7 @@ fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String
     std::fs::set_permissions(run, std::fs::Permissions::from_mode(0o700)).ok()?;
     let mut children = Vec::new();
     for program in ["pipewire", "wireplumber", "pipewire-pulse"] {
-        let child = Command::new(program)
+        let child = tied(&mut Command::new(program))
             .env("PATH", &path)
             .env("XDG_RUNTIME_DIR", run)
             // WirePlumber remembers volumes and outputs: not into the next run, or the home
@@ -261,7 +289,7 @@ fn hecate(home: &Path) -> Option<(Child, PathBuf)> {
     std::fs::create_dir_all(&run).ok()?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).ok()?;
-    let child = Command::new(program)
+    let child = tied(&mut Command::new(program))
         .args(["--backend", "headless"])
         .env("XDG_RUNTIME_DIR", &run)
         .env("XDG_CONFIG_HOME", home.join("config"))

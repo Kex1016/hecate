@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 
 use super::hecate;
 
+pub mod option;
+pub use option::Options;
+
 /// How deep `include` is followed, which also ends a cycle.
 const DEPTH: u8 = 8;
 
@@ -62,6 +65,8 @@ pub struct Nix {
     under: Value,
     /// Set after it (`extraConfigFiles`), so it wins over the pages.
     over: Value,
+    /// The option that sets `over`.
+    extra: String,
 }
 
 impl Nix {
@@ -70,7 +75,34 @@ impl Nix {
         let main = std::env::var_os("HECATE_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| dir.join("config.toml"));
-        Nix::read_from(&main, &dir.join("shell.toml"), Path::new("/nix/store"))
+        Nix {
+            extra: option::extra_files(Path::new("/"), &super::user::whoami()),
+            ..Nix::read_from(&main, &dir.join("shell.toml"), Path::new("/nix/store"))
+        }
+    }
+
+    /// What Nix would set if `toml` were its config.
+    #[cfg(test)]
+    pub(super) fn of(toml: &str) -> Nix {
+        Nix {
+            under: toml::from_str(toml).unwrap(),
+            ..Nix::default()
+        }
+    }
+
+    /// What Nix would set if `toml` were read after the pages' file.
+    #[cfg(test)]
+    pub(super) fn after(toml: &str) -> Nix {
+        Nix {
+            over: toml::from_str(toml).unwrap(),
+            extra: "extraConfigFiles".into(),
+            ..Nix::default()
+        }
+    }
+
+    /// The option of every row marked [`Mark::NixOnly`] here.
+    pub fn only_option(&self) -> &str {
+        &self.extra
     }
 
     #[cfg(test)]
@@ -85,6 +117,7 @@ impl Nix {
         let mut nix = Nix {
             under: Value::Object(Map::new()),
             over: Value::Object(Map::new()),
+            extra: String::new(),
         };
         nix.file(main, ours, store, &mut false, 0);
         nix
@@ -92,10 +125,15 @@ impl Nix {
 
     /// Merges `path` and what it includes, in the order hecate does.
     fn file(&mut self, path: &Path, ours: &Path, store: &Path, after_ours: &mut bool, depth: u8) {
-        let Some(mut table) = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| toml::from_str::<Map<String, Value>>(&t).ok())
-        else {
+        // by its ending, as hecate tells the two apart
+        let json = path.extension().is_some_and(|e| e == "json");
+        let Some(mut table) = std::fs::read_to_string(path).ok().and_then(|t| {
+            if json {
+                serde_json::from_str::<Map<String, Value>>(&t).ok()
+            } else {
+                toml::from_str::<Map<String, Value>>(&t).ok()
+            }
+        }) else {
             return;
         };
         let includes = table.remove("include");
@@ -105,6 +143,20 @@ impl Nix {
             } else {
                 &mut self.under
             };
+            // hecate takes a bind whole from the last file that has it, not field by field
+            for binds in [
+                "binds",
+                "shell_binds",
+                "mouse_binds",
+                "gesture_binds",
+                "hot_corners",
+            ] {
+                if let (Some(Value::Object(theirs)), Some(Value::Object(ours))) =
+                    (table.get(binds), layer.get_mut(binds))
+                {
+                    ours.retain(|key, _| !theirs.contains_key(key));
+                }
+            }
             merge(layer, Value::Object(table));
         }
         let Some(Value::Array(includes)) = includes else {
@@ -130,6 +182,27 @@ impl Nix {
     /// What the Nix config sets for a dotted key (`cursor.size`), if it does.
     pub fn value(&self, key: &str) -> Option<&Value> {
         hecate::lookup(&self.over, key).or_else(|| hecate::lookup(&self.under, key))
+    }
+
+    /// Whether `value` is what a row would show from Nix without a change of its own: `paths` are
+    /// where hecate looks, first wins, the first being the row's; `changed` says which the pages
+    /// keep a change for.
+    pub fn says<K: AsRef<str>>(&self, paths: &[K], changed: impl Fn(&str) -> bool, value: &Value) -> bool {
+        let Some(own) = paths.first().map(AsRef::as_ref) else {
+            return false;
+        };
+        if hecate::lookup(&self.over, own).is_some() {
+            return false;
+        }
+        for (i, path) in paths.iter().map(AsRef::as_ref).enumerate() {
+            if i > 0 && changed(path) {
+                return false;
+            }
+            if let Some(set) = self.value(path) {
+                return same(set, value);
+            }
+        }
+        false
     }
 
     /// The mark for one key, `edit` being what the pages keep for it.

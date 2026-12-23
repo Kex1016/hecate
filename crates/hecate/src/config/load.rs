@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::action::{Action, MaybeAction};
 use super::binds::{Bind, BindValue, MouseBind};
-use super::defaults::{base_binds, base_mouse_binds};
+use super::defaults::{base_binds, base_gesture_binds, base_mouse_binds};
+use super::gesture::Gesture;
 use super::keys::{KeyCombo, Modifiers};
 use super::{Config, MAX_WORKSPACES, WorkspaceKind};
 
@@ -210,8 +212,14 @@ fn expand_tilde(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// The tables whose keys are key combos and whose values are one bind each.
-const BIND_TABLES: [&str; 3] = ["binds", "shell_binds", "mouse_binds"];
+/// The tables whose values are one bind or action each. Most have key combos as keys.
+const BIND_TABLES: [&str; 5] = [
+    "binds",
+    "shell_binds",
+    "mouse_binds",
+    "gesture_binds",
+    "hot_corners",
+];
 
 /// Merge an included file into the file that includes it. As [`merge`], but a bind replaces
 /// the whole bind on the same keys, however either file spells them: merged field by field,
@@ -294,6 +302,11 @@ pub fn validate(config: &Config) -> Result<(), LoadError> {
     for k in config.mouse_binds.keys() {
         if let Err(e) = k.parse::<KeyCombo>() {
             errors.push(format!("mouse_binds.{k:?}: {e}"));
+        }
+    }
+    for k in config.gesture_binds.keys() {
+        if let Err(e) = k.parse::<Gesture>() {
+            errors.push(format!("gesture_binds.{k:?}: {e}"));
         }
     }
 
@@ -508,6 +521,20 @@ pub fn resolved_mouse_binds(config: &Config, mod_key: Modifiers) -> Vec<(KeyComb
         .collect();
     binds.sort_by_cached_key(|(combo, _)| combo.to_string());
     binds
+}
+
+/// The base gestures (unless disabled) overlaid with the user's, without those set to `"none"`.
+pub fn resolved_gesture_binds(config: &Config) -> Vec<(Gesture, Action)> {
+    let base = config
+        .default_binds
+        .then(base_gesture_binds)
+        .into_iter()
+        .flatten();
+    let merged: BTreeMap<&String, &MaybeAction> = base.chain(&config.gesture_binds).collect();
+    merged
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.parse().ok()?, v.0.clone()?)))
+        .collect()
 }
 
 /// `outputs.*.mirror`: `false` or another output's name, and no output in a loop of mirrors.

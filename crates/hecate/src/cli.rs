@@ -65,6 +65,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             let mut config = crate::config::Config::default();
             config.binds = crate::config::defaults::base_binds().clone();
             config.mouse_binds = crate::config::defaults::base_mouse_binds().clone();
+            config.gesture_binds = crate::config::defaults::base_gesture_binds().clone();
             print!("{}", toml::to_string_pretty(&config)?);
             Ok(())
         }

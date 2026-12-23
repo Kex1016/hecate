@@ -341,9 +341,11 @@ impl State {
     pub fn refresh_and_flush_clients(&mut self) {
         self.hecate.popups.cleanup();
         self.on_monitors_added();
+        self.on_outputs_gone();
         self.hecate.wm.refresh();
         self.refresh_overview();
         self.refresh_alt_tab();
+        self.refresh_snap_layouts();
         self.update_keyboard_focus_if_needed();
         self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
@@ -760,7 +762,9 @@ impl Hecate {
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();
-            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now)) || self.alt_tab.animating(now)
+            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now))
+                || self.alt_tab.animating(now)
+                || self.snap_layouts.animating(now)
         };
         let running = self.wm.advance_animations(output) | self.splash_animating(output) | overview_animating;
         if let Some(state) = self.output_state.get_mut(output) {
@@ -899,9 +903,15 @@ impl Hecate {
         self.window_for_surface(&root)
     }
 
-    /// Run a command with the compositor's environment.
+    /// Run a command with the compositor's environment. Under the lock it has `HECATE_LOCKED=1` too,
+    /// so that a bind can do less there.
     pub fn spawn(&self, argv: &[String]) {
-        crate::utils::spawn(argv, self.socket_name.as_deref(), &self.config.environment);
+        let mut env = self.config.environment.clone();
+        env.remove("HECATE_LOCKED");
+        if self.wm.is_locked() {
+            env.insert("HECATE_LOCKED".into(), "1".into());
+        }
+        crate::utils::spawn(argv, self.socket_name.as_deref(), &env);
     }
 }
 
