@@ -1,15 +1,15 @@
-//! Windows whose output goes away, with `global` workspaces.
+//! Windows whose output goes away.
 //!
-//! Such workspaces belong to no output, so nothing else moves their windows: they would stay
-//! where no output shows them. They go to an output that is left, and home again when theirs comes
-//! back (a monitor that sleeps can look unplugged). With none left they wait for the next one.
-//! `per_output` workspaces have an owner and are handled in `Wm::remove_output`.
+//! They go to an output that is left, and home again when theirs comes back (a monitor that sleeps
+//! can look unplugged). With none left they wait for the next one. `per_output` workspaces go with
+//! their output, so `Wm::remove_output` and `Wm::add_output` have found the windows another one by
+//! the time they are placed here.
 
 use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Rectangle};
 
-use super::takeover::{is_fitted, move_rect, place, put_home, settle};
+use super::takeover::{is_fitted, move_rect, place, put_home, room, settle};
 use super::{WindowExt, Wm};
 use crate::config::WorkspaceScope;
 use crate::state::{Hecate, State};
@@ -64,11 +64,18 @@ impl Hecate {
         let (name, area) = (output.name(), Wm::output_geometry(output));
         // A parked takeover brings back the windows of its virtual output itself.
         let parked = self.virtual_outputs.parked.as_ref();
-        if self.wm.scope != WorkspaceScope::Global || parked.is_some_and(|p| p.name == name) {
+        if parked.is_some_and(|p| p.name == name) {
             return;
         }
+        let per_output = self.wm.scope == WorkspaceScope::PerOutput;
         for window in self.wm.all_workspace_windows() {
             if !self.wm.is_on_area(&window, &name, area, &[]) {
+                continue;
+            }
+            // Its output came and went before it was moved off the one before.
+            let stranded = &mut self.virtual_outputs.stranded;
+            if let Some(s) = stranded.iter_mut().find(|s| s.window == window) {
+                s.area = area;
                 continue;
             }
             // Away from home already: that one stays its home.
@@ -83,11 +90,11 @@ impl Hecate {
                 let d = window.data();
                 (!is_virtual(output)).then(|| Home {
                     output: Some(name.clone()),
-                    origin: area.loc,
+                    area,
                     loc: d.loc,
                     restore: d.restore,
                     fitted: is_fitted(&d),
-                    ws_index: None,
+                    ws_index: per_output.then(|| self.wm.workspace_index(d.workspace)).flatten(),
                 })
             });
             self.virtual_outputs
@@ -108,8 +115,7 @@ impl State {
         let Some(refuge) = self.hecate.wm.refuge() else {
             return;
         };
-        let to = Wm::usable_area(&refuge, &self.hecate.config);
-        let to = self.frame_extents().inside(to);
+        let per_output = self.hecate.wm.scope == WorkspaceScope::PerOutput;
         for s in std::mem::take(&mut self.hecate.virtual_outputs.stranded) {
             let Stranded { window, home, area } = s;
             let wm = &mut self.hecate.wm;
@@ -119,24 +125,36 @@ impl State {
             let own = home.as_ref().and_then(|h| h.output.as_deref());
             if let (Some(home), Some(own)) = (&home, own.and_then(|n| wm.output_by_name(n)).cloned()) {
                 // Back before anything was moved.
-                put_home(wm, &window, home, Some(&own), area);
+                put_home(wm, &self.hecate.config, &window, home, Some(&own), area);
                 self.refit_window(&window, &own);
                 continue;
             }
+            // `per_output`: on the output that has its workspace now.
+            let owner = wm.workspace_of(&window).and_then(|ws| ws.output.as_deref());
+            let target = owner
+                .and_then(|n| wm.output_by_name(n))
+                .unwrap_or(&refuge)
+                .clone();
+            let to = room(&target, &self.hecate.config);
             let size = window.geometry().size;
             {
                 let mut d = window.data();
-                d.loc = place(d.loc, size, Some(area), to);
-                d.restore = d.restore.map(|r| move_rect(r, Some(area), to));
+                // An output added while there was none has placed its windows already.
+                let placed = per_output && Wm::output_geometry(&target).contains(d.loc);
+                let from = (!placed).then_some(area);
+                d.loc = place(d.loc, size, from, to);
+                d.restore = d.restore.map(|r| move_rect(r, from, to));
                 settle(&mut d);
             }
-            self.refit_window(&window, &refuge);
+            self.refit_window(&window, &target);
             if let Some(home) = home {
                 let put = window.data().loc;
                 let away = &mut self.hecate.virtual_outputs.away;
                 away.push(Away { window, home, put });
             }
         }
+        self.hecate.wm.fixup_all_groups();
+        self.hecate.wm.workspaces_dirty = true;
         self.hecate.queue_redraw_all();
     }
 }

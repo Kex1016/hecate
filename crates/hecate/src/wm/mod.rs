@@ -293,35 +293,25 @@ impl Wm {
             self.detached.retain(|(n, _)| *n != output.name());
             self.detached.push((output.name(), geo));
         } else if self.scope == WorkspaceScope::PerOutput {
-            // Move the removed output's windows to the first remaining output's active workspace.
+            // Its windows go to the first remaining output's active workspace. Where on that
+            // output is up to `State::on_outputs_gone`.
             let name = output.name();
-            let orphaned: Vec<Window> = self
-                .workspaces
-                .iter_mut()
-                .filter(|ws| ws.output.as_deref() == Some(name.as_str()))
-                .flat_map(|ws| {
-                    let mut v = std::mem::take(&mut ws.windows);
-                    v.append(&mut ws.minimized);
-                    v
-                })
-                .collect();
+            if let Some(target) = self.outputs.first().cloned() {
+                let ws_id = self.active_workspace_id(&target);
+                let orphaned: Vec<Window> = self
+                    .workspaces
+                    .iter()
+                    .filter(|ws| ws.output.as_deref() == Some(name.as_str()))
+                    .flat_map(|ws| ws.windows.iter().chain(ws.minimized.iter()))
+                    .cloned()
+                    .collect();
+                for w in orphaned {
+                    self.move_window_to_workspace_raw(&w, ws_id);
+                }
+            }
             self.workspaces
                 .retain(|ws| ws.output.as_deref() != Some(name.as_str()));
             self.active.remove(&name);
-            if let Some(target) = self.outputs.first().cloned() {
-                let target_geo = Self::output_geometry(&target);
-                let ws_id = self.active_workspace_id(&target);
-                for w in orphaned {
-                    {
-                        let mut d = w.data();
-                        d.workspace = ws_id;
-                        d.loc = target_geo.loc + Point::from((40, 40));
-                    }
-                    if let Some(ws) = self.workspace_mut(ws_id) {
-                        ws.windows.push(w);
-                    }
-                }
-            }
         }
         self.workspaces_dirty = true;
     }

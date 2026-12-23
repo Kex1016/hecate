@@ -804,8 +804,8 @@ impl State {
         let Some(output) = wm.output_for_window(window) else {
             return rect;
         };
-        let area = Wm::usable_area(output, &self.hecate.config);
-        super::takeover::move_rect(rect, None, self.frame_extents().inside(area))
+        let room = super::takeover::room(output, &self.hecate.config);
+        super::takeover::move_rect(rect, None, room)
     }
 
     fn set_tiled_states(window: &Window, tiled: bool) {

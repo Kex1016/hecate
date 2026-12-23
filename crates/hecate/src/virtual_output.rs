@@ -158,9 +158,10 @@ pub struct Takeover {
 pub struct Home {
     /// The physical output it was on; None when it was on no output at all.
     pub output: Option<String>,
-    /// Where that output was. `loc` and `restore` are put back relative to where it is now,
-    /// so a monitor that was unplugged and placed elsewhere meanwhile keeps its windows.
-    pub origin: Point<i32, Logical>,
+    /// That output's area. `loc` and `restore` are put back relative to where it is now,
+    /// so a monitor that was unplugged and placed elsewhere meanwhile keeps its windows. When it
+    /// has another size now, they are kept in view.
+    pub area: Rectangle<i32, Logical>,
     pub loc: Point<i32, Logical>,
     pub restore: Option<Rectangle<i32, Logical>>,
     /// Maximized, fullscreen or snapped: its rect came from the output, not from the user.

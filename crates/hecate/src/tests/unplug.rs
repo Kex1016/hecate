@@ -13,6 +13,9 @@ use crate::wm::{WindowExt, Wm};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 
+/// Both workspace scopes.
+const SCOPES: [&str; 2] = ["", "[workspaces]\nscope = \"per_output\"\ncount = 4\n"];
+
 fn setup(toml: &str) -> (Fixture, ClientId, Output, Output) {
     let mut f = Fixture::with_toml(toml);
     let a = f.add_output("headless-1", (1920, 1080));
@@ -46,12 +49,29 @@ fn rect(w: &Window) -> Rectangle<i32, Logical> {
 fn is_on(f: &mut Fixture, w: &Window, o: &Output) {
     let (r, screen) = (rect(w), Wm::output_geometry(o));
     assert!(screen.contains_rect(r), "{r:?} is not on {screen:?}");
-    assert!(f.hecate().hecate.wm.workspace_of(w).is_some());
+    let wm = &f.hecate().hecate.wm;
+    let minimized = w.data().minimized;
+    let lists = wm.workspaces.iter().flat_map(|ws| {
+        let shown = ws.windows.iter().map(|w| (w, false));
+        shown
+            .chain(ws.minimized.iter().map(|w| (w, true)))
+            .map(|(w, min)| (w, min, ws.output.clone()))
+    });
+    let found: Vec<_> = lists
+        .filter(|(x, ..)| *x == w)
+        .map(|(_, min, on)| (min, on))
+        .collect();
+    let owner = (wm.scope == crate::config::WorkspaceScope::PerOutput).then(|| o.name());
+    assert_eq!(
+        found,
+        [(minimized, owner)],
+        "in one list of one workspace of that screen"
+    );
 }
 
 #[test]
 fn windows_go_to_the_screen_that_is_left() {
-    for toml in ["", "[workspaces]\nscope = \"per_output\"\ncount = 4"] {
+    for toml in SCOPES {
         for gone in [0, 1] {
             let (mut f, id, a, b) = setup(toml);
             let (gone, left) = if gone == 0 { (a, b) } else { (b, a) };
@@ -71,60 +91,64 @@ fn windows_go_to_the_screen_that_is_left() {
 /// A monitor that sleeps can look unplugged, so it gets its windows back.
 #[test]
 fn windows_go_home_when_their_screen_is_back() {
-    let (mut f, id, a, b) = setup("");
-    let left = window(&mut f, id, &b, (500, 200));
-    let moved = window(&mut f, id, &b, (600, 250));
-    let half = window(&mut f, id, &b, (700, 300));
-    f.hecate().snap_to_edge(&half, Edge::Right);
-    let before = [rect(&left), rect(&half)];
-    unplug(&mut f, &b);
-    is_on(&mut f, &half, &a);
-    assert!(rect(&half).size.h > 720, "fills its half of the other screen");
-    is_on(&mut f, &moved, &a);
-    moved.data().loc = (10, 10).into();
+    for toml in SCOPES {
+        let (mut f, id, a, b) = setup(toml);
+        let left = window(&mut f, id, &b, (500, 200));
+        let moved = window(&mut f, id, &b, (600, 250));
+        let half = window(&mut f, id, &b, (700, 300));
+        f.hecate().snap_to_edge(&half, Edge::Right);
+        let before = [rect(&left), rect(&half)];
+        unplug(&mut f, &b);
+        is_on(&mut f, &half, &a);
+        assert!(rect(&half).size.h > 720, "fills its half of the other screen");
+        is_on(&mut f, &moved, &a);
+        moved.data().loc = (10, 10).into();
 
-    let b = f.add_output("headless-2", (1280, 720));
-    f.dispatch();
-    assert_eq!([rect(&left), rect(&half)], before);
-    assert_eq!(moved.data().loc, (10, 10).into(), "moved since, so it stays");
-    f.hecate().unsnap(&half);
-    is_on(&mut f, &half, &b);
+        let b = f.add_output("headless-2", (1280, 720));
+        f.dispatch();
+        assert_eq!([rect(&left), rect(&half)], before);
+        assert_eq!(moved.data().loc, (10, 10).into(), "moved since, so it stays");
+        f.hecate().unsnap(&half);
+        is_on(&mut f, &half, &b);
+    }
 }
 
 /// Every screen goes, then they come back in the other order, or another one comes instead.
 #[test]
 fn windows_wait_while_there_is_no_screen() {
-    let (mut f, id, a, b) = setup("");
-    let on_a = window(&mut f, id, &a, (100, 100));
-    let on_b = window(&mut f, id, &b, (500, 200));
-    unplug(&mut f, &a);
-    is_on(&mut f, &on_a, &b);
-    unplug(&mut f, &b);
+    for toml in SCOPES {
+        let (mut f, id, a, b) = setup(toml);
+        let on_a = window(&mut f, id, &a, (100, 100));
+        let on_b = window(&mut f, id, &b, (500, 200));
+        unplug(&mut f, &a);
+        is_on(&mut f, &on_a, &b);
+        unplug(&mut f, &b);
 
-    let other = f.add_output("headless-3", (1024, 768));
-    f.dispatch();
-    is_on(&mut f, &on_a, &other);
-    is_on(&mut f, &on_b, &other);
-
-    for (name, w, at) in [
-        ("headless-2", &on_b, (500, 200)),
-        ("headless-1", &on_a, (100, 100)),
-    ] {
-        let o = f.add_output(
-            name,
-            if name == "headless-1" {
-                (1920, 1080)
-            } else {
-                (1280, 720)
-            },
-        );
+        let other = f.add_output("headless-3", (1024, 768));
         f.dispatch();
-        is_on(&mut f, w, &o);
-        assert_eq!(
-            rect(w).loc,
-            Wm::output_geometry(&o).loc + Point::from(at),
-            "{name}"
-        );
+        is_on(&mut f, &on_a, &other);
+        is_on(&mut f, &on_b, &other);
+
+        for (name, w, at) in [
+            ("headless-2", &on_b, (500, 200)),
+            ("headless-1", &on_a, (100, 100)),
+        ] {
+            let o = f.add_output(
+                name,
+                if name == "headless-1" {
+                    (1920, 1080)
+                } else {
+                    (1280, 720)
+                },
+            );
+            f.dispatch();
+            is_on(&mut f, w, &o);
+            assert_eq!(
+                rect(w).loc,
+                Wm::output_geometry(&o).loc + Point::from(at),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -169,4 +193,71 @@ fn a_virtual_screen_leaves_its_windows() {
     f.add_output("headless-3", (800, 600));
     f.dispatch();
     assert_eq!(rect(&w), at, "a new stream doesn't take it back");
+}
+
+/// Another monitor in the same port: home is there, but smaller.
+#[test]
+fn home_on_a_smaller_monitor_is_in_view() {
+    for toml in SCOPES {
+        for maximized in [false, true] {
+            let mut f = Fixture::with_toml(toml);
+            f.add_output("headless-1", (1920, 1080));
+            let big = f.add_output("headless-2", (3840, 2160));
+            let id = f.add_client();
+            let w = window(&mut f, id, &big, (2700, 1600));
+            if maximized {
+                f.hecate().set_maximized(&w, Maximized::Both);
+            }
+            unplug(&mut f, &big);
+            let small = f.add_output("headless-2", (1024, 768));
+            f.dispatch();
+            is_on(&mut f, &w, &small);
+            f.hecate().set_maximized(&w, Maximized::No);
+            is_on(&mut f, &w, &small);
+        }
+    }
+}
+
+/// What fills the screen fills the next one, and what is minimized stays so.
+#[test]
+fn fitted_and_minimized_windows_stay_what_they_are() {
+    for toml in SCOPES {
+        let (mut f, id, a, b) = setup(toml);
+        let full = window(&mut f, id, &a, (100, 100));
+        f.hecate().set_fullscreen(&full, true, None);
+        let max = window(&mut f, id, &a, (200, 100));
+        f.hecate().set_maximized(&max, Maximized::Both);
+        let minimized = window(&mut f, id, &a, (300, 100));
+        f.hecate().set_minimized(&minimized, true);
+        unplug(&mut f, &a);
+        for w in [&full, &max, &minimized] {
+            is_on(&mut f, w, &b);
+        }
+        assert_eq!(rect(&full), Wm::output_geometry(&b));
+        assert!(rect(&max).size.w > 1200);
+        f.hecate().set_minimized(&minimized, false);
+        is_on(&mut f, &minimized, &b);
+
+        let a = f.add_output("headless-1", (1920, 1080));
+        f.dispatch();
+        for w in [&full, &max, &minimized] {
+            is_on(&mut f, w, &a);
+        }
+        assert_eq!(rect(&full), Wm::output_geometry(&a));
+    }
+}
+
+/// The workspaces change sides while a monitor is away.
+#[test]
+fn a_new_workspace_scope_keeps_the_way_home() {
+    for (before, after) in [(0, 1), (1, 0)] {
+        let (mut f, id, _, b) = setup(SCOPES[before]);
+        let w = window(&mut f, id, &b, (500, 200));
+        unplug(&mut f, &b);
+        f.hecate().apply_config(toml::from_str(SCOPES[after]).unwrap());
+        f.dispatch();
+        let b = f.add_output("headless-2", (1280, 720));
+        f.dispatch();
+        is_on(&mut f, &w, &b);
+    }
 }
