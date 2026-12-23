@@ -819,12 +819,13 @@ impl Slot for State {
             now,
             keys: settings.zone == Zone::Page,
         };
-        let halves = row![
-            page.left().width(Length::FillPortion(1)),
-            page.right().width(Length::FillPortion(1)),
-        ]
-        .spacing(32)
-        .width(Length::Fill);
+        let halves = crate::panels::common::sides(
+            vec![
+                (page.left().width(Length::FillPortion(1)).into(), 1),
+                (page.right().width(Length::FillPortion(1)).into(), 1),
+            ],
+            32.,
+        );
         scroll(halves).height(Length::Fill).into()
     }
 }
@@ -884,14 +885,14 @@ impl<'a> View<'a> {
         let mut words = Column::new()
             .spacing(2)
             .width(Length::Fill)
-            .push(body(name).ink(if live { Ink::Text } else { Ink::Muted }));
+            .push(body(name).ink(if live { Ink::Text } else { Ink::Muted }).wrap());
         if !desc.is_empty() {
             words = words.push(caption(desc).ink(Ink::Muted).wrap().width(Length::Fill));
         }
         let controls = Row::with_children(controls)
             .spacing(10)
             .align_y(Alignment::Center);
-        deco(row![words, controls].spacing(12).align_y(Alignment::Center))
+        deco(crate::panels::common::label_row(words, controls, 12.))
             .width(Length::Fill)
             .padding([7., 8.])
             .under(move |r, b| {

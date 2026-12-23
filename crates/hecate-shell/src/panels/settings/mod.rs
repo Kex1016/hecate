@@ -75,6 +75,8 @@ pub const GREP_ID: &str = "settings-grep";
 /// No widget has this id, so focusing it takes the focus from whatever has it.
 const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
+/// The home page, where it scrolls (a small screen).
+pub const HOME_SCROLL: &str = "settings-home";
 pub const RAIL_SCROLL: &str = "settings-rail";
 
 /// Where the keys go.
@@ -168,6 +170,8 @@ pub struct Settings {
     pub home: bool,
     pub page: String,
     pub zone: Zone,
+    /// The width a page's columns get ([`view::page_width`]), for finding a row on it.
+    page_width: f32,
     /// The id of the row under the cursor, on the page.
     pub cursor: String,
     /// Which button of a row of buttons.
@@ -227,6 +231,7 @@ impl Settings {
             mapped: false,
             home: true,
             page: "general".into(),
+            page_width: f32::INFINITY,
             zone: Zone::Rail,
             cursor: String::new(),
             sub: 0,
@@ -282,6 +287,7 @@ impl Settings {
         }
         self.outputs = ctx.outputs.iter().cloned().collect();
         self.is_hecate = crate::ipc::compositor::socket().is_some();
+        self.page_width = view::page_width(ctx);
     }
 
     fn write_cfg(&mut self, key: &str, value: Value) {
@@ -989,6 +995,12 @@ impl Settings {
 
     fn ensure_visible(&self, id: &str) -> Task<Message> {
         let cols = self.columns();
+        // rows that stack or wrap are measured, not guessed
+        if haiiro_iced::access::scale() > 1.
+            || crate::panels::common::stacks(self.page_width, cols.len(), view::COLUMN_GAP)
+        {
+            return common::reveal(PAGE_SCROLL, view::PAGE_CURSOR);
+        }
         let width = (self.scroll.0.max(600.0) / cols.len().max(1) as f32 - 40.0).max(200.0);
         let Some((top, bottom)) = view::row_span(&cols, id, width) else {
             return Task::none();
@@ -1464,7 +1476,16 @@ impl Settings {
             if matches!(key.as_ref(), Key::Character("/")) {
                 return self.start_search("", ctx);
             }
-            return Task::none();
+            // a compact home is longer than the screen
+            let step = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => 96.,
+                Key::Named(Named::ArrowUp) => -96.,
+                _ => return Task::none(),
+            };
+            return iced::widget::operation::scroll_by(
+                iced::widget::Id::new(HOME_SCROLL),
+                iced::widget::scrollable::AbsoluteOffset { x: 0., y: step },
+            );
         }
         match self.zone {
             Zone::Search => {

@@ -6,10 +6,8 @@ use haiiro_iced::tokens::{CH, Role};
 use haiiro_iced::{
     Ink, InkButton, ListRow, Slider, caption, deco, draw, ink_block, press, scroll, spin, text,
 };
-use iced::advanced::widget::Id;
-use iced::advanced::widget::operation::{Operation, Outcome, Scrollable, scrollable::AbsoluteOffset};
 use iced::widget::{Column, Row as Line, Space, column, container, mouse_area, row};
-use iced::{Alignment, Element, Length, Padding, Rectangle, Vector};
+use iced::{Alignment, Element, Length, Padding, Rectangle};
 
 use super::art::{self, Art};
 use super::*;
@@ -50,11 +48,13 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings) -> El<'a> {
         head("the shell's own sounds", None, false),
         own(s, settings),
     ];
-    let cols = row![
-        left.width(Length::FillPortion(1)),
-        right.width(Length::FillPortion(1))
-    ]
-    .spacing(32.);
+    let cols = crate::panels::common::sides(
+        vec![
+            (left.width(Length::FillPortion(1)).into(), 1),
+            (right.width(Length::FillPortion(1)).into(), 1),
+        ],
+        32.,
+    );
     scroll(container(cols).padding(Padding {
         right: 10.,
         ..Padding::ZERO
@@ -746,94 +746,12 @@ fn own<'a>(s: &'a State, settings: &'a Settings) -> El<'a> {
 
 /// Scrolls the page until the row with the keys, and the list open under it, is in view.
 pub fn reveal() -> Task<Msg> {
-    iced::advanced::widget::operate(Reveal::default()).discard()
-}
-
-#[derive(Default)]
-struct Reveal {
-    /// The page's window and how far it is scrolled.
-    window: Option<(Rectangle, Vector)>,
-    row: Option<Rectangle>,
-    /// Second pass: where to scroll to.
-    to: Option<f32>,
-}
-
-/// The offset that shows `row` in `window`, scrolled by `now`; `None` when it shows already.
-/// `row` is where it would be unscrolled.
-fn offset(window: Rectangle, row: Rectangle, now: f32) -> Option<f32> {
-    let top = row.y - window.y;
-    let bottom = top + row.height;
-    if top < now || row.height > window.height {
-        Some(top.max(0.)).filter(|t| (t - now).abs() > 0.5)
-    } else if bottom > now + window.height {
-        Some(bottom - window.height)
-    } else {
-        None
-    }
-}
-
-impl Operation for Reveal {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
-
-    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        if id == Some(&Id::new(CURSOR)) {
-            self.row = Some(bounds);
-        }
-    }
-
-    fn scrollable(
-        &mut self,
-        id: Option<&Id>,
-        bounds: Rectangle,
-        _: Rectangle,
-        by: Vector,
-        state: &mut dyn Scrollable,
-    ) {
-        if id != Some(&Id::new(SCROLL)) {
-            return;
-        }
-        self.window = Some((bounds, by));
-        if let Some(y) = self.to {
-            state.scroll_to(AbsoluteOffset { x: None, y: Some(y) });
-        }
-    }
-
-    fn finish(&self) -> Outcome<()> {
-        match (self.to, self.window, self.row) {
-            (None, Some((window, by)), Some(row)) => match offset(window, row, by.y) {
-                Some(y) => Outcome::Chain(Box::new(Reveal {
-                    to: Some(y),
-                    ..Reveal::default()
-                })),
-                None => Outcome::None,
-            },
-            _ => Outcome::None,
-        }
-    }
+    crate::panels::common::reveal(SCROLL, CURSOR)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scrolls_only_as_far_as_needed() {
-        let at = |y: f32, height: f32| Rectangle {
-            x: 0.,
-            y,
-            width: 10.,
-            height,
-        };
-        let window = at(100., 200.);
-        assert_eq!(offset(window, at(120., 50.), 0.), None);
-        assert_eq!(offset(window, at(280., 50.), 0.), Some(30.));
-        assert_eq!(offset(window, at(100., 50.), 30.), Some(0.));
-        // taller than the page: its top
-        assert_eq!(offset(window, at(150., 500.), 0.), Some(50.));
-        assert_eq!(offset(window, at(150., 500.), 50.), None);
-    }
 
     #[test]
     fn a_long_name_is_cut() {

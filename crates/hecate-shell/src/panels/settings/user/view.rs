@@ -54,10 +54,13 @@ pub fn page<'a>(p: &'a State, s: &'a Settings) -> Element<'a, Msg> {
         .push(heading("where it shows", "", true))
         .push(shows(p, s))
         .width(Length::FillPortion(10));
-    haiiro_iced::scroll(row![left, right].spacing(36.).width(Length::Fill))
-        .id(PAGE_SCROLL)
-        .height(Length::Fill)
-        .into()
+    haiiro_iced::scroll(crate::panels::common::sides(
+        vec![(left.into(), 11), (right.into(), 10)],
+        36.,
+    ))
+    .id(PAGE_SCROLL)
+    .height(Length::Fill)
+    .into()
 }
 
 /// A picture in its two-pixel frame, or the pine ground there is without one.
