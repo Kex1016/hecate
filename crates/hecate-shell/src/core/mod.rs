@@ -937,6 +937,7 @@ impl Shell {
     }
 
     fn view(&self, id: Id) -> Element<'_, Message> {
+        haiiro_iced::gpu::drawing();
         if let Some(window) = self.lock_windows.get(&id) {
             let Some(i) = self.lock_owner else {
                 return iced::widget::Space::new().into();

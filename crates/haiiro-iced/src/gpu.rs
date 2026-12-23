@@ -7,9 +7,13 @@
 //! device. Only when all of that works on a real graphics card is OpenGL left out. In every other
 //! case nothing changes: a virtual machine draws with OpenGL, and a machine without either in
 //! software.
+//!
+//! The variable is only for iced to read, once, when it opens the first surface. [`drawing`] takes
+//! it out again there: a program started from this one makes its own choice.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::futures::FutureExt;
 use iced::wgpu::{self, rwh};
@@ -20,9 +24,12 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
 /// The variable wgpu's choice is read from.
 const BACKEND: &str = "WGPU_BACKEND";
 
+/// `$WGPU_BACKEND` is in the environment, and this program put it there.
+static OURS: AtomicBool = AtomicBool::new(false);
+
 /// Leave OpenGL out for this program when Vulkan works. Call it at the start of `main`, before
 /// there are other threads and before iced runs. A `$WGPU_BACKEND` that is set stands, and
-/// `$ICED_BACKEND` too when it asks for software drawing.
+/// `$ICED_BACKEND` too when it asks for software drawing. Every surface's view calls [`drawing`].
 pub fn prefer_vulkan() {
     if !undecided(|name| std::env::var(name).ok()) {
         return;
@@ -31,17 +38,36 @@ pub fn prefer_vulkan() {
     match tried {
         Ok(card) => {
             log::debug!("haiiro-iced: drawing with Vulkan on {card}");
-            // SAFETY: called before the program starts threads, and the driver's own ended with
-            // the device above.
-            unsafe { std::env::set_var(BACKEND, "vulkan") };
+            choose();
         }
         Err(why) => log::debug!("haiiro-iced: not choosing Vulkan by itself: {why}"),
     }
 }
 
-/// Whether nobody chose how to draw yet.
+fn choose() {
+    // SAFETY: called before the program starts threads, and the driver's own ended with the
+    // device in `try_vulkan`.
+    unsafe { std::env::set_var(BACKEND, "vulkan") };
+    OURS.store(true, Ordering::Release);
+}
+
+/// iced has its graphics card: it asks for the first view of a surface only then. From here on,
+/// what this program starts gets the environment as it was. Costs nothing when called again.
+pub fn drawing() {
+    if OURS.load(Ordering::Relaxed) && OURS.swap(false, Ordering::AcqRel) {
+        // SAFETY: Rust's own readers of the environment share a lock with this, `Command`
+        // included. C code (the graphics driver, PipeWire) reads it with `getenv`, which glibc
+        // makes safe against a removal in another thread since 2.41, and the variable's memory is never freed.
+        unsafe { std::env::remove_var(BACKEND) };
+    }
+}
+
+/// Whether nobody chose how to draw yet. A connection handed over in `$WAYLAND_SOCKET` works
+/// once, so a trial would take it from iced.
 fn undecided(var: impl Fn(&str) -> Option<String>) -> bool {
-    var(BACKEND).is_none() && var("ICED_BACKEND").is_none_or(|b| b.split(',').any(|b| b.trim() == "wgpu"))
+    var(BACKEND).is_none()
+        && var("WAYLAND_SOCKET").is_none()
+        && var("ICED_BACKEND").is_none_or(|b| b.split(',').any(|b| b.trim() == "wgpu"))
 }
 
 /// Whether leaving OpenGL out can't change which card draws. A software Vulkan (`llvmpipe`) comes
@@ -161,6 +187,29 @@ mod tests {
         assert!(!with(&[("ICED_BACKEND", "tiny-skia")]));
         assert!(!with(&[("WGPU_BACKEND", "gl")]));
         assert!(!with(&[("WGPU_BACKEND", "vulkan")]));
+        assert!(!with(&[("WAYLAND_SOCKET", "5")]));
+    }
+
+    /// The only test here that touches the real environment.
+    #[test]
+    fn started_programs_do_not_inherit_the_choice() {
+        let started = || {
+            let said = std::process::Command::new("printenv")
+                .arg(BACKEND)
+                .output()
+                .unwrap();
+            String::from_utf8(said.stdout).unwrap().trim().to_owned()
+        };
+        // Someone else's choice stays.
+        unsafe { std::env::set_var(BACKEND, "gl") };
+        drawing();
+        assert_eq!(started(), "gl");
+
+        choose();
+        assert_eq!(started(), "vulkan");
+        drawing();
+        assert_eq!(started(), "");
+        assert!(std::env::var_os(BACKEND).is_none());
     }
 
     /// A virtual machine's OpenGL card comes before a software Vulkan in wgpu's order.

@@ -124,6 +124,7 @@ where
         state: &'a Self::State,
         window: window::Id,
     ) -> Element<'a, Self::Message, Self::Theme, Self::Renderer> {
+        gpu::drawing();
         self.0.view(state, window).map(Message::App)
     }
 
