@@ -110,7 +110,7 @@ fn closing_the_panel_gives_the_ringing_window_its_corner_back() {
 /// from the rest.
 #[test]
 fn a_ringing_alarm_has_room_of_its_own_in_a_panel_that_scrolls() {
-    use crate::services::schedule::{Config, Ring, ringing_window};
+    use crate::services::schedule::{Config, engine::Ring, ringing_window};
     use haiiro_iced::iced::advanced::{layout::Limits, renderer::Headless, widget::Tree};
     use haiiro_iced::iced::{self, Size};
 

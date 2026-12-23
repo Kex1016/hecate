@@ -176,6 +176,9 @@ impl State {
         if self.overview_button(pos, crate::config::keys::BTN_LEFT, down) {
             return;
         }
+        if self.snap_pen(pos, down) {
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         match event.tip_state() {
             TabletToolTipState::Down => {

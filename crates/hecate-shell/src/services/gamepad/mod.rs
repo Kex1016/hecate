@@ -332,13 +332,11 @@ fn rules(config: &Config) -> Rules {
 
 /// Stops the pad thread and the activity stream when the service task ends.
 struct Guard {
-    stop: Arc<AtomicBool>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
         for t in &self.tasks {
             t.abort();
         }
@@ -662,7 +660,7 @@ impl Run {
         }
     }
 
-    fn command(&mut self, cmd: Command, to_pads: &std::sync::mpsc::Sender<pads::ToPads>) {
+    fn command(&mut self, cmd: Command) {
         match cmd {
             Command::TextField(on) => {
                 self.switch.set_text_field(on);
@@ -670,7 +668,10 @@ impl Run {
             }
             Command::Rumble { pad, ms } => {
                 if self.config.gamepad.rumble {
-                    let _ = to_pads.send(pads::ToPads::Rumble { pad, ms });
+                    let ms = u16::try_from(ms).unwrap_or(u16::MAX);
+                    for node in pads::rumble_nodes(&self.pads, pad) {
+                        pads::start_rumble(node.to_owned(), ms);
+                    }
                 }
             }
             Command::Recheck => {
@@ -725,13 +726,10 @@ impl Run {
 async fn run(mut io: Io<Gamepad>) {
     let config = io.config.borrow_and_update().clone();
     let (pad_tx, mut pad_rx) = mpsc::unbounded_channel();
-    let (to_pads, from_service) = std::sync::mpsc::channel();
     let (act_tx, mut act_rx) = mpsc::unbounded_channel();
-    let stop = Arc::new(AtomicBool::new(false));
-    pads::spawn(pad_tx, from_service, stop.clone());
+    pads::spawn(pad_tx);
     let activity = tokio::spawn(activity::stream(act_tx)).abort_handle();
     let mut guard = Guard {
-        stop,
         tasks: vec![activity],
     };
     let mut comp_events = Box::pin(compositor::events());
@@ -801,12 +799,10 @@ async fn run(mut io: Io<Gamepad>) {
                 r.publish(None, None, None);
             }
             _ = route_tick.tick(), if r.route.ticking() => r.route.tick(Instant::now()),
-            _ = tick.tick() => {
-                if !r.pads.is_empty() {
-                    r.recheck();
-                }
+            _ = tick.tick(), if !r.pads.is_empty() => {
+                r.recheck();
             }
-            Some(cmd) = commands.recv() => r.command(cmd, &to_pads),
+            Some(cmd) = commands.recv() => r.command(cmd),
             Ok(()) = config_rx.changed() => {
                 let c = config_rx.borrow_and_update().clone();
                 r.configured(c);

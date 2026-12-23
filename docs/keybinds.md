@@ -26,6 +26,7 @@ nearest stacking equivalent or dropped.
 | `Mod+Left/Down/Up/Right`     | `focus_direction <dir>` (stops at the output edge) | niri `focus-column-left` ... |
 | `Mod+J/K/L/M`                | `focus_direction <dir>`        | niri. **Dropped in the shell profile**, see conflicts |
 | `Mod+Ctrl+Left` / `Right`    | `snap_to_edge left/right`      | niri `move-column-*` → snap half (labwc `Super+Left`) |
+| `Mod+S`                      | `snap_picker` (the snap layouts, see below) | Windows' `Win+Z` |
 | `Mod+Ctrl+Up`                | `toggle_maximize`              | labwc `Super+Up` |
 | `Mod+Ctrl+Down`              | `unsnap` (restore size)        | labwc `Super+Down` |
 | `Mod+Shift+Left/Down/Up/Right` | `focus_output <dir>`         | niri `focus-monitor-*` |
@@ -164,6 +165,22 @@ click. See
 | left click / middle click    | focus a window / close it      |
 | drag onto the strip          | move the window to that workspace |
 
+## snap picker
+
+While the picker (`Mod+S`) is out it takes the keyboard and the pointer. A layer
+surface with the keyboard to itself, the lock and the overview close it. Binds
+with `allow_when_locked` (locking, volume, brightness, media) work meanwhile;
+other binds don't. See [config.md](config.md#snap-layouts).
+
+| key                          | does                           |
+| ---------------------------- | ------------------------------ |
+| `Left` / `Right`             | previous / next layout         |
+| `1` to `4`                   | put the window in that zone of the layout |
+| `Tab` / `Shift+Tab`          | next / previous zone           |
+| `Return`                     | put the window in the picked zone |
+| `Esc` / `Mod+S`              | close, the window stays where it is |
+| click or tap a zone / outside | put the window there / close   |
+
 ## Conflicts
 
 Between base (labwc + niri), the shell profile and your niri personal binds.
@@ -182,7 +199,7 @@ Resolution in the last column, **agreed in round 3**.
 | `Mod+A` | (niri overview, dropped) | launcher | | **shell** |
 | `Mod+N` | | right sidebar | notification history | **shell** (same intent) |
 | `Mod+V` | | clipboard | clipboard | **shell** (same intent) |
-| `Mod+S` | | Hyprland scratchpad | `hyprcap` screenshot | **personal**: map to `shell:regionScreenshot` (no scratchpad in hecate) |
+| `Mod+S` | snap picker | Hyprland scratchpad | `hyprcap` screenshot | **personal** still wins over the snap picker; `Mod+Shift+S` and `Print` take the same screenshot |
 | `Mod+B` | | left sidebar (alias) | browser | **personal** (drop the alias, `Mod+A` remains) |
 | `Mod+X` | | text editor | session menu | **personal**: `shell:sessionToggle` |
 | `Mod+T` | | terminal | file manager | **shell** (Tailscale, Ley's VPN page); a personal bind still wins |

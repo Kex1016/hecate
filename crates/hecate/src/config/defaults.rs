@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use super::action::MaybeAction;
 use super::{BindValue, MouseBind};
 
 pub const BASE_BINDS_TOML: &str = r#"
@@ -25,6 +26,7 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Ctrl+Right" = { snap_to_edge = "right" }
 "Mod+Ctrl+Up" = "toggle_maximize"
 "Mod+Ctrl+Down" = "unsnap"
+"Mod+S" = "snap_picker"
 
 "Mod+Shift+Left" = { focus_output = "left" }
 "Mod+Shift+Right" = { focus_output = "right" }
@@ -112,12 +114,16 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+BTN_MIDDLE" = { action = "move", context = "window" }
 "Mod+BTN_RIGHT" = { action = "resize", context = "window" }
 "BTN_LEFT" = { action = "resize", context = "border" }
+
+[gesture_binds]
+"swipe:4:up" = "toggle_overview"
 "#;
 
 #[derive(serde::Deserialize)]
 struct BaseBinds {
     binds: BTreeMap<String, BindValue>,
     mouse_binds: BTreeMap<String, MouseBind>,
+    gesture_binds: BTreeMap<String, MaybeAction>,
 }
 
 static BASE: LazyLock<BaseBinds> =
@@ -125,6 +131,10 @@ static BASE: LazyLock<BaseBinds> =
 
 pub fn base_binds() -> &'static BTreeMap<String, BindValue> {
     &BASE.binds
+}
+
+pub fn base_gesture_binds() -> &'static BTreeMap<String, MaybeAction> {
+    &BASE.gesture_binds
 }
 
 pub fn base_mouse_binds() -> &'static BTreeMap<String, MouseBind> {
@@ -141,6 +151,10 @@ mod tests {
         assert!(base_binds().len() > 50);
         for k in base_binds().keys().chain(base_mouse_binds().keys()) {
             k.parse::<KeyCombo>().unwrap_or_else(|e| panic!("{k}: {e}"));
+        }
+        for k in base_gesture_binds().keys() {
+            k.parse::<crate::config::gesture::Gesture>()
+                .unwrap_or_else(|e| panic!("{k}: {e}"));
         }
     }
 

@@ -6,6 +6,7 @@ pub mod accessibility;
 pub mod action;
 pub mod binds;
 pub mod defaults;
+pub mod gesture;
 pub mod keys;
 pub mod load;
 pub mod output_state;
@@ -17,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use accessibility::Accessibility;
+pub use action::MaybeAction;
 pub use binds::{Bind, BindValue, MouseBind};
 pub use load::{Loaded, load, load_file};
 
@@ -65,6 +67,10 @@ pub struct Config {
     /// module when `shell.enable = true`; leave it to that.
     pub shell_binds: BTreeMap<String, BindValue>,
     pub mouse_binds: BTreeMap<String, MouseBind>,
+    /// Touchpad gestures by `"swipe:<fingers>:<up|down|left|right>"` or
+    /// `"pinch:<fingers>:<in|out>"`, each with an action or `"none"`.
+    pub gesture_binds: BTreeMap<String, MaybeAction>,
+    pub hot_corners: HotCorners,
     pub window_rules: Vec<WindowRule>,
     pub layer_rules: Vec<LayerRule>,
     pub margins: Vec<Margin>,
@@ -105,6 +111,8 @@ impl Default for Config {
             binds: BTreeMap::new(),
             shell_binds: BTreeMap::new(),
             mouse_binds: BTreeMap::new(),
+            gesture_binds: BTreeMap::new(),
+            hot_corners: HotCorners::default(),
             window_rules: Vec::new(),
             layer_rules: Vec::new(),
             margins: Vec::new(),
@@ -763,14 +771,24 @@ impl Default for SnapRange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Snapping {
+    /// The snap layouts picker, at the top edge while a window is dragged and on `snap_picker`.
+    pub layouts: bool,
+    /// A window dropped at an edge takes that half of the screen, in a corner that quarter.
+    pub edges: bool,
+    /// Resizing a snapped window by an edge it shares resizes the windows on the other side too.
+    pub resize_together: bool,
     pub range: SnapRange,
     pub corner_range: i32,
+    /// A window dropped at the top edge is maximized; off, it takes the top half.
     pub top_maximize: bool,
 }
 
 impl Default for Snapping {
     fn default() -> Self {
         Snapping {
+            layouts: true,
+            edges: true,
+            resize_together: true,
             range: SnapRange::default(),
             corner_range: 50,
             top_maximize: true,
@@ -1177,6 +1195,8 @@ pub struct Gestures {
     pub workspace_swipe_distance: f64,
     /// Swipe right for the next workspace instead of left.
     pub workspace_swipe_invert: bool,
+    /// How far a swipe in `gesture_binds` goes before its action runs.
+    pub swipe_distance: f64,
 }
 
 impl Default for Gestures {
@@ -1185,8 +1205,20 @@ impl Default for Gestures {
             workspace_swipe_fingers: 3,
             workspace_swipe_distance: 200.,
             workspace_swipe_invert: false,
+            swipe_distance: 120.,
         }
     }
+}
+
+/// What happens when the pointer goes into a corner of the screen. All off by default. A corner
+/// where two screens meet does nothing: the pointer passes it on its way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct HotCorners {
+    pub top_left: MaybeAction,
+    pub top_right: MaybeAction,
+    pub bottom_left: MaybeAction,
+    pub bottom_right: MaybeAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
