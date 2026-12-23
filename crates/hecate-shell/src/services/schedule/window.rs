@@ -128,7 +128,10 @@ impl Panel for Target {
     }
 
     fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
-        if ctx.locked || face::face().panel || self.state.loud().next().is_none() {
+        // the quick panel shows the alarm itself, but a fullscreen window covers the panel and
+        // not this one
+        let in_the_panel = face::face().panel && !self.fullscreen;
+        if ctx.locked || in_the_panel || self.state.loud().next().is_none() {
             return Vec::new();
         }
         let bar = pp::bar_height(ctx) as i32;

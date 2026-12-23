@@ -52,11 +52,11 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
         Some(kind) => lists::view(q, kind, ctx),
         None => main(q, ctx),
     };
-    // the ringing window keeps out of the panel's way, so the panel shows it; the alarm tab
-    // has it already
-    let ringing = (q.tab != super::Tab::Timer || q.timer_mode != super::ALARM_MODE)
-        .then(|| q.alarms.ringing(&ctx.config, q.now_ms))
-        .flatten()
+    // the ringing window keeps out of the panel's way, so the panel shows it, at the top where
+    // it is seen on every tab however far that one scrolls
+    let ringing = q
+        .alarms
+        .ringing(&ctx.config, q.now_ms)
         .map(|w| w.map(Message::Alarm));
     let mut panel = Frame::new()
         .label("hecate: ~/quick")
@@ -613,13 +613,10 @@ fn timer_modes<'a>(q: &Quick) -> Element<'a, Message> {
 
 fn timer_tab<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     if q.timer_mode == super::ALARM_MODE {
-        return column![
-            timer_modes(q),
-            q.alarms.view(&ctx.config, q.now_ms).map(Message::Alarm),
-        ]
-        .spacing(12)
-        .height(Length::Fill)
-        .into();
+        return column![timer_modes(q), q.alarms.view(q.now_ms).map(Message::Alarm),]
+            .spacing(12)
+            .height(Length::Fill)
+            .into();
     }
     let t = &q.timers;
     let cfg = &ctx.config.time.pomodoro;
