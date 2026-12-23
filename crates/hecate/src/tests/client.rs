@@ -752,6 +752,26 @@ impl Client {
 }
 
 impl State {
+    /// Use up the freed object ids below `surface`'s, so the next object gets a higher one and
+    /// a disconnect destroys it after that surface.
+    pub fn use_ids_below(&mut self, surface: &WlSurface) {
+        while self.create_surface().id().protocol_id() < surface.id().protocol_id() {}
+    }
+
+    /// Swap the wl_keyboard for a new one with a higher object id than `surface`.
+    pub fn renew_keyboard_after(&mut self, surface: &WlSurface) {
+        self.use_ids_below(surface);
+        for (seat, data) in &mut self.seats {
+            if let Some(old) = data.keyboard.take() {
+                old.proxy.release();
+            }
+            data.keyboard = Some(Keyboard {
+                proxy: seat.get_keyboard(&self.qh, seat.clone()),
+                surface: None,
+            });
+        }
+    }
+
     pub fn create_surface(&mut self) -> WlSurface {
         let compositor = self.compositor.as_ref().unwrap();
         let surface = compositor.create_surface(&self.qh, ());
@@ -767,7 +787,11 @@ impl State {
 
     pub fn create_window(&mut self) -> &mut Window {
         let surface = self.create_surface();
+        self.create_window_on(surface)
+    }
 
+    /// Give an existing surface the toplevel role.
+    pub fn create_window_on(&mut self, surface: WlSurface) -> &mut Window {
         let xdg_wm_base = self.xdg_wm_base.as_ref().unwrap();
         let viewporter = self.viewporter.as_ref().unwrap();
 

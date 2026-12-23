@@ -133,12 +133,7 @@ impl State {
                         let client = smithay::reexports::wayland_server::Resource::client(root);
                         self.end_grabs(client.as_ref());
                     }
-                    let keyboard = self.hecate.seat.get_keyboard().unwrap();
-                    keyboard.set_focus(
-                        self,
-                        Some(root.clone()),
-                        smithay::utils::SERIAL_COUNTER.next_serial(),
-                    );
+                    self.set_keyboard_focus(Some(root.clone()), smithay::utils::SERIAL_COUNTER.next_serial());
                 }
             }
         }
