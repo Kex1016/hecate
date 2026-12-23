@@ -651,6 +651,20 @@ mod sheet_tests {
     }
 
     #[test]
+    fn a_search_goes_to_the_first_line_it_finds() {
+        let ctx = Ctx::new(Arc::new(Config::default()));
+        let mut k = open(&ctx);
+        let mut at = |q: &str| {
+            let _ = k.update(Message::Input(q.into()), &ctx);
+            super::super::view::first_match(&k)
+        };
+        assert_eq!(at(""), 0.);
+        assert_eq!(at("no such thing"), 0.);
+        assert_eq!(at("launcher"), 0., "the top of its column");
+        assert!(at("go to workspace") > 400., "under all of the windows group");
+    }
+
+    #[test]
     fn every_letter_can_start_a_search() {
         let ctx = Ctx::new(Arc::new(Config::default()));
         for c in 'a'..='z' {

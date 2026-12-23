@@ -10,7 +10,7 @@ use iced::{Alignment, Element, Length, Padding};
 
 use super::names::Group;
 use super::sheet::Line;
-use super::{FIELD, Find, Keys, Message, look};
+use super::{FIELD, Find, Keys, Message, SCROLL, look};
 use crate::core::panel::Ctx;
 use crate::core::surfaces::SurfaceKey;
 use crate::panels::common;
@@ -137,7 +137,11 @@ fn window<'a>(k: &'a Keys, width: f32, tallest: f32) -> Element<'a, Message> {
     let columns = Row::with_children(COLUMNS.map(|groups| sheet_column(k, groups, room)))
         .spacing(GUTTER)
         .width(Length::Fill);
-    frame = frame.push(haiiro_iced::list::scroll(columns).height(tall.min(tallest)));
+    frame = frame.push(
+        haiiro_iced::list::scroll(columns)
+            .id(SCROLL)
+            .height(tall.min(tallest)),
+    );
     frame
         .foot(hint("type", "filter"))
         .foot(hint("tab", "find by key"))
@@ -148,8 +152,8 @@ fn window<'a>(k: &'a Keys, width: f32, tallest: f32) -> Element<'a, Message> {
 }
 
 /// A group's heading, and the space above all but a column's first.
-const HEAD: f32 = 26.;
-const GAP: f32 = 14.;
+const HEAD: f32 = 32.;
+const GAP: f32 = 10.;
 
 fn column_height(k: &Keys, groups: &[Group]) -> f32 {
     let heights = groups
@@ -157,6 +161,29 @@ fn column_height(k: &Keys, groups: &[Group]) -> f32 {
         .filter_map(|g| k.sections.iter().find(|(s, _)| s == g))
         .map(|(_, lines)| HEAD + lines.len() as f32 * ROW);
     heights.reduce(|a, b| a + GAP + b).unwrap_or_default()
+}
+
+/// Where the topmost line that a search found is, with a little above it; the top when
+/// nothing is typed or found.
+pub fn first_match(k: &Keys) -> f32 {
+    if k.query.trim().is_empty() {
+        return 0.;
+    }
+    let in_column = |groups: &[Group]| {
+        let mut y = 0.;
+        for g in groups {
+            let Some((_, lines)) = k.sections.iter().find(|(s, _)| s == g) else {
+                continue;
+            };
+            if let Some(i) = lines.iter().position(|l| l.matches(&k.query)) {
+                return Some(y + HEAD + i as f32 * ROW);
+            }
+            y += HEAD + lines.len() as f32 * ROW + GAP;
+        }
+        None
+    };
+    let top = COLUMNS.iter().filter_map(|c| in_column(c)).reduce(f32::min);
+    (top.unwrap_or_default() - HEAD - ROW).max(0.)
 }
 
 fn sheet_column<'a>(k: &'a Keys, groups: &[Group], room: usize) -> Element<'a, Message> {
@@ -169,7 +196,7 @@ fn sheet_column<'a>(k: &'a Keys, groups: &[Group], room: usize) -> Element<'a, M
             Group::Spaces => "workspaces",
             g => g.word(),
         };
-        let head = column![haiiro_iced::label(word).ink(Ink::Subtle), hr()].spacing(4.);
+        let head = column![haiiro_iced::label(word).ink(Ink::Subtle), hr()];
         let mut group = column![container(head).height(HEAD)];
         for l in lines {
             group = group.push(line(l, &k.query, room));

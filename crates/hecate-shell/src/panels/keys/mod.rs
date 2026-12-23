@@ -19,6 +19,7 @@ use std::sync::Arc;
 use haiiro_iced::iced;
 use hecate_ipc::Chord;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::widget::{operation, scrollable::AbsoluteOffset};
 use iced::{Element, Subscription, Task, event};
 
 use self::binds::{Edits, Holder, Layers};
@@ -39,6 +40,10 @@ section! {
 }
 
 const FIELD: &str = "keys-field";
+const SCROLL: &str = "keys-scroll";
+/// How far an arrow and a page key scroll, on a screen too small for all of it.
+const STEP: f32 = 66.;
+const PAGE: f32 = 330.;
 
 /// Find by key: waiting, or what is on the keys (or why none came).
 type Find = Option<Result<(String, Vec<Holder>), String>>;
@@ -134,7 +139,8 @@ impl Keys {
     fn input(&mut self, text: String) -> Task<Message> {
         self.query = text;
         self.find = None;
-        Task::none()
+        // a match below the fold would light up unseen
+        scroll_to(view::first_match(self))
     }
 
     fn key(&mut self, key: Key, mods: Modifiers, captured: bool) -> Task<Message> {
@@ -153,6 +159,10 @@ impl Keys {
             }
             Key::Named(Named::Escape) => self.close(),
             Key::Named(Named::Tab) => self.find(),
+            Key::Named(Named::ArrowDown) => scroll_by(STEP),
+            Key::Named(Named::ArrowUp) => scroll_by(-STEP),
+            Key::Named(Named::PageDown) => scroll_by(PAGE),
+            Key::Named(Named::PageUp) => scroll_by(-PAGE),
             // the field missed its focus: it takes the key that slipped past it
             _ => match common::stray_text(&key, mods) {
                 Some(c) => {
@@ -186,6 +196,16 @@ impl Keys {
             .filter(|l| l.matches(&self.query))
             .count()
     }
+}
+
+fn scroll_to(y: f32) -> Task<Message> {
+    let to = AbsoluteOffset { x: 0., y };
+    operation::scroll_to(iced::widget::Id::new(SCROLL), to)
+}
+
+fn scroll_by(y: f32) -> Task<Message> {
+    let by = AbsoluteOffset { x: 0., y };
+    operation::scroll_by(iced::widget::Id::new(SCROLL), by)
 }
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
@@ -233,7 +253,7 @@ impl Panel for Keys {
                     On::Focused,
                     LayerSpec {
                         layer: Layer::Overlay,
-                        anchor: Anchor::Top.into(),
+                        anchor: Anchor::Top,
                         size: LayerSize::px(view::NOTE_SIZE.0, view::NOTE_SIZE.1),
                         exclusive_zone: Some(0),
                         margin: Some(Margin {

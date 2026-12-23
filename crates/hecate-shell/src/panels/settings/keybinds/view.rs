@@ -183,8 +183,8 @@ fn overruled(s: &State) -> Option<String> {
         return None;
     }
     Some(if over.len() == s.edits.len() {
-        "hecate doesn't use what is set here: its config.toml has to include keybinds.toml, \
-         and no later file may set the same keys"
+        "hecate doesn't use what is set here: keybinds.toml has a mistake in it, config.toml \
+         doesn't include it, or a later file sets the same keys"
             .to_owned()
     } else {
         format!(
