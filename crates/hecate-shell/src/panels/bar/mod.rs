@@ -600,14 +600,9 @@ impl Bar {
             let slots: Vec<Element<'a, Message>> = items
                 .iter()
                 .map(|item| {
-                    let icon: Option<Element<'a, Message>> =
-                        icons.get(&item.key, item.shown_icon()).map(|h| {
-                            image(h)
-                                .width(16)
-                                .height(16)
-                                .filter_method(image::FilterMethod::Nearest)
-                                .into()
-                        });
+                    let icon: Option<Element<'a, Message>> = icons
+                        .get(&item.key, item.shown_icon(), cfg.tray.monochrome_icons)
+                        .map(|(h, filter)| image(h).width(16).height(16).filter_method(filter).into());
                     self.segment(
                         output,
                         Seg::Tray(item.key.clone()),
@@ -769,30 +764,34 @@ impl Bar {
         match seg {
             Seg::Logo => {
                 let u = self.usage.unwrap_or_default();
-                let mut c = Column::new().spacing(10).push(progress(
+                let warn = &ctx.config.bar.resources;
+                let mut c = Column::new().spacing(10).push(resources::meter(
                     "cpu",
                     format!("{:.0}%", u.cpu * 100.),
-                    Job::Running(u.cpu as f32),
+                    u.cpu as f32,
+                    warn.cpu_warning_threshold,
                 ));
                 let frac = |a: u64, b: u64| if b > 0 { a as f32 / b as f32 } else { 0. };
-                c = c.push(progress(
+                c = c.push(resources::meter(
                     "ram",
                     format!(
                         "{} / {:.0} GiB",
                         resources::gib(u.mem_used),
                         u.mem_total as f64 / 1048576.
                     ),
-                    Job::Running(frac(u.mem_used, u.mem_total)),
+                    frac(u.mem_used, u.mem_total),
+                    warn.memory_warning_threshold,
                 ));
                 if u.swap_total > 1 {
-                    c = c.push(progress(
+                    c = c.push(resources::meter(
                         "swap",
                         format!(
                             "{} / {:.0} GiB",
                             resources::gib(u.swap_used),
                             u.swap_total as f64 / 1048576.
                         ),
-                        Job::Running(frac(u.swap_used, u.swap_total)),
+                        frac(u.swap_used, u.swap_total),
+                        warn.swap_warning_threshold,
                     ));
                 }
                 ("htop: ~".into(), Ink::Pine, c.into())

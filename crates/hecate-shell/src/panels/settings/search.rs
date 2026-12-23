@@ -125,6 +125,11 @@ pub fn entries_of(page: &Page) -> Vec<Entry> {
                 .map(|(sec, label, desc)| e(sec, label, desc, false))
                 .collect()
         }
+        Body::Slot(id) => id
+            .entries()
+            .iter()
+            .map(|(sec, label, desc)| e(sec, label, desc, false))
+            .collect(),
         Body::Calendars => vec![
             e("sync", "every", "", false),
             e(

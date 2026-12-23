@@ -1,5 +1,6 @@
 //! Tray icons as the QML bar draws them: 16px, dithered to text and muted because no app ships
-//! a haiiro icon. Icons named only by theme name (no pixmap) get the dithered placeholder.
+//! a haiiro icon, or in their own colours with `tray.monochromeIcons` off. Icons named only by
+//! theme name (no pixmap) get the dithered placeholder.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,27 +50,50 @@ pub fn pick(icon: &Icon) -> Option<&Pixmap> {
         .or_else(|| ok.max_by_key(|p| p.width))
 }
 
-/// Dithered icons by item, kept while the item's pixmap is the same buffer, so a redraw
-/// never uploads a new texture.
+/// The pixels the bar uploads for a pixmap: two inks, or the icon as the app drew it.
+pub fn pixels(p: &Pixmap, mono: bool) -> (u32, u32, Vec<u8>) {
+    let whole = (p.width as usize) * (p.height as usize) * 4;
+    if !mono && whole > 0 && p.rgba.len() >= whole {
+        return (p.width, p.height, p.rgba[..whole].to_vec());
+    }
+    let c = |i: haiiro_iced::Ink| {
+        let c = i.color().into_rgba8();
+        [c[0], c[1], c[2]]
+    };
+    let rgba = dither(p, c(haiiro_iced::Ink::Text), c(haiiro_iced::Ink::Muted));
+    (SIDE, SIDE, rgba)
+}
+
+/// Icons by item, kept while the item's pixmap is the same buffer and drawn the same way, so
+/// a redraw never uploads a new texture.
 #[derive(Default)]
-pub struct Icons(HashMap<String, (Arc<Vec<u8>>, image::Handle)>);
+pub struct Icons(HashMap<String, (Arc<Vec<u8>>, bool, image::Handle)>);
 
 impl Icons {
-    pub fn get(&mut self, key: &str, icon: &Icon) -> Option<image::Handle> {
+    /// The item's icon and how to scale it: dithered art keeps its pixels, colour is smoothed.
+    pub fn get(
+        &mut self,
+        key: &str,
+        icon: &Icon,
+        mono: bool,
+    ) -> Option<(image::Handle, image::FilterMethod)> {
         let p = pick(icon)?;
-        if let Some((buf, handle)) = self.0.get(key)
-            && Arc::ptr_eq(buf, &p.rgba)
-        {
-            return Some(handle.clone());
-        }
-        let c = |i: haiiro_iced::Ink| {
-            let c = i.color().into_rgba8();
-            [c[0], c[1], c[2]]
+        let filter = if mono {
+            image::FilterMethod::Nearest
+        } else {
+            image::FilterMethod::Linear
         };
-        let rgba = dither(p, c(haiiro_iced::Ink::Text), c(haiiro_iced::Ink::Muted));
-        let handle = image::Handle::from_rgba(SIDE, SIDE, rgba);
-        self.0.insert(key.to_owned(), (p.rgba.clone(), handle.clone()));
-        Some(handle)
+        if let Some((buf, was, handle)) = self.0.get(key)
+            && Arc::ptr_eq(buf, &p.rgba)
+            && *was == mono
+        {
+            return Some((handle.clone(), filter));
+        }
+        let (w, h, rgba) = pixels(p, mono);
+        let handle = image::Handle::from_rgba(w, h, rgba);
+        self.0
+            .insert(key.to_owned(), (p.rgba.clone(), mono, handle.clone()));
+        Some((handle, filter))
     }
 
     /// Forget items that left the tray.
@@ -99,6 +123,30 @@ mod tests {
         assert_eq!(&out[(8 * 4)..(8 * 4 + 4)], &[2, 2, 2, 255]);
         // bottom left: transparent
         assert_eq!(out[(8 * 16) * 4 + 3], 0);
+    }
+
+    #[test]
+    fn colour_keeps_the_pixels() {
+        let p = Pixmap {
+            width: 2,
+            height: 1,
+            rgba: Arc::new(vec![200, 10, 10, 255, 10, 200, 10, 128]),
+        };
+        assert_eq!(pixels(&p, false), (2, 1, p.rgba.to_vec()));
+        let (w, h, mono) = pixels(&p, true);
+        assert_eq!((w, h), (16, 16));
+        assert_ne!(&mono[0..3], &[200, 10, 10]);
+        // switching the row redraws the same pixmap
+        let icon = Icon {
+            pixmaps: vec![p],
+            ..Default::default()
+        };
+        let mut icons = Icons::default();
+        let (a, _) = icons.get("x", &icon, true).unwrap();
+        let (b, _) = icons.get("x", &icon, false).unwrap();
+        let (c, _) = icons.get("x", &icon, false).unwrap();
+        assert_ne!(a.id(), b.id());
+        assert_eq!(b.id(), c.id());
     }
 
     #[test]
