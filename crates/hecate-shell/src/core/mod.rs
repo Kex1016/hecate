@@ -85,6 +85,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         );
     }
     wayland_reachable()?;
+    haiiro_iced::gpu::prefer_vulkan();
     let fonts = haiiro_iced::fonts::load();
     if !fonts.missing.is_empty() {
         tracing::warn!("haiiro fonts missing: {}", fonts.missing.join(", "));

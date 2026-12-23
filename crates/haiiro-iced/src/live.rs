@@ -5,7 +5,7 @@ use iced::application::{ThemeFn, TitleFn};
 use iced::{Element, Subscription, Task, window};
 
 use crate::access::{self, Access};
-use crate::fonts;
+use crate::{fonts, gpu};
 
 /// An application on the kit. It takes iced's builder calls; [`App::run`] runs it.
 pub struct App<P: iced::Program>(iced::Application<P>);
@@ -13,6 +13,7 @@ pub struct App<P: iced::Program>(iced::Application<P>);
 /// Adds the haiiro fonts, the default face (IBM VGA at 16px), the theme and the accessibility
 /// settings to an iced application.
 pub fn app<P: iced::Program + 'static>(application: iced::Application<P>) -> App<P> {
+    gpu::prefer_vulkan();
     fonts::load();
     access::load();
     App(application.default_font(fonts::MONO))
