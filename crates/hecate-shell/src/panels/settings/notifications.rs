@@ -632,9 +632,7 @@ impl Slot for State {
             });
         }
         let hours = rules_of(settings).hours;
-        let next = hours
-            .next(now_ms())
-            .map(|t| format!("from {}", rules::clock(t)));
+        let next = hours.next(now_ms()).map(|t| format!("from {}", rules::clock(t)));
         Some(next.unwrap_or_default())
     }
 
