@@ -173,6 +173,7 @@ fn only_what_arrived_while_locked_and_was_not_cleared_is_missed() {
         progress: None,
         expires: None,
         live: false,
+        ..Default::default()
     };
     let list = [n(1, 50), n(2, 150), n(3, 200)];
     let mut s = State::default();

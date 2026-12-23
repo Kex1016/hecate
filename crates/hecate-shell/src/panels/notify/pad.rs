@@ -197,6 +197,7 @@ mod tests {
             expires: None,
             live: true,
             progress: None,
+            ..Default::default()
         }
     }
 

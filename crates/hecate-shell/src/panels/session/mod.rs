@@ -6,14 +6,16 @@
 //! an app asks the machine to stay awake. Sleeping goes through the lock's
 //! [`sleep::suspend`](crate::panels::lock::sleep::suspend), which locks first.
 
+use haiiro_iced::held;
 use haiiro_iced::iced;
 use haiiro_iced::text::seg;
 use haiiro_iced::tokens::LINE;
 use haiiro_iced::{Frame, Ink, InkButton, ListRow, Pixelate, PromptLine, TextInput, hint, hr, keycap};
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::{self, Key, key::Named, key::Physical};
 use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 
+use crate::core::arm::Arm;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
@@ -93,7 +95,9 @@ pub const ITEMS: &[Item] = &[
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Key(Key, keyboard::Modifiers, bool),
+    /// A key, which physical key it was, whether it repeats, whether a widget took it already.
+    Key(Key, Physical, bool, bool),
+    KeyUp(Physical),
     Hover(usize),
     Choose(usize),
     Confirm,
@@ -144,6 +148,8 @@ pub struct Session {
     pub querying: Option<Choice>,
     /// Crossroads told the apps the session is ending: `EndSession` or `CancelEnd` is owed.
     queried: bool,
+    /// The keys and buttons that say yes: not at once after the question, and not a held Enter.
+    arm: Arm,
     pub boot: Boot,
     boot_mapped: bool,
     pub pad: kit::Pad,
@@ -164,6 +170,7 @@ impl Session {
         self.mapped = true;
         self.current = 0;
         self.pending = None;
+        self.arm = Arm::default();
         self.boot = Boot::default();
         self.package_manager = false;
         self.download = false;
@@ -210,6 +217,7 @@ impl Session {
         if self.asks(choice) {
             self.pending = Some(choice);
             self.last_pending = Some(choice);
+            self.arm.start();
             return kit::focus_first(Message::PadEvent);
         }
         self.go(choice, ctx)
@@ -283,7 +291,15 @@ impl Session {
         self.cancel_end();
     }
 
-    fn key(&mut self, key: Key, captured: bool, ctx: &Ctx) -> Task<Message> {
+    fn key(
+        &mut self,
+        key: Key,
+        physical: &Physical,
+        repeat: bool,
+        captured: bool,
+        ctx: &Ctx,
+    ) -> Task<Message> {
+        let answers = self.arm.press(physical, repeat);
         if !self.open {
             return Task::none();
         }
@@ -299,7 +315,7 @@ impl Session {
         }
         if self.pending.is_some() {
             return match key.as_ref() {
-                Key::Character("y") | Key::Named(Named::Enter) => self.confirm(ctx),
+                Key::Character("y") | Key::Named(Named::Enter) if answers => self.confirm(ctx),
                 Key::Character("n") | Key::Named(Named::Escape) => {
                     self.refuse();
                     Task::none()
@@ -308,6 +324,11 @@ impl Session {
             };
         }
         let n = ITEMS.len();
+        // told to the kit as well: windows opens a password field, and a held `w` would type there
+        let choose = |s: &mut Self, i| match held::fresh(physical, repeat) {
+            true => s.choose(i, ctx),
+            false => Task::none(),
+        };
         match key.as_ref() {
             Key::Named(Named::Escape) => self.set_open(false),
             Key::Named(Named::ArrowDown) | Key::Character("j") => {
@@ -322,9 +343,9 @@ impl Session {
                 self.current = (self.current + 1) % n;
                 Task::none()
             }
-            Key::Named(Named::Enter) => self.choose(self.current, ctx),
+            Key::Named(Named::Enter) => choose(self, self.current),
             Key::Character(c) => match ITEMS.iter().position(|i| i.key == c.to_lowercase()) {
-                Some(hit) => self.choose(hit, ctx),
+                Some(hit) => choose(self, hit),
                 None => Task::none(),
             },
             _ => Task::none(),
@@ -473,8 +494,19 @@ fn expand_home(path: &str) -> String {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            physical_key,
+            repeat,
+            status == event::Status::Captured,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -513,12 +545,18 @@ impl Panel for Session {
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
-            Message::Key(key, _, captured) => self.key(key, captured, ctx),
+            Message::Key(key, physical, repeat, captured) => self.key(key, &physical, repeat, captured, ctx),
+            Message::KeyUp(physical) => {
+                self.arm.release(&physical);
+                held::released(&physical);
+                Task::none()
+            }
             Message::Hover(i) => {
                 self.current = i;
                 Task::none()
             }
             Message::Choose(i) => self.choose(i, ctx),
+            Message::Confirm if !self.arm.may_click() => Task::none(),
             Message::Confirm => self.confirm(ctx),
             Message::Refuse => {
                 self.refuse();
@@ -933,10 +971,61 @@ fn pad_view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use iced::keyboard::key::Code;
     use std::sync::Arc;
 
     fn ctx() -> Ctx {
         Ctx::new(Arc::new(Config::default()))
+    }
+
+    const ENTER: Physical = Physical::Code(Code::Enter);
+
+    /// A key pressed for the first time, each on a place of its own.
+    fn tap(key: Key) -> Message {
+        Message::Key(
+            key.clone(),
+            crate::panels::lock::view::physical(&key),
+            false,
+            false,
+        )
+    }
+
+    /// Enter held since `choose`: the toolkit's repeats look like new presses.
+    #[test]
+    fn a_held_enter_does_not_answer_the_warning() {
+        let ctx = ctx();
+        let enter = || Message::Key(Key::Named(Named::Enter), ENTER, false, false);
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(true, false), &ctx);
+        s.current = ITEMS.iter().position(|i| i.choice == Choice::Sleep).unwrap();
+        let _ = s.update(Message::Blockers(Some(vec![zen(blockers::SUSPEND)])), &ctx);
+        let _ = s.update(enter(), &ctx);
+        assert_eq!(s.pending, Some(Choice::Sleep));
+        s.arm.backdate();
+        let _ = s.update(enter(), &ctx);
+        assert_eq!(s.pending, Some(Choice::Sleep), "the same press, still held");
+        let _ = s.update(Message::Confirm, &ctx);
+        assert_eq!(s.pending, Some(Choice::Sleep), "nor through the focused button");
+        let _ = s.update(Message::KeyUp(ENTER), &ctx);
+        assert!(s.arm.press(&ENTER, false), "a new press answers");
+    }
+
+    /// The question can come seconds after the choice, under an impatient second press.
+    #[test]
+    fn the_warning_takes_no_answer_at_once() {
+        let ctx = ctx();
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(true, false), &ctx);
+        let _ = s.update(tap(Key::Character("r".into())), &ctx);
+        let _ = s.update(tap(Key::Character("y".into())), &ctx);
+        assert_eq!(s.pending, Some(Choice::Reboot));
+        let _ = s.update(Message::Confirm, &ctx);
+        assert_eq!(s.pending, Some(Choice::Reboot));
+        // no always works
+        let _ = s.update(tap(Key::Character("n".into())), &ctx);
+        assert_eq!(s.pending, None);
     }
 
     #[test]
@@ -952,20 +1041,11 @@ mod tests {
         let mut s = Session::default();
         let _ = s.set_open(true);
         assert!(s.open && s.mapped);
-        let _ = s.update(
-            Message::Key(Key::Named(Named::ArrowUp), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Named(Named::ArrowUp)), &ctx());
         assert_eq!(s.current, ITEMS.len() - 1);
-        let _ = s.update(
-            Message::Key(Key::Character("j".into()), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Character("j".into())), &ctx());
         assert_eq!(s.current, 0);
-        let _ = s.update(
-            Message::Key(Key::Named(Named::Escape), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Named(Named::Escape)), &ctx());
         assert!(!s.open && s.mapped);
         let _ = s.update(Message::Closed, &ctx());
         assert!(s.surfaces(&ctx()).is_empty());
@@ -988,17 +1068,11 @@ mod tests {
         let _ = s.update(Message::Blockers(Some(vec![zen(blockers::SUSPEND)])), &ctx);
         assert!(s.crossroads);
         // log out: Crossroads asks the apps first, nothing is done yet
-        let _ = s.update(
-            Message::Key(Key::Character("o".into()), Default::default(), false),
-            &ctx,
-        );
+        let _ = s.update(tap(Key::Character("o".into())), &ctx);
         assert_eq!(s.querying, Some(Choice::Logout));
         assert_eq!(s.pending, None);
         // a second press while it asks does nothing
-        let _ = s.update(
-            Message::Key(Key::Character("r".into()), Default::default(), false),
-            &ctx,
-        );
+        let _ = s.update(tap(Key::Character("r".into())), &ctx);
         assert_eq!(s.querying, Some(Choice::Logout));
         let _ = s.update(
             Message::Queried(Choice::Logout, vec![zen(blockers::LOGOUT)]),
@@ -1021,27 +1095,18 @@ mod tests {
         assert!(s.open);
 
         // sleeping: only the apps that asked the machine to stay awake count
-        let _ = s.update(
-            Message::Key(Key::Character("s".into()), Default::default(), false),
-            &ctx,
-        );
+        let _ = s.update(tap(Key::Character("s".into())), &ctx);
         assert_eq!(s.pending, Some(Choice::Sleep));
         assert_eq!(s.querying, None, "sleeping doesn't end the session");
         assert_eq!(
             s.blocking(Choice::Sleep)[0].words(true),
             "Zen asks the machine to stay awake: Download in progress"
         );
-        let _ = s.update(
-            Message::Key(Key::Character("n".into()), Default::default(), false),
-            &ctx,
-        );
+        let _ = s.update(tap(Key::Character("n".into())), &ctx);
         assert!(s.blocking(Choice::Lock).is_empty(), "locking never asks");
 
         // cancelled while asking: the late answer is dropped
-        let _ = s.update(
-            Message::Key(Key::Character("p".into()), Default::default(), false),
-            &ctx,
-        );
+        let _ = s.update(tap(Key::Character("p".into())), &ctx);
         assert_eq!(s.querying, Some(Choice::Shutdown));
         let _ = s.update(Message::Close, &ctx);
         let _ = s.update(Message::Queried(Choice::Shutdown, vec![]), &ctx);
@@ -1055,16 +1120,10 @@ mod tests {
         let _ = s.set_open(true);
         let _ = s.update(Message::Warnings(true, false), &ctx());
         // `r` reboots: asked first
-        let _ = s.update(
-            Message::Key(Key::Character("r".into()), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Character("r".into())), &ctx());
         assert_eq!(s.pending, Some(Choice::Reboot));
         assert!(s.open);
-        let _ = s.update(
-            Message::Key(Key::Character("n".into()), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Character("n".into())), &ctx());
         assert_eq!(s.pending, None);
         assert!(s.open);
     }
@@ -1073,16 +1132,14 @@ mod tests {
     fn boot_windows_opens_its_dialog() {
         let mut s = Session::default();
         let _ = s.set_open(true);
-        let _ = s.update(
-            Message::Key(Key::Character("w".into()), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Character("w".into())), &ctx());
         assert!(s.boot.open);
+        let w = crate::panels::lock::view::physical(&Key::Character("w".into()));
+        assert!(!held::fresh(&w, false), "held on, it doesn't type in the field");
+        let _ = s.update(Message::KeyUp(w), &ctx());
+        assert!(held::fresh(&w, false), "let go, it types");
         // keys go to the field, Esc cancels the dialog only
-        let _ = s.update(
-            Message::Key(Key::Named(Named::Escape), Default::default(), false),
-            &ctx(),
-        );
+        let _ = s.update(tap(Key::Named(Named::Escape)), &ctx());
         assert!(!s.boot.open && s.open);
     }
 

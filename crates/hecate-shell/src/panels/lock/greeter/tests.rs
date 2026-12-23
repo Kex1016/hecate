@@ -126,6 +126,7 @@ impl Rig {
     /// A key pressed and let go.
     fn key(&mut self, key: Key, text: Option<&str>, modifiers: Modifiers) {
         let press = view::KeyPress {
+            physical: view::physical(&key),
             key: key.clone(),
             text: text.map(Into::into),
             modifiers,
@@ -136,7 +137,7 @@ impl Rig {
             .update(Message::View(LockMessage::Key(press)), &self.ctx);
         let _ = self
             .greeter
-            .update(Message::View(LockMessage::KeyUp(key)), &self.ctx);
+            .update(Message::View(LockMessage::KeyUp(view::physical(&key))), &self.ctx);
     }
 
     fn type_word(&mut self, word: &str) {
@@ -281,6 +282,7 @@ fn a_held_tab_or_enter_acts_once() {
     let mut r = Rig::new(false);
     let held = |r: &mut Rig, key: Key| {
         let press = view::KeyPress {
+            physical: view::physical(&key),
             key,
             text: None,
             modifiers: Modifiers::empty(),
@@ -296,10 +298,16 @@ fn a_held_tab_or_enter_acts_once() {
     assert_eq!(r.sup.expect(), json!({ "type": "select", "user": "guest" }));
     held(&mut r, Key::Named(Named::Enter));
     r.sup.quiet();
+    let up = |r: &mut Rig| {
+        let up = LockMessage::KeyUp(view::physical(&Key::Named(Named::Tab)));
+        let _ = r.greeter.update(Message::View(up), &r.ctx);
+    };
+    up(&mut r);
     // iced_exwlshell's own repeats say `repeat: false`: a press with no release in between is
     // one all the same.
     let press = |r: &mut Rig| {
         let p = view::KeyPress {
+            physical: view::physical(&Key::Named(Named::Tab)),
             key: Key::Named(Named::Tab),
             text: None,
             modifiers: Modifiers::empty(),
@@ -312,9 +320,7 @@ fn a_held_tab_or_enter_acts_once() {
     press(&mut r);
     assert_eq!(r.greeter.user, "cakes", "one step for a press and its repeats");
     let _ = r.sup.expect();
-    let _ = r
-        .greeter
-        .update(Message::View(LockMessage::KeyUp(Key::Named(Named::Tab))), &r.ctx);
+    up(&mut r);
     press(&mut r);
     assert_eq!(
         r.greeter.user, "guest",
@@ -327,6 +333,7 @@ fn a_held_letter_types_once_and_backspace_repeats() {
     let mut r = Rig::new(false);
     let down = |r: &mut Rig, key: Key, text: Option<&str>| {
         let p = view::KeyPress {
+            physical: view::physical(&key),
             key,
             text: text.map(Into::into),
             modifiers: Modifiers::empty(),
@@ -335,7 +342,9 @@ fn a_held_letter_types_once_and_backspace_repeats() {
         let _ = r.greeter.update(Message::View(LockMessage::Key(p)), &r.ctx);
     };
     let up = |r: &mut Rig, key: Key| {
-        let _ = r.greeter.update(Message::View(LockMessage::KeyUp(key)), &r.ctx);
+        let _ = r
+            .greeter
+            .update(Message::View(LockMessage::KeyUp(view::physical(&key))), &r.ctx);
     };
     let h = || Key::Character("h".into());
     // A tap whose release comes after the client's repeat timer fired: one letter.
