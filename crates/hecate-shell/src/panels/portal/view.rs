@@ -359,7 +359,7 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts) -> Parts<'a> {
             .on_press(Message::Row(i));
         let line: Element<'a, Message> = if here {
             haiiro_iced::deco(line)
-                .under(|rd, b| haiiro_iced::draw::rect(rd, b, Ink::Surface.color()))
+                .under(|rd, b| haiiro_iced::draw::rect(rd, b, Ink::Overlay.color()))
                 .into()
         } else {
             line.into()
