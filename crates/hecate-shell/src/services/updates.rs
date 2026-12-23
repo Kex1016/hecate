@@ -205,6 +205,8 @@ async fn serve<M: Machine>(mut io: Io<Updates>, machine: M) {
                 count.is_some()
             }
         };
+        // read again: the interval may have changed during the waits above
+        let config = io.config.borrow_and_update().clone();
         let every = Duration::from_secs(config.updates.check_interval.max(1) as u64 * 60);
         failures = if ok { 0 } else { failures.saturating_add(1) };
         let pause = if ok { every } else { retry_after(failures, every) };
@@ -426,6 +428,22 @@ mod tests {
         // 15 s, then 30 s and 60 s after the failures, then the usual two hours
         secs(15 + 30 + 60 + 7200 + 5).await;
         assert_eq!(fake.checks(), [15, 45, 105, 7305]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interval_set_while_waiting_counts_for_the_next_check() {
+        let fake = Fake::new();
+        fake.down.store(true, Ordering::SeqCst);
+        let running = start(fake.clone());
+        secs(20).await;
+        let mut changed = Config::default();
+        changed.updates.check_interval = 10;
+        running.config.send(Arc::new(changed)).unwrap();
+        secs(1).await;
+        fake.down.store(false, Ordering::SeqCst);
+        fake.up.notify_one();
+        secs(605).await;
+        assert_eq!(fake.checks(), [21, 621]);
     }
 
     #[test]
