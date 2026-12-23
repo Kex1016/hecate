@@ -6,7 +6,9 @@
 //! window id, so a reboot or a renamed connector still restores:
 //!
 //! - an output by make, model and serial (by make, model and connector when it has no serial);
-//! - a window by app id and title (or the only window of that app, when the title changed).
+//! - a window by app id and title. When the title changed, what the app shows may have too (a
+//!   terminal in another folder, a browser on another page), so it is never restored: the picker
+//!   opens with the app's window selected, if it has only one ([`Missing::guess`]).
 //!
 //! Tokens for `persist_mode` 2 live in `$XDG_STATE_HOME/hecate-crossroads/restore.json`
 //! (0600); `persist_mode` 1 ones only in memory, for as long as Crossroads runs. A token is
@@ -123,17 +125,65 @@ pub struct Entry {
     pub persist_mode: u32,
 }
 
-/// Find every remembered source among what is there now. `Err` names the first one that is
-/// gone.
+/// A remembered choice that isn't all there any more, so the person is asked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// The first source that is gone.
+    pub gone: Remembered,
+    /// What to preselect in the picker: the sources still there, and for a window whose title
+    /// changed the only window its app has. Never shared without asking.
+    pub guess: Vec<Found>,
+}
+
+/// Find every remembered source among what is there now, or say what is missing.
 pub fn resolve(
     sources: &[Remembered],
     outputs: &BTreeMap<String, Output>,
     windows: &[Window],
-) -> Result<Vec<Found>, Remembered> {
-    sources
+) -> Result<Vec<Found>, Missing> {
+    // Each thing once: two remembered windows with the same title need two windows.
+    let mut taken: Vec<Found> = Vec::new();
+    let mut take = |f: Option<Found>| {
+        let f = f.filter(|f| !taken.contains(f))?;
+        taken.push(f.clone());
+        Some(f)
+    };
+    let mut free = windows.to_vec();
+    let found: Vec<Option<Found>> = sources
         .iter()
-        .map(|r| find(r, outputs, windows).ok_or_else(|| r.clone()))
-        .collect()
+        .map(|r| {
+            let f = take(find(r, outputs, &free));
+            if let Some(Found::Window(id)) = &f {
+                free.retain(|w| w.id != *id);
+            }
+            f
+        })
+        .collect();
+    match found.iter().position(Option::is_none) {
+        None => Ok(found.into_iter().flatten().collect()),
+        Some(i) => Err(Missing {
+            gone: sources[i].clone(),
+            guess: sources
+                .iter()
+                .zip(found)
+                .filter_map(|(r, f)| f.or_else(|| take(guess(r, windows))))
+                .collect(),
+        }),
+    }
+}
+
+/// The only window of a remembered window's app.
+fn guess(r: &Remembered, windows: &[Window]) -> Option<Found> {
+    let Remembered::Window { app_id, .. } = r else {
+        return None;
+    };
+    let mut of_app = windows
+        .iter()
+        .filter(|w| !app_id.is_empty() && w.app_id.as_deref() == Some(app_id));
+    match (of_app.next(), of_app.next()) {
+        (Some(only), None) => Some(Found::Window(only.id)),
+        _ => None,
+    }
 }
 
 fn find(r: &Remembered, outputs: &BTreeMap<String, Output>, windows: &[Window]) -> Option<Found> {
@@ -161,22 +211,13 @@ fn find(r: &Remembered, outputs: &BTreeMap<String, Output>, windows: &[Window]) 
             };
             found.map(|o| Found::Output(o.name.clone()))
         }
-        Remembered::Window { app_id, title } => {
-            let of_app: Vec<&Window> = windows
-                .iter()
-                .filter(|w| w.app_id.as_deref().unwrap_or_default() == app_id)
-                .collect();
-            let exact = of_app
-                .iter()
-                .find(|w| w.title.as_deref().unwrap_or_default() == title);
-            match (exact, of_app.as_slice()) {
-                (Some(w), _) => Some(Found::Window(w.id)),
-                // Titles change (a terminal's follows its directory): the only window of the
-                // app is still the one, but never a guess among several.
-                (None, [only]) if !app_id.is_empty() => Some(Found::Window(only.id)),
-                _ => None,
-            }
-        }
+        Remembered::Window { app_id, title } => windows
+            .iter()
+            .find(|w| {
+                w.app_id.as_deref().unwrap_or_default() == app_id
+                    && w.title.as_deref().unwrap_or_default() == title
+            })
+            .map(|w| Found::Window(w.id)),
     }
 }
 
@@ -457,7 +498,13 @@ mod tests {
             Ok(vec![Found::Output("DP-3".into())])
         );
         let gone = outputs(vec![output("DP-1", "U2720Q", Some("XYZ"))]);
-        assert_eq!(resolve(std::slice::from_ref(&r), &gone, &[]), Err(r));
+        assert_eq!(
+            resolve(std::slice::from_ref(&r), &gone, &[]),
+            Err(Missing {
+                gone: r,
+                guess: vec![]
+            })
+        );
         // No serials: the connector tells identical monitors apart.
         let r = Remembered::of_output(&output("HDMI-A-1", "P2419", None));
         let twins = outputs(vec![
@@ -478,15 +525,58 @@ mod tests {
             resolve(std::slice::from_ref(&r), &BTreeMap::new(), &ws),
             Ok(vec![Found::Window(3)])
         );
-        // The title moved on, but it is the only kitty.
+        // The title moved on: never without asking, but it is the only kitty, so the picker
+        // may point at it.
         let ws = [window(5, "kitty", "~"), window(4, "zen", "github")];
         assert_eq!(
             resolve(std::slice::from_ref(&r), &BTreeMap::new(), &ws),
-            Ok(vec![Found::Window(5)])
+            Err(Missing {
+                gone: r.clone(),
+                guess: vec![Found::Window(5)]
+            })
         );
-        // Two kitties, neither with the title: ask.
+        // Two kitties, neither with the title: no guess either.
         let ws = [window(5, "kitty", "~"), window(6, "kitty", "/tmp")];
-        assert!(resolve(&[r], &BTreeMap::new(), &ws).is_err());
+        assert_eq!(
+            resolve(std::slice::from_ref(&r), &BTreeMap::new(), &ws),
+            Err(Missing {
+                gone: r.clone(),
+                guess: vec![]
+            })
+        );
+        // Several sources, one gone: the others are preselected.
+        let other = Remembered::of_window(&window(9, "zen", "github"));
+        let ws = [window(4, "zen", "github")];
+        assert_eq!(
+            resolve(&[r.clone(), other], &BTreeMap::new(), &ws),
+            Err(Missing {
+                gone: r,
+                guess: vec![Found::Window(4)]
+            })
+        );
+        // Two of the same app: one window that is left is guessed once ...
+        let kitty = |t: &str| Remembered::of_window(&window(0, "kitty", t));
+        let (a, b) = (kitty("a"), kitty("b"));
+        let ws = [window(7, "kitty", "c")];
+        assert_eq!(
+            resolve(&[a.clone(), b.clone()], &BTreeMap::new(), &ws)
+                .unwrap_err()
+                .guess,
+            [Found::Window(7)]
+        );
+        // ... also when it is one of the two, whichever comes first ...
+        let ws = [window(7, "kitty", "b")];
+        let found = resolve(&[a.clone(), b], &BTreeMap::new(), &ws).unwrap_err();
+        assert_eq!((found.gone, found.guess), (a.clone(), vec![Found::Window(7)]));
+        // ... and two with one title need two windows.
+        let twice = [a.clone(), a];
+        let ws = [window(7, "kitty", "a")];
+        assert!(resolve(&twice, &BTreeMap::new(), &ws).is_err());
+        let ws = [window(7, "kitty", "a"), window(8, "kitty", "a")];
+        assert_eq!(
+            resolve(&twice, &BTreeMap::new(), &ws),
+            Ok(vec![Found::Window(7), Found::Window(8)])
+        );
     }
 
     #[test]

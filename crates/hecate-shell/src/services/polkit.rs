@@ -24,9 +24,11 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, oneshot};
 use zbus::interface;
 use zbus::zvariant::{OwnedValue, Value};
+use zeroize::Zeroizing;
 
 use super::hub::{Backoff, Io, Service, Status};
 use super::login;
+use crate::panels::lock::secret::Secret;
 
 pub const PATH: &str = "/org/hecate/PolkitAgent";
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
@@ -90,7 +92,7 @@ pub struct State {
 
 pub enum Command {
     /// Answer the prompt.
-    Submit(String),
+    Submit(Secret),
     /// Give up on the request (polkit answers the app with "cancelled").
     Cancel,
     /// Authenticate as another of the listed users.
@@ -220,7 +222,7 @@ const BROKEN_LIMIT: u32 = 3;
 
 struct Helper {
     serial: u64,
-    answers: mpsc::UnboundedSender<String>,
+    answers: mpsc::UnboundedSender<Secret>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -444,7 +446,7 @@ async fn converse(
     cookie: &str,
     serial: u64,
     lines: &mpsc::UnboundedSender<(u64, Line)>,
-    mut answers: mpsc::UnboundedReceiver<String>,
+    mut answers: mpsc::UnboundedReceiver<Secret>,
 ) -> Result<(), String> {
     let (read, mut write, _child): (
         Box<dyn AsyncRead + Send + Unpin>,
@@ -491,13 +493,14 @@ async fn converse(
                     return Ok(());
                 }
             }
-            Some(mut answer) = answers.recv() => {
-                answer.push('\n');
-                let written = write.write_all(answer.as_bytes()).await;
-                // Don't keep the password around longer than needed.
-                // SAFETY: zeroing bytes keeps the string valid UTF-8.
-                unsafe { answer.as_bytes_mut().fill(0) };
-                written.map_err(|e| e.to_string())?;
+            Some(answer) = answers.recv() => {
+                // One write, from a buffer that never grows: the helper reads a line.
+                let mut line = Zeroizing::new(Vec::with_capacity(answer.as_bytes().len() + 1));
+                line.extend_from_slice(answer.as_bytes());
+                line.push(b'\n');
+                drop(answer);
+                write.write_all(&line).await.map_err(|e| e.to_string())?;
+                drop(line);
                 write.flush().await.map_err(|e| e.to_string())?;
             }
         }
@@ -613,8 +616,9 @@ fn users(identities: &[(String, HashMap<String, OwnedValue>)]) -> Vec<User> {
     out
 }
 
-fn user_name(uid: u32) -> Option<String> {
-    let mut buf = vec![0u8; 4096];
+/// The account name of `uid`, from the user database.
+pub fn user_name(uid: u32) -> Option<String> {
+    let mut buf = vec![0u8; 16 * 1024];
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result = std::ptr::null_mut();
     // SAFETY: buffers sized as given; the result points into `pwd`/`buf`, read before they drop.
