@@ -131,7 +131,14 @@ impl App {
 
     fn submit_now(&mut self, job: Job) -> u64 {
         let dir = super::tasks::job_dir(&job);
+        // asked before it starts: a quick one can be over before the list is read again
+        let holds: Vec<bool> = self.ejecting.iter().map(|e| e.waits_for(&job)).collect();
         let id = self.sched.submit(job);
+        for (e, holds) in self.ejecting.iter_mut().zip(holds) {
+            if holds {
+                e.tasks.push(id);
+            }
+        }
         if let Some(d) = dir {
             self.task_dirs.insert(id, d);
         }

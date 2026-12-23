@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use haiiro_iced::iced::{Point, Task};
 
 use hecate_satchel::core::places::{Place, Places, Target};
-use hecate_satchel::core::tasks::{TaskInfo, TaskState};
+use hecate_satchel::core::tasks::{Job, TaskInfo, TaskState};
 use hecate_satchel::core::vfs::Loc;
 use hecate_satchel::core::vfs::gvfs::GvfsMount;
 use hecate_satchel::core::vfs::mounts::Mounts;
@@ -50,8 +50,15 @@ pub struct Ejecting {
     drive: Drive,
     /// Every mount that goes with it.
     points: Vec<PathBuf>,
-    /// The tasks it waits for, as of the last look.
-    tasks: Vec<u64>,
+    /// The tasks it waits for: the ones at the last look and the ones started since.
+    pub(super) tasks: Vec<u64>,
+}
+
+impl Ejecting {
+    /// Whether the drive has to stay until this job is done.
+    pub(super) fn waits_for(&self, job: &Job) -> bool {
+        job.is_under(&self.points)
+    }
 }
 
 /// Whether two volumes go together: one volume, or two of one stick.
@@ -408,7 +415,6 @@ mod tests {
     use crate::ui::rig::Rig;
     use hecate_satchel::core::ops::{CopyOpts, Reflink};
     use hecate_satchel::core::places::PlaceKind;
-    use hecate_satchel::core::tasks::Job;
 
     fn place(label: &str, t: Target) -> Place {
         Place {
@@ -587,6 +593,23 @@ mod tests {
             "{}",
             rig.notice()
         );
+    }
+
+    #[test]
+    fn a_drive_stays_when_a_copy_started_while_it_waits_fails() {
+        let (mut rig, _) = with_stick();
+        let id = held_copy(&mut rig, "stick");
+        rig.keys("g E");
+        // it has a worker of its own and is over before the one that is waited for
+        rig.app.submit(Job::Copy {
+            sources: vec![rig.at("gone")],
+            dest: rig.at("stick"),
+            opts: CopyOpts::default(),
+        });
+        rig.until("the eject is called off", |a| a.ejecting.is_empty());
+        rig.app.sched.resume(id);
+        rig.idle();
+        assert!(rig.ejected().is_empty());
     }
 
     #[test]

@@ -170,6 +170,11 @@ impl Job {
         matches!(self, Job::EmptyTrash | Job::Undo | Job::Redo)
     }
 
+    /// Whether it touches anything under these folders, as [`Scheduler::tasks_under`] tells it.
+    pub fn is_under(&self, dirs: &[PathBuf]) -> bool {
+        self.touches_anything() || any_under(&self.paths(), dirs, &Mounts::current())
+    }
+
     /// The paths a job reads or writes.
     pub fn paths(&self) -> Vec<PathBuf> {
         match self {
@@ -605,7 +610,7 @@ impl Scheduler {
 
     /// The queued and running tasks that touch anything under these paths (eject waits for
     /// them), oldest first.
-    pub fn tasks_under(&self, paths: &[PathBuf]) -> Vec<u64> {
+    pub fn tasks_under(&self, dirs: &[PathBuf]) -> Vec<u64> {
         let tasks: Vec<(u64, bool, Vec<PathBuf>)> = {
             let tasks = self.inner.tasks.lock().unwrap();
             tasks
@@ -617,16 +622,9 @@ impl Scheduler {
             return Vec::new();
         }
         let mounts = Mounts::current();
-        let under = |p: &Path| paths.iter().any(|dir| p.starts_with(dir));
-        // a folder reached through a symlink is on the drive all the same
-        let through_a_link = |p: &Path| {
-            !mounts.mount_for(p).is_some_and(|m| m.is_remote()) && resolved(p).is_some_and(|p| under(&p))
-        };
         let mut ids: Vec<u64> = tasks
             .into_iter()
-            .filter(|(_, anywhere, at)| {
-                *anywhere || at.iter().any(|p| under(p)) || at.iter().any(|p| through_a_link(p))
-            })
+            .filter(|(_, anywhere, at)| *anywhere || any_under(at, dirs, &mounts))
             .map(|(id, ..)| id)
             .collect();
         ids.sort_unstable();
@@ -794,6 +792,15 @@ fn transfer_outcome(report: ops::TransferReport) -> Outcome {
 fn set_totals(task: &TaskCtx, files: u64, bytes: u64) {
     task.ctx.progress.files_total.store(files, Ordering::Relaxed);
     task.ctx.progress.bytes_total.store(bytes, Ordering::Relaxed);
+}
+
+fn any_under(paths: &[PathBuf], dirs: &[PathBuf], mounts: &Mounts) -> bool {
+    let under = |p: &Path| dirs.iter().any(|dir| p.starts_with(dir));
+    // a folder reached through a symlink is on the drive all the same
+    let through_a_link = |p: &Path| {
+        !mounts.mount_for(p).is_some_and(|m| m.is_remote()) && resolved(p).is_some_and(|p| under(&p))
+    };
+    paths.iter().any(|p| under(p)) || paths.iter().any(|p| through_a_link(p))
 }
 
 /// Where `p` really is; for one that isn't there yet, by the nearest folder that is.
