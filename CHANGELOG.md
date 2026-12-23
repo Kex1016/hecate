@@ -24,6 +24,14 @@
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
+- Accessibility, all off by default (`[accessibility]`, see `docs/config.md`): a screen zoom that
+  follows the pointer, the text cursor and the focus (`Mod+Alt+8`, `Mod+Alt+=`, `Mod+Alt+-`,
+  `Mod+Alt` and the wheel), colour filters for three kinds of colour blindness, grey and inverted,
+  and sticky, slow, bounce and mouse keys. All of it works on the lock screen. Actions
+  `toggle_zoom`, `zoom_in`, `zoom_out`, `zoom_to`; IPC event `AccessibilityChanged`. The shell has
+  Settings › accessibility for them, and the bar shows what sticky keys hold down.
+- `cursor.hide_after_ms` works; it was read and ignored. `cursor.hide_while_typing` is new.
+- `allow_when_locked` and `allow_when_inhibited` work on wheel binds too.
 - Settings › notifications: popups, sound, lock screen and mute per app, do not disturb by the
   clock, the corner popups come up in. Popups can take a reply (`Mod+Y`), and the bar says how
   many the quiet holds back.

@@ -119,7 +119,7 @@ Switch name in brackets where it differs from the panel's module.
 
 - **probe**: a label per output, to check the core.
 - **bar** (`bar`): the 40px bar on every output. Workspaces, the focused window, clock and date,
-  now playing, tray, the updates count, what senses you (see below), keyboard layout, Claude,
+  now playing, the modifiers sticky keys hold down, tray, the updates count, what senses you (see below), keyboard layout, Claude,
   volume, AirPods, network, battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
   shows while updates wait (`updates.enableCheck`), Claude while `claude.enable` and
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
@@ -186,7 +186,8 @@ Switch name in brackets where it differs from the panel's module.
   input, hecate), and only the group of the page you are on is open. Ley is two of the pages:
   Settings › network (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections
   and their editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio
-  services. The
+  services. Settings › accessibility shows the live screen zoom, so its two zoom rows follow the
+  zoom's keys (`Mod+Alt+8` and friends, see [keybinds.md](keybinds.md#screen-zoom)). The
   "Network" and "Bluetooth" launcher entries open them. Settings › sound (also the bar's volume and
   the quick settings' mixer button) has the outputs and inputs with their volume, default, card
   profile, speaker test and microphone level, the volume and output of every app, and the rules:
