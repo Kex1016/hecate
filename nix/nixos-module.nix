@@ -85,7 +85,8 @@ in
 
     shell.enable = lib.mkEnableOption ''
       the system services the bundled shell relies on (lock screen PAM, geoclue, upower,
-      NetworkManager, i2c for ddcutil, ydotool, bluetooth). Turn the shell itself on with the
+      power-profiles-daemon, NetworkManager, i2c for ddcutil, ydotool, bluetooth). Turn the
+      shell itself on with the
       Home Manager option `wayland.windowManager.hecate.shell.enable`
     '';
   };
@@ -131,6 +132,11 @@ in
         };
       })
 
+      (lib.mkIf (!cfg.crossroads.enable) {
+        # hecate-portals.conf then sends screen casts and screenshots to wlr.
+        xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-wlr ];
+      })
+
       (lib.mkIf cfg.satchel.enable {
         environment.systemPackages = [ cfg.satchel.package ];
         # the helper's system bus service and policy, its unit, and (through the system
@@ -169,6 +175,10 @@ in
         };
         services.geoclue2.enable = lib.mkDefault true;
         services.upower.enable = lib.mkDefault true;
+        # The bar's and widgets' power profiles, on as GNOME and Plasma have it. A fixed
+        # default: reading tlp's switch here loops with nixos-hardware's laptop profile,
+        # which reads this one. With tlp turned on by hand, turn this off (NixOS says so).
+        services.power-profiles-daemon.enable = lib.mkDefault true;
         networking.networkmanager.enable = lib.mkDefault true;
         hardware.i2c.enable = lib.mkDefault true;
         hardware.bluetooth.enable = lib.mkDefault true;
