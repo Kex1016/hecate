@@ -51,6 +51,8 @@ pub enum Message {
     Key(Key, Modifiers, bool, Physical, bool),
     /// The end of the dialog's words came on screen, or left it.
     Seen(bool),
+    /// The question is on screen.
+    Drawn,
     /// A key went up.
     KeyUp(Physical),
     /// access: a choice's new value.
@@ -158,6 +160,10 @@ impl Portal {
         match message {
             Message::Seen(seen) => {
                 self.seen = seen;
+                Task::none()
+            }
+            Message::Drawn => {
+                self.arm.drawn();
                 Task::none()
             }
             Message::Yes if !self.arm.may_click() => Task::none(),
@@ -601,7 +607,7 @@ impl Panel for Portal {
         stack([
             common::veil(true, None),
             container(
-                haiiro_iced::Pixelate::new(window, self.active)
+                haiiro_iced::Pixelate::new(common::drawn(window, self.asked, Message::Drawn), self.active)
                     .reduced_motion(common::reduced_motion(ctx))
                     .on_closed(Message::Closed),
             )

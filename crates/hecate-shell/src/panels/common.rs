@@ -114,6 +114,12 @@ pub fn asking<'a, M: Clone + 'a>(
     })
 }
 
+/// Sends `message` when `content` is first drawn, and again for a new `key`: a question's
+/// [`Arm`](crate::core::arm::Arm) counts from then.
+pub fn drawn<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, key: u64, message: M) -> Element<'a, M> {
+    sensor(content).key(key).on_show(move |_| message.clone()).into()
+}
+
 /// Scrolls the dialog's body `id` further: what a yes does while some of it is unseen.
 pub fn more<M: 'static>(id: &'static str) -> Task<M> {
     operation::scroll_by(Id::new(id), AbsoluteOffset { x: 0., y: 96. })

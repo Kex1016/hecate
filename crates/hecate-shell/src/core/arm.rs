@@ -2,9 +2,12 @@
 //!
 //! A program can ask the moment before a key the person was going to press anyway (Enter in a
 //! chat app), so a dialog that answers on its first key answers for them. Every portal dialog
-//! holds an [`Arm`]: answering keys and buttons do nothing for [`DELAY`] after the dialog is
-//! shown, and a key that was pressed before then (or is held) never answers until it has been
-//! released. Keys that only move or cancel stay live.
+//! holds an [`Arm`]: answering keys and buttons do nothing until [`DELAY`] after the dialog is
+//! first drawn, and a key that was pressed before then (or is held) never answers until it has
+//! been released. Keys that only move or cancel stay live.
+//!
+//! The delay runs from the drawing, not from the question: a surface can come up a second or
+//! more after it was asked for, and whatever was typed meanwhile was meant for something else.
 
 //!
 //! The toolkit can't be asked whether a press is a repeat: `exwlshellev` sends the repeats of a
@@ -26,10 +29,17 @@ pub struct Arm {
 }
 
 impl Arm {
-    /// The dialog is shown now (a new question, or one released on unlock). A key that is down
-    /// stays known: one that answered the question before doesn't answer this one too.
+    /// A new question (or one released on unlock): nothing answers it until it has been drawn
+    /// for [`DELAY`]. A key that is down stays known: one that answered the question before
+    /// doesn't answer this one too.
     pub fn start(&mut self) {
-        self.since = Some(Instant::now());
+        self.since = None;
+    }
+
+    /// The dialog is on screen ([`crate::panels::common::drawn`]): the delay runs from the
+    /// first time this is said.
+    pub fn drawn(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
     }
 
     /// The delay has passed.
@@ -83,6 +93,28 @@ mod tests {
         assert!(!a.press(&y, true), "a repeat nobody saw go down");
         a.release(&y);
         assert!(a.press(&y, false));
+    }
+
+    #[test]
+    fn nothing_answers_a_question_that_was_never_drawn() {
+        let mut a = Arm::default();
+        a.start();
+        std::thread::sleep(DELAY + Duration::from_millis(50));
+        assert!(!a.ready(), "asked long ago, but not on screen");
+        assert!(!a.press(&ENTER, false));
+        a.drawn();
+        assert!(!a.ready(), "just drawn");
+        assert!(
+            !a.press(&ENTER, false),
+            "still the press from before it was drawn"
+        );
+        a.backdate();
+        a.drawn();
+        assert!(a.ready(), "drawing it again doesn't start the wait over");
+        assert!(!a.press(&ENTER, false), "that press never answers");
+        // the next question waits for its own drawing
+        a.start();
+        assert!(!a.ready());
     }
 
     /// The toolkit's own repeats say `repeat: false`.
