@@ -136,6 +136,22 @@ fn off_by_env(name: &str) -> bool {
     std::env::var(OFF_ENV).is_ok_and(|v| v.split(',').any(|n| n.trim() == name))
 }
 
+/// The panels a `$HECATE_SHELL_PANELS` list names. Never the greeter: it is a login screen, and
+/// in somebody's session nobody can log in on it (`hecate-shell greeter` runs it).
+pub fn listed(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            if *s == "greeter" {
+                tracing::warn!("the greeter only runs as `hecate-shell greeter`, left out");
+            }
+            *s != "greeter"
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 pub fn known(name: &str) -> bool {
     PANELS.iter().chain(OTHER).any(|p| p.name == name)
 }
