@@ -117,3 +117,17 @@ fn a_merged_value_takes_the_mark_of_the_first_key_nix_sets() {
     assert_eq!(nix.mark_first(&keys, None), Some(Mark::Nix));
     assert_eq!(nix.mark_first(&keys, Some(&json!(false))), Some(Mark::Yours));
 }
+
+#[test]
+fn a_json_file_is_read_as_hecate_reads_it() {
+    let home = Home::new("");
+    let shell = home.hecate().join("shell.toml");
+    let extra = home.store().join("extra.json");
+    std::fs::write(&extra, r#"{ "cursor": { "size": 32 } }"#).unwrap();
+    std::fs::write(
+        home.store().join("config.toml"),
+        format!("include = [{shell:?}, {extra:?}]\n"),
+    )
+    .unwrap();
+    assert_eq!(home.read().mark("cursor.size", None), Some(Mark::NixOnly));
+}
