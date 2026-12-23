@@ -1032,10 +1032,11 @@ fn the_cakeos_section_shows_only_on_cakeos() {
 fn open_keybinds_from_the_cheat_sheet_leaves_a_search_behind() {
     let ctx = ctx();
     let mut p = Settings::new(ctx.config.clone());
-    p.is_hecate = true;
     let _ = p.open_page("general", &ctx);
     press(&mut p, Key::Character("x".into()), &ctx);
     assert_eq!((p.zone, p.query.as_str()), (Zone::Search, "x"));
+    // every key looks for hecate's socket again, and the page is only there under hecate
+    p.is_hecate = true;
     let call = crate::ipc::Call::new("settings", "open", &["keybinds"])
         .check()
         .unwrap();

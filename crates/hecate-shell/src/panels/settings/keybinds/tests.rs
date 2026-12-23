@@ -161,6 +161,19 @@ fn the_last_keys_of_the_terminal_cannot_go() {
 }
 
 #[test]
+fn what_hecate_ignores_is_said_once_it_has_answered() {
+    let mut p = page();
+    p.on("close").keys("a");
+    p.press("Mod+F9");
+    p.keys("enter");
+    assert_eq!(view::overruled(&p.s), None, "hecate hasn't read it");
+    p.tell(Msg::Applied(p.s.changes, Ok(())));
+    assert_eq!(view::overruled(&p.s), None, "the binds shown are the ones before");
+    p.tell(Msg::Loaded(Ok(Arc::new(layers(&[], &[])))));
+    assert!(view::overruled(&p.s).is_some(), "asked since, and it isn't there");
+}
+
+#[test]
 fn hecate_refusing_a_change_puts_the_last_good_binds_back() {
     let mut p = page();
     p.on("close").keys("a");

@@ -173,9 +173,9 @@ fn clash_line<'a>(s: &'a State) -> Option<Element<'a, Msg>> {
 }
 
 /// Edits hecate doesn't follow.
-fn overruled(s: &State) -> Option<String> {
-    // while a change is on its way hecate can't have it yet
-    if s.edits != s.good {
+pub(super) fn overruled(s: &State) -> Option<String> {
+    // while a change is on its way, or hecate's answer to it, it can't be in there yet
+    if s.edits != s.good || !s.fresh {
         return None;
     }
     let over = s.layers.as_ref()?.overruled(&s.edits);

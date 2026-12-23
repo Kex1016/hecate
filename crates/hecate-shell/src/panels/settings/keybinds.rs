@@ -183,6 +183,8 @@ pub struct State {
     edits: Edits,
     /// The last edits hecate took.
     good: Edits,
+    /// `layers` was asked for since then, so it has them.
+    fresh: bool,
     rows: Vec<Row>,
     /// Runs shown one by one.
     open: BTreeSet<What>,
@@ -398,6 +400,7 @@ impl State {
         }
         let Err(why) = result else {
             self.good = self.edits.clone();
+            self.fresh = false;
             return fetch();
         };
         if self.edits == self.good {
@@ -884,6 +887,7 @@ impl Slot for State {
             Err(e) => self.why = Some(format!("nothing can be changed until this is mended: {e}")),
         }
         self.rebuild();
+        self.fresh = false;
         fetch()
     }
 
@@ -1001,6 +1005,7 @@ impl Slot for State {
         match msg {
             Msg::Loaded(Ok(layers)) => {
                 self.layers = Some(layers);
+                self.fresh = true;
                 self.rebuild();
                 Task::none()
             }
