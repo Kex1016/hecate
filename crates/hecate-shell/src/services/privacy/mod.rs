@@ -54,6 +54,8 @@ pub struct Use {
     pub since: u64,
     /// The microphones to mute, by PipeWire's name for them.
     pub sources: Vec<String>,
+    /// Those of them that are muted now.
+    pub silenced: Vec<String>,
     /// Its streams in PipeWire.
     pub streams: Vec<u32>,
     /// Its processes that hold the device themselves. Only the program can let go of it.
@@ -286,9 +288,11 @@ impl Found {
             }
             same.muted &= u.muted;
             same.since = same.since.min(u.since);
-            for s in u.sources {
-                if !same.sources.contains(&s) {
-                    same.sources.push(s);
+            for (have, more) in [(&mut same.sources, u.sources), (&mut same.silenced, u.silenced)] {
+                for s in more {
+                    if !have.contains(&s) {
+                        have.push(s);
+                    }
                 }
             }
             same.streams.extend(u.streams);
@@ -307,6 +311,11 @@ impl Found {
                     device: s.device.clone(),
                     muted: s.sense == Sense::Microphone && muted(s, sound),
                     since: 0,
+                    silenced: if s.sense == Sense::Microphone {
+                        silenced(s, sound)
+                    } else {
+                        vec![]
+                    },
                     sources: if s.sense == Sense::Microphone {
                         sources
                     } else {
@@ -327,6 +336,7 @@ impl Found {
                     muted: false,
                     since: 0,
                     sources: vec![],
+                    silenced: vec![],
                     streams: vec![],
                     holders: vec![h.process],
                 },
@@ -341,10 +351,23 @@ impl Found {
 /// Whether a stream hears nothing: it is muted, or what it listens to is, or every microphone
 /// behind that. Not known is not muted.
 fn muted(s: &Stream, sound: &audio::State) -> bool {
-    let source = |name: &String| sound.sources.iter().any(|n| n.name == *name && n.mute);
     sound.source_outputs.iter().any(|o| o.index == s.serial && o.mute)
-        || source(&s.source)
-        || (!s.behind.is_empty() && s.behind.iter().all(source))
+        || is_muted(&s.source, sound)
+        || (!s.behind.is_empty() && s.behind.iter().all(|b| is_muted(b, sound)))
+}
+
+fn is_muted(source: &str, sound: &audio::State) -> bool {
+    sound.sources.iter().any(|n| n.name == source && n.mute)
+}
+
+/// The muted ones among what a stream listens to and the microphones behind that.
+fn silenced(s: &Stream, sound: &audio::State) -> Vec<String> {
+    let behind = s.behind.iter().filter(|b| **b != s.source);
+    std::iter::once(&s.source)
+        .chain(behind)
+        .filter(|n| is_muted(n, sound))
+        .cloned()
+        .collect()
 }
 
 /// Holds the service while switched on, so it runs whether or not anything shows it.

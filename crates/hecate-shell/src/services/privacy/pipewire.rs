@@ -106,10 +106,12 @@ fn node(d: Option<&DictRef>, running: bool) -> Node {
     }
 }
 
+/// A bound object and its listener, the listener first so it goes first.
+type Bound = (Box<dyn Listener>, Box<dyn ProxyT>);
+
 struct Shared {
     graph: RefCell<Graph>,
-    /// The bound objects and their listeners, the listener first so it goes first.
-    bound: RefCell<HashMap<u32, (Box<dyn Listener>, Box<dyn ProxyT>)>>,
+    bound: RefCell<HashMap<u32, Bound>>,
     /// A round trip is under way: a burst of changes is looked at once, when it is over, so a
     /// link never shows before the name of who is at its end.
     waiting: Cell<bool>,
@@ -207,7 +209,7 @@ fn follow(
                 };
                 let id = object.id;
                 let weak = shared.clone();
-                let bound: Option<(Box<dyn Listener>, Box<dyn ProxyT>)> = match object.type_ {
+                let bound: Option<Bound> = match object.type_ {
                     ObjectType::Client => registry.bind::<pw::client::Client, _>(object).ok().map(|p| {
                         let l = p
                             .add_listener_local()
