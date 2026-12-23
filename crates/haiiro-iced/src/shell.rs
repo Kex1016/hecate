@@ -272,8 +272,8 @@ pub fn transport<'a, M: Clone + 'a>(
                     draw::rect(
                         r,
                         iced::Rectangle {
-                            x: b.x + b.width - 1.,
-                            width: 1.,
+                            x: b.x + b.width - crate::access::px(1.),
+                            width: crate::access::px(1.),
                             ..b
                         },
                         Ink::InkHairline,

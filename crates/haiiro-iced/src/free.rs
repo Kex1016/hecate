@@ -8,24 +8,27 @@ use iced::advanced::image::{self, Renderer as _};
 use iced::widget::{Column, Row};
 use iced::{Element, Length, Rectangle};
 
+use crate::access;
 use crate::deco::deco;
 use crate::draw;
 use crate::text::{rich_role, seg};
 use crate::tokens::{CLEARING_FILL, FREE_CLEARING_X, FREE_CLEARING_Y, Ink, Role, SHADOW_TITLE};
 
 thread_local! {
-    static CLEARINGS: RefCell<HashMap<(u32, u32), image::Handle>> = RefCell::new(HashMap::new());
+    static CLEARINGS: RefCell<HashMap<(u32, u32, bool), image::Handle>> = RefCell::new(HashMap::new());
 }
 
 /// The clearing as an image `w` by `h`: clearing-fill inside 64% of the ellipse that touches
-/// the box's sides, the 2x2 base checker out to 84%, nothing past it.
+/// the box's sides, the 2x2 base checker out to 84%, nothing past it. Under stronger contrast
+/// the whole of it is flat clearing-fill.
 pub fn clearing_image(w: u32, h: u32) -> image::Handle {
+    let strong = access::strong();
     CLEARINGS.with(|c| {
         let mut c = c.borrow_mut();
-        if c.len() > 32 && !c.contains_key(&(w, h)) {
+        if c.len() > 32 && !c.contains_key(&(w, h, strong)) {
             c.clear();
         }
-        c.entry((w, h))
+        c.entry((w, h, strong))
             .or_insert_with(|| {
                 let fill = CLEARING_FILL.into_rgba8();
                 let base = Ink::Base.color().into_rgba8();
@@ -37,7 +40,9 @@ pub fn clearing_image(w: u32, h: u32) -> image::Handle {
                         let dy = (y as f32 + 0.5 - ry) / ry;
                         let d = (dx * dx + dy * dy).sqrt();
                         let checker = (x / 2 + y / 2) % 2 == 0;
-                        let p = if d < 0.64 {
+                        let p = if strong && d < 0.84 {
+                            fill
+                        } else if d < 0.64 {
                             if checker { base } else { fill }
                         } else if d < 0.84 && checker {
                             base

@@ -3472,7 +3472,10 @@ version = "1.0.0"
 dependencies = [
  "iced",
  "iced_tiny_skia",
+ "iced_winit",
  "log",
+ "notify",
+ "serde_json",
  "unicode-segmentation",
  "unicode-width",
  "zeroize",

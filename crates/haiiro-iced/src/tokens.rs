@@ -3,6 +3,8 @@
 
 use iced::Color;
 
+use crate::access::{self, TextSize};
+
 /// The palette (Rosé Pine, main), one `0xrrggbb` per colour, by its name in `tokens.json`.
 pub mod palette {
     /// `color-base`: the night sky everything sits on.
@@ -35,6 +37,8 @@ pub mod palette {
     pub const HIGHLIGHT_MED: u32 = 0x403d52;
     /// `color-highlight-high`: the strongest highlight.
     pub const HIGHLIGHT_HIGH: u32 = 0x524f67;
+    /// Pine under stronger contrast (the main palette's lighter pine).
+    pub const PINE_STRONG: u32 = 0x3e8fb0;
 
     /// Every colour, by its token name.
     pub const ALL: [(&str, u32); 15] = [
@@ -121,9 +125,21 @@ impl Ink {
     /// c8, base.
     pub const C8: Ink = Ink::Base;
 
-    /// The colour itself.
-    pub const fn color(self) -> Color {
+    /// The colour itself, stepped up when stronger contrast is on.
+    pub fn color(self) -> Color {
         use palette::*;
+        if access::strong() {
+            match self {
+                Ink::Muted => return hex(SUBTLE),
+                Ink::Subtle => return hex(TEXT),
+                Ink::Pine => return hex(PINE_STRONG),
+                Ink::Overlay => return hex(HIGHLIGHT_MED),
+                Ink::InkMuted => return alpha(hex(TEXT), 0.85),
+                Ink::InkHairline => return alpha(hex(TEXT), 0.7),
+                Ink::InkTrack => return alpha(hex(TEXT), 0.3),
+                _ => {}
+            }
+        }
         match self {
             Ink::Text => hex(TEXT),
             Ink::Subtle => hex(SUBTLE),
@@ -147,8 +163,12 @@ impl Ink {
     }
 
     /// What is written on a block of this ink (an InkButton, a band): text on pine, muted and
-    /// the dark inks, surface on the light ones.
-    pub const fn on(self) -> Ink {
+    /// the dark inks, surface on the light ones. Under stronger contrast pine and muted are
+    /// light enough that surface reads better on them.
+    pub fn on(self) -> Ink {
+        if access::strong() && matches!(self, Ink::Muted | Ink::Pine) {
+            return Ink::Surface;
+        }
         match self {
             Ink::Muted | Ink::Pine | Ink::Base | Ink::Surface | Ink::Overlay => Ink::Text,
             Ink::HighlightLow | Ink::HighlightMed | Ink::HighlightHigh => Ink::Text,
@@ -208,8 +228,24 @@ pub enum Role {
 }
 
 impl Role {
-    /// Font size in pixels.
-    pub const fn size(self) -> f32 {
+    /// Font size in pixels, before the program's scale factor.
+    ///
+    /// Under larger text a role below the body size grows less than the rest: at large it is 16
+    /// pixels on screen, at larger 24 (a badge 16), so every role lands on a size the face is
+    /// drawn well at and none outgrows the factor.
+    pub fn size(self) -> f32 {
+        let normal = self.normal_size();
+        match access::current().text {
+            TextSize::Large if normal < 16. => access::px(16.),
+            TextSize::Large if self == Role::ValueLg => access::px(24.),
+            TextSize::Larger if self == Role::Badge => access::px(16.),
+            TextSize::Larger if normal < 16. => access::px(24.),
+            _ => normal,
+        }
+    }
+
+    /// The size the design system gives it.
+    pub const fn normal_size(self) -> f32 {
         match self {
             Role::Body => 16.,
             Role::Nav => 32.,
@@ -229,9 +265,12 @@ impl Role {
     /// Extra space after each glyph of a role in capitals, as a whole pixel: 0.08em. None for a
     /// badge: its glyphs are 5.5px wide and drawn on a 6px step, which already holds the half
     /// pixel its 0.06em adds (6.16px on the boards).
-    pub const fn tracking(self) -> f32 {
+    pub fn tracking(self) -> f32 {
         match self {
-            Role::HeadingSm | Role::Label => 1.,
+            // one screen pixel at large, two at larger
+            Role::HeadingSm | Role::Label => {
+                access::snap(if access::scale() < 2. { access::px(1.) } else { 1. })
+            }
             _ => 0.,
         }
     }
@@ -243,7 +282,7 @@ impl Role {
     }
 
     /// 1ch of the VGA face at this size.
-    pub const fn ch(self) -> f32 {
+    pub fn ch(self) -> f32 {
         self.size() / 2.
     }
 }
@@ -354,6 +393,59 @@ mod tests {
         assert_eq!(Role::Caption.line_box(), 14.);
         assert_eq!(Role::Code.line_box(), 16.);
         assert_eq!(Role::Badge.line_box(), 13.);
+    }
+
+    fn with(text: TextSize, strong: bool) {
+        access::set(access::Access { text, strong });
+    }
+
+    #[test]
+    fn larger_text_lands_on_whole_steps() {
+        // what each role measures on screen at large and at larger
+        for (role, large, larger) in [
+            (Role::Body, 24., 32.),
+            (Role::Nav, 48., 64.),
+            (Role::ValueLg, 24., 40.),
+            (Role::Code, 16., 24.),
+            (Role::Small, 16., 24.),
+            (Role::Caption, 16., 24.),
+            (Role::Label, 16., 24.),
+            (Role::Badge, 16., 16.),
+        ] {
+            with(TextSize::Large, false);
+            assert!((role.size() * access::scale() - large).abs() < 0.01, "{role:?}");
+            with(TextSize::Larger, false);
+            assert!((role.size() * access::scale() - larger).abs() < 0.01, "{role:?}");
+        }
+    }
+
+    #[test]
+    fn stronger_contrast_raises_the_quiet_inks() {
+        with(TextSize::Normal, true);
+        assert_eq!(Ink::Muted.color(), hex(palette::SUBTLE));
+        assert_eq!(Ink::Subtle.color(), hex(palette::TEXT));
+        assert!(Ink::InkHairline.color().a > 0.5);
+        for filled in [Ink::Muted, Ink::Pine] {
+            assert_eq!(filled.on(), Ink::Surface);
+        }
+        // every block of ink still has writing that reads better on it than the other colour
+        let luminance = |c: Color| {
+            let l = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * l(c.r) + 0.7152 * l(c.g) + 0.0722 * l(c.b)
+        };
+        let ratio = |a: Ink, b: Ink| {
+            let (x, y) = (luminance(a.color()), luminance(b.color()));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        };
+        for filled in [Ink::Muted, Ink::Pine, Ink::Foam, Ink::Gold, Ink::Love] {
+            assert!(ratio(filled, filled.on()) >= 4.5, "{filled:?}");
+        }
     }
 
     #[test]
