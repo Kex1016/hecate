@@ -742,7 +742,9 @@ pub(crate) fn incoming(
     let label = |s: String| cut(s, LABEL);
     let hint = |k: &str| s(k).filter(|s| !s.trim().is_empty()).map(label);
     let actions: Vec<Action> = actions
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter(|c| c[0].len() <= WORD)
         .map(|c| Action {
             identifier: c[0].clone(),
