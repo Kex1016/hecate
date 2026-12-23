@@ -338,24 +338,6 @@ pub fn memento_popup(
     )
 }
 
-/// The quick panel, on the timer tab's alarms.
-fn open_alarms() -> Task<Message> {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
-    Task::perform(
-        async move {
-            let r = tokio::process::Command::new(exe)
-                .args(["msg", "quickPanel", "tab", "alarm"])
-                .stdout(std::process::Stdio::null())
-                .status()
-                .await;
-            if let Err(e) = r {
-                tracing::warn!("bar: opening the alarms: {e}");
-            }
-        },
-        |_| Message::Done,
-    )
-}
-
 /// `07:00`, with the weekday when that is more than a day away.
 fn alarm_words(at: i64, now: i64) -> String {
     let l = crate::panels::widgets::time::Local::at(at);
@@ -366,13 +348,15 @@ fn alarm_words(at: i64, now: i64) -> String {
     }
 }
 
+/// `hecate-shell msg target function`, with the function's argument behind it.
 fn call_shell(target: &str, function: &str) -> Task<Message> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
     let (t, f) = (target.to_owned(), function.to_owned());
     Task::perform(
         async move {
             let r = tokio::process::Command::new(exe)
-                .args(["msg", &t, &f])
+                .args(["msg", &t])
+                .args(f.split(' '))
                 .stdout(std::process::Stdio::null())
                 .status()
                 .await;
@@ -1946,8 +1930,8 @@ impl Bar {
                     .send(audio::Command::SetMute(audio::Target::DefaultSink, None));
                 Task::none()
             }
-            (Seg::Volume, mouse::Button::Left) => quick(),
-            (Seg::Alarm, mouse::Button::Left) => open_alarms(),
+            (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open sound"),
+            (Seg::Alarm, mouse::Button::Left) => call_shell("quickPanel", "tab alarm"),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));
                 Task::none()

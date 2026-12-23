@@ -98,6 +98,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Period`                 | `shell:overviewEmojiToggle`             |
 | `Mod+A`                      | `shell:searchToggle` (launcher)         |
 | `Mod+Slash` / `Mod+Shift+Slash` | `shell:claudeAskToggle` / `claudeSessionsToggle` (Claude ask panel / sessions panel) |
+| `Mod+F1`                     | `shell:keysToggle` (the cheat sheet: every bind, searchable) |
 | `Mod+N`                      | `shell:sidebarRightToggle` (notifications, quick settings) |
 | `Mod+M`                      | `shell:mediaControlsToggle`             |
 | `Mod+J`                      | `shell:barToggle`                       |
@@ -119,14 +120,16 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Ctrl+R`                 | restart the shell (`systemctl --user restart hecate-shell`) |
 | `Mod+Shift+N` / `B` / `P` / `M` | media next / previous / play-pause / mute |
 | `Mod+Alt+M`                  | mic mute                                |
+| `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` | volume by the step in Settings › sound; `wpctl` does it when the shell doesn't answer |
 
 end-4's app launchers (`Mod+E`, `Mod+X`, `Mod+I`, ...)
 are left out of the shell profile; apps are personal.
 
 Not bound, because the shell has no such shortcut: `Mod+Tab` (the workspace
-overview is off on hecate for now), ii's cheat sheet (the keybind list in the
-settings reads `hecate msg -j binds`; `Mod+Slash` is the Claude ask),
-`Mod+Ctrl+Shift+D` and `Mod+Ctrl+P`.
+overview is off on hecate for now), `Mod+Ctrl+Shift+D` and `Mod+Ctrl+P`.
+
+Settings › keybinds changes any of these without touching Nix (see
+[shell.md](shell.md#config)).
 
 ## overview
 

@@ -73,7 +73,7 @@ pub const PANELS: &[PanelName] = &[
         "osk",
         "the pad's on-screen keyboard for other programs (View+Menu+X)",
     ),
-    p("keys", "the keybind cheat sheet (not built yet)"),
+    p("keys", "the keybind cheat sheet (Mod+F1)"),
     p("windowList", "the windows in the bar (not built yet)"),
     p("windowMenu", "a window's menu (not built yet)"),
     p(
@@ -98,6 +98,7 @@ pub const OTHER: &[PanelName] = &[
         "a label per output, to check the core (HECATE_SHELL_PANELS=probe)",
     ),
     p("mpris", "the `mpris` IPC target, a service"),
+    p("audio", "the `audio` IPC target (the volume keys), a service"),
     p(
         "brightness",
         "the `brightness` IPC target and shortcuts, a service",

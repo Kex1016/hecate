@@ -17,12 +17,14 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
+use iced::keyboard::key::Physical;
 use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack};
-use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
 
 use super::Message;
 use super::auth::Target;
+use crate::core::arm::Held;
 use crate::panels::distro_logo;
 use crate::services::mpris;
 
@@ -30,36 +32,28 @@ use crate::services::mpris;
 #[derive(Clone, PartialEq)]
 pub struct KeyPress {
     pub key: Key,
+    pub physical: Physical,
     pub text: Option<iced::advanced::graphics::core::SmolStr>,
     pub modifiers: Modifiers,
-    /// Sent by key repeat (a held key), as far as the toolkit says ([`LastKey`]).
+    /// Sent by key repeat (a held key), as far as the toolkit says ([`Held`]).
     pub repeat: bool,
 }
 
-/// The last key pressed, until it is let go: pressed again before that, it is a repeat.
-/// `iced_exwlshell` marks its own repeats as fresh presses, and a shell that stalls (applying a
-/// user's monitors, waking the screens) can repeat a tapped key, which would double a letter of
-/// the password. Only Backspace repeats.
-#[derive(Debug, Default)]
-pub struct LastKey(Option<Key>);
-
-impl LastKey {
-    /// A key went down: does it count?
-    pub fn press(&mut self, press: &KeyPress) -> bool {
-        let repeat = press.repeat || self.0.as_ref() == Some(&press.key);
-        if repeat && press.key != Key::Named(key::Named::Backspace) {
-            return false;
-        }
-        self.0 = Some(press.key.clone());
-        true
+impl KeyPress {
+    /// Does this press count? A shell that stalls (applying a user's monitors, waking the screens)
+    /// can repeat a tapped key, which would double a letter of the password: only Backspace repeats.
+    pub fn counts(&self, held: &mut Held) -> bool {
+        held.press(&self.physical, self.repeat) || self.key == Key::Named(key::Named::Backspace)
     }
+}
 
-    /// A key went up. A late release of an earlier key changes nothing.
-    pub fn release(&mut self, key: &Key) {
-        if self.0.as_ref() == Some(key) {
-            self.0 = None;
-        }
-    }
+/// Tests: where `key` would be on a keyboard, one place for each.
+#[cfg(test)]
+pub fn physical(key: &Key) -> Physical {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    Physical::Unidentified(key::NativeCode::Xkb(h.finish() as u32))
 }
 
 impl std::fmt::Debug for KeyPress {
@@ -512,16 +506,21 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Window(window::Event::Focused | window::Event::Unfocused) = event {
+            shell.publish(Message::KeyboardMoved);
+        }
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 text,
                 modifiers,
                 repeat,
+                physical_key,
                 ..
             }) => {
                 shell.publish(Message::Key(KeyPress {
                     key: key.clone(),
+                    physical: *physical_key,
                     text: text.clone(),
                     modifiers: *modifiers,
                     repeat: *repeat,
@@ -532,8 +531,8 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
                 shell.publish(Message::Modifiers(*m));
                 shell.capture_event();
             }
-            Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
-                shell.publish(Message::KeyUp(key.clone()));
+            Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+                shell.publish(Message::KeyUp(*physical_key));
                 shell.capture_event();
             }
             _ => self

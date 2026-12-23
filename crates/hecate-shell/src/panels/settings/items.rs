@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::calendars as cal;
 use super::model::{self, Act, Body, Info, Item, Kind, Num, Page, Row, Src, When};
+use super::source::Mark;
 use super::{Form, FormKind, Settings};
 use crate::config::schema::ScreenRecord;
 use crate::services::{recorder, schedule};
@@ -130,6 +131,10 @@ pub struct Setting {
     pub name: String,
     /// The name in colours (an account's kind), when it has them.
     pub name_segs: Vec<(String, Ink)>,
+    /// Where the value comes from, drawn after the name.
+    pub mark: Option<Mark>,
+    /// What `x` on the row does, to take the change back: an [`Op::Slot`] of the row's page.
+    pub reset: Option<Op>,
     pub desc: String,
     pub desc_ink: Ink,
     pub enabled: bool,
@@ -149,6 +154,8 @@ impl Setting {
             id,
             name: name.to_owned(),
             name_segs: Vec::new(),
+            mark: None,
+            reset: None,
             desc: String::new(),
             desc_ink: Ink::Subtle,
             enabled: true,

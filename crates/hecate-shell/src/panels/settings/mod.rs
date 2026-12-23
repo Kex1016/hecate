@@ -36,6 +36,7 @@ mod search;
 mod shortcuts;
 pub mod slot;
 pub mod sound;
+pub(crate) mod source;
 pub mod startup;
 pub mod user;
 mod view;
@@ -573,8 +574,10 @@ impl Settings {
             t
         };
         let t = Task::batch([t, self.follow_rail()]);
-        // Ley's pages take the keys straight away: what was asked for is on them
-        self.zone = if self.ley_page().is_some() {
+        self.query.clear();
+        // Ley's pages and the keybinds, which the cheat sheet leads to, take the keys straight
+        // away: what was asked for is on them
+        self.zone = if self.ley_page().is_some() || self.slot_page() == Some(SlotId::Keybinds) {
             Zone::Page
         } else {
             Zone::Rail
@@ -1564,6 +1567,13 @@ impl Settings {
                 _ => Task::none(),
             };
         };
+        // `x` takes a row's change back to what the Nix config says
+        if matches!(key.as_ref(), Key::Character("x"))
+            && !mods.control()
+            && let Some(op) = s.reset.clone()
+        {
+            return self.update(Message::Action(op), ctx);
+        }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
         match (&s.ctl, key.as_ref()) {
@@ -1751,6 +1761,9 @@ impl Panel for Settings {
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        if ctx.locking {
+            self.pad_locked();
+        }
         match event {
             Event::Enabled(true) => self.start(ctx),
             Event::Enabled(false) => {
@@ -1792,8 +1805,10 @@ impl Panel for Settings {
             return countdown;
         }
         let mut subs = vec![countdown];
-        if self.pad_page_open() {
+        if self.pad_listens(ctx) {
             subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
+        }
+        if self.pad_page_open() {
             subs.push(
                 crate::services::watch::<crate::services::gamepad::Gamepad>(ctx).map(Message::PadService),
             );
@@ -1907,6 +1922,9 @@ impl Settings {
         self.sync(ctx);
         // the tester's holders and a remap in progress follow the page being shown
         self.pad_holders();
+        if ctx.locking {
+            self.pad_locked();
+        }
         match message {
             // The forget button, focused, with Enter held: one press, not two.
             Message::Ley(LeyMsg::Act('D')) if self.held.presses_buttons() => Task::none(),
@@ -2105,6 +2123,7 @@ impl Settings {
             }
             Message::Loaded(config, displays) => {
                 self.hecate.effective = config;
+                self.hecate.read_nix();
                 self.displays = displays;
                 Task::none()
             }
