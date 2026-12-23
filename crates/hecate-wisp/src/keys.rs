@@ -205,7 +205,7 @@ mod tests {
     }
 
     fn run(km: &Keymap, keys: &str) -> Command {
-        let k = [Key::parse(keys).unwrap()];
+        let k = hecate_keys::parse_sequence(keys).unwrap();
         match km.step(SECTION, &k) {
             Outcome::Run(c) => Command::parse(&c.run[0]).unwrap(),
             o => panic!("{keys}: {o:?}"),
@@ -228,7 +228,8 @@ mod tests {
         assert_eq!(run(&km, "K"), Command::Signal(None));
         assert_eq!(run(&km, "n"), Command::Nice);
         assert_eq!(run(&km, "t"), Command::Mode(None));
-        assert_eq!(run(&km, "g"), Command::Overlay);
+        assert_eq!(run(&km, "v"), Command::Overlay);
+        assert_eq!(run(&km, "gg"), Command::Arrow(Step::Top));
         assert_eq!(run(&km, "/"), Command::Filter);
         assert_eq!(run(&km, "~"), Command::Help);
         assert_eq!(run(&km, "F"), Command::Follow);
