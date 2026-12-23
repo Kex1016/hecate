@@ -1327,7 +1327,7 @@ impl InputBackend for AbsInput {
     type SpecialEvent = ();
 }
 
-fn move_abs(f: &mut Fixture, uinput: bool, x: f64, y: f64) -> Point<f64, Logical> {
+pub(super) fn move_abs(f: &mut Fixture, uinput: bool, x: f64, y: f64) -> Point<f64, Logical> {
     f.hecate()
         .process_input_event(InputEvent::<AbsInput>::PointerMotionAbsolute {
             event: AbsMotion(AbsPointer { uinput }, x, y),
