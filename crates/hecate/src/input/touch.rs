@@ -58,6 +58,9 @@ impl State {
             }
             return;
         }
+        if self.snap_touch_down(slot, pos) {
+            return;
+        }
         // A slot the overview never saw lifted (its device went away) is a new touch now.
         self.hecate.overview.touches.retain(|s| *s != slot);
         let under = self.contents_under(pos);
@@ -102,6 +105,9 @@ impl State {
             }
             return;
         }
+        if self.snap_touch_motion(slot, pos) {
+            return;
+        }
         if let Some(p) = self.hecate.touch_points.iter_mut().find(|(s, _)| *s == slot) {
             p.1 = pos;
         }
@@ -131,6 +137,9 @@ impl State {
             }
             return;
         }
+        if self.snap_touch_up(slot) {
+            return;
+        }
         self.hecate.touch_points.retain(|(s, _)| *s != slot);
         touch.up(
             self,
@@ -151,6 +160,7 @@ impl State {
     pub fn touch_cancel(&mut self) {
         self.hecate.overview.touches.clear();
         self.hecate.overview.touch = None;
+        self.snap_touch_cancel();
         self.hecate.touch_points.clear();
         if let Some(touch) = self.hecate.seat.get_touch() {
             touch.cancel(self);

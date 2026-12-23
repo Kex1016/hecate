@@ -11,7 +11,6 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 
-use crate::config::action::Edge;
 use crate::state::State;
 use crate::wm::window::{Maximized, ResizeEdge, clamp_size};
 use crate::wm::{WindowExt, Wm};
@@ -152,7 +151,6 @@ pub fn start_move(state: &mut State, window: &Window, serial: Option<Serial>) {
         window: window.clone(),
         initial,
         unmaximized: false,
-        snap: None,
     };
     let pointer = state.hecate.seat.get_pointer().unwrap();
     state.hecate.cursor_status = CursorImageStatus::Named(CursorIcon::Grabbing);
@@ -221,34 +219,6 @@ pub struct MoveGrab {
     window: Window,
     initial: Rectangle<i32, Logical>,
     unmaximized: bool,
-    snap: Option<Edge>,
-}
-
-/// Snap target when dragging near an output edge.
-pub fn snap_zone(state: &State, pos: Point<f64, Logical>) -> Option<Edge> {
-    let output = state.hecate.wm.output_at(pos)?;
-    let area = Wm::usable_area(output, &state.hecate.config).to_f64();
-    let range = state.hecate.config.snapping.range.inner.max(1) as f64;
-    let corner = state.hecate.config.snapping.corner_range.max(1) as f64;
-    let left = pos.x <= area.loc.x + range;
-    let right = pos.x >= area.loc.x + area.size.w - range;
-    let top = pos.y <= area.loc.y + range;
-    let bottom = pos.y >= area.loc.y + area.size.h - range;
-    let near_top = pos.y <= area.loc.y + corner;
-    let near_bottom = pos.y >= area.loc.y + area.size.h - corner;
-    let near_left = pos.x <= area.loc.x + corner;
-    let near_right = pos.x >= area.loc.x + area.size.w - corner;
-    Some(match () {
-        _ if left && near_top || top && near_left => Edge::TopLeft,
-        _ if right && near_top || top && near_right => Edge::TopRight,
-        _ if left && near_bottom || bottom && near_left => Edge::BottomLeft,
-        _ if right && near_bottom || bottom && near_right => Edge::BottomRight,
-        _ if left => Edge::Left,
-        _ if right => Edge::Right,
-        _ if top => Edge::Top,
-        _ if bottom => Edge::Bottom,
-        _ => return None,
-    })
 }
 
 impl PointerGrab<State> for MoveGrab {
@@ -296,12 +266,8 @@ impl PointerGrab<State> for MoveGrab {
 
         let mut loc = (self.initial.loc.to_f64() + delta).to_i32_round();
         loc = resist(data, &self.window, loc);
-        self.window.data().loc = loc;
-        self.snap = if data.snap_drag_motion(&self.window, event.location) {
-            None
-        } else {
-            snap_zone(data, event.location)
-        };
+        self.window.data().place(loc);
+        data.snap_drag_motion(&self.window, event.location);
         if let Some(o) = data.hecate.wm.output_at(event.location).cloned() {
             data.hecate.wm.focused_output = Some(o);
         }
@@ -324,13 +290,19 @@ impl PointerGrab<State> for MoveGrab {
     fn unset(&mut self, data: &mut State) {
         data.hecate.cursor_status = CursorImageStatus::default_named();
         self.window.data().moving = false;
-        let picked = data.snap_drag_end(&self.window);
+        let landing = data.snap_drag_end(&self.window);
+        // Where it goes when it is let go of again: where it was before the drag, on the screen it
+        // lands on.
+        let back = landing.as_ref().map(|l| data.moved_onto(self.initial, &l.output));
         if !self.window.alive() {
             return;
         }
         // In per_output scope, dropping onto another output moves the window to that output's
         // active workspace.
-        let target = data.hecate.wm.output_for_window(&self.window).cloned();
+        let target = match &landing {
+            Some(l) => Some(l.output.clone()),
+            None => data.hecate.wm.output_for_window(&self.window).cloned(),
+        };
         if let Some(o) = &target
             && data.hecate.wm.scope == crate::config::WorkspaceScope::PerOutput
         {
@@ -340,8 +312,18 @@ impl PointerGrab<State> for MoveGrab {
                 // move_window_to_workspace translates; keep the dropped position.
             }
         }
-        if let Some(edge) = self.snap.take().filter(|_| !picked) {
-            data.snap_to_edge(&self.window, edge);
+        if let Some(l) = landing {
+            let placed = self.window.data().restore.is_some();
+            data.snap_to_zone(&self.window, &l.output, l.zone);
+            if !placed && let Some(back) = back {
+                self.window.data().restore = Some(back);
+            }
+        } else if let Some(o) = &target
+            && !Wm::output_geometry(o).overlaps(data.hecate.wm.window_rect(&self.window))
+        {
+            // Its screen went away under it.
+            let rect = data.moved_onto(data.hecate.wm.window_rect(&self.window), o);
+            self.window.data().place(rect.loc);
         }
         data.remember_place(&self.window);
         data.hecate.queue_redraw_all();

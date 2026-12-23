@@ -160,6 +160,8 @@ impl Wm {
 pub(super) fn settle(d: &mut WindowData) {
     d.anims.last_target = None;
     d.anims.moving = None;
+    let loc = d.loc;
+    d.place(loc);
 }
 
 /// Move a rect by `delta`.
