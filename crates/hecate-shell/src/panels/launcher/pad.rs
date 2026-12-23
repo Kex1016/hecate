@@ -56,7 +56,7 @@ fn icon(r: &sources::Row, l: &Launcher) -> Icon {
         Act::Url(_) => Icon::Search,
         Act::Run(_) | Act::Sh(_) | Act::Terminal(_) => Icon::Settings,
         Act::Copy(_) | Act::Clip(_) | Act::Emoji { .. } => Icon::Check,
-        Act::File(_) => Icon::Apps,
+        Act::File(_) | Act::Action(..) => Icon::Apps,
         Act::Claude(_) => Icon::Quick,
         Act::Nothing => Icon::Search,
     }

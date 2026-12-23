@@ -132,7 +132,8 @@ Switch name in brackets where it differs from the panel's module.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
   calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
   the clipboard service keeps; Enter copies the entry back, and pastes it too only with
-  `clipboard.paste`.
+  `clipboard.paste`. An app whose desktop entry has actions says how many: `→` lists them under
+  it, `←` goes back, and typing an action's name finds it.
 - **reliquary** (`reliquary`, IPC `clipboard`): the clipboard history (Mod+V): search, pinned
   entries first, thumbnails of pictures, the whole entry on Tab, "what it never keeps" on F1.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.

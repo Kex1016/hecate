@@ -86,6 +86,79 @@ fn arrows_move_and_clamp() {
     assert!(!l.open);
 }
 
+fn press_key(l: &mut Launcher, key: Named) {
+    let _ = l.update(Message::Key(Key::Named(key), Modifiers::empty(), true), &ctx());
+}
+
+/// Two apps with actions that a query finds, one without.
+fn with_apps(query: &str) -> Launcher {
+    let mut l = launcher();
+    let app = |name: &str, actions: &[&str]| App {
+        id: format!("{name}.desktop"),
+        name: name.into(),
+        exec: name.into(),
+        actions: actions
+            .iter()
+            .map(|a| apps::Action {
+                id: (*a).into(),
+                name: (*a).into(),
+                exec: "true".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let list = vec![
+        app("zen", &["window", "private"]),
+        app("zenity", &[]),
+        app("zenscribe", &["draft"]),
+    ];
+    let _ = l.toggle();
+    let _ = l.update(Message::Apps(Arc::new(list)), &ctx());
+    let _ = l.update(Message::Input(query.into()), &ctx());
+    l
+}
+
+fn rows(l: &Launcher) -> Vec<String> {
+    let groups = l.groups();
+    let flat = sources::flatten(&groups);
+    flat.iter().map(|(_, r)| r.text.clone()).collect()
+}
+
+#[test]
+fn right_lists_an_apps_actions_and_left_goes_back() {
+    let mut l = with_apps("zen");
+    let folded = rows(&l);
+    assert_eq!(folded[..3], ["zen", "zenity", "zenscribe"]);
+    // nothing to go back from
+    press_key(&mut l, Named::ArrowLeft);
+    assert_eq!((l.selected, rows(&l)), (0, folded.clone()));
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!(rows(&l)[..4], ["zen", "window", "private", "zenity"]);
+    assert_eq!(l.selected, 1);
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!(l.selected, 1, "an action has none of its own");
+    l.selected = 2;
+    press_key(&mut l, Named::ArrowLeft);
+    assert_eq!((l.selected, rows(&l)), (0, folded.clone()));
+    // no actions: nothing happens
+    l.selected = 1;
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!((l.selected, rows(&l)), (1, folded.clone()));
+    // another app's take their place, by the keycap too
+    let _ = l.update(Message::Unfold(0), &ctx());
+    assert_eq!(l.selected, 1);
+    let _ = l.update(Message::Unfold(4), &ctx());
+    assert_eq!(rows(&l)[..4], ["zen", "zenity", "zenscribe", "draft"]);
+    assert_eq!(l.selected, 3);
+    let _ = l.update(Message::Unfold(2), &ctx());
+    assert_eq!((l.selected, rows(&l)), (2, folded));
+    // typing on starts over
+    press_key(&mut l, Named::ArrowRight);
+    let _ = l.update(Message::Input("zenb".into()), &ctx());
+    assert_eq!(l.inputs.unfolded, None);
+}
+
 #[test]
 fn row_boxes_follow_the_layout() {
     let mut l = launcher();
