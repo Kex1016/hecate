@@ -86,8 +86,9 @@ fn arrows_move_and_clamp() {
     assert!(!l.open);
 }
 
+/// A key the field left alone.
 fn press_key(l: &mut Launcher, key: Named) {
-    let _ = l.update(Message::Key(Key::Named(key), Modifiers::empty(), true), &ctx());
+    let _ = l.update(Message::Key(Key::Named(key), Modifiers::empty(), false), &ctx());
 }
 
 /// Two apps with actions that a query finds, one without.
@@ -123,6 +124,16 @@ fn rows(l: &Launcher) -> Vec<String> {
     let groups = l.groups();
     let flat = sources::flatten(&groups);
     flat.iter().map(|(_, r)| r.text.clone()).collect()
+}
+
+/// The field took the arrow for its caret, in the middle of a word.
+#[test]
+fn an_arrow_that_moves_the_caret_leaves_the_actions_alone() {
+    let mut l = with_apps("zen");
+    let folded = rows(&l);
+    let right = Message::Key(Key::Named(Named::ArrowRight), Modifiers::empty(), true);
+    let _ = l.update(right, &ctx());
+    assert_eq!((l.selected, rows(&l)), (0, folded));
 }
 
 #[test]

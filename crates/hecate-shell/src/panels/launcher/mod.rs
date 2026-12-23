@@ -365,11 +365,12 @@ impl Launcher {
         let flat = sources::flatten(&groups);
         let current = flat.get(self.selected).map(|(_, r)| (*r).clone());
         match key.as_ref() {
-            // the field takes these for its caret; in the grid they move the choice too
+            // the field takes these for its caret, and leaves the list those it has no use for
+            // (`share_arrows`); in the grid they move the choice too
             Key::Named(Named::ArrowLeft) if grid => self.step(-1),
             Key::Named(Named::ArrowRight) if grid => self.step(1),
-            Key::Named(Named::ArrowRight) if mods.is_empty() => self.unfold(true),
-            Key::Named(Named::ArrowLeft) if mods.is_empty() => self.unfold(false),
+            Key::Named(Named::ArrowRight) if mods.is_empty() && !captured => self.unfold(true),
+            Key::Named(Named::ArrowLeft) if mods.is_empty() && !captured => self.unfold(false),
             Key::Named(Named::Backspace) => {
                 // backspace on an empty field leaves the mode
                 if !edited && self.text().is_empty() && self.mode() != Mode::Search {
