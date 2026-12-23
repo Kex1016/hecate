@@ -1396,7 +1396,7 @@ impl Settings {
     }
 
     /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
-    /// it isn't pressing it twice.
+    /// it isn't pressing it twice. A page on screen names such keys of its own ([`Slot::once`]).
     fn new_press(
         &mut self,
         key: &Key,
@@ -1406,7 +1406,9 @@ impl Settings {
     ) -> bool {
         let new = self.held.press(physical, repeat);
         self.options.held = !new;
-        new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+        let once = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+            || (self.zone == Zone::Page && self.slot_shown_now().is_some_and(|id| self.slots.once(id, key)));
+        new || captured || !once
     }
 
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
