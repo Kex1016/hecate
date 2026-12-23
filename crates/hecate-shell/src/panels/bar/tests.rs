@@ -346,7 +346,7 @@ fn the_marks_take_the_corner_when_the_bar_is_out_of_sight() {
         let out = json!({
             "name": o, "make": "", "model": "", "serial": null, "physical_size": null, "modes": [],
             "current_mode": null, "is_custom_mode": false, "vrr_supported": false,
-            "vrr_enabled": false, "logical": null,
+            "vrr_enabled": false, "logical": null, "is_focused": false, "usable_area": null,
         });
         c.outputs.insert(o.into(), serde_json::from_value(out).unwrap());
     }
