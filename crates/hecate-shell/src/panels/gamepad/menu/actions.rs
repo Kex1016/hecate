@@ -170,7 +170,7 @@ pub fn shell_call(call: Call) {
     });
 }
 
-fn shortcut(name: &str) {
+pub(super) fn shortcut(name: &str) {
     shell_call(Call::new("shortcut", "trigger", &[name]));
 }
 
