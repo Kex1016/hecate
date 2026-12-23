@@ -10,10 +10,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use haiiro_iced::iced::widget::{Column, column, container};
+use haiiro_iced::iced::widget::text::{LineHeight, Wrapping};
+use haiiro_iced::iced::widget::{Column, column, container, row, text};
 use haiiro_iced::iced::{Background, Border, Element, Length, Padding};
-use haiiro_iced::tokens::Ink;
-use haiiro_iced::{rich, seg};
+use haiiro_iced::tokens::{Ink, Role};
+use haiiro_iced::{fonts, rich, seg};
 
 use hecate_satchel::core::meta::{Algo, Checksum, Meta, Rating, Tally, file_digest, tally};
 use hecate_satchel::core::ops::ModeSpec;
@@ -314,11 +315,20 @@ impl Spot {
         for (i, (label, value, ink)) in fields.into_iter().enumerate().skip(start) {
             let on = i == self.cursor;
             col = col.push(
-                container(rich::<Message>([
-                    seg(if on { "» " } else { "  " }, Ink::Rose),
-                    seg(format!("{:<wide$}", label.to_lowercase()), Ink::Muted),
-                    seg(value, ink),
-                ]))
+                // a long value (a checksum, a note) breaks under itself, not under its label
+                container(row![
+                    rich::<Message>([
+                        seg(if on { "» " } else { "  " }, Ink::Rose),
+                        seg(format!("{:<wide$}", label.to_lowercase()), Ink::Muted),
+                    ]),
+                    text(value)
+                        .font(fonts::MONO)
+                        .size(Role::Body.size())
+                        .line_height(LineHeight::Absolute(Role::Body.line_box().into()))
+                        .color(ink.color())
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
+                ])
                 .width(Length::Fill)
                 .style(move |_| container::Style {
                     background: on.then(|| Background::Color(Ink::HighlightLow.color())),
@@ -332,7 +342,7 @@ impl Spot {
             ("t", "tags"),
             ("n", "note"),
             ("0-5", "rating"),
-            ("s S", "checksums"),
+            ("s S", "sums"),
             ("h l", "files"),
         ];
         let mut segs = vec![seg("  ", Ink::Muted)];

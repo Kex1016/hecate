@@ -45,13 +45,14 @@ impl App {
         };
         let mut root = column![self.header_view(), body, bottom];
         if let (Some(hints), Some(kind)) = (self.osk_hints(), self.pad) {
-            let strip = container(haiiro_iced::pad::hints::<Message>(&hints, kind));
-            root = root.push(strip.height(STATUS).padding(Padding::from([4., 8.])));
+            let strip = fill(haiiro_iced::pad::hints::<Message>(&hints, kind), Ink::Surface);
+            let strip = strip.width(Length::Fill).height(STATUS);
+            root = root.push(strip.padding(Padding::from([4., 8.])));
         }
         // the shell's keyboard covers the rest
         let room = self.osk_room(self.bottom());
         if room > 0. {
-            root = root.push(Space::new().height(room));
+            root = root.push(fill("", Ink::Surface).width(Length::Fill).height(room));
         }
         let root: Element<'_, Message> = root.into();
         let root = match &self.menu {
