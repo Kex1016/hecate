@@ -471,7 +471,7 @@ const BAR: [&[Item]; 2] = [
         number("swap", "bar.resources.swapWarningThreshold", PCT),
         section("tray"),
         toggle("monochrome icons", "tray.monochromeIcons")
-            .desc("Dithered into the bar's two inks. Off: icons keep their own colours."),
+            .desc("The bar's own inks. Off: icons keep their own colours, in the window list too."),
         toggle("hide passive items", "tray.filterPassive")
             .desc("Apps that only sit there idle stay out of the tray."),
     ],
