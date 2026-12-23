@@ -258,6 +258,8 @@ fn compress_list_read_and_extract_every_writable_format() {
             assert!(f.failed.is_empty(), "{name}: {:?}", f.failed);
         }
         assert!(f.undo_step.is_some(), "{name}: compress is undoable");
+        assert_eq!(f.info.bytes_total, 700_032, "{name}: the bytes, not the files");
+        assert_eq!(f.info.files_total, 9, "{name}");
 
         // browsing
         let top = list(&a, inside(&archive, "")).unwrap();

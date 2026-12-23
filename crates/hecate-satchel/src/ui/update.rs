@@ -310,6 +310,12 @@ impl App {
     fn on_task(&mut self, n: TaskNote) {
         match n {
             TaskNote::Info(i) => {
+                if i.short_of > 0 && self.tasks.get(&i.id).is_none_or(|t| t.short_of == 0) {
+                    self.say(
+                        format!("{}: {} (w shows it)", i.title, super::tasks::short_text(&i)),
+                        true,
+                    );
+                }
                 self.tasks.insert(i.id, i);
             }
             TaskNote::Ask(ask) => {

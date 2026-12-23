@@ -228,9 +228,9 @@ impl Compress {
                 "name it .zip, .tar.gz, .tar.xz, .tar.zst, .tar.bz2, .tar.lz4, .tar or .7z",
             ));
         };
-        let (bytes, files) = measure(&task.ctx, &self.sources)?;
-        task.ctx.progress.bytes_total.store(bytes, Ordering::Relaxed);
-        task.ctx.progress.files_total.store(files, Ordering::Relaxed);
+        let all = measure(&task.ctx, &self.sources)?;
+        task.ctx.progress.bytes_total.store(all.bytes, Ordering::Relaxed);
+        task.ctx.progress.files_total.store(all.files, Ordering::Relaxed);
 
         let root = Beneath::open(parent)?;
         let fd = root.root();
