@@ -14,11 +14,11 @@
 //! held key as fresh presses. A key that is down and hasn't been released is a repeat, whatever
 //! the event says ([`Held`]).
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use haiiro_iced::iced::keyboard::key::{Code, Physical};
+pub use haiiro_iced::held::Held;
+use haiiro_iced::iced::keyboard::key::Physical;
 
 /// How long a new dialog ignores answers.
 pub const DELAY: Duration = Duration::from_millis(500);
@@ -29,39 +29,6 @@ static SLOW_KEYS: AtomicU32 = AtomicU32::new(0);
 /// hecate says how slow its slow keys are now.
 pub fn set_slow_keys(ms: u32) {
     SLOW_KEYS.store(ms, Ordering::Relaxed);
-}
-
-/// A key that is down but hasn't been heard for this long was let go where the panel couldn't
-/// see it (its window had just closed). Longer than the wait before a held key's first repeat.
-const FORGET: Duration = Duration::from_secs(2);
-
-/// The keys that are down, so that a held one is told from one pressed again.
-#[derive(Debug, Default)]
-pub struct Held(HashMap<Physical, Instant>);
-
-impl Held {
-    /// A key went down: is it a new press, not a held key repeating?
-    pub fn press(&mut self, key: &Physical, repeat: bool) -> bool {
-        let last = self.0.insert(*key, Instant::now());
-        !repeat && !last.is_some_and(|t| t.elapsed() < FORGET)
-    }
-
-    /// A key went up.
-    pub fn release(&mut self, key: &Physical) {
-        self.0.remove(key);
-    }
-
-    /// Is a key down that presses a focused button? The press that starts the hold reaches the
-    /// button before the key is known here, so a button's first press sees `false`.
-    pub fn presses_buttons(&self) -> bool {
-        [Code::Enter, Code::NumpadEnter, Code::Space]
-            .into_iter()
-            .any(|k| {
-                self.0
-                    .get(&Physical::Code(k))
-                    .is_some_and(|t| t.elapsed() < FORGET)
-            })
-    }
 }
 
 #[derive(Debug, Default)]
@@ -114,6 +81,7 @@ impl Arm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use haiiro_iced::iced::keyboard::key::Code;
 
     const ENTER: Physical = Physical::Code(Code::Enter);
 
@@ -162,16 +130,5 @@ mod tests {
         a.release(&ENTER);
         assert!(a.may_click());
         assert!(a.press(&ENTER, false));
-    }
-
-    /// A key let go where the panel couldn't see it doesn't stay stuck.
-    #[test]
-    fn a_lost_release_is_forgotten() {
-        let mut held = Held::default();
-        assert!(held.press(&ENTER, false));
-        assert!(!held.press(&ENTER, false));
-        let Some(t) = held.0.get_mut(&ENTER) else { panic!() };
-        *t -= FORGET;
-        assert!(held.press(&ENTER, false));
     }
 }

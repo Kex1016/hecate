@@ -332,13 +332,15 @@ pub fn memento_popup(
     )
 }
 
+/// `hecate-shell msg target function`, with the function's argument behind it.
 fn call_shell(target: &str, function: &str) -> Task<Message> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
     let (t, f) = (target.to_owned(), function.to_owned());
     Task::perform(
         async move {
             let r = tokio::process::Command::new(exe)
-                .args(["msg", &t, &f])
+                .args(["msg", &t])
+                .args(f.split(' '))
                 .stdout(std::process::Stdio::null())
                 .status()
                 .await;
@@ -1874,7 +1876,7 @@ impl Bar {
                     .send(audio::Command::SetMute(audio::Target::DefaultSink, None));
                 Task::none()
             }
-            (Seg::Volume, mouse::Button::Left) => quick(),
+            (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open sound"),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));
                 Task::none()

@@ -131,6 +131,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Ctrl+R`                 | restart the shell (`systemctl --user restart hecate-shell`) |
 | `Mod+Shift+N` / `B` / `P` / `M` | media next / previous / play-pause / mute |
 | `Mod+Alt+M`                  | mic mute                                |
+| `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` | volume by the step in Settings › sound; `wpctl` does it when the shell doesn't answer |
 
 end-4's app launchers (`Mod+E`, `Mod+X`, `Mod+I`, ...)
 are left out of the shell profile; apps are personal.
