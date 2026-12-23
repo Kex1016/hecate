@@ -235,6 +235,7 @@ fn run(what: String, commands: Vec<Command>) {
 #[cfg(test)]
 mod tests {
     use haiiro_iced::iced::Point;
+    use haiiro_iced::iced::keyboard::{Key, Modifiers, key::Named};
 
     use super::super::rig::Rig;
     use super::*;
@@ -410,6 +411,51 @@ run = "false %f"
         rig.on("c.txt");
         rig.keys("<C-e>");
         assert_eq!(rig.notice(), "there is no archive to extract here");
+    }
+
+    #[test]
+    fn a_held_key_starts_one_task_and_answers_no_prompt() {
+        let mut rig = rig();
+        select(&mut rig, &["a.png", "x.zip"]);
+        rig.keys("C");
+        rig.answer("all.tar.gz");
+        rig.idle();
+        rig.app.tab_mut().selected.clear();
+        rig.until("it is listed", |a| {
+            a.current()
+                .is_some_and(|f| f.index_of(&"all.tar.gz".into()).is_some())
+        });
+        rig.on("all.tar.gz");
+        rig.hold(Key::Character("e".into()), Modifiers::CTRL);
+        rig.idle();
+        assert!(rig.at("all").is_dir() && !rig.at("all (1)").exists());
+
+        // Enter picks the template and is still down when its name is asked for
+        let t = rig.app.dirs.home.join("Templates");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("letter.txt"), "Dear").unwrap();
+        rig.app.context_menu(Point::ORIGIN, false);
+        let m = rig.app.menu.as_mut().unwrap();
+        m.cursor = m
+            .items
+            .iter()
+            .position(|i| i.label == "new from a template...")
+            .unwrap();
+        rig.hold(Key::Named(Named::Enter), Modifiers::empty());
+        rig.idle();
+        assert!(!rig.at("letter.txt").exists());
+        assert!(matches!(&rig.app.prompt, Some(Prompt::Input { line, .. }) if line.text == "letter.txt"));
+        // typing and moving still repeat
+        rig.hold(Key::Named(Named::Backspace), Modifiers::empty());
+        assert!(matches!(&rig.app.prompt, Some(Prompt::Input { line, .. }) if line.text == ".txt"));
+        rig.keys("<Esc>");
+        rig.on("a.png");
+        rig.hold(Key::Character("j".into()), Modifiers::empty());
+        let last = rig.app.current().unwrap().len() - 1;
+        assert_eq!(rig.app.tab().cursor, last);
+        // the M that asks for a mark's name isn't the name
+        rig.hold(Key::Character("M".into()), Modifiers::SHIFT);
+        assert!(matches!(rig.app.prompt, Some(Prompt::MarkSet)));
     }
 
     #[test]

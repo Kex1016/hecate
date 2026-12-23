@@ -355,6 +355,21 @@ fn checksum(a: &Action) -> Res<Command> {
 }
 
 impl Command {
+    /// Whether holding its key runs it again and again. Moving about and editing a line do;
+    /// what starts a task, opens something or answers a prompt takes a press of its own.
+    #[allow(clippy::match_like_matches_macro)] // reads better in groups
+    pub fn repeats(&self) -> bool {
+        use Command::*;
+        match self {
+            Escape { .. } | Close { submit: false } => true,
+            Arrow(_) | Leave | Enter | Back | Forward | Seek(_) | Swipe(_) => true,
+            Toggle(_) | FindArrow { .. } | TabSwitch { .. } | TabSwap(_) => true,
+            InputMove(_) | InputWord(_) | Backspace | Delete | Kill(_) | PasteText => true,
+            Complete | InputUndo | InputRedo => true,
+            _ => false,
+        }
+    }
+
     /// Parses a `run` entry for a section.
     pub fn parse(section: &str, a: &Action) -> Result<Command, CommandError> {
         // yazi 26 can name another layer's command: `tasks:show`, `input:close --submit`.

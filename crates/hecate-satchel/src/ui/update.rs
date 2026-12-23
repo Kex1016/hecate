@@ -108,7 +108,7 @@ impl App {
                     // The file chooser's own keys first (Enter chooses, Esc cancels...).
                     match self.chooser_key(&k, text.as_deref()) {
                         Some(t) => t,
-                        None => self.on_key(k, text),
+                        None => self.on_key(k, text, repeat),
                     }
                 } else {
                     Task::none()
@@ -826,12 +826,16 @@ impl App {
         }
     }
 
-    pub(super) fn on_key(&mut self, k: Key, text: Option<String>) -> Task<Message> {
+    /// `repeat`: the key is held, this isn't a new press.
+    pub(super) fn on_key(&mut self, k: Key, text: Option<String>, repeat: bool) -> Task<Message> {
         // the bulk rename editor takes the keys it knows; the rest stop here
         if self.bulk.is_some() && self.prompt.is_none() {
             return Task::none();
         }
         if self.menu.is_some() {
+            if repeat && k.code == KeyCode::Enter {
+                return Task::none();
+            }
             return self.menu_key(k);
         }
         if self.help_typing {
@@ -843,6 +847,8 @@ impl App {
                 self.conflict_key(k);
                 return Task::none();
             }
+            // the key that asked for it, still down, isn't the mark
+            Some(Prompt::MarkSet) if repeat => return Task::none(),
             Some(Prompt::MarkSet) => {
                 self.prompt = None;
                 if let KeyCode::Char(c) = k.code
@@ -889,6 +895,7 @@ impl App {
                 let mut tasks = Vec::new();
                 for a in run {
                     match Command::parse(section, &a) {
+                        Ok(c) if repeat && !c.repeats() => {}
                         Ok(c) => tasks.push(self.run_command(section, c)),
                         Err(e) => self.say(format!("{a}: {e:?}"), true),
                     }

@@ -53,7 +53,7 @@ impl App {
 
     fn pad_key(&mut self, key: &str) -> Task<Message> {
         match Key::parse(key) {
-            Ok(k) => self.on_key(k, None),
+            Ok(k) => self.on_key(k, None, false),
             Err(_) => Task::none(),
         }
     }
@@ -120,6 +120,10 @@ impl App {
         let Ok(seq) = hecate_keys::parse_sequence(keys) else {
             return Task::none();
         };
-        Task::batch(seq.into_iter().map(|k| self.on_key(k, None)).collect::<Vec<_>>())
+        Task::batch(
+            seq.into_iter()
+                .map(|k| self.on_key(k, None, false))
+                .collect::<Vec<_>>(),
+        )
     }
 }

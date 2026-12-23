@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
 
+use haiiro_iced::iced::keyboard::{Key, Modifiers};
 use hecate_satchel::core::config::Dirs;
 use hecate_satchel::core::mime::{MimeLookup, Mimes, NameGuess};
 
@@ -128,8 +129,26 @@ impl Rig {
                 hecate_keys::KeyCode::Char(c) => Some(c.to_string()),
                 _ => None,
             };
-            let _ = self.app.on_key(key, text);
+            let _ = self.app.on_key(key, text, false);
             let _ = self.app.settle();
+        }
+    }
+
+    /// Holds a key down: a press, then what the keyboard repeats, as the window sends them.
+    pub fn hold(&mut self, key: impl Into<Key>, mods: Modifiers) {
+        let key = key.into();
+        for n in 0..12 {
+            let text = match &key {
+                Key::Character(c) if mods.is_empty() => Some(c.to_string()),
+                _ => None,
+            };
+            let _ = self.app.update(Message::Key {
+                key: key.clone(),
+                modified: key.clone(),
+                mods,
+                text,
+                repeat: n > 0,
+            });
         }
     }
 
