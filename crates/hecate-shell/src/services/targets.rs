@@ -1,11 +1,12 @@
-//! The old IPC targets the services answer, as panels with no surfaces: `mpris` and
-//! `brightness` (with its `brightnessIncrease`/`brightnessDecrease` shortcuts).
+//! The IPC targets the services answer, as panels with no surfaces: `mpris`, `brightness` (with
+//! its `brightnessIncrease`/`brightnessDecrease` shortcuts) and `audio` (the volume keys).
 //!
 //! Each holds a handle to its service while switched on, so the service already knows the
 //! players and monitors when a call comes.
 
 use iced::{Element, Task};
 
+use super::audio::{self, Audio};
 use super::brightness::{self, Brightness};
 use super::hub::Handle;
 use super::mpris::{self, Mpris};
@@ -119,6 +120,54 @@ impl Panel for BrightnessTarget {
             self.step(name == "brightnessIncrease", ctx);
         }
         Task::none()
+    }
+}
+
+/// The volume keys (`nix/shell-binds.nix`), which go through the shell so that they move the
+/// volume by what Settings › sound says. With no output to turn it answers with an error, and
+/// the bind asks `wpctl` instead.
+#[derive(Default)]
+pub struct AudioTarget(Option<Handle<Audio>>);
+
+impl Panel for AudioTarget {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "audio"
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, _: &'a Ctx) -> Element<'a, Message> {
+        iced::widget::text("").into()
+    }
+
+    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        match message {}
+    }
+
+    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+        if let Event::Enabled(on) = event {
+            self.0 = on.then(Handle::get);
+        }
+        Task::none()
+    }
+
+    fn targets(&self) -> &'static [&'static str] {
+        &["audio"]
+    }
+
+    fn ipc(&mut self, call: &Checked, _: &Ctx) -> Answer<Message> {
+        let up = match call.function() {
+            "increment" => true,
+            "decrement" => false,
+            _ => return Answer::Pass,
+        };
+        let audio = self.0.get_or_insert_with(Handle::get);
+        let state = audio.state();
+        if !state.status.is_ready() || state.sink().is_none() {
+            return Answer::Done(Err("no output to turn up or down".into()), Task::none());
+        }
+        audio.send(audio::Command::Key { up });
+        Answer::ok(Task::none())
     }
 }
 
