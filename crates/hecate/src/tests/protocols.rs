@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use smithay::backend::input::{ButtonState, InputTime};
 use smithay::reexports::wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use smithay::reexports::wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use smithay::reexports::wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
@@ -406,6 +407,55 @@ mod pointer_warp {
         assert_eq!(location(&mut f), corner + at(200., 150.));
     }
 
+    /// Warping back on every motion holds the pointer as a lock does, so the same rule and the
+    /// same release end it.
+    #[test]
+    fn a_denied_or_released_window_cannot_hold_the_pointer() {
+        let (mut f, id, surface, corner) = window();
+        let serial = f.client(id).state.enter_serial();
+        let lock = f.client(id).state.lock_pointer(&surface);
+        f.double_roundtrip(id);
+        assert!(f.hecate().release_pointer_lock());
+        lock.destroy();
+        warp(&mut f, id, &surface, 200., 150., serial);
+        assert_eq!(location(&mut f), corner + at(10., 10.), "released");
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            f.hecate().pointer_button(BTN_LEFT, state, InputTime::now());
+        }
+        assert_eq!(f.hecate().pointer_held_by_warps(), None);
+        warp(&mut f, id, &surface, 20., 20., serial);
+        assert_eq!(location(&mut f), corner + at(20., 20.), "until a click");
+        assert!(f.hecate().pointer_held_by_warps().is_some());
+
+        let deny = serde_json::json!([{ "match": { "app_id": "app" }, "pointer_lock": "deny" }]);
+        f.hecate().set_override("window_rules", deny).unwrap();
+        warp(&mut f, id, &surface, 200., 150., serial);
+        assert_eq!(location(&mut f), corner + at(20., 20.), "denied");
+        // A popup of the window is held to the window's rule.
+        let popup = popup(&mut f, id, &surface);
+        let serial = f.client(id).state.enter_serial();
+        warp(&mut f, id, &popup, 99., 99., serial);
+        assert_eq!(
+            location(&mut f),
+            corner + at(20., 20.),
+            "denied through its popup"
+        );
+    }
+
+    /// A 100x100 popup of the window, mapped.
+    fn popup(f: &mut Fixture, id: ClientId, parent: &WlSurface) -> WlSurface {
+        let popup = f.client(id).state.create_popup(parent, None);
+        f.double_roundtrip(id);
+        let state = &f.client(id).state;
+        let (spbm, qh) = (state.spbm.clone().unwrap(), state.qh.clone());
+        f.client(id).state.popup(&popup).map(&spbm, &qh);
+        let buffer = f.client(id).state.new_capture_buffer(100, 100);
+        popup.attach(Some(&buffer.buffer), 0, 0);
+        popup.commit();
+        f.double_roundtrip(id);
+        popup
+    }
+
     #[test]
     fn subsurfaces_and_popups_count_from_their_own_corner() {
         let (mut f, id, surface, corner) = window();
@@ -424,15 +474,7 @@ mod pointer_warp {
         assert_eq!(location(&mut f), corner + at(105., 56.));
 
         point_at(&mut f, id, corner);
-        let popup = f.client(id).state.create_popup(&surface, None);
-        f.double_roundtrip(id);
-        let state = &f.client(id).state;
-        let (spbm, qh) = (state.spbm.clone().unwrap(), state.qh.clone());
-        f.client(id).state.popup(&popup).map(&spbm, &qh);
-        let buffer = f.client(id).state.new_capture_buffer(100, 100);
-        popup.attach(Some(&buffer.buffer), 0, 0);
-        popup.commit();
-        f.double_roundtrip(id);
+        let popup = popup(&mut f, id, &surface);
         let popup_at = smithay::desktop::PopupManager::popups_for_surface(
             f.windows()[0].toplevel_surface().wl_surface(),
         )
@@ -564,6 +606,20 @@ fn an_icon_applies_with_the_commit_and_can_be_taken_back() {
     surface.commit();
     f.double_roundtrip(id);
     assert!(icon(&mut f).is_none());
+}
+
+#[test]
+fn a_huge_icon_is_read_in_steps() {
+    use crate::handlers::toplevel_icon::icon_of;
+
+    let (mut f, id) = setup();
+    let surface = f.map_window(id, (300, 200), RED, Some("app"));
+    // Not a multiple of anything the icon is scaled to.
+    set_icon(&mut f, id, &surface, &[1999]);
+    surface.commit();
+    f.double_roundtrip(id);
+    let icon = icon_of(f.windows()[0].toplevel_surface().wl_surface()).unwrap();
+    assert_eq!(icon.scaled(16), [0, 255, 0, 255].repeat(16 * 16));
 }
 
 #[test]
