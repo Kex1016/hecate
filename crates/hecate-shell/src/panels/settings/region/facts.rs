@@ -15,6 +15,8 @@ pub enum Os {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub os: Os,
+    /// The login name.
+    pub user: String,
     /// `Europe/Budapest`
     pub zone: String,
     /// The words apps use (`LANG`).

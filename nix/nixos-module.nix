@@ -184,6 +184,8 @@ in
         hardware.bluetooth.enable = lib.mkDefault true;
         programs.ydotool.enable = lib.mkDefault true;
         services.gnome.gnome-keyring.enable = lib.mkDefault true;
+        # A changed password has to reach the keyring too, or the next login finds it locked.
+        security.pam.services.passwd.enableGnomeKeyring = lib.mkDefault true;
       })
     ]
   );

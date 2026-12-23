@@ -49,19 +49,24 @@ fn each_system_gets_its_own_option_names() {
         State {
             facts: Facts {
                 os,
+                user: "cakes".into(),
                 ..Facts::default()
             },
             ..State::default()
         }
         .option(row)
     };
-    assert_eq!(of(Os::CakeOs, Row::Zone), Some("cakeos.timeZone"));
-    assert_eq!(of(Os::NixOs, Row::Zone), Some("time.timeZone"));
+    let some = |s: &'static str| Some(std::borrow::Cow::from(s));
+    assert_eq!(of(Os::CakeOs, Row::Zone), some("cakeos.timeZone"));
+    assert_eq!(of(Os::NixOs, Row::Zone), some("time.timeZone"));
     assert_eq!(of(Os::Other, Row::Zone), None);
-    assert_eq!(of(Os::CakeOs, Row::Theme), Some("cakeos.cursor.enable"));
+    assert_eq!(
+        of(Os::CakeOs, Row::Theme),
+        some("home-manager.users.cakes.cakeos.cursor.enable")
+    );
     assert_eq!(
         of(Os::NixOs, Row::Mono),
-        Some("fonts.fontconfig.defaultFonts.monospace")
+        some("fonts.fontconfig.defaultFonts.monospace")
     );
     assert_eq!(of(Os::CakeOs, Row::Clock), None, "the shell's own");
     assert_eq!(of(Os::CakeOs, Row::Interface), None, "not a setting");
@@ -181,4 +186,12 @@ fn the_settings_list_says_the_city() {
 #[test]
 fn the_last_row_of_a_column_is_scrolled_to() {
     assert_eq!([Row::Zone, Row::Serif, Row::Theme].map(Row::depth), [0., 1., 0.]);
+}
+
+#[test]
+fn a_user_name_nix_would_misread_is_quoted() {
+    assert_eq!(nix_name("cakes"), "cakes");
+    assert_eq!(nix_name("anna-maria"), "anna-maria");
+    assert_eq!(nix_name("anna.maria"), "\"anna.maria\"");
+    assert_eq!(nix_name("4cakes"), "\"4cakes\"");
 }

@@ -309,7 +309,8 @@ pub struct State {
     choosing: Option<iced::task::Handle>,
 }
 
-fn whoami() -> String {
+/// The login name.
+pub fn whoami() -> String {
     // by uid, not $USER, which anything in the session can set
     // SAFETY: getuid never fails.
     let uid = unsafe { libc::getuid() };

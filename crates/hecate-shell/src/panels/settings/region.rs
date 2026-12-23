@@ -11,6 +11,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, container, row};
 use iced::{Alignment, Element, Length, Task};
 use serde_json::json;
+use std::borrow::Cow;
 
 use super::model::{Body, Group, Page};
 use super::slot::{Keyed, Slot, SlotId};
@@ -103,6 +104,19 @@ pub enum Msg {
     Size(usize),
 }
 
+/// An attribute's name as Nix takes it: quoted when it is not a plain word.
+fn nix_name(name: &str) -> Cow<'_, str> {
+    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-'".contains(c));
+    if plain {
+        name.into()
+    } else {
+        format!("\"{name}\"").into()
+    }
+}
+
 /// The cursor size in use, or about to be.
 fn size(s: &Settings) -> i64 {
     s.hecate
@@ -151,13 +165,13 @@ fn tell_apps(size: i64) {
 
 impl State {
     /// The Nix option a row names, on this system.
-    pub fn option(&self, row: Row) -> Option<&'static str> {
+    pub fn option(&self, row: Row) -> Option<Cow<'static, str>> {
         let cakeos = match self.facts.os {
             Os::CakeOs => true,
             Os::NixOs => false,
             Os::Other => return None,
         };
-        Some(match row {
+        let name = match row {
             Row::Zone if cakeos => "cakeos.timeZone",
             Row::Zone => "time.timeZone",
             Row::Language => "i18n.defaultLocale",
@@ -165,10 +179,15 @@ impl State {
             Row::Mono => "fonts.fontconfig.defaultFonts.monospace",
             Row::Sans => "fonts.fontconfig.defaultFonts.sansSerif",
             Row::Serif => "fonts.fontconfig.defaultFonts.serif",
-            Row::Theme if cakeos => "cakeos.cursor.enable",
+            // Home Manager's, in a file that is NixOS's
+            Row::Theme if cakeos => {
+                let user = nix_name(&self.facts.user);
+                return Some(format!("home-manager.users.{user}.cakeos.cursor.enable").into());
+            }
             Row::Theme => "wayland.windowManager.hecate.settings.cursor.theme",
             Row::Clock | Row::Interface | Row::Size => return None,
-        })
+        };
+        Some(name.into())
     }
 
     fn walk(&mut self, by: isize) -> Task<Msg> {
@@ -245,11 +264,12 @@ impl State {
     fn told<'a>(&self, on: bool, row: Row, name: &str, desc: &str, says: &str) -> Line<'a, Msg> {
         let says = if says.is_empty() { "unknown" } else { says };
         let option = self.option(row);
+        let mark = option.is_some().then_some(Mark::NixOnly);
         let words = match (option, self.copied == Some(row)) {
             (Some(o), true) => Some(format!("{o} · copied")),
-            (o, _) => o.map(str::to_owned),
+            (o, _) => o.map(Cow::into_owned),
         };
-        Line::new(name, value(says, Ink::Text, option.map(|_| Mark::NixOnly)))
+        Line::new(name, value(says, Ink::Text, mark))
             .desc(desc)
             .option(words)
             .selected(on && self.row == row)
@@ -446,6 +466,7 @@ impl Slot for State {
                     .spawn_blocking(|| {
                         let mut f = facts::read(std::path::Path::new("/"), |k| std::env::var(k).ok());
                         facts::fonts(&mut f);
+                        f.user = super::user::whoami();
                         f
                     })
                     .await
@@ -506,7 +527,7 @@ impl Slot for State {
             Key::Character("y") => {
                 if let Some(o) = self.option(self.row) {
                     if !cfg!(test) {
-                        common::copy_text(o);
+                        common::copy_text(&o);
                     }
                     self.copied = Some(self.row);
                 }
