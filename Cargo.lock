@@ -3839,6 +3839,7 @@ dependencies = [
  "md5",
  "notify",
  "percent-encoding",
+ "pipewire",
  "png 0.17.16",
  "qrcode",
  "schemars",

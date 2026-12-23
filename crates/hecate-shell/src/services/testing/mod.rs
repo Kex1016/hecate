@@ -110,6 +110,8 @@ fn start() -> Option<Bus> {
         std::env::set_var("HECATE_SHELL_POLKIT_HELPER", &polkit_helper);
         if let Some(pulse) = &pulse {
             std::env::set_var("PULSE_SERVER", pulse);
+            // PipeWire's own clients (the privacy test) find it without XDG_RUNTIME_DIR
+            std::env::set_var("PIPEWIRE_RUNTIME_DIR", home.join("run"));
             std::env::set_var("PATH", path);
         }
         match &wayland {

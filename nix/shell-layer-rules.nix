@@ -20,4 +20,6 @@ in
   # neither belongs in the picture.
   (rule "share" { no_capture = true; })
   (rule "region" { no_capture = true; })
+  # The marks over a fullscreen window are for who sits here, not for a recording of it.
+  (rule "senses" { no_capture = true; })
 ]

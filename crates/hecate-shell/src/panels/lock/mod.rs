@@ -10,6 +10,8 @@
 //! - **Keys**: the view's [`view::KeyTrap`] takes every key on a lock surface and marks it
 //!   captured, so the field needs no focus (no `Pixelate` focus race, R2 #3) and panels that
 //!   listen to every window's keys see them as taken.
+//! - **Senses**: who uses the microphone or the camera stays marked in the corner. A click or
+//!   Alt+M mutes every microphone in use; letting one hear again waits for the unlock.
 //! - **Sleep**: locks before the machine sleeps and on logind's `Lock` ([`sleep`]).
 //! - **Restart**: a file in `$XDG_RUNTIME_DIR` says the session is locked; a shell started
 //!   while it exists (after a crash: hecate keeps the session locked) locks again at once.
@@ -37,7 +39,9 @@ use crate::core::panel::{Answer, Ctx, Event, LockEvent, Panel};
 use crate::core::surfaces::SurfaceKey;
 use crate::ipc::Checked;
 use crate::panels::bar::fmt::{Now, qt_format};
+use crate::panels::bar::senses;
 use crate::panels::common;
+use crate::services::privacy::{self, Privacy};
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
 use view::{KeyPress, LastKey};
@@ -72,6 +76,9 @@ pub enum Message {
     MediaState(Arc<mpris::State>),
     Power(Arc<upower::State>),
     Notes(Arc<notifications::State>),
+    Senses(Arc<privacy::State>),
+    /// Mute every microphone a program hears now.
+    MuteMicrophones,
     Logind(sleep::Sleep),
     /// Ask again for the lock of a shell that died while locked.
     Relock,
@@ -112,6 +119,7 @@ pub struct Lock {
     media: Option<Arc<mpris::State>>,
     power: Option<Arc<upower::State>>,
     notes: Option<Arc<notifications::State>>,
+    senses: Arc<privacy::State>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     pub user: String,
     pub host: String,
@@ -150,6 +158,7 @@ impl Lock {
             media: None,
             power: None,
             notes: None,
+            senses: Default::default(),
             layouts: None,
             user: account().unwrap_or_else(uid),
             host: hostname(),
@@ -213,6 +222,17 @@ impl Lock {
         if !self.down.press(&press) {
             return Task::none();
         }
+        let m = press.modifiers;
+        // Alt, because a bare letter is the password's
+        if let Key::Character(c) = press.key.as_ref()
+            && c.eq_ignore_ascii_case("m")
+            && m.alt()
+            && !m.control()
+            && !m.logo()
+        {
+            self.mute();
+            return Task::none();
+        }
         let effect = match press.key.as_ref() {
             Key::Named(Named::Escape) => {
                 self.auth.clear();
@@ -224,7 +244,6 @@ impl Lock {
             }
             Key::Named(Named::Enter) => self.auth.submit(press.modifiers.control()),
             _ => {
-                let m = press.modifiers;
                 if let Some(t) = press.text.as_deref()
                     && !m.control()
                     && !m.alt()
@@ -237,6 +256,18 @@ impl Lock {
         };
         let timer = self.restart_clear_timer();
         Task::batch([timer, self.apply(effect, ctx)])
+    }
+
+    /// The microphones a program hears now, to mute. Nothing here lets one hear again.
+    fn silence(&self) -> Option<privacy::Command> {
+        let live = self.senses.live_sources();
+        (!live.is_empty()).then(|| privacy::Command::End(privacy::End::Mute(live)))
+    }
+
+    fn mute(&self) {
+        if let Some(c) = self.silence() {
+            crate::services::Handle::<Privacy>::get().send(c);
+        }
     }
 
     fn restart_clear_timer(&mut self) -> Task<Message> {
@@ -471,6 +502,14 @@ impl Lock {
                         .collect()
                 })
                 .unwrap_or_default(),
+            senses: senses::entries(
+                &self.senses.uses,
+                &[],
+                &Default::default(),
+                &Default::default(),
+                std::time::Instant::now(),
+            ),
+            can_mute: self.silence().is_some(),
             reduced_motion: common::reduced_motion(ctx),
             users: Vec::new(),
             sessions: Vec::new(),
@@ -721,6 +760,14 @@ impl Panel for Lock {
                 self.notes = Some(s);
                 Task::none()
             }
+            Message::Senses(s) => {
+                self.senses = s;
+                Task::none()
+            }
+            Message::MuteMicrophones => {
+                self.mute();
+                Task::none()
+            }
             Message::Logind(sleep::Sleep::Preparing) => {
                 if !sleep::lock_before_sleep(&ctx.config) {
                     // `idle.lock` = 0 and `lock.beforeSleep` off: the one way to sleep unlocked.
@@ -840,6 +887,7 @@ impl Panel for Lock {
         if self.want {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(crate::services::watch::<upower::UPower>(ctx).map(Message::Power));
+            subs.push(crate::services::watch::<Privacy>(ctx).map(Message::Senses));
             if ctx.config.lock.show_media {
                 subs.push(crate::services::watch::<mpris::Mpris>(ctx).map(Message::MediaState));
             }
