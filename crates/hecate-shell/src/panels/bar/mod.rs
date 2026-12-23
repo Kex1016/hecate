@@ -636,7 +636,7 @@ impl Bar {
                 .sense_grew
                 .get()
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-        if grew { 3000 } else { 200 }
+        if grew { 5000 } else { 200 }
     }
 
     /// The senses window closes with the last thing in it, and fits what is left.

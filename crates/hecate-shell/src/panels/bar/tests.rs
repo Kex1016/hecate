@@ -424,7 +424,7 @@ fn the_senses_window_stays_while_its_lines_change() {
     let _ = bar.update(senses(two), &ctx);
     let tall = bar.sense_height.get();
     assert!(tall > small);
-    assert_eq!(bar.linger(), 3000);
+    assert_eq!(bar.linger(), 5000);
     let _ = bar.update(senses(one), &ctx);
     let _ = bar.view(&main, &ctx);
     assert_eq!(bar.sense_height.get(), tall);
