@@ -17,6 +17,7 @@ pub mod icons;
 pub mod list;
 pub mod menu;
 pub mod model;
+mod osk;
 pub mod prompt;
 pub mod session;
 pub mod spot;
@@ -291,6 +292,8 @@ impl Start {
 pub struct App {
     pub window: Option<window::Id>,
     pub size: Size,
+    /// The shell's on-screen keyboard, for the pad.
+    pub osk: osk::Osk,
     pub mods: keyboard::Modifiers,
     pub cfg: Config,
     pub dirs: Dirs,
@@ -497,6 +500,7 @@ impl App {
         let mut app = App {
             window: None,
             size: Size::new(1280., 800.),
+            osk: osk::Osk::default(),
             mods: keyboard::Modifiers::empty(),
             cfg,
             dirs,

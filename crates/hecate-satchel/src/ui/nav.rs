@@ -28,14 +28,21 @@ const SCROLLOFF: usize = 5;
 const KEEP: usize = 48;
 
 impl App {
-    /// The area of the columns.
-    pub fn body(&self) -> Rectangle {
-        let bottom = match (&self.prompt, &self.chooser) {
+    /// The height of the lines under the columns.
+    pub fn bottom(&self) -> f32 {
+        let lines = match (&self.prompt, &self.chooser) {
             (Some(p), Some(c)) => p.lines() as f32 * 24. + 1. + c.height(),
             (Some(p), None) => p.lines() as f32 * 24. + 1.,
             (None, Some(c)) => c.height(),
             (None, None) => STATUS,
         };
+        lines + if self.osk_hints().is_some() { STATUS } else { 0. }
+    }
+
+    /// The area of the columns.
+    pub fn body(&self) -> Rectangle {
+        let bottom = self.bottom();
+        let bottom = bottom + self.osk_room(bottom);
         Rectangle::new(
             haiiro_iced::iced::Point::new(0., HEADER),
             haiiro_iced::iced::Size::new(self.size.width, (self.size.height - HEADER - bottom).max(0.)),

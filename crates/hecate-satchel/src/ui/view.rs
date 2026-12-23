@@ -43,7 +43,17 @@ impl App {
             (None, Some(c)) => c,
             (None, None) => self.status_view(),
         };
-        let root: Element<'_, Message> = column![self.header_view(), body, bottom].into();
+        let mut root = column![self.header_view(), body, bottom];
+        if let (Some(hints), Some(kind)) = (self.osk_hints(), self.pad) {
+            let strip = container(haiiro_iced::pad::hints::<Message>(&hints, kind));
+            root = root.push(strip.height(STATUS).padding(Padding::from([4., 8.])));
+        }
+        // the shell's keyboard covers the rest
+        let room = self.osk_room(self.bottom());
+        if room > 0. {
+            root = root.push(Space::new().height(room));
+        }
+        let root: Element<'_, Message> = root.into();
         let root = match &self.menu {
             Some(m) => m.view(root, self.size),
             None => root,

@@ -41,6 +41,7 @@ impl App {
             self.armed_until = tag.as_ref().map(|_| Instant::now() + ARM);
             self.prompt_tag = tag;
         }
+        self.settle_osk();
         let settled = self.settle();
         Task::batch([task, settled])
     }
@@ -1315,6 +1316,7 @@ impl App {
     }
 
     fn submit_input(&mut self) -> Task<Message> {
+        self.osk_entered();
         let Some(Prompt::Input { purpose, line, .. }) = self.prompt.clone() else {
             return Task::none();
         };
