@@ -73,6 +73,14 @@ impl Nix {
         Nix::read_from(&main, &dir.join("shell.toml"), Path::new("/nix/store"))
     }
 
+    #[cfg(test)]
+    pub(super) fn of(toml: &str) -> Nix {
+        Nix {
+            under: toml::from_str(toml).unwrap(),
+            over: Value::Null,
+        }
+    }
+
     fn read_from(main: &Path, ours: &Path, store: &Path) -> Nix {
         let mut nix = Nix {
             under: Value::Object(Map::new()),

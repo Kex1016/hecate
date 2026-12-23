@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::config::schema::Config;
 use crate::panels::settings::hecate;
+use crate::panels::settings::source::Nix;
 
 /// The page of a panel whose hecate settings live in a folder of their own.
 struct Fixture {
@@ -57,6 +58,14 @@ impl Fixture {
     fn toggle(&mut self, key: &str) {
         let _ = self.p.toggle(&format!("hecate:{key}"), &self.ctx);
         self.p.is_hecate = true;
+    }
+
+    /// `x` on a row.
+    fn back(&mut self, key: &str) {
+        let Some(Op::Slot(back)) = self.row(key).reset else {
+            panic!("{key} wasn't changed");
+        };
+        let _ = self.p.use_slot_row(&back, Use::Press(0), &self.ctx);
     }
 
     /// The zoom changed by its keys.
@@ -170,6 +179,36 @@ fn the_keys_beside_the_rows_are_the_ones_bound() {
     assert_eq!(keys.toggle.as_deref(), Some("Mod+F9"));
     assert_eq!(keys.zoom_in.as_deref(), Some("Mod+Alt+="));
     assert_eq!(keys.zoom_out, None, "unbound");
+}
+
+#[test]
+fn rows_say_what_comes_from_nix_and_x_takes_a_change_back() {
+    let mut f = Fixture::new("nix");
+    f.p.hecate.nix = Nix::of("[accessibility.zoom]\nenable = true\nlevel = 3.0\n");
+    f.p.hecate.effective = json!({ "accessibility": { "zoom": { "enable": true, "level": 3.0 } } });
+    f.live(Some(3.));
+    assert_eq!(f.row(MOUSE).mark, None);
+    assert_eq!(f.row(ENABLE).mark, Some(Mark::Nix));
+    assert_eq!(f.row(LEVEL).mark, Some(Mark::Nix));
+    assert_eq!(f.row(LEVEL).reset, None);
+
+    f.step(LEVEL, 1);
+    f.toggle(ENABLE);
+    for key in [ENABLE, LEVEL] {
+        assert_eq!(f.row(key).mark, Some(Mark::Yours), "{key}");
+    }
+    f.back(LEVEL);
+    assert_eq!(f.edit(LEVEL), None);
+    assert!(!f.on(ENABLE), "the zoom stays off");
+    f.back(ENABLE);
+    assert_eq!(f.edit(ENABLE), None);
+    assert!(f.on(ENABLE), "on again, as Nix has it");
+    assert_eq!(f.words(LEVEL), "3x");
+
+    f.step(LEVEL, 1);
+    assert_eq!(f.words(LEVEL), "3.5x");
+    f.back(LEVEL);
+    assert_eq!(f.words(LEVEL), "3x", "the live zoom goes back too");
 }
 
 /// What the page writes is what hecate reads.
