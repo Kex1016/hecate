@@ -179,9 +179,17 @@ fn a_corner_is_a_corner() {
         ("bottom-left", Anchor::Bottom | Anchor::Left),
         ("nonsense", Anchor::Top | Anchor::Right),
     ] {
-        assert_eq!(place(name, 40).0, anchor, "{name}");
+        assert_eq!(place(name, 40, 0).0, anchor, "{name}");
     }
-    assert_eq!(place("bottom-left", 40).1.top, 0);
+    assert_eq!(place("bottom-left", 40, 0).1.top, 0);
+}
+
+#[test]
+fn toasts_start_under_a_ringing_alarm_in_its_corner_only() {
+    let top = |corner, ringing| place(corner, 40, ringing).1.top;
+    assert_eq!(top("top-right", 152), top("top-right", 0) + 152);
+    assert_eq!(top("top-left", 152), top("top-left", 0));
+    assert_eq!(place("bottom-right", 40, 152).1, place("bottom-right", 40, 0).1);
 }
 
 #[test]

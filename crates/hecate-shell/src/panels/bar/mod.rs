@@ -87,10 +87,10 @@ pub enum Seg {
     Network,
     Battery,
     Notify,
-    /// Who hears you, sees you or sees the screen (board BarSenses).
-    Senses,
     /// The next alarm, next to the tray.
     Alarm,
+    /// Who hears you, sees you or sees the screen (board BarSenses).
+    Senses,
     /// Memento: your recording, or the replay buffer armed (board CaptureMarks).
     Memento,
 }
@@ -356,24 +356,6 @@ pub fn memento_popup(
         "memento: replay".into(),
         lines,
         Some(("save the clip", MementoAct::Save)),
-    )
-}
-
-/// The quick panel, on the timer tab's alarms.
-fn open_alarms() -> Task<Message> {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
-    Task::perform(
-        async move {
-            let r = tokio::process::Command::new(exe)
-                .args(["msg", "quickPanel", "tab", "alarm"])
-                .stdout(std::process::Stdio::null())
-                .status()
-                .await;
-            if let Err(e) = r {
-                tracing::warn!("bar: opening the alarms: {e}");
-            }
-        },
-        |_| Message::Done,
     )
 }
 
@@ -2222,7 +2204,7 @@ impl Bar {
                 Task::none()
             }
             (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open", &["sound"]),
-            (Seg::Alarm, mouse::Button::Left) => open_alarms(),
+            (Seg::Alarm, mouse::Button::Left) => call_shell("quickPanel", "tab", &["alarm"]),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));
                 Task::none()

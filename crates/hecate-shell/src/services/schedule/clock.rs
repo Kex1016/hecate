@@ -16,6 +16,14 @@ use crate::panels::widgets::time::{Ms, now_ms};
 /// Far enough off to mean "only tell me when the clock is set".
 const NEVER: Ms = 3650 * 24 * 3_600_000;
 
+/// The time zone's file changed. `localtime_r` keeps the zone it has already read until this.
+pub fn new_zone() {
+    unsafe extern "C" {
+        safe fn tzset();
+    }
+    tzset();
+}
+
 pub struct WallClock(AsyncFd<OwnedFd>);
 
 impl WallClock {

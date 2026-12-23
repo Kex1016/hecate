@@ -1004,7 +1004,7 @@ impl Settings {
         });
         col.push(Entry::Section("on the lock screen".into()));
         col.push(Entry::Note {
-            text: "An alarm shows its label and can be snoozed. Reminders follow Settings › panels › show notifications.".into(),
+            text: "An alarm shows its label and can be snoozed. Reminders follow Settings › notifications › on the lock screen.".into(),
             ink: Ink::Muted,
             code: false,
         });

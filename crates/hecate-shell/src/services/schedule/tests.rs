@@ -38,6 +38,16 @@ fn cfg() -> Config {
     Config::default()
 }
 
+fn paths_in(dir: &std::path::Path) -> Paths {
+    Paths {
+        alarms: dir.join("alarms.json"),
+        memory: dir.join("schedule.json"),
+        accounts: dir.join("calendars.toml"),
+        local: dir.join("local.ics"),
+        zone: dir.join("localtime"),
+    }
+}
+
 fn event(title: &str, start: Ms, minutes: i64) -> Event {
     Event {
         uid: title.into(),
@@ -180,6 +190,47 @@ fn a_clock_set_back_does_not_ring_a_stopped_alarm_again() {
 }
 
 #[test]
+fn a_clock_that_was_ahead_and_is_put_right_owes_the_alarm_again() {
+    for days in [EVERY_DAY, 0] {
+        let (mut e, id) = engine(alarm(7, 0, days), at(0, 22, 0));
+        // started with the clock an hour ahead: 07:00 looks missed
+        assert_eq!(late(&e.step(at(1, 7, 10), None, &cfg())).len(), 1);
+        assert_eq!(e.step(at(1, 6, 10), None, &cfg()), []);
+        assert!(e.memory.missed.is_empty(), "days {days}");
+        assert!(e.alarms[0].on, "days {days}");
+        assert_eq!(e.next_alarm(at(1, 6, 10)).map(|n| n.0), Some(at(1, 7, 0)));
+        assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)], "days {days}");
+    }
+}
+
+#[test]
+fn an_alarm_ringing_when_the_clock_is_put_back_is_not_left_ringing() {
+    let (mut e, id) = engine(alarm(7, 0, 0), at(0, 22, 0));
+    assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)]);
+    e.step(at(1, 6, 0), None, &cfg());
+    // the ring limit counts from the time it is now
+    e.step(at(1, 6, 30), None, &cfg());
+    assert!(e.memory.ringing.is_empty());
+    assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)]);
+}
+
+#[test]
+fn a_snooze_does_not_stretch_when_the_clock_is_put_back() {
+    let (mut e, id) = engine(alarm(7, 0, EVERY_DAY), at(0, 22, 0));
+    e.step(at(1, 7, 0), None, &cfg());
+    e.snooze(id, at(1, 7, 0), &cfg());
+    e.step(at(1, 6, 0), None, &cfg());
+    assert_eq!(e.memory.snoozed[0].at, at(1, 6, 0) + cfg().alarm_snooze * MIN);
+}
+
+#[test]
+fn an_alarm_set_while_the_clock_was_far_ahead_still_rings() {
+    let (mut e, id) = engine(alarm(7, 0, 0), at(3, 12, 0));
+    e.step(at(0, 22, 0), None, &cfg());
+    assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)]);
+}
+
+#[test]
 fn editing_a_ringing_alarm_silences_it_and_sets_the_new_time() {
     let (mut e, id) = engine(alarm(7, 0, EVERY_DAY), at(0, 6, 0));
     e.step(at(0, 7, 0), None, &cfg());
@@ -229,6 +280,25 @@ fn watching(since: Ms) -> Engine {
         },
         ..Engine::default()
     }
+}
+
+#[test]
+fn a_clock_that_was_ahead_and_is_put_right_owes_the_reminder_again() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    assert_eq!(late(&step(&mut e, at(0, 8, 40), &events, &cfg())).len(), 1);
+    assert_eq!(step(&mut e, at(0, 8, 0), &events, &cfg()), []);
+    let out = step(&mut e, at(0, 8, 20), &events, &cfg());
+    assert!(matches!(out[..], [Out::Remind(_)]), "{out:?}");
+}
+
+#[test]
+fn a_small_step_back_does_not_give_a_reminder_twice() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    assert!(!step(&mut e, at(0, 8, 20), &events, &cfg()).is_empty());
+    assert_eq!(step(&mut e, at(0, 8, 20) - 2000, &events, &cfg()), []);
+    assert_eq!(step(&mut e, at(0, 8, 20), &events, &cfg()), []);
 }
 
 #[test]
@@ -471,12 +541,7 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
     let dir = std::env::temp_dir().join(format!("hecate-schedule-run-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let paths = Paths {
-        alarms: dir.join("alarms.json"),
-        memory: dir.join("schedule.json"),
-        accounts: dir.join("calendars.toml"),
-        local: dir.join("local.ics"),
-    };
+    let paths = paths_in(&dir);
     let now = now_ms();
     let l = Local::at(now);
     store(
@@ -517,5 +582,80 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
         .await
         .unwrap()
         .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const ZONE_CHILD: &str = "HECATE_SCHEDULE_ZONE_CHILD";
+
+/// The service sleeps until a time of day, which the zone decides as much as the clock does.
+#[test]
+fn a_new_time_zone_is_heeded_at_once() {
+    if std::env::var_os(ZONE_CHILD).is_some() {
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "services::schedule::tests::a_new_time_zone_is_heeded_at_once_child",
+            "--test-threads=1",
+        ])
+        .env(ZONE_CHILD, "1")
+        .env("TZ", "UTC0")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// Does nothing unless [`a_new_time_zone_is_heeded_at_once`] started it.
+#[tokio::test]
+async fn a_new_time_zone_is_heeded_at_once_child() {
+    if std::env::var_os(ZONE_CHILD).is_none() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("hecate-schedule-zone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = paths_in(&dir);
+    std::fs::write(&paths.zone, "UTC0").unwrap();
+    let now = now_ms();
+    // a time of day two hours off here, and three seconds off in the zone it moves to
+    let soon = Local::at(now + 2 * HOUR);
+    let ahead = ((now + 2 * HOUR) / MIN * MIN - now - 3000) / 1000;
+    let moved = format!("<+02>-{}:{:02}:{:02}", ahead / 3600, ahead / 60 % 60, ahead % 60);
+    store(
+        &paths.alarms,
+        &vec![Alarm {
+            id: 1,
+            since: now - HOUR,
+            ..alarm(soon.hour, soon.minute, EVERY_DAY)
+        }],
+    );
+    store(
+        &paths.memory,
+        &Memory {
+            checked: now,
+            ..Memory::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::watch::channel(Arc::new(State::default()));
+    let (_commands, inbox) = tokio::sync::mpsc::unbounded_channel();
+    let (_config, config) = tokio::sync::watch::channel(Arc::new(crate::config::Config::default()));
+    let task = tokio::spawn(service(paths.clone(), Publisher::new(tx), inbox, config));
+    tokio::time::timeout(Duration::from_secs(20), rx.wait_for(|s| s.ready))
+        .await
+        .expect("the service never started")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // SAFETY: the only test in this process
+    unsafe { std::env::set_var("TZ", &moved) };
+    let new = paths.zone.with_extension("new");
+    std::fs::write(&new, &moved).unwrap();
+    std::fs::rename(&new, &paths.zone).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), rx.wait_for(|s| !s.ringing.is_empty()))
+        .await
+        .expect("the new zone was not seen")
+        .unwrap();
+    task.abort();
     let _ = std::fs::remove_dir_all(dir);
 }
