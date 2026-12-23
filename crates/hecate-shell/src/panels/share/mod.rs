@@ -120,6 +120,8 @@ pub enum Message {
     KeyUp(Physical),
     /// The end of the dialog's words came on screen, or left it.
     Seen(bool),
+    /// The dialog is on screen.
+    Drawn,
     Tab(Category),
     Select(String),
     Share(String),
@@ -603,9 +605,16 @@ impl Panel for Share {
         stack([
             common::veil(true, self.open().then_some(Message::Cancel)),
             container(
-                Pixelate::new(window, self.open())
-                    .reduced_motion(common::reduced_motion(ctx))
-                    .on_closed(Message::Closed),
+                Pixelate::new(
+                    common::drawn(
+                        window,
+                        2 * self.generation + u64::from(self.again),
+                        Message::Drawn,
+                    ),
+                    self.open(),
+                )
+                .reduced_motion(common::reduced_motion(ctx))
+                .on_closed(Message::Closed),
             )
             .center(Length::Fill)
             .into(),
@@ -620,6 +629,7 @@ impl Panel for Share {
         let was = self.selected.clone();
         match message {
             Message::Seen(seen) => self.seen = seen,
+            Message::Drawn => self.arm.drawn(),
             // The share button, when several are chosen.
             Message::Key(Key::Named(Named::Enter)) if !self.arm.may_click() => {}
             Message::Key(key) => self.key(key),

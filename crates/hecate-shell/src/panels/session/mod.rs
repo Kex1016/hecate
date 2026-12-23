@@ -125,6 +125,8 @@ pub enum Message {
     Gamepad(std::sync::Arc<crate::services::gamepad::State>),
     /// The end of the warning came on screen, or left it.
     Seen(bool),
+    /// The warning is on screen.
+    Drawn,
     /// The same for the boot dialog.
     BootSeen(bool),
     /// The hidden copy of the warning says nothing.
@@ -628,6 +630,10 @@ impl Panel for Session {
                 Task::none()
             }
             Message::Spacer => Task::none(),
+            Message::Drawn => {
+                self.arm.drawn();
+                Task::none()
+            }
             Message::BootSubmit => {
                 if self.boot.busy || self.boot.password.is_empty() {
                     return Task::none();
@@ -864,6 +870,11 @@ fn warning<'a>(s: &Session, seen: bool, on_seen: fn(bool) -> Message) -> Element
         .into()
 }
 
+/// The warning that is really asking (not the hidden copy that keeps the menu centred).
+fn asked<'a>(s: &Session) -> Element<'a, Message> {
+    common::drawn(warning(s, s.seen, Message::Seen), s.asked, Message::Drawn)
+}
+
 fn boot_dialog<'a>(s: &'a Session) -> Element<'a, Message> {
     let b = &s.boot;
     let user = common::user();
@@ -947,7 +958,7 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
     let (tight, short) = fit(screen(ctx).1 - pp::bar_height(ctx), scale, why(s).len());
     let stack_: Element<'a, Message> = if tight && s.pending.is_some() {
         // no room for both: the warning takes the menu's place, its answers kept on screen
-        Pixelate::new(warning(s, s.seen, Message::Seen), s.open)
+        Pixelate::new(asked(s), s.open)
             .reduced_motion(reduced)
             .on_closed(Message::Closed)
             .into()
@@ -970,7 +981,7 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
                 .reduced_motion(reduced)
                 .on_closed(Message::Closed),
             Space::new().height(30.),
-            Pixelate::new(warning(s, s.seen, Message::Seen), s.pending.is_some())
+            Pixelate::new(asked(s), s.pending.is_some())
                 .index(1)
                 .reduced_motion(reduced),
         ]
@@ -1003,7 +1014,7 @@ fn pad_view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
     let mut layers: Vec<Element<'a, Message>> = vec![
         common::veil(true, s.open.then_some(Message::Close)),
         container(
-            Pixelate::new(pad::view(s, ctx), s.open)
+            Pixelate::new(common::drawn(pad::view(s, ctx), s.asked, Message::Drawn), s.open)
                 .reduced_motion(reduced)
                 .on_closed(Message::Closed),
         )
