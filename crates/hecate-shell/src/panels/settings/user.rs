@@ -4,6 +4,8 @@ use super::model::{Body, CONFIG_NOTE, Group, Page};
 use super::slot::{Slot, SlotId};
 use crate::config::schema::section;
 
+pub mod passwd;
+
 section! {
     /// The shell's own settings for this page (`user`).
     pub struct User {}
