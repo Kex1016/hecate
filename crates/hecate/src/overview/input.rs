@@ -238,7 +238,7 @@ impl State {
             && self.hecate.overview.contains(&drag.window)
             && drag.window.data().workspace != id
         {
-            self.hecate.wm.move_window_to_workspace(&drag.window, id);
+            self.send_to_workspace(&drag.window, id);
             self.relayout_overview();
         }
         self.hecate.queue_redraw_all();
@@ -256,7 +256,7 @@ impl State {
         };
         if mods.contains(Modifiers::SHIFT) {
             if let Some(w) = self.hecate.overview.selected.clone() {
-                self.hecate.wm.move_window_to_workspace(&w, id);
+                self.send_to_workspace(&w, id);
                 self.relayout_overview();
             }
         } else {
