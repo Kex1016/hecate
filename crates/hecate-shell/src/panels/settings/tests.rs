@@ -429,7 +429,13 @@ const INDIRECT: &[(&str, &str, &str)] = &[
 ];
 
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
-const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
+const READ_BY_GREETD: &[&str] = &[
+    "greeter.displays",
+    "greeter.input",
+    "greeter.listUsers",
+    "greeter.screenOff",
+    "greeter.share",
+];
 
 /// Read by the kit (crates/haiiro-iced/src/access.rs), which every haiiro app shares.
 const READ_BY_KIT: &[&str] = &["accessibility.strongerContrast", "accessibility.textSize"];

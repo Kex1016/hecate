@@ -795,7 +795,13 @@ const LOGIN: [&[Item]; 2] = [
         toggle("monitor layout", "greeter.displays").when(&[When::On("greeter.share")]),
         toggle("keyboard and mouse", "greeter.input").when(&[When::On("greeter.share")]),
     ],
-    &[],
+    &[
+        section("before login"),
+        toggle("list the users", "greeter.listUsers")
+            .desc("Off, everybody types their name. The system can turn the list off too.")
+            .when(&[When::On("greeter.share")]),
+        number("turn the screens off after", "greeter.screenOff", MINUTES).when(&[When::On("greeter.share")]),
+    ],
 ];
 
 /// Settings › about's CakeOS section (branch, revision, updates): hidden off CakeOS.
