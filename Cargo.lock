@@ -3793,6 +3793,7 @@ dependencies = [
 name = "hecate-preview"
 version = "1.0.0"
 dependencies = [
+ "flate2",
  "haiiro-iced",
  "image",
  "jxl-oxide",
@@ -3801,6 +3802,7 @@ dependencies = [
  "md5",
  "png 0.17.16",
  "resvg",
+ "simplecss",
  "syntect",
  "tempfile",
  "thiserror 2.0.21",
