@@ -24,7 +24,15 @@ fn nearly_full_is_a_tenth_and_at_most_five_gib() {
 
 #[test]
 fn a_full_disk_is_said_once_until_it_has_room_again() {
-    let at = |free| vec![(PathBuf::from("/home"), Space { free, total: 100 * GIB })];
+    let at = |free| {
+        vec![(
+            PathBuf::from("/home"),
+            Space {
+                free,
+                total: 100 * GIB,
+            },
+        )]
+    };
     let mut warned = HashSet::new();
     assert_eq!(check(&mut warned, &at(6 * GIB)), []);
     let said = check(&mut warned, &at(4 * GIB));
@@ -74,14 +82,7 @@ fn only_disks_that_can_fill_are_looked_at() {
 ";
     assert_eq!(
         volumes(mountinfo),
-        [
-            "/",
-            "/boot",
-            "/home",
-            "/mnt/My Disk",
-            "/tank"
-        ]
-        .map(PathBuf::from)
+        ["/", "/boot", "/home", "/mnt/My Disk", "/tank"].map(PathBuf::from)
     );
 }
 
@@ -104,7 +105,10 @@ fn a_program_is_named_by_its_file_unless_that_is_a_runner() {
         crashes::name(Some("/nix/store/x/bin/.Discord-wrapped"), "Chrome_IOThread"),
         "discord"
     );
-    assert_eq!(crashes::name(Some("/usr/bin/python3.13"), "syncthing-gtk"), "syncthing-gtk");
+    assert_eq!(
+        crashes::name(Some("/usr/bin/python3.13"), "syncthing-gtk"),
+        "syncthing-gtk"
+    );
     assert_eq!(crashes::name(None, "a<i>\u{200b}b"), "aib");
 }
 
@@ -126,7 +130,10 @@ fn a_crash_loop_does_not_flood() {
 #[test]
 fn only_an_http_check_page_is_opened() {
     let default = "http://nmcheck.gnome.org/";
-    assert_eq!(portal::page(Some("http://example.org/check")), "http://example.org/check");
+    assert_eq!(
+        portal::page(Some("http://example.org/check")),
+        "http://example.org/check"
+    );
     assert_eq!(portal::page(Some("https://example.org/")), default);
     assert_eq!(portal::page(Some("file:///etc/passwd")), default);
     assert_eq!(portal::page(Some("")), default);
@@ -169,7 +176,10 @@ impl Notifications {
         _timeout: i32,
     ) -> u32 {
         self.next += 1;
-        let urgency = hints.get("urgency").and_then(|v| u8::try_from(v).ok()).unwrap_or(9);
+        let urgency = hints
+            .get("urgency")
+            .and_then(|v| u8::try_from(v).ok())
+            .unwrap_or(9);
         let _ = self.heard.send(Heard::Notify {
             id: self.next,
             app,
@@ -289,11 +299,7 @@ fn summary(h: &Heard) -> &str {
 async fn a_disk_is_watched_while_its_switch_is_on() {
     let Some(bus) = testing::bus() else { return };
     let mut rig = Rig::new(bus, "disk").await;
-    std::fs::write(
-        &rig.sources.mountinfo,
-        "22 1 259:2 / / rw - ext4 /dev/a rw\n",
-    )
-    .unwrap();
+    std::fs::write(&rig.sources.mountinfo, "22 1 259:2 / / rw - ext4 /dev/a rw\n").unwrap();
     let set = |free| {
         rig.space.lock().unwrap().insert(
             "/".into(),
@@ -408,7 +414,11 @@ async fn a_failing_drive_is_said_once() {
 
     let ata = srv.interface::<_, Ata>(sda).await.unwrap();
     ata.get_mut().await.updated = 1;
-    ata.get().await.smart_updated_changed(ata.signal_emitter()).await.unwrap();
+    ata.get()
+        .await
+        .smart_updated_changed(ata.signal_emitter())
+        .await
+        .unwrap();
     let said = rig.next().await;
     let Heard::Notify {
         app, body, urgency, ..
@@ -417,10 +427,17 @@ async fn a_failing_drive_is_said_once() {
         panic!("{said:?}")
     };
     assert_eq!((app.as_str(), *urgency), ("storage", 2));
-    assert_eq!(body, "Old Spinner reports a hardware fault. Copy what matters off it.");
+    assert_eq!(
+        body,
+        "Old Spinner reports a hardware fault. Copy what matters off it."
+    );
     // the next SMART reading of the same drive says nothing new
     ata.get_mut().await.updated = 2;
-    ata.get().await.smart_updated_changed(ata.signal_emitter()).await.unwrap();
+    ata.get()
+        .await
+        .smart_updated_changed(ata.signal_emitter())
+        .await
+        .unwrap();
     rig.quiet().await;
     // a drive that appears already failing
     let third = "/org/freedesktop/UDisks2/drives/Worn";
@@ -459,11 +476,7 @@ async fn a_sign_in_page_opens_only_on_a_click() {
     rig.change(|c| c.health.portal = true);
     let task = rig.start();
     rig.quiet().await;
-    let iface = nm
-        .object_server()
-        .interface::<_, Network>(path)
-        .await
-        .unwrap();
+    let iface = nm.object_server().interface::<_, Network>(path).await.unwrap();
     let go = async |to: u32| {
         iface.get_mut().await.connectivity = to;
         iface
@@ -506,9 +519,14 @@ async fn a_sign_in_page_opens_only_on_a_click() {
     assert_eq!(
         rig.next().await,
         Heard::Open(
-            ["env", "XDG_ACTIVATION_TOKEN=tok-1", "xdg-open", "http://check.example/"]
-                .map(String::from)
-                .to_vec()
+            [
+                "env",
+                "XDG_ACTIVATION_TOKEN=tok-1",
+                "xdg-open",
+                "http://check.example/"
+            ]
+            .map(String::from)
+            .to_vec()
         )
     );
     // still on the portal: no second notice. Signed in: the notice goes.
@@ -541,7 +559,10 @@ async fn a_new_core_dump_of_ours_is_said() {
     std::fs::write(&tmp, "x").unwrap();
     std::fs::rename(&tmp, dir.join(core("firefox", 1000))).unwrap();
     let said = rig.next().await;
-    let Heard::Notify { app, summary, body, .. } = &said else {
+    let Heard::Notify {
+        app, summary, body, ..
+    } = &said
+    else {
         panic!("{said:?}")
     };
     assert_eq!(app, "crashes");

@@ -144,6 +144,9 @@ impl Notifier {
     }
 }
 
+/// The room on the filesystem at a path.
+pub type Room = Arc<dyn Fn(&Path) -> Option<disks::Space> + Send + Sync>;
+
 /// Where the watchers look; tests point them at stand-ins.
 #[derive(Clone)]
 pub struct Sources {
@@ -154,8 +157,7 @@ pub struct Sources {
     pub network: &'static str,
     /// The mount table.
     pub mountinfo: PathBuf,
-    /// The room on the filesystem at a path.
-    pub space: Arc<dyn Fn(&Path) -> Option<disks::Space> + Send + Sync>,
+    pub space: Room,
     /// Where systemd-coredump puts its files.
     pub coredumps: PathBuf,
     pub uid: u32,
@@ -213,9 +215,19 @@ async fn while_on<F: Future<Output = anyhow::Result<()>>>(
 async fn watch(config: watch::Receiver<Arc<Shell>>, sources: Sources) {
     let s = &sources;
     tokio::join!(
-        while_on(config.clone(), |c| c.health.disk, "disks", || disks::run(config.clone(), s)),
+        while_on(
+            config.clone(),
+            |c| c.health.disk,
+            "disks",
+            || disks::run(config.clone(), s)
+        ),
         while_on(config.clone(), |c| c.health.drives, "drives", || drives::run(s)),
-        while_on(config.clone(), |c| c.health.crashes, "crashes", || crashes::run(s)),
+        while_on(
+            config.clone(),
+            |c| c.health.crashes,
+            "crashes",
+            || crashes::run(s)
+        ),
         while_on(config.clone(), |c| c.health.portal, "sign-in", || portal::run(s)),
     );
 }

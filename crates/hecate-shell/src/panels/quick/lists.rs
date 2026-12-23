@@ -344,7 +344,11 @@ fn night_light<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
         ),
         setting(
             "automatic",
-            format!("From {} to {}.", night.from, night.to),
+            if q.night_times.by_sun {
+                format!("Sunset {} to {}.", q.night_times.from, q.night_times.to)
+            } else {
+                format!("From {} to {}.", night.from, night.to)
+            },
             night.automatic,
             Message::NightAuto,
         ),

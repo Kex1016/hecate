@@ -66,3 +66,27 @@ fn night_schedule_follows_the_clock() {
     s.reset();
     assert_eq!(s.tick(721, true, true, "19:00", "06:30"), Some(false));
 }
+
+#[test]
+fn the_night_light_goes_by_the_hours_the_sunset_service_says() {
+    use crate::services::sunset;
+    let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+    let now = Now::local();
+    let at = |ahead: u32| {
+        let m = (now.hour * 60 + now.minute + ahead) % (24 * 60);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    // whatever the configured hours say about this moment, the service's decide
+    for (from, to, on) in [(at(24 * 60 - 60), at(60), true), (at(60), at(120), false)] {
+        let mut quick = Quick::default();
+        let times = sunset::State {
+            from,
+            to,
+            by_sun: true,
+            turn: 0,
+        };
+        let _ = quick.update(Message::NightTimes(std::sync::Arc::new(times)), &ctx);
+        let _ = quick.update(Message::NightCheck(!on), &ctx);
+        assert_eq!(quick.night, on);
+    }
+}

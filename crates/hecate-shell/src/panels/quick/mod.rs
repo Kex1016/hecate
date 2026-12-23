@@ -32,6 +32,7 @@ use crate::panels::bar::fmt::Now;
 use crate::panels::common;
 use crate::panels::pad as pp;
 use crate::services::network::tailscale;
+use crate::services::sunset;
 use crate::services::{self, Handle, audio, bluetooth, brightness, idle, network, notifications};
 use haiiro_iced::pad as kit;
 use std::time::Instant;
@@ -186,8 +187,9 @@ pub enum Message {
     VpnPicked(Option<std::path::PathBuf>),
     NightToggle,
     NightAuto,
-    /// A minute passed: the night-light schedule looks again (with what `night_active` says).
-    NightTick,
+    /// The night light's hours, at each of them and after a set clock or a new time zone: the
+    /// schedule looks again (with what `night_active` says).
+    NightTimes(Arc<sunset::State>),
     NightCheck(bool),
     // probes
     GameModeIs(bool),
@@ -228,6 +230,8 @@ pub struct Quick {
     pub(crate) game_mode: bool,
     pub(crate) night: bool,
     pub(crate) night_schedule: toggles::Schedule,
+    /// Empty until the sunset service has worked them out.
+    pub(crate) night_times: Arc<sunset::State>,
     pub(crate) gamma: i64,
     /// `None` until probed.
     pub(crate) easy_available: bool,
@@ -269,6 +273,7 @@ impl Default for Quick {
             game_mode: false,
             night: false,
             night_schedule: toggles::Schedule::default(),
+            night_times: Default::default(),
             gamma: 100,
             easy_available: false,
             easy_active: false,
@@ -893,18 +898,27 @@ impl Panel for Quick {
                     return Task::perform(toggles::night_active(), Message::NightCheck);
                 }
             }
-            Message::NightTick => return Task::perform(toggles::night_active(), Message::NightCheck),
+            Message::NightTimes(times) => {
+                let known = !times.from.is_empty();
+                self.night_times = times;
+                if known {
+                    return Task::perform(toggles::night_active(), Message::NightCheck);
+                }
+            }
             Message::NightCheck(active) => {
                 self.night = active;
                 let night = &ctx.config.light.night;
                 let now = Now::local();
-                if let Some(on) = self.night_schedule.tick(
-                    now.hour * 60 + now.minute,
-                    active,
-                    night.automatic,
-                    &night.from,
-                    &night.to,
-                ) {
+                let times = &self.night_times;
+                let (from, to) = if times.from.is_empty() {
+                    (&night.from, &night.to)
+                } else {
+                    (&times.from, &times.to)
+                };
+                if let Some(on) =
+                    self.night_schedule
+                        .tick(now.hour * 60 + now.minute, active, night.automatic, from, to)
+                {
                     self.night = on;
                     return Task::perform(toggles::set_night(on, night.color_temperature), |_| Message::Nop);
                 }
@@ -1015,7 +1029,7 @@ impl Panel for Quick {
         }
         // the night-light schedule, whether the panel was opened or not
         if ctx.config.light.night.automatic {
-            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::NightTick));
+            subs.push(services::watch::<sunset::Sunset>(ctx).map(Message::NightTimes));
         }
         subs.push(Subscription::batch([
             pp::watch(ctx).map(Message::Gamepad),

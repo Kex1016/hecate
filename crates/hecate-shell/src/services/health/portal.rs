@@ -28,7 +28,9 @@ pub fn page(uri: Option<&str>) -> String {
 }
 
 pub async fn run(sources: &Sources) -> anyhow::Result<()> {
-    let Some(conn) = &sources.system else { return Ok(()) };
+    let Some(conn) = &sources.system else {
+        return Ok(());
+    };
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(sources.network)?
@@ -48,7 +50,11 @@ pub async fn run(sources: &Sources) -> anyhow::Result<()> {
         .build();
     let mut answers = MessageStream::for_match_rule(rule, &notifier.conn, Some(64)).await?;
 
-    let read = async |property: &str| dbus::get(conn, sources.network, PATH, MANAGER, property).await.ok();
+    let read = async |property: &str| {
+        dbus::get(conn, sources.network, PATH, MANAGER, property)
+            .await
+            .ok()
+    };
     let mut connectivity = read("Connectivity").await.and_then(|v| u32::try_from(v).ok());
     // the notice for the network we are on, and its click's activation token
     let mut shown: Option<u32> = None;

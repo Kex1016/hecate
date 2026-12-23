@@ -18,7 +18,12 @@ type Interfaces = HashMap<zbus::names::OwnedInterfaceName, HashMap<String, Owned
 
 /// The drive's name if what SMART says of it is bad.
 fn failing(interfaces: &Interfaces) -> Option<String> {
-    let props = |name: &str| interfaces.iter().find(|(i, _)| i.as_str() == name).map(|(_, p)| p);
+    let props = |name: &str| {
+        interfaces
+            .iter()
+            .find(|(i, _)| i.as_str() == name)
+            .map(|(_, p)| p)
+    };
     // nothing is known until the drive has been read
     let read = |p: &HashMap<String, OwnedValue>| {
         p.get("SmartUpdated")
@@ -58,15 +63,15 @@ fn matters(m: &zbus::Message) -> bool {
     let header = m.header();
     match header.member().map(|m| m.as_str()) {
         Some("InterfacesAdded" | "InterfacesRemoved") => true,
-        Some("PropertiesChanged") => {
-            dbus::prop_change(m).is_some_and(|c| c.iface == ATA || c.iface == NVME)
-        }
+        Some("PropertiesChanged") => dbus::prop_change(m).is_some_and(|c| c.iface == ATA || c.iface == NVME),
         _ => false,
     }
 }
 
 pub async fn run(sources: &Sources) -> anyhow::Result<()> {
-    let Some(conn) = &sources.system else { return Ok(()) };
+    let Some(conn) = &sources.system else {
+        return Ok(());
+    };
     let mut signals = dbus::all_signals(conn, sources.udisks, ROOT).await?;
     let mut owners = dbus::owner_changes(conn, sources.udisks).await?;
     let manager = zbus::fdo::ObjectManagerProxy::builder(conn)

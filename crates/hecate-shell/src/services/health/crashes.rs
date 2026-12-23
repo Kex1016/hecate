@@ -76,7 +76,11 @@ pub struct Limit {
 impl Limit {
     pub fn allow(&mut self, name: &str, now: Instant) -> bool {
         self.last.retain(|_, at| now.duration_since(*at) < AGAIN);
-        while self.recent.front().is_some_and(|at| now.duration_since(*at) >= MINUTE) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= MINUTE)
+        {
             self.recent.pop_front();
         }
         if self.last.contains_key(name) || self.recent.len() >= 3 {

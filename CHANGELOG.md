@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Notices for a nearly full disk, a drive that reports a fault, a crashed program and a network
+  that wants a sign-in first (click the notice to open its page). Each can be switched off
+  (`health.disk`, `.drives`, `.crashes`, `.portal`; Settings › general).
+- The night light can go from sunset to sunrise where the weather city is (`sunset.follow`, off
+  by default; needs the weather on).
 - Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
   each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
   location and the rest), with forget, which takes it out of the portal's permission store so the
