@@ -1,10 +1,11 @@
 //! PipeWire's graph as plain data, and who hears or sees you in it.
 //!
 //! Every program with a running link from a microphone or a camera is listed, whatever it calls
-//! itself and whether it asked or not. Two things are left out, both by what they are and not
+//! itself and whether it asked or not. Three things are left out, both by what they are and not
 //! by what they say: the recording of what the speakers play (a sink's monitor is no
 //! microphone), and the filters of the sound daemons ([`Client::daemon`]: noise removal, echo
-//! cancelling, a loopback) while a program behind them is listed in their place.
+//! cancelling, a loopback) while a program behind them is listed in their place, and
+//! the shell's own level meter ([`Node::own`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +36,8 @@ pub struct Node {
     pub pulse: bool,
     pub ident: Ident,
     pub running: bool,
+    /// The shell's own level meter: it keeps nothing, and is only on where a level is shown.
+    pub own: bool,
 }
 
 impl Node {
@@ -213,7 +216,7 @@ impl Graph {
                 continue;
             };
             let Some(sense) = source.sense() else { continue };
-            if !to.running || out.iter().any(|s| s.node == l.to && s.source == source.name) {
+            if !to.running || to.own || out.iter().any(|s| s.node == l.to && s.source == source.name) {
                 continue;
             }
             if self.is_filter(to) && self.passes_on(l.to, &mut BTreeSet::new()) {

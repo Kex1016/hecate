@@ -49,19 +49,24 @@ fn each_system_gets_its_own_option_names() {
         State {
             facts: Facts {
                 os,
+                user: "cakes".into(),
                 ..Facts::default()
             },
             ..State::default()
         }
         .option(row)
     };
-    assert_eq!(of(Os::CakeOs, Row::Zone), Some("cakeos.timeZone"));
-    assert_eq!(of(Os::NixOs, Row::Zone), Some("time.timeZone"));
+    let some = |s: &'static str| Some(std::borrow::Cow::from(s));
+    assert_eq!(of(Os::CakeOs, Row::Zone), some("cakeos.timeZone"));
+    assert_eq!(of(Os::NixOs, Row::Zone), some("time.timeZone"));
     assert_eq!(of(Os::Other, Row::Zone), None);
-    assert_eq!(of(Os::CakeOs, Row::Theme), Some("cakeos.cursor.enable"));
+    assert_eq!(
+        of(Os::CakeOs, Row::Theme),
+        some("home-manager.users.cakes.cakeos.cursor.enable")
+    );
     assert_eq!(
         of(Os::NixOs, Row::Mono),
-        Some("fonts.fontconfig.defaultFonts.monospace")
+        some("fonts.fontconfig.defaultFonts.monospace")
     );
     assert_eq!(of(Os::CakeOs, Row::Clock), None, "the shell's own");
     assert_eq!(of(Os::CakeOs, Row::Interface), None, "not a setting");
@@ -181,4 +186,26 @@ fn the_settings_list_says_the_city() {
 #[test]
 fn the_last_row_of_a_column_is_scrolled_to() {
     assert_eq!([Row::Zone, Row::Serif, Row::Theme].map(Row::depth), [0., 1., 0.]);
+}
+
+#[test]
+fn a_row_of_the_nix_configs_copies_its_option() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, ctx) = settings(d.path());
+    let mut p = State {
+        facts: Facts {
+            os: Os::CakeOs,
+            ..Facts::default()
+        },
+        ..State::default()
+    };
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did, [["copy", "cakeos.timeZone"]]);
+    // the size is the page's own to change, until Nix sets it after the page
+    p.row = Row::Size;
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did.len(), 1);
+    s.hecate.nix = crate::panels::settings::source::Nix::after("[cursor]\nsize = 48\n");
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did[1], ["copy", "extraConfigFiles"]);
 }

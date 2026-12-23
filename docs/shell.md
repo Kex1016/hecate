@@ -194,6 +194,9 @@ Switch name in brackets where it differs from the panel's module.
   how far a volume key goes, louder than 100 %, the hearing protection. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
+  Settings › power has the power profile, what the power button and the lid do, dimming before
+  the lock or the screens turning off, and the battery's charge limit; the lid and the limit
+  only show on a machine that has them.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
   focused window through `zwp_virtual_keyboard_v1` (its own keymap, so the layout doesn't
   matter). The pad chord `keyboard` (View+Menu+X) or `osk toggle` opens it; View closes it,
@@ -330,8 +333,9 @@ draws them next to who sees the screen. No setting hides them.
   when one is opened or closed, and only then is `/proc` searched for who has it. It counts once the
   picture or the sound runs, or after a second (programs open cameras to list them). A program of
   another user is not seen.
-- Left out, by the names in `names::DAEMONS`: PipeWire, WirePlumber and the PulseAudio server, which
-  hold the devices for the programs listed. Nothing else is.
+- Left out: PipeWire, WirePlumber and the PulseAudio server (`names::DAEMONS`, by an executable that
+  isn't the user's own file), which hold the devices for the programs listed, and the shell's own
+  level meter, known by its process and not by what it says. Nothing else is.
 - **In the bar**: one entry a program, its marks side by side; more than two programs are counted. An
   outline is a program on a muted microphone. The hover window says who, with what and since when, and
   has one button for each: `mute` (the microphone, for every program), `stop` (the stream), or `quit`
@@ -404,6 +408,17 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
 - **While locked**: the screens turn off after `hyprland.idle.lockedScreenOff` seconds (default
   30) without input, through an input-idle notification, so a video or game behind the lock
   doesn't keep them on. A running capture does.
+- **Dimming** (`dim.rs`): the screens dim `power.dim` seconds (default 10, 0 = never) before the
+  lock or the screens turning off, whichever comes first, and any input takes it back. It is an
+  overlay surface on every output, on a connection of its own that lives only while it shows.
+  What holds idle off holds it off too.
+- **Power button and lid** (`services/login/buttons.rs`): logind handles both (`power.button`
+  and `power.lid` are `system`) until Settings › power says otherwise. Then the shell takes a
+  block inhibitor on that one switch (`handle-power-key`, `handle-lid-switch`), which ends with
+  the shell, so logind has them back if it dies. The button comes from the shell profile's
+  `XF86PowerOff` bind (`signal = "power-button"`); without that bind logind keeps the button. On
+  the lock screen the button can sleep, but it opens no menu. A closed lid is left alone while
+  another monitor is connected, and locks once the last one is unplugged.
 - **Session menu**: log out, reboot, shut down and firmware settings ask Crossroads'
   `QueryEnd` first and list the apps keeping the session ("Zen is keeping the session:
   Download in progress"); sleep and hibernate list the apps that asked not to sleep.

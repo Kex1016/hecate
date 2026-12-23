@@ -387,6 +387,7 @@ fn alarm_words(at: i64, now: i64) -> String {
     }
 }
 
+/// `hecate-shell msg target function args…`.
 fn call_shell(target: &str, function: &str, args: &[&str]) -> Task<Message> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
     let (t, f) = (target.to_owned(), function.to_owned());

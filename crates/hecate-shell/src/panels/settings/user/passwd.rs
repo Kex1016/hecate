@@ -9,6 +9,7 @@
 //! Nothing stops `passwd` half-way once it has everything: to give up, its stdin is closed, and it
 //! ends by itself with the password unchanged.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -117,6 +118,18 @@ const MOST: usize = 64 * 1024;
 
 /// Changes the password from `now` to `new`, or says why not.
 pub async fn change(program: &Path, now: Typed, new: Typed, deadline: Duration) -> Result<(), Refused> {
+    change_in(std::env::var_os("XDG_RUNTIME_DIR"), program, now, new, deadline).await
+}
+
+/// `runtime_dir` is where PAM's keyring module finds the running keyring, which has to learn the
+/// new password too: the next login opens it with that. Nothing else of the environment is passed.
+async fn change_in(
+    runtime_dir: Option<OsString>,
+    program: &Path,
+    now: Typed,
+    new: Typed,
+    deadline: Duration,
+) -> Result<(), Refused> {
     for (what, refused) in [
         (&now, Refused::Now as fn(String) -> Refused),
         (&new, Refused::New),
@@ -133,6 +146,7 @@ pub async fn change(program: &Path, now: Typed, new: Typed, deadline: Duration) 
     let mut child = tokio::process::Command::new(program)
         .env_clear()
         .env("LC_ALL", "C")
+        .envs(runtime_dir.map(|dir| ("XDG_RUNTIME_DIR", dir)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -393,10 +407,18 @@ echo 'Changing password for cakes.'
 echo 'passwd: password updated successfully' >&2
 "#;
 
+    /// `change` starts the stand-in without a PATH, and the shell's own default finds nothing in a
+    /// Nix build. So it gets this test's, not exported.
+    fn stand_in(p: &Path, script: &str) {
+        let path = std::env::var("PATH").expect("no PATH for the stand-in's tools");
+        let body = script.strip_prefix("#!/bin/sh\n").expect("a sh script");
+        write_script(p, &format!("#!/bin/sh\nPATH='{path}'\n{body}"));
+    }
+
     fn run(script: &str, now: &str, new: &str, deadline: Duration) -> (Result<(), Refused>, String) {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("passwd");
-        write_script(&p, script);
+        stand_in(&p, script);
         let (now, new) = (t(now), t(new));
         let q = p.clone();
         let out =
@@ -431,6 +453,25 @@ echo 'passwd: password updated successfully' >&2
                 .any(|l| l.contains("old one") || l.contains("battery")),
             "{started:?}"
         );
+    }
+
+    #[test]
+    fn the_keyring_can_be_found_and_nothing_else_of_the_environment_is_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("passwd");
+        stand_in(&p, "#!/bin/sh\nenv > \"$(dirname \"$0\")/log\"\n");
+        let _ = crate::services::hub::runtime()
+            .block_on(async move { change_in(Some("/run/user/1".into()), &p, t("a"), t("b"), LONG).await });
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        // the shell that runs the script adds these
+        let shells = |l: &&str| {
+            !["PWD=", "SHLVL=", "_=", "OLDPWD=", "PATH="]
+                .iter()
+                .any(|v| l.starts_with(v))
+        };
+        let mut got: Vec<&str> = log.lines().filter(shells).collect();
+        got.sort_unstable();
+        assert_eq!(got, ["LC_ALL=C", "XDG_RUNTIME_DIR=/run/user/1"]);
     }
 
     #[test]

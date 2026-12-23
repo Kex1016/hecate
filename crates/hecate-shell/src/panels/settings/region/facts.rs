@@ -1,6 +1,6 @@
 //! What the system says about region and fonts. Read when the page comes up, off the UI thread.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Whose options the page names.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub enum Os {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub os: Os,
+    /// The login name.
+    pub user: String,
     /// `Europe/Budapest`
     pub zone: String,
     /// The words apps use (`LANG`).
@@ -24,15 +26,11 @@ pub struct Facts {
     pub mono: String,
     pub sans: String,
     pub serif: String,
-    /// This machine's own Nix file on CakeOS (`/etc/cakeos/gen/<name>.nix`).
-    pub machine_file: Option<PathBuf>,
 }
 
 /// Everything but the fonts, from the file system under `root`.
 pub fn read(root: &Path, env: impl Fn(&str) -> Option<String>) -> Facts {
     let text = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
-    let nixos = shell_value(&text("etc/os-release"), "ID").as_deref() == Some("nixos");
-    let gen_dir = root.join("etc/cakeos/gen");
     let conf = text("etc/locale.conf");
     let language = shell_value(&conf, "LC_ALL")
         .or_else(|| shell_value(&conf, "LANG"))
@@ -43,19 +41,25 @@ pub fn read(root: &Path, env: impl Fn(&str) -> Option<String>) -> Facts {
         .or_else(|| env("LC_TIME").filter(|l| !l.is_empty()))
         .unwrap_or_else(|| language.clone());
     Facts {
-        os: match (nixos, gen_dir.is_dir()) {
-            (true, true) => Os::CakeOs,
-            (true, false) => Os::NixOs,
-            _ => Os::Other,
-        },
+        os: os(root),
         zone: std::fs::read_link(root.join("etc/localtime"))
             .ok()
             .and_then(|t| zone_of(&t))
             .unwrap_or_else(|| "UTC".into()),
         language,
         formats,
-        machine_file: machine_file(&gen_dir),
         ..Facts::default()
+    }
+}
+
+pub fn os(root: &Path) -> Os {
+    let release = std::fs::read_to_string(root.join("etc/os-release")).unwrap_or_default();
+    if shell_value(&release, "ID").as_deref() != Some("nixos") {
+        Os::Other
+    } else if root.join("etc/cakeos/gen").is_dir() {
+        Os::CakeOs
+    } else {
+        Os::NixOs
     }
 }
 
@@ -65,18 +69,6 @@ fn shell_value(text: &str, key: &str) -> Option<String> {
         .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
         .map(|v| v.trim().trim_matches(['"', '\'']).to_owned())
         .filter(|v| !v.is_empty())
-}
-
-/// The installer's file for this machine, beside its hardware file.
-fn machine_file(dir: &Path) -> Option<PathBuf> {
-    let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "nix") && p.is_file())
-        .filter(|p| !p.to_string_lossy().ends_with("-hardware.nix"))
-        .collect();
-    all.sort();
-    all.into_iter().next()
 }
 
 /// The families fontconfig picks, into `f`.
@@ -156,9 +148,7 @@ mod tests {
         let d = root(&[
             ("etc/os-release", "NAME=CakeOS\nID=nixos\n"),
             ("etc/locale.conf", "LANG=en_US.UTF-8\nLC_TIME=\"hu_HU.UTF-8\"\n"),
-            ("etc/cakeos/gen/universe-hardware.nix", ""),
             ("etc/cakeos/gen/universe.nix", ""),
-            ("etc/cakeos/gen/overrides/desktop.nix", ""),
         ]);
         symlink("/etc/zoneinfo/Europe/Budapest", d.path().join("etc/localtime")).unwrap();
         let f = read(d.path(), no_env);
@@ -168,7 +158,6 @@ mod tests {
             (f.language.as_str(), f.formats.as_str()),
             ("en_US.UTF-8", "hu_HU.UTF-8")
         );
-        assert_eq!(f.machine_file, Some(d.path().join("etc/cakeos/gen/universe.nix")));
     }
 
     #[test]
@@ -178,10 +167,7 @@ mod tests {
             ("etc/locale.conf", "LANG=de_DE.UTF-8\n"),
         ]);
         let f = read(d.path(), no_env);
-        assert_eq!(
-            (f.os, f.zone.as_str(), f.machine_file.clone()),
-            (Os::NixOs, "UTC", None)
-        );
+        assert_eq!((f.os, f.zone.as_str()), (Os::NixOs, "UTC"));
         assert_eq!(
             f.formats, "de_DE.UTF-8",
             "without LC_TIME the formats follow the language"

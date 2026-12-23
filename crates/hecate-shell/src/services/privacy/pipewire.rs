@@ -103,6 +103,11 @@ fn node(d: Option<&DictRef>, running: bool) -> Node {
             started_as: String::new(),
         },
         running,
+        // the property is only a claim, the process behind it isn't
+        own: !get(d, crate::services::audio::MARK).is_empty()
+            && get(d, "application.process.id")
+                .parse()
+                .is_ok_and(|p| Proc::default().is_our_sound(p)),
     }
 }
 

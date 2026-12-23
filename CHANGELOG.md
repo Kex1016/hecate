@@ -10,6 +10,9 @@
   and your picture and name. On small screens and with larger text the clock makes room for the
   password.
 - IPC event `CapsLockChanged`.
+- Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
+  other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
+  single devices, and a tablet and touchscreen page (screen mapping and calibration).
 - Settings › notifications: popups, sound, lock screen and mute per app, do not disturb by the
   clock, the corner popups come up in. Popups can take a reply (`Mod+Y`), and the bar says how
   many the quiet holds back.
