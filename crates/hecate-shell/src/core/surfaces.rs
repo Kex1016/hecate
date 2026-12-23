@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer, LayerSize, Margin};
+pub use iced_exwlshell::reexport::{Anchor, Extent, KeyboardInteractivity, Layer, LayerSize, Margin};
 
 /// Which output(s) a surface goes on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -133,6 +133,46 @@ impl std::fmt::Display for SurfaceKey {
 pub struct Placed {
     pub kind: Kind,
     pub namespace: String,
+}
+
+/// What the compositor is asked for when the program is drawn `scale` times as large (larger
+/// text). Panels say sizes, margins and anchor rectangles in their own units; the compositor
+/// counts in its own, `scale` of which make one of a panel's. Sizes round up, so nothing
+/// drawn is cut.
+pub fn scaled(placed: &mut BTreeMap<SurfaceKey, Placed>, scale: f32) {
+    if scale == 1. {
+        return;
+    }
+    let size = |n: u32| (n as f32 * scale).ceil() as u32;
+    let at = |n: i32| (n as f32 * scale).round() as i32;
+    let extent = |e: Extent| match e {
+        Extent::Exact(n) => Extent::px(size(n.get())),
+        Extent::Fill => Extent::Fill,
+    };
+    for p in placed.values_mut() {
+        match &mut p.kind {
+            Kind::Layer(spec) => {
+                spec.size = LayerSize {
+                    width: extent(spec.size.width),
+                    height: extent(spec.size.height),
+                };
+                // below zero is not a length (-1: go under other surfaces' zones)
+                spec.exclusive_zone = spec.exclusive_zone.map(|z| if z > 0 { at(z) } else { z });
+                spec.margin = spec.margin.map(|m| Margin {
+                    top: at(m.top),
+                    right: at(m.right),
+                    bottom: at(m.bottom),
+                    left: at(m.left),
+                });
+            }
+            Kind::Popup(pop) => {
+                pop.width = size(pop.width);
+                pop.height = size(pop.height);
+                let (x, y, w, h) = pop.anchor_rect;
+                pop.anchor_rect = (at(x), at(y), size(w), size(h));
+            }
+        }
+    }
 }
 
 /// Expand what the panels want over the outputs there are.
