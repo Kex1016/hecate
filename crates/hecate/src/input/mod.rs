@@ -757,6 +757,9 @@ impl State {
             }
             return out;
         }
+        if self.hecate.snap_layouts.takes_pointer() {
+            return out;
+        }
 
         let layer_hit = |layer: Layer| -> Option<(WlSurface, Point<f64, Logical>)> {
             let map = layer_map_for_output(&output);
@@ -860,7 +863,7 @@ impl State {
         if self.hecate.overview.open {
             let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
-            self.pointer_in_corner(new_pos, delta);
+            self.pointer_in_corner(new_pos);
             return;
         }
 
@@ -931,22 +934,20 @@ impl State {
         pointer.frame(self);
         self.maybe_activate_constraint();
         self.update_focused_output_from_pointer();
-        self.pointer_in_corner(new_pos, delta);
+        self.pointer_in_corner(new_pos);
         self.hecate.queue_redraw_all();
     }
 
-    /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
-    fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
+    /// Tell the hot corners where the pointer went, and whether it is free to use them.
+    fn pointer_in_corner(&mut self, at: Point<f64, Logical>) {
         let pointer = self.hecate.seat.get_pointer().unwrap();
-        if !self.hecate.wm.is_locked()
+        let free = !self.hecate.wm.is_locked()
             && !pointer.is_grabbed()
             // The overview drags without a grab, and an absolute device moves on inside a
             // pointer lock.
             && self.hecate.overview.drag.is_none()
-            && !self.pointer_constraint_active()
-        {
-            self.corner_motion(at, push);
-        }
+            && !self.pointer_constraint_active();
+        self.corner_motion(at, free);
     }
 
     /// The output an absolute pointer covers. A virtual one (Sunshine's `… (Absolute)` mouse,
@@ -983,9 +984,8 @@ impl State {
         };
         let geo = Wm::output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
-        let push = pos - self.hecate.pointer_location;
         if self.overview_motion(pos) {
-            self.pointer_in_corner(pos, push);
+            self.pointer_in_corner(pos);
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -1004,7 +1004,7 @@ impl State {
         );
         pointer.frame(self);
         self.update_focused_output_from_pointer();
-        self.pointer_in_corner(pos, push);
+        self.pointer_in_corner(pos);
         self.hecate.queue_redraw_all();
     }
 
@@ -1103,6 +1103,9 @@ impl State {
             return;
         }
         if self.alt_tab_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
+        if self.snap_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
         }
 

@@ -737,7 +737,10 @@ impl Hecate {
             let cell = opening.map_or(1, |o| pixelate::cell_px(o.pixelate_cell(now, false), scale));
             (s, al, current_move(a), cell)
         };
-        let opacity = window.data().rules.opacity.unwrap_or(1.0).clamp(0., 1.);
+        let mut opacity = window.data().rules.opacity.unwrap_or(1.0).clamp(0., 1.);
+        if self.snap_layouts.holds(window) {
+            opacity *= crate::wm::snap::HELD_OPACITY;
+        }
         let alpha = opacity * anim_alpha;
         let shift = offset + move_offset;
         let rect = Rectangle::new((geo_rect.loc.to_f64() + shift).to_i32_round(), geo_rect.size);

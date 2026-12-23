@@ -11,6 +11,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagSurfaceData;
 
+use super::snap::layout::Zone;
 use crate::anim::Animation;
 use crate::config::{BorderOverride, Color, DecorationMode};
 
@@ -93,12 +94,6 @@ impl ResizeEdge {
     }
 }
 
-/// Snapped to a half or quarter of the output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Snap {
-    Edge(crate::config::action::Edge),
-}
-
 #[derive(Debug)]
 pub struct WindowData {
     pub id: u64,
@@ -117,7 +112,8 @@ pub struct WindowData {
     pub always_on_bottom: bool,
     pub omnipresent: bool,
     pub urgent: bool,
-    pub snapped: Option<Snap>,
+    /// The part of the output it is snapped to.
+    pub snapped: Option<Zone>,
     /// Geometry to restore after unmaximize / unfullscreen / unsnap.
     pub restore: Option<Rectangle<i32, Logical>>,
     /// Interactive resize in progress: which edges move.
@@ -126,6 +122,9 @@ pub struct WindowData {
     pub resize_initial: Option<Rectangle<i32, Logical>>,
     /// An interactive resize grab is active.
     pub resizing: bool,
+    /// The smallest and largest size a resize may give it, so that the snapped neighbours it
+    /// moves along fit too.
+    pub resize_limits: Option<(Size<i32, Logical>, Size<i32, Logical>)>,
     /// The configure for an interactive resize step the client hasn't drawn yet, and when it
     /// was sent. Later steps wait for it (see [`WindowExt::resize_step`]).
     pub resize_inflight: Option<(Serial, Instant)>,
@@ -197,6 +196,7 @@ impl WindowData {
             resize_edge: None,
             resize_initial: None,
             resizing: false,
+            resize_limits: None,
             resize_inflight: None,
             width_preset: None,
             height_preset: None,
@@ -356,7 +356,7 @@ impl WindowExt for Window {
 /// the next is sent anyway, so a client that stops answering can't freeze the drag.
 pub const RESIZE_STEP_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// Clamp a requested size to the client's min/max hints.
+/// Clamp a requested size to the client's min/max hints, and to what a resize under way allows.
 pub fn clamp_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
     let min = window.min_size();
     let max = window.max_size();
@@ -367,6 +367,10 @@ pub fn clamp_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logica
     }
     if max.h > 0 {
         h = h.min(max.h);
+    }
+    if let Some((min, max)) = window.data().resize_limits {
+        w = w.clamp(min.w, max.w.max(min.w));
+        h = h.clamp(min.h, max.h.max(min.h));
     }
     (w, h).into()
 }

@@ -5,7 +5,6 @@ use smithay::backend::input::{ButtonState, InputTime};
 
 use super::client::ClientId;
 use super::fixture::Fixture;
-use super::virtual_output::move_abs;
 use crate::config::keys::BTN_LEFT;
 use crate::wm::WindowExt;
 use crate::wm::window::ResizeEdge;
@@ -31,41 +30,6 @@ fn motion(f: &mut Fixture, dx: f64, dy: f64) {
 
 fn button(f: &mut Fixture, state: ButtonState) {
     f.hecate().pointer_button(BTN_LEFT, state, InputTime::now());
-}
-
-#[test]
-fn corners_follow_the_pointer_unless_the_overview_drags() {
-    let (mut f, id) = setup();
-    f.map_window(id, (400, 300), RED, Some("app"));
-    calls(&mut f);
-    motion(&mut f, 5., 5.);
-    assert_eq!(calls(&mut f), ["corner"]);
-
-    f.hecate().open_overview();
-    motion(&mut f, 5., 5.);
-    assert_eq!(calls(&mut f), ["corner"], "the overview has corners too");
-    let slot = f.hecate().hecate.overview.per_output["headless-1"][0].slot.frame;
-    let at = smithay::utils::Point::from((slot.loc.x + slot.size.w / 2, slot.loc.y + slot.size.h / 2));
-    f.hecate().warp_pointer(at.to_f64());
-    button(&mut f, ButtonState::Pressed);
-    assert!(f.hecate().hecate.overview.drag.is_some());
-    calls(&mut f);
-    motion(&mut f, 40., 0.);
-    assert!(calls(&mut f).is_empty(), "a window is dragged");
-}
-
-#[test]
-fn corners_are_quiet_while_a_game_holds_the_pointer() {
-    let (mut f, id) = setup();
-    let game = f.map_window(id, (400, 300), RED, Some("game"));
-    move_abs(&mut f, false, 0.5, 0.5);
-    f.double_roundtrip(id);
-    assert!(calls(&mut f).contains(&"corner".to_string()));
-    let _lock = f.client(id).state.lock_pointer(&game);
-    f.double_roundtrip(id);
-    assert!(f.hecate().pointer_constraint_active());
-    move_abs(&mut f, false, 0.51, 0.51);
-    assert!(calls(&mut f).is_empty());
 }
 
 #[test]

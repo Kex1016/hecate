@@ -1,0 +1,694 @@
+//! Snap layouts: the picker of a drag and of its key, where windows land, and snapped
+//! neighbours that resize together.
+
+use smithay::backend::input::{ButtonState, InputTime, KeyState};
+use smithay::desktop::Window;
+use smithay::utils::{Logical, Point, Rectangle};
+use wayland_client::protocol::wl_surface::WlSurface;
+
+use super::client::{ClientId, KeyboardEvent};
+use super::fixture::Fixture;
+use crate::config::action::{Action, Edge};
+use crate::config::keys::BTN_LEFT;
+use crate::wm::WindowExt;
+use crate::wm::window::{Maximized, ResizeEdge};
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+
+const ESC: u32 = 1;
+const KEY_1: u32 = 2;
+const KEY_3: u32 = 4;
+const TAB: u32 = 15;
+const ENTER: u32 = 28;
+const S: u32 = 31;
+const LEFT: u32 = 105;
+const RIGHT: u32 = 106;
+const SUPER: u32 = 125;
+
+const NO_FRAME: &str = "[general]\ngaps = 8\n[border]\nwidth = 0\n[animations]\nenable = false\n";
+
+fn setup(toml: &str) -> (Fixture, ClientId) {
+    let mut f = Fixture::with_toml(&format!("{NO_FRAME}{toml}"));
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    (f, id)
+}
+
+fn key(f: &mut Fixture, code: u32, state: KeyState) {
+    f.hecate().handle_key((code + 8).into(), state, InputTime::now());
+}
+
+fn tap(f: &mut Fixture, code: u32) {
+    key(f, code, KeyState::Pressed);
+    key(f, code, KeyState::Released);
+    f.dispatch();
+}
+
+/// The keys the client was told of since the last time.
+fn keys_told(f: &mut Fixture, id: ClientId, surface: &WlSurface) -> Vec<u32> {
+    f.double_roundtrip(id);
+    f.client(id)
+        .state
+        .recent_keyboard_events(surface)
+        .filter_map(|e| match e {
+            KeyboardEvent::Key { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect()
+}
+
+fn mod_s(f: &mut Fixture) {
+    key(f, SUPER, KeyState::Pressed);
+    tap(f, S);
+    key(f, SUPER, KeyState::Released);
+    f.dispatch();
+}
+
+fn button(f: &mut Fixture, state: ButtonState) {
+    f.hecate().pointer_button(BTN_LEFT, state, InputTime::now());
+    f.dispatch();
+}
+
+fn go(f: &mut Fixture, x: f64, y: f64) {
+    let at = f.hecate().hecate.seat.get_pointer().unwrap().current_location();
+    let by = Point::from((x - at.x, y - at.y));
+    f.hecate().pointer_motion(by, by, InputTime::now());
+    f.dispatch();
+}
+
+fn go_to(f: &mut Fixture, at: Point<f64, Logical>) {
+    go(f, at.x, at.y);
+}
+
+fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+/// The rect a window was asked to take.
+fn asked(w: &Window) -> Rectangle<i32, Logical> {
+    let size = w.toplevel_surface().with_pending_state(|s| s.size);
+    Rectangle::new(w.data().loc, size.unwrap_or_default())
+}
+
+fn window(f: &mut Fixture, id: ClientId, app: &str) -> (WlSurface, Window) {
+    let surface = f.map_window(id, (400, 300), RED, Some(app));
+    (surface, f.windows().pop().unwrap())
+}
+
+/// Take hold of the middle of `w` and move.
+fn hold(f: &mut Fixture, w: &Window) {
+    let r = f.hecate().hecate.wm.window_rect(w);
+    f.hecate().warp_pointer(crate::wm::geometry::center(r).to_f64());
+    button(f, ButtonState::Pressed);
+    f.hecate().start_interactive_move(w, None);
+}
+
+fn landing(f: &mut Fixture) -> Option<Rectangle<i32, Logical>> {
+    f.hecate().hecate.snap_layouts.landing().map(|l| l.rect)
+}
+
+fn picked(f: &mut Fixture) -> Option<(&'static str, usize)> {
+    f.hecate().hecate.snap_layouts.picked()
+}
+
+fn picking(f: &mut Fixture) -> bool {
+    f.hecate().hecate.snap_layouts.picking
+}
+
+fn idle(f: &mut Fixture) -> bool {
+    f.hecate().hecate.snap_layouts.idle()
+}
+
+#[test]
+fn dragging_to_the_top_brings_the_picker_out_and_a_zone_places_the_window() {
+    let (mut f, id) = setup("");
+    let (_, w) = window(&mut f, id, "app");
+    let before = f.hecate().hecate.wm.window_rect(&w);
+    hold(&mut f, &w);
+    go(&mut f, 900., 500.);
+    assert!(!picking(&mut f), "not in the middle of the screen");
+    go(&mut f, 900., 0.);
+    assert!(picking(&mut f));
+    // On the edge itself it is what it always was.
+    assert_eq!(landing(&mut f), Some(rect(8, 8, 1904, 1064)));
+
+    // Wide and narrow: the narrow zone.
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(2, 1);
+    go_to(&mut f, zone);
+    assert_eq!(picked(&mut f), Some(("wide and narrow", 2)));
+    let narrow = rect(1283, 8, 629, 1064);
+    assert_eq!(landing(&mut f), Some(narrow));
+    assert!(f.hecate().hecate.snap_layouts.holds(&w), "seen through");
+    button(&mut f, ButtonState::Released);
+    assert_eq!(asked(&w), narrow);
+    assert!(idle(&mut f));
+
+    // Dragging it off gives it back the size it had.
+    hold(&mut f, &w);
+    go(&mut f, 900., 700.);
+    assert_eq!(asked(&w).size, before.size);
+    assert_eq!(w.data().snapped, None);
+    button(&mut f, ButtonState::Released);
+}
+
+#[test]
+fn leaving_or_escape_puts_a_drags_picker_back() {
+    let (mut f, id) = setup("");
+    let (surface, w) = window(&mut f, id, "app");
+    hold(&mut f, &w);
+    go(&mut f, 960., 0.);
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(0, 0);
+    go_to(&mut f, zone);
+    go(&mut f, 960., 600.);
+    assert!(!picking(&mut f), "far away");
+    assert_eq!(landing(&mut f), None);
+    assert!(!f.hecate().hecate.snap_layouts.holds(&w));
+
+    go(&mut f, 960., 0.);
+    assert!(picking(&mut f));
+    keys_told(&mut f, id, &surface);
+    tap(&mut f, ESC);
+    assert!(!picking(&mut f));
+    assert!(w.data().moving, "the drag goes on");
+    let told = keys_told(&mut f, id, &surface);
+    assert!(told.is_empty(), "escape was the picker's: {told:?}");
+    go(&mut f, 970., 0.);
+    assert!(!picking(&mut f), "not while the pointer stays at the edge");
+    go(&mut f, 970., 300.);
+    go(&mut f, 970., 0.);
+    assert!(picking(&mut f));
+    // Between the tiles there is nothing to land on.
+    go(&mut f, 970., 14.);
+    assert_eq!(landing(&mut f), None);
+    let r = w.data().loc;
+    button(&mut f, ButtonState::Released);
+    assert_eq!(w.data().loc, r);
+    assert_eq!(w.data().maximized, Maximized::No);
+    assert!(idle(&mut f));
+}
+
+#[test]
+fn edges_show_where_the_window_lands_and_can_be_off() {
+    let (mut f, id) = setup("");
+    let (_, w) = window(&mut f, id, "app");
+    for (at, to) in [
+        ((0., 540.), rect(8, 8, 948, 1064)),
+        ((1919., 540.), rect(964, 8, 948, 1064)),
+        ((0., 0.), rect(8, 8, 948, 528)),
+        ((1919., 1079.), rect(964, 544, 948, 528)),
+    ] {
+        hold(&mut f, &w);
+        go(&mut f, 960., 540.);
+        go(&mut f, at.0, at.1);
+        assert!(!picking(&mut f), "{at:?}");
+        assert_eq!(landing(&mut f), Some(to), "{at:?}");
+        button(&mut f, ButtonState::Released);
+        assert_eq!(asked(&w), to, "{at:?}");
+        assert!(idle(&mut f));
+    }
+
+    let (mut f, id) = setup("[snapping]\nedges = false\nlayouts = false");
+    let (_, w) = window(&mut f, id, "app");
+    for at in [(0., 540.), (960., 0.)] {
+        hold(&mut f, &w);
+        go(&mut f, 960., 540.);
+        go(&mut f, at.0, at.1);
+        assert!(!picking(&mut f));
+        assert_eq!(landing(&mut f), None);
+        button(&mut f, ButtonState::Released);
+        assert_eq!(w.data().snapped, None, "{at:?}");
+        assert_eq!(w.data().maximized, Maximized::No, "{at:?}");
+    }
+    // Neither does the key work.
+    mod_s(&mut f);
+    assert!(!picking(&mut f));
+}
+
+/// The frame is on the screen the pointer is on, and so the window goes there, however much of
+/// it hangs over another screen.
+#[test]
+fn a_window_lands_on_the_pointers_screen() {
+    let (mut f, id) = setup("");
+    f.add_output("headless-2", (2560, 1080));
+    f.double_roundtrip(id);
+    let (_, w) = window(&mut f, id, "app");
+    let r = f.hecate().hecate.wm.window_rect(&w);
+    // By its right end: most of the window stays on the first screen.
+    f.hecate()
+        .warp_pointer((r.loc.to_f64()) + Point::from((390., 150.)));
+    button(&mut f, ButtonState::Pressed);
+    f.hecate().start_interactive_move(&w, None);
+    go(&mut f, 1925., 540.);
+    assert_eq!(landing(&mut f), Some(rect(1928, 8, 1268, 1064)));
+    button(&mut f, ButtonState::Released);
+    assert_eq!(asked(&w), rect(1928, 8, 1268, 1064));
+    let s = f.hecate();
+    let second = s.hecate.wm.output_by_name("headless-2").unwrap().clone();
+    let there = s.hecate.wm.active_workspace_id(&second);
+    if s.hecate.wm.scope == crate::config::WorkspaceScope::PerOutput {
+        assert_eq!(w.data().workspace, there);
+    }
+
+    // A wide screen's picker has the wide layouts.
+    hold(&mut f, &w);
+    go(&mut f, 3000., 500.);
+    go(&mut f, 3000., 0.);
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(1, 1);
+    go_to(&mut f, zone);
+    assert_eq!(picked(&mut f), Some(("middle and sides", 2)));
+    button(&mut f, ButtonState::Released);
+}
+
+#[test]
+fn the_picker_by_key() {
+    let (mut f, id) = setup("");
+    let (surface, w) = window(&mut f, id, "app");
+    let r = f.hecate().hecate.wm.window_rect(&w);
+    keys_told(&mut f, id, &surface);
+    mod_s(&mut f);
+    assert_eq!(picked(&mut f), Some(("halves", 1)));
+    tap(&mut f, RIGHT);
+    tap(&mut f, RIGHT);
+    tap(&mut f, RIGHT);
+    assert_eq!(picked(&mut f), Some(("main and stack", 1)));
+    tap(&mut f, TAB);
+    assert_eq!(picked(&mut f), Some(("main and stack", 2)));
+    tap(&mut f, LEFT);
+    tap(&mut f, KEY_3);
+    assert_eq!(
+        picked(&mut f),
+        Some(("wide and narrow", 1)),
+        "it has no third zone"
+    );
+    tap(&mut f, ESC);
+    assert!(idle(&mut f));
+    assert_eq!(f.hecate().hecate.wm.window_rect(&w), r, "nothing happened");
+
+    // A number places at once, enter the marked zone.
+    mod_s(&mut f);
+    tap(&mut f, RIGHT);
+    tap(&mut f, KEY_3);
+    assert_eq!(asked(&w), rect(1283, 8, 629, 1064));
+    assert!(idle(&mut f));
+    // It opens on the zone the window is in.
+    mod_s(&mut f);
+    assert_eq!(picked(&mut f), Some(("thirds", 3)));
+    tap(&mut f, TAB);
+    tap(&mut f, ENTER);
+    assert_eq!(asked(&w), rect(8, 8, 629, 1064));
+    // The whole screen is maximized; the size from before all that comes back.
+    mod_s(&mut f);
+    for _ in 0..4 {
+        tap(&mut f, RIGHT);
+    }
+    assert_eq!(picked(&mut f), Some(("whole screen", 1)));
+    tap(&mut f, KEY_1);
+    assert_eq!(w.data().maximized, Maximized::Both);
+    f.hecate().unsnap(&w);
+    assert_eq!(asked(&w).size, r.size);
+    // Its own bind closes it.
+    mod_s(&mut f);
+    assert!(picking(&mut f));
+    mod_s(&mut f);
+    assert!(idle(&mut f));
+    let told = keys_told(&mut f, id, &surface);
+    assert!(
+        told.iter().all(|k| *k == SUPER),
+        "the picker's keys are its own: {told:?}"
+    );
+}
+
+#[test]
+fn clicks_pick_a_zone_or_put_the_picker_away() {
+    let (mut f, id) = setup("");
+    let (_, w) = window(&mut f, id, "app");
+    let r = f.hecate().hecate.wm.window_rect(&w);
+    f.hecate().warp_pointer(crate::wm::geometry::center(r).to_f64());
+    f.double_roundtrip(id);
+    let buttons = |f: &mut Fixture| {
+        f.double_roundtrip(id);
+        f.client(id)
+            .state
+            .pointer_events
+            .iter()
+            .filter(|e| format!("{e:?}").contains("Button"))
+            .count()
+    };
+    let before = buttons(&mut f);
+    f.hecate().do_action(Action::SnapPicker, None);
+    f.dispatch();
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(4, 3);
+    go_to(&mut f, zone);
+    assert_eq!(picked(&mut f), Some(("quarters", 4)));
+    button(&mut f, ButtonState::Pressed);
+    button(&mut f, ButtonState::Released);
+    assert_eq!(asked(&w), rect(964, 544, 948, 528));
+    assert!(idle(&mut f));
+
+    f.hecate().do_action(Action::SnapPicker, None);
+    f.dispatch();
+    go(&mut f, 1000., 1000.);
+    button(&mut f, ButtonState::Pressed);
+    button(&mut f, ButtonState::Released);
+    assert!(idle(&mut f));
+    assert_eq!(asked(&w), rect(964, 544, 948, 528));
+    assert_eq!(buttons(&mut f), before, "no click reached the window");
+}
+
+/// Hovering, scrolling and focus that follows the mouse: none of it reaches the app below.
+#[test]
+fn the_app_below_the_picker_has_no_pointer() {
+    let (mut f, id) = setup("[focus]\nfollow_mouse = true\n");
+    let (_, below) = window(&mut f, id, "below");
+    let (_, w) = window(&mut f, id, "app");
+    f.hecate().snap_to_edge(&below, Edge::Left);
+    f.hecate().snap_to_edge(&w, Edge::Right);
+    f.double_roundtrip(id);
+    f.hecate().focus_window(&w);
+    f.hecate().warp_pointer((1000., 40.).into());
+    let focus = |f: &mut Fixture| f.hecate().hecate.seat.get_pointer().unwrap().current_focus();
+    assert!(focus(&mut f).is_some());
+    f.hecate().do_action(Action::SnapPicker, None);
+    f.dispatch();
+    assert!(focus(&mut f).is_none(), "gone before the pointer moves");
+    go(&mut f, 40., 40.);
+    assert!(focus(&mut f).is_none());
+    assert_eq!(f.hecate().focused_window(), Some(w));
+    tap(&mut f, ESC);
+    f.dispatch();
+    assert!(focus(&mut f).is_some(), "and back before it moves");
+}
+
+#[test]
+fn the_picker_goes_with_its_window_and_stays_out_of_the_way() {
+    let (mut f, id) = setup("");
+    f.hecate().do_action(Action::SnapPicker, None);
+    assert!(idle(&mut f), "no window, no picker");
+    let (_, w) = window(&mut f, id, "app");
+    f.hecate().open_overview();
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    assert!(idle(&mut f), "the overview is open");
+    f.hecate().close_overview(None);
+    f.hecate().do_action(Action::SnapPicker, None);
+    assert!(picking(&mut f));
+    f.hecate().open_overview();
+    f.dispatch();
+    assert!(!picking(&mut f), "the overview closes it");
+    f.hecate().close_overview(None);
+
+    f.hecate().set_fullscreen(&w, true, None);
+    f.hecate().do_action(Action::SnapPicker, None);
+    assert!(idle(&mut f), "a fullscreen window has no zone");
+    f.hecate().set_fullscreen(&w, false, None);
+    f.hecate().do_action(Action::SnapPicker, None);
+    assert!(picking(&mut f));
+    f.kill_client(id);
+    f.dispatch();
+    f.dispatch();
+    assert!(idle(&mut f), "its window is gone");
+}
+
+/// Every way in is shut under the lock, and one that was open is gone after it.
+#[test]
+fn nothing_snaps_under_the_lock() {
+    let (mut f, id) = setup("");
+    let (_, w) = window(&mut f, id, "app");
+    // A drag with a zone under the pointer.
+    hold(&mut f, &w);
+    go(&mut f, 960., 0.);
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(0, 0);
+    go_to(&mut f, zone);
+    assert!(landing(&mut f).is_some());
+    let locker = f.add_client();
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    assert!(idle(&mut f));
+    assert_eq!(w.data().snapped, None, "the lock drops nothing into a zone");
+
+    mod_s(&mut f);
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    assert!(idle(&mut f));
+    f.client(locker).unlock_session();
+    f.double_roundtrip(locker);
+    f.dispatch();
+    assert!(!f.hecate().hecate.wm.is_locked());
+    assert!(idle(&mut f));
+    f.hecate().do_action(Action::SnapPicker, Some(w));
+    assert!(picking(&mut f), "the same way works again");
+}
+
+// ------------------------------------------------------------ neighbours
+
+/// Two or more windows of one app, snapped and settled there.
+fn snapped(f: &mut Fixture, id: ClientId, edges: &[Edge]) -> Vec<(WlSurface, Window)> {
+    let windows: Vec<_> = edges.iter().map(|_| window(f, id, "app")).collect();
+    for ((surface, w), edge) in windows.iter().zip(edges) {
+        f.hecate().snap_to_edge(w, *edge);
+        f.double_roundtrip(id);
+        f.ack_and_resize(id, surface, RED);
+    }
+    windows
+}
+
+/// Drag `w` by `edge` as far as `by` and let go; every client keeps up.
+fn resize(
+    f: &mut Fixture,
+    id: ClientId,
+    all: &[(WlSurface, Window)],
+    w: usize,
+    edge: ResizeEdge,
+    by: (f64, f64),
+) {
+    f.hecate().warp_pointer((960., 540.).into());
+    button(f, ButtonState::Pressed);
+    f.hecate().start_interactive_resize(&all[w].1, edge, None);
+    for step in 1..=4 {
+        let part = f64::from(step) / 4.;
+        go(f, 960. + by.0 * part, 540. + by.1 * part);
+        f.double_roundtrip(id);
+        for (surface, _) in all {
+            f.ack_and_resize(id, surface, RED);
+        }
+    }
+    button(f, ButtonState::Released);
+    f.double_roundtrip(id);
+    for (surface, _) in all {
+        f.ack_and_resize(id, surface, RED);
+    }
+}
+
+fn rects(f: &mut Fixture, all: &[(WlSurface, Window)]) -> Vec<Rectangle<i32, Logical>> {
+    all.iter()
+        .map(|(_, w)| f.hecate().hecate.wm.window_rect(w))
+        .collect()
+}
+
+#[test]
+fn snapped_neighbours_resize_together() {
+    let (mut f, id) = setup("");
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    assert_eq!(
+        rects(&mut f, &all),
+        [rect(8, 8, 948, 1064), rect(964, 8, 948, 1064)]
+    );
+    resize(&mut f, id, &all, 0, ResizeEdge::Right, (200., 50.));
+    assert_eq!(
+        rects(&mut f, &all),
+        [rect(8, 8, 1148, 1064), rect(1164, 8, 748, 1064)]
+    );
+    // And by the other window's side of the same edge.
+    resize(&mut f, id, &all, 1, ResizeEdge::Left, (-300., 0.));
+    assert_eq!(
+        rects(&mut f, &all),
+        [rect(8, 8, 848, 1064), rect(864, 8, 1048, 1064)]
+    );
+    assert!(idle(&mut f));
+    for (_, w) in &all {
+        let d = w.data();
+        assert!(d.snapped.is_some() && !d.resizing && d.resize_edge.is_none());
+        assert_eq!(d.resize_limits, None);
+    }
+    // They fit themselves to a screen that changes, at the split they have.
+    f.hecate()
+        .hecate
+        .config
+        .margins
+        .push(toml::from_str("top = 40").expect("a margin"));
+    let output = f.hecate().hecate.wm.outputs().next().unwrap().clone();
+    f.hecate().on_usable_area_changed(&output);
+    assert_eq!(asked(&all[0].1), rect(8, 48, 848, 1024));
+    assert_eq!(asked(&all[1].1), rect(864, 48, 1048, 1024));
+
+    // One moves away: the other keeps its size.
+    let other = asked(&all[1].1);
+    f.hecate().unsnap(&all[0].1);
+    assert_eq!(asked(&all[1].1), other);
+}
+
+#[test]
+fn a_shared_edge_stops_where_a_window_must() {
+    let (mut f, id) = setup("");
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    let right = f.client(id).window(&all[1].0);
+    right.xdg_toplevel.set_min_size(700, 100);
+    right.commit();
+    f.double_roundtrip(id);
+    resize(&mut f, id, &all, 0, ResizeEdge::Right, (600., 0.));
+    assert_eq!(
+        rects(&mut f, &all),
+        [rect(8, 8, 1196, 1064), rect(1212, 8, 700, 1064)]
+    );
+}
+
+#[test]
+fn only_what_shares_the_edge_moves() {
+    let (mut f, id) = setup("");
+    let quarters = [Edge::TopLeft, Edge::TopRight, Edge::BottomLeft, Edge::BottomRight];
+    let all = snapped(&mut f, id, &quarters);
+    let before = rects(&mut f, &all);
+    resize(&mut f, id, &all, 0, ResizeEdge::Right, (100., 0.));
+    let after = rects(&mut f, &all);
+    assert_eq!(after[0], rect(8, 8, 1048, 528));
+    assert_eq!(after[1], rect(1064, 8, 848, 528));
+    assert_eq!(after[2..], before[2..], "the lower row stays");
+
+    // By the corner of four, all four.
+    f.hecate().snap_to_edge(&all[0].1, Edge::TopLeft);
+    f.hecate().snap_to_edge(&all[1].1, Edge::TopRight);
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &all[0].0, RED);
+    f.ack_and_resize(id, &all[1].0, RED);
+    resize(&mut f, id, &all, 0, ResizeEdge::BottomRight, (100., -60.));
+    assert_eq!(
+        rects(&mut f, &all),
+        [
+            rect(8, 8, 1048, 468),
+            rect(1064, 8, 848, 468),
+            rect(8, 484, 1048, 588),
+            rect(1064, 484, 848, 588),
+        ]
+    );
+}
+
+#[test]
+fn neighbours_stay_when_the_setting_is_off_or_they_are_not_snapped() {
+    let (mut f, id) = setup("[snapping]\nresize_together = false");
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    resize(&mut f, id, &all, 0, ResizeEdge::Right, (100., 0.));
+    assert_eq!(
+        rects(&mut f, &all),
+        [rect(8, 8, 1048, 1064), rect(964, 8, 948, 1064)]
+    );
+
+    let (mut f, id) = setup("");
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    f.hecate().unsnap(&all[1].1);
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &all[1].0, RED);
+    let before = rects(&mut f, &all)[1];
+    resize(&mut f, id, &all, 0, ResizeEdge::Right, (100., 0.));
+    assert_eq!(rects(&mut f, &all)[1], before);
+}
+
+/// A neighbour that closes, or is put elsewhere, while the edge is dragged.
+#[test]
+fn a_neighbour_can_leave_during_the_resize() {
+    let (mut f, id) = setup("");
+    let other = f.add_client();
+    let (left_surface, left) = window(&mut f, id, "app");
+    let (_, right) = window(&mut f, other, "gone");
+    f.hecate().snap_to_edge(&left, Edge::Left);
+    f.hecate().snap_to_edge(&right, Edge::Right);
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &left_surface, RED);
+    f.hecate().warp_pointer((960., 540.).into());
+    button(&mut f, ButtonState::Pressed);
+    f.hecate()
+        .start_interactive_resize(&left, ResizeEdge::Right, None);
+    go(&mut f, 1000., 540.);
+    f.kill_client(other);
+    f.dispatch();
+    go(&mut f, 1060., 540.);
+    button(&mut f, ButtonState::Released);
+    f.double_roundtrip(id);
+    f.ack_and_resize(id, &left_surface, RED);
+    assert_eq!(f.hecate().hecate.wm.window_rect(&left), rect(8, 8, 1048, 1064));
+    assert!(idle(&mut f));
+}
+
+// --------------------------------------------------------------- drawing
+
+#[test]
+fn the_picker_and_the_frame_are_drawn_and_then_nothing_is() {
+    let mut f = Fixture::with_toml(NO_FRAME);
+    f.add_output("headless-1", (1920, 1080));
+    if !f.enable_rendering() {
+        return;
+    }
+    let id = f.add_client();
+    let (_, w) = window(&mut f, id, "app");
+    let blank = f.render("headless-1").bytes;
+    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+    f.dispatch();
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(0, 1);
+    go_to(&mut f, zone);
+    let shot = f.render("headless-1");
+    // The picked zone is filled with the frame's colour, beside its number.
+    let pine = f.hecate().hecate.config.border.color.active;
+    let rgb = [pine.r, pine.g, pine.b].map(|c| (c * 255.).round() as u8);
+    shot.assert_rgb(zone.x as i32 + 30, zone.y as i32, rgb, "the picked zone");
+    // The landing frame starts with a dash.
+    let gold = f.hecate().hecate.config.border.tint.gold;
+    let gold = [gold.r, gold.g, gold.b].map(|c| (c * 255.).round() as u8);
+    shot.assert_rgb(966, 8, gold, "the landing frame");
+    f.hecate().close_snap_picker();
+    f.dispatch();
+    assert!(f.render("headless-1").bytes == blank, "gone without a trace");
+
+    // A drag's picker, and an edge that two windows share.
+    hold(&mut f, &w);
+    go(&mut f, 960., 0.);
+    let zone = f.hecate().hecate.snap_layouts.tile_zone(0, 1);
+    go_to(&mut f, zone);
+    let shot = f.render("headless-1");
+    shot.assert_rgb(966, 8, gold, "the landing frame");
+    button(&mut f, ButtonState::Released);
+    let all = snapped(&mut f, id, &[Edge::Left, Edge::Right]);
+    f.hecate().warp_pointer((960., 540.).into());
+    button(&mut f, ButtonState::Pressed);
+    f.hecate()
+        .start_interactive_resize(&all[0].1, ResizeEdge::Right, None);
+    go(&mut f, 1060., 540.);
+    let shot = f.render("headless-1");
+    shot.assert_rgb(1060, 900, gold, "the shared edge");
+    button(&mut f, ButtonState::Released);
+}
+
+/// Nothing changes, nothing is drawn: the picker waits without redrawing.
+#[test]
+fn an_open_picker_is_idle() {
+    let (mut f, id) = setup("");
+    let (_, w) = window(&mut f, id, "app");
+    f.hecate().do_action(Action::SnapPicker, Some(w));
+    let now = f.hecate().hecate.wm.clock.now();
+    assert!(!f.hecate().hecate.snap_layouts.animating(now));
+    let (mut f, id) = {
+        let mut f = Fixture::new();
+        f.add_output("headless-1", (1920, 1080));
+        let id = f.add_client();
+        (f, id)
+    };
+    f.manual_clock();
+    f.hecate().hecate.config.animations.layer_open.style = crate::config::AnimStyle::Pixelate;
+    f.hecate().hecate.config.animations.layer_open.ms = 200;
+    let (_, w) = window(&mut f, id, "app");
+    f.hecate().do_action(Action::SnapPicker, Some(w));
+    let now = f.hecate().hecate.wm.clock.now();
+    assert!(f.hecate().hecate.snap_layouts.animating(now));
+    f.advance_clock(5000);
+    f.dispatch();
+    let now = f.hecate().hecate.wm.clock.now();
+    assert!(!f.hecate().hecate.snap_layouts.animating(now));
+    assert!(picking(&mut f), "the transition ends, the picker stays");
+}

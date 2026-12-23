@@ -72,9 +72,22 @@ width_presets = [0.3333, 0.5, 0.6667]
 height_presets = [0.5, 1.0]
 
 [snapping]
+layouts = true
+edges = true
+resize_together = true
 range = { inner = 10, outer = 10 }
 corner_range = 50
 top_maximize = true
+
+[gestures]
+swipe_distance = 120
+
+[gesture_binds]
+"swipe:4:up" = "toggle_overview"
+"pinch:3:in" = "toggle_show_desktop"
+
+[hot_corners]
+top_left = "toggle_overview"
 
 [blur]                         # used by layer_rules and ext-background-effect
 enable = true

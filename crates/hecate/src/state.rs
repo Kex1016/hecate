@@ -342,6 +342,7 @@ impl State {
         self.hecate.wm.refresh();
         self.refresh_overview();
         self.refresh_alt_tab();
+        self.refresh_snap_layouts();
         self.update_keyboard_focus_if_needed();
         self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
@@ -752,7 +753,9 @@ impl Hecate {
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();
-            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now)) || self.alt_tab.animating(now)
+            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now))
+                || self.alt_tab.animating(now)
+                || self.snap_layouts.animating(now)
         };
         let running = self.wm.advance_animations(output) | self.splash_animating(output) | overview_animating;
         if let Some(state) = self.output_state.get_mut(output) {
