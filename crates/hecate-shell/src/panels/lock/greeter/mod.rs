@@ -17,28 +17,43 @@
 //!   selected. On success every part pixelates out, the veil lifts, and with only the blobs on
 //!   screen the greeter asks the supervisor to start the session. It never quits: the
 //!   supervisor tells hecate to exit, and this goes with it, the last frame still up.
+//! - **Other users**: "other…", after the last one, takes a typed name, and so does a screen that
+//!   lists nobody. The screen never says whether a typed name exists; PAM turns it down.
+//! - **Expired passwords**: greetd passes on what PAM asks ([`words`]). Esc at a question ends the
+//!   conversation, so a change nobody finished opens no session.
+//! - **Without a keyboard**: touch and pad as on the lock ([`super::entry`]).
+//! - **Accessibility**: the list in the bottom left corner ([`access`]); the supervisor carries it
+//!   out and keeps it.
+//! - **Screens off**: after the idle time hecate-greetd puts in the config. The key, touch or
+//!   press that wakes them does nothing else, and a name somebody left there is gone.
 //! - **Switching user** cancels the conversation in flight and asks the supervisor for that
 //!   user's keyboard and monitors.
 
+pub mod access;
 pub mod link;
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use haiiro_iced::iced;
 use iced::keyboard::{Key, key::Named};
 use iced::{Element, Subscription, Task};
 
 use super::auth::{self, Auth, Effect, Outcome, Target};
-use super::view::{self, KeyPress, Pick};
-use super::{CLEAR_AFTER, Message as LockMessage, hostname};
+use super::entry::{Do, Entry, Reach, Way};
+use super::view::{self, KeyPress, Pick, Portrait};
+use super::{CLEAR_AFTER, Message as LockMessage, hostname, pad_kind, portrait, words};
 use crate::core::arm::Held;
 use crate::core::panel::{Ctx, Event, LockEvent, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::bar::fmt::{Now, qt_format};
 use crate::panels::common;
+use crate::services::gamepad;
+use crate::services::idle::{self, Idle, Idled};
 use crate::services::upower;
+use access::List;
 use link::{Choices, Down, Link, Up};
 
 /// The panel's name (only `hecate-shell greeter` runs it).
@@ -46,6 +61,14 @@ pub const NAME: &str = "greeter";
 
 /// Set by `hecate-greetd preview`: the greeter runs in a session, so it doesn't lock.
 pub const PREVIEW_ENV: &str = "HECATE_GREETD_PREVIEW";
+
+/// The chip for a name that isn't on the list: an account can't be called this.
+const OTHER: &str = "";
+/// More than any account's name.
+const NAME_MOST: usize = 256;
+/// hecate says the idling ended about when the input that ended it arrives: input this soon
+/// after is that input.
+const WAKE: Duration = Duration::from_millis(300);
 
 /// After the leave animation's last part (`PIXELATE_MS` plus two staggers), the veil lifts.
 const LEAVE: Duration =
@@ -66,6 +89,9 @@ pub enum Message {
     /// Only the blobs are on screen: start the session (leave generation).
     Launch(u64),
     Power(Arc<upower::State>),
+    Idle(Arc<idle::State>),
+    /// A listed user's picture.
+    Portrait(String, Option<Portrait>),
 }
 
 /// Where a login is on its way out.
@@ -106,6 +132,21 @@ pub struct Greeter {
     /// Cut instead of pixelating (`motion.reduced`).
     reduced: bool,
     down: Held,
+    /// "other…" is picked: `user` is a typed name.
+    pub stranger: bool,
+    /// The field takes that name, not a password.
+    pub naming: bool,
+    entry: Entry,
+    touching: bool,
+    portraits: BTreeMap<String, Portrait>,
+    pub access: List,
+    idled: Idled,
+    /// The screens went off, and nothing has woken them yet.
+    asleep: bool,
+    /// When the idling ended, while `asleep`.
+    resumed: Option<Instant>,
+    /// The finger that woke the screens is still down.
+    waking_finger: bool,
 }
 
 /// A conversation with greetd, through the supervisor.
@@ -139,6 +180,16 @@ impl Default for Greeter {
             exit_on_close: true,
             reduced: false,
             down: Held::default(),
+            stranger: false,
+            naming: false,
+            entry: Entry::default(),
+            touching: false,
+            portraits: BTreeMap::new(),
+            access: List::default(),
+            idled: Idled::default(),
+            asleep: false,
+            resumed: None,
+            waking_finger: false,
         }
     }
 }
@@ -200,13 +251,20 @@ impl Greeter {
             // Over without a login (greetd closed it after a failure).
             self.conversation = None;
         }
-        if self.auth.failures > failed_before {
+        let failed = self.auth.failures > failed_before;
+        if failed || matches!(self.auth.phase, auth::Phase::Asked { .. }) {
+            self.entry.again();
+        }
+        if failed {
             tracing::info!("greeter: authentication failed ({} so far)", self.auth.failures);
         }
         task
     }
 
-    fn choices(&mut self, choices: Choices) {
+    fn choices(&mut self, mut choices: Choices) -> Task<Message> {
+        if !choices.list_users {
+            choices.users.clear();
+        }
         let known = |n: &str| choices.users.iter().any(|u| u.name == n);
         self.user = choices
             .user
@@ -216,6 +274,14 @@ impl Greeter {
             .unwrap_or_default();
         self.choices = choices;
         self.session = self.session_for(&self.user, self.choices.session.clone());
+        self.access.now = self.choices.access;
+        self.stranger = self.user.is_empty();
+        self.naming = self.stranger;
+        self.portraits.clear();
+        Task::batch(self.choices.users.iter().filter_map(|u| {
+            let name = u.name.clone();
+            Some(portrait(u.picture.clone()?.into()).map(move |p| Message::Portrait(name.clone(), p)))
+        }))
     }
 
     /// What `user` logs into: their last session, else `fallback`, else the first one.
@@ -234,15 +300,24 @@ impl Greeter {
     /// Another user: the conversation in flight ends, and the supervisor gives hecate their
     /// keyboard and monitors.
     fn select(&mut self, name: &str) {
-        if name == self.user || self.leave != Leave::No || !self.choices.users.iter().any(|u| u.name == name)
-        {
+        if self.leave != Leave::No {
             return;
         }
-        self.cancel();
-        self.auth.typed.clear();
-        self.auth.failed = false;
-        self.auth.failure = None;
+        if name == OTHER {
+            if !self.stranger {
+                tracing::info!("greeter: another user, by name");
+                self.start_over();
+                self.name_anew();
+            }
+            return;
+        }
+        if (name == self.user && !self.stranger) || !self.choices.users.iter().any(|u| u.name == name) {
+            return;
+        }
+        self.start_over();
         tracing::info!("greeter: {name} selected");
+        self.stranger = false;
+        self.naming = false;
         self.user = name.to_owned();
         self.session = self.session_for(name, Some(self.session.clone()));
         if let Some(link) = &self.link {
@@ -252,15 +327,72 @@ impl Greeter {
         }
     }
 
-    fn cycle_user(&mut self, step: isize) {
+    /// An empty field, no conversation and nothing that failed.
+    fn start_over(&mut self) {
+        self.cancel();
+        self.auth.typed.clear();
+        self.auth.failed = false;
+        self.auth.failure = None;
+    }
+
+    fn name_anew(&mut self) {
+        self.stranger = true;
+        self.naming = true;
+        self.user.clear();
+    }
+
+    /// Back to where the screen starts: the first pick of the list, or an empty name.
+    fn first(&mut self) {
         let users = &self.choices.users;
-        if users.len() < 2 {
+        let first = self
+            .choices
+            .user
+            .clone()
+            .filter(|n| users.iter().any(|u| u.name == *n));
+        match first.or_else(|| users.first().map(|u| u.name.clone())) {
+            Some(name) => self.select(&name),
+            None => {
+                self.start_over();
+                self.name_anew();
+            }
+        }
+    }
+
+    /// The typed name is done. One that is on the list is that user, with all of theirs; what
+    /// else it may be, nobody says.
+    fn named(&mut self) {
+        let name = self.user.trim().to_owned();
+        if name.is_empty() {
             return;
         }
-        let n = users.len() as isize;
-        let i = users.iter().position(|u| u.name == self.user).unwrap_or(0) as isize;
-        let next = users[((i + step).rem_euclid(n)) as usize].name.clone();
-        self.select(&next);
+        if self.choices.users.iter().any(|u| u.name == name) {
+            self.select(&name);
+        } else {
+            self.user = name;
+            self.naming = false;
+        }
+        self.auth.failed = false;
+        self.entry.again();
+    }
+
+    /// What Tab goes through: the users, "other…", and the accessibility button.
+    fn cycle(&mut self, step: isize) {
+        let users = &self.choices.users;
+        let button = users.len() + 1;
+        let at = if self.access.button { button } else { self.at() };
+        let next = (at as isize + step).rem_euclid(button as isize + 1) as usize;
+        self.access.button = next == button;
+        if next < button {
+            let name = users.get(next).map_or(OTHER.to_owned(), |u| u.name.clone());
+            self.select(&name);
+        }
+    }
+
+    /// The picked chip: a user's, or the last one, "other…".
+    fn at(&self) -> usize {
+        let users = &self.choices.users;
+        let known = users.iter().position(|u| u.name == self.user);
+        known.filter(|_| !self.stranger).unwrap_or(users.len())
     }
 
     fn cycle_session(&mut self, step: isize) {
@@ -279,32 +411,101 @@ impl Greeter {
         self.drop_conversation();
     }
 
+    /// Whether this input is the one that woke the screens: it does nothing else.
+    fn wakes(&mut self) -> bool {
+        std::mem::take(&mut self.asleep) && self.resumed.is_none_or(|t| t.elapsed() < WAKE)
+    }
+
+    fn idle(&mut self, now: Idled) -> Task<Message> {
+        let off = |i: Idled| i.screen_off || i.locked_screen_off;
+        let (before, now) = (off(std::mem::replace(&mut self.idled, now)), off(now));
+        if before && !now {
+            self.resumed = Some(Instant::now());
+        }
+        if before || !now || self.leave != Leave::No {
+            return Task::none();
+        }
+        tracing::info!("greeter: screens off");
+        self.asleep = true;
+        self.resumed = None;
+        self.access.open = None;
+        self.access.button = false;
+        self.entry.away();
+        self.cancel();
+        self.auth.clear();
+        if self.stranger {
+            self.first();
+        }
+        Task::future(async {
+            if let Err(e) = crate::ipc::compositor::action(serde_json::json!("power_off_outputs")).await {
+                tracing::warn!("greeter: the screens stay on: {e}");
+            }
+        })
+        .discard()
+    }
+
+    /// The accessibility list has the keys while it is open.
+    fn list_key(&mut self, key: Key<&str>) {
+        match key {
+            Key::Named(Named::ArrowUp) => self.access.go(-1),
+            Key::Named(Named::ArrowDown) => self.access.go(1),
+            Key::Named(Named::ArrowLeft) => self.change(-1),
+            Key::Named(Named::ArrowRight | Named::Space | Named::Enter) => self.change(1),
+            Key::Named(Named::Escape | Named::Tab) => {
+                self.access.open = None;
+                self.access.button = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn change(&mut self, by: isize) {
+        if let (Some(now), Some(link)) = (self.access.change(by), &self.link) {
+            link.send(Up::Access(now));
+        }
+    }
+
     fn key(&mut self, press: KeyPress) -> Task<Message> {
-        if self.leave != Leave::No {
+        let counts = press.counts(&mut self.down);
+        if self.leave != Leave::No || !counts || self.wakes() {
             return Task::none();
         }
         let m = press.modifiers;
-        if !press.counts(&mut self.down) {
+        self.entry.typed();
+        if self.access.open.is_some() {
+            self.list_key(press.key.as_ref());
             return Task::none();
+        }
+        if self.access.button {
+            match press.key.as_ref() {
+                Key::Named(Named::Enter | Named::Space) => {
+                    self.access.open = Some(0);
+                    return Task::none();
+                }
+                Key::Named(Named::Escape) => {
+                    self.access.button = false;
+                    return Task::none();
+                }
+                Key::Named(Named::Tab | Named::Shift) => {}
+                // typing goes on where it was
+                _ => self.access.button = false,
+            }
         }
         let effect = match press.key.as_ref() {
             Key::Named(Named::Tab) => {
-                self.cycle_user(if m.shift() { -1 } else { 1 });
+                self.cycle(if m.shift() { -1 } else { 1 });
                 Effect::None
             }
             Key::Named(Named::Escape) if self.preview => {
                 tracing::info!("greeter: preview closed");
                 std::process::exit(0);
             }
-            Key::Named(Named::Escape) => {
-                self.auth.clear();
-                Effect::None
-            }
+            Key::Named(Named::Escape) => self.back(),
             Key::Named(Named::Backspace) => {
-                self.auth.backspace();
+                self.backspace();
                 Effect::None
             }
-            Key::Named(Named::Enter) if !self.user.is_empty() => self.auth.submit(false),
+            Key::Named(Named::Enter) => self.submit(),
             Key::Character(c) if m.control() && c.eq_ignore_ascii_case("s") => {
                 self.cycle_session(if m.shift() { -1 } else { 1 });
                 Effect::None
@@ -315,13 +516,121 @@ impl Greeter {
                     && !m.alt()
                     && !m.logo()
                 {
-                    self.auth.type_text(t);
+                    self.type_text(t);
                 }
                 Effect::None
             }
         };
+        self.then(effect)
+    }
+
+    fn then(&mut self, effect: Effect) -> Task<Message> {
         let timer = self.restart_clear_timer();
         Task::batch([timer, self.apply(effect)])
+    }
+
+    fn type_text(&mut self, text: &str) {
+        if !self.naming {
+            self.auth.type_text(text);
+        } else if !text.chars().any(char::is_control) && self.user.len() + text.len() <= NAME_MOST {
+            self.user.push_str(text);
+            self.auth.failed = false;
+        }
+    }
+
+    fn backspace(&mut self) {
+        if self.naming {
+            self.user.pop();
+        } else {
+            self.auth.backspace();
+        }
+    }
+
+    fn submit(&mut self) -> Effect {
+        if self.naming {
+            self.named();
+            return Effect::None;
+        }
+        self.auth.submit(false)
+    }
+
+    /// Esc, one step at a time: out of a question, an empty field, back to the name, back to the
+    /// list.
+    fn back(&mut self) -> Effect {
+        if let auth::Phase::Asked { .. } = self.auth.phase {
+            return self.auth.cancel();
+        }
+        if self.naming {
+            if self.user.is_empty() {
+                self.first();
+            } else {
+                self.user.clear();
+            }
+        } else if self.stranger && self.auth.typed.is_empty() && !self.auth.busy() {
+            self.auth.failed = false;
+            self.naming = true;
+        } else {
+            self.auth.clear();
+        }
+        Effect::None
+    }
+
+    /// What a finger or a pad meant: the same as the key or the button it stands for.
+    fn act(&mut self, what: Do) -> Task<Message> {
+        if self.leave != Leave::No {
+            return Task::none();
+        }
+        let effect = match what {
+            Do::Type(t) => {
+                self.type_text(&t);
+                Effect::None
+            }
+            Do::Backspace => {
+                self.backspace();
+                Effect::None
+            }
+            Do::Submit => self.submit(),
+            Do::Back => self.back(),
+            Do::User(i) => {
+                let name = self
+                    .choices
+                    .users
+                    .get(i)
+                    .map_or(OTHER.to_owned(), |u| u.name.clone());
+                self.select(&name);
+                Effect::None
+            }
+            Do::Session(step) => {
+                self.cycle_session(step);
+                Effect::None
+            }
+            Do::Power(0) => return self.view_message(LockMessage::Suspend),
+            Do::Power(1) => return self.power(Target::Reboot),
+            Do::Power(_) => return self.power(Target::Poweroff),
+        };
+        self.then(effect)
+    }
+
+    fn pad(&mut self, ev: gamepad::PadEvent) -> Task<Message> {
+        let input = crate::panels::pad::kit_input(ev.input);
+        // a stick at rest wakes nothing
+        let press = matches!(input, haiiro_iced::pad::Input::Pressed(_));
+        if self.leave != Leave::No || (press && self.wakes()) {
+            return Task::none();
+        }
+        self.entry.set_kind(pad_kind(ev.pad));
+        let users = self.choices.users.len();
+        let reach = if self.auth.ask.is_some() {
+            Reach::default()
+        } else {
+            Reach {
+                users: if users > 0 { users + 1 } else { 0 },
+                user: self.at(),
+                sessions: self.choices.sessions.len() > 1,
+            }
+        };
+        let meant = self.entry.pad(input, ev.at, reach);
+        Task::batch(meant.into_iter().map(|what| self.act(what)).collect::<Vec<_>>())
     }
 
     fn restart_clear_timer(&mut self) -> Task<Message> {
@@ -395,7 +704,10 @@ impl Greeter {
             Down::Choices(c) => {
                 // A new list (the UI restarted): whatever was in flight is gone.
                 self.cancel();
-                self.choices(c);
+                self.choices(c)
+            }
+            Down::Access(now) => {
+                self.access.now = now;
                 Task::none()
             }
             Down::LaunchFailed { id, text } => {
@@ -439,30 +751,38 @@ impl Greeter {
 
     /// Everything the screen shows.
     pub fn shown(&self, ctx: &Ctx) -> view::Shown {
-        let (prompt, secret) = self.auth.prompt();
-        let typed = if secret {
-            "*".repeat(self.auth.typed.chars())
-        } else {
-            self.auth.typed.as_str().to_owned()
-        };
+        let words = words::of(&self.auth);
         let users = &self.choices.users;
         let sessions = &self.choices.sessions;
-        let display = users
+        let who = users
             .iter()
-            .find(|u| u.name == self.user)
-            .map(|u| u.display_name.clone())
-            .filter(|d| !d.is_empty() && *d != self.user)
-            .unwrap_or_default();
-        let hint = if self.leave != Leave::No {
+            .find(|u| u.name == self.user && !self.stranger)
+            .map(|u| u.display_name.as_str())
+            .filter(|d| !d.is_empty())
+            .unwrap_or(&self.user);
+        let touch = self.entry.way == Way::Touch;
+        let hint = if self.leave != Leave::No && self.auth.renewed {
+            "password changed · logging in…".to_owned()
+        } else if self.leave != Leave::No {
             "logging in…".to_owned()
         } else if self.auth.busy() {
             "checking…".to_owned()
+        } else if words.asks {
+            "enter: next · esc: back to the login".to_owned()
+        } else if touch && users.is_empty() {
+            "tap the line to type".to_owned()
+        } else if touch {
+            "tap a name to change the user · tap the line under it to type".to_owned()
         } else {
-            let mut keys = vec!["enter to log in"];
-            if users.len() > 1 {
+            let mut keys = vec![if self.naming {
+                "enter: on to the password"
+            } else {
+                "enter to log in"
+            }];
+            if !users.is_empty() {
                 keys.push("tab: user");
             }
-            if sessions.len() > 1 {
+            if sessions.len() > 1 && !self.naming {
                 keys.push("ctrl s: session");
             }
             keys.push(if self.preview {
@@ -485,22 +805,45 @@ impl Greeter {
             alarm: None,
             time: qt_format(&self.now, &ctx.config.time.format),
             date: qt_format(&self.now, "dddd, d MMMM").to_lowercase(),
-            status: if users.is_empty() {
-                "The computer hums. Nobody here can log in.".into()
+            status: if !words.status.is_empty() {
+                words.status
+            } else if self.stranger && !users.is_empty() {
+                "Someone the list does not know.".into()
             } else {
                 "The computer hums. Who is there?".into()
             },
             user: self.user.clone(),
             host: self.host.clone(),
-            locked: display,
-            prompt,
-            typed,
-            secret,
+            who: if self.naming { "someone else" } else { who }.into(),
+            stranger: self.stranger,
+            portrait: self.portraits.get(&self.user).filter(|_| !self.stranger).cloned(),
+            locked: if self.naming || who == self.user {
+                String::new()
+            } else {
+                self.user.clone()
+            },
+            prompt: if self.naming { "user".into() } else { words.prompt },
+            typed: if self.naming {
+                self.user.clone()
+            } else {
+                words.typed
+            },
+            secret: words.secret && !self.naming,
+            before: words.before,
+            after: words.after,
+            asks: words.asks,
+            // With the keyboard on the screen the keys say what they type.
+            caps_lock: ctx.compositor.caps_lock
+                && words.secret
+                && !self.naming
+                && self.entry.way == Way::Keys,
             busy: self.auth.busy() || self.leave != Leave::No,
             hint,
-            info: self.auth.info.clone(),
-            failed: self.auth.failed,
-            failure: self.auth.failure.clone(),
+            info: words.info,
+            failed: words.failed,
+            failure: words.failure,
+            advice: words.advice,
+            access: Some(self.access),
             target: Target::Unlock,
             require_password_to_power: false,
             media: None,
@@ -516,25 +859,35 @@ impl Greeter {
             senses: Vec::new(),
             can_mute: false,
             reduced_motion: common::reduced_motion(ctx),
-            users: if users.len() > 1 {
+            // A question belongs to the login it interrupts: nothing else to pick meanwhile.
+            users: if users.is_empty() || words.asks {
+                Vec::new()
+            } else {
+                let other = Pick {
+                    id: OTHER.into(),
+                    label: "other…".into(),
+                    on: self.stranger,
+                    portrait: None,
+                };
                 users
                     .iter()
                     .map(|u| Pick {
                         id: u.name.clone(),
                         label: u.name.clone(),
-                        on: u.name == self.user,
+                        on: u.name == self.user && !self.stranger,
+                        portrait: self.portraits.get(&u.name).cloned(),
                     })
+                    .chain([other])
                     .collect()
-            } else {
-                Vec::new()
             },
-            sessions: if sessions.len() > 1 {
+            sessions: if sessions.len() > 1 && !words.asks {
                 sessions
                     .iter()
                     .map(|s| Pick {
                         id: s.id.clone(),
                         label: s.name.to_lowercase(),
                         on: s.id == self.session,
+                        portrait: None,
                     })
                     .collect()
             } else {
@@ -547,10 +900,46 @@ impl Greeter {
     }
 
     fn view_message(&mut self, m: LockMessage) -> Task<Message> {
+        match &m {
+            LockMessage::Key(_) | LockMessage::KeyUp(_) => {}
+            LockMessage::Touch(on) => {
+                self.touching = *on;
+                self.waking_finger = *on && self.wakes();
+            }
+            LockMessage::Modifiers(_) => return Task::none(),
+            // what the finger that woke the screens landed on, or a click nobody could aim
+            _ if self.waking_finger || self.wakes() => return Task::none(),
+            _ => {}
+        }
         match m {
             LockMessage::Key(press) => self.key(press),
             LockMessage::KeyUp(key) => {
                 self.down.release(&key);
+                Task::none()
+            }
+            LockMessage::Field => {
+                if self.touching && self.leave == Leave::No {
+                    self.entry.touched();
+                }
+                Task::none()
+            }
+            LockMessage::Tap(tap) => match self.entry.tap(tap) {
+                Some(what) => self.act(what),
+                None => Task::none(),
+            },
+            LockMessage::OpenAccess => {
+                self.access.button = false;
+                self.access.open = match self.access.open {
+                    None if self.leave == Leave::No => Some(0),
+                    _ => None,
+                };
+                Task::none()
+            }
+            LockMessage::Access(row) => {
+                if self.access.open.is_some() {
+                    self.access.open = Some(row);
+                    self.change(1);
+                }
                 Task::none()
             }
             LockMessage::PickUser(name) => {
@@ -601,18 +990,20 @@ impl Panel for Greeter {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        view::view(self.shown(ctx)).map(Message::View)
+        view::view(self.shown(ctx), &self.entry).map(Message::View)
     }
 
     fn stamp(&self, _: &SurfaceKey, ctx: &Ctx) -> Option<u64> {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.shown(ctx).hash(&mut h);
+        self.entry.drawn().hash(&mut h);
         Some(h.finish())
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         self.reduced = common::reduced_motion(ctx);
         match message {
+            Message::View(LockMessage::Pad(ev)) => self.pad(ev),
             Message::View(m) => self.view_message(m),
             Message::Link(down) => self.link_message(down),
             Message::Expire(generation) => {
@@ -653,6 +1044,13 @@ impl Panel for Greeter {
             }
             Message::Power(s) => {
                 self.power = Some(s);
+                Task::none()
+            }
+            Message::Idle(s) => self.idle(s.idled),
+            Message::Portrait(user, p) => {
+                if let Some(p) = p {
+                    self.portraits.insert(user, p);
+                }
                 Task::none()
             }
         }
@@ -699,11 +1097,25 @@ impl Panel for Greeter {
         if !self.started {
             return Subscription::none();
         }
-        Subscription::batch([
+        let mut subs = vec![
             Subscription::run(inbox).map(Message::Link),
             iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
             crate::services::watch::<upower::UPower>(ctx).map(Message::Power),
-        ])
+        ];
+        // A preview is in somebody's session, which has its own.
+        if !self.preview {
+            subs.push(crate::services::watch::<Idle>(ctx).map(Message::Idle));
+        }
+        if ctx.config.gamepad.enable {
+            // Locked, the pad comes on the lock's own stream; the overlay has the usual one.
+            let pad = if self.session_lock() {
+                gamepad::lock_events()
+            } else {
+                gamepad::events()
+            };
+            subs.push(pad.map(|ev| Message::View(LockMessage::Pad(ev))));
+        }
+        Subscription::batch(subs)
     }
 }
 

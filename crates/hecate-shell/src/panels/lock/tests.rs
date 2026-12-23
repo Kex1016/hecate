@@ -150,6 +150,74 @@ fn a_second_prompt_waits_for_its_own_answer() {
     assert!(a.busy());
 }
 
+/// An expired password: PAM asks for the old one, a new one, and that again. What it says about
+/// an answer goes with the next answer.
+#[test]
+fn an_expired_password_is_asked_for_anew() {
+    use auth::Ask;
+    let ask = |text: &str| Event::Prompt {
+        text: text.into(),
+        secret: true,
+    };
+    let mut a = Auth::default();
+    typed(&mut a, "old");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    assert_eq!(answer_of(a.event(serial, secret_prompt())), "old");
+    assert_eq!(a.ask, None, "the first password is no question");
+    let expired = "You are required to change your password immediately (password expired).";
+    let _ = a.event(serial, Event::Error(expired.into()));
+    for (prompt, what, answer) in [
+        ("Current password: ", Ask::Old, "old"),
+        ("New password: ", Ask::New, "new one"),
+        ("Retype new password: ", Ask::Again, "another"),
+    ] {
+        let _ = a.event(serial, ask(prompt));
+        assert_eq!(a.ask, Some(what), "{prompt}");
+        typed(&mut a, answer);
+        assert_eq!(answer_of(a.submit(false)), answer);
+        assert_eq!(a.ask, Some(what), "while it is checked");
+        assert_eq!(a.info, None, "answered");
+    }
+    let _ = a.event(serial, Event::Error("Sorry, passwords do not match.".into()));
+    let _ = a.event(serial, ask("New password: "));
+    assert!(a.info_is_error && a.info.is_some());
+    typed(&mut a, "new one");
+    let _ = a.submit(false);
+    assert!(matches!(
+        a.event(serial, Event::Done(Outcome::Success)),
+        Effect::Unlocked { .. }
+    ));
+    assert!(a.renewed && a.ask.is_none());
+}
+
+/// Leaving at a question ends the conversation: what comes after it unlocks nothing.
+#[test]
+fn a_password_change_left_half_way_unlocks_nothing() {
+    let mut a = Auth::default();
+    typed(&mut a, "old");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    let _ = a.event(serial, secret_prompt());
+    let _ = a.event(
+        serial,
+        Event::Prompt {
+            text: "New password: ".into(),
+            secret: true,
+        },
+    );
+    typed(&mut a, "half");
+    assert!(matches!(a.cancel(), Effect::Cancel));
+    assert!(a.typed.is_empty() && a.ask.is_none());
+    assert!(matches!(
+        a.event(serial, Event::Done(Outcome::Success)),
+        Effect::None
+    ));
+    assert!(!a.renewed);
+}
+
 #[test]
 fn the_password_is_kept_for_the_keyring_only_when_asked() {
     let mut a = Auth::default();
@@ -596,7 +664,7 @@ fn the_view_draws_with_and_without_everything() {
     let mut s = lock.shown(&ctx);
     assert_eq!(s.prompt, "password");
     assert_eq!(s.locked, "locked just now");
-    let _ = view::view(s.clone());
+    let _ = view::view(s.clone(), &entry::Entry::default());
     s.failed = true;
     s.media = Some(view::Media {
         words: "♪ song — someone".into(),
@@ -614,7 +682,7 @@ fn the_view_draws_with_and_without_everything() {
     s.recent = vec![("app".into(), "2".into())];
     s.senses = vec![Default::default()];
     s.can_mute = true;
-    let _ = view::view(s);
+    let _ = view::view(s, &entry::Entry::default());
     let _ = std::fs::remove_file(&lock.flag);
 }
 
@@ -656,14 +724,16 @@ fn the_lock_marks_and_mutes_the_microphone_and_never_unmutes_it() {
     assert!(lock.silence().is_none());
 
     // Alt+M is not a letter of the password; m is
+    let m = Key::Character("m".into());
     let alt_m = Message::Key(KeyPress {
-        key: Key::Character("m".into()),
+        physical: view::physical(&m),
+        key: m.clone(),
         text: Some("m".into()),
         modifiers: Modifiers::ALT,
         repeat: false,
     });
     let _ = lock.update(alt_m, &ctx);
-    let _ = lock.update(Message::KeyUp(Key::Character("m".into())), &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&m)), &ctx);
     assert!(lock.shown(&ctx).typed.is_empty());
     tap(&mut lock, Key::Character("m".into()), Some("m"), &ctx);
     assert_eq!(lock.shown(&ctx).typed, "*");
@@ -785,7 +855,7 @@ fn esc_snoozes_a_ringing_alarm_and_keeps_what_was_typed() {
     let esc = Key::Named(Named::Escape);
     let _ = lock.update(press(esc.clone(), None), &ctx);
     let _ = lock.update(press(esc.clone(), None), &ctx);
-    let _ = lock.update(Message::KeyUp(esc), &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&esc)), &ctx);
     assert_eq!(snoozed(&sent), [1], "the oldest, once, however long Esc is held");
     assert_eq!(lock.auth.typed.as_str(), "a");
 }
@@ -822,7 +892,115 @@ fn the_lock_shows_the_alarm_and_says_how_to_stop_it() {
         })
     );
     assert_eq!(shown.hint, "unlock to stop the alarm");
-    let _ = view::view(shown);
+    let _ = view::view(shown, &entry::Entry::default());
     let _ = lock.update(Message::SnoozeAlarm, &ctx);
     assert_eq!(snoozed(&sent), [1], "the button snoozes");
+}
+
+fn finger(lock: &mut Lock, on: Message, ctx: &Ctx) {
+    for m in [Message::Touch(true), on, Message::Touch(false)] {
+        let _ = lock.update(m, ctx);
+    }
+}
+
+fn pad(lock: &mut Lock, button: gamepad::Button, ctx: &Ctx) {
+    for input in [gamepad::Input::Pressed(button), gamepad::Input::Released(button)] {
+        let ev = gamepad::PadEvent {
+            pad: gamepad::PadId(0),
+            input,
+            at: std::time::Instant::now(),
+        };
+        let _ = lock.update(Message::Pad(ev), ctx);
+    }
+}
+
+#[test]
+fn a_finger_types_the_password_and_a_click_changes_nothing() {
+    use haiiro_iced::pad::keyboard::{Half, Tap};
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("q");
+    let _ = lock.activate(&ctx);
+    let _ = lock.update(Message::Field, &ctx);
+    assert!(!lock.entry.keyboard().is_open(), "that was the mouse");
+    finger(&mut lock, Message::Field, &ctx);
+    assert!(lock.entry.keyboard().is_open());
+    finger(&mut lock, Message::Tap(Tap::Key(Half::Left, 0)), &ctx);
+    assert_eq!(lock.shown(&ctx).typed, "*");
+    assert_eq!(lock.shown(&ctx).hint, "tap the password to type");
+    finger(&mut lock, Message::Tap(Tap::Enter), &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 1);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn a_pad_types_the_password_only_while_locked() {
+    use gamepad::Button as B;
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("d");
+    for b in [B::A, B::A, B::LB, B::Menu] {
+        pad(&mut lock, b, &ctx);
+    }
+    assert!(lock.auth.typed.is_empty() && !lock.entry.keyboard().is_open());
+    let _ = lock.activate(&ctx);
+    for b in [B::A, B::A, B::LB] {
+        pad(&mut lock, b, &ctx);
+    }
+    assert_eq!(lock.auth.typed.as_str(), "d");
+    pad(&mut lock, B::Menu, &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 1);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn caps_lock_shows_over_a_password_typed_on_keys() {
+    let mut ctx = ctx();
+    let (mut lock, _) = lock_with("caps");
+    let _ = lock.activate(&ctx);
+    assert!(!lock.shown(&ctx).caps_lock);
+    ctx.compositor.caps_lock = true;
+    assert!(lock.shown(&ctx).caps_lock);
+    finger(&mut lock, Message::Field, &ctx);
+    assert!(
+        !lock.shown(&ctx).caps_lock,
+        "the keys on the screen say what they type"
+    );
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn the_lock_shows_the_name_from_the_settings() {
+    let mut ctx = ctx();
+    let (lock, _) = lock_with("name");
+    assert_eq!(lock.shown(&ctx).who, lock.user);
+    let mut config = Config::default();
+    config.profile.display_name = "Cakes".into();
+    ctx.config = Arc::new(config);
+    assert_eq!(lock.shown(&ctx).who, "Cakes");
+}
+
+#[test]
+fn esc_leaves_a_question_and_the_password_starts_over() {
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("esc-question");
+    let _ = lock.activate(&ctx);
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    let serial = lock.auth.serial();
+    for text in ["Password: ", "New password: "] {
+        let ask = Event::Prompt {
+            text: text.into(),
+            secret: true,
+        };
+        let _ = lock.update(Message::Auth(serial, ask), &ctx);
+    }
+    assert_eq!(lock.shown(&ctx).prompt, "new password");
+    tap(&mut lock, Key::Named(Named::Escape), None, &ctx);
+    let shown = lock.shown(&ctx);
+    assert_eq!((shown.prompt.as_str(), shown.asks), ("password", false));
+    assert!(lock.answers.is_none(), "the helper is gone with its answers");
+    let _ = lock.update(Message::Auth(serial, Event::Done(Outcome::Success)), &ctx);
+    assert!(lock.want, "still locked");
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 2);
+    let _ = std::fs::remove_file(&lock.flag);
 }

@@ -7,6 +7,8 @@
 //! The rules, from `LockContext.qml`:
 //! - Enter starts a conversation with what was typed; the first secret prompt is answered with
 //!   it at once. A later prompt (a one-time code, a new password) waits for a new answer.
+//! - An expired password makes such prompts too ([`Ask`]): the old password, a new one, the new one
+//!   again. Esc at any of them ends the conversation, and nothing was changed.
 //! - While a conversation runs, typing and Enter do nothing.
 //! - A failure clears the field and says so until the next keystroke.
 //! - Ten seconds after the last keystroke the field and the armed power action clear.
@@ -72,6 +74,43 @@ pub enum Phase {
     Asked { text: String, secret: bool },
 }
 
+/// What a question that is not the first password is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ask {
+    /// The password that expired, again.
+    Old,
+    New,
+    /// The new one a second time.
+    Again,
+    /// Anything else: a one-time code.
+    Other,
+}
+
+impl Ask {
+    /// From PAM's words, `pam_unix`'s and `pam_pwquality`'s among them ("New password: ",
+    /// "Retype new password: ", "Current password: ").
+    fn of(prompt: &str) -> Ask {
+        let words = prompt.to_lowercase();
+        let has = |any: &[&str]| any.iter().any(|w| words.contains(w));
+        if !words.contains("password") {
+            Ask::Other
+        } else if has(&["retype", "again", "repeat", "re-enter", "confirm"]) {
+            Ask::Again
+        } else if has(&["current", "old"]) {
+            Ask::Old
+        } else if words.contains("new") {
+            Ask::New
+        } else {
+            Ask::Other
+        }
+    }
+
+    /// Part of changing the password.
+    pub fn changes(self) -> bool {
+        self != Ask::Other
+    }
+}
+
 /// What to do after a step.
 #[derive(Debug)]
 pub enum Effect {
@@ -107,6 +146,13 @@ pub struct Auth {
     pub failure: Option<String>,
     /// The last info or error line of the conversation in flight.
     pub info: Option<String>,
+    /// That line is an error (PAM's error message).
+    pub info_is_error: bool,
+    /// What the conversation asked last beyond the first password; it stays while the answer is
+    /// checked.
+    pub ask: Option<Ask>,
+    /// The login that just passed changed the password on the way.
+    pub renewed: bool,
     /// Failed attempts since the lock came up.
     pub failures: u32,
     serial: u64,
@@ -128,6 +174,9 @@ impl Default for Auth {
             failed: false,
             failure: None,
             info: None,
+            info_is_error: false,
+            ask: None,
+            renewed: false,
             failures: 0,
             serial: 0,
             pending: None,
@@ -206,12 +255,19 @@ impl Auth {
                 self.failed = false;
                 self.failure = None;
                 self.info = None;
+                self.info_is_error = false;
+                self.renewed = false;
                 self.pending = Some(self.typed.take());
                 self.phase = Phase::Checking;
                 Effect::Start(self.serial)
             }
             Phase::Asked { .. } => {
                 self.phase = Phase::Checking;
+                if self.info_is_error {
+                    // answered: it was about the last answer
+                    self.info = None;
+                    self.info_is_error = false;
+                }
                 let typed = self.typed.take();
                 self.answer(typed)
             }
@@ -241,24 +297,34 @@ impl Auth {
                 // A visible prompt first (a user name, a code): ask, keep nothing typed.
                 Some(mut typed) => {
                     typed.clear();
+                    self.ask = Some(Ask::of(&text));
                     self.phase = Phase::Asked { text, secret };
                     Effect::None
                 }
                 None => {
                     self.typed.clear();
+                    self.ask = Some(Ask::of(&text));
                     self.phase = Phase::Asked { text, secret };
                     Effect::None
                 }
             },
-            Event::Info(text) | Event::Error(text) => {
+            Event::Info(text) => {
                 self.info = Some(text);
+                self.info_is_error = false;
+                Effect::None
+            }
+            Event::Error(text) => {
+                self.info = Some(text);
+                self.info_is_error = true;
                 Effect::None
             }
             Event::Done(Outcome::Success) => {
                 let password = self.held.take();
                 let target = self.target;
                 let keep_awake = self.keep_awake;
+                let renewed = self.ask.is_some_and(Ask::changes);
                 self.reset();
+                self.renewed = renewed;
                 Effect::Unlocked {
                     target,
                     keep_awake,
@@ -291,6 +357,9 @@ impl Auth {
         self.pending = None;
         self.held = None;
         self.info = None;
+        self.info_is_error = false;
+        self.ask = None;
+        self.renewed = false;
         self.keep_awake = false;
         self.target = Target::Unlock;
         // A late event of the old conversation must not count.
