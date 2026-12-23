@@ -49,6 +49,8 @@ enum Raw {
     Stop,
 }
 
+/// What is watched. The inotify thread takes this lock for every event, and the library waits
+/// for that thread in `watch` and `unwatch`: never call either with the lock held.
 struct Shared {
     inotify: HashSet<PathBuf>,
     polled: HashMap<PathBuf, Option<u64>>,
@@ -133,10 +135,10 @@ impl Watcher {
 
     /// Starts watching `dir` the way `mode` says (from [`super::Caps::watch`]).
     pub fn watch(&mut self, dir: &Path, mode: WatchMode) {
-        let mut shared = self.shared.lock().unwrap();
         match mode {
             WatchMode::Notify => {
-                if shared.inotify.insert(dir.to_path_buf())
+                let new = self.shared.lock().unwrap().inotify.insert(dir.to_path_buf());
+                if new
                     && let Some(w) = self.inner.as_mut()
                     && let Err(e) = w.watch(dir, RecursiveMode::NonRecursive)
                 {
@@ -144,6 +146,7 @@ impl Watcher {
                 }
             }
             WatchMode::Poll => {
+                let mut shared = self.shared.lock().unwrap();
                 shared.polled.entry(dir.to_path_buf()).or_insert(None);
             }
             WatchMode::None => {}
@@ -151,13 +154,14 @@ impl Watcher {
     }
 
     pub fn unwatch(&mut self, dir: &Path) {
-        let mut shared = self.shared.lock().unwrap();
-        if shared.inotify.remove(dir)
-            && let Some(w) = self.inner.as_mut()
-        {
+        let watched = {
+            let mut shared = self.shared.lock().unwrap();
+            shared.polled.remove(dir);
+            shared.inotify.remove(dir)
+        };
+        if watched && let Some(w) = self.inner.as_mut() {
             let _ = w.unwatch(dir);
         }
-        shared.polled.remove(dir);
     }
 
     /// Watches exactly these folders (the ones on screen), dropping the rest.
@@ -291,6 +295,36 @@ fn poll(shared: Arc<Mutex<Shared>>, tx: mpsc::Sender<Raw>, stop: Cancel) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The library waits for its own thread in `unwatch`, and that thread may be handing on an
+    /// event: it must not need a lock the caller of `unwatch` holds.
+    #[test]
+    fn a_change_while_a_folder_is_unwatched_does_not_hang() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let busy = Cancel::new();
+        let writer = {
+            let (path, busy) = (path.clone(), busy.clone());
+            thread::spawn(move || {
+                while !busy.is_cancelled() {
+                    let _ = std::fs::write(path.join("a"), b"x");
+                }
+            })
+        };
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let mut w = Watcher::new(|_| {});
+            for _ in 0..300 {
+                w.watch(&path, WatchMode::Notify);
+                w.unwatch(&path);
+            }
+            let _ = done.send(());
+        });
+        let ended = ended.recv_timeout(Duration::from_secs(20));
+        busy.cancel();
+        writer.join().unwrap();
+        ended.expect("watching and unwatching hung");
+    }
 
     #[test]
     fn sees_a_new_file_quickly_and_ignores_reads() {

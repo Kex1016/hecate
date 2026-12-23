@@ -11,7 +11,7 @@
 set -u
 OUT=$(realpath -m ${1:?out dir}); FILTER=${2:-.}
 HERE=$(dirname $(realpath $0)); BIN=${SATCHEL:-$HERE/../../../target/${PROFILE:-debug}/hecate-satchel}
-mkdir -p $OUT; rm -f $OUT/*.png $OUT/steps.txt
+mkdir -p $OUT; rm -f $OUT/*.png $OUT/{steps,asks}.txt
 RT=$(mktemp -d /tmp/satchel-rt.XXXX); chmod 700 $RT
 export XDG_RUNTIME_DIR=$RT
 printf 'output HEADLESS-1 resolution 1600x1000\ndefault_border none\nseat seat0 hide_cursor 0\n' > $OUT/sway.conf
@@ -37,11 +37,16 @@ if [ "${MODE:-window}" = pad ]; then
   SPID=$!
   sleep 0.5
 fi
+# a stand-in for the shell: notes what it is asked
+mkdir -p $OUT/bin
+printf '#!/bin/sh\necho "$@" >> %s\n' $OUT/asks.txt > $OUT/bin/hecate-shell; chmod +x $OUT/bin/hecate-shell
+export PATH=$OUT/bin:$PATH
 RUST_LOG=${RUST_LOG:-hecate_satchel=debug} $BIN $H/project > $OUT/satchel.log 2>&1 &
 APID=$!
 sleep ${START_S:-4}
 
 # A step is "name|keys": p:<line> sends a pad route line (MODE=pad), t:<text> types, k:<key> presses (wtype names), c:<x> is Ctrl+x,
+# a:<x> is Alt+x,
 # m:<x>,<y>,<left|right|middle|move> clicks there, w:<s> waits, s:<shell> runs a command as another
 # process would (no ';' in it; $H is the fixture home), and
 # d:<x>,<y>,<x2>,<y2>,<hold s> drags in the background (the shot lands while it hovers).
@@ -53,6 +58,7 @@ send() {
       t:*) wtype -d 30 -- "${tok#t:}" ;;
       k:*) wtype -k "${tok#k:}" ;;
       c:*) wtype -M ctrl "${tok#c:}" -m ctrl ;;
+      a:*) wtype -M alt "${tok#a:}" -m alt ;;
       w:*) sleep "${tok#w:}" ;;
       s:*) H=$H bash -c "${tok#s:}" ;;
       p:*) echo "${tok#p:}" >&7 ;;
@@ -78,7 +84,15 @@ if [ "${MODE:-window}" = pad ]; then steps=(
   "pad-find|p:view"
   "pad-find-closed|p:cmd b"
   "pad-360|p:on 360"
+  # what is typed with the pad: the shell's keyboard (asks.txt has what a stand-in was asked)
+  "pad-keyboard|p:view;w:1"
+  "pad-keyboard-away|p:cmd move down"
+  "pad-keyboard-again|p:cmd y;w:1"
+  "pad-keyboard-done|p:cmd b;w:1"
   "pad-off|p:off"
+  # the service menu on the last file, a picture
+  "menu-file|p:on one;w:1;p:cmd step 1;w:1;p:cmd y"
+  "menu-closed|p:cmd b;p:off"
 ); else steps=(
   "start|"
   "text|t:/;t:READ;k:Return"
@@ -136,6 +150,17 @@ if [ "${MODE:-window}" = pad ]; then steps=(
   "f2b-connect|k:Escape;t:gn;t:sftp://cakes@universe.local/srv/media"
   "f2b-recent|k:Escape;k:Escape;t:gr;w:0.5"
   "f2b-template|k:Escape;k:Escape;t:g1;w:1;t:a;k:Tab"
+  # the spot, checksums, archives and actions by key (run them alone: headless.sh <out> parity)
+  "parity-spot|w:1;t:/;t:notes;k:Return;k:Tab"
+  "parity-sums|t:s;w:1;t:S"
+  "parity-md5|t:jj;k:Return;w:1"
+  "parity-spot-picture|k:Tab;t:/;t:tarn;k:Return;w:2;k:Tab;w:1"
+  "parity-spot-folder|k:Tab;t:/;t:docs;k:Return;k:Tab;w:1"
+  "parity-compress|k:Tab;t:C"
+  "parity-extract-to|k:Escape;k:Escape;t:/;t:bundle;k:Return;w:1;s:true;a:e"
+  "parity-extracted|k:Return;w:2"
+  "parity-actions|t::;k:Tab"
+  "parity-paste-name|k:Escape;k:Escape;s:printf hello | wl-copy;w:1;t:p;w:1"
 ); fi
 for s in "${steps[@]}"; do
   IFS='|' read -r name keys <<<"$s"
