@@ -313,3 +313,41 @@ fn clipboard_and_drives_wait_for_the_lock_state() {
         );
     }
 }
+
+#[test]
+fn a_panel_list_never_runs_the_greeter() {
+    assert_eq!(super::panels::listed("bar, greeter ,,lock"), ["bar", "lock"]);
+}
+
+/// `iced::exit` in a locked shell unlocks the session: `exwlshellev` answers it with
+/// `unlock_and_destroy`. A shell that has to go exits the process instead, which leaves the
+/// session locked for the next one.
+#[test]
+fn nothing_here_calls_iced_exit() {
+    fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("core/tests.rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or_default();
+                    let call = ["iced::", "runtime::"]
+                        .iter()
+                        .any(|m| code.contains(&format!("{m}exit")))
+                        || (code.contains("use iced") && code.contains("exit"));
+                    if call {
+                        found.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert!(found.is_empty(), "{found:?} would unlock a locked session");
+}

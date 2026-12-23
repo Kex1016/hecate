@@ -9,8 +9,9 @@
 //! - **Surfaces**: the session lock ([`Panel::session_lock`]), so every output has a surface,
 //!   outputs plugged in later too, and the keyboard always reaches it. hecate draws its blobs
 //!   behind a lock screen whose background is clear. If hecate refuses the lock, and always in
-//!   `hecate-greetd preview` (inside a session, where locking would lock its owner out), it is
-//!   one overlay layer surface on the focused output instead.
+//!   `hecate-greetd preview` (inside a session, where locking would lock its owner out) or
+//!   without hecate-greetd (nothing could log in, so nothing could unlock), it is one overlay
+//!   layer surface on the focused output instead, which Esc closes in the last two cases.
 //! - **Login**: Enter opens a conversation for the selected user with what was typed, as the
 //!   lock does, so an account without a password logs in only on Enter, never by being
 //!   selected. On success every part pixelates out, the veil lifts, and with only the blobs on
@@ -155,6 +156,19 @@ impl Greeter {
             exit_on_close: false,
             ..Greeter::default()
         }
+    }
+
+    /// Take the supervisor's link. Without one this can log nobody in, so it is only a preview:
+    /// it must never lock the session it was started in.
+    fn connect(&mut self, link: Option<Arc<Link>>) {
+        if link.is_none() {
+            tracing::warn!(
+                "greeter: not started by hecate-greetd ({} is not set), showing a preview",
+                link::FD_ENV
+            );
+            self.preview = true;
+        }
+        self.link = link;
     }
 
     /// The conversation in flight, if any: its link id.
@@ -664,13 +678,7 @@ impl Panel for Greeter {
             Event::Enabled(true) if !self.started => {
                 self.started = true;
                 self.preview = std::env::var_os(PREVIEW_ENV).is_some_and(|v| v == "1");
-                self.link = link::global();
-                if self.link.is_none() {
-                    tracing::warn!(
-                        "greeter: not started by hecate-greetd ({} is not set)",
-                        link::FD_ENV
-                    );
-                }
+                self.connect(link::global());
                 Task::none()
             }
             Event::Compositor(e) => {
