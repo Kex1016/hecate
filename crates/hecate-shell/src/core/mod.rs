@@ -252,15 +252,10 @@ impl Shell {
     fn new(options: Options, shell_events: ShellReceiver) -> (Shell, Task<Message>) {
         // The config arrives from the watch's first load; until then, the defaults.
         let store = Store::defaults(options.config.clone());
-        let panels_override = options.panels.clone().or_else(|| {
-            std::env::var(PANELS_ENV).ok().map(|v| {
-                v.split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-        });
+        let panels_override = options
+            .panels
+            .clone()
+            .or_else(|| std::env::var(PANELS_ENV).ok().map(|v| panels::listed(&v)));
         let ctx = Ctx::new(store.config().clone());
         let panels = crate::panels::all();
         let enabled = vec![false; panels.len()];

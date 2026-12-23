@@ -767,6 +767,40 @@ async fn portal_walk() {
     let _ = next(&mut listed).await;
     assert_eq!(services.inhibits.list().len(), 2);
 
+    // Another peer can't close it, nor put its own request in its place.
+    {
+        let stranger = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let err = stranger
+            .call_method(
+                Some(BUS_NAME),
+                handle,
+                Some(format!("{IMPL}Request").as_str()),
+                "Close",
+                &(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("AccessDenied"), "{err}");
+        let _ = call(
+            &stranger,
+            &format!("{IMPL}Inhibit"),
+            "Inhibit",
+            &(
+                OwnedObjectPath::try_from(handle).unwrap(),
+                "stranger",
+                "",
+                inhibit::IDLE,
+                HashMap::<&str, Value<'_>>::new(),
+            ),
+        )
+        .await;
+        assert_eq!(services.inhibits.list().len(), 2, "the first one still holds");
+    }
+
     // Close ends an inhibition.
     frontend
         .call_method(
@@ -918,7 +952,25 @@ async fn portal_walk() {
         )
         .await
         .unwrap();
-    // Closing the monitor session.
+    // Closing the monitor session: not for another peer.
+    {
+        let stranger = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let err = stranger
+            .call_method(
+                Some(BUS_NAME),
+                session.as_str(),
+                Some(format!("{IMPL}Session").as_str()),
+                "Close",
+                &(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("AccessDenied"), "{err}");
+    }
     frontend
         .call_method(
             Some(BUS_NAME),
@@ -1311,6 +1363,23 @@ case $(cat "$D/mode") in
 esac
 "#;
 
+/// Write an executable without this process ever holding it open for writing: a child forked on
+/// another test's thread would inherit the handle, and running the script meanwhile fails with
+/// "Text file busy". A `sh` writes it, and is gone by the time this returns.
+fn write_script(path: &Path, contents: &str) {
+    use std::io::Write;
+    let mut sh = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("sh");
+    let mut stdin = sh.stdin.take().expect("stdin");
+    stdin.write_all(contents.as_bytes()).expect("write");
+    drop(stdin);
+    assert!(sh.wait().expect("sh").success(), "writing {}", path.display());
+}
+
 async fn file_chooser_walk(
     frontend: &Connection,
     home: &Path,
@@ -1318,13 +1387,11 @@ async fn file_chooser_walk(
     notified: &Arc<Mutex<Vec<NotifyCall>>>,
 ) {
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
     let fc = format!("{IMPL}FileChooser");
     let d = home.join("satchel");
     std::fs::create_dir_all(&d).unwrap();
     let script = d.join("satchel.sh");
-    std::fs::write(&script, FAKE_SATCHEL).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&script, FAKE_SATCHEL);
     let start = home.join("pictures");
     std::fs::create_dir_all(&start).unwrap();
     std::fs::write(start.join("a.txt"), "").unwrap();

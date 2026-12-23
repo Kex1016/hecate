@@ -308,10 +308,7 @@ impl Shots {
             "wifi-enterprise" => me.keys(&[down(), down(), down(), enter()]),
             "wifi-share" => {
                 me.keys(&[ch("s")]);
-                let secrets = Secrets {
-                    psk: Some("ash and lanterns".into()),
-                    ..Secrets::default()
-                };
+                let secrets = Secrets::with(|s| s.psk = Some("ash and lanterns".into()));
                 me.call(Message::Ley(LeyMsg::Secrets(
                     "w-1".into(),
                     Want::Share,

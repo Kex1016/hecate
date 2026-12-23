@@ -29,6 +29,7 @@ use crate::core::surfaces::{
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::launcher::apps;
+use crate::panels::portal::question::{plain, true_id};
 use crate::services::recorder;
 use geometry::Rect;
 
@@ -231,8 +232,10 @@ pub struct PortalShot {
     pub id: String,
     /// Where the picture goes (Crossroads makes it and hands its URI to the app).
     pub path: String,
-    /// The asking app's name, for the bar.
+    /// The asking app's name, for the bar: the app's own words, cleaned.
     pub app: String,
+    /// Its id where the name alone would hide who asks, or empty.
+    pub app_id: String,
 }
 
 impl PortalShot {
@@ -244,13 +247,16 @@ impl PortalShot {
         let app = q
             .get("app_name")
             .and_then(Value::as_str)
+            .map(plain)
             .filter(|a| !a.is_empty())
-            .unwrap_or("an app")
-            .to_owned();
+            .unwrap_or_else(|| "an app".into());
+        let app_id = q.get("app_id").and_then(Value::as_str).unwrap_or_default();
+        let app_id = true_id(app_id, &app);
         Some(Self {
             id: id.into(),
             path,
             app,
+            app_id,
         })
     }
 }
