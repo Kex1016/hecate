@@ -116,7 +116,7 @@ pub fn view<'a>(l: &'a Launcher, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref())
-        .map_or(1080., |g| g.height as f32);
+        .map_or(1080., |g| haiiro_iced::access::px(g.height as f32));
     let help_shown = l.open && mode == Mode::Search;
     let list_max =
         (height - TOP - 80. - if help_shown { HELP_HEIGHT + STACK_GAP } else { 0. } - 200.).max(160.);

@@ -141,7 +141,14 @@ pub fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
         ]
         .into()
     };
-    pp::frame("hecate: ~/session", 760., body, &[], &actions(s), pp::kind(ctx))
+    let width = 760_f32.min(super::screen(ctx).0 - 48.);
+    let frame = pp::frame("hecate: ~/session", width, body, &[], &actions(s), pp::kind(ctx));
+    if haiiro_iced::access::scale() > 1. {
+        // larger text on a small screen: the rows scroll
+        haiiro_iced::scroll(frame).height(Length::Shrink).into()
+    } else {
+        frame
+    }
 }
 
 #[cfg(test)]

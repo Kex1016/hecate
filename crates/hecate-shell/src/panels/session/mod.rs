@@ -682,7 +682,29 @@ impl Panel for Session {
     }
 }
 
-fn menu<'a>(s: &'a Session) -> Element<'a, Message> {
+/// The height the menu and the warning under it need, and the menu with its words alone.
+const ROOM: f32 = 760.;
+const WORDS: f32 = 500.;
+
+/// What larger text takes away when the screen has `room` units under the bar: whether the
+/// warning takes the menu's place, and whether the menu goes without its words.
+fn fit(room: f32, scale: f32) -> (bool, bool) {
+    let larger = scale > 1.;
+    (larger && room < ROOM, larger && room < WORDS)
+}
+
+/// The focused screen in the panel's units.
+pub(crate) fn screen(ctx: &Ctx) -> (f32, f32) {
+    use haiiro_iced::access::px;
+    ctx.compositor
+        .focused_output
+        .as_ref()
+        .and_then(|o| ctx.compositor.outputs.get(o))
+        .and_then(|o| o.logical.as_ref())
+        .map_or((1920., 1080.), |g| (px(g.width as f32), px(g.height as f32)))
+}
+
+fn menu<'a>(s: &'a Session, short: bool) -> Element<'a, Message> {
     let mut rows = Column::new().width(Length::Fill);
     for (i, it) in ITEMS.iter().enumerate() {
         if it.rule {
@@ -696,21 +718,22 @@ fn menu<'a>(s: &'a Session) -> Element<'a, Message> {
             .on_press(Message::Choose(i));
         rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
     }
-    Frame::new()
-        .label("hecate: ~/session")
-        .width(560.)
-        .gap(10.)
-        .push(haiiro_iced::rich(
-            PromptLine::shell("~", "./session.sh").segments(),
-        ))
-        .push(Space::new().height(LINE))
-        .push(
-            haiiro_iced::body("The computer hums. It seems to be giving you a choice.")
-                .ink(Ink::Rose)
-                .wrap()
-                .width(Length::Fill),
-        )
-        .push(Space::new().height(LINE))
+    let mut frame = Frame::new().label("hecate: ~/session").width(560.).gap(10.);
+    if !short {
+        frame = frame
+            .push(haiiro_iced::rich(
+                PromptLine::shell("~", "./session.sh").segments(),
+            ))
+            .push(Space::new().height(LINE))
+            .push(
+                haiiro_iced::body("The computer hums. It seems to be giving you a choice.")
+                    .ink(Ink::Rose)
+                    .wrap()
+                    .width(Length::Fill),
+            )
+            .push(Space::new().height(LINE));
+    }
+    frame
         .push(rows)
         .foot(hint("↑↓", "move"))
         .foot(hint("enter", "do it"))
@@ -824,21 +847,40 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
         return pad_view(s, ctx);
     }
     let reduced = common::reduced_motion(ctx);
-    // A hidden copy of the warning above the menu keeps the menu centred whether or not the
-    // warning shows under it.
-    let spacer = Pixelate::new(warning(s), false).initial(false);
-    let stack_ = column![
-        spacer,
-        Space::new().height(30.),
-        Pixelate::new(menu(s), s.open)
-            .reduced_motion(reduced)
-            .on_closed(Message::Closed),
-        Space::new().height(30.),
-        Pixelate::new(warning(s), s.pending.is_some())
-            .index(1)
-            .reduced_motion(reduced),
-    ]
-    .align_x(Alignment::Center);
+    let scale = haiiro_iced::access::scale();
+    let (tight, short) = fit(screen(ctx).1 - pp::bar_height(ctx), scale);
+    let stack_: Element<'a, Message> = if tight {
+        // no room for both: the warning takes the menu's place
+        let shown = if s.pending.is_some() {
+            warning(s)
+        } else {
+            menu(s, short)
+        };
+        haiiro_iced::scroll(
+            Pixelate::new(shown, s.open)
+                .reduced_motion(reduced)
+                .on_closed(Message::Closed),
+        )
+        .height(Length::Shrink)
+        .into()
+    } else {
+        // A hidden copy of the warning above the menu keeps the menu centred whether or not
+        // the warning shows under it.
+        let spacer = Pixelate::new(warning(s), false).initial(false);
+        column![
+            spacer,
+            Space::new().height(30.),
+            Pixelate::new(menu(s, false), s.open)
+                .reduced_motion(reduced)
+                .on_closed(Message::Closed),
+            Space::new().height(30.),
+            Pixelate::new(warning(s), s.pending.is_some())
+                .index(1)
+                .reduced_motion(reduced),
+        ]
+        .align_x(Alignment::Center)
+        .into()
+    };
     let mut layers: Vec<Element<'a, Message>> = vec![
         common::veil(true, s.open.then_some(Message::Close)),
         container(stack_).center(Length::Fill).into(),
@@ -895,6 +937,14 @@ mod tests {
 
     fn ctx() -> Ctx {
         Ctx::new(Arc::new(Config::default()))
+    }
+
+    #[test]
+    fn larger_text_drops_what_does_not_fit() {
+        assert_eq!(fit(700., 1.), (false, false));
+        assert_eq!(fit(1048., 1.5), (false, false));
+        assert_eq!(fit(508., 2.), (true, false));
+        assert_eq!(fit(352., 2.), (true, true));
     }
 
     #[test]

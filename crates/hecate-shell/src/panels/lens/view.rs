@@ -39,7 +39,10 @@ pub fn view<'a>(l: &'a Lens, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref());
-    let (screen_w, screen_h) = logical.map_or((1920., 1080.), |g| (g.width as f32, g.height as f32));
+    let (screen_w, screen_h) = logical.map_or((1920., 1080.), |g| {
+        use haiiro_iced::access::px;
+        (px(g.width as f32), px(g.height as f32))
+    });
     // the board's widths where they fit, else the same shares of the screen
     let room = (screen_w - 2. * GAP).max(640.);
     let (left_w, right_w) = if room >= LEFT_W + RIGHT_W + GAP {
@@ -64,7 +67,8 @@ pub fn view<'a>(l: &'a Lens, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
         Space::new().height(BAR_HEIGHT),
         common::veil(false, l.open.then_some(Message::Close)),
     ];
-    let body = container(shown)
+    // scrolls when larger text makes the windows taller than the screen
+    let body = container(haiiro_iced::scroll(shown).height(Length::Shrink))
         .padding(Padding {
             top: BAR_HEIGHT + TOP,
             ..Padding::ZERO
