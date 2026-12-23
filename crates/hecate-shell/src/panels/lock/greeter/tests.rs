@@ -940,3 +940,19 @@ fn what_steam_makes_of_a_pad_press_is_not_a_key_or_a_click() {
     r.enter();
     r.sup.quiet();
 }
+
+#[test]
+fn a_stall_does_not_clear_what_is_typed() {
+    let mut r = Rig::new(false);
+    let ran_out = |r: &mut Rig| {
+        let generation = r.greeter.clear.generation();
+        let _ = r.greeter.update(Message::Expire(generation), &r.ctx);
+    };
+    r.type_word("a");
+    ran_out(&mut r);
+    r.type_word("b");
+    assert_eq!(r.greeter.auth.typed.as_str(), "ab");
+    ran_out(&mut r);
+    ran_out(&mut r);
+    assert!(r.greeter.auth.typed.is_empty());
+}

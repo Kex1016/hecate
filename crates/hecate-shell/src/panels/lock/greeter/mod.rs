@@ -42,6 +42,7 @@ use iced::keyboard::{Key, key::Named};
 use iced::{Element, Subscription, Task};
 
 use super::auth::{self, Auth, Effect, Outcome, Target};
+use super::clear::{self, ClearTimer, RanOut};
 use super::entry::{Do, Entry, Reach, Way};
 use super::view::{self, KeyPress, Pick, Portrait};
 use super::{CLEAR_AFTER, Message as LockMessage, hostname, pad_kind, portrait, words};
@@ -122,7 +123,7 @@ pub struct Greeter {
     pub session: String,
     pub leave: Leave,
     leave_generation: u64,
-    clear_generation: u64,
+    clear: ClearTimer,
     now: Now,
     power: Option<Arc<upower::State>>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
@@ -172,7 +173,7 @@ impl Default for Greeter {
             session: String::new(),
             leave: Leave::No,
             leave_generation: 0,
-            clear_generation: 0,
+            clear: ClearTimer::default(),
             now: Now::local(),
             power: None,
             layouts: None,
@@ -663,8 +664,7 @@ impl Greeter {
     }
 
     fn restart_clear_timer(&mut self) -> Task<Message> {
-        self.clear_generation += 1;
-        let generation = self.clear_generation;
+        let generation = self.clear.restart();
         Task::perform(common::sleep(CLEAR_AFTER), move |_| Message::Expire(generation))
     }
 
@@ -1046,12 +1046,17 @@ impl Panel for Greeter {
             Message::View(LockMessage::Pad(ev)) => self.pad(ev),
             Message::View(m) => self.view_message(m),
             Message::Link(down) => self.link_message(down),
-            Message::Expire(generation) => {
-                if generation == self.clear_generation {
-                    self.auth.expire();
+            Message::Expire(generation) => match self.clear.ran_out(generation) {
+                RanOut::Before => Task::none(),
+                RanOut::Look => {
+                    let look = common::sleep(clear::LOOK);
+                    Task::perform(look, move |_| Message::Expire(generation))
                 }
-                Task::none()
-            }
+                RanOut::Now => {
+                    self.auth.expire();
+                    Task::none()
+                }
+            },
             Message::Tick => {
                 self.now = Now::local();
                 Task::none()

@@ -23,6 +23,7 @@
 
 mod arrange;
 pub mod auth;
+pub mod clear;
 pub mod entry;
 pub mod greeter;
 pub mod idle;
@@ -54,6 +55,7 @@ use crate::services::privacy::{self, Privacy};
 use crate::services::{Handle, schedule};
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
+use clear::{ClearTimer, RanOut};
 use entry::{Do, Entry, Reach, Way};
 use haiiro_iced::pad::keyboard;
 use view::{KeyPress, Portrait};
@@ -166,7 +168,7 @@ pub struct Lock {
     touching: bool,
     portrait: Option<Portrait>,
     down: Held,
-    clear_generation: u64,
+    clear: ClearTimer,
     now: Now,
     /// When the lock came up, in minutes since the epoch.
     locked_at: i64,
@@ -212,7 +214,7 @@ impl Lock {
             touching: false,
             portrait: None,
             down: Held::until_released(),
-            clear_generation: 0,
+            clear: ClearTimer::default(),
             now: Now::local(),
             locked_at: 0,
             media: None,
@@ -398,8 +400,7 @@ impl Lock {
     }
 
     fn restart_clear_timer(&mut self) -> Task<Message> {
-        self.clear_generation += 1;
-        let generation = self.clear_generation;
+        let generation = self.clear.restart();
         Task::perform(common::sleep(CLEAR_AFTER), move |_| Message::Expire(generation))
     }
 
@@ -909,12 +910,17 @@ impl Panel for Lock {
                 self.finger.enrolled = on;
                 self.start_finger()
             }
-            Message::Expire(generation) => {
-                if generation == self.clear_generation {
-                    self.auth.expire();
+            Message::Expire(generation) => match self.clear.ran_out(generation) {
+                RanOut::Before => Task::none(),
+                RanOut::Look => {
+                    let look = common::sleep(clear::LOOK);
+                    Task::perform(look, move |_| Message::Expire(generation))
                 }
-                Task::none()
-            }
+                RanOut::Now => {
+                    self.auth.expire();
+                    Task::none()
+                }
+            },
             Message::Tick => {
                 self.now = Now::local();
                 Task::none()

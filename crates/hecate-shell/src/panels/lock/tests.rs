@@ -418,7 +418,7 @@ fn nothing_but_authentication_unlocks() {
         let _ = lock.update(press(Key::Named(Named::Escape), None), &ctx);
         let _ = lock.update(press(Key::Character("a".into()), Some("a")), &ctx);
     }
-    let _ = lock.update(Message::Expire(lock.clear_generation), &ctx);
+    let _ = lock.update(Message::Expire(lock.clear.generation()), &ctx);
     let _ = lock.event(&crate::core::panel::Event::Config, &ctx);
     let _ = lock.event(&crate::core::panel::Event::Enabled(false), &ctx);
     // Success of a conversation that isn't in flight.
@@ -1092,4 +1092,25 @@ fn a_finger_is_down_until_what_it_was_on_has_answered() {
         ),
         "{said:?}"
     );
+}
+
+/// A shell that stalls for longer than the timer (waking the screens) finds that it ran out before
+/// the keys that waited, though nobody stopped typing.
+#[test]
+fn a_stall_does_not_clear_what_is_typed() {
+    let ctx = ctx();
+    let (mut lock, _) = lock_with("ab");
+    let _ = lock.activate(&ctx);
+    let ran_out = |lock: &mut Lock| {
+        let _ = lock.update(Message::Expire(lock.clear.generation()), &ctx);
+    };
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    ran_out(&mut lock);
+    tap(&mut lock, Key::Character("b".into()), Some("b"), &ctx);
+    assert_eq!(lock.auth.typed.as_str(), "ab");
+    ran_out(&mut lock);
+    assert_eq!(lock.auth.typed.as_str(), "ab", "one more look for keys");
+    ran_out(&mut lock);
+    assert!(lock.auth.typed.is_empty());
+    let _ = std::fs::remove_file(&lock.flag);
 }
