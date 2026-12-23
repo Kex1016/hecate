@@ -36,6 +36,7 @@ mod search;
 mod shortcuts;
 pub mod slot;
 pub mod sound;
+pub(crate) mod source;
 pub mod startup;
 pub mod user;
 mod view;
@@ -1533,6 +1534,13 @@ impl Settings {
                 _ => Task::none(),
             };
         };
+        // `x` takes a row's change back to what the Nix config says
+        if matches!(key.as_ref(), Key::Character("x"))
+            && !mods.control()
+            && let Some(op) = s.reset.clone()
+        {
+            return self.update(Message::Action(op), ctx);
+        }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
         match (&s.ctl, key.as_ref()) {
@@ -2035,6 +2043,7 @@ impl Settings {
             }
             Message::Loaded(config, displays) => {
                 self.hecate.effective = config;
+                self.hecate.read_nix();
                 self.displays = displays;
                 Task::none()
             }
