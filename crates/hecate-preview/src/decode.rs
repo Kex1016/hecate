@@ -525,7 +525,7 @@ pub fn decode(path: &Path, opts: &Options) -> Result<Still, Error> {
             Ok(Still::from_image(img, format, size, opts, path))
         }
         #[cfg(feature = "svg")]
-        Format::Svg => svg::decode(path, opts),
+        Format::Svg => crate::svg::decode(path, opts),
         #[cfg(feature = "heif")]
         Format::Heif | Format::Avif => heif::decode(path, format, opts),
         f => {
@@ -547,73 +547,11 @@ pub fn decode(path: &Path, opts: &Options) -> Result<Still, Error> {
     }
 }
 
-fn check_size((w, h): (u32, u32), opts: &Options) -> Result<(), Error> {
-    if w as u64 * h as u64 * 4 > opts.max_bytes {
+pub(crate) fn check_size((w, h): (u32, u32), opts: &Options) -> Result<(), Error> {
+    if (w as u64 * h as u64).saturating_mul(4) > opts.max_bytes {
         return Err(Error::Other(format!("{w}×{h} is larger than the decode limit")));
     }
     Ok(())
-}
-
-#[cfg(feature = "svg")]
-mod svg {
-    use super::*;
-    use std::sync::{Arc, OnceLock};
-
-    fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
-        static DB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
-        DB.get_or_init(|| {
-            let mut db = resvg::usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            Arc::new(db)
-        })
-        .clone()
-    }
-
-    pub fn decode(path: &Path, opts: &Options) -> Result<Still, Error> {
-        let data = std::fs::read(path)?;
-        let options = resvg::usvg::Options {
-            resources_dir: path.parent().map(Path::to_path_buf),
-            fontdb: fonts(),
-            ..Default::default()
-        };
-        let tree = resvg::usvg::Tree::from_data(&data, &options).map_err(|e| Error::Other(e.to_string()))?;
-        let size = tree.size();
-        let (sw, sh) = (size.width().max(1.0), size.height().max(1.0));
-        // A vector has no pixel size: render at its own size, or to fill the box.
-        let scale = match opts.fit {
-            Some((w, h)) => (w as f32 / sw).min(h as f32 / sh),
-            None => 1.0,
-        };
-        let (w, h) = (
-            ((sw * scale).round() as u32).max(1),
-            ((sh * scale).round() as u32).max(1),
-        );
-        check_size((w, h), opts)?;
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or(Error::Unsupported)?;
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::from_scale(scale, scale),
-            &mut pixmap.as_mut(),
-        );
-        // tiny-skia is premultiplied.
-        let mut rgba = pixmap.take();
-        for px in rgba.as_chunks_mut::<4>().0 {
-            let a = px[3] as u32;
-            if a != 0 && a != 255 {
-                for c in &mut px[..3] {
-                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
-        }
-        Ok(Still {
-            width: w,
-            height: h,
-            rgba,
-            format: Format::Svg,
-            source_size: (sw.round() as u32, sh.round() as u32),
-            path: path.to_path_buf(),
-        })
-    }
 }
 
 #[cfg(feature = "heif")]
