@@ -17,10 +17,12 @@ pub const WIDTH: f32 = 320.;
 /// The menu's width, and what its border and shadow add below it.
 pub const MENU: f32 = 280.;
 const SHADOW: f32 = 8.;
+/// The least room the list is worth: the app in use and `+N`.
+pub const LEAST: f32 = 72.;
 /// More rows than this scroll.
 const ROWS: usize = 14;
 
-/// The entries' room is the bar without its seam.
+/// A window's line under its app.
 const LINE: iced::Size = iced::Size::new(8., 2.);
 
 /// What the bar lends the list: a segment with its clicks and hover.
@@ -181,7 +183,7 @@ impl List {
             rows = rows.push(menu_row(label, Ink::Text, None, Msg::Start(e.key.clone(), start)));
         }
         if e.app.is_some() {
-            rows = rows.push(rule());
+            rows = rows.push(haiiro_iced::list::hr());
             let (words, mark) = if e.pinned {
                 ("pinned to the bar", Some("✓"))
             } else {
@@ -216,7 +218,8 @@ impl List {
 }
 
 const MENU_PAD: f32 = 4.;
-const RULE: f32 = 9.;
+/// [`haiiro_iced::list::hr`]'s height.
+const RULE: f32 = 13.;
 
 /// The menu's height on the screen, without its shadow.
 pub fn menu_height(e: &Entry) -> f32 {
@@ -267,12 +270,6 @@ fn menu_row<'a>(label: String, ink: Ink, mark: Option<&str>, message: Msg) -> El
         row = row.push(text(Role::Body, mark.to_owned()).ink(Ink::Foam));
     }
     row.into()
-}
-
-fn rule<'a>() -> Element<'a, Message> {
-    deco(iced::widget::Space::new().width(Length::Fill).height(RULE))
-        .under(|r, b| draw::hline(r, b.x, b.y + (b.height / 2.).floor(), b.width, Ink::HighlightHigh))
-        .into()
 }
 
 fn window_row<'a>(w: &Win, label: String) -> Element<'a, Message> {

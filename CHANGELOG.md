@@ -21,6 +21,8 @@
   holds most of the window.
 - Window menu: a right click on a window's frame, or `Alt+Space` (`window_menu`), lists what can be
   done with the window and the key for each. Apps that ask for the menu get it too.
+- Window list in the bar (Settings › bar, off by default): an icon for each app with a line for each
+  window, pinned apps, unread counts, and a menu with the app's own actions.
 - The launcher runs an app's own actions (a new private window, say): `→` lists them under the app,
   and typing an action's name finds it. Terminal apps keep arguments with spaces whole.
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.

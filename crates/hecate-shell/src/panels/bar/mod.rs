@@ -519,6 +519,25 @@ fn stop_capture(stop: captures::Stop) -> Task<Message> {
     }
 }
 
+/// How wide the bar of `output` is.
+fn screen_width(output: &Option<String>, ctx: &Ctx) -> Option<f32> {
+    let logical = ctx.compositor.outputs.get(output.as_ref()?)?.logical.as_ref()?;
+    Some(haiiro_iced::access::px(logical.width as f32))
+}
+
+/// Leaves out empty workspaces, from the end, until the strip is at most `width` wide: on a small
+/// screen with larger text the window list had no room left at all.
+fn make_room(cells: &mut Vec<(u64, u8, String, kit::Ws)>, width: f32) {
+    let wide = |cells: &[(u64, u8, String, kit::Ws)]| -> f32 {
+        cells.iter().map(|c| 8. * (c.2.chars().count() + 2) as f32).sum()
+    };
+    while wide(cells) > width
+        && let Some(empty) = cells.iter().rposition(|c| c.3 == kit::Ws::Empty)
+    {
+        cells.remove(empty);
+    }
+}
+
 /// Where a hover window `full_w` wide (its notch margins included) starts on a bar `screen` wide:
 /// centred under the pointer, with the usual gap kept at both ends.
 fn popup_x(at: f32, full_w: f32, screen: Option<f32>) -> i32 {
@@ -773,12 +792,23 @@ impl Bar {
     fn bar_view<'a>(&'a self, output: &Option<String>, ctx: &'a Ctx) -> Element<'a, Message> {
         let cfg = &ctx.config;
         // left
-        let cells = workspace_cells(
+        let format = fmt::clock_format(&cfg.time.format, cfg.time.second_precision);
+        let time = fmt::qt_format(&self.now, &format).to_lowercase();
+        let date = fmt::qt_format(&self.now, "ddd d MMM").to_lowercase();
+        let mut cells = workspace_cells(
             &ctx.compositor,
             output.as_deref(),
             cfg.bar.workspaces.shown.max(1) as usize,
             self.spelled,
         );
+        if cfg.window_list.enable
+            && let Some(screen) = screen_width(output, ctx)
+        {
+            let centre = 16. + 8. * (time.chars().count() + date.chars().count()) as f32;
+            // both ends of the bar, the gaps round the centre, and the mark's room
+            let left = (screen - 2. * 16. - 2. * 24. - centre) / 2. - 8. - 2. * 16.;
+            make_room(&mut cells, left - windows::view::LEAST);
+        }
         let ids: Vec<(u64, Option<String>)> = cells
             .iter()
             .map(|(id, ..)| {
@@ -820,9 +850,6 @@ impl Bar {
         }
 
         // centre
-        let format = fmt::clock_format(&cfg.time.format, cfg.time.second_precision);
-        let time = fmt::qt_format(&self.now, &format).to_lowercase();
-        let date = fmt::qt_format(&self.now, "ddd d MMM").to_lowercase();
         let mut centre = vec![self.segment(
             output,
             Seg::Clock,
@@ -1762,13 +1789,7 @@ impl Panel for Bar {
         if let Some(open) = &self.popup {
             let (w, h) = self.popup_size(open, ctx);
             let full_w = w + 2. * NOTCH;
-            let screen = open
-                .output
-                .as_ref()
-                .and_then(|o| ctx.compositor.outputs.get(o))
-                .and_then(|o| o.logical.as_ref())
-                .map(|g| haiiro_iced::access::px(g.width as f32));
-            let x = popup_x(open.x, full_w, screen);
+            let x = popup_x(open.x, full_w, screen_width(&open.output, ctx));
             let mut s = Surface::popup(
                 "hover",
                 "main",

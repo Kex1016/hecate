@@ -485,3 +485,16 @@ fn the_window_lists_windows_follow_their_app() {
     changed(&mut bar, &ctx);
     assert!(bar.popup.is_none());
 }
+
+#[test]
+fn empty_workspaces_make_room_for_the_window_list() {
+    let cells = || workspace_cells(&state(), Some("DP-1"), 10, false);
+    let left = |width: f32| {
+        let mut c = cells();
+        make_room(&mut c, width);
+        c.iter().map(|c| c.1).collect::<Vec<_>>()
+    };
+    assert_eq!(left(72.), [1, 2, 3]);
+    assert_eq!(left(71.), [1, 2], "3 is empty");
+    assert_eq!(left(0.), [1, 2], "the others stay whatever the room");
+}
