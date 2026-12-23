@@ -65,7 +65,7 @@ section! {
     }
 }
 
-/// Between two rounds of a ringing alarm's sound.
+/// Between two rounds of a ringing alarm's sound, once the last one has ended.
 const RING_EVERY: Duration = Duration::from_secs(3);
 /// Between two tries at reaching the notification server.
 const RETRY: Duration = Duration::from_secs(2);
@@ -354,7 +354,8 @@ impl Loop {
             || (Handle::<Notifications>::is_running() && Handle::<Notifications>::get().state().silent)
     }
 
-    fn take(&mut self, outs: Vec<Out>, now: Ms, cfg: &Config, slept: Option<(Ms, Ms)>) {
+    fn take(&mut self, outs: Vec<Out>, now: Ms, config: &crate::config::Config, slept: Option<(Ms, Ms)>) {
+        let cfg = &config.schedule;
         for out in outs {
             match out {
                 Out::Rang(id) => {
@@ -368,7 +369,7 @@ impl Loop {
                 }
                 Out::Remind(r) => {
                     if !self.muted() {
-                        sound::play(&cfg.reminder_sound);
+                        sound::play(&cfg.reminder_sound, config);
                     }
                     self.outbox.push((Note::reminder(r, now, cfg), 0, Instant::now()));
                 }
@@ -549,13 +550,12 @@ pub async fn service(
     let mut asleep = slept_total();
     let mut slept: Option<(Ms, Ms)> = None;
     let mut ring_at: Option<Instant> = None;
+    let mut playing: Option<crate::services::sounds::Playing> = None;
 
     loop {
-        let (cfg, silent_in_fullscreen) = {
-            let c = config.borrow();
-            (c.schedule.clone(), c.notifications.silent_in_fullscreen)
-        };
-        l.silent_in_fullscreen = silent_in_fullscreen;
+        let root = config.borrow().clone();
+        let cfg = &root.schedule;
+        l.silent_in_fullscreen = root.notifications.silent_in_fullscreen;
 
         if !(cfg.reminders && has_calendars) {
             calendar = None;
@@ -580,39 +580,42 @@ pub async fn service(
             slept = Some((now - (total - asleep), now));
         }
         asleep = total;
-        let outs = l.engine.step(now, events, &cfg);
-        l.take(outs, now, &cfg, slept);
+        let outs = l.engine.step(now, events, cfg);
+        l.take(outs, now, &root, slept);
         if slept.is_some_and(|(_, woke)| now - woke > 60_000) {
             slept = None;
         }
         l.settle(now).await;
         l.flush().await;
 
-        let next = l.engine.next_wake(now, events, &cfg);
+        let next = l.engine.next_wake(now, events, cfg);
         match l.ringing_sound() {
             Some(_) => ring_at = Some(ring_at.unwrap_or_else(Instant::now)),
-            None => ring_at = None,
+            // answered: the sound stops with it
+            None => (ring_at, playing) = (None, None),
         }
         let retry = l.outbox.iter().map(|(_, _, at)| *at).min();
 
         tokio::select! {
             () = wake(clock.as_ref(), next) => {}
             command = commands.recv() => match command {
-                Some(c) => l.command(c, &cfg),
+                Some(c) => l.command(c, cfg),
                 None => return,
             },
             c = config.changed() => if c.is_err() {
                 return;
             },
-            Some(m) = answers.next() => l.answer(&m, &cfg),
+            Some(m) = answers.next() => l.answer(&m, cfg),
             _ = async { match &mut calendar {
                 Some((_, changes)) => { changes.next().await; }
                 None => std::future::pending().await,
             } } => {}
             Some(_) = files.next() => has_calendars = paths.has_calendars(),
             () = at(ring_at) => {
-                if let Some(name) = l.ringing_sound() {
-                    sound::play(&name);
+                if playing.as_ref().is_none_or(|p| p.ended())
+                    && let Some(name) = l.ringing_sound()
+                {
+                    playing = sound::start(&name, &root);
                 }
                 ring_at = Some(Instant::now() + RING_EVERY);
             }

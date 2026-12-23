@@ -1,26 +1,27 @@
-//! The two sounds reminders and alarms make.
+//! The two sounds reminders and alarms make, through the shell's player
+//! ([`crate::services::sounds`]).
 
-/// `bell` or `chime`, as the freedesktop sound theme names them.
+use crate::config::Config;
+use crate::services::sounds::{self, Playing};
+
+/// What the settings offer.
 pub const SOUNDS: [&str; 2] = ["bell", "chime"];
 
 fn theme_name(name: &str) -> &'static str {
     match name {
-        "chime" => "message-new-instant",
+        // the theme's own "bell" is too short to wake anyone, and it has no "chime"
+        "chime" => "complete",
         _ => "alarm-clock-elapsed",
     }
 }
 
-/// Plays `name` once, without waiting for it.
-pub fn play(name: &str) {
-    let event = theme_name(name);
-    // the names are ours: nothing from a calendar or a label reaches this line
-    let line = format!(
-        "canberra-gtk-play -i {event} 2>/dev/null || paplay /usr/share/sounds/freedesktop/stereo/{event}.oga 2>/dev/null"
-    );
-    crate::services::hub::runtime().spawn(async move {
-        let _ = tokio::process::Command::new("sh")
-            .args(["-c", &line])
-            .status()
-            .await;
-    });
+/// Plays `name` once.
+pub fn play(name: &str, config: &Config) {
+    sounds::play(theme_name(name), config);
+}
+
+/// [`play`], stopped at once when the answer is dropped.
+#[must_use = "dropping it stops the sound"]
+pub fn start(name: &str, config: &Config) -> Option<Playing> {
+    sounds::start(theme_name(name), config)
 }
