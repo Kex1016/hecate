@@ -116,8 +116,14 @@ pub fn events() -> Subscription<PadEvent> {
 
 /// The same as a stream (it holds the service running).
 pub fn event_stream() -> impl Stream<Item = PadEvent> + Send + 'static {
-    let handle = Handle::<Gamepad>::get();
-    let rx = bus().subscribe();
+    carried(Handle::<Gamepad>::get(), bus().subscribe())
+}
+
+/// What `rx` carries, with the service kept running.
+fn carried(
+    handle: Handle<Gamepad>,
+    rx: broadcast::Receiver<PadEvent>,
+) -> impl Stream<Item = PadEvent> + Send + 'static {
     futures::stream::unfold((handle, rx), |(handle, mut rx)| async move {
         loop {
             match rx.recv().await {
@@ -126,6 +132,17 @@ pub fn event_stream() -> impl Stream<Item = PadEvent> + Send + 'static {
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
+    })
+}
+
+/// The pad for the lock and the login screen while they have the session locked, so somebody
+/// without a keyboard can log in. A stream of its own: [`events`] stays silent under the lock, and
+/// so do the shell menu, the chords, the pad route for apps and gamepad mode. It carries nothing
+/// while anything else blocks the pad too (a polkit dialog), and a button's release only after its
+/// press. Nothing but `panels/lock` may listen (a test reads the sources).
+pub fn lock_events() -> Subscription<PadEvent> {
+    Subscription::run_with("gamepad-lock-events", |_| {
+        carried(Handle::<Gamepad>::get(), lock_bus().subscribe())
     })
 }
 
@@ -170,6 +187,38 @@ pub fn blocked() -> bool {
     BLOCKED.load(Ordering::SeqCst)
 }
 
+/// Whether the lock alone blocks the pad: then its own screen may have it.
+fn only_the_lock(blockers: &[&'static str]) -> bool {
+    blockers == ["lock"]
+}
+
+fn lock_has_the_pad() -> bool {
+    only_the_lock(&BLOCKERS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Which buttons went down on [`lock_events`]: a press from before the lock, or from under a
+/// dialog, is never finished on it.
+#[derive(Default)]
+struct LockPad(HashSet<(PadId, Button)>);
+
+impl LockPad {
+    /// What to pass on of `ev`; `open`: the lock's screen has the pad.
+    fn pass(&mut self, ev: PadEvent, open: bool) -> Option<PadEvent> {
+        if !open {
+            self.0.clear();
+            return None;
+        }
+        match ev.input {
+            Input::Pressed(b) => {
+                self.0.insert((ev.pad, b));
+            }
+            Input::Released(b) if !self.0.remove(&(ev.pad, b)) => return None,
+            _ => {}
+        }
+        Some(ev)
+    }
+}
+
 /// The mode now, without starting the service (Desktop when it isn't running).
 pub fn mode() -> Mode {
     if Handle::<Gamepad>::is_running() {
@@ -211,6 +260,12 @@ fn track_held(ev: &PadEvent) {
 }
 
 fn bus() -> &'static broadcast::Sender<PadEvent> {
+    static TX: OnceLock<broadcast::Sender<PadEvent>> = OnceLock::new();
+    TX.get_or_init(|| broadcast::channel(256).0)
+}
+
+/// [`lock_events`]'s. Apart from [`bus`], whose listeners count as panels that take the pad.
+fn lock_bus() -> &'static broadcast::Sender<PadEvent> {
     static TX: OnceLock<broadcast::Sender<PadEvent>> = OnceLock::new();
     TX.get_or_init(|| broadcast::channel(256).0)
 }
@@ -336,6 +391,7 @@ struct Run {
     filter: filter::Filter,
     /// [`evdev::given_back`] as last seen.
     given_back: u64,
+    lock_pad: LockPad,
 }
 
 impl Run {
@@ -545,8 +601,16 @@ impl Run {
         }
         if self.switch.blocked() || blocked() {
             self.filter.reset();
+            if let Some(input) = seen
+                && let Some(ev) = self
+                    .lock_pad
+                    .pass(PadEvent { pad, input, at }, lock_has_the_pad())
+            {
+                let _ = lock_bus().send(ev);
+            }
             return;
         }
+        self.lock_pad = LockPad::default();
         if let Some(p) = self.pads.iter().find(|p| p.id == pad) {
             self.last_kind = Some(p.kind);
         }
@@ -689,6 +753,7 @@ async fn run(mut io: Io<Gamepad>) {
         maps: BTreeMap::new(),
         filter: filter::Filter::default(),
         given_back: evdev::given_back(),
+        lock_pad: LockPad::default(),
     };
     r.filter.configure(&r.config.gamepad, Instant::now());
     r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
