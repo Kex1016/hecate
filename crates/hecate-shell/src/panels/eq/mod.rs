@@ -90,8 +90,6 @@ pub enum Message {
     Tags(String, Vec<String>, Vec<String>),
     Key(Key, keyboard::Modifiers, bool),
     Focus(bool),
-    /// Tab and Shift+Tab walk the chips, bars and buttons.
-    Walk(haiiro_iced::focus::Step),
     Close,
     Closed,
 }
@@ -422,10 +420,11 @@ impl Panel for Eq {
         let window = Pixelate::new(self.window(), self.open)
             .reduced_motion(ctx.config.motion.reduced)
             .on_closed(Message::Closed);
-        iced::widget::container(window)
-            .padding(PAD)
-            .align_y(Alignment::Start)
-            .into()
+        haiiro_iced::focus::walk(
+            iced::widget::container(window)
+                .padding(PAD)
+                .align_y(Alignment::Start),
+        )
     }
 
     fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
@@ -535,7 +534,6 @@ impl Panel for Eq {
                 }
                 self.focused = f || self.focused;
             }
-            Message::Walk(step) => return haiiro_iced::focus::apply(step),
             Message::Close => return self.set_open(false),
             Message::Closed => {
                 if !self.open {
@@ -579,10 +577,7 @@ impl Panel for Eq {
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.mapped {
-            Subscription::batch([
-                event::listen_with(keys),
-                haiiro_iced::focus::listen().map(Message::Walk),
-            ])
+            event::listen_with(keys)
         } else {
             Subscription::none()
         }

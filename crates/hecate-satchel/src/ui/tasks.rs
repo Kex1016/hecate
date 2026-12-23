@@ -143,6 +143,36 @@ fn fraction(i: &TaskInfo) -> f32 {
     }
 }
 
+/// What a task that won't fit says.
+pub fn short_text(i: &TaskInfo) -> String {
+    format!("may not fit: {} too little free there", fmt::size(i.short_of))
+}
+
+/// The keys that work on this task, for the panel's head. `Space` says what it does to it.
+fn keys(item: Option<&Item>) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    match item {
+        Some(Item::Live(i)) => {
+            out.push((
+                "space",
+                if i.state == TaskState::Paused {
+                    "resume"
+                } else {
+                    "pause"
+                },
+            ));
+            out.push(("x", "cancel"));
+        }
+        Some(Item::Ended(_)) => out.push(("x", "take off the list")),
+        None => {}
+    }
+    if item.is_some() {
+        out.push(("enter", "show the folder"));
+    }
+    out.push(("u", "undo the last one"));
+    out
+}
+
 /// The line under the title: the file in hand and how far.
 pub fn detail(item: &Item) -> String {
     let (i, ended) = match item {
@@ -168,6 +198,9 @@ pub fn detail(item: &Item) -> String {
         ));
     } else if i.files_total > 1 && ended.is_none() {
         parts.push(format!("{} of {} files", i.files_done, i.files_total));
+    }
+    if i.short_of > 0 && ended.is_none() {
+        parts.push(short_text(i));
     }
     if i.as_root {
         parts.push("asked for your password; runs through hecate-satchel-helper".into());
@@ -326,16 +359,13 @@ impl App {
                 head.push(seg(format!("{n} {what}"), ink));
             }
         }
-        let keys = rich::<Message>([
-            seg("space ", Ink::Gold),
-            seg("pause  ", Ink::Muted),
-            seg("x ", Ink::Gold),
-            seg("cancel  ", Ink::Muted),
-            seg("enter ", Ink::Gold),
-            seg("show the folder  ", Ink::Muted),
-            seg("u ", Ink::Gold),
-            seg("undo the last one", Ink::Muted),
-        ]);
+        let mut hints = Vec::new();
+        for (key, what) in keys(items.get(cursor)) {
+            let gap = if hints.is_empty() { "" } else { "  " };
+            hints.push(seg(format!("{gap}{key} "), Ink::Gold));
+            hints.push(seg(what, Ink::Muted));
+        }
+        let keys = rich::<Message>(hints);
         let mut col = Column::new().spacing(2).push(row![
             rich::<Message>(head),
             Space::new().width(Length::Fill),
@@ -449,6 +479,7 @@ mod tests {
             bytes_total: 100,
             files_done: 1,
             files_total: 3,
+            short_of: 0,
             current: "/a/b.png".into(),
             speed: 38. * 1024. * 1024.,
             eta: Some(Duration::from_secs(72)),
@@ -479,6 +510,38 @@ mod tests {
             right_text(&Item::Ended(&f), now),
             ("no space left on the device".into(), Ink::Love)
         );
+    }
+
+    #[test]
+    fn the_keys_say_what_they_do_to_this_task() {
+        let space = |s| {
+            let i = info(s);
+            keys(Some(&Item::Live(&i)))[0]
+        };
+        assert_eq!(space(TaskState::Running), ("space", "pause"));
+        assert_eq!(space(TaskState::Counting), ("space", "pause"));
+        assert_eq!(space(TaskState::Paused), ("space", "resume"));
+        let e = Ended {
+            info: info(TaskState::Done),
+            error: None,
+            failed: 0,
+            skipped: 0,
+            at: Instant::now(),
+        };
+        let ended = keys(Some(&Item::Ended(&e)));
+        assert!(
+            !ended.iter().any(|(k, _)| *k == "space"),
+            "an ended task can't be paused"
+        );
+        assert_eq!(keys(None), [("u", "undo the last one")]);
+    }
+
+    #[test]
+    fn a_task_that_will_not_fit_says_how_much_is_missing() {
+        let mut i = info(TaskState::Running);
+        assert!(!detail(&Item::Live(&i)).contains("fit"));
+        i.short_of = 936 << 20;
+        assert!(detail(&Item::Live(&i)).ends_with("may not fit: 936 MiB too little free there"));
     }
 
     #[test]

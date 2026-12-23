@@ -11,12 +11,11 @@
 //!   a preview), read off the UI thread, and never on a remote mount unless asked.
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::core::vfs::{Entry, Kind};
+use crate::core::vfs::{Entry, Kind, open_regular};
 
 /// How many bytes of a file are read to sniff it (shared-mime-info's magic rarely looks
 /// further than this).
@@ -158,7 +157,7 @@ impl Mimes {
             return quick;
         }
         let mut head = Vec::with_capacity(SNIFF_BYTES);
-        if File::open(path)
+        if open_regular(path)
             .and_then(|f| f.take(SNIFF_BYTES as u64).read_to_end(&mut head))
             .is_err()
         {

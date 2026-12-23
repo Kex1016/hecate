@@ -200,3 +200,21 @@ fn arabic_keeps_addresses_accents_and_prices_whole() {
     // a full stop left of a Latin word ends the Arabic sentence
     assert_eq!(logical_order(".Steam ابحرم"), "مرحبا Steam.");
 }
+
+/// Scores from the models: real Russian in lookalike capitals, and Latin read as Cyrillic.
+#[test]
+fn lookalike_capitals_need_a_score_close_to_the_latin_reading() {
+    let read = |text: &str, confidence| {
+        let mut l = line(0., 0., 300., 30., text);
+        l.confidence = confidence;
+        l
+    };
+    let replaced = |a, b| replaces(&a, &b, Script::Cyrillic, true);
+    assert!(replaced(
+        read("PECTOPAH COPT", 0.999),
+        read("РЕСТОРАН СОРТ", 0.975)
+    ));
+    assert!(replaced(read("COK TOPT", 0.996), read("СОК ТОРТ", 0.898)));
+    assert!(!replaced(read("CAT MAT HAT", 1.0), read("САТ МАТ НАТ", 0.70)));
+    assert!(!replaced(read("MAKE A PACT", 0.96), read("МАКЕ А РАСТ", 0.76)));
+}

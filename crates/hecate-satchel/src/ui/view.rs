@@ -43,7 +43,18 @@ impl App {
             (None, Some(c)) => c,
             (None, None) => self.status_view(),
         };
-        let root: Element<'_, Message> = column![self.header_view(), body, bottom].into();
+        let mut root = column![self.header_view(), body, bottom];
+        if let (Some(hints), Some(kind)) = (self.osk_hints(), self.pad) {
+            let strip = fill(haiiro_iced::pad::hints::<Message>(&hints, kind), Ink::Surface);
+            let strip = strip.width(Length::Fill).height(STATUS);
+            root = root.push(strip.padding(Padding::from([4., 8.])));
+        }
+        // the shell's keyboard covers the rest
+        let room = self.osk_room(self.bottom());
+        if room > 0. {
+            root = root.push(fill("", Ink::Surface).width(Length::Fill).height(room));
+        }
+        let root: Element<'_, Message> = root.into();
         let root = match &self.menu {
             Some(m) => m.view(root, self.size),
             None => root,
@@ -241,7 +252,7 @@ impl App {
             }
             Col::Preview => {
                 if let Some(s) = &self.spot {
-                    return s.view(self.rows());
+                    return s.view(self.spot_fields(), self.rows());
                 }
                 match &self.preview.shown {
                     Shown::Folder(l) => {

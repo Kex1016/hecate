@@ -47,3 +47,15 @@ printf 'file://%s docs\nfile://%s pictures\nsftp://cakes@universe.local/srv/medi
   done
   echo '</xbel>'
 } > $H/.local/share/recently-used.xbel
+# actions of the user's own
+mkdir -p $H/.config/hecate-satchel
+cat > $H/.config/hecate-satchel/hecate-satchel.toml <<'TOML'
+[[action]]
+name = "Back up"
+run = "cp %f %f.bak"
+
+[[action]]
+name = "Shrink for the web"
+run = "true %f"
+match = { mime = ["image/*"] }
+TOML

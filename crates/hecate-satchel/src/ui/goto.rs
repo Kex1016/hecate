@@ -12,8 +12,10 @@ use std::path::{Path, PathBuf};
 use haiiro_iced::iced::{Point, Task};
 
 use hecate_satchel::core::places::{Place, Places, Target};
+use hecate_satchel::core::tasks::{Job, TaskInfo, TaskState};
 use hecate_satchel::core::vfs::Loc;
 use hecate_satchel::core::vfs::gvfs::GvfsMount;
+use hecate_satchel::core::vfs::mounts::Mounts;
 
 use super::hints::Hint;
 use super::menu::{Act, Item, Menu};
@@ -40,6 +42,57 @@ pub enum Jump {
     Mounted(PathBuf),
     /// A remembered address that isn't mounted: mount it.
     Saved(String),
+}
+
+/// A drive that goes once the tasks on it are done.
+#[derive(Clone, Debug)]
+pub struct Ejecting {
+    drive: Drive,
+    /// Every mount that goes with it.
+    points: Vec<PathBuf>,
+    /// The tasks it waits for: the ones at the last look and the ones started since.
+    pub(super) tasks: Vec<u64>,
+}
+
+impl Ejecting {
+    /// Whether the drive has to stay until this job is done.
+    pub(super) fn waits_for(&self, job: &Job) -> bool {
+        job.is_under(&self.points)
+    }
+}
+
+/// Whether two volumes go together: one volume, or two of one stick.
+fn same_drive(a: &Drive, b: &Drive) -> bool {
+    a.path == b.path || (!a.drive.is_empty() && a.drive == b.drive)
+}
+
+/// Every mount that ejecting (or only unmounting) `d` takes away, mounts inside them too.
+fn mounts_of(d: &Drive, all: &[Drive], table: &Mounts) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = d.mount_points.clone();
+    if d.can_eject {
+        out.extend(
+            all.iter()
+                .filter(|x| same_drive(x, d))
+                .flat_map(|x| x.mount_points.clone()),
+        );
+    }
+    let inside: Vec<PathBuf> = out
+        .iter()
+        .flat_map(|p| table.below(p))
+        .map(|m| m.point.clone())
+        .collect();
+    out.extend(inside);
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn tasks(n: usize) -> String {
+    if n == 1 {
+        "1 task".into()
+    } else {
+        format!("{n} tasks")
+    }
 }
 
 /// The scheme a remote's address starts with.
@@ -188,10 +241,16 @@ impl App {
         let mounts = hecate_satchel::core::vfs::gvfs::mounts();
         let taken: Vec<String> = hints.iter().map(|h| h.key.clone()).collect();
         let cwd = self.tab().cwd.as_local().map(PathBuf::from);
-        let (more, keys) = extras(&places.bookmarks(), &self.drives, &mounts, cwd.as_deref(), &|k| {
+        let (mut more, keys) = extras(&places.bookmarks(), &self.drives, &mounts, cwd.as_deref(), &|k| {
             taken.iter().any(|t| t == k)
         });
         self.goto_keys = keys;
+        for h in &mut more {
+            if let Some(e) = self.waiting_eject(&h.key) {
+                h.desc = format!("don't eject {}", e.drive.label);
+                h.note = format!("waits for {}", tasks(e.tasks.len()));
+            }
+        }
         // fresh for the next `g` (and for the one after a stick goes in)
         udisks::run(Op::List);
         hints.insert(0, Hint::heading("go to"));
@@ -234,21 +293,78 @@ impl App {
                     udisks::run(Op::Open(d));
                 }
             }
-            Jump::Eject(d) => {
-                // leave the drive first, so nothing here holds it busy
-                if let Some(m) = d.mount_point()
-                    && self.tab().cwd.as_local().is_some_and(|c| c.starts_with(m))
-                {
-                    self.cd(Loc::Local(self.dirs.home.clone()));
-                }
-                self.say(format!("ejecting {}…", d.label), false);
-                if d.can_eject {
-                    udisks::run(Op::Eject(d));
-                } else {
-                    udisks::run(Op::Unmount(d));
+            Jump::Eject(d) => self.eject(d),
+            Jump::Saved(uri) => self.connect(uri, false, None),
+        }
+    }
+
+    /// The drive that waits for its tasks and that `key` would take back.
+    fn waiting_eject(&self, key: &str) -> Option<&Ejecting> {
+        let (_, Jump::Eject(d)) = self.goto_keys.iter().find(|(k, _)| k == key)? else {
+            return None;
+        };
+        self.ejecting.iter().find(|e| same_drive(&e.drive, d))
+    }
+
+    /// Ejects a drive, once every task that reads or writes on it is done. Asked again while it
+    /// waits, it stays.
+    fn eject(&mut self, d: Drive) {
+        if let Some(i) = self.ejecting.iter().position(|e| same_drive(&e.drive, &d)) {
+            self.ejecting.remove(i);
+            self.say(format!("{} stays", d.label), false);
+            return;
+        }
+        let points = mounts_of(&d, &self.drives, &Mounts::current());
+        let busy = self.sched.tasks_under(&points);
+        if busy.is_empty() {
+            self.eject_now(d, &points);
+            return;
+        }
+        let verb = if d.can_eject { "ejects" } else { "is unmounted" };
+        let (label, n) = (d.label.clone(), tasks(busy.len()));
+        self.ejecting.push(Ejecting {
+            drive: d,
+            points,
+            tasks: busy,
+        });
+        self.say(format!("{label} {verb} after {n} (g E again keeps it)"), false);
+    }
+
+    fn eject_now(&mut self, d: Drive, points: &[PathBuf]) {
+        // leave the drive first, so nothing here holds it busy
+        let here = match &self.tab().cwd {
+            Loc::Archive { archive, .. } => archive.as_local(),
+            l => l.as_local(),
+        };
+        if here.is_some_and(|c| points.iter().any(|m| c.starts_with(m))) {
+            self.cd(Loc::Local(self.dirs.home.clone()));
+        }
+        self.say(format!("ejecting {}…", d.label), false);
+        udisks::run(if d.can_eject { Op::Eject(d) } else { Op::Unmount(d) });
+    }
+
+    /// A task ended: the drives that waited for it go, unless it failed. Then what it was to
+    /// put on the drive (or take off it) isn't there, and the drive is still needed.
+    pub fn after_task(&mut self, ended: &TaskInfo) {
+        for mut e in std::mem::take(&mut self.ejecting) {
+            if ended.state == TaskState::Failed && e.tasks.contains(&ended.id) {
+                let why = self.notice.take().map(|n| n.text).unwrap_or_default();
+                self.say(format!("{} isn't ejected. {why}", e.drive.label), true);
+                continue;
+            }
+            // One that ended is off the scheduler's list before its end is told here: it counts
+            // until then, or its failure would come too late.
+            e.tasks.retain(|id| *id != ended.id);
+            for id in self.sched.tasks_under(&e.points) {
+                if !e.tasks.contains(&id) {
+                    e.tasks.push(id);
                 }
             }
-            Jump::Saved(uri) => self.connect(uri, false, None),
+            if e.tasks.is_empty() {
+                self.eject_now(e.drive, &e.points);
+            } else {
+                self.ejecting.push(e);
+            }
         }
     }
 
@@ -296,6 +412,8 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::rig::Rig;
+    use hecate_satchel::core::ops::{CopyOpts, Reflink};
     use hecate_satchel::core::places::PlaceKind;
 
     fn place(label: &str, t: Target) -> Place {
@@ -385,5 +503,142 @@ mod tests {
             1
         );
         assert!(!keys.iter().any(|(k, _)| k == "E"));
+    }
+
+    /// A rig with a stick mounted at `work/stick`, and a file to copy onto it.
+    fn with_stick() -> (Rig, Drive) {
+        let mut rig = Rig::new(|at| {
+            std::fs::create_dir(at.join("stick")).unwrap();
+            std::fs::write(at.join("big"), vec![1u8; 64 << 20]).unwrap();
+        });
+        let d = Drive {
+            mount_points: vec![rig.at("stick")],
+            ..drive("SANDISK", None, true)
+        };
+        rig.app.drives = vec![d.clone()];
+        (rig, d)
+    }
+
+    /// Starts a copy into a folder and holds it.
+    fn held_copy(rig: &mut Rig, to: &str) -> u64 {
+        let id = rig.app.submit(Job::Copy {
+            sources: vec![rig.at("big")],
+            dest: rig.at(to),
+            opts: CopyOpts {
+                reflink: Reflink::Never,
+                ..CopyOpts::default()
+            },
+        });
+        rig.app.sched.pause(id);
+        id
+    }
+
+    #[test]
+    fn ejecting_waits_for_the_tasks_on_the_drive() {
+        let (mut rig, _) = with_stick();
+        rig.app.cd(Loc::Local(rig.at("stick")));
+        let id = held_copy(&mut rig, "stick");
+        rig.keys("g E");
+        assert!(rig.ejected().is_empty(), "a copy to it is running");
+        assert_eq!(rig.notice(), "SANDISK ejects after 1 task (g E again keeps it)");
+        assert_eq!(rig.app.tab().cwd, Loc::Local(rig.at("stick")), "still there");
+        rig.app.sched.resume(id);
+        rig.until("it is ejected", |a| a.ejecting.is_empty());
+        assert_eq!(rig.ejected(), ["SANDISK"]);
+        assert_eq!(std::fs::read(rig.at("stick/big")).unwrap().len(), 64 << 20);
+        assert_eq!(rig.app.tab().cwd, Loc::Local(rig.app.dirs.home.clone()));
+    }
+
+    #[test]
+    fn ejecting_again_while_it_waits_keeps_the_drive() {
+        let (mut rig, _) = with_stick();
+        let id = held_copy(&mut rig, "stick");
+        rig.keys("g E g");
+        let hint = rig.app.hints.iter().find(|h| h.key == "E").unwrap();
+        assert_eq!(
+            (hint.desc.as_str(), hint.note.as_str()),
+            ("don't eject SANDISK", "waits for 1 task")
+        );
+        rig.keys("E");
+        assert_eq!(rig.notice(), "SANDISK stays");
+        rig.app.sched.resume(id);
+        rig.idle();
+        assert!(rig.ejected().is_empty());
+    }
+
+    #[test]
+    fn a_drive_stays_when_its_copy_fails() {
+        let (mut rig, _) = with_stick();
+        // both workers have something else in hand, so the copy to the stick waits its turn
+        let held: Vec<u64> = ["one", "two"]
+            .map(|n| {
+                std::fs::create_dir(rig.at(n)).unwrap();
+                held_copy(&mut rig, n)
+            })
+            .to_vec();
+        rig.app.submit(Job::Copy {
+            sources: vec![rig.at("gone")],
+            dest: rig.at("stick"),
+            opts: CopyOpts::default(),
+        });
+        rig.keys("g E");
+        assert_eq!(rig.app.ejecting.len(), 1);
+        for id in held {
+            rig.app.sched.resume(id);
+        }
+        rig.until("the eject is called off", |a| a.ejecting.is_empty());
+        assert!(rig.ejected().is_empty());
+        assert!(
+            rig.notice().starts_with("SANDISK isn't ejected. copy gone"),
+            "{}",
+            rig.notice()
+        );
+    }
+
+    #[test]
+    fn a_drive_stays_when_a_copy_started_while_it_waits_fails() {
+        let (mut rig, _) = with_stick();
+        let id = held_copy(&mut rig, "stick");
+        rig.keys("g E");
+        // it has a worker of its own and is over before the one that is waited for
+        rig.app.submit(Job::Copy {
+            sources: vec![rig.at("gone")],
+            dest: rig.at("stick"),
+            opts: CopyOpts::default(),
+        });
+        rig.until("the eject is called off", |a| a.ejecting.is_empty());
+        rig.app.sched.resume(id);
+        rig.idle();
+        assert!(rig.ejected().is_empty());
+    }
+
+    #[test]
+    fn a_quiet_drive_goes_at_once() {
+        let (mut rig, _) = with_stick();
+        rig.keys("g E");
+        assert_eq!(rig.ejected(), ["SANDISK"]);
+    }
+
+    #[test]
+    fn ejecting_takes_every_mount_of_the_stick() {
+        let table = Mounts::parse(
+            b"30 1 8:1 / /run/media/d/A rw - vfat /dev/sdc1 rw\n\
+              31 1 8:2 / /run/media/d/B rw - ext4 /dev/sdc2 rw\n\
+              32 30 0:9 / /run/media/d/A/inner rw - tmpfs none rw\n\
+              33 1 8:9 / /mnt/games rw - ext4 /dev/sdd rw\n",
+        );
+        let mut a = drive("A", Some("/run/media/d/A"), true);
+        let mut b = drive("B", Some("/run/media/d/B"), true);
+        a.drive = "/d/stick".into();
+        b.drive = "/d/stick".into();
+        let all = [a.clone(), b, drive("games", Some("/mnt/games"), false)];
+        let points = mounts_of(&a, &all, &table);
+        assert_eq!(
+            points,
+            ["/run/media/d/A", "/run/media/d/A/inner", "/run/media/d/B"].map(PathBuf::from)
+        );
+        // only unmounting it leaves the stick's other volume alone
+        a.can_eject = false;
+        assert!(!mounts_of(&a, &all, &table).contains(&PathBuf::from("/run/media/d/B")));
     }
 }

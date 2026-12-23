@@ -4,6 +4,7 @@
 //! Rows are made on the listing's thread ([`Row::new`]: the type by name, the icon and the
 //! sort key), so the UI thread only merges batches and sorts by keys it already has.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::time::SystemTime;
@@ -68,6 +69,15 @@ impl Row {
         &self.entry.name
     }
 
+    /// Takes a newer look at the same name, keeping what is counted apart from the listing.
+    fn refresh(&mut self, new: Row) {
+        *self = Row {
+            items: self.items,
+            git: self.git,
+            ..new
+        };
+    }
+
     /// The text a linemode puts on the right.
     pub fn linemode(&self, mode: Linemode) -> String {
         let e = &self.entry;
@@ -107,6 +117,47 @@ impl Row {
     }
 }
 
+/// The view's order of two rows of one folder; equal only for the same name.
+fn compare(v: &ViewSettings, a: &Row, b: &Row) -> Ordering {
+    let group = |r: &Row| u8::from(!(v.sort_dir_first && r.is_dir()));
+    let primary = match v.sort_by {
+        SortBy::Natural => a.nat.cmp(&b.nat),
+        SortBy::Alphabetical => a.plain.cmp(&b.plain),
+        SortBy::Size => {
+            let s = |r: &Row| {
+                if r.is_dir() {
+                    r.items.unwrap_or(0) as u64
+                } else {
+                    r.entry.size
+                }
+            };
+            s(a).cmp(&s(b))
+        }
+        SortBy::Mtime => a.entry.mtime.cmp(&b.entry.mtime),
+        SortBy::Btime => a.entry.btime.cmp(&b.entry.btime),
+        SortBy::Extension => {
+            let x = |r: &Row| {
+                r.entry
+                    .extension()
+                    .map(|e| natural_key(e, true))
+                    .unwrap_or_default()
+            };
+            x(a).cmp(&x(b))
+        }
+        SortBy::Mime => a.mime.cmp(&b.mime),
+    };
+    let primary = if v.sort_reverse {
+        primary.reverse()
+    } else {
+        primary
+    };
+    group(a)
+        .cmp(&group(b))
+        .then(primary)
+        .then_with(|| a.nat.cmp(&b.nat))
+        .then_with(|| a.entry.name.cmp(&b.entry.name))
+}
+
 /// How far a listing got.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listing {
@@ -124,6 +175,7 @@ pub type Pick = std::sync::Arc<dyn Fn(&Row) -> bool + Send + Sync>;
 /// A folder on screen (or recently on screen): its rows and how it is shown.
 pub struct Folder {
     pub loc: Loc,
+    /// In no order: a row stays where it is while others come and go.
     pub rows: Vec<Row>,
     /// Indexes into `rows` in display order: sorted, hidden files and the filter applied.
     pub order: Vec<u32>,
@@ -143,8 +195,12 @@ pub struct Folder {
     /// The file chooser's filter.
     pub pick: Option<Pick>,
     by_name: HashMap<OsString, u32>,
-    /// Watcher changes that came in during a reload, played again over the new listing: it may
-    /// have read the folder before they happened.
+    /// Every row's index in the view's order; `order` is the part of it that shows.
+    sorted: Vec<u32>,
+    /// Rows came in that `sorted` doesn't have yet: a big folder's batches, until the last.
+    unsorted: bool,
+    /// Watcher changes that came in during a listing, played over it at its end: it may have
+    /// read the folder before they happened.
     replay: Vec<(OsString, Option<Row>)>,
 }
 
@@ -164,6 +220,8 @@ impl Folder {
             repo: None,
             pick: None,
             by_name: HashMap::new(),
+            sorted: Vec::new(),
+            unsorted: false,
             replay: Vec::new(),
         }
     }
@@ -177,7 +235,10 @@ impl Folder {
         match &mut self.incoming {
             Some(rows) => rows.extend(batch),
             None => {
-                self.rows.extend(batch);
+                for r in batch {
+                    self.add(r);
+                }
+                self.unsorted = true;
                 // Sorting a growing folder on every batch costs O(n log n) each time; past a
                 // few thousand rows it waits for the end.
                 if self.rows.len() <= 4096 || self.listing != Listing::Loading {
@@ -198,17 +259,17 @@ impl Folder {
                 .iter()
                 .map(|r| (r.entry.name.clone(), (r.items, r.git)))
                 .collect();
-            self.rows = rows;
-            for r in &mut self.rows {
+            self.rows.clear();
+            self.by_name.clear();
+            for mut r in rows {
                 if let Some((items, git)) = old.get(&r.entry.name) {
                     r.items = *items;
                     r.git = *git;
                 }
+                self.add(r);
             }
-            let replay = std::mem::take(&mut self.replay);
-            self.change(replay);
         }
-        self.replay.clear();
+        self.play();
         self.listing = match result {
             Ok(()) => Listing::Done,
             Err(e) => Listing::Failed(e),
@@ -224,29 +285,148 @@ impl Folder {
 
     /// Changes from the watcher: names that now exist (with their entries) or are gone.
     pub fn apply(&mut self, changes: Vec<(OsString, Option<Row>)>) {
-        if self.incoming.is_some() {
+        if self.unsorted {
+            // still coming in: its end sorts everything once
+            self.replay.extend(changes);
+            return;
+        }
+        if self.incoming.is_some() || matches!(self.listing, Listing::Loading | Listing::Slow) {
             self.replay.extend(changes.iter().cloned());
         }
-        self.change(changes);
-        self.resort();
+        self.merge(changes);
     }
 
-    fn change(&mut self, changes: Vec<(OsString, Option<Row>)>) {
-        for (name, row) in changes {
-            let at = self.rows.iter().position(|r| r.entry.name == name);
+    /// Adds a row, or renews the one of that name: a listing also brings what the watcher told
+    /// of while it ran. Only the trash holds different things under one name.
+    fn add(&mut self, r: Row) -> u32 {
+        let trashed = matches!(r.entry.extra, hecate_satchel::core::vfs::Extra::Trash { .. });
+        if let Some(&i) = self.by_name.get(&r.entry.name)
+            && !trashed
+        {
+            self.rows[i as usize].refresh(r);
+            return i;
+        }
+        let i = self.rows.len() as u32;
+        self.by_name.insert(r.entry.name.clone(), i);
+        self.rows.push(r);
+        i
+    }
+
+    /// Plays the changes kept during a listing over its rows; they need sorting after.
+    fn play(&mut self) {
+        if self.replay.is_empty() {
+            return;
+        }
+        // the last word on each name
+        let mut last: HashMap<OsString, Option<Row>> = std::mem::take(&mut self.replay).into_iter().collect();
+        self.rows.retain_mut(|r| match last.remove(&r.entry.name) {
+            None => true,
+            Some(None) => false,
+            Some(Some(new)) => {
+                r.refresh(new);
+                true
+            }
+        });
+        self.rows.extend(last.into_values().flatten());
+        self.by_name = (0..)
+            .zip(&self.rows)
+            .map(|(i, r)| (r.entry.name.clone(), i))
+            .collect();
+    }
+
+    /// Puts changes into the sorted rows where they belong. A busy folder sends a batch twenty
+    /// times a second, so this costs a search per change and a pass over the index lists, never
+    /// a sort of the folder.
+    fn merge(&mut self, changes: Vec<(OsString, Option<Row>)>) {
+        let last: HashMap<OsString, Option<Row>> = changes.into_iter().collect();
+        // rows that leave their place in the lists, and the ones that get a (new) one
+        let mut taken = vec![false; self.rows.len()];
+        let mut gone: Vec<u32> = Vec::new();
+        let mut placed: Vec<u32> = Vec::new();
+        let mut new: Vec<Row> = Vec::new();
+        for (name, row) in last {
+            let at = self.by_name.get(&name).copied();
             match (at, row) {
-                (Some(i), Some(mut row)) => {
-                    row.items = self.rows[i].items;
-                    row.git = self.rows[i].git;
-                    self.rows[i] = row;
+                (Some(i), Some(row)) => {
+                    let mut next = self.rows[i as usize].clone();
+                    next.refresh(row);
+                    let stays = compare(&self.view, &self.rows[i as usize], &next).is_eq();
+                    // the chooser's filter may think otherwise of it now
+                    if !stays || self.pick.is_some() {
+                        taken[i as usize] = true;
+                        placed.push(i);
+                    }
+                    self.rows[i as usize] = next;
                 }
                 (Some(i), None) => {
-                    self.rows.swap_remove(i);
+                    taken[i as usize] = true;
+                    gone.push(i);
+                    self.by_name.remove(&name);
                 }
-                (None, Some(row)) => self.rows.push(row),
+                (None, Some(row)) => new.push(row),
                 (None, None) => {}
             }
         }
+        if placed.is_empty() && gone.is_empty() && new.is_empty() {
+            return;
+        }
+
+        // the last rows move into the holes: as many stay past `left` as go before it
+        let left = (self.rows.len() - gone.len()) as u32;
+        let mut dead = vec![false; self.rows.len()];
+        for i in &gone {
+            dead[*i as usize] = true;
+        }
+        let mut place: Vec<u32> = (0..self.rows.len() as u32).collect();
+        let holes = gone.iter().copied().filter(|i| *i < left);
+        let movers = (left..self.rows.len() as u32).filter(|i| !dead[*i as usize]);
+        for (hole, from) in holes.zip(movers) {
+            place[from as usize] = hole;
+            self.rows.swap(from as usize, hole as usize);
+            if let Some(at) = self.by_name.get_mut(&self.rows[hole as usize].entry.name)
+                && *at == from
+            {
+                *at = hole;
+            }
+        }
+        self.rows.truncate(left as usize);
+        let now_at = |i: u32| place[i as usize];
+        for list in [&mut self.sorted, &mut self.order] {
+            list.retain(|i| !taken[*i as usize]);
+            for i in list.iter_mut() {
+                *i = now_at(*i);
+            }
+        }
+
+        let mut placed: Vec<u32> = placed.into_iter().map(now_at).collect();
+        placed.extend(new.into_iter().map(|r| self.add(r)).collect::<Vec<_>>());
+        placed.sort_by(|a, b| compare(&self.view, &self.rows[*a as usize], &self.rows[*b as usize]));
+        let shown: Vec<u32> = placed
+            .iter()
+            .copied()
+            .filter(|i| self.shows(&self.rows[*i as usize]))
+            .collect();
+        self.sorted = self.with(&self.sorted, placed);
+        self.order = self.with(&self.order, shown);
+    }
+
+    /// The indexes of `list` and `add`, both in the view's order, as one.
+    fn with(&self, list: &[u32], add: Vec<u32>) -> Vec<u32> {
+        let mut out = Vec::with_capacity(list.len() + add.len());
+        let mut from = 0;
+        for i in add {
+            let at = from + self.before(&list[from..], &self.rows[i as usize]);
+            out.extend_from_slice(&list[from..at]);
+            out.push(i);
+            from = at;
+        }
+        out.extend_from_slice(&list[from..]);
+        out
+    }
+
+    /// How many of `list` (in the view's order) come before `r`.
+    fn before(&self, list: &[u32], r: &Row) -> usize {
+        list.partition_point(|&j| compare(&self.view, &self.rows[j as usize], r).is_lt())
     }
 
     pub fn set_view(&mut self, view: ViewSettings) {
@@ -261,56 +441,13 @@ impl Folder {
         self.refilter();
     }
 
-    /// Sorts `rows` by the view settings and rebuilds the display order.
+    /// Sorts the rows by the view settings and rebuilds the display order.
     pub fn resort(&mut self) {
-        let v = &self.view;
-        let dirs_first = v.sort_dir_first;
-        let by = v.sort_by;
-        self.rows.sort_by(|a, b| {
-            let group = |r: &Row| u8::from(!(dirs_first && r.is_dir()));
-            let primary = match by {
-                SortBy::Natural => a.nat.cmp(&b.nat),
-                SortBy::Alphabetical => a.plain.cmp(&b.plain),
-                SortBy::Size => {
-                    let s = |r: &Row| {
-                        if r.is_dir() {
-                            r.items.unwrap_or(0) as u64
-                        } else {
-                            r.entry.size
-                        }
-                    };
-                    s(a).cmp(&s(b))
-                }
-                SortBy::Mtime => a.entry.mtime.cmp(&b.entry.mtime),
-                SortBy::Btime => a.entry.btime.cmp(&b.entry.btime),
-                SortBy::Extension => {
-                    let x = |r: &Row| {
-                        r.entry
-                            .extension()
-                            .map(|e| natural_key(e, true))
-                            .unwrap_or_default()
-                    };
-                    x(a).cmp(&x(b))
-                }
-                SortBy::Mime => a.mime.cmp(&b.mime),
-            };
-            let primary = if v.sort_reverse {
-                primary.reverse()
-            } else {
-                primary
-            };
-            group(a)
-                .cmp(&group(b))
-                .then(primary)
-                .then_with(|| a.nat.cmp(&b.nat))
-                .then_with(|| a.entry.name.cmp(&b.entry.name))
-        });
-        self.by_name = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.entry.name.clone(), i as u32))
-            .collect();
+        let (v, rows) = (&self.view, &self.rows);
+        self.sorted = (0..rows.len() as u32).collect();
+        self.sorted
+            .sort_by(|a, b| compare(v, &rows[*a as usize], &rows[*b as usize]));
+        self.unsorted = false;
         self.refilter();
     }
 
@@ -321,18 +458,19 @@ impl Folder {
     }
 
     fn refilter(&mut self) {
-        let hidden = self.view.show_hidden;
-        let filter = self.filter.as_ref();
-        let pick = self.pick.as_ref();
         self.order = self
-            .rows
+            .sorted
             .iter()
-            .enumerate()
-            .filter(|(_, r)| hidden || !r.entry.is_hidden())
-            .filter(|(_, r)| filter.is_none_or(|f| f.is_match(&r.entry.name)))
-            .filter(|(_, r)| r.is_dir() || pick.is_none_or(|p| p(r)))
-            .map(|(i, _)| i as u32)
+            .copied()
+            .filter(|i| self.shows(&self.rows[*i as usize]))
             .collect();
+    }
+
+    /// Whether a row shows: hidden files, the filter and the chooser's own.
+    fn shows(&self, r: &Row) -> bool {
+        (self.view.show_hidden || !r.entry.is_hidden())
+            && self.filter.as_ref().is_none_or(|f| f.is_match(&r.entry.name))
+            && (r.is_dir() || self.pick.as_ref().is_none_or(|p| p(r)))
     }
 
     /// The row shown at display index `i`.
@@ -360,8 +498,15 @@ impl Folder {
 
     /// Where a name is in the display order.
     pub fn index_of(&self, name: &OsString) -> Option<usize> {
-        let raw = *self.by_name.get(name)?;
-        self.order.iter().position(|&j| j == raw)
+        let i = *self.by_name.get(name)?;
+        let r = &self.rows[i as usize];
+        let at = self.before(&self.order, r);
+        // the trash can hold one name twice: the one meant is among its equals
+        self.order[at..]
+            .iter()
+            .take_while(|&&j| compare(&self.view, &self.rows[j as usize], r).is_eq())
+            .position(|&j| j == i)
+            .map(|n| at + n)
     }
 
     pub fn loc_of(&self, i: usize) -> Option<Loc> {
@@ -525,5 +670,268 @@ mod tests {
         assert_eq!(names(&f), ["old"]);
         f.done(Ok(()));
         assert_eq!(names(&f), ["new"]);
+    }
+
+    fn local() -> Folder {
+        let caps = Caps {
+            writable: true,
+            watch: WatchMode::Notify,
+            remote: false,
+        };
+        Folder::new(Loc::local("/x"), view(), caps)
+    }
+
+    /// A small generator, so a failing round can be run again.
+    struct Dice(u64);
+    impl Dice {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    #[test]
+    fn merged_changes_end_where_a_full_sort_puts_them() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let (file, dir) = (entry("f", false, 1), entry("d", true, 0));
+        let mut dice = Dice(0x5a7c_4e11);
+        let make = |dice: &mut Dice, n: u64| {
+            let is_dir = n.is_multiple_of(5);
+            let mut e = if is_dir { dir.clone() } else { file.clone() };
+            let hidden = if n.is_multiple_of(7) { "." } else { "" };
+            let ext = ["txt", "png", "rs"][(n % 3) as usize];
+            e.name = format!("{hidden}n{n}.{ext}").into();
+            if !is_dir {
+                e.size = dice.below(50);
+            }
+            (e.name.clone(), Row::new(e, &mimes))
+        };
+        for (round, by) in [
+            SortBy::Natural,
+            SortBy::Alphabetical,
+            SortBy::Size,
+            SortBy::Mtime,
+            SortBy::Extension,
+            SortBy::Mime,
+        ]
+        .into_iter()
+        .cycle()
+        .take(60)
+        .enumerate()
+        {
+            let mut f = local();
+            f.view.sort_by = by;
+            f.view.sort_reverse = round % 2 == 1;
+            f.view.sort_dir_first = round % 3 != 0;
+            f.view.show_hidden = round % 4 == 0;
+            if round % 5 == 0 {
+                f.set_filter(Some(NameFilter::new("1", true, false)));
+            }
+            f.push((0..60).map(|n| make(&mut dice, n).1).collect());
+            f.done(Ok(()));
+            for _ in 0..8 {
+                let changes = (0..dice.below(12))
+                    .map(|_| {
+                        let n = dice.below(90);
+                        let (name, row) = make(&mut dice, n);
+                        (name, (dice.below(3) > 0).then_some(row))
+                    })
+                    .collect();
+                f.apply(changes);
+                for (i, r) in f.rows.iter().enumerate() {
+                    assert_eq!(f.by_name[r.name()], i as u32);
+                }
+                assert_eq!(f.by_name.len(), f.rows.len());
+                for i in 0..f.len() {
+                    assert_eq!(f.index_of(f.row(i).unwrap().name()), Some(i));
+                }
+                let merged = (f.sorted.clone(), f.order.clone());
+                f.resort();
+                assert_eq!(
+                    merged,
+                    (f.sorted.clone(), f.order.clone()),
+                    "round {round}, {by:?}"
+                );
+            }
+        }
+    }
+
+    /// Every row once, found by its name, and the lists in the view's order.
+    fn holds_together(f: &mut Folder, what: &str) {
+        for (i, r) in f.rows.iter().enumerate() {
+            assert_eq!(
+                f.by_name.get(r.name()),
+                Some(&(i as u32)),
+                "{what}: {:?}",
+                r.name()
+            );
+        }
+        assert_eq!(f.by_name.len(), f.rows.len(), "{what}");
+        let lists = (f.sorted.clone(), f.order.clone());
+        f.resort();
+        assert_eq!(lists, (f.sorted.clone(), f.order.clone()), "{what}");
+    }
+
+    #[test]
+    fn a_name_the_watcher_and_the_listing_both_bring_is_one_row() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let row = |n: &str| Row::new(entry(n, false, 1), &mimes);
+        for reload in [false, true] {
+            let mut f = local();
+            f.push(vec![row("a"), row("b")]);
+            if reload {
+                f.done(Ok(()));
+                f.incoming = Some(Vec::new());
+                f.push(vec![row("a"), row("b")]);
+            }
+            // made while the listing runs, which then gets to it too
+            f.apply(vec![("c".into(), Some(row("c"))), ("d".into(), Some(row("d")))]);
+            f.push(vec![row("c"), row("d"), row("e"), row("e")]);
+            f.done(Ok(()));
+            assert_eq!(names(&f), ["a", "b", "c", "d", "e"], "reload {reload}");
+            holds_together(&mut f, "listed");
+            f.apply(vec![("a".into(), None), ("c".into(), None), ("d".into(), None)]);
+            assert_eq!(names(&f), ["b", "e"], "reload {reload}");
+            holds_together(&mut f, "deleted");
+        }
+    }
+
+    #[test]
+    fn a_file_deleted_before_the_listing_brings_it_stays_away() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let row = |n: &str| Row::new(entry(n, false, 1), &mimes);
+        let mut f = local();
+        f.push(vec![row("a")]);
+        f.apply(vec![("b".into(), None), ("a".into(), None)]);
+        f.push(vec![row("b"), row("c")]);
+        f.done(Ok(()));
+        assert_eq!(names(&f), ["c"]);
+    }
+
+    /// The listing reads the folder in pieces while files come and go, and the watcher tells of
+    /// each change at some point after it: whatever the order, the end is what is on disk.
+    #[test]
+    fn a_folder_that_changes_while_it_is_listed_ends_as_it_is() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let file = entry("f", false, 1);
+        let row = |n: u64, size: u64| {
+            let mut e = file.clone();
+            e.name = format!("n{n}").into();
+            e.size = size;
+            Row::new(e, &mimes)
+        };
+        for seed in 1..=200u64 {
+            let mut dice = Dice(seed * 0x9e37_79b9);
+            let mut disk: std::collections::BTreeMap<u64, u64> =
+                (0..40).filter(|_| dice.below(3) > 0).map(|n| (n, 1)).collect();
+            let mut f = local();
+            if seed % 2 == 0 {
+                f.push(disk.iter().map(|(n, s)| row(*n, *s)).collect());
+                f.done(Ok(()));
+                f.incoming = Some(Vec::new());
+            }
+            let mut told: Vec<(OsString, Option<Row>)> = Vec::new();
+            for piece in 0..10 {
+                for _ in 0..dice.below(8) {
+                    let n = dice.below(40);
+                    let now = (dice.below(2) > 0).then(|| dice.below(50) + 2);
+                    match now {
+                        Some(s) => disk.insert(n, s),
+                        None => disk.remove(&n),
+                    };
+                    told.push((format!("n{n}").into(), now.map(|s| row(n, s))));
+                }
+                if dice.below(2) > 0 {
+                    f.apply(std::mem::take(&mut told));
+                }
+                let read = disk.range(piece * 4..(piece + 1) * 4);
+                f.push(read.map(|(n, s)| row(*n, *s)).collect());
+            }
+            f.apply(std::mem::take(&mut told));
+            f.done(Ok(()));
+            for _ in 0..2 {
+                holds_together(&mut f, &format!("seed {seed}"));
+                let on_screen: HashMap<String, u64> =
+                    f.rows.iter().map(|r| (r.shown.clone(), r.entry.size)).collect();
+                let there: HashMap<String, u64> = disk.iter().map(|(n, s)| (format!("n{n}"), *s)).collect();
+                assert_eq!(on_screen, there, "seed {seed}");
+                // and then `rm` of half of it
+                let dead: Vec<u64> = disk.keys().copied().filter(|_| dice.below(2) > 0).collect();
+                disk.retain(|n, _| !dead.contains(n));
+                f.apply(dead.iter().map(|n| (format!("n{n}").into(), None)).collect());
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_file_keeps_its_count_and_badge() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let row = |n: &str, dir, size| Row::new(entry(n, dir, size), &mimes);
+        let mut f = local();
+        f.push(vec![row("d", true, 0), row("a", false, 1)]);
+        f.done(Ok(()));
+        f.row_mut_by_name(&"d".into()).unwrap().items = Some(4);
+        f.row_mut_by_name(&"a".into()).unwrap().git = Some('M');
+        f.apply(vec![
+            ("a".into(), None),
+            ("d".into(), Some(row("d", true, 0))),
+            ("a".into(), Some(row("a", false, 9))),
+        ]);
+        assert_eq!(f.row_by_name(&"d".into()).unwrap().items, Some(4));
+        let a = f.row_by_name(&"a".into()).unwrap();
+        assert_eq!((a.git, a.entry.size), (Some('M'), 9));
+    }
+
+    #[test]
+    fn changes_while_a_big_folder_comes_in_wait_for_its_end() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let e = entry("x", false, 1);
+        let row = |n: usize| {
+            let mut e = e.clone();
+            e.name = format!("{n:05}").into();
+            Row::new(e, &mimes)
+        };
+        let mut f = local();
+        f.push((0..5000).map(row).collect());
+        let shown = f.len();
+        f.apply(vec![("00007".into(), None), ("05000".into(), Some(row(5000)))]);
+        assert_eq!(f.len(), shown, "nothing moves until it is in");
+        f.done(Ok(()));
+        assert_eq!(f.len(), 5000);
+        assert_eq!(f.index_of(&"00007".into()), None);
+        assert_eq!(f.index_of(&"05000".into()), Some(4999));
+    }
+
+    /// `cargo test --release -p hecate-satchel churn -- --ignored --nocapture`: a batch of the
+    /// watcher in a folder of 100,000 files has to fit between two frames.
+    #[test]
+    #[ignore = "a timing, for a release build"]
+    fn churn_in_a_big_folder() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let e = entry("x", false, 1);
+        let row = |n: usize| {
+            let mut e = e.clone();
+            e.name = format!("file-{n}.txt").into();
+            (e.name.clone(), Row::new(e, &mimes))
+        };
+        let mut f = local();
+        f.push((0..100_000).map(|n| row(n * 2).1).collect());
+        f.done(Ok(()));
+        let mut worst = std::time::Duration::ZERO;
+        let start = std::time::Instant::now();
+        for batch in 0..100 {
+            // as they come: names all over the folder
+            let changes = (0..50)
+                .map(|i| row(((batch * 50 + i) * 39 % 200_000) | 1))
+                .map(|(n, r)| (n, Some(r)))
+                .collect();
+            let t = std::time::Instant::now();
+            f.apply(changes);
+            worst = worst.max(t.elapsed());
+        }
+        println!("100 batches of 50: {:?}, the slowest {worst:?}", start.elapsed());
+        assert!(worst < std::time::Duration::from_millis(16), "{worst:?}");
     }
 }
