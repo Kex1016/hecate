@@ -16,7 +16,6 @@ pub mod focus;
 pub mod fonts;
 pub mod frame;
 pub mod free;
-pub mod gpu;
 pub mod held;
 pub mod input;
 pub mod list;

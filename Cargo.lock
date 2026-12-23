@@ -3478,7 +3478,6 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "unicode-width",
- "wayland-client",
  "zeroize",
 ]
 
