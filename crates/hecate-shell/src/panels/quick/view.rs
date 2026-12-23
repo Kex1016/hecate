@@ -23,7 +23,10 @@ use crate::services::{network::WifiStatus, notifications};
 pub const WIDTH: f32 = 480.;
 /// The gap to the screen's right and bottom edges.
 const GAP: f32 = 24.;
-/// The tabs' body: a calendar head and six weeks, so the notifications never jump.
+/// How many cells of a notification's text fit a line: the panel less its frame, the list's
+/// scrollbar and the card's padding.
+const NOTE_COLS: usize = ((WIDTH - 40. - 10. - 20.) / haiiro_iced::tokens::CH) as usize;
+/// The tabs' body: room for a calendar head and six weeks, so the notifications never jump.
 const TAB_BODY: f32 = 188.;
 
 pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
@@ -355,13 +358,17 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
     let body_ink = if is_path { Ink::Iris } else { Ink::Text };
     let line = match (summary.is_empty(), body_text.is_empty()) {
         (true, true) => None,
-        (true, false) => Some(vec![seg(clip_body(&body_text), body_ink)]),
+        (true, false) => Some(vec![seg(clip_body(&body_text, NOTE_COLS, 0), body_ink)]),
         (false, true) => Some(vec![seg(summary, Ink::Text)]),
-        (false, false) => Some(vec![
-            seg(summary, Ink::Pine),
-            seg(": ", Ink::Text),
-            seg(clip_body(&body_text), body_ink),
-        ]),
+        (false, false) => {
+            // where the summary ends on its last line, should it take more than one
+            let taken = (haiiro_iced::text::cells(&summary) + 2) % NOTE_COLS;
+            Some(vec![
+                seg(summary, Ink::Pine),
+                seg(": ", Ink::Text),
+                seg(clip_body(&body_text, NOTE_COLS, taken), body_ink),
+            ])
+        }
     };
     if let Some(line) = line {
         c = c.push(rich(line));
@@ -470,20 +477,16 @@ fn tabs<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
 
 fn calendar<'a>(q: &Quick) -> Element<'a, Message> {
     let (year, month) = q.cal;
-    let mut cells = crate::panels::bar::fmt::month_grid(year, month);
-    // six weeks always, so the notifications above never move
-    let mut next = cells.last().map(|(d, _)| d + 1).unwrap_or(1);
-    if cells.last().is_some_and(|(_, this)| *this) {
-        next = 1;
-    }
-    while cells.len() < 42 {
-        cells.push((next, false));
-        next += 1;
-    }
+    let cells = crate::panels::bar::fmt::month_grid(year, month);
     let today = (q.now.year, q.now.month) == (year, month);
     let days: Vec<(String, haiiro_iced::Day)> = cells
         .into_iter()
-        .map(|(d, this)| {
+        .enumerate()
+        .map(|(i, (d, this))| {
+            // the month ends with its last day: what is left of that week stays blank
+            if !this && i >= 7 {
+                return (String::new(), haiiro_iced::Day::Other);
+            }
             let kind = if !this {
                 haiiro_iced::Day::Other
             } else if today && d == q.now.day {

@@ -294,3 +294,15 @@ fn the_media_hover_runs_cava_only_while_playing() {
     let _ = bar.update(Message::OpenAfter(bar.hover_gen), &ctx);
     assert!(!bar.cava_on(&ctx));
 }
+
+/// A hover window stays on the screen at both ends of the bar, and under the pointer elsewhere.
+#[test]
+fn hover_windows_keep_their_gap_at_both_ends() {
+    let edge = GAP - NOTCH;
+    let screen = Some(1920.);
+    assert_eq!(popup_x(960., 324., screen), 798);
+    assert_eq!(popup_x(20., 324., screen), edge as i32);
+    assert_eq!(popup_x(1900., 324., screen), (1920. - 324. - edge) as i32);
+    // a screen narrower than the window: its left end shows
+    assert_eq!(popup_x(100., 324., Some(300.)), edge as i32);
+}
