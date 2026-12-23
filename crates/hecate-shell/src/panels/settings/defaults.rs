@@ -140,7 +140,7 @@ impl Slot for State {
     ];
 
     fn meta(&self, _settings: &Settings) -> Option<String> {
-        Some(format!("{} defaults", roles::ROLES.len()))
+        Some(roles::ROLES.len().to_string())
     }
 
     fn columns(&self, _settings: &Settings) -> Vec<Column> {
