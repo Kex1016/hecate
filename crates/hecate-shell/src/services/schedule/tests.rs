@@ -318,7 +318,20 @@ fn the_ringing_window_stays_away_while_the_quick_panel_is_open() {
     let _ = target.event(&crate::core::panel::Event::Outputs, &ctx);
     face::quick_panel(true);
     assert_eq!(target.surfaces(&ctx).len(), 1);
+    // so the popups keep their room under it
+    let shown = face::Face {
+        ringing: 152,
+        ..face::face()
+    };
+    assert_eq!(shown.height(), 152);
+    let covered = face::Face {
+        fullscreen: false,
+        ..shown
+    };
+    assert_eq!(covered.height(), 0);
     face::quick_panel(false);
+    let _ = target.event(&crate::core::panel::Event::Outputs, &Ctx::new(Default::default()));
+    assert!(!face::face().fullscreen);
 }
 
 /// A compositor with a fullscreen window on the focused screen.
