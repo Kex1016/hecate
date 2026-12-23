@@ -387,7 +387,7 @@ impl AppleCards {
         let silent = Handle::<crate::services::notifications::Notifications>::is_running()
             && Handle::<crate::services::notifications::Notifications>::get()
                 .state()
-                .silent;
+                .keeps_quiet();
         if !self.cal.ready || self.open() || silent || ctx.locking {
             return Task::none();
         }

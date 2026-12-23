@@ -495,3 +495,30 @@ fn the_lock_closes_the_snap_picker() {
     lock_with_new_client(&mut f);
     assert!(!f.hecate().hecate.snap_layouts.picking);
 }
+
+/// A bind that works on the lock screen can tell that it is one (the microphone key).
+#[test]
+fn a_command_knows_whether_the_session_is_locked() {
+    let out = std::env::temp_dir().join(format!("hecate-locked-env-{}", std::process::id()));
+    let told = |f: &mut Fixture| {
+        let _ = std::fs::remove_file(&out);
+        let (part, whole) = (out.with_extension("part"), out.display());
+        let cmd = format!(
+            "echo \"[$HECATE_LOCKED]\" > {0} && mv {0} {whole}",
+            part.display()
+        );
+        f.hecate().hecate.spawn(&["sh".into(), "-c".into(), cmd]);
+        let start = std::time::Instant::now();
+        while !out.exists() {
+            assert!(start.elapsed().as_secs() < 20, "the command never ran");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let (mut f, id) = locked();
+    assert_eq!(told(&mut f), "[1]\n");
+    f.client(id).unlock_session();
+    f.double_roundtrip(id);
+    assert_eq!(told(&mut f), "[]\n");
+    let _ = std::fs::remove_file(&out);
+}

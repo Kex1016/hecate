@@ -4,8 +4,9 @@
 //!
 //! [`view`] draws from [`Shown`] alone (plain strings and flags), so hecate-greetd's greeter
 //! ([`super::greeter`]) fills one from greetd's conversation and draws the same screen. The
-//! greeter's parts are empty or off on the lock: the user and session chips ([`Shown::users`],
-//! [`Shown::sessions`]) and the way out at login ([`Shown::leaving`], [`Shown::unveiled`]).
+//! marks in the corner are the lock's alone ([`Shown::senses`]). The greeter's parts are empty or
+//! off on the lock: the user and session chips ([`Shown::users`], [`Shown::sessions`]) and the way
+//! out at login ([`Shown::leaving`], [`Shown::unveiled`]).
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
@@ -24,6 +25,7 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
 use super::Message;
 use super::auth::Target;
 use crate::core::arm::Held;
+use crate::panels::bar::senses;
 use crate::panels::distro_logo;
 use crate::services::mpris;
 
@@ -112,9 +114,15 @@ pub struct Shown {
     pub media: Option<Media>,
     pub layout: String,
     pub battery: Option<Battery>,
+    /// How many notifications there are that `recent` does not name.
     pub unread: u32,
-    /// The last notifications, `app: summary` (`lock.notifications` = "all").
-    pub recent: Vec<String>,
+    /// What the notifications' rules let the lock say: an app and how many, or a title and its
+    /// text.
+    pub recent: Vec<(String, String)>,
+    /// Who uses the microphone or the camera (empty at login).
+    pub senses: Vec<senses::Entry>,
+    /// Some of it can be muted from here.
+    pub can_mute: bool,
     pub reduced_motion: bool,
     /// The greeter's accounts, when it offers more than one (empty on the lock).
     pub users: Vec<Pick>,
@@ -267,6 +275,11 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             .height(Length::Fill)
             .into()
     };
+    let marks: Element<'a, Message> = if s.senses.is_empty() || s.leaving {
+        Space::new().into()
+    } else {
+        container(sense_tag(s)).align_right(Length::Fill).into()
+    };
     stack([
         veil,
         middle.width(Length::Fill).height(Length::Fill).into(),
@@ -285,10 +298,29 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             left: 24.,
         })
         .into(),
+        marks,
     ])
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Who hears or sees you, in the corner, with the way to mute it.
+fn sense_tag<'a>(s: &Shown) -> Element<'a, Message> {
+    let scale = senses::Scale::BAR;
+    let mut line = senses::strip(&s.senses, scale);
+    if s.can_mute {
+        line = line.push(
+            mouse_area(
+                row![haiiro_iced::keycap("alt m"), haiiro_iced::caption("mute")]
+                    .spacing(6.)
+                    .align_y(iced::Alignment::Center),
+            )
+            .on_press(Message::MuteMicrophones)
+            .interaction(mouse::Interaction::Pointer),
+        );
+    }
+    senses::tag(line, scale)
 }
 
 /// The strip along the bottom, and the last notifications above it.
@@ -332,13 +364,6 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             .spacing(Role::Body.ch()),
         );
     }
-    if s.unread > 0 {
-        strip = strip.push(
-            container(haiiro_iced::body(s.unread.to_string()).ink(Ink::Base))
-                .padding([0., Role::Body.ch()])
-                .style(|_| container::Style::default().background(Ink::Love.color())),
-        );
-    }
     let armed = |t: Target, idle: Ink| if s.target == t { Ink::Text } else { idle };
     strip = strip
         .push(InkButton::new("sleep").ink(Ink::Muted).on_press(Message::Suspend))
@@ -353,17 +378,30 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
                 .on_press(Message::Arm(Target::Poweroff)),
         );
     let mut col = column![].spacing(0.);
-    for line in &s.recent {
-        col = col.push(
-            haiiro_iced::caption(line.clone())
-                .ink(Ink::Rose)
-                .truncate()
-                .width(Length::Fixed((size.width * 0.5).max(100.))),
-        );
+    let more = match (s.unread, s.recent.is_empty()) {
+        (0, _) => None,
+        (1, true) => Some("1 notification".to_owned()),
+        (n, true) => Some(format!("{n} notifications")),
+        (n, false) => Some(format!("and {n} more")),
+    };
+    for (name, words) in &s.recent {
+        let line = row![
+            haiiro_iced::body(name.clone()).ink(Ink::Pine),
+            haiiro_iced::body(words.clone()).truncate().width(Length::Fill),
+        ]
+        .spacing(Role::Body.ch());
+        col = col.push(container(line).width(Length::Fixed((size.width * 0.5).max(100.))));
+    }
+    if let Some(words) = &more {
+        col = col.push(haiiro_iced::body(words.clone()));
     }
     column![
         col,
-        Space::new().height(if s.recent.is_empty() { 0. } else { 12. }),
+        Space::new().height(if s.recent.is_empty() && more.is_none() {
+            0.
+        } else {
+            12.
+        }),
         strip
     ]
     .width(Length::Fill)

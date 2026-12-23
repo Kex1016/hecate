@@ -2,6 +2,7 @@
 //! (feature `testing`). `rig()` is `None` (and says so) where there is no `dbus-daemon`.
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,13 @@ pub struct Bus {
     pub address: String,
     _daemon: Child,
     _dir: tempfile::TempDir,
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self._daemon.kill();
+        let _ = self._daemon.wait();
+    }
 }
 
 const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
@@ -49,13 +57,22 @@ pub fn bus() -> Option<Bus> {
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("bus.conf");
     std::fs::write(&config, CONFIG.replace("@DIR@", &dir.path().to_string_lossy())).ok()?;
-    let mut child = Command::new(daemon)
+    let mut command = Command::new(daemon);
+    command
         .arg(format!("--config-file={}", config.display()))
         .args(["--nofork", "--print-address=1"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // A test run that is killed never drops the bus.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    };
+    let mut child = command.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];

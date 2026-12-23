@@ -64,6 +64,8 @@ in
   "Mod+Slash" = trigger "claudeAskToggle";
   "Mod+Shift+Slash" = trigger "claudeSessionsToggle";
   "Mod+N" = trigger "sidebarRightToggle";
+  # Opens the reply line of the popup under the pointer, or of the newest that takes one.
+  "Mod+Y" = trigger "notificationReply";
   "Mod+M" = trigger "mediaControlsToggle";
   "Mod+J" = trigger "barToggle";
   "Ctrl+Alt+Delete" = trigger "sessionToggle";
@@ -99,6 +101,14 @@ in
     allow_when_locked = true;
   };
   "Mod+Ctrl+R" = sh "systemctl --user restart hecate-shell";
+
+  # Settings › power decides what it does. Until that is changed logind handles the button, and
+  # without this bind it goes on doing so (services/login/buttons.rs).
+  "XF86PowerOff" = {
+    signal = "power-button";
+    allow_when_locked = true;
+    allow_when_inhibited = true;
+  };
 
   # Window keys that the shell profile reassigns (docs/keybinds.md, conflicts).
   "Mod+F" = "toggle_fullscreen";
