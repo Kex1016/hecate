@@ -49,7 +49,7 @@ pub const PAGE: Page = Page {
 
 const NAME: &str = "profile.displayName";
 /// The longest name.
-const NAME_LEN: usize = 48;
+const NAME_LEN: usize = 24;
 
 const NAME_ID: &str = "you-name";
 const NOW_ID: &str = "you-password-now";
@@ -314,15 +314,18 @@ fn whoami() -> String {
 
 /// `autoLogin = true;` in this machine's Nix file.
 fn auto_login(nix: &str) -> Option<bool> {
-    nix.lines().map(str::trim).filter(|l| !l.starts_with('#')).find_map(|l| {
-        let l = l.strip_prefix("cakeos.").unwrap_or(l);
-        let v = l.strip_prefix("autoLogin")?.trim_start().strip_prefix('=')?;
-        match v.split(';').next()?.trim() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }
-    })
+    nix.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .find_map(|l| {
+            let l = l.strip_prefix("cakeos.").unwrap_or(l);
+            let v = l.strip_prefix("autoLogin")?.trim_start().strip_prefix('=')?;
+            match v.split(';').next()?.trim() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            }
+        })
 }
 
 /// Reads all of [`Seen`].
@@ -728,7 +731,11 @@ impl Slot for State {
         ("you", "picture", "Your picture, cut square."),
         ("you", "name", "What the shell calls you."),
         ("getting in", "password", "Change the password you log in with."),
-        ("getting in", "fingerprints", "Add or remove a finger that opens the lock screen."),
+        (
+            "getting in",
+            "fingerprints",
+            "Add or remove a finger that opens the lock screen.",
+        ),
         ("getting in", "log in without asking", "Set in your Nix config."),
     ];
 

@@ -410,8 +410,6 @@ const MINUTES: Num = Num::new(0.0, 240.0).div(60.0).unit("m").zero("never");
 
 const GENERAL: [&[Item]; 2] = [
     &[
-        section("you"),
-        text("name", "profile.displayName", "", 24).desc("What the dashboard and the narrator call you."),
         section("night light"),
         toggle("automatic", "light.night.automatic").desc("Warm the screens between the two times below."),
         text("from", "light.night.from", "", 6).when(&[When::On("light.night.automatic")]),

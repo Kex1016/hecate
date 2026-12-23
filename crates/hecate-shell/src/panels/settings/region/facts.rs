@@ -138,8 +138,14 @@ mod tests {
     #[test]
     fn a_zone_from_the_links_distributions_make() {
         let z = |s: &str| zone_of(Path::new(s));
-        assert_eq!(z("/etc/zoneinfo/Europe/Budapest").as_deref(), Some("Europe/Budapest"));
-        assert_eq!(z("../usr/share/zoneinfo/America/Argentina/Ushuaia").as_deref(), Some("America/Argentina/Ushuaia"));
+        assert_eq!(
+            z("/etc/zoneinfo/Europe/Budapest").as_deref(),
+            Some("Europe/Budapest")
+        );
+        assert_eq!(
+            z("../usr/share/zoneinfo/America/Argentina/Ushuaia").as_deref(),
+            Some("America/Argentina/Ushuaia")
+        );
         assert_eq!(z("/usr/share/zoneinfo/posix/UTC").as_deref(), Some("UTC"));
         assert_eq!(z("/etc/static/localtime"), None);
         assert_eq!(z("/usr/share/zoneinfo/"), None);
@@ -158,16 +164,28 @@ mod tests {
         let f = read(d.path(), no_env);
         assert_eq!(f.os, Os::CakeOs);
         assert_eq!(f.zone, "Europe/Budapest");
-        assert_eq!((f.language.as_str(), f.formats.as_str()), ("en_US.UTF-8", "hu_HU.UTF-8"));
+        assert_eq!(
+            (f.language.as_str(), f.formats.as_str()),
+            ("en_US.UTF-8", "hu_HU.UTF-8")
+        );
         assert_eq!(f.machine_file, Some(d.path().join("etc/cakeos/gen/universe.nix")));
     }
 
     #[test]
     fn plain_nixos_and_the_rest() {
-        let d = root(&[("etc/os-release", "ID=nixos\n"), ("etc/locale.conf", "LANG=de_DE.UTF-8\n")]);
+        let d = root(&[
+            ("etc/os-release", "ID=nixos\n"),
+            ("etc/locale.conf", "LANG=de_DE.UTF-8\n"),
+        ]);
         let f = read(d.path(), no_env);
-        assert_eq!((f.os, f.zone.as_str(), f.machine_file.clone()), (Os::NixOs, "UTC", None));
-        assert_eq!(f.formats, "de_DE.UTF-8", "without LC_TIME the formats follow the language");
+        assert_eq!(
+            (f.os, f.zone.as_str(), f.machine_file.clone()),
+            (Os::NixOs, "UTC", None)
+        );
+        assert_eq!(
+            f.formats, "de_DE.UTF-8",
+            "without LC_TIME the formats follow the language"
+        );
 
         let d = root(&[("etc/os-release", "ID=arch\n")]);
         assert_eq!(read(d.path(), no_env).os, Os::Other);
@@ -177,7 +195,10 @@ mod tests {
     fn without_a_file_the_session_says_the_language() {
         let d = root(&[]);
         let f = read(d.path(), |k| (k == "LANG").then(|| "fi_FI.UTF-8".into()));
-        assert_eq!((f.language.as_str(), f.formats.as_str()), ("fi_FI.UTF-8", "fi_FI.UTF-8"));
+        assert_eq!(
+            (f.language.as_str(), f.formats.as_str()),
+            ("fi_FI.UTF-8", "fi_FI.UTF-8")
+        );
         assert_eq!(read(d.path(), no_env).language, "C");
     }
 

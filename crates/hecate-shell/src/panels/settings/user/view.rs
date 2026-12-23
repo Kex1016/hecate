@@ -15,7 +15,10 @@ use super::super::{PAGE_SCROLL, Settings, Zone};
 use super::fingers::{self, Reader};
 use super::parts::{Line, heading, value};
 use super::passwd::Refused;
-use super::{AGAIN_ID, CropForm, Field, Form, LearnForm, Msg, NAME_ID, NAME_LEN, Open, PREVIEWS, PasswordForm, Row, State};
+use super::{
+    AGAIN_ID, CropForm, Field, Form, LearnForm, Msg, NAME_ID, NAME_LEN, Open, PREVIEWS, PasswordForm, Row,
+    State,
+};
 
 /// The large picture, inside its frame.
 pub const FACE: u32 = 92;
@@ -260,16 +263,18 @@ fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
             } else {
                 text(Role::Body, name.to_owned()).into()
             };
-            col = col.push(open(column![
-                which,
-                ask(
-                    "Forget this finger? It no longer opens the lock screen.",
-                    "remove it enter",
-                    "keep it esc",
-                    *busy,
-                ),
-            ]
-            .spacing(8.)));
+            col = col.push(open(
+                column![
+                    which,
+                    ask(
+                        "Forget this finger? It no longer opens the lock screen.",
+                        "remove it enter",
+                        "keep it esc",
+                        *busy,
+                    ),
+                ]
+                .spacing(8.),
+            ));
         }
         _ => {}
     }
@@ -446,24 +451,38 @@ fn learn<'a>(f: &'a LearnForm) -> Element<'a, Msg> {
         spin(name, 14, Msg::Turn)
     };
     let below: Element<'a, Msg> = if let Some(why) = &f.failed {
-        text(Role::Body, format!("not saved · {why}")).ink(Ink::Love).wrap().width(Length::Fill).into()
+        text(Role::Body, format!("not saved · {why}"))
+            .ink(Ink::Love)
+            .wrap()
+            .width(Length::Fill)
+            .into()
     } else if f.going && f.stages == 0 {
-        text(Role::Body, "waiting for the reader; it may ask for your password").ink(Ink::Rose).into()
+        text(Role::Body, "waiting for the reader; it may ask for your password")
+            .ink(Ink::Rose)
+            .into()
     } else if f.going {
         let words = match f.again {
             Some(what) => text(Role::Body, what).ink(Ink::Gold),
-            None => text(Role::Body, format!("touch {} of {}", (f.good + 1).min(f.stages), f.stages))
-                .ink(Ink::Subtle),
+            None => text(
+                Role::Body,
+                format!("touch {} of {}", (f.good + 1).min(f.stages), f.stages),
+            )
+            .ink(Ink::Subtle),
         };
         row![steps(f.stages, f.good), words.wrap().width(Length::Fill)]
             .spacing(12.)
             .align_y(Alignment::Center)
             .into()
     } else {
-        caption("you are asked for your password first").ink(Ink::Subtle).into()
+        caption("you are asked for your password first")
+            .ink(Ink::Subtle)
+            .into()
     };
     let buttons = if f.going {
-        row![button("stop esc", Msg::Cancel), caption("nothing is kept").ink(Ink::Subtle)]
+        row![
+            button("stop esc", Msg::Cancel),
+            caption("nothing is kept").ink(Ink::Subtle)
+        ]
     } else {
         row![
             InkButton::new("start enter")
@@ -497,17 +516,26 @@ fn crop<'a>(f: &'a CropForm) -> Element<'a, Msg> {
     }
     let side = column![
         faces,
-        caption("as it will show:\nsquare, in the palette").ink(Ink::Subtle).wrap(),
+        caption("as it will show:\nsquare, in the palette")
+            .ink(Ink::Subtle)
+            .wrap(),
     ]
     .spacing(10.);
     Frame::new()
         .padding(14.)
         .gap(12.)
         .width(Length::Fill)
-        .push(row![pixels(&f.pane, w, h), side].spacing(16.).align_y(Alignment::Center))
+        .push(
+            row![pixels(&f.pane, w, h), side]
+                .spacing(16.)
+                .align_y(Alignment::Center),
+        )
         .push(
             row![
-                InkButton::new("keep enter").foam().disabled(f.busy).on_press(Msg::Submit),
+                InkButton::new("keep enter")
+                    .foam()
+                    .disabled(f.busy)
+                    .on_press(Msg::Submit),
                 button("back esc", Msg::Cancel),
             ]
             .spacing(8.),
@@ -566,7 +594,11 @@ fn shows<'a>(p: &'a State, s: &'a Settings) -> Element<'a, Msg> {
         if !name {
             continue;
         }
-        let img = if picture { p.seen.faces.as_ref().map(|f| &f.small) } else { None };
+        let img = if picture {
+            p.seen.faces.as_ref().map(|f| &f.small)
+        } else {
+            None
+        };
         let who = p.shown_name(s);
         let words: Element<'a, Msg> = match place {
             Place::LoginScreen | Place::LockScreen => text(Role::Body, who).into(),

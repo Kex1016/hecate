@@ -30,7 +30,10 @@ pub const FINGERS: [(&str, &str); 10] = [
 
 /// Our name for one of fprintd's fingers.
 pub fn name(finger: &str) -> &str {
-    FINGERS.iter().find(|(id, _)| *id == finger).map_or(finger, |(_, n)| *n)
+    FINGERS
+        .iter()
+        .find(|(id, _)| *id == finger)
+        .map_or(finger, |(_, n)| *n)
 }
 
 /// What there is to log in with.
@@ -155,7 +158,9 @@ pub async fn remove(finger: String) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Touch {
     /// The reader waits for the first of `stages` touches.
-    Ready { stages: u32 },
+    Ready {
+        stages: u32,
+    },
     /// One touch was good.
     Good,
     /// It was not, and this is what to do.
@@ -367,7 +372,9 @@ mod tests {
     }
 
     async fn all(s: impl Stream<Item = Touch>) -> Vec<Touch> {
-        tokio::time::timeout(Duration::from_secs(20), s.collect()).await.expect("it never ended")
+        tokio::time::timeout(Duration::from_secs(20), s.collect())
+            .await
+            .expect("it never ended")
     }
 
     #[test]
@@ -379,11 +386,18 @@ mod tests {
             let w = Arc::new(Mutex::new(World::default()));
             let conn = testing::client(bus).await;
             let os = conn.object_server();
-            os.at("/net/reactivated/Fprint/Manager", Manager(w.clone())).await.unwrap();
-            os.at("/net/reactivated/Fprint/Device/0", Device(w.clone())).await.unwrap();
+            os.at("/net/reactivated/Fprint/Manager", Manager(w.clone()))
+                .await
+                .unwrap();
+            os.at("/net/reactivated/Fprint/Device/0", Device(w.clone()))
+                .await
+                .unwrap();
             conn.request_name("net.reactivated.Fprint").await.unwrap();
             assert_eq!(list().await, Reader::Missing, "fprintd without a reader");
-            assert!(matches!(all(learn("right-thumb".into())).await[..], [Touch::Failed(_)]));
+            assert!(matches!(
+                all(learn("right-thumb".into())).await[..],
+                [Touch::Failed(_)]
+            ));
 
             w.lock().unwrap().reader = true;
             assert_eq!(list().await, Reader::Saved(vec![]));
@@ -400,13 +414,22 @@ mod tests {
             assert!(matches!(got[2], Touch::Again(_)), "{got:?}");
             let mut rest = got.clone();
             rest.remove(2);
-            assert_eq!(rest, [Touch::Ready { stages: 5 }, Touch::Good, Touch::Good, Touch::Done]);
-            assert_eq!(calls(&w), ["claim \"\"", "start right-middle-finger", "stop", "release"]);
+            assert_eq!(
+                rest,
+                [Touch::Ready { stages: 5 }, Touch::Good, Touch::Good, Touch::Done]
+            );
+            assert_eq!(
+                calls(&w),
+                ["claim \"\"", "start right-middle-finger", "stop", "release"]
+            );
 
             // refused by the reader
             w.lock().unwrap().script = vec![("enroll-duplicate", true)];
             let got = all(learn("left-thumb".into())).await;
-            assert!(matches!(&got[1], Touch::Failed(m) if m.contains("already")), "{got:?}");
+            assert!(
+                matches!(&got[1], Touch::Failed(m) if m.contains("already")),
+                "{got:?}"
+            );
             assert_eq!(calls(&w).last().map(String::as_str), Some("release"));
 
             // walked away from half-way: stopped and let go without being asked

@@ -38,7 +38,7 @@ const LEFT: Key = Key::Named(Named::ArrowLeft);
 
 #[test]
 fn the_page_is_there_and_takes_the_keys() {
-    assert!(!PAGE.hidden);
+    const { assert!(!PAGE.hidden) };
     assert!(State::default().draws());
     assert!(!State::ENTRIES.is_empty());
 }
@@ -47,7 +47,10 @@ fn the_page_is_there_and_takes_the_keys() {
 fn each_system_gets_its_own_option_names() {
     let of = |os, row| {
         State {
-            facts: Facts { os, ..Facts::default() },
+            facts: Facts {
+                os,
+                ..Facts::default()
+            },
             ..State::default()
         }
         .option(row)
@@ -56,7 +59,10 @@ fn each_system_gets_its_own_option_names() {
     assert_eq!(of(Os::NixOs, Row::Zone), Some("time.timeZone"));
     assert_eq!(of(Os::Other, Row::Zone), None);
     assert_eq!(of(Os::CakeOs, Row::Theme), Some("cakeos.cursor.enable"));
-    assert_eq!(of(Os::NixOs, Row::Mono), Some("fonts.fontconfig.defaultFonts.monospace"));
+    assert_eq!(
+        of(Os::NixOs, Row::Mono),
+        Some("fonts.fontconfig.defaultFonts.monospace")
+    );
     assert_eq!(of(Os::CakeOs, Row::Clock), None, "the shell's own");
     assert_eq!(of(Os::CakeOs, Row::Interface), None, "not a setting");
 }
@@ -80,7 +86,10 @@ fn j_and_k_walk_every_row_and_stop_at_the_ends() {
 fn the_cursor_size_is_kept_in_hecates_file_and_goes_back() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, ctx) = settings(d.path());
-    let mut p = State { row: Row::Size, ..State::default() };
+    let mut p = State {
+        row: Row::Size,
+        ..State::default()
+    };
     assert_eq!(size(&s), 24, "hecate's default");
     press(&mut p, &mut s, RIGHT, &ctx);
     assert_eq!(size(&s), 32);
@@ -98,14 +107,20 @@ fn the_cursor_size_is_kept_in_hecates_file_and_goes_back() {
     assert!(!s.hecate.edits.contains_key("cursor.size"));
     let file = std::fs::read_to_string(d.path().join("shell.toml")).unwrap();
     assert!(!file.contains("size"), "{file}");
-    assert!(matches!(press(&mut p, &mut s, c("x"), &ctx), "done"), "nothing to go back to");
+    assert!(
+        matches!(press(&mut p, &mut s, c("x"), &ctx), "done"),
+        "nothing to go back to"
+    );
 }
 
 #[test]
 fn a_size_only_nix_can_change_stays() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, ctx) = settings(d.path());
-    let mut p = State { row: Row::Size, ..State::default() };
+    let mut p = State {
+        row: Row::Size,
+        ..State::default()
+    };
     p.step_size(&mut s, 1, Some(Mark::NixOnly));
     assert_eq!(size(&s), 24);
     assert!(s.hecate.edits.is_empty());
@@ -128,7 +143,10 @@ fn a_size_no_button_has_moves_to_the_nearest_one() {
 fn the_clock_changes_in_the_shells_config() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, ctx) = settings(d.path());
-    let mut p = State { row: Row::Clock, ..State::default() };
+    let mut p = State {
+        row: Row::Clock,
+        ..State::default()
+    };
     assert!(!twelve(&s));
     press(&mut p, &mut s, RIGHT, &ctx);
     assert!(twelve(&s));

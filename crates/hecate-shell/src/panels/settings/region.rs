@@ -120,7 +120,9 @@ fn size_mark(s: &Settings) -> Option<Mark> {
 
 /// Whether the shell's clocks show 12 hours.
 fn twelve(s: &Settings) -> bool {
-    s.get(FORMAT).as_str().is_some_and(|f| f.contains("ap") || f.contains("AP"))
+    s.get(FORMAT)
+        .as_str()
+        .is_some_and(|f| f.contains("ap") || f.contains("AP"))
 }
 
 /// Tells running GTK and Qt apps the new cursor size, where their tools are installed: hecate
@@ -248,8 +250,14 @@ impl State {
         Column::new()
             .push(heading("region", "read from the system", true))
             .push(
-                self.told(on, Row::Zone, "time zone", "the clock, calendars and night light follow it", &f.zone)
-                    .first(),
+                self.told(
+                    on,
+                    Row::Zone,
+                    "time zone",
+                    "the clock, calendars and night light follow it",
+                    &f.zone,
+                )
+                .first(),
             )
             .push(self.told(on, Row::Language, "language", "the words apps use", &f.language))
             .push(self.told(
@@ -318,9 +326,12 @@ impl State {
             (Some(Mark::Yours), Some(n)) => line
                 .desc(format!("whole pixels per art pixel; your Nix config says {n}"))
                 .under(
-                    row![keycap("x"), haiiro_iced::caption("goes back to it").ink(Ink::Subtle)]
-                        .spacing(CH)
-                        .align_y(Alignment::Center),
+                    row![
+                        keycap("x"),
+                        haiiro_iced::caption("goes back to it").ink(Ink::Subtle)
+                    ]
+                    .spacing(CH)
+                    .align_y(Alignment::Center),
                 ),
             (Some(Mark::NixOnly), _) => line.desc("your Nix config sets it after the shell's own file"),
             _ if at == usize::MAX => line.desc(format!("it is {now} now, which these don't have")),
@@ -339,7 +350,10 @@ fn legend<'a>() -> Element<'a, Msg> {
         };
         row![
             container(m).width(Length::Fixed(CH * 7.)),
-            text(Role::Body, words).ink(Ink::Subtle).wrap().width(Length::Fill),
+            text(Role::Body, words)
+                .ink(Ink::Subtle)
+                .wrap()
+                .width(Length::Fill),
         ]
         .spacing(CH)
     };
@@ -371,9 +385,17 @@ impl Slot for State {
     type Msg = Msg;
 
     const ENTRIES: &'static [(&'static str, &'static str, &'static str)] = &[
-        ("region", "time zone", "The clock, calendars and night light follow it."),
+        (
+            "region",
+            "time zone",
+            "The clock, calendars and night light follow it.",
+        ),
         ("region", "language", "The words apps use."),
-        ("region", "formats", "Dates, numbers, paper, first day of the week."),
+        (
+            "region",
+            "formats",
+            "Dates, numbers, paper, first day of the week.",
+        ),
         ("region", "clock", "24h or 12h."),
         ("fonts", "monospace", "The font of terminals and code."),
         ("fonts", "sans-serif", "The font of web pages and other apps."),

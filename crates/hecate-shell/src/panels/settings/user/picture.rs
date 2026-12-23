@@ -188,7 +188,10 @@ pub fn pane(small: &RgbaImage, crop: Crop) -> RgbaImage {
     let at = |v: u32| (f64::from(v) * by).round() as u32;
     let (w, h) = small.dimensions();
     let (x0, y0) = (at(crop.x).min(w - 1), at(crop.y).min(h - 1));
-    let (x1, y1) = (at(crop.x + crop.side).clamp(x0 + 1, w), at(crop.y + crop.side).clamp(y0 + 1, h));
+    let (x1, y1) = (
+        at(crop.x + crop.side).clamp(x0 + 1, w),
+        at(crop.y + crop.side).clamp(y0 + 1, h),
+    );
     let rgb = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
     let (rose, dark) = (rgb(palette::ROSE), rgb(palette::BASE));
     RgbaImage::from_fn(w, h, |x, y| {
@@ -400,7 +403,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let h = home();
         save(h.path(), &halves(8, 8)).unwrap();
-        let mode = std::fs::metadata(h.path().join(".face")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(h.path().join(".face"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o644);
     }
 
@@ -484,7 +490,15 @@ mod tests {
     #[test]
     fn the_square_never_leaves_the_picture() {
         let mut c = Crop::new(300, 200);
-        for (dx, dy, by) in [(-1, 0, 0), (0, 0, -1), (0, 1, 0), (0, 0, 1), (1, 0, 0), (0, -1, -1), (1, 1, 1)] {
+        for (dx, dy, by) in [
+            (-1, 0, 0),
+            (0, 0, -1),
+            (0, 1, 0),
+            (0, 0, 1),
+            (1, 0, 0),
+            (0, -1, -1),
+            (1, 1, 1),
+        ] {
             for _ in 0..80 {
                 c.go(dx, dy);
                 c.resize(by);
@@ -521,7 +535,10 @@ mod tests {
         let out = cut(&img, c);
         assert_eq!(out.dimensions(), (100, 100));
         assert!(out.pixels().all(|p| *p == BLUE));
-        assert_eq!(cut(&halves(2000, 2000), Crop::new(2000, 2000)).dimensions(), (SIDE, SIDE));
+        assert_eq!(
+            cut(&halves(2000, 2000), Crop::new(2000, 2000)).dimensions(),
+            (SIDE, SIDE)
+        );
     }
 
     #[test]
@@ -569,11 +586,17 @@ mod tests {
                 .at("/org/freedesktop/portal/desktop", FakePortal::default())
                 .await
                 .unwrap();
-            portal.request_name("org.freedesktop.portal.Desktop").await.unwrap();
+            portal
+                .request_name("org.freedesktop.portal.Desktop")
+                .await
+                .unwrap();
             assert_eq!(choose().await, Ok(Some(PathBuf::from("/tmp/a cat.png"))));
             assert_eq!(choose().await, Ok(None), "cancelled");
             assert!(choose().await.is_err(), "the chooser broke");
-            portal.release_name("org.freedesktop.portal.Desktop").await.unwrap();
+            portal
+                .release_name("org.freedesktop.portal.Desktop")
+                .await
+                .unwrap();
             assert!(choose().await.is_err(), "no portal");
         });
     }
@@ -610,7 +633,10 @@ mod tests {
                 &path,
                 "org.freedesktop.portal.Request",
                 "Response",
-                &(code, std::collections::HashMap::from([("uris", Value::from(uris))])),
+                &(
+                    code,
+                    std::collections::HashMap::from([("uris", Value::from(uris))]),
+                ),
             )
             .await
             .unwrap();

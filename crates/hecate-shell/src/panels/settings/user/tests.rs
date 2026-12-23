@@ -28,8 +28,10 @@ fn page() -> Page {
     let home = tempfile::tempdir().unwrap();
     let ctx = Ctx::new(Arc::new(Config::default()));
     let mut s = Settings::new(ctx.config.clone());
-    let mut p = State::default();
-    p.home = home.path().to_path_buf();
+    let mut p = State {
+        home: home.path().to_path_buf(),
+        ..State::default()
+    };
     let _ = p.update(
         &mut s,
         Msg::Seen(Box::new(Seen {
@@ -47,7 +49,12 @@ fn page() -> Page {
         Msg::Reader(Reader::Saved(vec!["right-index-finger".into()])),
         &ctx,
     );
-    Page { p, s, ctx, _home: home }
+    Page {
+        p,
+        s,
+        ctx,
+        _home: home,
+    }
 }
 
 impl Page {
@@ -56,7 +63,10 @@ impl Page {
     }
 
     fn key_as(&mut self, key: Key, captured: bool) -> &'static str {
-        match self.p.key(&mut self.s, &key, Modifiers::empty(), captured, &self.ctx) {
+        match self
+            .p
+            .key(&mut self.s, &key, Modifiers::empty(), captured, &self.ctx)
+        {
             Keyed::Done(_) => "done",
             Keyed::Back => "back",
             Keyed::Pass => "pass",
@@ -93,7 +103,11 @@ fn enter_goes_field_by_field_and_changes_only_with_all_three() {
     t.key(c("p"));
     assert_eq!(t.password().at, Field::Now);
     t.key_as(ENTER, true);
-    assert_eq!((t.password().at, t.password().busy), (Field::Now, false), "empty: it stays");
+    assert_eq!(
+        (t.password().at, t.password().busy),
+        (Field::Now, false),
+        "empty: it stays"
+    );
     t.send(Msg::Typed(Field::Now, "old".to_owned().into()));
     t.key(ENTER);
     assert_eq!(t.password().at, Field::New);
@@ -142,10 +156,15 @@ fn a_refused_new_password_keeps_the_fields_and_says_why() {
     t.key(c("p"));
     t.fill("old", "abc", "abc");
     t.key(ENTER);
-    t.send(Msg::Changed(Err(Refused::New("You must choose a longer password.".into()))));
+    t.send(Msg::Changed(Err(Refused::New(
+        "You must choose a longer password.".into(),
+    ))));
     let f = t.password();
     assert_eq!(f.at, Field::New);
-    assert_eq!(f.refused.as_ref().unwrap().words(), "You must choose a longer password.");
+    assert_eq!(
+        f.refused.as_ref().unwrap().words(),
+        "You must choose a longer password."
+    );
     assert_eq!((&*f.now, &*f.new, &*f.again), ("old", "abc", "abc"));
 }
 
@@ -190,7 +209,10 @@ fn no_message_and_no_state_prints_a_password() {
     t.fill("hunter2", "hunter3", "hunter3");
     let msg = format!("{:?}", Msg::Typed(Field::Now, "hunter2".to_owned().into()));
     let form = format!("{:?}", t.p.form);
-    assert!(!msg.contains("hunter") && !form.contains("hunter"), "{msg} {form}");
+    assert!(
+        !msg.contains("hunter") && !form.contains("hunter"),
+        "{msg} {form}"
+    );
 }
 
 #[test]
@@ -234,7 +256,11 @@ fn tab_walks_the_fields_and_letters_are_only_typed() {
 fn the_name_is_saved_with_enter_and_left_with_esc() {
     let mut t = page();
     t.p.row = Row::Name;
-    assert_eq!(t.p.shown_name(&t.s), "cakes", "the login name until there is another");
+    assert_eq!(
+        t.p.shown_name(&t.s),
+        "cakes",
+        "the login name until there is another"
+    );
     t.key(ENTER);
     t.send(Msg::NameInput("  Cakes  ".into()));
     t.key(ENTER);
@@ -247,7 +273,11 @@ fn the_name_is_saved_with_enter_and_left_with_esc() {
     t.key(ENTER);
     t.send(Msg::NameInput(" ".into()));
     t.key(ENTER);
-    assert_eq!(t.p.shown_name(&t.s), "cakes", "an empty one goes back to the login name");
+    assert_eq!(
+        t.p.shown_name(&t.s),
+        "cakes",
+        "an empty one goes back to the login name"
+    );
 }
 
 // ── fingerprints ─────────────────────────────────────────────────────────────────────────
@@ -278,7 +308,11 @@ fn a_finger_from_the_first_touch_to_the_last() {
     t.key(ENTER);
     assert!(learning(&t.p).going);
     t.key(RIGHT);
-    assert_eq!(learning(&t.p).finger(), "left-index-finger", "not while the reader waits for it");
+    assert_eq!(
+        learning(&t.p).finger(),
+        "left-index-finger",
+        "not while the reader waits for it"
+    );
     t.send(Msg::Touch(Touch::Ready { stages: 3 }));
     t.send(Msg::Touch(Touch::Good));
     t.send(Msg::Touch(Touch::Again("lift, and touch again")));
@@ -327,7 +361,10 @@ fn forgetting_a_finger_takes_two_different_keys() {
     for _ in 0..5 {
         t.key(c("d"));
     }
-    assert!(matches!(&t.p.form, Form::Forget { busy: false, .. }), "a held d is not a yes");
+    assert!(
+        matches!(&t.p.form, Form::Forget { busy: false, .. }),
+        "a held d is not a yes"
+    );
     t.key(ENTER);
     assert!(matches!(&t.p.form, Form::Forget { busy: true, .. }));
     t.send(Msg::Forgot(Ok(())));
@@ -439,7 +476,10 @@ fn rows_walk_and_the_edge_goes_back_to_the_list() {
 
 #[test]
 fn automatic_login_is_read_from_this_machines_file() {
-    assert_eq!(auto_login("  cakeos = {\n    primaryUser = \"cakes\";\n    autoLogin = true;\n"), Some(true));
+    assert_eq!(
+        auto_login("  cakeos = {\n    primaryUser = \"cakes\";\n    autoLogin = true;\n"),
+        Some(true)
+    );
     assert_eq!(auto_login("cakeos.autoLogin = false; # no\n"), Some(false));
     assert_eq!(auto_login("# autoLogin = true;\n"), None);
     assert_eq!(auto_login(""), None);
@@ -447,7 +487,7 @@ fn automatic_login_is_read_from_this_machines_file() {
 
 #[test]
 fn the_page_is_in_the_list_with_your_name() {
-    assert!(!PAGE.hidden);
+    const { assert!(!PAGE.hidden) };
     let t = page();
     assert_eq!(t.p.meta(&t.s).as_deref(), Some("cakes"));
     assert!(t.p.draws());

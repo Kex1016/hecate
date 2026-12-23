@@ -62,6 +62,8 @@ const DROPPED: &[(&str, &str, &str)] = &[
     ("Desktop", "sounds", "notifications.sounds"),
     ("Desktop", "style", "background.clock.style"),
     ("General", "battery sounds", "sounds.battery"),
+    // on the page you
+    ("General", "name", "profile.displayName"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),
     ("Panels", "sloppy matching", "search.sloppy"),
