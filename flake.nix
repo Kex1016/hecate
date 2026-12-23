@@ -126,6 +126,12 @@
           common = common pkgs;
         };
         hecate-wisp-helper-deps = hecate-wisp-helper.cargoArtifacts;
+        # The process that reads PDF files for Lectern (crates/hecate-lectern/helper).
+        hecate-lectern-helper = pkgs.callPackage ./nix/lectern-helper.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-lectern-helper-deps = hecate-lectern-helper.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
@@ -208,6 +214,7 @@
           hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
+          hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # The session wiring: portal backends and the power daemon, by evaluation only.
           session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
