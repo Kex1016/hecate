@@ -193,6 +193,9 @@ pub struct Document {
     read_only: Option<ReadOnly>,
     /// Size on disk when opened.
     size: u64,
+    /// The file this text was read from, looked at through the handle before the first byte:
+    /// a write that came in while it was read, or right after, doesn't match it any more.
+    meta: Option<std::fs::Metadata>,
     /// Bumped by every change, undo and redo: caches key on it.
     rev: u64,
     // History: steps[..undone_from] are applied, the rest can be redone.
@@ -209,6 +212,7 @@ impl Document {
         let (text, line_ending) = normalise_breaks(text);
         Document {
             size: text.len() as u64,
+            meta: None,
             rope: Rope::from_str(&text),
             path: None,
             line_ending,
@@ -248,6 +252,7 @@ impl Document {
         let truncated = (bytes.len() as u64) < size;
         let mut doc = Self::from_bytes(bytes, truncated)?;
         doc.size = size;
+        doc.meta = Some(meta);
         doc.path = Some(path.to_path_buf());
         doc.read_only = match mode {
             OpenMode::Preview { .. } => Some(ReadOnly::Preview),
@@ -296,6 +301,11 @@ impl Document {
             doc.read_only = Some(ReadOnly::InvalidUtf8);
         }
         Ok(doc)
+    }
+
+    /// What the file was when it was opened; `None` for text that came from no file.
+    pub fn file_meta(&self) -> Option<&std::fs::Metadata> {
+        self.meta.as_ref()
     }
 
     pub fn rope(&self) -> &Rope {

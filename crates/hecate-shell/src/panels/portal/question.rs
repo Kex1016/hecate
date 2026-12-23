@@ -19,9 +19,39 @@ pub struct App {
     pub icon: String,
 }
 
+/// A program's own words, made safe to show in a dialog that asks for something: nothing in
+/// them can break the line, turn the text around or push the rest out of the frame.
+pub fn plain(words: &str) -> String {
+    const LONGEST: usize = 64;
+    let mut out: String = words
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        })
+        .take(LONGEST + 1)
+        .collect();
+    if out.chars().count() > LONGEST {
+        out = out.chars().take(LONGEST - 1).collect();
+        out.push('\u{2026}');
+    }
+    out.trim().to_owned()
+}
+
+/// The app id to show under `name`, which the program chose for itself: a sandboxed app can call
+/// itself "Firefox", but not take Firefox's id. Empty when there is none, or it is the name.
+pub fn true_id(id: &str, name: &str) -> String {
+    let id = plain(id);
+    if id.to_lowercase() == name.to_lowercase() {
+        String::new()
+    } else {
+        id
+    }
+}
+
 impl App {
     fn read(q: &Value) -> App {
-        let name = s(q, "app_name");
+        let name = plain(&s(q, "app_name"));
         App {
             id: s(q, "app_id"),
             name: if name.is_empty() {
@@ -31,6 +61,11 @@ impl App {
             },
             icon: s(q, "app_icon"),
         }
+    }
+
+    /// [`true_id`].
+    pub fn true_id(&self) -> String {
+        true_id(&self.id, &self.name)
     }
 }
 

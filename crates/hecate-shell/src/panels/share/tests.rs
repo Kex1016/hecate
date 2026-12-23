@@ -182,6 +182,7 @@ fn escape_cancels_and_asks_again_first() {
     assert!(s.again);
     let _ = s.update(Message::Key(Key::Character("j".into())), &ctx());
     assert!(s.again, "the picker waits for enter");
+    s.arm.backdate();
     let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
     assert!(!s.again && s.open());
 }
@@ -195,4 +196,61 @@ fn the_asker_closing_drops_the_picker_without_an_answer() {
     let _ = s.portal_close(&id, &ctx());
     assert!(!s.open());
     assert!(crate::core::portal::take_answer(&id).is_none());
+}
+
+#[test]
+fn a_changed_window_is_selected_not_shared() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let q = |multiple: bool| {
+        Ask::from_question(
+            "/share/test/again",
+            &json!({ "app_name": "discord", "app_id": "com.example.Thief", "monitors": true, "windows": true,
+                     "multiple": multiple, "again": "kitty: ~/src", "preselect": [{"window": 5}, {"output": "gone"}] }),
+        )
+    };
+    let mut s = share(false);
+    s.preselect(&q(false));
+    assert_eq!((s.category, s.selected.as_str()), (Category::Windows, "w:5"));
+    assert!(s.chosen.is_empty());
+    s.preselect(&q(true));
+    assert_eq!(s.chosen, ["w:5"]);
+    // Nothing of it on offer: the first screen, as always.
+    s.windows.clear();
+    s.preselect(&q(true));
+    assert_eq!(s.chosen, ["o:DP-1"]);
+    assert_eq!(q(false).app_id, "com.example.Thief");
+
+    // The Enter that opens the picker doesn't share as well.
+    let mut s = share(false);
+    s.again = true;
+    let enter = Physical::Code(Code::Enter);
+    let press = |repeat| Message::Press(Key::Named(Named::Enter), enter, repeat);
+    let _ = s.update(press(false), &ctx());
+    assert!(!s.again);
+    let _ = s.update(press(false), &ctx());
+    assert!(s.open(), "a second Enter at once");
+    s.arm.backdate();
+    let _ = s.update(press(true), &ctx());
+    assert!(s.open(), "the same Enter, held");
+    // The toolkit's own repeats say they aren't.
+    let _ = s.update(press(false), &ctx());
+    assert!(s.open(), "still held");
+    let _ = s.update(Message::Share("w:5".into()), &ctx());
+    assert!(s.open(), "nor through a focused button");
+    let _ = s.update(Message::KeyUp(enter), &ctx());
+    let _ = s.update(press(false), &ctx());
+    assert!(!s.open(), "pressed again");
+}
+
+/// Two remembered things that are one window now: Space takes it out for good.
+#[test]
+fn a_source_is_preselected_once() {
+    let ask = Ask::from_question(
+        "/share/test/twice",
+        &json!({ "app_name": "obs", "app_id": "obs", "monitors": true, "windows": true,
+                 "multiple": true, "again": "kitty", "preselect": [{"window": 5}, {"window": 5}] }),
+    );
+    let mut s = share(false);
+    s.preselect(&ask);
+    assert_eq!(s.chosen, ["w:5"]);
 }

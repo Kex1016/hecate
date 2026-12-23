@@ -219,7 +219,7 @@ pub async fn serve(conn: &zbus::Connection) -> anyhow::Result<Services> {
         .at(control::PATH, screencast::Control(casts.clone()))
         .await
         .context("ScreenCasts1")?;
-    let clipboard = clipboard::Clipboard::new(conn.clone(), inhibits.clone());
+    let clipboard = clipboard::Clipboard::new(conn.clone(), sessions.clone(), inhibits.clone());
     server
         .at(PORTAL_PATH, clipboard::Interface(clipboard.clone()))
         .await

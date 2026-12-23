@@ -14,8 +14,8 @@ use zbus::zvariant::OwnedFd;
 use zbus::{Connection, interface};
 
 use super::polkit::{self, Denied};
-use super::write::{Expect, FileId, Fs, WriteError, read_text};
-use super::{MAX_BYTES, OBJECT_PATH};
+use super::write::{Expect, FileId, Fs, Seen, WriteError, read_text};
+use super::{MAX_BYTES, OBJECT_PATH, WireSeen};
 
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "org.hecate.ScribeHelper.Error")]
@@ -102,9 +102,13 @@ pub struct Helper {
     pub lock: Mutex<()>,
 }
 
-fn expect(exists: bool, dev: u64, ino: u64) -> Expect {
+fn expect(exists: bool, (dev, ino, size, sec, nsec): WireSeen) -> Expect {
     if exists {
-        Expect::Existing(FileId { dev, ino })
+        Expect::Existing(Seen {
+            id: FileId { dev, ino },
+            size,
+            mtime: (sec, nsec),
+        })
     } else {
         Expect::New
     }
@@ -113,9 +117,9 @@ fn expect(exists: bool, dev: u64, ino: u64) -> Expect {
 #[interface(name = "org.hecate.ScribeHelper1")]
 impl Helper {
     /// Saves `text` (a memfd or regular file, read from offset 0) to `path`, which must be the
-    /// file the editor opened (`exists`, `dev`, `ino`) or still not exist (`exists` false).
-    /// Returns the new file's device and inode.
-    #[allow(clippy::too_many_arguments)] // the bus header and connection count as two
+    /// file the editor opened, as it was then (`exists`, `seen`: device, inode, size, and
+    /// modification time in seconds and nanoseconds), or still not exist (`exists` false).
+    /// Returns the same five for the new file.
     async fn save(
         &self,
         #[zbus(header)] hdr: Header<'_>,
@@ -123,11 +127,10 @@ impl Helper {
         path: String,
         text: OwnedFd,
         exists: bool,
-        dev: u64,
-        ino: u64,
-    ) -> Result<(u64, u64), Error> {
+        seen: WireSeen,
+    ) -> Result<WireSeen, Error> {
         let _busy = self.idle.enter();
-        let want = expect(exists, dev, ino);
+        let want = expect(exists, seen);
         let fs = Fs::system()?;
         // Refuse before asking for a password.
         fs.walk(&path, want)?;
@@ -139,13 +142,13 @@ impl Helper {
         let _one = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let new = fs.save(&path, &data, want)?;
         tracing::info!("saved {path} for {sender} ({} bytes)", data.len());
-        Ok((new.dev, new.ino))
+        Ok((new.id.dev, new.id.ino, new.size, new.mtime.0, new.mtime.1))
     }
 
     /// The interface version, for a client that wants to check what it talks to.
     #[zbus(property)]
     fn version(&self) -> u32 {
-        1
+        2
     }
 }
 
