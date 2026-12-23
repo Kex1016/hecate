@@ -68,6 +68,42 @@ pub fn cells(text: &str) -> usize {
         .sum()
 }
 
+/// `text` broken at its spaces into lines of at most `cols` cells, for a place that must know its
+/// lines before they are laid out (a surface's height, a text cut after so many lines). A word
+/// longer than a line is broken where the line ends. The first line starts after `taken` cells of
+/// something else.
+pub fn wrapped(text: &str, cols: usize, taken: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut used = taken;
+    for para in text.lines() {
+        let mut line = String::new();
+        let mut first = true;
+        for word in para.split(' ') {
+            let w = cells(word);
+            if !first && used + 1 + w <= cols {
+                line.push(' ');
+                used += 1;
+            } else if used > 0 && used + w > cols || !first {
+                out.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            first = false;
+            for g in word.graphemes(true) {
+                let w = cells(g);
+                if used > 0 && used + w > cols {
+                    out.push(std::mem::take(&mut line));
+                    used = 0;
+                }
+                line.push_str(g);
+                used += w;
+            }
+        }
+        out.push(line);
+        used = 0;
+    }
+    out
+}
+
 /// The width of `n` cells at a role's size, tracking included.
 pub fn width(role: Role, n: usize) -> f32 {
     let ch = if role.caps() { role.ch().round() } else { role.ch() };
@@ -461,6 +497,23 @@ mod tests {
         assert_eq!(cells("»"), 1);
         assert_eq!(cells("őű"), 2);
         assert_eq!(cells("灰色"), 4);
+    }
+
+    #[test]
+    fn text_is_broken_at_its_spaces() {
+        assert_eq!(
+            wrapped("Mod+N the quick panel", 10, 0),
+            ["Mod+N the", "quick", "panel"]
+        );
+        assert_eq!(wrapped("exactly ten", 7, 0), ["exactly", "ten"]);
+        // after the 8 cells of a `sender: `
+        assert_eq!(wrapped("hi there", 11, 8), ["hi", "there"]);
+        assert_eq!(wrapped("hello", 11, 8), ["", "hello"]);
+        // a word longer than a line, wide glyphs, and the text's own breaks
+        assert_eq!(wrapped("a /nix/store/x", 5, 0), ["a", "/nix/", "store", "/x"]);
+        assert_eq!(wrapped("灰色の猫", 5, 0), ["灰色", "の猫"]);
+        assert_eq!(wrapped("one\n\ntwo", 9, 0), ["one", "", "two"]);
+        assert!(wrapped("", 9, 0).is_empty());
     }
 
     #[test]
