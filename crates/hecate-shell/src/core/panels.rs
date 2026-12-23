@@ -80,7 +80,7 @@ pub const PANELS: &[PanelName] = &[
     p("schedule", "reminders and alarms, a service (not built yet)"),
     p(
         "health",
-        "disk, drive, crash and sign-in notices, a service (not built yet)",
+        "disk, drive, crash and sign-in notices, a service",
     ),
     p("sunset", "night light by sunset, a service (not built yet)"),
 ];
