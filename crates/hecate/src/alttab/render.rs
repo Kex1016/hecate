@@ -23,6 +23,7 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform
 
 use super::layout::{self, Card, Geometry};
 use crate::config::{AnimStyle, Color, Config};
+use crate::handlers::toplevel_icon::{self, Icon};
 use crate::overview::render::Again;
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
@@ -35,6 +36,8 @@ pub struct Cache {
     solids: RefCell<HashMap<(String, Part), SolidColorBuffer>>,
     /// Text buffers by what they were drawn from.
     texts: RefCell<HashMap<TextKey, (MemoryRenderBuffer, i32)>>,
+    /// Window icons by the icon's id and the size they were scaled to, in pixels.
+    icons: RefCell<HashMap<(u64, i32), MemoryRenderBuffer>>,
     /// Ids for the previews' surfaces: the desktop draws the same surfaces in the same
     /// frame, and two elements with one id confuse damage tracking.
     ids: RefCell<HashMap<Id, Id>>,
@@ -46,6 +49,7 @@ impl Cache {
     pub fn clear(&mut self) {
         self.solids.get_mut().clear();
         self.texts.get_mut().clear();
+        self.icons.get_mut().clear();
         self.ids.get_mut().clear();
         self.pixel.clear();
     }
@@ -293,6 +297,43 @@ impl Pen<'_> {
     }
 }
 
+impl Pen<'_> {
+    /// A window's icon, `ICON` wide, at `loc`.
+    fn icon(
+        &self,
+        out: &mut Vec<HecateElement>,
+        renderer: &mut GlesRenderer,
+        icon: &Icon,
+        loc: Point<i32, Logical>,
+    ) {
+        let zoom = self.zoom() as i32;
+        let px = layout::ICON * zoom;
+        let mut icons = self.cache.icons.borrow_mut();
+        let buffer = icons.entry((icon.id, px)).or_insert_with(|| {
+            MemoryRenderBuffer::from_slice(
+                &icon.scaled(px),
+                Fourcc::Argb8888,
+                (px, px),
+                zoom,
+                Transform::Normal,
+                None,
+            )
+        });
+        match MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            (loc - self.origin).to_physical_precise_round(self.scale),
+            buffer,
+            Some(self.alpha),
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(HecateElement::Memory(e)),
+            Err(err) => tracing::warn!("error importing a window icon: {err:?}"),
+        }
+    }
+}
+
 /// The window's `opacity` rule, as the desktop draws it.
 fn opacity(window: &Window) -> f32 {
     window.data().rules.opacity.unwrap_or(1.0).clamp(0., 1.)
@@ -466,7 +507,8 @@ impl Hecate {
         window: &Window,
         selected: bool,
     ) {
-        // Caption: "» app: title" (the card's number instead of » when not selected).
+        // Caption: "» app: title" (the card's number instead of » when not selected), with the
+        // window's icon before the app when it has set one.
         let c = card.caption;
         let pad = label::NOTCH_PAD_X as i32;
         let marker = if selected {
@@ -486,6 +528,13 @@ impl Hecate {
             marker_ink,
             None,
         );
+        if let Some(icon) = toplevel_icon::icon_of(window.toplevel_surface().wl_surface())
+            && x + layout::ICON <= end
+        {
+            let y = c.loc.y + (c.size.h - layout::ICON) / 2;
+            pen.icon(out, renderer, &icon, (x, y).into());
+            x += layout::ICON + layout::ICON_GAP;
+        }
         let app_id = window.app_id();
         let app = label::app_name(&app_id);
         let title = window.title();

@@ -12,21 +12,39 @@ use super::window::{Maximized, ResizeEdge, ResolvedRules, Snap, clamp_size};
 use super::{WindowExt, Wm};
 use crate::anim::Animation;
 use crate::config::action::Edge;
-use crate::config::{PlacementPolicy, WindowRule};
+use crate::config::{BorderOverride, PlacementPolicy, WindowMatch, WindowRule};
 use crate::state::State;
 
+/// What a window rule can match on.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowFacts<'a> {
+    pub app_id: &'a str,
+    pub title: &'a str,
+    pub sandbox_engine: Option<&'a str>,
+    /// Set by the app through xdg-toplevel-tag.
+    pub tag: Option<&'a str>,
+    pub is_x11: bool,
+}
+
 /// Does a window rule's match block apply?
-pub fn rule_matches(rule: &WindowRule, app_id: &str, title: &str, sandbox: Option<&str>) -> bool {
-    let m = &rule.matches;
-    let glob = |pat: &Option<String>, value: &str| {
+pub fn rule_matches(rule: &WindowRule, window: WindowFacts) -> bool {
+    // No `..`: a match field nothing reads would make its rules apply to every window.
+    let WindowMatch {
+        app_id,
+        title,
+        sandbox_engine,
+        tag,
+        is_x11,
+    } = &rule.matches;
+    let glob = |pat: &Option<String>, value: Option<&str>| {
         pat.as_ref()
-            .is_none_or(|p| glob::Pattern::new(p).is_ok_and(|g| g.matches(value)))
+            .is_none_or(|p| value.is_some_and(|value| glob::Pattern::new(p).is_ok_and(|g| g.matches(value))))
     };
-    glob(&m.app_id, app_id)
-        && glob(&m.title, title)
-        && m.sandbox_engine
-            .as_ref()
-            .is_none_or(|s| sandbox == Some(s.as_str()))
+    glob(app_id, Some(window.app_id))
+        && glob(title, Some(window.title))
+        && glob(sandbox_engine, window.sandbox_engine)
+        && glob(tag, window.tag)
+        && is_x11.is_none_or(|x11| x11 == window.is_x11)
 }
 
 /// Is this surface's client being torn down, with the surface still to come? Naming the surface
@@ -41,27 +59,38 @@ impl State {
         let app_id = window.app_id();
         let title = window.title();
         let sandbox = self.sandbox_engine_of(window);
+        let tag = window.tag();
+        let facts = WindowFacts {
+            app_id: &app_id,
+            title: &title,
+            sandbox_engine: sandbox.as_deref(),
+            tag: tag.as_deref(),
+            is_x11: self.is_x11(window),
+        };
         let mut resolved = ResolvedRules::default();
         let mut initial_props: Vec<WindowRule> = Vec::new();
         for (i, rule) in self.hecate.config.window_rules.iter().enumerate() {
-            if !rule_matches(rule, &app_id, &title, sandbox.as_deref()) {
+            if !rule_matches(rule, facts) {
                 continue;
             }
             resolved.matched.push(i);
-            if let Some(b) = &rule.border {
+            if let Some(border) = rule.border.clone() {
+                // No `..`: a property left out here would be a rule that does nothing.
+                let BorderOverride {
+                    width,
+                    style,
+                    radius,
+                    color,
+                    clip_content,
+                    label,
+                } = border;
                 let merged = resolved.border.get_or_insert_with(Default::default);
-                if b.width.is_some() {
-                    merged.width = b.width;
-                }
-                if b.radius.is_some() {
-                    merged.radius = b.radius;
-                }
-                if b.color.is_some() {
-                    merged.color = b.color;
-                }
-                if b.clip_content.is_some() {
-                    merged.clip_content = b.clip_content;
-                }
+                merged.width = width.or(merged.width);
+                merged.style = style.or(merged.style);
+                merged.radius = radius.or(merged.radius);
+                merged.color = color.or(merged.color);
+                merged.clip_content = clip_content.or(merged.clip_content);
+                merged.label = label.or(merged.label);
             }
             if let Some(v) = rule.decorations {
                 resolved.decorations = Some(v);
@@ -115,6 +144,15 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
+    }
+
+    /// An X11 window: its Wayland client is the xwayland-satellite hecate started.
+    pub fn is_x11(&self, window: &Window) -> bool {
+        window
+            .toplevel()
+            .and_then(|t| t.wl_surface().client())
+            .and_then(|c| c.get_credentials(&self.hecate.display_handle).ok())
+            .is_some_and(|c| self.hecate.satellite_pids.contains(c.pid))
     }
 
     fn sandbox_engine_of(&self, window: &Window) -> Option<String> {
@@ -1002,7 +1040,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::WindowMatch;
 
     fn rule(app_id: Option<&str>, title: Option<&str>) -> WindowRule {
         WindowRule {
@@ -1015,33 +1052,82 @@ mod tests {
         }
     }
 
+    fn facts<'a>(app_id: &'a str, title: &'a str) -> WindowFacts<'a> {
+        WindowFacts {
+            app_id,
+            title,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn matching() {
-        assert!(rule(Some("steam_app_*"), None).matches.app_id.is_some());
-        assert!(rule_matches(
-            &rule(Some("steam_app_*"), None),
-            "steam_app_1234",
-            "x",
-            None
-        ));
+        let steam = rule(Some("steam_app_*"), None);
+        assert!(rule_matches(&steam, facts("steam_app_1234", "x")));
+        assert!(!rule_matches(&steam, facts("steam", "x")));
+        let pip = rule(Some("zen-beta"), Some("Picture-in-Picture"));
+        assert!(rule_matches(&pip, facts("zen-beta", "Picture-in-Picture")));
+        assert!(!rule_matches(&pip, facts("zen-beta", "Mail")));
+        assert!(rule_matches(&rule(None, None), facts("anything", "")));
+    }
+
+    #[test]
+    fn matching_on_what_only_some_windows_have() {
+        let with = |matches: WindowMatch| WindowRule {
+            matches,
+            ..Default::default()
+        };
+        let plain = facts("app", "");
+
+        let tag = with(WindowMatch {
+            tag: Some("over*".into()),
+            ..Default::default()
+        });
+        assert!(!rule_matches(&tag, plain));
         assert!(!rule_matches(
-            &rule(Some("steam_app_*"), None),
-            "steam",
-            "x",
-            None
+            &tag,
+            WindowFacts {
+                tag: Some("main"),
+                ..plain
+            }
         ));
         assert!(rule_matches(
-            &rule(Some("zen-beta"), Some("Picture-in-Picture")),
-            "zen-beta",
-            "Picture-in-Picture",
-            None
+            &tag,
+            WindowFacts {
+                tag: Some("overlay"),
+                ..plain
+            }
         ));
-        assert!(!rule_matches(
-            &rule(Some("zen-beta"), Some("Picture-in-Picture")),
-            "zen-beta",
-            "Mail",
-            None
+
+        let any_flatpak = with(WindowMatch {
+            sandbox_engine: Some("org.flatpak".into()),
+            ..Default::default()
+        });
+        assert!(!rule_matches(&any_flatpak, plain));
+        assert!(rule_matches(
+            &any_flatpak,
+            WindowFacts {
+                sandbox_engine: Some("org.flatpak"),
+                ..plain
+            }
         ));
-        assert!(rule_matches(&rule(None, None), "anything", "", None));
+
+        for x11 in [true, false] {
+            let r = with(WindowMatch {
+                is_x11: Some(x11),
+                ..Default::default()
+            });
+            assert_eq!(rule_matches(&r, plain), !x11);
+            assert_eq!(
+                rule_matches(
+                    &r,
+                    WindowFacts {
+                        is_x11: true,
+                        ..plain
+                    }
+                ),
+                x11
+            );
+        }
     }
 }

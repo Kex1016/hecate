@@ -139,7 +139,6 @@ fn big_pictures_are_scaled_to_1568() {
 /// message that reached the process holds only what was sent.
 #[test]
 fn a_question_goes_through_a_stand_in_claude() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use crate::services::hub::Handle;
@@ -150,15 +149,13 @@ fn a_question_goes_through_a_stand_in_claude() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("claude");
     let log = dir.path().join("log");
-    std::fs::write(
+    crate::services::testing::write_script(
         &bin,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\ncat >> {log}\nprintf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess\",\"model\":\"fake\"}}'\nprintf '%s\\n' '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"Run:\\n\\n```sh\\nls\\n```\"}}}}}}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"x\"}}'\n",
             log = log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     // SAFETY: held under ENV_LOCK with the other test that sets variables; read when the
     // service starts. XDG_STATE_HOME is left alone (other tests' bus setup owns it).
     unsafe {
