@@ -295,7 +295,7 @@ async fn load(conn: &Connection) -> zbus::Result<Cache> {
 async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
-    let mut changes = dbus::properties_changed(&conn, ROOT).await?;
+    let mut changes = dbus::properties_changed(&conn, ROOT, DEST).await?;
     let settings_new = dbus::signals(&conn, SETTINGS, iface::SETTINGS, "NewConnection").await?;
     let settings_gone = dbus::signals(&conn, SETTINGS, iface::SETTINGS, "ConnectionRemoved").await?;
     let settings_updated = dbus::signals(&conn, SETTINGS, iface::CONNECTION, "Updated").await?;
