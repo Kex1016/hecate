@@ -738,7 +738,7 @@ impl App {
     }
 
     /// The watcher: a folder changed.
-    pub fn on_changed(&mut self, dir: PathBuf, rows: Vec<(OsString, Option<Row>)>) {
+    pub fn on_changed(&mut self, dir: PathBuf, mut rows: Vec<(OsString, Option<Row>)>) {
         let loc = Loc::Local(dir.clone());
         if let Some(f) = self.folders.get_mut(&loc) {
             // a folder that appeared (made, moved or extracted here) gets its item count too
@@ -753,10 +753,11 @@ impl App {
             if !f.caps.remote {
                 count_items(&loc, &dir, fresh);
             }
-            f.apply(rows);
-            if let Some(st) = self.git.get(&dir).cloned() {
-                self.apply_git(&dir, &st);
+            let git = self.git.get(&dir);
+            for r in rows.iter_mut().filter_map(|(_, r)| r.as_mut()) {
+                r.git = git.and_then(|st| st.flags(&dir.join(r.name())).badge());
             }
+            f.apply(rows);
             self.count_in_parent(&loc);
         }
     }

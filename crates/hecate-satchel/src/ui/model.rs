@@ -4,6 +4,7 @@
 //! Rows are made on the listing's thread ([`Row::new`]: the type by name, the icon and the
 //! sort key), so the UI thread only merges batches and sorts by keys it already has.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::time::SystemTime;
@@ -68,6 +69,15 @@ impl Row {
         &self.entry.name
     }
 
+    /// Takes a newer look at the same name, keeping what is counted apart from the listing.
+    fn refresh(&mut self, new: Row) {
+        *self = Row {
+            items: self.items,
+            git: self.git,
+            ..new
+        };
+    }
+
     /// The text a linemode puts on the right.
     pub fn linemode(&self, mode: Linemode) -> String {
         let e = &self.entry;
@@ -107,6 +117,47 @@ impl Row {
     }
 }
 
+/// The view's order of two rows of one folder; equal only for the same name.
+fn compare(v: &ViewSettings, a: &Row, b: &Row) -> Ordering {
+    let group = |r: &Row| u8::from(!(v.sort_dir_first && r.is_dir()));
+    let primary = match v.sort_by {
+        SortBy::Natural => a.nat.cmp(&b.nat),
+        SortBy::Alphabetical => a.plain.cmp(&b.plain),
+        SortBy::Size => {
+            let s = |r: &Row| {
+                if r.is_dir() {
+                    r.items.unwrap_or(0) as u64
+                } else {
+                    r.entry.size
+                }
+            };
+            s(a).cmp(&s(b))
+        }
+        SortBy::Mtime => a.entry.mtime.cmp(&b.entry.mtime),
+        SortBy::Btime => a.entry.btime.cmp(&b.entry.btime),
+        SortBy::Extension => {
+            let x = |r: &Row| {
+                r.entry
+                    .extension()
+                    .map(|e| natural_key(e, true))
+                    .unwrap_or_default()
+            };
+            x(a).cmp(&x(b))
+        }
+        SortBy::Mime => a.mime.cmp(&b.mime),
+    };
+    let primary = if v.sort_reverse {
+        primary.reverse()
+    } else {
+        primary
+    };
+    group(a)
+        .cmp(&group(b))
+        .then(primary)
+        .then_with(|| a.nat.cmp(&b.nat))
+        .then_with(|| a.entry.name.cmp(&b.entry.name))
+}
+
 /// How far a listing got.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listing {
@@ -143,8 +194,11 @@ pub struct Folder {
     /// The file chooser's filter.
     pub pick: Option<Pick>,
     by_name: HashMap<OsString, u32>,
-    /// Watcher changes that came in during a reload, played again over the new listing: it may
-    /// have read the folder before they happened.
+    /// `rows` are in the view's order and `by_name` and `order` match them. False only while a
+    /// big folder's batches come in.
+    sorted: bool,
+    /// Watcher changes that came in during a listing, played over it at its end: it may have
+    /// read the folder before they happened.
     replay: Vec<(OsString, Option<Row>)>,
 }
 
@@ -164,6 +218,7 @@ impl Folder {
             repo: None,
             pick: None,
             by_name: HashMap::new(),
+            sorted: true,
             replay: Vec::new(),
         }
     }
@@ -178,6 +233,7 @@ impl Folder {
             Some(rows) => rows.extend(batch),
             None => {
                 self.rows.extend(batch);
+                self.sorted = false;
                 // Sorting a growing folder on every batch costs O(n log n) each time; past a
                 // few thousand rows it waits for the end.
                 if self.rows.len() <= 4096 || self.listing != Listing::Loading {
@@ -205,8 +261,9 @@ impl Folder {
                     r.git = *git;
                 }
             }
-            let replay = std::mem::take(&mut self.replay);
-            self.change(replay);
+            self.play();
+        } else if !self.sorted {
+            self.play();
         }
         self.replay.clear();
         self.listing = match result {
@@ -224,29 +281,109 @@ impl Folder {
 
     /// Changes from the watcher: names that now exist (with their entries) or are gone.
     pub fn apply(&mut self, changes: Vec<(OsString, Option<Row>)>) {
+        if !self.sorted {
+            // still coming in: its end sorts everything once
+            self.replay.extend(changes);
+            return;
+        }
         if self.incoming.is_some() {
             self.replay.extend(changes.iter().cloned());
         }
-        self.change(changes);
-        self.resort();
+        self.merge(changes);
     }
 
-    fn change(&mut self, changes: Vec<(OsString, Option<Row>)>) {
-        for (name, row) in changes {
-            let at = self.rows.iter().position(|r| r.entry.name == name);
+    /// Plays the changes kept during a listing over its unsorted rows.
+    fn play(&mut self) {
+        // the last word on each name
+        let mut last: HashMap<OsString, Option<Row>> = std::mem::take(&mut self.replay).into_iter().collect();
+        if last.is_empty() {
+            return;
+        }
+        self.rows.retain_mut(|r| match last.remove(&r.entry.name) {
+            None => true,
+            Some(None) => false,
+            Some(Some(new)) => {
+                r.refresh(new);
+                true
+            }
+        });
+        self.rows.extend(last.into_values().flatten());
+    }
+
+    /// Puts changes into the sorted rows where they belong. A busy folder sends a batch twenty
+    /// times a second, so this costs a search per change and one pass over the rows behind the
+    /// first of them, never a sort of the folder.
+    fn merge(&mut self, changes: Vec<(OsString, Option<Row>)>) {
+        let last: HashMap<OsString, Option<Row>> = changes.into_iter().collect();
+        let mut gone: Vec<usize> = Vec::new();
+        let mut new: Vec<Row> = Vec::new();
+        let mut in_place = false;
+        for (name, row) in last {
+            let at = self.by_name.get(&name).map(|i| *i as usize);
             match (at, row) {
-                (Some(i), Some(mut row)) => {
-                    row.items = self.rows[i].items;
-                    row.git = self.rows[i].git;
-                    self.rows[i] = row;
+                (Some(i), Some(row)) => {
+                    let mut next = self.rows[i].clone();
+                    next.refresh(row);
+                    if compare(&self.view, &self.rows[i], &next).is_eq() {
+                        self.rows[i] = next;
+                        in_place = true;
+                    } else {
+                        gone.push(i);
+                        new.push(next);
+                    }
                 }
                 (Some(i), None) => {
-                    self.rows.swap_remove(i);
+                    gone.push(i);
+                    self.by_name.remove(&name);
                 }
-                (None, Some(row)) => self.rows.push(row),
+                (None, Some(row)) => new.push(row),
                 (None, None) => {}
             }
         }
+        if gone.is_empty() && new.is_empty() {
+            if in_place && self.pick.is_some() {
+                self.refilter();
+            }
+            return;
+        }
+        gone.sort_unstable();
+        new.sort_by(|a, b| compare(&self.view, a, b));
+        let place = |r: &Row| {
+            self.rows
+                .partition_point(|old| compare(&self.view, old, r).is_lt())
+        };
+        let new: Vec<(usize, Row)> = new.into_iter().map(|r| (place(&r), r)).collect();
+        let first = gone
+            .first()
+            .copied()
+            .into_iter()
+            .chain(new.first().map(|(i, _)| *i))
+            .min()
+            .unwrap_or(0);
+
+        let tail = self.rows.split_off(first);
+        self.rows.reserve(tail.len() + new.len());
+        let mut gone = gone.into_iter().peekable();
+        let mut new = new.into_iter().peekable();
+        for (i, r) in (first..).zip(tail) {
+            while let Some((_, n)) = new.next_if(|(at, _)| *at <= i) {
+                self.rows.push(n);
+            }
+            if gone.next_if_eq(&i).is_none() {
+                self.rows.push(r);
+            }
+        }
+        self.rows.extend(new.map(|(_, r)| r));
+        for (i, r) in self.rows.iter().enumerate().skip(first) {
+            match self.by_name.get_mut(&r.entry.name) {
+                Some(at) => *at = i as u32,
+                None => {
+                    self.by_name.insert(r.entry.name.clone(), i as u32);
+                }
+            }
+        }
+        // a pick may have changed its mind about a row before `first`
+        self.refilter_from(if in_place && self.pick.is_some() { 0 } else { first });
     }
 
     pub fn set_view(&mut self, view: ViewSettings) {
@@ -264,47 +401,8 @@ impl Folder {
     /// Sorts `rows` by the view settings and rebuilds the display order.
     pub fn resort(&mut self) {
         let v = &self.view;
-        let dirs_first = v.sort_dir_first;
-        let by = v.sort_by;
-        self.rows.sort_by(|a, b| {
-            let group = |r: &Row| u8::from(!(dirs_first && r.is_dir()));
-            let primary = match by {
-                SortBy::Natural => a.nat.cmp(&b.nat),
-                SortBy::Alphabetical => a.plain.cmp(&b.plain),
-                SortBy::Size => {
-                    let s = |r: &Row| {
-                        if r.is_dir() {
-                            r.items.unwrap_or(0) as u64
-                        } else {
-                            r.entry.size
-                        }
-                    };
-                    s(a).cmp(&s(b))
-                }
-                SortBy::Mtime => a.entry.mtime.cmp(&b.entry.mtime),
-                SortBy::Btime => a.entry.btime.cmp(&b.entry.btime),
-                SortBy::Extension => {
-                    let x = |r: &Row| {
-                        r.entry
-                            .extension()
-                            .map(|e| natural_key(e, true))
-                            .unwrap_or_default()
-                    };
-                    x(a).cmp(&x(b))
-                }
-                SortBy::Mime => a.mime.cmp(&b.mime),
-            };
-            let primary = if v.sort_reverse {
-                primary.reverse()
-            } else {
-                primary
-            };
-            group(a)
-                .cmp(&group(b))
-                .then(primary)
-                .then_with(|| a.nat.cmp(&b.nat))
-                .then_with(|| a.entry.name.cmp(&b.entry.name))
-        });
+        self.rows.sort_by(|a, b| compare(v, a, b));
+        self.sorted = true;
         self.by_name = self
             .rows
             .iter()
@@ -321,18 +419,26 @@ impl Folder {
     }
 
     fn refilter(&mut self) {
+        self.refilter_from(0);
+    }
+
+    /// Rebuilds the display order from row `first` on.
+    fn refilter_from(&mut self, first: usize) {
         let hidden = self.view.show_hidden;
         let filter = self.filter.as_ref();
         let pick = self.pick.as_ref();
-        self.order = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| hidden || !r.entry.is_hidden())
-            .filter(|(_, r)| filter.is_none_or(|f| f.is_match(&r.entry.name)))
-            .filter(|(_, r)| r.is_dir() || pick.is_none_or(|p| p(r)))
-            .map(|(i, _)| i as u32)
-            .collect();
+        let keep = self.order.partition_point(|&j| (j as usize) < first);
+        self.order.truncate(keep);
+        self.order.extend(
+            self.rows
+                .iter()
+                .enumerate()
+                .skip(first)
+                .filter(|(_, r)| hidden || !r.entry.is_hidden())
+                .filter(|(_, r)| filter.is_none_or(|f| f.is_match(&r.entry.name)))
+                .filter(|(_, r)| r.is_dir() || pick.is_none_or(|p| p(r)))
+                .map(|(i, _)| i as u32),
+        );
     }
 
     /// The row shown at display index `i`.
@@ -361,7 +467,8 @@ impl Folder {
     /// Where a name is in the display order.
     pub fn index_of(&self, name: &OsString) -> Option<usize> {
         let raw = *self.by_name.get(name)?;
-        self.order.iter().position(|&j| j == raw)
+        // the display order goes through `rows` front to back, leaving some out
+        self.order.binary_search(&raw).ok()
     }
 
     pub fn loc_of(&self, i: usize) -> Option<Loc> {
@@ -525,5 +632,157 @@ mod tests {
         assert_eq!(names(&f), ["old"]);
         f.done(Ok(()));
         assert_eq!(names(&f), ["new"]);
+    }
+
+    fn local() -> Folder {
+        let caps = Caps {
+            writable: true,
+            watch: WatchMode::Notify,
+            remote: false,
+        };
+        Folder::new(Loc::local("/x"), view(), caps)
+    }
+
+    /// A small generator, so a failing round can be run again.
+    struct Dice(u64);
+    impl Dice {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    #[test]
+    fn merged_changes_end_where_a_full_sort_puts_them() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let (file, dir) = (entry("f", false, 1), entry("d", true, 0));
+        let mut dice = Dice(0x5a7c_4e11);
+        let make = |dice: &mut Dice, n: u64| {
+            let is_dir = n.is_multiple_of(5);
+            let mut e = if is_dir { dir.clone() } else { file.clone() };
+            let hidden = if n.is_multiple_of(7) { "." } else { "" };
+            let ext = ["txt", "png", "rs"][(n % 3) as usize];
+            e.name = format!("{hidden}n{n}.{ext}").into();
+            if !is_dir {
+                e.size = dice.below(50);
+            }
+            (e.name.clone(), Row::new(e, &mimes))
+        };
+        for (round, by) in [
+            SortBy::Natural,
+            SortBy::Alphabetical,
+            SortBy::Size,
+            SortBy::Mtime,
+            SortBy::Extension,
+            SortBy::Mime,
+        ]
+        .into_iter()
+        .cycle()
+        .take(60)
+        .enumerate()
+        {
+            let mut f = local();
+            f.view.sort_by = by;
+            f.view.sort_reverse = round % 2 == 1;
+            f.view.sort_dir_first = round % 3 != 0;
+            f.view.show_hidden = round % 4 == 0;
+            if round % 5 == 0 {
+                f.set_filter(Some(NameFilter::new("1", true, false)));
+            }
+            f.push((0..60).map(|n| make(&mut dice, n).1).collect());
+            f.done(Ok(()));
+            for _ in 0..8 {
+                let changes = (0..dice.below(12))
+                    .map(|_| {
+                        let n = dice.below(90);
+                        let (name, row) = make(&mut dice, n);
+                        (name, (dice.below(3) > 0).then_some(row))
+                    })
+                    .collect();
+                f.apply(changes);
+                let merged: Vec<_> = f.rows.iter().map(|r| r.name().clone()).collect();
+                let order = f.order.clone();
+                for (i, r) in f.rows.iter().enumerate() {
+                    assert_eq!(f.by_name[r.name()], i as u32);
+                }
+                assert_eq!(f.by_name.len(), f.rows.len());
+                f.resort();
+                let sorted: Vec<_> = f.rows.iter().map(|r| r.name().clone()).collect();
+                assert_eq!(merged, sorted, "round {round}, {by:?}");
+                assert_eq!(order, f.order, "round {round}, {by:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_file_keeps_its_count_and_badge() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let row = |n: &str, dir, size| Row::new(entry(n, dir, size), &mimes);
+        let mut f = local();
+        f.push(vec![row("d", true, 0), row("a", false, 1)]);
+        f.done(Ok(()));
+        f.row_mut_by_name(&"d".into()).unwrap().items = Some(4);
+        f.row_mut_by_name(&"a".into()).unwrap().git = Some('M');
+        f.apply(vec![
+            ("a".into(), None),
+            ("d".into(), Some(row("d", true, 0))),
+            ("a".into(), Some(row("a", false, 9))),
+        ]);
+        assert_eq!(f.row_by_name(&"d".into()).unwrap().items, Some(4));
+        let a = f.row_by_name(&"a".into()).unwrap();
+        assert_eq!((a.git, a.entry.size), (Some('M'), 9));
+    }
+
+    #[test]
+    fn changes_while_a_big_folder_comes_in_wait_for_its_end() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let e = entry("x", false, 1);
+        let row = |n: usize| {
+            let mut e = e.clone();
+            e.name = format!("{n:05}").into();
+            Row::new(e, &mimes)
+        };
+        let mut f = local();
+        f.push((0..5000).map(row).collect());
+        let shown = f.len();
+        f.apply(vec![("00007".into(), None), ("05000".into(), Some(row(5000)))]);
+        assert_eq!(f.len(), shown, "nothing moves until it is in");
+        f.done(Ok(()));
+        assert_eq!(f.len(), 5000);
+        assert_eq!(f.index_of(&"00007".into()), None);
+        assert_eq!(f.index_of(&"05000".into()), Some(4999));
+    }
+
+    /// `cargo test --release -p hecate-satchel churn -- --ignored --nocapture`: a batch of the
+    /// watcher in a folder of 100,000 files has to fit between two frames.
+    #[test]
+    #[ignore = "a timing, for a release build"]
+    fn churn_in_a_big_folder() {
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let e = entry("x", false, 1);
+        let row = |n: usize| {
+            let mut e = e.clone();
+            e.name = format!("file-{n}.txt").into();
+            (e.name.clone(), Row::new(e, &mimes))
+        };
+        let mut f = local();
+        f.push((0..100_000).map(|n| row(n * 2).1).collect());
+        f.done(Ok(()));
+        let mut worst = std::time::Duration::ZERO;
+        let start = std::time::Instant::now();
+        for batch in 0..100 {
+            // as they come: names all over the folder
+            let changes = (0..50)
+                .map(|i| row((batch * 50 + i) * 39 % 200_000 | 1))
+                .map(|(n, r)| (n, Some(r)))
+                .collect();
+            let t = std::time::Instant::now();
+            f.apply(changes);
+            worst = worst.max(t.elapsed());
+        }
+        println!("100 batches of 50: {:?}, the slowest {worst:?}", start.elapsed());
+        assert!(worst < std::time::Duration::from_millis(50), "{worst:?}");
     }
 }
