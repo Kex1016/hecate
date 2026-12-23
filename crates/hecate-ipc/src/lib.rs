@@ -680,6 +680,9 @@ impl<'de> Deserialize<'de> for BorderTint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowDetails {
     pub window: Window,
+    /// The tag the app gave the window (xdg-toplevel-tag), for window rules.
+    #[serde(default)]
+    pub tag: Option<String>,
     pub sandbox_engine: Option<String>,
     pub sandbox_app_id: Option<String>,
     pub decoration: String,

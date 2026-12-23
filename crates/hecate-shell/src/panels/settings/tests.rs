@@ -1,12 +1,15 @@
 //! Tests of the settings panel: that the pages are the old QML app's (names and keys, frozen), that every key
 //! exists, and that what the panel writes lands in the same files as before.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use iced::keyboard::{self, Key, key::Named};
 use serde_json::{Value, json};
 
+use super::items::Control;
+use super::slot::Slot;
 use super::*;
 use crate::config::Config;
 use crate::core::panel::{Ctx, Panel};
@@ -46,37 +49,584 @@ fn src_key(r: &model::Row) -> Option<&'static str> {
     }
 }
 
+/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone.
+/// (page, name, key), as in the fixture.
+const DROPPED: &[(&str, &str, &str)] = &[
+    ("Bar", "hide when not in use", "bar.autoHide.enable"),
+    (
+        "Bar",
+        "show while holding super",
+        "bar.autoHide.showWhenPressingSuper.enable",
+    ),
+    ("Desktop", "corner", "background.clock.corner"),
+    ("Desktop", "sounds", "notifications.sounds"),
+    ("Desktop", "style", "background.clock.style"),
+    ("General", "battery sounds", "sounds.battery"),
+    ("LoginScreen", "status line", "greeter.showStatusText"),
+    ("LoginScreen", "status text", "greeter.statusText"),
+    ("Panels", "sloppy matching", "search.sloppy"),
+    (
+        "Services",
+        "stop other notification daemons",
+        "conflictKiller.autoKillNotificationDaemons",
+    ),
+    ("Services", "stop other trays", "conflictKiller.autoKillTrays"),
+    ("Services", "use my location", "bar.weather.enableGPS"),
+];
+
+/// Every QML row is still on its page, but for the dropped ones. A page may have more rows.
 #[test]
-fn pages_match_the_qml_names_and_keys() {
+fn pages_keep_the_qml_names_and_keys() {
+    let mut dropped = 0;
     for page in model::PAGES {
         if !matches!(page.body, model::Body::Columns(_)) {
             continue;
         }
+        let stem = file_of(page.id);
         let ours: BTreeSet<(String, String)> = model::rows_of(page)
             .into_iter()
             .filter_map(|(_, r)| src_key(&r).map(|k| (r.name.to_owned(), k.to_owned())))
             .collect();
-        let theirs = qml_rows(&file_of(page.id));
-        let missing: Vec<_> = theirs.difference(&ours).collect();
-        let extra: Vec<_> = ours.difference(&theirs).collect();
+        let gone: BTreeSet<(String, String)> = DROPPED
+            .iter()
+            .filter(|(s, ..)| *s == stem)
+            .map(|(_, n, k)| ((*n).to_owned(), (*k).to_owned()))
+            .collect();
+        let theirs = qml_rows(&stem);
         assert!(
-            missing.is_empty() && extra.is_empty(),
-            "page {}: missing from the port {missing:?}, not in the QML {extra:?}",
+            gone.is_subset(&theirs),
+            "page {}: DROPPED lists a row the QML never had",
             page.id
         );
+        assert!(
+            gone.is_disjoint(&ours),
+            "page {}: a dropped row is back, take it off DROPPED",
+            page.id
+        );
+        let missing: Vec<_> = theirs.difference(&ours).filter(|r| !gone.contains(*r)).collect();
+        assert!(
+            missing.is_empty(),
+            "page {}: missing from the port {missing:?}",
+            page.id
+        );
+        dropped += gone.len();
+    }
+    assert_eq!(dropped, DROPPED.len(), "a DROPPED row names no page");
+}
+
+fn defaults() -> Value {
+    serde_json::to_value(Config::default()).unwrap()
+}
+
+/// What a row's control can show of a value.
+fn fits(kind: model::Kind, v: &Value) -> Result<(), String> {
+    use model::{Kind, Values};
+    let ok = match kind {
+        Kind::Toggle { .. } => v.is_boolean(),
+        Kind::Choice { values, labels } => {
+            if values.len() != labels.len() {
+                return Err(format!("{} values, {} labels", values.len(), labels.len()));
+            }
+            match values {
+                Values::Str(all) => v.as_str().is_some_and(|s| all.contains(&s)),
+                Values::Bool => v.is_boolean(),
+            }
+        }
+        Kind::Number(n) => v.as_f64().is_some_and(|f| {
+            let shown = f / n.divisor;
+            (n.from..=n.to).contains(&shown)
+        }),
+        Kind::Text { .. } => v.is_string(),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{v} does not fit {kind:?}"))
     }
 }
 
+/// Types, ranges and choices: what a row shows when nothing was set is something it can set.
 #[test]
-fn every_config_key_has_a_default() {
-    let defaults = serde_json::to_value(Config::default()).unwrap();
+fn every_row_can_show_its_default() {
+    use model::{Src, When};
+    let defaults = defaults();
+    let mut wrong = Vec::new();
+    for page in model::PAGES {
+        for (_, r) in model::rows_of(page) {
+            let shown = match r.src {
+                Src::Config(k) => hecate::lookup(&defaults, k).cloned(),
+                Src::Hecate(_, fb) => Some(fb.value()),
+                Src::Own => None,
+            };
+            if let Some(v) = shown
+                && let Err(e) = fits(r.kind, &v)
+            {
+                wrong.push(format!("{} / {}: {e}", page.id, r.name));
+            }
+            for w in r.when {
+                let ok = match *w {
+                    When::On(k) | When::Off(k) => hecate::lookup(&defaults, k).is_some_and(Value::is_boolean),
+                    When::Is(k, _) | When::Not(k, _) => {
+                        hecate::lookup(&defaults, k).is_some_and(Value::is_string)
+                    }
+                    When::Cakeos | When::AppleId => true,
+                };
+                if !ok {
+                    wrong.push(format!("{} / {}: {w:?} names no such key", page.id, r.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The keys no row literal holds: those built at run time (the gamepad and recording pages),
+/// and those a page writes by itself (aliases, the widgets' monitor, the calendar for events).
+#[test]
+fn every_key_a_page_writes_has_a_default() {
+    let defaults = defaults();
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    let mut built = 0;
+    for page in model::PAGES {
+        for s in items::walk(&p.columns_of(page)) {
+            if let items::Op::Cfg(k) = &s.op {
+                assert!(
+                    hecate::lookup(&defaults, k).is_some(),
+                    "{} / {}: no default for {k}",
+                    page.id,
+                    s.name
+                );
+                built += 1;
+            }
+        }
+    }
+    assert!(built > 50, "the pages were built: {built}");
+    let sections = defaults.as_object().unwrap();
+    for (file, text) in sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/panels/settings")) {
+        for literal in text.split('"').skip(1).step_by(2) {
+            let mut parts = literal.split('.');
+            let head = parts.next().unwrap_or_default();
+            let rest: Vec<_> = parts.collect();
+            let is_key = !rest.is_empty()
+                && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
+                && sections.contains_key(head)
+                // `calendars.toml` and `keyboard.rs` are files
+                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
+            if is_key {
+                assert!(
+                    hecate::lookup(&defaults, literal).is_some(),
+                    "{file}: no default for {literal}"
+                );
+            }
+        }
+    }
+}
+
+/// The Rust files under `dir` but for tests, each without its comments and test modules.
+fn sources(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "testing" && name != "tests" {
+                out.extend(sources(&path));
+            }
+        } else if name.ends_with(".rs") && name != "tests.rs" {
+            let text = std::fs::read_to_string(&path).unwrap();
+            out.push((path.display().to_string(), code_of(&text)));
+        }
+    }
+    out
+}
+
+fn code_of(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        // `#[cfg(test)] mod x {` up to its closing brace; a `mod tests;` is another file
+        if line == "#[cfg(test)]"
+            && lines
+                .peek()
+                .is_some_and(|l| l.starts_with("mod ") && l.ends_with('{'))
+        {
+            for line in lines.by_ref() {
+                if line == "}" {
+                    break;
+                }
+            }
+        } else if !line.trim_start().starts_with("//") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The name of a config field in Rust: `enableGPS` is `enable_gps`.
+fn snake(word: &str) -> String {
+    let mut out = String::new();
+    let mut lower = false;
+    for c in word.chars() {
+        if c.is_ascii_uppercase() && lower {
+            out.push('_');
+        }
+        lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// Whether `code` reads `key` by name: as the literal, or as `parent.field`, where the parent
+/// is the section of that name or a local called after it.
+fn reads(code: &str, key: &str) -> bool {
+    let parts: Vec<String> = key.split('.').map(snake).collect();
+    let (field, path) = parts.split_last().unwrap();
+    let needle = format!("{}.{field}", path.last().unwrap());
+    code.contains(&format!("\"{key}\"")) || has(code, &needle)
+}
+
+/// `needle` in `code` as whole names: not the tail or the start of a longer one.
+fn has(code: &str, needle: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices(needle).any(|(i, _)| {
+        (!needle.starts_with(word) || !code[..i].ends_with(word))
+            && !code[i + needle.len()..].starts_with(word)
+    })
+}
+
+/// Reads through a local name or a struct passed on: (key, file, the expression in it).
+const INDIRECT: &[(&str, &str, &str)] = &[
+    ("audio.protection.enable", "services/audio/model.rs", "c.enable"),
+    (
+        "audio.protection.maxAllowed",
+        "services/audio/model.rs",
+        "c.max_allowed",
+    ),
+    (
+        "background.widgets.screens",
+        "panels/widgets/state.rs",
+        "w.screens",
+    ),
+    (
+        "bar.resources.cpuWarningThreshold",
+        "panels/bar/mod.rs",
+        "warn.cpu_warning_threshold",
+    ),
+    (
+        "bar.resources.memoryWarningThreshold",
+        "panels/bar/mod.rs",
+        "warn.memory_warning_threshold",
+    ),
+    (
+        "bar.resources.swapWarningThreshold",
+        "panels/bar/mod.rs",
+        "warn.swap_warning_threshold",
+    ),
+    ("bar.weather.useUSCS", "panels/widgets/mod.rs", "w.use_uscs"),
+    (
+        "battery.automaticSuspend",
+        "services/upower.rs",
+        "c.automatic_suspend",
+    ),
+    ("battery.critical", "services/upower.rs", "c.critical"),
+    (
+        "regionSelector.targetRegions.windows",
+        "panels/region/mod.rs",
+        "cfg.windows",
+    ),
+    (
+        "screenRecord.clipsPath",
+        "services/recorder/options.rs",
+        "cfg.clips_path",
+    ),
+    ("screenRecord.codec", "services/recorder/options.rs", "cfg.codec"),
+    (
+        "screenRecord.container",
+        "services/recorder/options.rs",
+        "cfg.container",
+    ),
+    (
+        "screenRecord.frameRate",
+        "services/recorder/options.rs",
+        "cfg.frame_rate",
+    ),
+    (
+        "screenRecord.pointer",
+        "services/recorder/options.rs",
+        "cfg.pointer",
+    ),
+    (
+        "screenRecord.quality",
+        "services/recorder/options.rs",
+        "cfg.quality",
+    ),
+    (
+        "screenRecord.savePath",
+        "services/recorder/options.rs",
+        "cfg.save_path",
+    ),
+    ("tray.filterPassive", "services/tray/mod.rs", "c.filter_passive"),
+];
+
+/// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
+const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
+
+/// A row nothing reads does nothing. (The compositor's rows are read by the compositor.)
+#[test]
+fn every_rows_key_is_read_outside_the_config_and_the_settings() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let code: BTreeMap<String, String> = sources(&src)
+        .into_iter()
+        .map(|(file, text)| {
+            let file = Path::new(&file).strip_prefix(&src).unwrap().display().to_string();
+            // one line, with `a\n    .b` as `a.b`
+            (
+                file,
+                text.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace(" .", "."),
+            )
+        })
+        .filter(|(file, _)| !file.starts_with("config/") && !file.starts_with("panels/settings/"))
+        .collect();
+    let mut keys = BTreeSet::new();
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
     for page in model::PAGES {
         for (_, r) in model::rows_of(page) {
             if let model::Src::Config(k) = r.src {
-                let found = hecate::lookup(&defaults, k);
-                assert!(found.is_some(), "{} / {}: no default for {k}", page.id, r.name);
+                keys.insert(k.to_owned());
             }
         }
+        for s in items::walk(&p.columns_of(page)) {
+            if let items::Op::Cfg(k) = &s.op {
+                keys.insert(k.clone());
+            }
+        }
+    }
+    let unread: BTreeSet<&str> = keys
+        .iter()
+        .map(String::as_str)
+        .filter(|k| !code.values().any(|text| reads(text, k)))
+        .collect();
+    let indirect: BTreeSet<&str> = INDIRECT.iter().map(|(k, ..)| *k).collect();
+    for (key, file, expr) in INDIRECT {
+        assert!(
+            code.get(*file).is_some_and(|text| has(text, expr)),
+            "{key}: {file} no longer has `{expr}`"
+        );
+    }
+    let known: BTreeSet<&str> = READ_BY_GREETD.iter().copied().chain(indirect).collect();
+    let new: Vec<_> = unread.difference(&known).collect();
+    let stale: Vec<_> = known.difference(&unread).collect();
+    assert!(new.is_empty(), "rows nothing reads: {new:?}");
+    assert!(
+        stale.is_empty(),
+        "read by name now, or no row: take off the list: {stale:?}"
+    );
+}
+
+/// Stands in for the pages to come: the wiring a page of its own module gets is tested with it.
+#[derive(Default)]
+pub struct Probe {
+    log: Vec<String>,
+    on: bool,
+    draws: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ProbeMsg {
+    Click,
+    Tick,
+}
+
+pub const PROBE: model::Page = model::Page {
+    id: "probe",
+    group: model::Group::Shell,
+    keywords: "",
+    note: "",
+    body: model::Body::Slot(SlotId::Probe),
+    hidden: false,
+};
+
+impl Slot for Probe {
+    type Msg = ProbeMsg;
+
+    fn columns(&self, _settings: &Settings) -> Vec<items::Column> {
+        let row = |id: &str, ctl: Control| {
+            let op = items::Op::Slot(id.to_owned());
+            items::Entry::Setting(Box::new(items::Setting::new(format!("probe.{id}"), id, ctl, op)))
+        };
+        vec![vec![
+            row(
+                "toggle",
+                Control::Toggle {
+                    on: self.on,
+                    on_text: "on".into(),
+                    off_text: "off".into(),
+                },
+            ),
+            row(
+                "pick",
+                Control::Segments {
+                    labels: vec!["a".into(), "b".into()],
+                    selected: 0,
+                },
+            ),
+            row("spin", Control::Spin { text: "1".into() }),
+            row(
+                "buttons",
+                Control::Buttons {
+                    lead: None,
+                    buttons: vec![items::btn("go", haiiro_iced::Ink::Foam)],
+                },
+            ),
+            row(
+                "text",
+                Control::Text {
+                    value: String::new(),
+                    placeholder: String::new(),
+                    columns: 8,
+                    secret: false,
+                    clear: false,
+                },
+            ),
+        ]]
+    }
+
+    fn used(&mut self, _settings: &mut Settings, key: &str, what: Use, _ctx: &Ctx) -> Task<ProbeMsg> {
+        if let Use::Toggle(on) = what {
+            self.on = on;
+        }
+        self.log.push(format!("{key} {what:?}"));
+        Task::none()
+    }
+
+    fn update(&mut self, _settings: &mut Settings, msg: ProbeMsg, _ctx: &Ctx) -> Task<ProbeMsg> {
+        self.log.push(format!("{msg:?}"));
+        Task::none()
+    }
+
+    fn from_pointer(msg: &ProbeMsg) -> bool {
+        matches!(msg, ProbeMsg::Click)
+    }
+
+    fn draws(&self) -> bool {
+        self.draws
+    }
+
+    fn key(
+        &mut self,
+        _settings: &mut Settings,
+        key: &Key,
+        _mods: keyboard::Modifiers,
+        _captured: bool,
+        _ctx: &Ctx,
+    ) -> Keyed<ProbeMsg> {
+        match key {
+            Key::Named(Named::Escape) => Keyed::Back,
+            Key::Named(Named::Tab) => Keyed::Pass,
+            _ => {
+                self.log.push("key".into());
+                Keyed::Done(Task::none())
+            }
+        }
+    }
+
+    fn shown(&mut self, _settings: &mut Settings, _ctx: &Ctx) -> Task<ProbeMsg> {
+        self.log.push("shown".into());
+        Task::none()
+    }
+}
+
+/// A panel on the probe's page, as the rail would leave it.
+fn on_probe(ctx: &Ctx) -> Settings {
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, ctx);
+    p.home = false;
+    let _ = p.select(PROBE.id, ctx);
+    p
+}
+
+#[test]
+fn a_slot_pages_rows_reach_it() {
+    let ctx = ctx();
+    let mut p = on_probe(&ctx);
+    assert_eq!(p.current_page().id, PROBE.id);
+    let _ = p.enter_page(&ctx);
+    assert_eq!((p.zone, p.cursor.as_str()), (Zone::Page, "probe.toggle"));
+    let _ = p.toggle("probe.toggle", &ctx);
+    let _ = p.pick("probe.pick", 1, &ctx);
+    let _ = p.step("probe.spin", 0, -1, &ctx);
+    let _ = p.step("probe.spin", 1, 1, &ctx);
+    let _ = p.press("probe.buttons", 0, &ctx);
+    // Enter sends a slot's text once: leaving the row afterwards sends nothing
+    p.edit = Some(("probe.text".into(), "hello".into()));
+    let _ = p.update(Message::Commit("probe.text".into()), &ctx);
+    let _ = p.toggle("probe.toggle", &ctx);
+    let _ = p.update(Message::Action(items::Op::Slot("link".into())), &ctx);
+    let _ = p.update(Message::Slot(SlotMsg::Probe(ProbeMsg::Tick)), &ctx);
+    assert_eq!(
+        p.slots.probe.log,
+        [
+            "shown",
+            "toggle Toggle(true)",
+            "pick Pick(1)",
+            "spin Step(-1, 0)",
+            "spin Step(1, 1)",
+            "buttons Press(0)",
+            "text Text(\"hello\")",
+            "toggle Toggle(false)",
+            "link Press(0)",
+            "Tick",
+        ]
+    );
+    assert!(!p.slots.probe.on, "the state the page kept is still there");
+}
+
+#[test]
+fn a_page_that_draws_itself_gets_the_keys() {
+    let ctx = ctx();
+    let mut p = on_probe(&ctx);
+    p.slots.probe.draws = true;
+    p.slots.probe.log.clear();
+    let _ = p.enter_page(&ctx);
+    assert_eq!(p.zone, Zone::Page);
+    press(&mut p, Key::Named(Named::ArrowDown), &ctx);
+    assert_eq!(p.slots.probe.log, ["key"]);
+    press(&mut p, Key::Named(Named::Escape), &ctx);
+    assert_eq!(p.zone, Zone::Rail);
+    // the mouse on the page takes the keys back to it; its other messages don't
+    let _ = p.update(Message::Slot(SlotMsg::Probe(ProbeMsg::Tick)), &ctx);
+    assert_eq!(p.zone, Zone::Rail);
+    let _ = p.update(Message::Slot(SlotMsg::Probe(ProbeMsg::Click)), &ctx);
+    assert_eq!(p.zone, Zone::Page);
+}
+
+#[test]
+fn every_slot_has_one_page_and_an_unbuilt_page_is_nowhere() {
+    for id in SlotId::ALL.iter().filter(|id| **id != SlotId::Probe) {
+        let pages = model::PAGES
+            .iter()
+            .filter(|p| p.body == model::Body::Slot(*id))
+            .count();
+        // the mouse page is fixed rows until the pointer task takes its slot
+        let fixed = *id == SlotId::Pointer && pages == 0;
+        assert!(pages == 1 || fixed, "{id:?}: {pages} pages");
+    }
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    for page in model::PAGES.iter().filter(|p| p.hidden) {
+        assert!(model::page_by_id(page.id).is_none(), "{}", page.id);
+        assert!(model::pages(true).iter().all(|p| p.id != page.id), "{}", page.id);
+        let _ = p.open_page(page.id, &ctx);
+        assert_ne!(p.current_page().id, page.id);
     }
 }
 
@@ -205,6 +755,15 @@ fn keys_walk_the_rail_into_a_page_and_back() {
     let first = p.page.clone();
     press(&mut p, Key::Named(Named::ArrowDown), &ctx);
     assert_ne!(p.page, first);
+    // on to a page that starts with a switch: on a number or a text field ← is the row's own
+    for _ in 0..p.pages().len() {
+        let cols = p.columns();
+        let top = items::walk(&cols).into_iter().find(|s| s.focusable());
+        if top.is_some_and(|s| matches!(s.ctl, Control::Toggle { .. })) {
+            break;
+        }
+        press(&mut p, Key::Named(Named::ArrowDown), &ctx);
+    }
     press(&mut p, Key::Named(Named::ArrowRight), &ctx);
     assert_eq!(p.zone, Zone::Page);
     press(&mut p, Key::Named(Named::ArrowLeft), &ctx);

@@ -132,6 +132,22 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// Interface names of the globals only some hardware has.
+    pub fn hardware_globals(&self) -> impl Iterator<Item = &'static str> {
+        let (dmabuf, syncobj, lease) = match self {
+            Backend::Tty(t) => t.hardware_globals(),
+            Backend::Winit(_) => (true, false, false),
+            Backend::Headless(_) => (false, false, false),
+        };
+        [
+            (dmabuf, "zwp_linux_dmabuf_v1"),
+            (syncobj, "wp_linux_drm_syncobj_manager_v1"),
+            (lease, "wp_drm_lease_device_v1"),
+        ]
+        .into_iter()
+        .filter_map(|(offered, name)| offered.then_some(name))
+    }
+
     pub fn init(&mut self, hecate: &mut Hecate) {
         match self {
             Backend::Tty(b) => b.init(hecate),

@@ -52,6 +52,8 @@ pub enum Op {
     Shortcut(String, String),
     /// Settings › shortcuts: forget what a program was given.
     ShortcutForget(String),
+    /// A row of a page that lives in its own module, by its own key ([`super::slot`]).
+    Slot(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -603,6 +605,7 @@ impl Settings {
             Body::Calendars => self.calendar_columns(),
             Body::Gamepad => self.gamepad_columns(),
             Body::Shortcuts => self.shortcut_columns(),
+            Body::Slot(id) => self.slots.columns(id, self),
             // drawn by their own module
             Body::Ley(_) => Vec::new(),
         }
