@@ -70,7 +70,8 @@ pub fn cells(text: &str) -> usize {
 
 /// The width of `n` cells at a role's size, tracking included.
 pub fn width(role: Role, n: usize) -> f32 {
-    (role.ch() + role.tracking()) * n as f32
+    let ch = if role.caps() { role.ch().round() } else { role.ch() };
+    (ch + role.tracking()) * n as f32
 }
 
 /// One line (or paragraph) of text in a type role. Build it with [`text`], [`label`],
@@ -466,6 +467,8 @@ mod tests {
     fn widths_follow_the_grid() {
         assert_eq!(width(Role::Body, 10), 80.);
         assert_eq!(width(Role::Label, 4), 28.);
+        // the boards' badge: 11px with 0.06em, 6.16px a glyph
+        assert_eq!(width(Role::Badge, 4), 24.);
     }
 
     #[test]
