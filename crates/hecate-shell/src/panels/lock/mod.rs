@@ -749,7 +749,6 @@ impl Panel for Lock {
                 }
                 self.activate(ctx)
             }
-            // The greeter's chips; the lock has none.
             Message::KeyboardMoved => {
                 self.down.clear();
                 Task::none()
@@ -758,6 +757,7 @@ impl Panel for Lock {
                 self.down.release(&key);
                 Task::none()
             }
+            // The greeter's chips; the lock has none.
             Message::PickUser(_) | Message::PickSession(_) => Task::none(),
         }
     }
