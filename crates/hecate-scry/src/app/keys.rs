@@ -76,6 +76,7 @@ pub enum Command {
     Gallery,
     Slideshow,
     CopyPath,
+    Yank,
     Remove,
     OpenWith,
     Reveal,
@@ -150,6 +151,7 @@ impl Command {
             "slideshow" => Some(C::Slideshow),
             "remove" => Some(C::Remove),
             "reveal" => Some(C::Reveal),
+            "yank" => Some(C::Yank),
             "copy" => match a.arg(0) {
                 Some("path") | None => Some(C::CopyPath),
                 Some(other) => return Err(CommandError::Invalid(format!("copy {other}: scry copies paths"))),
@@ -435,6 +437,13 @@ mod tests {
             run("gallery", &["<Space>"]),
             [Command::Toggle, Command::Arrow(Arrow::By(1))]
         );
+        // The same keys as in Satchel's keymap.
+        for section in ["scry", "media", "gallery"] {
+            assert_eq!(run(section, &["y"]), [Command::Yank]);
+            assert_eq!(run(section, &["c", "c"]), [Command::CopyPath]);
+            assert_eq!(run(section, &["O"]), [Command::OpenWith]);
+        }
+        assert_eq!(run("gallery", &["o"]), [Command::Open]);
         // `g` alone waits for a second `g`, and is the way back to the picture when none comes.
         assert!(matches!(km.step("gallery", &[k("g")]), Outcome::Pending(_)));
         let alone = km.resolve_pending("gallery", &[k("g")]).unwrap();

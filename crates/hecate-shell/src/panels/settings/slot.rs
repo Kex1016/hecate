@@ -109,6 +109,11 @@ pub trait Slot: Default {
         Task::none()
     }
 
+    /// The page left the screen (settings closed, home, another page, search): drop what
+    /// should not outlive it, such as a half-typed password or an open meter. It is not called
+    /// when the screen locks over open settings, so don't rely on it for that.
+    fn hidden(&mut self, _settings: &mut Settings, _ctx: &Ctx) {}
+
     /// The page's key hints in the window's foot, when [`Slot::draws`].
     fn hints(&self) -> &'static [(&'static str, &'static str)] {
         &[]
@@ -245,6 +250,13 @@ macro_rules! slots {
                     $( $(#[$meta])* SlotId::$id => self
                         .with_slot(|s| &mut s.$field, |p, me| p.shown(me, ctx))
                         .map(SlotMsg::$id), )*
+                }
+            }
+
+            pub(super) fn slot_hidden(&mut self, id: SlotId, ctx: &Ctx) {
+                match id {
+                    $( $(#[$meta])* SlotId::$id => self
+                        .with_slot(|s| &mut s.$field, |p, me| p.hidden(me, ctx)), )*
                 }
             }
 

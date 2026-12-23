@@ -62,7 +62,7 @@ fn escape_goes_back_one_step_then_out() {
 #[test]
 fn the_password_is_not_kept_after_it_is_sent() {
     let mut u = updater();
-    u.password = "hunter2".into();
+    u.password = String::from("hunter2").into();
     u.mode = Mode::Switch;
     let _ = u.submit();
     assert!(u.password.is_empty() && u.applying);
