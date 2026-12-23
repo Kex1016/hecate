@@ -6,7 +6,7 @@
 //! the parsed file before usvg converts it. An SVG inside the file goes through the same gate.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -31,7 +31,13 @@ const MAX_DEPTH: u32 = 128;
 /// Elements and text nodes in the file (usvg's own limit).
 const MAX_NODES: u32 = 1_000_000;
 /// Elements to convert, with those behind a reference counted every time it is used.
-const MAX_COST: u64 = 1_000_000;
+const MAX_ELEMENTS: u64 = 1_000_000;
+/// What those come from, in bytes, counted the same way.
+const MAX_BYTES: u64 = 128 << 20;
+/// A letter that is drawn, as bytes: usvg places and outlines each on its own.
+const LETTER: u64 = 512;
+/// References, with every element that one could mean.
+const MAX_WAYS: usize = 4_000_000;
 /// Style rules times elements, each pair of which is tried.
 const MAX_MATCHES: usize = 200_000_000;
 /// How far a style rule may walk from an element to its parents and siblings.
@@ -250,36 +256,89 @@ const LINKS: [&str; 9] = [
 ];
 const INHERITED: usize = 6;
 const FIRST_MARKER: usize = 2;
-/// The markers a path gets at each of its points.
-const PER_POINT: std::ops::RangeInclusive<usize> = 2..=4;
 /// The elements that use what they inherit; one that `use` copies inherits from the `use`.
 const DRAWN: [&str; 13] = [
     "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "tref", "textPath",
     "a", "use",
 ];
-/// How often usvg copies the pattern of a text for each letter: three times for the text itself
+const GRADIENTS: [&str; 2] = ["linearGradient", "radialGradient"];
+/// What the properties can name.
+const TARGETS: [&str; 7] = [
+    "mask",
+    "clipPath",
+    "pattern",
+    "marker",
+    "filter",
+    GRADIENTS[0],
+    GRADIENTS[1],
+];
+/// What takes its attributes and children from what its `href` names, however often that goes on.
+const TEMPLATES: [&str; 4] = ["pattern", "filter", GRADIENTS[0], GRADIENTS[1]];
+/// How often usvg copies the paint of a text for each letter: three times for the text itself
 /// and for each of the lines that can go with it.
 const PER_LETTER: u64 = 12;
-/// What the properties can name. A gradient takes no further way in.
-const TARGETS: [&str; 5] = ["mask", "clipPath", "pattern", "marker", "filter"];
+
+/// What usvg makes of an element and everything it leads to.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Cost {
+    depth: u32,
+    elements: u64,
+    /// The points of its shapes, each of which can get a marker.
+    points: u64,
+    letters: u64,
+    /// The text it comes from, and that of the properties it inherits.
+    bytes: u64,
+}
+
+impl Cost {
+    fn add(&mut self, other: Cost, times: u64) {
+        let add = |a: &mut u64, b: u64| *a = a.saturating_add(b.saturating_mul(times));
+        self.depth = self.depth.max(other.depth);
+        add(&mut self.elements, other.elements);
+        add(&mut self.points, other.points);
+        add(&mut self.letters, other.letters);
+        add(&mut self.bytes, other.bytes);
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.depth > MAX_DEPTH {
+            return Err(refused("nests too deep"));
+        }
+        let bytes = self.bytes.saturating_add(self.letters.saturating_mul(LETTER));
+        if self.elements > MAX_ELEMENTS || bytes > MAX_BYTES {
+            return Err(refused("uses its elements too many times"));
+        }
+        Ok(())
+    }
+}
 
 /// A way from an element into another.
 #[derive(Clone, Copy, PartialEq)]
-struct Link {
-    to: NodeId,
-    /// How often it is taken.
-    times: u64,
-    /// Whether it is taken again for everything else in the element: usvg copies a pattern
-    /// for each shape that it fills.
-    each: bool,
+enum Link {
+    Once(NodeId),
+    /// Up to once for each point that is drawn in the element.
+    Marker(NodeId),
+    /// Copied for each shape and letter in the element: they may inherit it, or take it as the
+    /// paint of their context.
+    Paint(NodeId),
 }
 
 impl Link {
-    fn once(to: NodeId) -> Link {
-        Link {
-            to,
-            times: 1,
-            each: false,
+    fn to(self) -> NodeId {
+        match self {
+            Link::Once(id) | Link::Marker(id) | Link::Paint(id) => id,
+        }
+    }
+
+    /// How often it is taken from an element that has cost this much without it.
+    fn times(self, so_far: &Cost) -> u64 {
+        match self {
+            Link::Once(_) => 1,
+            Link::Marker(_) => so_far.points.saturating_add(1),
+            Link::Paint(_) => {
+                let letters = so_far.letters.saturating_mul(PER_LETTER);
+                so_far.elements.saturating_add(letters).max(1)
+            }
         }
     }
 }
@@ -289,33 +348,29 @@ impl Link {
 /// elements too many times.
 ///
 /// This may see a way that usvg doesn't take, such as a property that a stronger style replaces,
-/// but never the other way round.
+/// but never the other way round. So where usvg picks one of several by rules of its own, all of
+/// them count, and names count in any namespace.
 fn references(doc: &Document) -> Result<(), Error> {
     let elements = || doc.descendants().filter(|n| n.is_element());
-    let points = |e: &Node| {
-        ["d", "points"]
-            .iter()
-            .filter_map(|a| e.attribute(*a))
-            .map(str::len)
-            .sum::<usize>()
+    let letters = |e: &Node| {
+        let texts = e.children().filter(|n| n.is_text());
+        texts
+            .filter_map(|n| n.text())
+            .map(|t| t.len() as u64)
+            .sum::<u64>()
     };
-    let letters = |n: Node| n.text().map_or(0, str::len);
-    // usvg takes the first element with an id for `use` and the last for the rest
-    let mut ids: HashMap<&str, [NodeId; 2]> = HashMap::new();
+    let mut ids: HashMap<&str, Vec<NodeId>> = HashMap::new();
     let mut sheet = StyleSheet::new();
-    let (mut count, mut nodes, mut most_points, mut all_text) = (0, 0, 0, 0);
+    let (mut count, mut nodes, mut all_letters) = (0, 0, 0);
     for e in elements() {
         count += 1;
         nodes = e.id().get_usize() + 1;
-        most_points = most_points.max(points(&e));
-        if e.tag_name().name() != "style" {
-            all_text += e.children().filter(Node::is_text).map(letters).sum::<usize>();
-        }
         for id in e.attributes().filter(|a| a.name() == "id") {
-            ids.entry(id.value()).or_insert([e.id(); 2])[1] = e.id();
+            ids.entry(id.value()).or_default().push(e.id());
         }
-        if e.tag_name().name() == "style"
-            && matches!(e.attribute("type"), None | Some("text/css"))
+        if e.tag_name().name() != "style" {
+            all_letters += letters(&e);
+        } else if matches!(e.attribute("type"), None | Some("text/css"))
             && let Some(css) = e.text()
         {
             sheet.parse_more(css);
@@ -325,27 +380,54 @@ fn references(doc: &Document) -> Result<(), Error> {
         return Err(refused("has too many styles"));
     }
     let tag = |id: NodeId| doc.get_node(id).map_or("", |n| n.tag_name().name());
-    let named = |id: &str| ids.get(id).copied().into_iter().flatten();
+    let ways = Cell::new(0);
+    let named = |id: &str| {
+        let ids = ids.get(id).map_or(&[][..], Vec::as_slice);
+        ways.set(ways.get() + ids.len());
+        // the error comes below
+        let ids = if ways.get() > MAX_WAYS { &[] } else { ids };
+        ids.iter().copied()
+    };
 
+    let mut own_cost = vec![Cost::default(); nodes];
     let mut links: Vec<Vec<Link>> = vec![Vec::new(); nodes];
+    let mut hrefs: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     // For the properties that are inherited, by property. Elements that set none share their
     // parent's.
     let mut paints: Vec<Rc<Vec<(usize, NodeId)>>> = vec![Rc::default(); nodes];
     // A line under a text has the colour of the element that asks for it, however far up.
     let mut lines = paints.clone();
-    // Markers and what `use` copies can take the paint of the shape they are for.
-    let context = doc.input_text().contains("context-");
+    // usvg keeps the fonts and the dashes with each shape.
+    let mut longest = 0;
     let steps = Steps::default();
     for e in elements() {
         let at = e.id().get_usize();
+        let name = e.tag_name().name();
         let parent = e.parent_element().map(|p| p.id().get_usize());
         let mut own: Vec<(usize, &str)> = Vec::new();
         let mut lined = false;
         let mut set = |name: &str, value| {
-            lined |= name == "text-decoration";
+            match name {
+                "text-decoration" => lined = true,
+                "font" | "font-family" | "stroke-dasharray" => longest = longest.max(str::len(value) as u64),
+                _ => {}
+            }
             own.extend(LINKS.iter().position(|l| *l == name).map(|l| (l, value)));
         };
+        let cost = &mut own_cost[at];
+        // a paint has a few numbers and no element
+        cost.elements = u64::from(name != "stop" && !GRADIENTS.contains(&name));
+        cost.letters = match name {
+            "tref" => all_letters,
+            "text" | "tspan" | "textPath" | "a" => letters(&e),
+            _ => 0,
+        };
         for a in e.attributes() {
+            let len = a.value().len() as u64;
+            cost.bytes += len;
+            if matches!(a.name(), "d" | "points") {
+                cost.points += len / 2;
+            }
             set(a.name(), a.value());
             if a.name() == "style" {
                 DeclarationTokenizer::from(a.value()).for_each(|d| set(d.name, d.value));
@@ -359,25 +441,27 @@ fn references(doc: &Document) -> Result<(), Error> {
         if steps.exceeded.get() {
             return Err(refused("has styles that take too long to match"));
         }
+        let targets = |value| {
+            urls(value)
+                .flat_map(named)
+                .filter(|id| TARGETS.contains(&tag(*id)))
+        };
 
         let from = parent.map(|p| paints[p].clone()).unwrap_or_default();
         paints[at] = if own.iter().any(|(l, _)| *l < INHERITED) {
             let replaced = |l: usize| own.iter().any(|(o, v)| *o == l && v.trim() != "inherit");
             let kept = from.iter().copied().filter(|(l, _)| !replaced(*l));
             let new = own.iter().filter(|(l, _)| *l < INHERITED);
-            let new = new.flat_map(|(l, v)| urls(v).flat_map(named).map(|id| (*l, id)));
-            Rc::new(
-                kept.chain(new.filter(|(_, id)| TARGETS.contains(&tag(*id))))
-                    .collect(),
-            )
+            let new = new.flat_map(|(l, v)| targets(v).map(|id| (*l, id)));
+            Rc::new(kept.chain(new).collect())
         } else {
             from
         };
         lines[at] = parent.map(|p| lines[p].clone()).unwrap_or_default();
         if lined && !paints[at].is_empty() {
-            let mut all = lines[at].to_vec();
-            all.extend(paints[at].iter().filter(|p| !lines[at].contains(p)));
-            lines[at] = Rc::new(all);
+            let all: HashSet<_> = lines[at].iter().chain(paints[at].iter()).copied().collect();
+            ways.set(ways.get() + all.len());
+            lines[at] = Rc::new(all.into_iter().collect());
         }
 
         let mut to: Vec<Link> = Vec::new();
@@ -385,131 +469,135 @@ fn references(doc: &Document) -> Result<(), Error> {
             if value.trim() == "inherit" {
                 to.extend(parent.iter().flat_map(|p| links[*p].iter().copied()));
             }
-            let ids = urls(value)
-                .flat_map(named)
-                .filter(|id| TARGETS.contains(&tag(*id)));
-            to.extend(ids.map(Link::once));
+            to.extend(targets(value).map(Link::Once));
         }
-        let name = e.tag_name().name();
-        if matches!(name, "use" | "feImage" | "pattern") {
-            for href in e.attributes().filter(|a| a.name() == "href") {
-                let id = href.value().trim_start().strip_prefix('#').unwrap_or_default();
-                let ids = named(id.split(' ').next().unwrap_or_default());
-                to.extend(
-                    ids.filter(|id| name != "pattern" || tag(*id) == "pattern")
-                        .map(Link::once),
-                );
+        let template = TEMPLATES.contains(&name);
+        for href in e.attributes().filter(|a| a.name() == "href") {
+            let id = href.value().trim_start().strip_prefix('#').unwrap_or_default();
+            // usvg stops at an element that names itself
+            let ids = named(id.split(' ').next().unwrap_or_default()).filter(|id| *id != e.id());
+            let ids: Vec<_> = ids.collect();
+            if template {
+                let same = |id: &&NodeId| match GRADIENTS.contains(&name) {
+                    true => GRADIENTS.contains(&tag(**id)),
+                    false => tag(**id) == name,
+                };
+                to.extend(ids.iter().filter(same).copied().map(Link::Once));
+            } else if matches!(name, "use" | "feImage" | "textPath") {
+                to.extend(ids.iter().copied().map(Link::Once));
             }
+            hrefs.entry(e.id()).or_default().extend(ids);
         }
-        // The paints come last: they may count what else is in the element. An element that only
+        // Markers and paints come last, for they count what else is in the element. One that only
         // hands its own on counts as well, for a circle.
         let drawn = DRAWN.contains(&name);
-        let any = !paints[at].is_empty() || !lines[at].is_empty();
-        if any && (drawn || own.iter().any(|(l, _)| *l < INHERITED)) {
-            let copies = name == "use";
-            let points = if copies { most_points } else { points(&e) } as u64;
-            let letters = match name {
-                "use" | "tref" => all_text,
-                "text" | "tspan" | "textPath" | "a" => {
-                    e.descendants().filter(Node::is_text).map(letters).sum()
-                }
-                _ => 0,
-            } as u64;
-            let (markers, fills): (Vec<_>, Vec<_>) = paints[at].iter().partition(|(l, _)| *l >= FIRST_MARKER);
-            to.extend(markers.iter().map(|(l, id)| Link {
-                to: *id,
-                times: if PER_POINT.contains(l) { 1 + points / 2 } else { 1 },
-                each: copies,
-            }));
-            let lines = lines[at].iter().filter(|(l, _)| drawn && *l < FIRST_MARKER);
-            to.extend(fills.iter().chain(lines).map(|(_, id)| Link {
-                to: *id,
-                times: (PER_LETTER * letters).max(1),
-                each: copies || context,
-            }));
+        if drawn {
+            own_cost[at].bytes += longest;
         }
-        // the same element under one id both ways is one way
+        if drawn || own.iter().any(|(l, _)| *l < INHERITED) {
+            let (markers, fills): (Vec<_>, Vec<_>) = paints[at].iter().partition(|(l, _)| *l >= FIRST_MARKER);
+            let lines = lines[at].iter().filter(|(l, _)| drawn && *l < FIRST_MARKER);
+            let link = |kind: fn(NodeId) -> Link, id| if drawn { kind(id) } else { Link::Once(id) };
+            to.extend(markers.iter().map(|(_, id)| link(Link::Marker, *id)));
+            to.extend(fills.iter().chain(lines).map(|(_, id)| link(Link::Paint, *id)));
+        }
         to.dedup();
+        ways.set(ways.get() + to.len() + paints[at].len());
+        if ways.get() > MAX_WAYS {
+            return Err(refused("has too many references"));
+        }
         links[at] = to;
     }
+    let templates = elements().filter(|e| TEMPLATES.contains(&e.tag_name().name()));
+    follow_hrefs(&hrefs, templates.map(|e| e.id()).collect(), nodes)?;
 
-    // depth first: how deep it goes from an element, and how many elements that is
+    // depth first: what an element costs with everything behind it
     struct Open<'a, 'i> {
         id: NodeId,
         child: Option<Node<'a, 'i>>,
         link: usize,
         by: Link,
-        depth: u32,
-        cost: u64,
+        cost: Cost,
     }
-    let open = |n: Node, by| Open {
-        id: n.id(),
-        child: doc.get_node(n.id()).and_then(|n| n.first_element_child()),
+    let open = |by: Link| Open {
+        id: by.to(),
+        child: doc.get_node(by.to()).and_then(|n| n.first_element_child()),
         link: 0,
         by,
-        depth: 0,
-        cost: 0,
+        cost: own_cost[by.to().get_usize()],
     };
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy)]
     enum Seen {
         No,
         Open,
-        Done(u32, u64),
+        Done(Cost),
     }
     let mut seen = vec![Seen::No; nodes];
-    let root = doc.root_element().id();
-    let mut stack = vec![open(doc.root_element(), Link::once(root))];
-    seen[root.get_usize()] = Seen::Open;
+    let root = Link::Once(doc.root_element().id());
+    let mut stack = vec![open(root)];
+    seen[root.to().get_usize()] = Seen::Open;
     while let Some(top) = stack.last_mut() {
         let next = match top.child {
             Some(c) => {
                 top.child = c.next_sibling_element();
-                Some(Link::once(c.id()))
+                Some(Link::Once(c.id()))
             }
             None => {
                 top.link += 1;
                 links[top.id.get_usize()].get(top.link - 1).copied()
             }
         };
-        let (depth, cost, by) = match next {
-            Some(by) => match seen[by.to.get_usize()] {
+        let (cost, by) = match next {
+            Some(by) => match seen[by.to().get_usize()] {
                 Seen::Open => return Err(refused("refers to itself")),
-                Seen::Done(depth, cost) => (depth, cost, by),
+                Seen::Done(cost) => (cost, by),
                 Seen::No => {
-                    seen[by.to.get_usize()] = Seen::Open;
-                    stack.extend(doc.get_node(by.to).map(|n| open(n, by)));
+                    seen[by.to().get_usize()] = Seen::Open;
+                    stack.push(open(by));
                     continue;
                 }
             },
             None => {
-                let (depth, cost) = (top.depth + 1, top.cost.saturating_add(1));
-                if depth > MAX_DEPTH {
-                    return Err(refused("nests too deep"));
-                }
-                if cost > MAX_COST {
-                    return Err(refused("uses its elements too many times"));
-                }
-                seen[top.id.get_usize()] = Seen::Done(depth, cost);
+                let mut cost = top.cost;
+                cost.depth += 1;
+                cost.check()?;
+                seen[top.id.get_usize()] = Seen::Done(cost);
                 let by = top.by;
                 stack.pop();
-                (depth, cost, by)
+                (cost, by)
             }
         };
         if let Some(top) = stack.last_mut() {
-            top.depth = top.depth.max(depth);
-            let each = if by.each { top.cost + 1 } else { 1 };
-            top.cost = top
-                .cost
-                .saturating_add(cost.saturating_mul(by.times).saturating_mul(each));
+            top.cost.add(cost, by.times(&top.cost));
         }
     }
     Ok(())
 }
 
-/// The ids in a property's `url(#id)`; a filter may have several.
+/// Refuses what goes on from `href` to `href` for too long. usvg does that for a template, over
+/// elements of any kind, and stops only where it comes back to the first.
+fn follow_hrefs(
+    hrefs: &HashMap<NodeId, Vec<NodeId>>,
+    mut from: Vec<NodeId>,
+    nodes: usize,
+) -> Result<(), Error> {
+    let mut last = vec![0; nodes];
+    for step in 1..=MAX_DEPTH {
+        let next = from.iter().filter_map(|id| hrefs.get(id)).flatten().copied();
+        from = next
+            .filter(|id| std::mem::replace(&mut last[id.get_usize()], step) != step)
+            .collect();
+        if from.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(refused("refers to itself"))
+}
+
+/// The ids in a property's `url(#id)`; a filter may have several, and an id may look like one.
 fn urls(value: &str) -> impl Iterator<Item = &str> {
-    value.split("url(").skip(1).filter_map(|url| {
-        let url = url.trim_start();
+    value.match_indices("url(").filter_map(|(at, open)| {
+        let url = value[at + open.len()..].trim_start();
         let quote = url.chars().next().filter(|c| matches!(c, '"' | '\''));
         let id = url
             .trim_start_matches(['"', '\''])
@@ -898,6 +986,68 @@ mod tests {
     }
 
     #[test]
+    fn a_circle_behind_other_elements_of_the_same_id_is_refused() {
+        // usvg takes the mask: it knows no `foo`, and `m:id` is not an id
+        let circle = |before: &str, after: &str| {
+            let one = |i, to| {
+                let rect = format!(r#"<rect width="9" height="9" mask="url(#m{to})"/>"#);
+                let named = |other: &str| other.replace('?', &format!("m{i}"));
+                format!(
+                    r#"{}<mask id="m{i}">{rect}</mask>{}"#,
+                    named(before),
+                    named(after)
+                )
+            };
+            chain(3, 0, one, r#"<rect width="9" height="9" mask="url(#m0)"/>"#)
+        };
+        refuses(
+            &circle(r#"<rect id="?"/>"#, r#"<foo id="?"/>"#),
+            "refers to itself",
+        );
+        let uses = |i, to| {
+            let other = format!(r#"<rect xmlns:m="urn:m" m:id="m{i}"/>"#);
+            format!(r##"{other}<g id="m{i}"><use href="#m{to}"/></g><rect id="m{i}"/>"##)
+        };
+        refuses(&chain(3, 0, uses, r##"<use href="#m0"/>"##), "refers to itself");
+        let ids = |i, to| {
+            let rect = format!(r##"<rect width="9" height="9" mask="url('#aurl(m{to}')"/>"##);
+            format!(r#"<mask id="aurl(m{i}">{rect}</mask>"#)
+        };
+        let first = r##"<rect width="9" height="9" mask="url('#aurl(m0')"/>"##;
+        refuses(&chain(3, 0, ids, first), "refers to itself");
+        // each reference could mean any of them
+        let many = r##"<g id="a"/><use href="#a"/>"##.repeat(3_000);
+        refuses(&svg(&many), "too many references");
+    }
+
+    #[test]
+    fn a_circle_of_templates_is_refused() {
+        // the first is not in the circle, where usvg would stop
+        for tag in ["linearGradient", "radialGradient", "pattern", "filter"] {
+            let first = r#"<rect width="9" height="9" fill="url(#m0)" filter="url(#m0)"/>"#;
+            let one = |i, to| format!(r##"<{tag} id="m{i}" href="#m{to}"/>"##);
+            refuses(&chain(3, 1, one, first), "refers to itself");
+        }
+        let through = r##"<filter id="a" href="#b"/><rect id="b" href="#c"/><rect id="c" href="#b"/>"##;
+        refuses(&svg(through), "refers to itself");
+        // usvg stops here, and some programs write it
+        let own = r##"<linearGradient id="a" href="#a"><stop stop-color="red"/></linearGradient>"##;
+        let own = own.to_owned() + r#"<rect width="50" height="50" fill="url(#a)"/>"#;
+        assert!(decoded(&svg(&own)).is_ok());
+        // links between places in the drawing are no templates
+        let links = r##"<a id="a" href="#b">?</a><a id="b" href="#a">?</a>"##.replace('?', RECT);
+        assert!(drawn(&decoded(&svg(&links)).unwrap()));
+        // a filter that takes its steps from another
+        let steps = |i, to| {
+            let steps = format!(r##"<filter id="s{i}"><feImage href="#r{i}"/></filter>"##);
+            let rect = format!(r#"<rect id="r{i}" width="9" height="9" filter="url(#m{to})"/>"#);
+            format!(r##"{steps}<filter id="m{i}" href="#s{i}"/>{rect}"##)
+        };
+        let first = r#"<rect width="9" height="9" filter="url(#m0)"/>"#;
+        refuses(&chain(3, 0, steps, first), "refers to itself");
+    }
+
+    #[test]
     fn a_circle_through_styles_is_refused() {
         let masks = |attributes: [&str; 3]| {
             let mask = |(id, a): (&str, &str)| format!(r#"<mask id="{id}" fill="white" {a}>{RECT}</mask>"#);
@@ -949,6 +1099,31 @@ mod tests {
         };
         refuses(&chain(16, 16, text, first), "too many times");
         assert!(decoded(&chain(2, 2, text, first)).is_ok());
+        // so it does for a shape that takes the paint of its context, however that is written
+        let context = |i, to| {
+            let shapes = r#"<path d="M0 0H9V9" fill="con&#116;ext-fill"/>"#.repeat(5);
+            let used = format!(r##"<symbol id="s{i}">{shapes}</symbol>"##);
+            let used = format!(r##"{used}<use href="#s{i}" fill="url(#m{to})"/>"##);
+            format!(r#"<pattern id="m{i}" width="1" height="1">{used}</pattern>"#)
+        };
+        refuses(&chain(12, 12, context, first), "too many times");
+        assert!(decoded(&chain(2, 2, context, first)).is_ok());
+        // few elements, but large ones
+        let used = |element: String, times| {
+            svg(&format!(
+                "<defs>{element}</defs>{}",
+                r##"<use href="#a"/>"##.repeat(times)
+            ))
+        };
+        let path = format!(r#"<path id="a" d="M0 0{}"/>"#, "h1".repeat(40_000));
+        refuses(&used(path, 4_000), "too many times");
+        let text = format!(r#"<text id="a">{}</text>"#, "a ".repeat(5_000));
+        refuses(&used(text, 200), "too many times");
+        let dashes = format!(
+            r#"<g id="a" stroke-dasharray="{}">{RECT}</g>"#,
+            "1 ".repeat(20_000)
+        );
+        refuses(&used(dashes, 5_000), "too many times");
     }
 
     #[test]
