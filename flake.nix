@@ -261,6 +261,8 @@
           # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
           vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
           vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
+          # XDG autostart in the session, after the tray.
+          vm-session = import ./nix/tests/vm-session.nix { inherit self pkgs; };
           # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.

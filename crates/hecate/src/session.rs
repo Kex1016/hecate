@@ -24,6 +24,22 @@ fn run_quiet(argv: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Start `hecate-session.target`, where it is installed. `run` runs one command and says
+/// whether it succeeded.
+fn start_units(mut run: impl FnMut(&[&str]) -> bool) {
+    if !run(&["systemctl", "--user", "cat", "hecate-session.target"]) {
+        return;
+    }
+    // A previous session that ended uncleanly leaves its units restarting against a
+    // display that's gone until systemd gives up (start-limit-hit), and then refuses
+    // to start them again: the shell would never come up in this session.
+    run(&["systemctl", "--user", "reset-failed"]);
+    // XDG autostart entries become units when the user manager reads them. A manager that
+    // outlives logins (lingering) would otherwise start the list it read the first time.
+    run(&["systemctl", "--user", "daemon-reload"]);
+    run(&["systemctl", "--user", "start", "hecate-session.target"]);
+}
+
 impl State {
     /// Export our environment to dbus/systemd activation and start `hecate-session.target`.
     pub fn start_session(&mut self) {
@@ -62,13 +78,7 @@ impl State {
                 "xdg-desktop-portal.service",
                 "hecate-crossroads.service",
             ]);
-            if run_quiet(&["systemctl", "--user", "cat", "hecate-session.target"]) {
-                // A previous session that ended uncleanly leaves its units restarting against a
-                // display that's gone until systemd gives up (start-limit-hit), and then refuses
-                // to start them again: the shell would never come up in this session.
-                run_quiet(&["systemctl", "--user", "reset-failed"]);
-                run_quiet(&["systemctl", "--user", "start", "hecate-session.target"]);
-            }
+            start_units(run_quiet);
         });
     }
 
@@ -89,5 +99,33 @@ impl State {
                 "hecate-session.target",
             ]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start_units;
+
+    fn calls(installed: bool) -> Vec<String> {
+        let mut calls = Vec::new();
+        start_units(|argv| {
+            calls.push(argv[2..].join(" "));
+            installed
+        });
+        calls
+    }
+
+    #[test]
+    fn autostart_entries_are_read_again_before_the_session_starts() {
+        assert_eq!(
+            calls(true),
+            [
+                "cat hecate-session.target",
+                "reset-failed",
+                "daemon-reload",
+                "start hecate-session.target"
+            ]
+        );
+        assert_eq!(calls(false), ["cat hecate-session.target"]);
     }
 }
