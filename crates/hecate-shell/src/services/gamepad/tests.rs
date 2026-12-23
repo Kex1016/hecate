@@ -1006,6 +1006,7 @@ fn raw(id: usize, name: &str, vendor: u16, product: u16) -> RawPad {
         product,
         battery: Battery::Unknown,
         rumble: true,
+        hw: Default::default(),
     }
 }
 
@@ -1055,6 +1056,34 @@ fn gilrs_mapping_flips_y() {
     assert_eq!(pads::button(gilrs::Button::Start), Some(Button::Menu));
     assert_eq!(pads::button(gilrs::Button::South), Some(Button::A));
     assert_eq!(pads::button(gilrs::Button::North), Some(Button::Y));
+}
+
+/// What gilrs knows of a pad, for the map both readers share.
+#[test]
+fn hardware_from_gilrs() {
+    use crate::panels::gamepad::menu::button::Button as B;
+    use gilrs::Button as G;
+    const KEY: u32 = 1 << 16;
+    const ABS: u32 = 3 << 16;
+    let ps4 = |b| match b {
+        G::South => Some(KEY | 0x130),
+        G::North => Some(KEY | 0x133),
+        G::LeftTrigger2 => Some(ABS | 0x02),
+        G::DPadUp => Some(ABS | 0x11),
+        _ => None,
+    };
+    let hw = pads::hardware(ps4, true, false);
+    assert!(hw.hat, "a D-pad on ABS_HAT0Y is a hat");
+    let sdl = hw.sdl.unwrap();
+    assert_eq!(sdl.keys, [(0x130, B::A), (0x133, B::Y)].into());
+    assert_eq!(sdl.named, [B::A, B::Y, B::LT, B::Up].into());
+    // gilrs's own defaults say nothing the shell's don't
+    let hw = pads::hardware(ps4, false, true);
+    assert_eq!(hw.sdl, None);
+    assert!(hw.hat);
+    assert!(!pads::hardware(|_| None, false, false).hat);
+    assert_eq!(pads::key_code(KEY | 0x2c4), Some(0x2c4));
+    assert_eq!(pads::key_code(ABS | 0x10), None);
 }
 
 #[test]
@@ -1275,7 +1304,7 @@ fn state_json_lists_the_held_buttons() {
 /// Needs a writable `/dev/uinput`, like [`uinput_pad_and_stand_in_game`].
 #[test]
 fn uinput_dpad_hat_press_and_release() {
-    use super::pads::{Button, FromPads, Input};
+    use super::pads::{Button, FromPads, RawInput};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -1324,7 +1353,13 @@ fn uinput_dpad_hat_press_and_release() {
                 None => break,
             }
         }
-        assert_eq!(got, vec![Input::Pressed(b), Input::Released(b)], "{b:?}");
+        // no key code: it is a hat, whatever code gilrs's filter gives it
+        let is = |pressed| RawInput::Button {
+            code: None,
+            name: Some(b),
+            pressed,
+        };
+        assert_eq!(got, vec![is(true), is(false)], "{b:?}");
     }
     stop.store(true, Ordering::Relaxed);
 }

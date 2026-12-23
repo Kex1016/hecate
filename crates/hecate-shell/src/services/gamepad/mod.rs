@@ -2,8 +2,10 @@
 //! the mode switch between the desktop, gamepad mode and "a game has the pad" ([`mode`]).
 //!
 //! Panels read [`State`] with `services::watch::<Gamepad>(ctx)`: `mode` flips there, so a
-//! panel switches to its pad layout in place. Pad input comes from [`events`] (raw: the kit's
-//! pad layer does dead zones, repeat and held-A). A panel whose text field takes or loses the
+//! panel switches to its pad layout in place. Pad input comes from [`events`]: buttons by the
+//! pad's map (`gamepad.controllers` included, the same map the shell menu uses), without what the
+//! shell button and its chords use ([`filter`]). The kit's pad layer does dead zones, repeat and
+//! held-A. A panel whose text field takes or loses the
 //! keyboard calls [`set_text_field`], so typing on the real keyboard keeps gamepad mode on
 //! (part 9).
 //!
@@ -14,6 +16,7 @@
 //! change, every 3 s, and just before a pad press would enter gamepad mode.
 
 pub mod activity;
+pub mod filter;
 pub mod mode;
 pub mod nodes;
 pub mod owner;
@@ -26,7 +29,7 @@ pub mod testpad;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -43,6 +46,7 @@ pub use pads::{Axis, Battery, Button, Connection, Input, Kind, Pad, PadEvent, Pa
 use super::hub::{Handle, Io, Service, Status};
 use crate::config::Config;
 use crate::ipc::compositor;
+use crate::panels::gamepad::menu::{evdev, mapping};
 use nodes::Roots;
 
 /// The service.
@@ -105,7 +109,7 @@ impl Service for Gamepad {
     }
 }
 
-/// Every pad event from now on (raw), for as long as the subscription lives.
+/// Every pad event that isn't the shell button's from now on, for as long as the subscription lives.
 pub fn events() -> Subscription<PadEvent> {
     Subscription::run_with("gamepad-events", |_| event_stream())
 }
@@ -326,6 +330,10 @@ struct Run {
     route: route::Router,
     /// The pad pressed last, for the glyphs of the app being routed to.
     last_kind: Option<pads::Kind>,
+    /// Which key is which button, per pad: the shell menu's map.
+    maps: BTreeMap<PadId, mapping::Map>,
+    /// Keeps the shell button and its chords from the kit and the apps.
+    filter: filter::Filter,
 }
 
 impl Run {
@@ -411,6 +419,13 @@ impl Run {
         if let Ok(mut held) = HELD.lock() {
             held.retain(|(pad, _)| self.pads.iter().any(|p| p.id == *pad));
         }
+        for p in &before {
+            if self.pads.iter().all(|n| n.id != p.id) {
+                let gone = self.filter.forget(p.id, Instant::now());
+                self.deliver(gone);
+            }
+        }
+        self.remap();
         for p in &self.pads {
             let new = before.iter().all(|b| b.id != p.id);
             if new && let Some(node) = p.event_node() {
@@ -425,39 +440,131 @@ impl Run {
         self.recheck();
     }
 
-    fn input(&mut self, ev: PadEvent) {
-        // Steam's virtual pad mirrors a real one: its input would come twice.
-        let real = self.pads.iter().any(|p| !p.steam_virtual);
-        if real && self.pads.iter().any(|p| p.id == ev.pad && p.steam_virtual) {
+    /// Each pad's map, from its ids and name, what gilrs knows about it and
+    /// `gamepad.controllers`. The menu's reader gets what gilrs knows too.
+    fn remap(&mut self) {
+        if !self.raw.is_empty() {
+            evdev::set_hardware(
+                self.raw
+                    .iter()
+                    .map(|r| ((r.vendor, r.product), r.hw.clone()))
+                    .collect(),
+            );
+        }
+        let mut maps = BTreeMap::new();
+        for r in &self.raw {
+            let node = evdev::Node {
+                id: r.id.0 as u32,
+                path: PathBuf::new(),
+                name: r.os_name.clone(),
+                vendor: r.vendor,
+                product: r.product,
+                virtual_: false,
+            };
+            // the menu's reader warns about entries nobody can read
+            let (map, _) = mapping::resolve_with(&node, r.hw.clone(), &self.config.gamepad.controllers);
+            maps.insert(r.id, map);
+        }
+        let before = std::mem::replace(&mut self.maps, maps);
+        for (id, map) in before {
+            // the same press may now be another button: nothing half-seen carries over
+            if self.maps.get(&id).is_some_and(|now| *now != map) {
+                let gone = self.filter.forget(id, Instant::now());
+                self.deliver(gone);
+            }
+        }
+    }
+
+    /// Hand events on to the app being driven and the shell's panels.
+    fn deliver(&mut self, events: Vec<PadEvent>) {
+        if events.is_empty() || self.switch.blocked() || blocked() {
             return;
-        }
-        // Pad input is activity for idle (plan part 3): a pad-only game must not lock, and
-        // under the lock a press wakes the screens (it still unlocks nothing: see below).
-        if counts_as_activity(&ev.input, self.config.gamepad.deadzone as f32) {
-            super::idle::activity();
-        }
-        // Blocked (locked, polkit): the pad reaches no panel and wakes nothing.
-        track_held(&ev);
-        let deadzone = self.config.gamepad.deadzone as f32;
-        if used(&ev.input, deadzone) {
-            self.switch.pad_seen(Instant::now());
-        }
-        if self.switch.blocked() || blocked() {
-            return;
-        }
-        if let Some(p) = self.pads.iter().find(|p| p.id == ev.pad) {
-            self.last_kind = Some(p.kind);
         }
         // Before the shell's own panels see it, so `shell_takes_pad` is the count from before
         // this press. The press that wakes gamepad mode isn't routed (the mode is still off).
         let gate = self.gate();
-        self.route
-            .input(&gate, crate::panels::pad::kit_input(ev.input), Instant::now());
-        let _ = bus().send(ev);
-        if self.config.gamepad.enable && self.switch.mode() != Mode::Pad && wakes(&ev.input, deadzone) {
+        for ev in events {
+            self.route
+                .input(&gate, crate::panels::pad::kit_input(ev.input), ev.at);
+            let _ = bus().send(ev);
+        }
+    }
+
+    /// A View or Menu press that waited long enough for its partner.
+    fn filter_tick(&mut self) {
+        let late = self.filter.tick(Instant::now());
+        self.deliver(late);
+    }
+
+    fn input(&mut self, raw: pads::RawEvent) {
+        let pads::RawEvent { pad, input, at } = raw;
+        // Steam's virtual pad mirrors a real one: its input would come twice.
+        let real = self.pads.iter().any(|p| !p.steam_virtual);
+        if real && self.pads.iter().any(|p| p.id == pad && p.steam_virtual) {
+            return;
+        }
+        let button = match input {
+            pads::RawInput::Button { code, name, pressed } => {
+                let name = name.map(filter::menu_button);
+                let b = match self.maps.get(&pad) {
+                    Some(map) => map.gilrs(code, name),
+                    None => name,
+                };
+                // a button nobody named, or one the config ignores
+                let Some(b) = b else { return };
+                Some((b, pressed))
+            }
+            pads::RawInput::Axis(..) => None,
+        };
+        // As the kit would see it; Capture and the grips are only ever the shell's.
+        let seen = match (input, button) {
+            (pads::RawInput::Axis(a, v), _) => Some(Input::Axis(a, v)),
+            (_, Some((b, pressed))) => filter::kit_button(b).map(|b| {
+                if pressed {
+                    Input::Pressed(b)
+                } else {
+                    Input::Released(b)
+                }
+            }),
+            _ => None,
+        };
+        let deadzone = self.config.gamepad.deadzone as f32;
+        // Pad input is activity for idle (plan part 3): a pad-only game must not lock, and
+        // under the lock a press wakes the screens (it still unlocks nothing: see below).
+        if seen.is_none_or(|i| counts_as_activity(&i, deadzone)) {
+            super::idle::activity();
+        }
+        // Blocked (locked, polkit): the pad reaches no panel and wakes nothing.
+        if let Some(input) = seen {
+            track_held(&PadEvent { pad, input, at });
+        }
+        if seen.is_none_or(|i| used(&i, deadzone)) {
+            self.switch.pad_seen(Instant::now());
+        }
+        if self.switch.blocked() || blocked() {
+            self.filter.reset();
+            return;
+        }
+        if let Some(p) = self.pads.iter().find(|p| p.id == pad) {
+            self.last_kind = Some(p.kind);
+        }
+        let listened = bus().receiver_count() > 0;
+        let passed = match (input, button) {
+            (pads::RawInput::Axis(a, v), _) => self.filter.axis(pad, a, v, at).into_iter().collect(),
+            (_, Some((b, pressed))) => self.filter.button(pad, b, pressed, at),
+            _ => Vec::new(),
+        };
+        self.deliver(passed);
+        if self.config.gamepad.enable
+            && self.switch.mode() != Mode::Pad
+            && seen.is_some_and(|i| wakes(&i, deadzone))
+        {
             // A fresh check: a game may have opened the pad since the last one.
             let owner = self.recheck();
             let changed = self.switch.pad_input(&owner);
+            if changed == Some(Mode::Pad) && !listened {
+                self.filter.mute_pending(pad);
+            }
             self.publish(None, None, changed);
         }
     }
@@ -501,6 +608,7 @@ impl Run {
                 let changed = self.switch.set_blocked(on);
                 if on {
                     tracing::debug!("gamepad: blocked");
+                    self.filter.reset();
                 }
                 self.publish(None, None, changed);
             }
@@ -529,6 +637,9 @@ impl Run {
         self.config = config;
         self.rules = rules(&self.config);
         self.route.set_dead_zone(self.config.gamepad.deadzone as f32);
+        let gone = self.filter.configure(&self.config.gamepad, Instant::now());
+        self.deliver(gone);
+        self.remap();
         let changed = if self.config.gamepad.enable {
             None
         } else {
@@ -568,7 +679,10 @@ async fn run(mut io: Io<Gamepad>) {
         holders_wanted: 0,
         route: route::Router::default(),
         last_kind: None,
+        maps: BTreeMap::new(),
+        filter: filter::Filter::default(),
     };
+    r.filter.configure(&r.config.gamepad, Instant::now());
     r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
     // Apps ask for the pad on the shell's socket ([`route`]).
     let (join_tx, mut join_rx) = mpsc::unbounded_channel();
@@ -590,7 +704,11 @@ async fn run(mut io: Io<Gamepad>) {
     r.publish(None, None, changed);
     let mut pads_alive = true;
     loop {
+        let filter_due = r.filter.deadline();
         tokio::select! {
+            _ = tokio::time::sleep_until(filter_due.unwrap_or_else(Instant::now).into()), if filter_due.is_some() => {
+                r.filter_tick()
+            }
             msg = pad_rx.recv(), if pads_alive => match msg {
                 Some(pads::FromPads::Failed(e)) => {
                     tracing::warn!("gamepad: {e}");

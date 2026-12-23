@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 use super::button::{Button, PadEvent};
-use super::mapping::{self, Map};
+use super::mapping::{self, Hw, Map};
 use crate::config::schema::GamepadController;
 
 /// How long a grab lasts after the last pad input the menu saw.
@@ -212,6 +212,9 @@ pub struct Decoder {
     pub deadzone: f32,
     /// The pad's own map (`gamepad.controllers` and the built-ins).
     pub map: Map,
+    /// The keys down, with the button each was when pressed: a map that changes meanwhile must
+    /// not turn a release into another button's.
+    keys: BTreeMap<u16, Button>,
     dpad: BTreeSet<Button>,
     stick: BTreeSet<Button>,
     /// The directions as last sent (D-pad and stick together).
@@ -259,6 +262,13 @@ impl Decoder {
         }
     }
 
+    /// Take the node's current map. The D-pad is a hat when the device says so, whether gilrs
+    /// has seen the pad yet or not.
+    fn remap(&mut self, node: &Node) {
+        self.map = map_of(node);
+        self.map.hw.hat |= self.ranges.contains_key(&ABS_HAT0X);
+    }
+
     fn range(&self, code: u16) -> Range {
         self.ranges.get(&code).copied().unwrap_or(match code {
             ABS_HAT0X | ABS_HAT0Y => Range { min: -1, max: 1 },
@@ -275,11 +285,15 @@ impl Decoder {
         let ev = |button, pressed| PadEvent { pad, button, pressed };
         match kind {
             EV_KEY => {
-                let Some(b) = self.map.key(code, key_button) else {
-                    return vec![];
-                };
                 if value == 2 {
                     return vec![]; // autorepeat
+                }
+                let was = (value == 0).then(|| self.keys.remove(&code)).flatten();
+                let Some(b) = was.or_else(|| self.map.key(code, key_button)) else {
+                    return vec![];
+                };
+                if value != 0 {
+                    self.keys.insert(code, b);
                 }
                 if b.is_direction() {
                     if value != 0 {
@@ -411,6 +425,8 @@ struct Control {
     deadzone: f32,
     /// `gamepad.controllers`, and how often it changed (the reader re-maps its pads then).
     controllers: BTreeMap<String, GamepadController>,
+    /// What gilrs knows about the pads, by vendor and product.
+    hardware: BTreeMap<(u16, u16), Hw>,
     generation: u64,
 }
 
@@ -421,6 +437,7 @@ fn control() -> &'static Mutex<Control> {
             grab_until: None,
             deadzone: 0.35,
             controllers: BTreeMap::new(),
+            hardware: BTreeMap::new(),
             generation: 0,
         })
     })
@@ -472,14 +489,28 @@ pub fn set_controllers(controllers: &BTreeMap<String, GamepadController>) {
     }
 }
 
+/// What the pad service's gilrs knows about the pads, by vendor and product, so both readers
+/// map a pad the same way ([`mapping`]).
+pub fn set_hardware(hardware: BTreeMap<(u16, u16), Hw>) {
+    if let Ok(mut c) = control().lock()
+        && c.hardware != hardware
+    {
+        c.hardware = hardware;
+        c.generation += 1;
+    }
+}
+
 /// A node's map under the current `gamepad.controllers`, warning about entries that can't be
 /// read.
 pub fn map_of(node: &Node) -> Map {
-    let controllers = control()
+    let (controllers, hw) = control()
         .lock()
-        .map(|c| c.controllers.clone())
+        .map(|c| {
+            let hw = c.hardware.get(&(node.vendor, node.product)).cloned();
+            (c.controllers.clone(), hw.unwrap_or_default())
+        })
         .unwrap_or_default();
-    let (map, bad) = mapping::resolve(node, &controllers);
+    let (map, bad) = mapping::resolve_with(node, hw, &controllers);
     for b in bad {
         tracing::warn!("gamepad.controllers: {b}");
     }
@@ -558,7 +589,7 @@ fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
         }
     }
     let mut decoder = Decoder::new(ranges, deadzone);
-    decoder.map = map_of(node);
+    decoder.remap(node);
     Some(Open {
         node: node.clone(),
         fd,
@@ -613,7 +644,7 @@ fn reader(tx: broadcast::Sender<Input>) {
         if now_gen != generation {
             generation = now_gen;
             for o in &mut open {
-                o.decoder.map = map_of(&o.node);
+                o.decoder.remap(&o.node);
             }
         }
 

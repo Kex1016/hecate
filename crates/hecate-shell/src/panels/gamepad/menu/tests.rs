@@ -108,6 +108,94 @@ fn other_buttons_pass_at_once() {
     assert!(s.feed(ev(Button::B, true), t).is_empty());
 }
 
+/// A press that was passed on gets its release passed on too, even while the shell button is
+/// down: the kit was left with A held, and a held-A "quit game" fired after A was let go.
+#[test]
+fn a_release_follows_its_press_through_the_shell_button() {
+    let mut s = sb();
+    let t = Instant::now();
+    assert_eq!(
+        s.feed(ev(Button::A, true), t),
+        vec![Out::Pass(ev(Button::A, true))]
+    );
+    s.feed(ev(Button::View, true), ms(t, 10));
+    s.feed(ev(Button::Menu, true), ms(t, 20));
+    assert!(s.active());
+    assert_eq!(
+        s.feed(ev(Button::A, false), ms(t, 50)),
+        vec![Out::Pass(ev(Button::A, false))]
+    );
+    // still a tap, and the shell button's own releases stay swallowed
+    assert_eq!(
+        s.feed(ev(Button::Menu, false), ms(t, 100)),
+        vec![Out::Tap { pad: 1 }]
+    );
+    assert!(s.feed(ev(Button::View, false), ms(t, 110)).is_empty());
+    assert!(!s.any_down());
+
+    // let go after the shell button ended: passed as well
+    let t = ms(t, 1000);
+    s.feed(ev(Button::A, true), t);
+    s.feed(ev(Button::View, true), ms(t, 10));
+    s.feed(ev(Button::Menu, true), ms(t, 20));
+    s.feed(ev(Button::Menu, false), ms(t, 60));
+    s.feed(ev(Button::View, false), ms(t, 70));
+    assert_eq!(
+        s.feed(ev(Button::A, false), ms(t, 80)),
+        vec![Out::Pass(ev(Button::A, false))]
+    );
+
+    // a lone View passed after the wait, let go while Guide is the shell button and down
+    let mut s = ShellButton::new(Which::One(Button::Guide), Binds::default());
+    s.feed(ev(Button::View, true), t);
+    s.feed(ev(Button::Guide, true), ms(t, 10));
+    assert_eq!(
+        s.feed(ev(Button::View, false), ms(t, 20)),
+        vec![Out::Pass(ev(Button::View, false))]
+    );
+}
+
+/// A direction held from before the hold still points, and its release reaches both the square
+/// menu and the kit.
+#[test]
+fn a_direction_held_into_a_hold_is_let_go_everywhere() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::Up, true), t);
+    s.feed(ev(Button::View, true), ms(t, 10));
+    s.feed(ev(Button::Menu, true), ms(t, 20));
+    assert_eq!(
+        s.tick(ms(t, 280)),
+        vec![Out::HoldStart { pad: 1 }, Out::HoldMove { pad: 1, dir: Dir::Up }]
+    );
+    assert_eq!(
+        s.feed(ev(Button::Up, false), ms(t, 300)),
+        vec![
+            Out::HoldMove {
+                pad: 1,
+                dir: Dir::Centre
+            },
+            Out::Pass(ev(Button::Up, false))
+        ]
+    );
+}
+
+/// Letting go of another button doesn't end the wait for the shell button's second half.
+#[test]
+fn another_release_does_not_flush_the_waiting_press() {
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::A, true), t);
+    s.feed(ev(Button::View, true), ms(t, 10));
+    assert_eq!(
+        s.feed(ev(Button::A, false), ms(t, 20)),
+        vec![Out::Pass(ev(Button::A, false))]
+    );
+    assert_eq!(s.pending(1), Some(Button::View));
+    s.feed(ev(Button::Menu, true), ms(t, 40));
+    assert!(s.active_on(1));
+}
+
 #[test]
 fn hold_points_and_releases() {
     let mut s = sb();
@@ -444,6 +532,105 @@ fn controller_maps_from_the_config() {
     // without a map they still are directions (xpad's wireless 360)
     let mut plain = Decoder::new(BTreeMap::new(), 0.35);
     assert_eq!(plain.decode(1, 1, 0x2c2, 1)[0].button, Button::Up);
+}
+
+/// The menu's reader and the kit's (gilrs) agree on every button of a pad SDL knows, and on
+/// those the config names.
+#[test]
+fn both_readers_use_one_map() {
+    use mapping::{Hw, Sdl, resolve_with};
+    let sdl = |keys: &[(u16, Button)], other: &[Button]| Hw {
+        sdl: Some(Sdl {
+            keys: keys.iter().copied().collect(),
+            named: keys
+                .iter()
+                .map(|(_, b)| *b)
+                .chain(other.iter().copied())
+                .collect(),
+        }),
+        hat: true,
+    };
+    let both = |m: &mapping::Map, code: u16, gilrs: Option<Button>| {
+        let menu = m.key(code, evdev::key_button);
+        assert_eq!(menu, m.gilrs(Some(code), gilrs), "{code:#x}");
+        menu
+    };
+    let none = BTreeMap::new();
+
+    // a PS4 pad with its line: cross at the bottom, triangle on top, L2 on an axis, so the
+    // key it also sends at a light touch is no second LT
+    let ds4 = node(0x054c, 0x09cc, "Wireless Controller");
+    let line = sdl(
+        &[
+            (0x130, Button::A),
+            (0x131, Button::B),
+            (0x133, Button::Y),
+            (0x134, Button::X),
+        ],
+        &[Button::LT, Button::Up],
+    );
+    let (m, _) = resolve_with(&ds4, line, &none);
+    assert_eq!(both(&m, 0x130, Some(Button::A)), Some(Button::A));
+    assert_eq!(both(&m, 0x133, Some(Button::Y)), Some(Button::Y));
+    assert_eq!(both(&m, 0x134, Some(Button::X)), Some(Button::X));
+    assert_eq!(both(&m, 0x138, None), None);
+    // and without one, by Sony's drivers
+    let (m, _) = mapping::resolve(&ds4, &none);
+    assert_eq!(both(&m, 0x133, None), Some(Button::Y));
+    assert_eq!(both(&m, 0x134, None), Some(Button::X));
+
+    // a Switch pad whose line names the faces by label goes by place all the same
+    let pro = node(0x057e, 0x2009, "Nintendo Switch Pro Controller");
+    let by_label = || {
+        sdl(
+            &[
+                (0x130, Button::B),
+                (0x131, Button::A),
+                (0x133, Button::X),
+                (0x134, Button::Y),
+            ],
+            &[],
+        )
+    };
+    let (m, _) = resolve_with(&pro, by_label(), &none);
+    assert_eq!(both(&m, 0x130, Some(Button::B)), Some(Button::A));
+    assert_eq!(both(&m, 0x133, Some(Button::X)), Some(Button::Y));
+    assert_eq!(both(&m, 0x135, None), Some(Button::Capture));
+    // `labels` turns the faces around for both
+    let cfg = [(
+        "057e:2009".to_owned(),
+        controller("", true, &[("BTN_TRIGGER_HAPPY1", "L4"), ("BTN_SELECT", "none")]),
+    )]
+    .into();
+    let (m, _) = resolve_with(&pro, by_label(), &cfg);
+    assert_eq!(both(&m, 0x131, Some(Button::A)), Some(Button::A));
+    assert_eq!(both(&m, 0x130, Some(Button::B)), Some(Button::B));
+    // the config's own codes
+    assert_eq!(both(&m, 0x2c0, None), Some(Button::L4));
+    assert_eq!(both(&m, 0x13a, Some(Button::View)), None, "ignored");
+
+    // a wireless 360's D-pad comes on BTN_TRIGGER_HAPPY*; with a hat those are extra buttons
+    let x360 = node(0x045e, 0x0719, "Xbox 360 Wireless Receiver");
+    let (m, _) = mapping::resolve(&x360, &none);
+    assert_eq!(both(&m, 0x2c2, None), Some(Button::Up));
+    let hat = Hw {
+        hat: true,
+        ..Hw::default()
+    };
+    let (m, _) = resolve_with(&x360, hat, &none);
+    assert_eq!(both(&m, 0x2c2, None), None);
+    // what gilrs makes of a hat or an analog trigger has no key: its name counts
+    assert_eq!(m.gilrs(None, Some(Button::Up)), Some(Button::Up));
+}
+
+/// A map that changes while a key is down doesn't turn its release into another button's.
+#[test]
+fn a_release_is_the_button_that_was_pressed() {
+    let mut d = Decoder::new(BTreeMap::new(), 0.35);
+    assert_eq!(d.decode(1, 1, 0x133, 1), vec![ev(Button::X, true)]);
+    d.map.keys.insert(0x133, Some(Button::Y));
+    assert_eq!(d.decode(1, 1, 0x133, 0), vec![ev(Button::X, false)]);
+    assert_eq!(d.decode(1, 1, 0x133, 1), vec![ev(Button::Y, true)]);
 }
 
 #[test]
