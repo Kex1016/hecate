@@ -252,8 +252,17 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         for (k, d) in hints {
             f = f.foot(hint(*k, *d));
         }
-        if s.zone == Zone::Page && s.setting(&s.cursor).is_some_and(|row| row.reset.is_some()) {
-            f = f.foot(hint("x", "back to nix"));
+        if s.zone == Zone::Page
+            && let Some(row) = s.setting(&s.cursor)
+        {
+            if row.reset.is_some() {
+                f = f.foot(hint("x", "back to nix"));
+            }
+            if row.option.is_some() {
+                f = f
+                    .foot(hint("y", "copy the option"))
+                    .foot(hint("enter", "open its file"));
+            }
         }
         f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
         f = match page.body {
@@ -405,7 +414,18 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
                 .width(Length::Fill),
         );
     }
-    let control = control(s, &set, selected);
+    if let Some(o) = &set.option {
+        left = left.push(
+            caption(s.options.words(o, selected))
+                .ink(Ink::Iris)
+                .wrap()
+                .width(Length::Fill),
+        );
+    }
+    let control = match set.option {
+        Some(_) => body(set.says()).into(),
+        None => control(s, &set, selected),
+    };
     // the mark sits at the row's right end, after the control
     let control = match set.mark {
         Some(mark) => Row::new()

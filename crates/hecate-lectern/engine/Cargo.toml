@@ -1,0 +1,29 @@
+[package]
+name = "hecate-lectern-engine"
+description = "Lectern's PDF engine: pages, text, contents, links and search, read by a locked-down helper process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "hecate_lectern_engine"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# the frames between the engine and the helper
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+# sockets with descriptors, sealed memory, poll
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
+futures-core = "0.3"
+# which folders hold the system's fonts
+fontconfig-parser = "0.5"
+# find "fi" in a ligature and "e" in "é"
+unicode-normalization = "0.1"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -124,6 +124,9 @@ pub enum Control {
     },
 }
 
+/// The most letters of [`Setting::says`].
+const SAYS: usize = 24;
+
 /// One row of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
@@ -135,6 +138,9 @@ pub struct Setting {
     pub mark: Option<Mark>,
     /// What `x` on the row does, to take the change back: an [`Op::Slot`] of the row's page.
     pub reset: Option<Op>,
+    /// The Nix option of a row only the Nix config can change: shown under it, `y` copies it and
+    /// Enter opens this machine's file, instead of working the control.
+    pub option: Option<String>,
     pub desc: String,
     pub desc_ink: Ink,
     pub enabled: bool,
@@ -156,6 +162,7 @@ impl Setting {
             name_segs: Vec::new(),
             mark: None,
             reset: None,
+            option: None,
             desc: String::new(),
             desc_ink: Ink::Subtle,
             enabled: true,
@@ -168,9 +175,31 @@ impl Setting {
         }
     }
 
-    /// Whether ↑ ↓ stop on it: a control to work, and not switched off.
+    /// Whether ↑ ↓ stop on it: a control to work, and not switched off, or an option to copy.
     pub fn focusable(&self) -> bool {
-        self.enabled && !matches!(self.ctl, Control::Info { .. })
+        self.option.is_some() || self.enabled && !matches!(self.ctl, Control::Info { .. })
+    }
+
+    /// The value in words, for a row that has nothing to work: only the Nix config changes it.
+    pub fn says(&self) -> String {
+        let all = match &self.ctl {
+            Control::Toggle {
+                on: true, on_text, ..
+            } => on_text.clone(),
+            Control::Toggle { off_text, .. } => off_text.clone(),
+            Control::Segments { labels, selected } => labels.get(*selected).cloned().unwrap_or_default(),
+            Control::Spin { text } | Control::Info { text } | Control::Chip { text, .. } => text.clone(),
+            Control::Sound { name } => name.clone(),
+            Control::Pair { a, b } => format!("{a} {b}"),
+            Control::Text { secret: true, .. } | Control::Buttons { .. } => String::new(),
+            Control::Text { value, .. } => value.clone(),
+        };
+        // as wide as a text field: the name and the option need the rest
+        if all.chars().count() > SAYS {
+            all.chars().take(SAYS - 1).chain(['…']).collect()
+        } else {
+            all
+        }
     }
 
     /// Text fields are typed into.

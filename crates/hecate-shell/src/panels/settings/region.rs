@@ -15,12 +15,12 @@ use std::borrow::Cow;
 
 use super::model::{Body, Group, Page};
 use super::slot::{Keyed, Slot, SlotId};
-use super::source::{self, Mark};
+use super::source::{self, Mark, option::nix_name};
 use super::user::parts::{self, Line, heading, value};
 use super::{PAGE_SCROLL, Settings};
 use crate::config::schema::section;
 use crate::core::panel::Ctx;
-use crate::panels::{common, launcher::apps};
+use crate::panels::launcher::apps;
 
 pub mod facts;
 use facts::{Facts, Os};
@@ -92,8 +92,6 @@ impl Row {
 pub struct State {
     facts: Facts,
     row: Row,
-    /// The option `y` just copied.
-    copied: Option<Row>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,19 +100,6 @@ pub enum Msg {
     Row(Row),
     Clock(usize),
     Size(usize),
-}
-
-/// An attribute's name as Nix takes it: quoted when it is not a plain word.
-fn nix_name(name: &str) -> Cow<'_, str> {
-    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-'".contains(c));
-    if plain {
-        name.into()
-    } else {
-        format!("\"{name}\"").into()
-    }
 }
 
 /// The cursor size in use, or about to be.
@@ -190,10 +175,17 @@ impl State {
         Some(name.into())
     }
 
+    /// The option of a row that only the Nix config can change now.
+    fn option_now(&self, s: &Settings, row: Row) -> Option<Cow<'static, str>> {
+        if row == Row::Size && size_mark(s) == Some(Mark::NixOnly) {
+            return Some(s.hecate.nix.only_option().to_owned().into());
+        }
+        self.option(row)
+    }
+
     fn walk(&mut self, by: isize) -> Task<Msg> {
         let at = ROWS.iter().position(|r| *r == self.row).unwrap_or(0);
         self.row = ROWS[at.saturating_add_signed(by).min(ROWS.len() - 1)];
-        self.copied = None;
         parts::reveal(self.row.depth())
     }
 
@@ -243,29 +235,25 @@ impl State {
         }
     }
 
-    /// Enter: this machine's Nix file, in Scribe.
-    fn open_file(&self) {
-        if self.option(self.row).is_some()
-            && let Some(f) = &self.facts.machine_file
-            && !cfg!(test)
-        {
-            apps::spawn(&["hecate-scribe".to_owned(), f.to_string_lossy().into_owned()]);
-        }
-    }
-
     /// A row that only shows what the system says.
-    fn told<'a>(&self, on: bool, row: Row, name: &str, desc: &str, says: &str) -> Line<'a, Msg> {
+    fn told<'a>(
+        &self,
+        s: &Settings,
+        on: bool,
+        row: Row,
+        name: &str,
+        desc: &str,
+        says: &str,
+    ) -> Line<'a, Msg> {
         let says = if says.is_empty() { "unknown" } else { says };
         let option = self.option(row);
         let mark = option.is_some().then_some(Mark::NixOnly);
-        let words = match (option, self.copied == Some(row)) {
-            (Some(o), true) => Some(format!("{o} · copied")),
-            (o, _) => o.map(Cow::into_owned),
-        };
+        let selected = on && self.row == row;
+        let words = option.map(|o| s.options.words(&o, selected));
         Line::new(name, value(says, Ink::Text, mark))
             .desc(desc)
             .option(words)
-            .selected(on && self.row == row)
+            .selected(selected)
             .on_press(Msg::Row(row))
     }
 
@@ -276,6 +264,7 @@ impl State {
             .push(heading("region", "read from the system", true))
             .push(
                 self.told(
+                    s,
                     on,
                     Row::Zone,
                     "time zone",
@@ -284,8 +273,16 @@ impl State {
                 )
                 .first(),
             )
-            .push(self.told(on, Row::Language, "language", "the words apps use", &f.language))
             .push(self.told(
+                s,
+                on,
+                Row::Language,
+                "language",
+                "the words apps use",
+                &f.language,
+            ))
+            .push(self.told(
+                s,
                 on,
                 Row::Formats,
                 "formats",
@@ -301,6 +298,7 @@ impl State {
             .push(heading("fonts", "read from the system", false))
             .push(
                 self.told(
+                    s,
                     on,
                     Row::Interface,
                     "interface",
@@ -309,9 +307,16 @@ impl State {
                 )
                 .first(),
             )
-            .push(self.told(on, Row::Mono, "monospace", "terminals and code", &f.mono))
-            .push(self.told(on, Row::Sans, "sans-serif", "web pages and other apps", &f.sans))
-            .push(self.told(on, Row::Serif, "serif", "long texts in apps", &f.serif))
+            .push(self.told(s, on, Row::Mono, "monospace", "terminals and code", &f.mono))
+            .push(self.told(
+                s,
+                on,
+                Row::Sans,
+                "sans-serif",
+                "web pages and other apps",
+                &f.sans,
+            ))
+            .push(self.told(s, on, Row::Serif, "serif", "long texts in apps", &f.serif))
     }
 
     fn look_column<'a>(&'a self, s: &'a Settings, on: bool) -> Column<'a, Msg> {
@@ -324,7 +329,7 @@ impl State {
         let mut col = Column::new()
             .push(heading("cursor", "saved to ~/.config/hecate/shell.toml", true))
             .push(
-                self.told(on, Row::Theme, "theme", "the pointer hecate draws", theme)
+                self.told(s, on, Row::Theme, "theme", "the pointer hecate draws", theme)
                     .first(),
             )
             .push(self.size_line(s, on));
@@ -358,7 +363,12 @@ impl State {
                     .spacing(CH)
                     .align_y(Alignment::Center),
                 ),
-            (Some(Mark::NixOnly), _) => line.desc("your Nix config sets it after the shell's own file"),
+            (Some(Mark::NixOnly), _) => line
+                .desc("your Nix config sets it after the shell's own file")
+                .option(
+                    self.option_now(s, Row::Size)
+                        .map(|o| s.options.words(&o, on && self.row == Row::Size)),
+                ),
             _ if at == usize::MAX => line.desc(format!("it is {now} now, which these don't have")),
             _ => line.desc("whole pixels per art pixel; new windows pick it up"),
         };
@@ -452,7 +462,6 @@ impl Slot for State {
     }
 
     fn shown(&mut self, _: &mut Settings, _: &Ctx) -> Task<Msg> {
-        self.copied = None;
         Task::perform(
             async {
                 crate::services::hub::runtime()
@@ -474,7 +483,7 @@ impl Slot for State {
             Msg::Facts(f) => self.facts = *f,
             Msg::Row(r) => {
                 self.row = r;
-                self.copied = None;
+                s.options.forget();
             }
             Msg::Clock(i) => {
                 self.row = Row::Clock;
@@ -517,16 +526,11 @@ impl Slot for State {
                 self.step(s, 1);
             }
             Key::Character("x") => self.back(s),
-            Key::Character("y") => {
-                if let Some(o) = self.option(self.row) {
-                    if !cfg!(test) {
-                        common::copy_text(&o);
-                    }
-                    self.copied = Some(self.row);
+            _ => {
+                if let Some(o) = self.option_now(s, self.row) {
+                    s.options.key(&o, key);
                 }
             }
-            Key::Named(Named::Enter) => self.open_file(),
-            _ => {}
         }
         Keyed::Done(Task::none())
     }
