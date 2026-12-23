@@ -1,11 +1,121 @@
+use iced::keyboard::key::Code;
+
+use super::jobs::{ASKS_NEW, BY_YOU, ItemState, NOT_STARTED};
 use super::*;
+use crate::core::arm::DELAY;
+use crate::services::updates::Source as Found;
+
+fn state() -> updates::State {
+    updates::State {
+        available: true,
+        tool: "/bin/update-cakeos".into(),
+        ..Default::default()
+    }
+}
 
 fn updater() -> Updater {
     Updater {
-        probed: true,
-        tool: "/bin/update-cakeos".into(),
+        info: Arc::new(state()),
         ..Updater::default()
     }
+}
+
+fn app(id: &str) -> App {
+    App {
+        id: id.into(),
+        name: id.into(),
+        from: "1".into(),
+        to: "2".into(),
+        branch: "stable".into(),
+        origin: "flathub".into(),
+        reference: format!("app/{id}/x86_64/stable"),
+        inst: flatpak::Inst::User,
+        runtime: false,
+        size: 100,
+        running: false,
+        more: Vec::new(),
+    }
+}
+
+fn greedy(id: &str) -> App {
+    let mut a = app(id);
+    a.more = vec![Ask {
+        what: "read and change everything in your home folder".into(),
+        before: None,
+    }];
+    a
+}
+
+fn with_apps(apps: Vec<App>) -> Updater {
+    let mut s = state();
+    s.flatpak = Found {
+        found: Some(flatpak::Report { apps, installed: 3 }),
+        at: 1,
+        error: None,
+    };
+    Updater {
+        info: Arc::new(s),
+        open: true,
+        mapped: true,
+        ..Updater::default()
+    }
+}
+
+fn device() -> fwupd::Device {
+    fwupd::Device {
+        id: "08d4".into(),
+        name: "Drive".into(),
+        version: "1".into(),
+        supported: true,
+        reboot: true,
+        upgrade: Some(fwupd::Release {
+            version: "2".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn with_device(d: fwupd::Device) -> Updater {
+    let mut s = state();
+    s.firmware = Found {
+        found: Some(fwupd::Report {
+            devices: vec![d],
+            fetched: None,
+        }),
+        at: 1,
+        error: None,
+    };
+    Updater {
+        info: Arc::new(s),
+        open: true,
+        mapped: true,
+        step: Some(Page::Firmware),
+        ..Updater::default()
+    }
+}
+
+fn ctx() -> Ctx {
+    Ctx::new(Arc::new(crate::config::Config::default()))
+}
+
+fn press(u: &mut Updater, key: Key, code: Code) {
+    let _ = u.handle(
+        Message::Key(key, Modifiers::default(), false, Physical::Code(code)),
+        &ctx(),
+    );
+}
+
+fn lift(u: &mut Updater, code: Code) {
+    let _ = u.handle(Message::KeyUp(Physical::Code(code)), &ctx());
+}
+
+fn y(u: &mut Updater) {
+    press(u, Key::Character("y".into()), Code::KeyY);
+}
+
+fn wake(u: &mut Updater) {
+    u.asking.as_mut().expect("asking").consent.arm.backdate();
 }
 
 #[test]
@@ -71,4 +181,191 @@ fn the_password_is_not_kept_after_it_is_sent() {
     let mut e = updater();
     let _ = e.submit();
     assert!(!e.applying);
+}
+
+#[test]
+fn an_app_that_asks_for_more_waits_for_its_own_yes() {
+    let mut u = with_apps(vec![app("a"), greedy("b")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    assert_eq!(u.page(), Page::Apps);
+    assert!(u.asking.is_some() && !u.apps.running(), "nothing starts before the answer");
+    assert_eq!(u.at, 1, "the asking app is the one shown");
+    // at once: a key already on its way
+    y(&mut u);
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_some());
+    let _ = u.handle(Message::Yes, &ctx());
+    assert!(u.asking.is_some(), "the button sleeps as long");
+    wake(&mut u);
+    y(&mut u);
+    assert!(u.asking.is_some(), "a yes is the key coming up");
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_none() && u.apps.running());
+    assert_eq!(u.page(), Page::Updating);
+}
+
+#[test]
+fn a_held_key_is_not_a_yes() {
+    let mut u = with_apps(vec![greedy("b")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    wake(&mut u);
+    // the toolkit reports a held key's repeats as presses of their own
+    y(&mut u);
+    y(&mut u);
+    y(&mut u);
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_some());
+    // held from before the question woke
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    y(&mut u);
+    std::thread::sleep(DELAY);
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_some(), "pressed too early");
+    y(&mut u);
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_none(), "a new press answers");
+}
+
+#[test]
+fn enter_is_skip() {
+    let mut u = with_apps(vec![app("a"), greedy("b")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    press(&mut u, Key::Named(Named::Enter), Code::Enter);
+    assert!(u.asking.is_none() && u.apps.running());
+    let skipped: Vec<&ItemState> = u.apps.items.iter().map(|i| &i.state).collect();
+    assert_eq!(skipped, [&ItemState::Checking, &ItemState::Skipped(BY_YOU)]);
+    // skipping the only one starts nothing
+    let mut one = with_apps(vec![greedy("b")]);
+    let _ = one.handle(Message::UpdateOne(0), &ctx());
+    press(&mut one, Key::Named(Named::Escape), Code::Escape);
+    assert!(one.asking.is_none() && !one.apps.running() && one.open);
+}
+
+#[test]
+fn nothing_new_starts_under_the_lock() {
+    let mut u = with_apps(vec![greedy("b")]);
+    let mut locked = ctx();
+    locked.locking = true;
+    let _ = u.handle(Message::UpdateAll, &locked);
+    assert!(u.asking.is_none() && !u.apps.running());
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    wake(&mut u);
+    let _ = u.handle(Message::Yes, &locked);
+    assert!(u.asking.is_some());
+}
+
+#[test]
+fn an_update_that_asks_for_more_than_was_seen_is_not_installed() {
+    let commit = Some("c".repeat(64));
+    let mut job = AppsJob::new(vec![app("a"), app("b")], &[]);
+    job.next();
+    let more = greedy("x").more;
+    assert_eq!(job.allowed(commit.clone(), &more), None);
+    assert_eq!(job.items[0].state, ItemState::Skipped(ASKS_NEW));
+    job.next();
+    let args = job.allowed(commit.clone(), &[]).expect("nothing new");
+    assert_eq!(
+        args,
+        [
+            "update".to_owned(),
+            "--user".into(),
+            "-y".into(),
+            format!("--commit={}", "c".repeat(64)),
+            "app/b/x86_64/stable".into()
+        ]
+    );
+    // an unreachable remote installs nothing
+    let mut job = AppsJob::new(vec![app("a")], &[]);
+    job.next();
+    assert_eq!(job.allowed(None, &[]), None);
+    // the system helper takes no named commit
+    let mut system = app("a");
+    system.inst = flatpak::Inst::System;
+    let mut job = AppsJob::new(vec![system], &[]);
+    job.next();
+    let args = job.allowed(commit, &[]).unwrap();
+    assert!(!args.iter().any(|a| a.starts_with("--commit")));
+}
+
+#[test]
+fn one_app_failing_leaves_the_others() {
+    let commit = Some("c".repeat(64));
+    let mut job = AppsJob::new(vec![app("a"), app("b")], &[]);
+    job.next();
+    job.allowed(commit.clone(), &[]);
+    job.line("Updating… ██ 40%".into());
+    assert_eq!(job.items[0].state, ItemState::Running(0.4));
+    assert_eq!(job.fetched(), (40, 200));
+    job.line("error: While pulling: No space left on device".into());
+    job.exit(1);
+    job.next();
+    job.allowed(commit, &[]);
+    job.exit(0);
+    assert!(job.next().is_none() && job.finished && job.disk_full);
+    assert_eq!(
+        job.summary(),
+        ["1 app updated.", "a was not: the disk is full."]
+    );
+}
+
+#[test]
+fn stopping_finishes_the_current_one_only() {
+    let mut job = AppsJob::new(vec![app("a"), app("b")], &[]);
+    job.next();
+    job.allowed(Some("c".repeat(64)), &[]);
+    job.stop_after = true;
+    job.exit(0);
+    assert!(job.next().is_none());
+    assert_eq!(job.items[1].state, ItemState::Skipped(NOT_STARTED));
+}
+
+#[test]
+fn firmware_asks_first_and_defaults_to_not_now() {
+    let mut u = with_device(device());
+    press(&mut u, Key::Character("u".into()), Code::KeyU);
+    let _ = u.handle(Message::Device(0), &ctx());
+    assert!(u.asking.is_some() && u.firmware.is_none());
+    press(&mut u, Key::Named(Named::Enter), Code::Enter);
+    assert!(u.asking.is_none() && u.firmware.is_none());
+}
+
+#[test]
+fn firmware_is_refused_on_battery_instead_of_asked_about() {
+    let mut u = with_device(device());
+    u.power = Arc::new(upower::State {
+        on_battery: true,
+        ..Default::default()
+    });
+    let _ = u.handle(Message::Device(0), &ctx());
+    assert!(u.asking.is_none() && u.on_battery_at.is_some());
+    // and a device that says so itself
+    let mut low = device();
+    low.needs_power = true;
+    let mut u = with_device(low);
+    let _ = u.handle(Message::Device(0), &ctx());
+    assert!(u.asking.is_none() && u.on_battery_at.is_some());
+}
+
+#[test]
+fn a_staged_device_only_offers_the_restart() {
+    let mut staged = device();
+    staged.staged = Some("2".into());
+    let mut u = with_device(staged);
+    let _ = u.handle(Message::Device(0), &ctx());
+    assert!(u.asking.is_none());
+    assert_eq!(u.page(), Page::Flashing);
+    assert!(u.firmware.as_ref().is_some_and(|f| !f.running() && f.waits_for_restart()));
+}
+
+#[test]
+fn the_notification_says_what_waits() {
+    let mut u = with_apps(vec![app("a")]);
+    let mut s = (*u.info).clone();
+    s.system.found = Some(Status::parse(Some(r#"{"behind":6,"commits":[]}"#)));
+    s.count = 7;
+    u.info = Arc::new(s);
+    assert_eq!(
+        notice_words(&u.info),
+        ("7 updates".to_owned(), "cakeos 6 commits, apps 1".to_owned())
+    );
 }

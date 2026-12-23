@@ -1,37 +1,48 @@
-//! `updater`: the CakeOS updater (`modules/ii/cakeosUpdater/` and the CakeOS half of
-//! `services/Updates.qml`). `hecate-shell msg cakeosUpdater open` shows what is new upstream
-//! (`update-cakeos check --json`), asks when to apply it (next boot or now), takes the sudo
-//! password at a prompt and runs `update-cakeos apply`, with its stages and log. The update's
-//! state lives here, not in the window: hiding the window does not stop it.
+//! `updater`: what waits for an update, in one window, and installing it.
+//! `hecate-shell msg cakeosUpdater open` shows CakeOS (or Arch), Flatpak apps and device
+//! firmware, each with its own update. CakeOS asks when to apply (next boot or now), takes the
+//! sudo password at a prompt and runs `update-cakeos apply`. An app that now asks for more, and
+//! firmware, which can't be taken back, each wait for their own yes. What runs lives here, not
+//! in the window: hiding the window does not stop it. Nothing new starts under the lock.
+//!
+//! The checking is [`crate::services::updates`]; the installs and the yes are [`jobs`].
 
+mod jobs;
 mod logic;
+mod view;
 
+use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures::SinkExt;
 use futures::channel::mpsc;
 use haiiro_iced::iced;
-use haiiro_iced::tokens::Role;
-use haiiro_iced::{
-    Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, Typed, body, caption, chip, deco, hint, hr, rich,
-    text,
-};
-use haiiro_iced::{draw, scroll, seg, slider::Job};
-use iced::widget::{Column, Row, Space, stack};
-use iced::{Alignment, Element, Length, Subscription, Task, event};
+use haiiro_iced::{Pixelate, Typed};
+use iced::keyboard::key::{Named, Physical};
+use iced::keyboard::{Key, Modifiers};
+use iced::widget::stack;
+use iced::{Element, Length, Subscription, Task, event};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use self::jobs::{AppsJob, Consent, FwJob, Question};
 use self::logic::Log;
-pub(crate) use self::logic::Status;
+pub(crate) use self::logic::{Commit, Status};
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::quick::support;
-use crate::services::updates::{self, Updates};
+use crate::services::Handle;
+use crate::services::polkit::Polkit;
+use crate::services::updates::flatpak::{self, App, Ask, Notes, Unused};
+use crate::services::updates::fwupd;
+use crate::services::updates::run::{self, Step};
+use crate::services::updates::{self, Updates, notice};
+use crate::services::upower::{self, UPower};
 
 const PASSWORD_FIELD: &str = "updater-password";
-const WIDTH: f32 = 620.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -61,18 +72,37 @@ enum Outcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub enum Page {
+    /// Every source with what waits.
     Overview,
+    Apps,
+    Firmware,
+    /// sudo's, before `update-cakeos apply`.
     Password,
+    /// `update-cakeos apply`.
     Progress,
+    /// Apps updating, or done.
+    Updating,
+    /// Firmware installing, or done.
+    Flashing,
+}
+
+/// A source's row on the first page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    System,
+    Packages,
+    Apps,
+    Firmware,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Nop,
-    /// Where `update-cakeos` is, or nothing when this is not CakeOS.
-    Probed(Option<String>),
-    Checked(Option<String>),
+    State(Arc<updates::State>),
+    Power(Arc<upower::State>),
+    /// A password dialog is up (or gone).
+    Polkit(bool),
     CheckAgain,
     Choose(Mode),
     Password(Typed),
@@ -86,19 +116,52 @@ pub enum Message {
     Exit(i32),
     Reboot,
     TryAgain,
-    Key(iced::keyboard::Key),
+    Go(Page),
+    Select(usize),
+    UpdateAll,
+    UpdateOne(usize),
+    /// The dialog's buttons.
+    Yes,
+    No,
+    /// The yes is awake now.
+    Armed,
+    /// What an app asks for now.
+    Compared(String, Option<String>, Vec<Ask>),
+    AppStep(Step),
+    StopAfter,
+    Notes(String, Option<Notes>),
+    Unused(Vec<Unused>),
+    RemoveUnused,
+    Removed,
+    Device(usize),
+    FwStep(Step),
+    ShowLog,
+    Browse(&'static str),
+    /// The notification was answered.
+    Offered(bool),
+    Key(Key, Modifiers, bool, Physical),
+    KeyUp(Physical),
+}
+
+/// An open question and the yes it waits for.
+struct Asking {
+    question: Question,
+    consent: Consent,
+    /// The key that says yes, while it is down.
+    yes: Option<Physical>,
 }
 
 #[derive(Default)]
 pub struct Updater {
     open: bool,
     mapped: bool,
-    probed: bool,
-    /// The path of `update-cakeos`; empty when this is not CakeOS.
-    tool: String,
-    checking: bool,
-    status: Option<Status>,
+    /// What the service knows.
+    info: Arc<updates::State>,
     step: Option<Page>,
+    /// The cursor on the current page.
+    at: usize,
+    /// CakeOS's commits are all listed.
+    all_commits: bool,
     mode: Mode,
     password: Typed,
     applying: bool,
@@ -107,22 +170,33 @@ pub struct Updater {
     log: Log,
     /// What the header line says while it runs, and once it ends.
     result_line: String,
+    asking: Option<Asking>,
+    /// The apps to update once their questions are answered, and the answers.
+    queued: Vec<App>,
+    agreed: Vec<String>,
+    refused: Vec<String>,
+    apps: AppsJob,
+    firmware: Option<FwJob>,
+    /// Firmware refused for lack of mains power: the battery's percentage.
+    on_battery_at: Option<f64>,
+    power: Arc<upower::State>,
+    notes: HashMap<String, Option<Notes>>,
+    unused: Vec<Unused>,
+    removing: bool,
+    show_log: bool,
+    /// A password dialog is up: the keyboard is its.
+    polkit: bool,
+    /// The progress the bar was last told.
+    told: Option<u8>,
 }
 
 /// nu (the script's interpreter) and the user's tools may only be in a profile.
-fn tool_path() -> String {
-    let path = std::env::var("PATH").unwrap_or_default();
-    let user = std::env::var("USER").unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    format!("{path}:/run/current-system/sw/bin:/etc/profiles/per-user/{user}/bin:{home}/.nix-profile/bin")
-}
-
 pub(crate) async fn probe() -> Option<String> {
     let script = format!(
         r#"PATH={}
 u=$(command -v update-cakeos || echo "$HOME/.local/bin/update-cakeos")
 if [ -f /etc/cakeos/flake.nix ] && [ -x "$u" ]; then echo "$u"; fi"#,
-        support::q(&tool_path())
+        support::q(&run::path())
     );
     support::out(script)
         .await
@@ -133,7 +207,7 @@ if [ -f /etc/cakeos/flake.nix ] && [ -x "$u" ]; then echo "$u"; fi"#,
 pub(crate) async fn check(tool: String) -> Option<String> {
     support::out(format!(
         "env PATH={} {} check --json",
-        support::q(&tool_path()),
+        support::q(&run::path()),
         support::q(&tool)
     ))
     .await
@@ -146,7 +220,7 @@ fn apply_stream(tool: String, mode: Mode, password: Typed) -> impl futures::Stre
         let spawned = tokio::process::Command::new("sudo")
             .args(["-S", "-k", "-p", ""])
             .arg("env")
-            .arg(format!("PATH={}", tool_path()))
+            .arg(format!("PATH={}", run::path()))
             .arg(&tool)
             .args(["apply", "--mode", mode.word()])
             .stdin(Stdio::piped())
@@ -186,15 +260,79 @@ fn apply_stream(tool: String, mode: Mode, password: Typed) -> impl futures::Stre
     })
 }
 
+/// Remove the runtimes nothing uses, from the installations that have some.
+async fn remove_unused(unused: Vec<Unused>) {
+    for inst in [flatpak::Inst::User, flatpak::Inst::System] {
+        if unused.iter().any(|u| u.inst == inst) {
+            let args = ["uninstall", inst.flag(), "--unused", "-y", "--noninteractive"];
+            let _ = run::run("flatpak", &args, "", Duration::from_secs(30 * 60)).await;
+        }
+    }
+}
+
+fn ask_service(command: updates::Command) {
+    if Handle::<Updates>::is_running() {
+        Handle::<Updates>::get().send(command);
+    }
+}
+
+/// `12 updates`, `cakeos 6 commits, apps 5, firmware 1`.
+fn notice_words(s: &updates::State) -> (String, String) {
+    let summary = format!("{} update{}", s.count, if s.count == 1 { "" } else { "s" });
+    let mut parts = Vec::new();
+    if s.commits() > 0 {
+        let n = s.commits();
+        parts.push(format!("cakeos {n} commit{}", if n == 1 { "" } else { "s" }));
+    }
+    if let Some(n) = s.packages.found.filter(|&n| n > 0) {
+        parts.push(format!("packages {n}"));
+    }
+    if s.apps() > 0 {
+        parts.push(format!("apps {}", s.apps()));
+    }
+    if s.devices() > 0 {
+        parts.push(format!("firmware {}", s.devices()));
+    }
+    (summary, parts.join(", "))
+}
+
 impl Updater {
     fn page(&self) -> Page {
-        if self.applying || matches!(self.outcome, Outcome::Ok | Outcome::Failed) {
-            Page::Progress
-        } else if self.outcome == Outcome::WrongPassword {
-            Page::Password
-        } else {
-            self.step.unwrap_or(Page::Overview)
+        match self.step {
+            Some(p @ (Page::Updating | Page::Flashing)) => p,
+            _ if self.applying || matches!(self.outcome, Outcome::Ok | Outcome::Failed) => Page::Progress,
+            _ if self.outcome == Outcome::WrongPassword => Page::Password,
+            p => p.unwrap_or(Page::Overview),
         }
+    }
+
+    fn sources(&self) -> Vec<Source> {
+        let i = &self.info;
+        [
+            (i.cakeos() || i.system.present(), Source::System),
+            (i.packages.present(), Source::Packages),
+            (i.flatpak.present(), Source::Apps),
+            (i.firmware.present(), Source::Firmware),
+        ]
+        .into_iter()
+        .filter_map(|(there, s)| there.then_some(s))
+        .collect()
+    }
+
+    fn waiting_apps(&self) -> &[App] {
+        self.info.flatpak.found.as_ref().map_or(&[], |r| &r.apps)
+    }
+
+    fn devices(&self) -> &[fwupd::Device] {
+        self.info.firmware.found.as_ref().map_or(&[], |r| &r.devices)
+    }
+
+    /// One install at a time.
+    fn busy(&self) -> bool {
+        self.applying
+            || self.removing
+            || self.apps.running()
+            || self.firmware.as_ref().is_some_and(FwJob::running)
     }
 
     fn set_open(&mut self, open: bool) -> Task<Message> {
@@ -204,44 +342,56 @@ impl Updater {
         self.open = open;
         if !open {
             self.password.clear();
+            // a question nobody sees gets no answer
+            self.asking = None;
             return Task::none();
         }
         self.mapped = true;
         self.step = None;
+        self.at = 0;
+        self.all_commits = false;
+        self.show_log = false;
+        self.on_battery_at = None;
         if !self.applying && self.outcome != Outcome::None {
             self.outcome = Outcome::None;
         }
-        self.refresh()
+        // what runs, or ended badly unseen, is shown again
+        if self.apps.running() {
+            self.step = Some(Page::Updating);
+        } else if self.firmware.as_ref().is_some_and(FwJob::running) {
+            self.step = Some(Page::Flashing);
+        }
+        ask_service(updates::Command::Check);
+        self.look_for_unused()
     }
 
-    /// Probe once, then check (unless an update is running: the check would only race it).
-    fn refresh(&mut self) -> Task<Message> {
-        if self.applying {
+    fn look_for_unused(&self) -> Task<Message> {
+        if self.busy() {
             return Task::none();
         }
-        if !self.probed {
-            return Task::perform(probe(), Message::Probed);
-        }
-        if self.tool.is_empty() || self.checking {
-            return Task::none();
-        }
-        self.checking = true;
-        Task::perform(check(self.tool.clone()), Message::Checked)
+        Task::perform(flatpak::unused(), Message::Unused)
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.page() == Page::Password && !self.applying {
-            self.outcome = Outcome::None;
-            self.step = Some(Page::Overview);
-            self.password.clear();
-            Task::none()
-        } else {
-            self.set_open(false)
+        match self.page() {
+            Page::Password if !self.applying => {
+                self.outcome = Outcome::None;
+                self.step = Some(Page::Overview);
+                self.password.clear();
+                Task::none()
+            }
+            Page::Apps | Page::Firmware => {
+                self.step = Some(Page::Overview);
+                self.at = 0;
+                self.on_battery_at = None;
+                Task::none()
+            }
+            _ => self.set_open(false),
         }
     }
 
     fn submit(&mut self) -> Task<Message> {
-        if self.password.is_empty() || self.applying || self.tool.is_empty() {
+        if self.password.is_empty() || self.busy() || !self.info.cakeos() {
             return Task::none();
         }
         self.log = Log::default();
@@ -250,7 +400,10 @@ impl Updater {
         self.apply_mode = self.mode;
         self.applying = true;
         let password = std::mem::take(&mut self.password);
-        Task::run(apply_stream(self.tool.clone(), self.mode, password), |m| m)
+        Task::run(
+            apply_stream(self.info.tool.clone(), self.mode, password),
+            |m| m,
+        )
     }
 
     fn exited(&mut self, code: i32) -> Task<Message> {
@@ -270,148 +423,373 @@ impl Updater {
                 .error()
                 .unwrap_or_else(|| format!("The update failed (exit code {code})"));
         }
-        let focus = if self.outcome == Outcome::WrongPassword && self.open {
+        ask_service(updates::Command::Check);
+        if self.outcome == Outcome::WrongPassword && self.open {
             common::focus(PASSWORD_FIELD)
         } else {
             Task::none()
-        };
-        Task::batch([focus, self.refresh()])
-    }
-
-    fn header(&self) -> (String, Ink) {
-        match self.page() {
-            Page::Password => (
-                format!("sudo: update-cakeos apply --mode {}", self.mode.word()),
-                Ink::Gold,
-            ),
-            Page::Progress => match self.outcome {
-                Outcome::Ok => ("update-cakeos: done".into(), Ink::Foam),
-                Outcome::Failed => ("update-cakeos: failed".into(), Ink::Love),
-                _ => (
-                    format!("update-cakeos: apply --mode {}", self.apply_mode.word()),
-                    Ink::Pine,
-                ),
-            },
-            Page::Overview => ("update-cakeos: check".into(), Ink::Pine),
         }
     }
 
-    fn status_line(&self) -> Vec<haiiro_iced::Seg> {
-        let short = |s: &Option<String>| s.as_deref().unwrap_or("").chars().take(7).collect::<String>();
-        let Some(s) = &self.status else {
-            return vec![seg(
-                if self.checking {
-                    "Checking for updates…"
+    // ---- apps ---------------------------------------------------------------------------
+
+    fn update_apps(&mut self, apps: Vec<App>) -> Task<Message> {
+        if self.busy() || apps.is_empty() {
+            return Task::none();
+        }
+        self.queued = apps;
+        self.agreed.clear();
+        self.refused.clear();
+        self.next_question()
+    }
+
+    /// Ask about the next app that wants more; once all are answered, start.
+    fn next_question(&mut self) -> Task<Message> {
+        let open = self
+            .queued
+            .iter()
+            .find(|a| {
+                a.asks_more() && !self.agreed.contains(&a.reference) && !self.refused.contains(&a.reference)
+            })
+            .cloned();
+        if let Some(app) = open {
+            self.step = Some(Page::Apps);
+            self.at = self
+                .waiting_apps()
+                .iter()
+                .position(|a| a.reference == app.reference)
+                .unwrap_or(0);
+            let notes = self.load_notes();
+            return Task::batch([notes, self.ask(Question::App(Box::new(app)))]);
+        }
+        self.asking = None;
+        let apps = std::mem::take(&mut self.queued);
+        if apps.iter().all(|a| self.refused.contains(&a.reference)) {
+            return Task::none();
+        }
+        self.apps = AppsJob::new(apps, &self.refused);
+        self.show_log = false;
+        self.step = Some(Page::Updating);
+        self.advance()
+    }
+
+    /// Start the job's next item.
+    fn advance(&mut self) -> Task<Message> {
+        let Some(app) = self.apps.next().cloned() else {
+            ask_service(updates::Command::Check);
+            return self.look_for_unused();
+        };
+        if app.runtime {
+            return self.install(None, &[]);
+        }
+        let reference = app.reference.clone();
+        Task::perform(async move { flatpak::compare(&app).await }, move |(commit, asks)| {
+            Message::Compared(reference.clone(), commit, asks)
+        })
+    }
+
+    fn install(&mut self, commit: Option<String>, asks: &[Ask]) -> Task<Message> {
+        match self.apps.allowed(commit, asks) {
+            Some(args) => Task::run(run::follow("flatpak", args), Message::AppStep),
+            None => self.advance(),
+        }
+    }
+
+    fn load_notes(&mut self) -> Task<Message> {
+        let Some(app) = self.waiting_apps().get(self.at).filter(|a| !a.runtime).cloned() else {
+            return Task::none();
+        };
+        if self.notes.contains_key(&app.reference) {
+            return Task::none();
+        }
+        self.notes.insert(app.reference.clone(), None);
+        let reference = app.reference.clone();
+        Task::perform(flatpak::notes(app), move |n| {
+            Message::Notes(reference.clone(), n)
+        })
+    }
+
+    // ---- firmware -----------------------------------------------------------------------
+
+    /// The battery's percentage, when the machine runs on it.
+    fn battery(&self) -> Option<f64> {
+        self.power
+            .on_battery
+            .then(|| self.power.battery().map_or(0., |d| d.percentage))
+    }
+
+    fn pick_device(&mut self, at: usize) -> Task<Message> {
+        let Some(device) = self.devices().get(at).cloned() else {
+            return Task::none();
+        };
+        self.at = at;
+        self.on_battery_at = None;
+        if device.staged.is_some() {
+            // installed already: what is left is the restart
+            let mut job = FwJob::new(device);
+            job.result = Some(Ok(()));
+            self.firmware = Some(job);
+            self.step = Some(Page::Flashing);
+            return Task::none();
+        }
+        if self.busy() || device.upgrade.is_none() || !device.supported {
+            return Task::none();
+        }
+        if self.battery().is_some() || device.needs_power {
+            self.on_battery_at = Some(self.battery().unwrap_or(0.));
+            return Task::none();
+        }
+        self.ask(Question::Firmware(Box::new(device)))
+    }
+
+    fn flash(&mut self, device: fwupd::Device) -> Task<Message> {
+        // the cable may have been pulled while the question was up
+        if let Some(percent) = self.battery() {
+            self.on_battery_at = Some(percent);
+            self.step = Some(Page::Firmware);
+            return Task::none();
+        }
+        let Some(version) = device.upgrade.as_ref().map(|u| u.version.clone()) else {
+            return Task::none();
+        };
+        let args = fwupd::install_args(&device.id, &version);
+        self.firmware = Some(FwJob::new(device));
+        self.step = Some(Page::Flashing);
+        Task::run(run::follow("fwupdmgr", args), Message::FwStep)
+    }
+
+    // ---- the yes ------------------------------------------------------------------------
+
+    fn ask(&mut self, question: Question) -> Task<Message> {
+        let mut consent = Consent::default();
+        consent.start();
+        self.asking = Some(Asking {
+            question,
+            consent,
+            yes: None,
+        });
+        Task::perform(
+            common::sleep(crate::core::arm::DELAY + Duration::from_millis(20)),
+            |_| Message::Armed,
+        )
+    }
+
+    fn answer(&mut self, yes: bool) -> Task<Message> {
+        if yes && !self.asking.as_ref().is_some_and(|a| a.consent.arm.ready()) {
+            return Task::none();
+        }
+        let Some(asking) = self.asking.take() else {
+            return Task::none();
+        };
+        match asking.question {
+            Question::App(app) => {
+                if yes {
+                    self.agreed.push(app.reference);
                 } else {
-                    ""
-                },
-                Ink::Text,
-            )];
+                    self.refused.push(app.reference);
+                }
+                self.next_question()
+            }
+            Question::Firmware(device) => {
+                if yes {
+                    self.flash(*device)
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    // ---- keys ---------------------------------------------------------------------------
+
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, physical: Physical) -> Task<Message> {
+        let plain = !mods.control() && !mods.alt() && !mods.logo();
+        let letter = match &key {
+            Key::Character(c) if plain && !captured => c.to_lowercase(),
+            _ => String::new(),
         };
-        if let Some(e) = &s.error {
-            return vec![seg(format!("Couldn't check for updates: {e}"), Ink::Love)];
+        let escape = plain && key == Key::Named(Named::Escape);
+        let enter = plain && !captured && key == Key::Named(Named::Enter);
+        if let Some(a) = &mut self.asking {
+            a.consent.press(physical);
+            if letter == "y" {
+                a.yes = Some(physical);
+                return Task::none();
+            }
+            if escape || enter || letter == "n" {
+                return self.answer(false);
+            }
+            return Task::none();
         }
-        match s.behind {
-            Some(0) => vec![
-                seg("You're on ", Ink::Text),
-                seg(short(&s.installed), Ink::Gold),
-                seg(". ", Ink::Text),
-                seg(s.branch.clone(), Ink::Foam),
-                seg(" has nothing newer.", Ink::Text),
-            ],
-            None => vec![
-                seg("Installed version unknown. ", Ink::Text),
-                seg(s.branch.clone(), Ink::Foam),
-                seg(" is at ", Ink::Text),
-                seg(short(&s.latest), Ink::Gold),
-                seg(".", Ink::Text),
-            ],
-            Some(n) => vec![
-                seg("You're on ", Ink::Text),
-                seg(short(&s.installed), Ink::Gold),
-                seg(". ", Ink::Text),
-                seg(s.branch.clone(), Ink::Foam),
-                seg(
-                    format!(" is {n} {} ahead.", if n == 1 { "commit" } else { "commits" }),
-                    Ink::Text,
-                ),
-            ],
+        if escape {
+            return self.back();
         }
+        let down = letter == "j" || (plain && key == Key::Named(Named::ArrowDown));
+        let up = letter == "k" || (plain && key == Key::Named(Named::ArrowUp));
+        let page = self.page();
+        let rows = match page {
+            Page::Overview => self.sources().len(),
+            Page::Apps => self.waiting_apps().len(),
+            Page::Firmware => self.devices().len(),
+            _ => 0,
+        };
+        if (down || up) && rows > 0 {
+            self.at = if down {
+                (self.at + 1).min(rows - 1)
+            } else {
+                self.at.min(rows - 1).saturating_sub(1)
+            };
+            return match page {
+                Page::Apps => self.load_notes(),
+                Page::Firmware => {
+                    self.on_battery_at = None;
+                    Task::none()
+                }
+                _ => Task::none(),
+            };
+        }
+        if letter == "r" && matches!(page, Page::Overview | Page::Apps | Page::Firmware) {
+            ask_service(updates::Command::Refresh);
+            return Task::none();
+        }
+        match page {
+            Page::Overview => match self.sources().get(self.at) {
+                Some(Source::System) if enter => self.all_commits = !self.all_commits,
+                Some(Source::System) if letter == "u" && !self.busy() && self.info.cakeos() => {
+                    return Task::done(Message::Choose(Mode::Boot));
+                }
+                Some(Source::Apps) if enter => return Task::done(Message::Go(Page::Apps)),
+                Some(Source::Apps) if letter == "u" => return Task::done(Message::UpdateAll),
+                Some(Source::Firmware) if enter => return Task::done(Message::Go(Page::Firmware)),
+                Some(Source::Firmware) if letter == "u" => {
+                    // one thing to do is asked about here; more are chosen on their page
+                    let open: Vec<usize> = (0..self.devices().len())
+                        .filter(|&i| {
+                            let d = &self.devices()[i];
+                            d.staged.is_none() && d.upgrade.is_some() && d.supported
+                        })
+                        .collect();
+                    self.step = Some(Page::Firmware);
+                    self.at = open.first().copied().unwrap_or(0);
+                    if let [one] = open[..] {
+                        return Task::done(Message::Device(one));
+                    }
+                }
+                _ => {}
+            },
+            Page::Apps => {
+                if letter == "u" {
+                    return Task::done(Message::UpdateOne(self.at));
+                }
+                if letter == "x" {
+                    return Task::done(Message::RemoveUnused);
+                }
+            }
+            Page::Firmware if letter == "u" || enter => return Task::done(Message::Device(self.at)),
+            _ => {}
+        }
+        Task::none()
     }
-}
 
-fn keys(event: iced::Event, _: event::Status, _: iced::window::Id) -> Option<Message> {
-    match event {
-        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
-            if !modifiers.control() && !modifiers.alt() && !modifiers.logo() =>
-        {
-            Some(Message::Key(key))
+    fn key_up(&mut self, physical: Physical) -> Task<Message> {
+        let Some(a) = &mut self.asking else {
+            return Task::none();
+        };
+        let once = a.consent.release(&physical);
+        let is_yes = a.yes == Some(physical);
+        if is_yes {
+            a.yes = None;
         }
-        _ => None,
-    }
-}
-
-impl Panel for Updater {
-    type Message = Message;
-
-    fn name(&self) -> &'static str {
-        "updater"
-    }
-
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
-        if !self.mapped {
-            return vec![];
-        }
-        let keyboard = if self.open {
-            KeyboardInteractivity::Exclusive
+        if once && is_yes {
+            self.answer(true)
         } else {
-            KeyboardInteractivity::None
+            Task::none()
+        }
+    }
+
+    /// Tell the bar how far the install is, a percent at a time.
+    fn tell_progress(&mut self) {
+        let at = if self.apps.running() {
+            Some(self.apps.fraction())
+        } else if let Some(f) = self.firmware.as_ref().filter(|f| f.running()) {
+            Some(f.fraction)
+        } else if self.applying {
+            let (total, done) = (self.log.drv_total(), self.log.drv_done());
+            Some(if total == 0 { 0. } else { done as f32 / total as f32 })
+        } else {
+            None
         };
-        vec![
-            Surface::layer(
-                "main",
-                On::Focused,
-                common::fullscreen(Layer::Overlay, keyboard, 0),
+        let percent = at.map(|f| (f.clamp(0., 1.) * 100.) as u8);
+        if percent != self.told {
+            self.told = percent;
+            ask_service(updates::Command::Installing(at));
+        }
+    }
+
+    /// A check ended while the window is away: say so, now and then.
+    fn notice(&mut self, before: &updates::State, ctx: &Ctx) -> Task<Message> {
+        let now = support::now_ms() / 1000;
+        let ended = before.checking && !self.info.checking;
+        let playing = crate::panels::notify::fullscreen_on(
+            &ctx.compositor,
+            ctx.compositor.focused_output.as_deref(),
+        );
+        if !ended
+            || self.info.count <= 0
+            || !ctx.config.updates.enable_check
+            || self.open
+            || ctx.locking
+            || playing
+            || !notice::due(now)
+        {
+            return Task::none();
+        }
+        notice::shown(now);
+        let (summary, body) = notice_words(&self.info);
+        Task::perform(notice::offer(summary, body), Message::Offered)
+    }
+
+    fn handle(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        // nothing new starts, and nothing is agreed to, under the lock
+        if ctx.locking
+            && matches!(
+                message,
+                Message::Choose(_)
+                    | Message::Submit
+                    | Message::UpdateAll
+                    | Message::UpdateOne(_)
+                    | Message::Device(_)
+                    | Message::Yes
+                    | Message::RemoveUnused
             )
-            .namespace("cakeosUpdater"),
-        ]
-    }
-
-    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        let window = Pixelate::new(self.window(), self.open)
-            .reduced_motion(common::reduced_motion(ctx))
-            .on_closed(Message::Closed);
-        haiiro_iced::focus::walk(stack([
-            // a click outside is a click on "later"; mid-update it hides the window
-            common::veil(true, self.open.then_some(Message::Close)),
-            iced::widget::container(window).center(Length::Fill).into(),
-        ]))
-    }
-
-    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+        {
+            return Task::none();
+        }
         match message {
             Message::Nop => {}
-            Message::Probed(tool) => {
-                self.probed = true;
-                self.tool = tool.unwrap_or_default();
-                if self.tool.is_empty() {
-                    self.status = Some(Status::failed("No system updater here."));
-                } else {
-                    return self.refresh();
+            Message::State(state) => {
+                let before = std::mem::replace(&mut self.info, state);
+                let rows = match self.page() {
+                    Page::Overview => self.sources().len(),
+                    Page::Apps => self.waiting_apps().len(),
+                    Page::Firmware => self.devices().len(),
+                    _ => 0,
+                };
+                self.at = self.at.min(rows.saturating_sub(1));
+                if before.flatpak.at != self.info.flatpak.at {
+                    self.notes.clear();
                 }
+                return self.notice(&before, ctx);
             }
-            Message::Checked(text) => {
-                self.checking = false;
-                let status = Status::parse(text.as_deref());
-                // the bar's count follows (it runs while the bar shows it)
-                if crate::services::Handle::<Updates>::is_running() {
-                    crate::services::Handle::<Updates>::get().send(updates::Command::Report(status.clone()));
-                }
-                self.status = Some(status);
-            }
-            Message::CheckAgain => return self.refresh(),
+            Message::Power(p) => self.power = p,
+            Message::Polkit(up) => self.polkit = up,
+            Message::CheckAgain => ask_service(updates::Command::Refresh),
             Message::Choose(mode) => {
+                if self.busy() || !self.info.cakeos() {
+                    return Task::none();
+                }
                 self.mode = mode;
+                self.outcome = Outcome::None;
                 self.step = Some(Page::Password);
                 self.password.clear();
                 return common::focus(PASSWORD_FIELD);
@@ -438,21 +816,161 @@ impl Panel for Updater {
                 });
             }
             Message::TryAgain => {
+                if self.page() == Page::Updating {
+                    let failed: Vec<App> = self.apps.failed().map(|(a, _)| a.clone()).collect();
+                    return self.update_apps(failed);
+                }
                 self.outcome = Outcome::None;
                 self.step = Some(Page::Overview);
             }
-            Message::Key(key) => {
-                if self.open
-                    && matches!(
-                        key,
-                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
-                    )
-                {
-                    return self.back();
+            Message::Go(page) => {
+                self.step = Some(page);
+                self.at = 0;
+                self.on_battery_at = None;
+                if page == Page::Apps {
+                    return self.load_notes();
+                }
+            }
+            Message::Select(at) => {
+                self.at = at;
+                self.on_battery_at = None;
+                if self.page() == Page::Apps {
+                    return self.load_notes();
+                }
+            }
+            Message::UpdateAll => return self.update_apps(self.waiting_apps().to_vec()),
+            Message::UpdateOne(i) => {
+                let one = self.waiting_apps().get(i).cloned();
+                return self.update_apps(one.into_iter().collect());
+            }
+            Message::Yes => return self.answer(true),
+            Message::No => return self.answer(false),
+            Message::Armed => {}
+            Message::Compared(reference, commit, asks) => {
+                let current = self.apps.current.and_then(|i| self.apps.items.get(i));
+                if current.is_some_and(|i| i.app.reference == reference) {
+                    return self.install(commit, &asks);
+                }
+            }
+            Message::AppStep(Step::Line(line)) => self.apps.line(line),
+            Message::AppStep(Step::Exit(code)) => {
+                self.apps.exit(code);
+                return self.advance();
+            }
+            Message::StopAfter => self.apps.stop_after = true,
+            Message::Notes(reference, notes) => {
+                self.notes.insert(reference, notes);
+            }
+            Message::Unused(unused) => self.unused = unused,
+            Message::RemoveUnused => {
+                if self.busy() || self.unused.is_empty() {
+                    return Task::none();
+                }
+                self.removing = true;
+                return Task::perform(remove_unused(self.unused.clone()), |_| Message::Removed);
+            }
+            Message::Removed => {
+                self.removing = false;
+                return self.look_for_unused();
+            }
+            Message::Device(i) => return self.pick_device(i),
+            Message::FwStep(step) => {
+                if let Some(f) = &mut self.firmware {
+                    match step {
+                        Step::Line(line) => f.line(line),
+                        Step::Exit(code) => {
+                            f.exit(code);
+                            ask_service(updates::Command::Check);
+                        }
+                    }
+                }
+            }
+            Message::ShowLog => self.show_log = !self.show_log,
+            Message::Browse(what) => {
+                return Task::perform(support::run(what.into()), |_| Message::Nop);
+            }
+            Message::Offered(show) => {
+                if show {
+                    return self.set_open(true);
+                }
+            }
+            Message::Key(key, mods, captured, physical) => {
+                if self.open {
+                    return self.key(key, mods, captured, physical);
+                }
+            }
+            Message::KeyUp(physical) => {
+                if self.open && !ctx.locking {
+                    return self.key_up(physical);
                 }
             }
         }
         Task::none()
+    }
+}
+
+fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            ..
+        }) => Some(Message::Key(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+        )),
+        iced::Event::Keyboard(iced::keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
+        }
+        _ => None,
+    }
+}
+
+impl Panel for Updater {
+    type Message = Message;
+
+    fn name(&self) -> &'static str {
+        "updater"
+    }
+
+    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+        if !self.mapped {
+            return vec![];
+        }
+        // a password dialog over this window needs the keyboard more than it does
+        let keyboard = if self.open && !self.polkit {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
+        vec![
+            Surface::layer(
+                "main",
+                On::Focused,
+                common::fullscreen(Layer::Overlay, keyboard, 0),
+            )
+            .namespace("cakeosUpdater"),
+        ]
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        let window = Pixelate::new(self.window(), self.open)
+            .reduced_motion(common::reduced_motion(ctx))
+            .on_closed(Message::Closed);
+        haiiro_iced::focus::walk(stack([
+            // a click outside is a click on "later"; mid-update it hides the window
+            common::veil(true, self.open.then_some(Message::Close)),
+            iced::widget::container(window).center(Length::Fill).into(),
+        ]))
+    }
+
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        let task = self.handle(message, ctx);
+        self.tell_progress();
+        task
     }
 
     fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
@@ -460,8 +978,22 @@ impl Panel for Updater {
             self.open = false;
             self.mapped = false;
             self.password.clear();
+            self.asking = None;
         }
         Task::none()
+    }
+
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
+        // always: the notification comes from here
+        let mut subs = vec![crate::services::watch::<Updates>(ctx).map(Message::State)];
+        if self.open {
+            subs.push(crate::services::watch::<UPower>(ctx).map(Message::Power));
+        }
+        // only the agent that is already there: watching must not register one
+        if self.busy() && Handle::<Polkit>::is_running() {
+            subs.push(crate::services::watch::<Polkit>(ctx).map(|s| Message::Polkit(s.request.is_some())));
+        }
+        Subscription::batch(subs)
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
@@ -484,217 +1016,9 @@ impl Panel for Updater {
     }
 }
 
-impl Updater {
-    fn window<'a>(&'a self) -> Element<'a, Message> {
-        let (label, tone) = self.header();
-        let mut f = Frame::new().label(label).tone(tone).width(WIDTH).gap(10.);
-        match self.page() {
-            Page::Overview => f = self.overview(f),
-            Page::Password => f = self.password_page(f),
-            Page::Progress => f = self.progress_page(f),
-        }
-        let hints: Vec<Element<'a, Message>> = match self.page() {
-            Page::Password => vec![hint("enter", "run"), hint("esc", "back")],
-            Page::Progress => vec![hint("esc", if self.applying { "hide" } else { "close" })],
-            Page::Overview => vec![hint("esc", "close")],
-        };
-        for h in hints {
-            f = f.foot(h);
-        }
-        f.into()
-    }
-
-    fn overview<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
-        f = f.push(rich(
-            PromptLine::new()
-                .at()
-                .path("/etc/cakeos")
-                .arrow()
-                .cmd("update-cakeos")
-                .arg("check")
-                .segments(),
-        ));
-        f = f.push(Space::new().height(2));
-        f = f.push(rich(self.status_line()));
-        let now = support::now_ms() / 1000;
-        let lines: Vec<Vec<haiiro_iced::Seg>> = match &self.status {
-            Some(s) if !s.commits.is_empty() => s
-                .commits
-                .iter()
-                .map(|c| {
-                    vec![
-                        seg(c.sha.chars().take(7).collect::<String>(), Ink::Gold),
-                        seg(format!(" {}", c.subject), Ink::Text),
-                        seg(format!(" · {}", logic::ago(&c.date, now)), Ink::Muted),
-                    ]
-                })
-                .collect(),
-            _ => vec![vec![seg(
-                if self.checking {
-                    "# checking…"
-                } else {
-                    "# nothing new upstream"
-                },
-                Ink::Muted,
-            )]],
-        };
-        f = f.push(iced::widget::container(scroll(haiiro_iced::shell::code_block(lines))).max_height(200));
-        f = f.push(hr());
-        let nothing = self.status.as_ref().is_some_and(|s| s.behind == Some(0));
-        f = f.push(
-            body(if nothing {
-                "Nothing to apply. You can still rebuild the system you are on."
-            } else {
-                "The machine can take these now, or quietly on the next boot."
-            })
-            .ink(Ink::Iris)
-            .wrap()
-            .width(Length::Fill),
-        );
-        let busy = self.checking || self.tool.is_empty();
-        f.push(
-            Row::new()
-                .spacing(8)
-                .push(
-                    InkButton::new(if nothing {
-                        "rebuild on next boot"
-                    } else {
-                        "apply on next boot"
-                    })
-                    .gold()
-                    .disabled(busy)
-                    .on_press(Message::Choose(Mode::Boot)),
-                )
-                .push(
-                    InkButton::new(if nothing { "rebuild now" } else { "apply now" })
-                        .pine()
-                        .disabled(busy)
-                        .on_press(Message::Choose(Mode::Switch)),
-                )
-                .push(
-                    InkButton::new("check again")
-                        .flat()
-                        .disabled(busy)
-                        .on_press(Message::CheckAgain),
-                )
-                .push(InkButton::new("later").muted().on_press(Message::Close)),
-        )
-    }
-
-    fn password_page<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
-        f = f.push(rich(
-            PromptLine::new()
-                .at()
-                .path("/etc/cakeos")
-                .arrow()
-                .cmd("sudo update-cakeos")
-                .arg(format!("apply --mode {}", self.mode.word()))
-                .segments(),
-        ));
-        f = f.push(
-            body(match self.mode {
-                Mode::Boot => "CakeOS will download the update and build it. It takes over at the next boot.",
-                Mode::Switch => "CakeOS will download the update, build it and switch to it right away.",
-            })
-            .wrap()
-            .width(Length::Fill),
-        );
-        f = f.push(
-            TextInput::new(&self.password)
-                .id(PASSWORD_FIELD)
-                .secret()
-                .prompt("password", "")
-                .on_input(|text| Message::Password(text.into()))
-                .on_submit(Message::Submit),
-        );
-        if self.outcome == Outcome::WrongPassword {
-            f = f.push(body("sudo: wrong password, try again").ink(Ink::Love));
-        }
-        f.push(
-            Row::new()
-                .spacing(8)
-                .push(
-                    InkButton::new("run")
-                        .gold()
-                        .disabled(self.password.is_empty())
-                        .on_press(Message::Submit),
-                )
-                .push(InkButton::new("back").muted().on_press(Message::Back)),
-        )
-    }
-
-    fn progress_page<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
-        let started = self.applying || !self.log.lines.is_empty();
-        let build = self.log.build_started();
-        let activate = self.outcome == Outcome::Ok || self.log.rebuild_done();
-        f = f.push(
-            Row::new()
-                .spacing(8)
-                .push(chip("sync", started))
-                .push(chip("build", build))
-                .push(chip("activate", activate)),
-        );
-        if self.outcome == Outcome::Failed {
-            f = f.push(
-                body(self.result_line.clone())
-                    .ink(Ink::Love)
-                    .wrap()
-                    .width(Length::Fill),
-            );
-        } else {
-            let (total, done) = (self.log.drv_total(), self.log.drv_done());
-            let (count, job) = if self.outcome == Outcome::Ok {
-                ("done".to_owned(), Job::Done)
-            } else if total > 0 {
-                (
-                    format!("{done} / {total} drvs"),
-                    Job::Running(done as f32 / total as f32),
-                )
-            } else {
-                (String::new(), Job::Running(0.))
-            };
-            f = f.push(haiiro_iced::progress(self.result_line.clone(), count, job));
-        }
-        let mut lines = Column::new().spacing(2).width(Length::Fill);
-        for l in &self.log.lines {
-            let ink = if l.starts_with("==> ") {
-                Ink::Foam
-            } else if l.starts_with("!!! ") {
-                Ink::Love
-            } else {
-                Ink::InkMuted
-            };
-            lines = lines.push(text(Role::Code, l.clone()).ink(ink).wrap().width(Length::Fill));
-        }
-        f = f.push(
-            deco(scroll(lines).anchor_bottom())
-                .width(Length::Fill)
-                .height(220)
-                .padding(8)
-                .under(|r, b| draw::rect(r, b, Ink::Base)),
-        );
-        if self.applying {
-            f = f.push(caption("Hiding this window does not stop the update.").ink(Ink::InkMuted));
-        }
-        let mut buttons = Row::new().spacing(8).align_y(Alignment::Center);
-        if self.outcome == Outcome::Ok && self.apply_mode == Mode::Boot {
-            buttons = buttons.push(InkButton::new("reboot now").gold().on_press(Message::Reboot));
-        }
-        if self.outcome == Outcome::Failed {
-            buttons = buttons.push(InkButton::new("try again").gold().on_press(Message::TryAgain));
-        }
-        buttons = buttons.push(
-            InkButton::new(if self.applying { "hide" } else { "close" })
-                .muted()
-                .on_press(Message::Close),
-        );
-        f.push(buttons)
-    }
-}
-
 #[cfg(test)]
 impl Updater {
-    /// Open, without probing for `update-cakeos`.
+    /// Open, without asking the machine anything.
     pub(crate) fn opened() -> Updater {
         Updater {
             open: true,

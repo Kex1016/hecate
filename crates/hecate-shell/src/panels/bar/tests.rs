@@ -210,9 +210,8 @@ fn the_three_segments_show_by_their_rules() {
     assert!(bridge::wanted(&cfg));
     bar.updates = Arc::new(updates::State {
         available: true,
-        cakeos: true,
         count: 2,
-        status: None,
+        ..Default::default()
     });
     let _ = Panel::update(
         &mut bar,

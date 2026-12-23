@@ -84,6 +84,64 @@ pub fn ago(iso: &str, now_s: i64) -> String {
     }
 }
 
+/// `412 MiB`, `1.1 GiB`.
+pub fn size(bytes: u64) -> String {
+    const MIB: f64 = 1024. * 1024.;
+    let mib = bytes as f64 / MIB;
+    if bytes == 0 {
+        String::new()
+    } else if mib < 1. {
+        "< 1 MiB".into()
+    } else if mib < 1024. {
+        format!("{mib:.0} MiB")
+    } else {
+        format!("{:.1} GiB", mib / 1024.)
+    }
+}
+
+fn local(secs: i64) -> Option<libc::tm> {
+    // SAFETY: localtime_r writes the `tm` we own.
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&t, &mut tm).is_null()).then_some(tm)
+    }
+}
+
+/// `20 dec`, in the machine's time zone.
+pub fn day(secs: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    local(secs).map_or_else(String::new, |tm| {
+        format!("{} {}", tm.tm_mday, MONTHS[tm.tm_mon.clamp(0, 11) as usize])
+    })
+}
+
+/// `21:30`.
+pub fn clock(secs: i64) -> String {
+    local(secs).map_or_else(String::new, |tm| format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
+}
+
+/// `21:30` today, `20 dec 21:30` before that.
+pub fn when(secs: i64, now: i64) -> String {
+    if day(secs) == day(now) && now - secs < 24 * 60 * 60 {
+        clock(secs)
+    } else {
+        format!("{} {}", day(secs), clock(secs))
+    }
+}
+
+/// Bytes free on the file system holding `path`.
+pub fn free_space(path: &str) -> Option<u64> {
+    let path = std::ffi::CString::new(path).ok()?;
+    // SAFETY: statvfs reads the path and writes the struct we own.
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(path.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    }
+}
+
 /// The log of one `apply`, trimmed to its last 400 lines.
 #[derive(Debug, Clone, Default)]
 pub struct Log {
