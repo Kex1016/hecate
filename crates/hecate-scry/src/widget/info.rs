@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use haiiro_iced::iced::widget::{column, container, row, space};
+use haiiro_iced::iced::widget::{column, container, row};
 use haiiro_iced::iced::{Element, Length};
 use haiiro_iced::{Ink, Role, hr, text};
 use hecate_preview::exif;
@@ -381,8 +381,7 @@ pub fn view<'a, M: 'a>(info: &Info) -> Element<'a, M> {
             col = col.push(
                 row![
                     container(text(Role::Body, label).ink(Ink::Muted)).width(120),
-                    text(Role::Body, value).ink(ink),
-                    space::horizontal(),
+                    text(Role::Body, value).ink(ink).wrap().width(Length::Fill),
                 ]
                 .spacing(8),
             );

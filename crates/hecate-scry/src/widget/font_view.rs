@@ -7,7 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use cosmic_text::fontdb;
 use haiiro_iced::iced::widget::image::Handle;
-use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, space};
+use haiiro_iced::iced::widget::scrollable::{Direction, Scrollbar};
+use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, scrollable, space};
 use haiiro_iced::iced::{Alignment, Border, Color, Element, Length, Task, mouse};
 use haiiro_iced::tokens::{hex, palette};
 use haiiro_iced::{Ink, Role, scroll, text};
@@ -345,7 +346,12 @@ impl Scry {
                 let mut rows = Column::new().spacing(4);
                 for (size, picture) in &shot.rows {
                     let line: Element<'a, Message> = match picture {
-                        Some(p) => container(shown(p)).clip(true).width(Length::Fill).into(),
+                        // A line wider than the stage is cut off, never shrunk: its size
+                        // is what the number beside it says.
+                        Some(p) => scrollable(container(shown(p)))
+                            .direction(Direction::Horizontal(Scrollbar::hidden()))
+                            .width(Length::Fill)
+                            .into(),
                         None => space::horizontal().into(),
                     };
                     rows = rows.push(
