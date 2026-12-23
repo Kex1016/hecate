@@ -3,11 +3,14 @@
 ## Unreleased
 
 - The updater lists Flatpak apps and device firmware beside the system, each with its own update.
-  An app whose new version asks for more waits for its own yes, and so does firmware, which can't
-  be taken back. The bar counts all three.
+  An app whose new version asks for more, or that another app has replaced, waits for its own yes,
+  and so does firmware, which can't be taken back. The question says when a firmware install can
+  lock an encrypted disk, and shows what a device asks you to do while it is written. The bar
+  counts all three.
 - Scry shows font files (ttf, otf and collections): sample sizes drawn by the file itself, every
   glyph, your own line, three backgrounds and what the font covers. Satchel's preview shows them
-  too.
+  too. Font files are read and drawn in a separate process with limited memory and time, so a
+  broken or hostile one can't take Scry or Satchel with it.
 - Snap layouts: drag a window to the top edge, or press `Mod+S` (`snap_picker`), and pick a zone of
   a layout. A dashed frame shows where a dragged window will land, also at the edges and corners.
   Snapped neighbours resize together when you drag the edge they share. `snapping.layouts`,
