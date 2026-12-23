@@ -4,15 +4,16 @@
 //! For each pad the service keeps its kind, connection, player number, battery and device
 //! nodes ([`Pad`]). Battery comes from the pad's `power_supply` in sysfs through gilrs, which
 //! is what `xpadneo` and `xpad` feed and UPower reads. The 360's ring LED is set to the player
-//! number through the `xpad` LED class, and [`Command::Rumble`] plays a short rumble.
+//! number through the `xpad` LED class, and [`rumble`] plays a short rumble.
+//!
+//! Nothing here polls: with no pad, or one lying still, the threads sleep. So gilrs runs without
+//! its force feedback, whose thread ticks every 50 ms whether an effect plays or not.
 //!
 //! Events are published raw (no dead zone, no repeat): the kit's pad layer does that. Sticks
 //! are -1..1 with y growing down (gilrs reports up as positive), triggers 0..1.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -212,12 +213,6 @@ pub struct RawPad {
     pub rumble: bool,
     /// Its line in SDL's database and its hat, for the map both readers share.
     pub hw: Hw,
-}
-
-/// What the service asks the thread.
-#[derive(Debug)]
-pub enum ToPads {
-    Rumble { pad: Option<PadId>, ms: u32 },
 }
 
 /// Map gilrs's button.
@@ -429,15 +424,20 @@ pub fn set_led(roots: &Roots, node: &Path, player: u8) {
     }
 }
 
-/// Runs gilrs until `stop`. Started by the service; ends when the service stops.
-pub fn spawn(
-    out: mpsc::UnboundedSender<FromPads>,
-    commands: std::sync::mpsc::Receiver<ToPads>,
-    stop: Arc<AtomicBool>,
-) {
+/// How often to look at the batteries. A battery sends no event through gilrs.
+pub const BATTERY: Duration = Duration::from_secs(30);
+
+/// How long to wait for the pads, `since` the last look at the batteries. The wait always ends:
+/// the thread also has to see that the service stopped.
+pub fn wait(since: Duration) -> Duration {
+    BATTERY.saturating_sub(since).max(Duration::from_secs(1))
+}
+
+/// Runs gilrs until nobody reads `out` any more (seen at the next event, or within [`BATTERY`]).
+pub fn spawn(out: mpsc::UnboundedSender<FromPads>) {
     let spawned = std::thread::Builder::new()
         .name("hecate-pads".into())
-        .spawn(move || run(out, commands, stop));
+        .spawn(move || run(out));
     if let Err(e) = spawned {
         tracing::warn!("gamepad: can't start the pad thread: {e}");
     }
@@ -463,15 +463,11 @@ fn snapshot(gilrs: &gilrs::Gilrs) -> Vec<RawPad> {
         .collect()
 }
 
-fn run(
-    out: mpsc::UnboundedSender<FromPads>,
-    commands: std::sync::mpsc::Receiver<ToPads>,
-    stop: Arc<AtomicBool>,
-) {
+fn run(out: mpsc::UnboundedSender<FromPads>) {
     // gilrs's state must stay on: its hat filter turns a hat back at the centre into the D-pad
     // release only for an arm its state has as pressed. Without it a D-pad that is a hat (xpad,
     // every XInput dongle) never comes up, and the kit repeats the direction for ever.
-    let mut gilrs = match gilrs::GilrsBuilder::new().build() {
+    let mut gilrs = match gilrs::GilrsBuilder::new().with_force_feedback(false).build() {
         Ok(g) => g,
         Err(gilrs::Error::NotImplemented(g)) => {
             let _ = out.send(FromPads::Failed("gilrs: no pad support on this platform".into()));
@@ -484,29 +480,19 @@ fn run(
     };
     let mut pads = snapshot(&gilrs);
     let _ = out.send(FromPads::Pads(pads.clone()));
-    let mut effects: Vec<(gilrs::ff::Effect, Instant)> = Vec::new();
     let mut last_battery = Instant::now();
     let mut hats: BTreeMap<(PadId, bool), Option<Button>> = BTreeMap::new();
-    while !stop.load(Ordering::Relaxed) {
-        while let Ok(cmd) = commands.try_recv() {
-            match cmd {
-                ToPads::Rumble { pad, ms } => {
-                    if let Some(e) = rumble(&mut gilrs, pad, ms) {
-                        effects.push((e, Instant::now() + Duration::from_millis(ms as u64 + 100)));
-                    }
-                }
+    while !out.is_closed() {
+        if last_battery.elapsed() >= BATTERY {
+            last_battery = Instant::now();
+            let now = snapshot(&gilrs);
+            if now != pads {
+                pads = now;
+                let _ = out.send(FromPads::Pads(pads.clone()));
             }
         }
-        effects.retain(|(_, until)| *until > Instant::now());
-        let Some(ev) = gilrs.next_event_blocking(Some(Duration::from_millis(50))) else {
-            if last_battery.elapsed() > Duration::from_secs(30) {
-                last_battery = Instant::now();
-                let now = snapshot(&gilrs);
-                if now != pads {
-                    pads = now;
-                    let _ = out.send(FromPads::Pads(pads.clone()));
-                }
-            }
+        // A pad plugged in or pulled out ends the wait too: gilrs watches udev.
+        let Some(ev) = gilrs.next_event_blocking(Some(wait(last_battery.elapsed()))) else {
             continue;
         };
         let at = Instant::now();
@@ -560,34 +546,44 @@ fn run(
     }
 }
 
-fn rumble(gilrs: &mut gilrs::Gilrs, pad: Option<PadId>, ms: u32) -> Option<gilrs::ff::Effect> {
-    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
-    let ids: Vec<gilrs::GamepadId> = gilrs
-        .gamepads()
-        .filter(|(id, g)| g.is_ff_supported() && pad.is_none_or(|p| p.0 == usize::from(*id)))
-        .map(|(id, _)| id)
-        .collect();
-    if ids.is_empty() {
-        return None;
+/// The event nodes to rumble: `pad`'s, or every pad's that can.
+pub fn rumble_nodes(pads: &[Pad], pad: Option<PadId>) -> impl Iterator<Item = &Path> {
+    pads.iter()
+        .filter(move |p| p.rumble && pad.is_none_or(|id| p.id == id))
+        .filter_map(Pad::event_node)
+}
+
+/// Rumble the pad behind `node` for `ms`. Blocks until it is over: the kernel stops an effect
+/// when the descriptor that made it closes.
+pub fn rumble(node: &Path, ms: u16) -> std::io::Result<()> {
+    use evdev::{FFEffectData, FFEffectKind, FFReplay, FFTrigger};
+    let mut dev = evdev::Device::open(node)?;
+    let mut effect = dev.upload_ff_effect(FFEffectData {
+        direction: 0,
+        trigger: FFTrigger::default(),
+        replay: FFReplay { length: ms, delay: 0 },
+        kind: FFEffectKind::Rumble {
+            strong_magnitude: 40_000,
+            weak_magnitude: 0,
+        },
+    })?;
+    effect.play(1)?;
+    std::thread::sleep(Duration::from_millis(u64::from(ms) + 100));
+    Ok(())
+}
+
+/// [`rumble`] without waiting for it, on a thread that ends with it.
+pub fn start_rumble(node: PathBuf, ms: u16) {
+    let spawned = std::thread::Builder::new()
+        .name("hecate-rumble".into())
+        .spawn(move || {
+            if let Err(e) = rumble(&node, ms) {
+                tracing::debug!("gamepad: rumble {}: {e}", node.display());
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::debug!("gamepad: can't start a rumble: {e}");
     }
-    let effect = EffectBuilder::new()
-        .add_effect(BaseEffect {
-            kind: BaseEffectType::Strong { magnitude: 40_000 },
-            scheduling: Replay {
-                play_for: Ticks::from_ms(ms),
-                ..Default::default()
-            },
-            envelope: Default::default(),
-        })
-        .gamepads(&ids)
-        .finish(gilrs)
-        .map_err(|e| tracing::debug!("gamepad: rumble: {e}"))
-        .ok()?;
-    effect
-        .play()
-        .map_err(|e| tracing::debug!("gamepad: rumble: {e}"))
-        .ok()?;
-    Some(effect)
 }
 
 /// Every pad node sysfs knows, for the owner check and for [`assemble`].
