@@ -14,7 +14,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size, Transform};
 
 use super::look::Look;
 use super::{HecateElement, label};
-use crate::alttab::layout::{FRAME, KEYCAP_H, LINE, LINE_H, NOTCH_OFFSET};
+use crate::alttab::layout::{FRAME, HINT_GAP, KEYCAP_H, LINE, LINE_H, NOTCH_OFFSET};
 use crate::config::{Color, Config};
 
 /// Things kept from one drawing to the next, and whether this drawing used them.
@@ -186,6 +186,20 @@ pub fn hints_width(segs: &[Seg]) -> i32 {
     segs.iter().map(|s| seg_width(*s)).sum()
 }
 
+/// The key hints that fit `room`, next to each other. Each comes with how soon it goes when they
+/// don't all fit: the highest first, and the last one never.
+pub fn hints_that_fit<'a>(mut hints: Vec<(u8, Vec<Seg<'a>>)>, room: i32) -> Vec<Seg<'a>> {
+    loop {
+        let each: Vec<&[Seg]> = hints.iter().map(|(_, segs)| &segs[..]).collect();
+        let segs = each.join(&Seg::Gap(HINT_GAP));
+        if hints.len() <= 1 || hints_width(&segs) <= room {
+            return segs;
+        }
+        let last = (0..hints.len()).max_by_key(|i| hints[*i].0);
+        hints.remove(last.unwrap_or(0));
+    }
+}
+
 /// How wide a line of text is.
 pub fn text_width(s: &str) -> i32 {
     label::layout(s, usize::MAX).map_or(0, |l| l.width as i32)
@@ -206,6 +220,11 @@ pub struct Pen<'a, P> {
 impl<P: Copy + Eq + std::hash::Hash> Pen<'_, P> {
     pub fn zoom(&self) -> usize {
         self.scale.x.ceil().max(1.) as usize
+    }
+
+    /// How wide a line of text is drawn.
+    pub fn width(&self, text: &str) -> i32 {
+        self.look.px(text_width(text))
     }
 
     pub fn solid(&self, out: &mut Vec<HecateElement>, part: P, rect: Rectangle<i32, Logical>, color: Color) {
@@ -401,5 +420,31 @@ impl<P: Copy + Eq + std::hash::Hash + From<Chrome>> Pen<'_, P> {
         self.ring(out, |s| Chrome::Frame(1, s).into(), inner, LINE, inks.frame);
         self.ring(out, |s| Chrome::Frame(0, s).into(), rect, LINE, inks.frame);
         self.solid(out, Chrome::Fill.into(), rect, inks.surface);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_go_by_how_little_they_matter() {
+        let words = |room| {
+            let hints = ["one", "two", "three"].map(Seg::Text);
+            let hints = [1, 2, 0].into_iter().zip(hints.map(|h| vec![h])).collect();
+            let left = hints_that_fit(hints, room);
+            left.iter()
+                .filter_map(|s| match s {
+                    Seg::Text(w) => Some(*w),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Eleven letters and two gaps.
+        let all = 11 * 8 + 2 * HINT_GAP;
+        assert_eq!(words(all), ["one", "two", "three"]);
+        assert_eq!(words(all - 1), ["one", "three"]);
+        assert_eq!(words(60), ["three"]);
+        assert_eq!(words(0), ["three"], "never none");
     }
 }

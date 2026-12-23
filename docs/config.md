@@ -280,7 +280,9 @@ corners that quarter (`snapping.edges`). `Mod+S` (`snap_picker`) brings the
 same picker out for the focused window, with keys
 ([keybinds.md](keybinds.md#snap-picker)). On a screen 21:9 or wider the
 layouts are cut for its shape. Other windows stay as they are; dragging a
-snapped window off gives it back the size it had.
+snapped window off gives it back the size it had. The picker is as large as the
+shell's text size says; where that leaves no room for every layout's name or
+key hint, it shows the picked layout's name and the hints that fit.
 
 Drag an edge that snapped windows share and all of them follow
 (`snapping.resize_together`). It stops where one of them would get smaller
@@ -398,7 +400,8 @@ binds) open a switcher drawn by the compositor on the focused output: a
 output, minimized ones too, most recently used first, each with a live
 preview. The first `alt_tab_next` selects the window used before the
 focused one, `alt_tab_prev` the least recently used one; pressing either
-again moves on, and so do `Tab`, `Shift+Tab` and the arrow keys.
+again moves on, and so do `Tab`, `Shift+Tab` and the arrow keys. The switcher
+is as large as the shell's text size says.
 
 - Releasing the modifiers held when it opened switches to the selected
   window (it is shown, unminimized and raised, its workspace too); so do

@@ -22,8 +22,7 @@ use super::layout::{self, Card, Geometry};
 use crate::config::AnimStyle;
 use crate::handlers::toplevel_icon::{self, Icon};
 use crate::overview::render::Again;
-use crate::render::look::Look;
-use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_width};
+use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_that_fit, hints_width};
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
 use crate::wm::{WindowExt, Wm};
@@ -80,39 +79,35 @@ impl From<Chrome> for Part {
     }
 }
 
-fn footer(hold: bool) -> Vec<Seg<'static>> {
+/// The key hints, as many as fit `room`.
+fn footer(hold: bool, room: i32) -> Vec<Seg<'static>> {
     use Seg::*;
-    let mut segs = vec![
-        Key("tab"),
-        Gap(8),
-        Text("next"),
-        Gap(layout::HINT_GAP),
-        Key("shift tab"),
-        Gap(8),
-        Text("back"),
-        Gap(layout::HINT_GAP),
-    ];
-    if hold {
-        segs.extend([Text("release"), Gap(8), Key("alt"), Gap(8), Text("to switch")]);
+    let switch = if hold {
+        vec![Text("release"), Gap(8), Key("alt"), Gap(8), Text("to switch")]
     } else {
-        segs.extend([Key("enter"), Gap(8), Text("switch")]);
-    }
-    segs.extend([Gap(layout::HINT_GAP), Key("esc"), Gap(8), Text("stay")]);
-    segs
+        vec![Key("enter"), Gap(8), Text("switch")]
+    };
+    let hints = vec![
+        (1, vec![Key("tab"), Gap(8), Text("next")]),
+        (3, vec![Key("shift tab"), Gap(8), Text("back")]),
+        (0, switch),
+        (2, vec![Key("esc"), Gap(8), Text("stay")]),
+    ];
+    hints_that_fit(hints, room)
 }
 
 /// The footer's width, for the widest of its two forms (so the panel doesn't change size
 /// with how it was opened).
 pub fn footer_width() -> i32 {
     [true, false]
-        .map(|hold| hints_width(&footer(hold)))
+        .map(|hold| hints_width(&footer(hold, i32::MAX)))
         .into_iter()
         .max()
         .unwrap_or(0)
 }
 
 impl Cache {
-    /// A window's icon, `ICON` wide, at `loc`.
+    /// A window's icon at `loc`.
     fn icon(
         &self,
         out: &mut Vec<HecateElement>,
@@ -122,7 +117,7 @@ impl Cache {
         loc: Point<i32, Logical>,
     ) {
         let zoom = pen.zoom() as i32;
-        let px = layout::ICON * zoom;
+        let px = pen.look.px(layout::ICON) * zoom;
         let scaled = || {
             Some(MemoryRenderBuffer::from_slice(
                 &icon.scaled(px),
@@ -175,7 +170,7 @@ impl Hecate {
                 origin: g.panel.loc,
                 scale,
                 alpha: 1.0,
-                look: Look::default(),
+                look: t.look,
             };
             let mut body = Vec::new();
             self.alt_tab_elements(renderer, &mut body, g, &pen);
@@ -200,7 +195,7 @@ impl Hecate {
             origin: output_loc,
             scale,
             alpha,
-            look: Look::default(),
+            look: t.look,
         };
         self.alt_tab_elements(renderer, out, g, &pen);
         t.cache.end_drawing();
@@ -214,7 +209,7 @@ impl Hecate {
         pen: &Pen<Part>,
     ) {
         let t = &self.alt_tab;
-        let inks = Inks::new(&self.config, Look::default());
+        let inks = Inks::new(&self.config, t.look);
         for (slot, card) in g.cards.iter().enumerate() {
             let Some(window) = t.entries.get(card.index) else {
                 continue;
@@ -231,7 +226,8 @@ impl Hecate {
             );
         }
 
-        pen.footer(out, renderer, &inks, &footer(!t.hold.is_empty()), g.footer);
+        let hints = footer(!t.hold.is_empty(), t.look.units(g.footer.size.w) - 20);
+        pen.footer(out, renderer, &inks, &hints, g.footer);
         pen.window(out, renderer, &inks, "hecate: ~/windows", g.panel);
     }
 
@@ -251,7 +247,9 @@ impl Hecate {
         // Caption: "» app: title" (the card's number instead of » when not selected), with the
         // window's icon before the app when it has set one.
         let c = card.caption;
-        let pad = label::NOTCH_PAD_X as i32;
+        let px = |length| pen.look.px(length);
+        let pad = px(label::NOTCH_PAD_X as i32);
+        let icon_w = px(layout::ICON);
         let marker = if selected {
             "» ".to_string()
         } else {
@@ -270,11 +268,11 @@ impl Hecate {
             None,
         );
         if let Some(icon) = toplevel_icon::icon_of(window.toplevel_surface().wl_surface())
-            && x + layout::ICON <= end
+            && x + icon_w <= end
         {
-            let y = c.loc.y + (c.size.h - layout::ICON) / 2;
+            let y = c.loc.y + (c.size.h - icon_w) / 2;
             self.alt_tab.cache.icon(out, renderer, pen, &icon, (x, y).into());
-            x += layout::ICON + layout::ICON_GAP;
+            x += icon_w + px(layout::ICON_GAP);
         }
         let app_id = window.app_id();
         let app = label::app_name(&app_id);
@@ -313,8 +311,8 @@ impl Hecate {
                 out,
                 renderer,
                 "min",
-                (p.loc.x + 8, p.loc.y + 8).into(),
-                100,
+                (p.loc.x + px(8), p.loc.y + px(8)).into(),
+                p.size.w,
                 inks.surface,
                 Some(inks.gold),
             );

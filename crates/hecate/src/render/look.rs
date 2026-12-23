@@ -1,6 +1,7 @@
 //! Larger text and stronger contrast: the shell's accessibility settings, which its config file
-//! keeps. The kit follows them for every shell window (`haiiro_iced::access`); the window menu reads
-//! them each time it opens, by the same rules.
+//! keeps. The kit follows them for every shell window (`haiiro_iced::access`); the compositor's own
+//! panels (the window menu, Alt+Tab, the snap picker) read them each time they open, by the same
+//! rules.
 
 use std::path::Path;
 
