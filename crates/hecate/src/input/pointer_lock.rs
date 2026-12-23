@@ -60,7 +60,8 @@ impl State {
     }
 
     /// Release the active constraint of the surface that has the pointer until the next click
-    /// in its window. Returns whether there was one.
+    /// in its window. Without one, a window that holds the pointer by warping it is stopped the
+    /// same way. Returns whether there was anything to release.
     pub fn release_pointer_lock(&mut self) -> bool {
         let Some(pointer) = self.hecate.seat.get_pointer() else {
             return false;
@@ -75,12 +76,17 @@ impl State {
             }
             _ => false,
         });
-        if released {
-            let root = crate::utils::root_surface(&focus);
-            tracing::info!("pointer lock released until the next click");
-            self.hecate.pointer_lock_released = Some(root);
-        }
-        released
+        let window = if released {
+            Some(crate::utils::root_surface(&focus))
+        } else {
+            self.pointer_held_by_warps()
+        };
+        let Some(window) = window else {
+            return false;
+        };
+        tracing::info!("pointer lock released until the next click");
+        self.hecate.pointer_lock_released = Some(window);
+        true
     }
 
     /// A button press over `surface`: a released lock there comes back. Returns whether one

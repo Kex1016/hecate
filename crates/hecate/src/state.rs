@@ -225,6 +225,8 @@ pub struct Hecate {
     /// Root surface whose pointer lock was released (`release_pointer_lock`): its constraints
     /// stay off until the next click in it.
     pub pointer_lock_released: Option<WlSurface>,
+    /// The last pointer warp a client asked for and got: its window, and when.
+    pub last_warp: Option<(WlSurface, std::time::Instant)>,
     /// Keys whose press triggered a bind; their release is swallowed.
     /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
     pub remote: crate::eis::Remote,
@@ -684,6 +686,7 @@ impl Hecate {
             idle_inhibitors: Vec::new(),
             shortcut_inhibitors: Vec::new(),
             pointer_lock_released: None,
+            last_warp: None,
             remote: Default::default(),
             suppressed_keys: Vec::new(),
             transparent_holds: Vec::new(),
