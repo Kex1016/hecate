@@ -18,6 +18,7 @@ use iced::{Alignment, Color, Element, Font, Length, Pixels, Point, Rectangle, Si
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::access;
 use crate::draw::{self, Renderer};
 use crate::fonts;
 use crate::tokens::{Ink, Role, SHADOW_FREE, SHADOW_TITLE, line_box};
@@ -122,7 +123,11 @@ pub fn wrapped(text: &str, cols: usize, taken: usize, max: usize) -> Vec<String>
 
 /// The width of `n` cells at a role's size, tracking included.
 pub fn width(role: Role, n: usize) -> f32 {
-    let ch = if role.caps() { role.ch().round() } else { role.ch() };
+    let ch = if role.caps() {
+        access::snap(role.ch())
+    } else {
+        role.ch()
+    };
     (ch + role.tracking()) * n as f32
 }
 
@@ -403,7 +408,7 @@ struct Tracked {
 
 impl Tracked {
     fn step(&self) -> f32 {
-        (self.size / 2.).round() + self.tracking
+        access::snap(self.size / 2.) + self.tracking
     }
 
     fn natural(&self) -> Size {
@@ -479,7 +484,7 @@ impl<M> Widget<M, iced::Theme, Renderer> for Tracked {
                     draw::line(
                         renderer,
                         g,
-                        Point::new(x.round(), b.y + offset),
+                        Point::new(access::snap(x), b.y + offset),
                         fonts::MONO,
                         self.size,
                         color,
