@@ -87,7 +87,10 @@ client really sees, so adding or dropping a global means editing them.
 
 A pointer warp is refused unless it carries the serial of the last
 `wl_pointer.enter`, stays on a visible part of the client's own surface, and
-no lock or confinement of the pointer is in its way.
+no lock or confinement of the pointer is in its way. A window that holds the
+pointer by warping it is treated like one that locks it: `pointer_lock =
+"deny"` in a window rule refuses its warps, and `gaming.release_pointer_lock`
+(Mod+Escape) stops them until the next click in it.
 
 X11 goes through xwayland-satellite, which is itself the Wayland server
 for Xwayland. So xwayland-shell-v1 and xwayland-keyboard-grab-v1 are not
