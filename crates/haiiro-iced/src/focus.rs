@@ -155,6 +155,7 @@ impl<'a, M> Widget<M, iced::Theme, Renderer> for Inert<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        crate::held::watch(event);
         let input = matches!(
             event,
             Event::Mouse(_) | Event::Keyboard(_) | Event::Touch(_) | Event::InputMethod(_)
