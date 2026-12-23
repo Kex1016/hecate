@@ -635,15 +635,18 @@ impl Bar {
             && self
                 .sense_grew
                 .get()
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         if grew { 3000 } else { 200 }
     }
 
-    /// The senses window closes with the last thing in it.
+    /// The senses window closes with the last thing in it, and fits what is left.
     fn senses_changed(&mut self, ctx: &Ctx) {
-        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) && self.sense_window(ctx).is_empty() {
+        let lines = self.sense_window(ctx);
+        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) && lines.is_empty() {
             self.close_popup();
         }
+        // before the surfaces are asked for: a view would be one change late
+        self.fit_senses(&lines);
     }
 
     fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {

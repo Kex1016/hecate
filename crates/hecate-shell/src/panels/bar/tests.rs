@@ -417,13 +417,11 @@ fn the_senses_window_stays_while_its_lines_change() {
     let one = vec![listens("discord")];
     let two = vec![listens("discord"), listens("zen")];
     let _ = bar.update(senses(one.clone()), &ctx);
-    let _ = bar.view(&main, &ctx);
     let _ = bar.update(Message::Click(Seg::Senses, mouse::Button::Left), &ctx);
     let _ = bar.update(Message::PopupEnter, &ctx);
     let small = bar.sense_height.get();
     assert_eq!(bar.linger(), 200);
     let _ = bar.update(senses(two), &ctx);
-    let _ = bar.view(&main, &ctx);
     let tall = bar.sense_height.get();
     assert!(tall > small);
     assert_eq!(bar.linger(), 3000);
