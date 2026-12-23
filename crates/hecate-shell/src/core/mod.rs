@@ -398,24 +398,33 @@ impl Shell {
             // The layer-shell actions never come back here.
             _ => Task::none(),
         };
-        let reconcile = self.reconcile();
-        let lock = self.reconcile_lock();
-        let locking = locking_now(self.lock, &self.ctx.compositor);
-        if locking != self.ctx.locking {
-            self.ctx.locking = locking;
-            self.touched = Touched::All;
-        }
+        let settled = self.settle();
+        let locking = self.ctx.locking;
         // The pad drives nothing under the lock (N18 #2); idempotent, so it also covers a
         // shell that starts locked.
         crate::services::gamepad::block("lock", locking);
-        let portal = self.pump_portal();
         // Clipboard history and auto-mounting pause under the lock (X1 #3). Set on every update
         // and before either service has a handle: a panel takes one only once
         // [`services_may_start`] says the lock state is known.
         crate::services::clipboard::set_locked(locking);
         crate::services::udisks::set_locked(locking);
         let redraw = self.redraw();
-        Task::batch([task, reconcile, lock, portal, redraw])
+        Task::batch([task, settled, redraw])
+    }
+
+    /// What follows from a message: the lock, then the question shown, then the surfaces, which
+    /// both of those change. In this order, because an idle shell gets no further message soon
+    /// that would make up for a surface left out here.
+    fn settle(&mut self) -> Task<Message> {
+        let lock = self.reconcile_lock();
+        let locking = locking_now(self.lock, &self.ctx.compositor);
+        if locking != self.ctx.locking {
+            self.ctx.locking = locking;
+            self.touched = Touched::All;
+        }
+        let portal = self.pump_portal();
+        let surfaces = self.reconcile();
+        Task::batch([lock, portal, surfaces])
     }
 
     /// A session-lock surface came (or Wayland named its output): it is the lock owner's.

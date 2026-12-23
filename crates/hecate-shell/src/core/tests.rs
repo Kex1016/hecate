@@ -8,10 +8,13 @@ use iced::advanced::subscription::{self as sub, Event as SubEvent};
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::window;
 
+use iced_exwlshell::reexport::{KeyboardInteractivity, Layer};
+
 use super::panel::{Ctx, Erased, Event, Panel};
+use super::surfaces::{On, Surface, SurfaceKey};
 use super::{KeyWindows, LockPhase, Message, hears_keys, key_subscriptions, locking_now, services_may_start};
 use crate::config::Config;
-use crate::panels::{claude, devices, launcher, lock, polkit, reliquary, updater};
+use crate::panels::{claude, common, devices, launcher, lock, polkit, reliquary, updater};
 use crate::services::polkit::{Prompt, Request, State, User};
 
 /// What every listener in `subscription` makes of `event` typed into `window`, as iced would
@@ -430,4 +433,71 @@ fn nothing_here_calls_iced_exit() {
         &mut found,
     );
     assert!(found.is_empty(), "{found:?} would unlock a locked session");
+}
+
+/// Asks a question over the whole screen, never under a lock.
+#[derive(Default)]
+struct Asking(bool);
+
+impl Panel for Asking {
+    type Message = ();
+
+    fn name(&self) -> &'static str {
+        "portal"
+    }
+
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        let spec = common::fullscreen(Layer::Overlay, KeyboardInteractivity::Exclusive, 0);
+        let question = Surface::layer("main", On::Focused, spec);
+        (self.0 && !ctx.locking).then_some(question).into_iter().collect()
+    }
+
+    fn view<'a>(&'a self, _: &SurfaceKey, _: &'a Ctx) -> iced::Element<'a, ()> {
+        iced::widget::Space::new().into()
+    }
+
+    fn update(&mut self, _: (), _: &Ctx) -> iced::Task<()> {
+        iced::Task::none()
+    }
+
+    fn portal_kinds(&self) -> &'static [&'static str] {
+        &["access"]
+    }
+
+    fn portal_ask(&mut self, _: &str, _: &serde_json::Value, _: &Ctx) -> iced::Task<()> {
+        self.0 = true;
+        iced::Task::none()
+    }
+
+    fn portal_close(&mut self, _: &str, _: &Ctx) -> iced::Task<()> {
+        self.0 = false;
+        iced::Task::none()
+    }
+}
+
+/// An idle shell gets no second message to catch up on, so what one message changes is on screen
+/// after that message.
+#[test]
+fn one_message_opens_and_hides_what_it_should() {
+    let options = super::Options {
+        panels: Some(vec!["portal".into()]),
+        ..Default::default()
+    };
+    let (mut shell, _) = super::Shell::new(options, iced_exwlshell::shell::channel().1);
+    shell.panels = vec![Box::new(Asking::default())];
+    shell.enabled = vec![true];
+    shell.key_windows = vec![KeyWindows::default()];
+    shell.ctx.outputs.insert("DP-1".into());
+
+    let (responder, _answer) = crate::ipc::server::Responder::new();
+    let question = r#"{"id": "/a/1", "kind": "access"}"#;
+    let _ = shell.portal_call(&crate::ipc::Call::new("portal", "ask", &[question]), responder);
+    let _ = shell.settle();
+    assert_eq!(shell.open.len(), 1, "the question is on screen");
+
+    let locked = hecate_ipc::Event::LockChanged { locked: true };
+    let locked = crate::ipc::compositor::Update::Event(Box::new(locked));
+    shell.ctx.compositor.apply(&locked);
+    let _ = shell.settle();
+    assert!(shell.open.is_empty(), "gone under the lock");
 }
