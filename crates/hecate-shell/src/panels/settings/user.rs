@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ::image::RgbaImage;
-use haiiro_iced::Ink;
 use haiiro_iced::iced;
+use haiiro_iced::{Ink, Typed};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::image::Handle;
 use iced::{Element, Subscription, Task};
@@ -30,7 +30,7 @@ pub mod picture;
 mod view;
 
 use fingers::{Reader, Touch};
-use passwd::{Age, Refused, Typed};
+use passwd::{Age, Refused};
 use picture::{Crop, Found};
 
 section! {

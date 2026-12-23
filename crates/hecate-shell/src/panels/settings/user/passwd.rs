@@ -9,37 +9,13 @@
 //! Nothing stops `passwd` half-way once it has everything: to give up, its stdin is closed, and it
 //! ends by itself with the password unchanged.
 
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use haiiro_iced::Typed;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
-
-/// A typed password: wiped when dropped, never printed.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Typed(Zeroizing<String>);
-
-impl From<String> for Typed {
-    fn from(text: String) -> Self {
-        Typed(Zeroizing::new(text))
-    }
-}
-
-impl Deref for Typed {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for Typed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Typed(..)")
-    }
-}
 
 /// The most bytes a password may have here. PAM reads an answer into 512 bytes; what is past that
 /// would be read as the answer to the next question.
