@@ -28,7 +28,8 @@ use crate::config::schema::section;
 use crate::panels::widgets::time::{Local, Ms, now_ms};
 use crate::services::apple::calendars::{self, Calendars};
 use crate::services::hub::{Handle, Io, Publisher, Service, bus};
-use crate::services::notifications::Notifications;
+use crate::services::notifications::rules::{self, Rules};
+use crate::services::notifications::{self, Notifications};
 
 use alarms::{Alarm, MAX_LABEL, day_word};
 use engine::{Engine, Late, Memory, Missed, Out, Ring};
@@ -377,9 +378,10 @@ struct Loop {
 
 impl Loop {
     /// Whether a notice would be held back now.
+    /// Whether the shell keeps quiet right now.
     fn muted(&self) -> bool {
-        (self.fullscreen && self.silent_in_fullscreen)
-            || (Handle::<Notifications>::is_running() && Handle::<Notifications>::get().state().silent)
+        let server = Handle::<Notifications>::is_running().then(|| Handle::<Notifications>::get().state());
+        hushed(self.fullscreen && self.silent_in_fullscreen, server.as_deref())
     }
 
     fn take(&mut self, outs: Vec<Out>, now: Ms, config: &crate::config::Config, slept: Option<(Ms, Ms)>) {
@@ -396,10 +398,11 @@ impl Loop {
                     }
                 }
                 Out::Remind(r) => {
-                    if !self.muted() {
+                    let note = Note::reminder(r, now, cfg);
+                    if heard(&Rules::new(config), &note.app, self.muted(), now) {
                         sound::play(&cfg.reminder_sound, config);
                     }
-                    self.outbox.push((Note::reminder(r, now, cfg), 0, Instant::now()));
+                    self.outbox.push((note, 0, Instant::now()));
                 }
                 Out::Late(list) => {
                     self.outbox
@@ -534,6 +537,22 @@ impl Loop {
             _ => {}
         }
     }
+}
+
+/// Do not disturb, a shared screen, or a fullscreen window that asks for silence.
+fn hushed(fullscreen: bool, server: Option<&notifications::State>) -> bool {
+    fullscreen || server.is_some_and(notifications::State::keeps_quiet)
+}
+
+/// Whether a reminder's chime may sound: as its notification would, by the calendar's own rule
+/// under Settings › notifications.
+fn heard(rules: &Rules, app: &str, quiet: bool, now: Ms) -> bool {
+    let key = rules::key(app);
+    let rule = rules.app(&key, now);
+    // the chime has its own setting, so only this calendar's "no sound" silences it, not the
+    // switch for every notification's sound (off unless asked for)
+    let silenced = rules.apps.get(&key).is_some_and(|own| own.sound == Some(false));
+    !silenced && rule.popups && rule.muted.is_none() && (!quiet || rule.through)
 }
 
 /// Shows the day of `at` in the quick panel's calendar.

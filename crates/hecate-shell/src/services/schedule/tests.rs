@@ -265,6 +265,61 @@ fn days_read_the_way_the_board_writes_them() {
     assert_eq!(day_word(at(0, 23, 0), at(0, 1, 0)), "today");
 }
 
+// ── sound ───────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_shared_screen_is_as_quiet_as_do_not_disturb() {
+    use crate::services::notifications::State as Server;
+    let seen = Server {
+        screen_seen: true,
+        ..Server::default()
+    };
+    let dnd = Server {
+        silent: true,
+        ..Server::default()
+    };
+    assert!(hushed(false, Some(&seen)));
+    assert!(hushed(false, Some(&dnd)));
+    assert!(hushed(true, None));
+    assert!(!hushed(false, Some(&Server::default())));
+    assert!(!hushed(false, None));
+}
+
+#[test]
+fn a_reminder_is_heard_only_where_its_notification_would_be() {
+    use crate::services::notifications::rules::{AppRule, FOREVER, Rules, key};
+    let mut rules = Rules::new(&crate::config::Config::default());
+    let app = "remind: Work";
+    assert!(heard(&rules, app, false, 0));
+    assert!(!heard(&rules, app, true, 0));
+    let own = |rules: &mut Rules, rule| rules.apps.insert(key(app), rule);
+    for rule in [
+        AppRule {
+            sound: Some(false),
+            ..AppRule::default()
+        },
+        AppRule {
+            popups: Some(false),
+            ..AppRule::default()
+        },
+        AppRule {
+            muted: Some(FOREVER),
+            ..AppRule::default()
+        },
+    ] {
+        own(&mut rules, rule);
+        assert!(!heard(&rules, app, false, 0));
+    }
+    own(
+        &mut rules,
+        AppRule {
+            through: Some(true),
+            ..AppRule::default()
+        },
+    );
+    assert!(heard(&rules, app, true, 0));
+}
+
 // ── reminders ───────────────────────────────────────────────────────────────────────────────
 
 fn step(e: &mut Engine, now: Ms, events: &[Event], cfg: &Config) -> Vec<Out> {
