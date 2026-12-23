@@ -18,7 +18,7 @@ configurable width and per-corner radii.
 
 ## What's in it
 
-- **Stacking window management**: snap layouts, edge resistance, size presets,
+- **Stacking window management**: snap layouts, a window menu, edge resistance, size presets,
   placement policies, window rules, margins and regions, workspaces per output
   or global, fixed or automatic.
 - **Borders and effects**: per-corner rounded borders with content clipping,

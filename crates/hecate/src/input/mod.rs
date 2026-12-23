@@ -145,6 +145,8 @@ enum KeyResult {
     AltTab(crate::alttab::Key),
     /// A press while the snap picker has the keyboard: its key, the digit on it, modifiers.
     Snap(smithay::input::keyboard::Keysym, Option<usize>, Modifiers),
+    /// A press while the window menu is out: its key, the digit on it, modifiers.
+    Menu(smithay::input::keyboard::Keysym, Option<usize>, Modifiers),
     /// A press of a client's shortcut (index into the registered list).
     ShortcutDown(usize),
     /// The release of a key whose press was a client's shortcut.
@@ -399,6 +401,7 @@ impl State {
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
         let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
         let snap_picker = self.hecate.snap_layouts.picking && !locked && !self.keyboard_on_exclusive_layer();
+        let menu_out = self.hecate.window_menu.is_open() && !locked && !self.keyboard_on_exclusive_layer();
         // Client shortcuts: only while nothing private, modal or inhibiting has the keys.
         let shortcuts = self.hecate.ipc.as_ref().map(|s| &s.shortcuts);
         let shortcut_held = !pressed && shortcuts.is_some_and(|s| s.is_held(raw_code));
@@ -407,6 +410,7 @@ impl State {
             && !overview
             && !alt_tab
             && !snap_picker
+            && !menu_out
             && keybinds_enabled
             && !inhibited
             && shortcuts.is_some_and(|s| !s.is_empty());
@@ -526,6 +530,18 @@ impl State {
                 return FilterResult::Intercept(KeyResult::AltTab(k));
             }
 
+            let digit = || {
+                // The number row by its place: some layouts have the digits behind Shift.
+                const KEY_1: u32 = 2 + 8;
+                let typed = handle.modified_sym().key_char().and_then(|c| c.to_digit(10));
+                let row = raw_code.checked_sub(KEY_1).map(|n| n + 1).filter(|n| *n <= 9);
+                typed.or(row).map(|d| d as usize)
+            };
+            // The window menu's own keys come before a bind on the bare key.
+            if menu_out && !is_modifier_key && st.hecate.window_menu.wants(sym, modifiers) {
+                return FilterResult::Intercept(KeyResult::Menu(sym, digit(), modifiers));
+            }
+
             for b in &binds {
                 if b.combo.trigger != Trigger::Keysym(sym) {
                     continue;
@@ -567,12 +583,11 @@ impl State {
                 return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), true));
             }
             if snap_picker && !is_modifier_key {
-                // The number row by its place: some layouts have the digits behind Shift.
-                const KEY_1: u32 = 2 + 8;
-                let typed = handle.modified_sym().key_char().and_then(|c| c.to_digit(10));
-                let row = raw_code.checked_sub(KEY_1).map(|n| n + 1).filter(|n| *n <= 9);
-                let digit = typed.or(row).map(|d| d as usize);
-                return FilterResult::Intercept(KeyResult::Snap(sym, digit, modifiers));
+                return FilterResult::Intercept(KeyResult::Snap(sym, digit(), modifiers));
+            }
+            if menu_out && !is_modifier_key {
+                // With the bind's Alt still down, a letter is a letter.
+                return FilterResult::Intercept(KeyResult::Menu(sym, digit(), modifiers));
             }
             if shortcuts_live
                 && let Some(idx) = st
@@ -640,6 +655,7 @@ impl State {
                     if !value.flags.transparent {
                         self.hecate.pending_mod_tap = None;
                     }
+                    self.window_menu_before_bind(&value);
                     let action = value.action.clone().or(value.on_press.clone());
                     if let Some(a) = action {
                         self.do_action(a, None);
@@ -683,6 +699,11 @@ impl State {
                 // Its release is swallowed too.
                 self.hecate.suppressed_keys.push(raw_code);
                 self.snap_key(key, digit, modifiers);
+            }
+            Some(KeyResult::Menu(key, digit, modifiers)) => {
+                // Its release is swallowed too.
+                self.hecate.suppressed_keys.push(raw_code);
+                self.window_menu_key(key, digit, modifiers);
             }
             Some(KeyResult::ShortcutDown(idx)) => {
                 self.hecate.pending_mod_tap = None;
@@ -779,7 +800,7 @@ impl State {
             }
             return out;
         }
-        if self.hecate.snap_layouts.takes_pointer() {
+        if self.hecate.snap_layouts.takes_pointer() || self.hecate.window_menu.is_open() {
             return out;
         }
 
@@ -1134,6 +1155,9 @@ impl State {
         if self.snap_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
         }
+        if self.window_menu_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
 
         // A click in a window whose lock was released hands the lock back, and does only that.
         let mut retakes_lock = false;
@@ -1314,6 +1338,14 @@ impl State {
                     return;
                 }
             }
+        }
+
+        // The window menu has the wheel while it is out.
+        if self.hecate.window_menu.is_open() {
+            if source == AxisSource::Wheel && v != 0. {
+                self.window_menu_wheel(v > 0.);
+            }
+            return;
         }
 
         let factor = self.scroll_factor(&event.device(), source);

@@ -50,6 +50,7 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Shift+KP_6" = { resize_relative = { height = "10%" } }
 "Mod+P" = "toggle_omnipresent"
 "Mod+Alt+Space" = "toggle_always_on_top"
+"Alt+Space" = "window_menu"
 "Alt+Tab" = "alt_tab_next"
 "Alt+Shift+Tab" = "alt_tab_prev"
 "Mod+Shift+Escape" = { action = "toggle_keybinds", allow_when_inhibited = true }

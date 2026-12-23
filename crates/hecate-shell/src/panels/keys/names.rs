@@ -99,6 +99,7 @@ const WINDOWS: &[Line] = &[
     (r#"{"snap_to_edge":"bottom_left"}"#, "snap to the bottom left"),
     (r#"{"snap_to_edge":"bottom_right"}"#, "snap to the bottom right"),
     (r#""snap_picker""#, "snap layouts"),
+    (r#""window_menu""#, "the window's menu"),
     (r#""unsnap""#, "unsnap"),
     (r#"{"focus_output":"left"}"#, "focus the screen to the left"),
     (r#"{"focus_output":"right"}"#, "focus the screen to the right"),

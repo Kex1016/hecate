@@ -19,6 +19,8 @@
   `.edges` and `.resize_together` turn each part off.
 - A window dropped at a screen's edge lands on the screen the pointer is on, not the one that
   holds most of the window.
+- Window menu: a right click on a window's frame, or `Alt+Space` (`window_menu`), lists what can be
+  done with the window and the key for each. Apps that ask for the menu get it too.
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.

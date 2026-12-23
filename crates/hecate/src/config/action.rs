@@ -73,6 +73,9 @@ pub enum Action {
     Unsnap,
     /// The snap layouts picker for the window: open it, or put it away (`snapping.layouts`).
     SnapPicker,
+    /// The window's menu, hanging from its label: open it, or put it away. A right click on the
+    /// frame opens it at the pointer.
+    WindowMenu,
     FocusDirection(Direction),
     FocusNext,
     FocusPrev,
