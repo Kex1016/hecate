@@ -11,9 +11,9 @@ use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack
 use iced::{Alignment, Element, Length, Padding};
 
 use super::items::{Btn, Control, Entry, Setting};
-use super::model::{self, Group, Page};
+use super::model::{self, Body, Group, Page};
 use super::network::LeyPage;
-use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, Settings, Zone, home, search};
+use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, RAIL_SCROLL, Settings, Zone, home, search};
 use crate::core::panel::Ctx;
 use crate::panels::{common, distro_logo, pad};
 
@@ -173,7 +173,7 @@ fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
         .label("ls")
         .width(280.)
         .height(Length::Fill)
-        .push(col)
+        .push(scroll(col).id(RAIL_SCROLL).height(Length::Fill))
         .into()
 }
 
@@ -227,11 +227,18 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
                 ("/", "search"),
             ]
         };
+        let hints = match page.body {
+            Body::Slot(id) if s.slots.draws(id) => s.slots.hints(id),
+            _ => hints,
+        };
         for (k, d) in hints {
             f = f.foot(hint(*k, *d));
         }
         f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
-        f = f.push(page_body(s, page));
+        f = match page.body {
+            Body::Slot(id) if s.slots.draws(id) => f.push(s.slots.view(id, s, ctx).map(Message::Slot)),
+            _ => f.push(page_body(s, page)),
+        };
     }
     f.into()
 }
