@@ -26,6 +26,8 @@ pub mod trash;
 mod nav;
 mod ops;
 mod pad_route;
+#[cfg(test)]
+mod rig;
 mod update;
 mod view;
 
@@ -364,6 +366,8 @@ pub struct App {
     pub service: Option<crate::dbus::Service>,
     /// The drives goto lists (udisks).
     pub drives: Vec<crate::dbus::udisks::Drive>,
+    /// Drives waiting for their tasks to end before they are ejected.
+    pub ejecting: Vec<goto::Ejecting>,
     /// What the places in the `g` panel answer to, while it is up.
     pub goto_keys: Vec<(String, goto::Jump)>,
     /// The connect prompt's saved addresses and its panel.
@@ -541,6 +545,7 @@ impl App {
             service: None,
             pending_spot: false,
             drives: Vec::new(),
+            ejecting: Vec::new(),
             goto_keys: Vec::new(),
             connect_saved: Vec::new(),
             connect_hints: Vec::new(),

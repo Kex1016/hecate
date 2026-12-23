@@ -390,6 +390,7 @@ impl App {
                     self.say(format!("{}: {skipped} skipped", info.title), false);
                 }
                 self.reload_unwatched();
+                self.after_task(&info);
             }
         }
     }

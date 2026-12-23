@@ -606,16 +606,28 @@ impl Scheduler {
     /// The queued and running tasks that touch anything under these paths (eject waits for
     /// them), oldest first.
     pub fn tasks_under(&self, paths: &[PathBuf]) -> Vec<u64> {
-        let tasks = self.inner.tasks.lock().unwrap();
+        let tasks: Vec<(u64, bool, Vec<PathBuf>)> = {
+            let tasks = self.inner.tasks.lock().unwrap();
+            tasks
+                .iter()
+                .map(|(id, h)| (*id, h.anywhere, h.paths.clone()))
+                .collect()
+        };
+        if tasks.is_empty() {
+            return Vec::new();
+        }
+        let mounts = Mounts::current();
+        let under = |p: &Path| paths.iter().any(|dir| p.starts_with(dir));
+        // a folder reached through a symlink is on the drive all the same
+        let through_a_link = |p: &Path| {
+            !mounts.mount_for(p).is_some_and(|m| m.is_remote()) && resolved(p).is_some_and(|p| under(&p))
+        };
         let mut ids: Vec<u64> = tasks
-            .iter()
-            .filter(|(_, h)| {
-                h.anywhere
-                    || h.paths
-                        .iter()
-                        .any(|p| paths.iter().any(|under| p.starts_with(under)))
+            .into_iter()
+            .filter(|(_, anywhere, at)| {
+                *anywhere || at.iter().any(|p| under(p)) || at.iter().any(|p| through_a_link(p))
             })
-            .map(|(id, _)| *id)
+            .map(|(id, ..)| id)
             .collect();
         ids.sort_unstable();
         ids
@@ -782,6 +794,14 @@ fn transfer_outcome(report: ops::TransferReport) -> Outcome {
 fn set_totals(task: &TaskCtx, files: u64, bytes: u64) {
     task.ctx.progress.files_total.store(files, Ordering::Relaxed);
     task.ctx.progress.bytes_total.store(bytes, Ordering::Relaxed);
+}
+
+/// Where `p` really is; for one that isn't there yet, by the nearest folder that is.
+fn resolved(p: &Path) -> Option<PathBuf> {
+    p.ancestors().find_map(|a| {
+        let real = std::fs::canonicalize(a).ok()?;
+        Some(real.join(p.strip_prefix(a).ok()?))
+    })
 }
 
 /// What is free for this user on the filesystem `dir` is on.
@@ -1422,16 +1442,21 @@ mod tests {
             reflink: ops::Reflink::Never,
             ..CopyOpts::default()
         };
+        // the drive is reached through a link, as from a folder of shortcuts
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let link = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real.join("x"), link.path().join("stick")).unwrap();
         let id = s.submit(Job::Copy {
             sources: vec![src],
-            dest: dir.path().join("x"),
+            dest: link.path().join("stick"),
             opts,
         });
         s.pause(id);
         let under = |p: &Path| s.tasks_under(&[p.to_path_buf()]);
         assert_eq!(under(dir.path()), [id]);
-        assert_eq!(under(&dir.path().join("x")), [id]);
+        assert_eq!(under(&real.join("x")), [id]);
         assert!(under(Path::new("/nonexistent")).is_empty());
+        assert_eq!(resolved(&link.path().join("stick/y/z")), Some(real.join("x/y/z")));
         s.cancel(id);
         wait_finished(&rx, id);
         // gone from the list before its end is told, so whoever hears it can eject
