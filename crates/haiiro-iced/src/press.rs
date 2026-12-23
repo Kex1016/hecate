@@ -1,6 +1,6 @@
 //! [`Press`]: the one interactive wrapper every clickable part is built on.
 //!
-//! It is a tab stop (iced's `focus_next`/`focus_previous` reach it), it takes a click, Enter or
+//! It is a tab stop (iced's `focus_next`/`focus_previous` reach it), it takes a click, a tap, Enter or
 //! Space, it tracks hover and press for the paint, and it draws the 2px foam outline 2px out
 //! when the keyboard put the focus there, as CSS `:focus-visible` does. The outline takes no
 //! room. Text inside without a colour of its own takes the colour [`Press::fg`] picks for the
@@ -14,6 +14,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Color, Element, Event, Length, Padding, Rectangle, Size, mouse, window};
 
 use crate::draw::{self, Renderer};
+use crate::pointer::{self, Act, By};
 use crate::tokens::{DISABLED, alpha};
 
 /// What a pressable part looks like right now.
@@ -21,7 +22,7 @@ use crate::tokens::{DISABLED, alpha};
 pub struct Status {
     /// The pointer is over it.
     pub hovered: bool,
-    /// A button is held down on it.
+    /// A button or a finger is held down on it.
     pub pressed: bool,
     /// It has the keyboard focus and the keyboard put it there (the outline shows).
     pub focused: bool,
@@ -82,7 +83,7 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
 }
 
 impl<'a, M: Clone> Press<'a, M> {
-    /// The message a click, Enter or Space sends. Without one the part is inert but still drawn.
+    /// The message a click, a tap, Enter or Space sends. Without one the part is inert but still drawn.
     pub fn on_press(mut self, message: M) -> Self {
         self.on_press = Some(message);
         self
@@ -165,7 +166,7 @@ impl<'a, M: Clone> Press<'a, M> {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct State {
     focused: bool,
-    pressed: bool,
+    pressed: Option<By>,
     hovered: bool,
 }
 
@@ -256,13 +257,20 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
             shell,
             viewport,
         );
+        let state = tree.state.downcast_mut::<State>();
+        let act = pointer::act(event);
+        if let Some(Act::Lost(by)) = act
+            && state.pressed == Some(by)
+        {
+            state.pressed = None;
+            shell.request_redraw();
+        }
         if shell.is_event_captured() || self.disabled {
             return;
         }
         let bounds = layout.bounds();
-        let state = tree.state.downcast_mut::<State>();
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        match act {
+            Some(Act::Down(by)) => {
                 let over = cursor.is_over(bounds);
                 // a click moves the focus without showing the outline; a click elsewhere
                 // takes it away
@@ -270,15 +278,20 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     state.focused = false;
                     shell.request_redraw();
                 }
+                if state.pressed == Some(by) {
+                    // its release never came
+                    state.pressed = None;
+                }
                 if over && self.on_press.is_some() {
-                    state.pressed = true;
+                    state.pressed = Some(by);
                     shell.request_redraw();
                     shell.capture_event();
                 }
+                return;
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if state.pressed {
-                    state.pressed = false;
+            Some(Act::Up(by)) => {
+                if state.pressed == Some(by) {
+                    state.pressed = None;
                     shell.request_redraw();
                     if cursor.is_over(bounds)
                         && let Some(message) = &self.on_press
@@ -287,7 +300,11 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                         shell.capture_event();
                     }
                 }
+                return;
             }
+            _ => {}
+        }
+        match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
@@ -311,10 +328,10 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                 }
             },
             Event::Window(window::Event::RedrawRequested(_)) => {
-                state.hovered = cursor.is_over(bounds);
+                state.hovered = pointer::hovers(cursor, bounds, state.pressed.is_some());
             }
             _ => {
-                let hovered = cursor.is_over(bounds);
+                let hovered = pointer::hovers(cursor, bounds, state.pressed.is_some());
                 if hovered != state.hovered {
                     shell.request_redraw();
                 }
@@ -355,8 +372,8 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<State>();
         let status = Status {
-            hovered: !self.disabled && cursor.is_over(bounds),
-            pressed: !self.disabled && state.pressed,
+            hovered: !self.disabled && pointer::hovers(cursor, bounds, state.pressed.is_some()),
+            pressed: !self.disabled && state.pressed.is_some(),
             focused: !self.disabled && (state.focused || self.forced_focus),
             disabled: self.disabled,
         };

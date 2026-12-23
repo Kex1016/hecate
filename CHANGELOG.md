@@ -26,6 +26,15 @@
 - The lock screen names the apps that sent something instead of only counting. A config file that
   already has `lock.notifications` keeps it.
 - Urgent notifications pop up over a fullscreen window too.
+- A window whose screen is unplugged or switched off moves to one that is left, and goes home when
+  its screen is back, unless you moved it meanwhile. With `global` workspaces it used to stay where
+  no screen shows it; with `per_output` ones minimized windows came up and full-screen ones kept the
+  old size.
+- Changing `workspaces.scope` keeps every window on its screen and minimized ones minimized. With
+  `per_output` workspaces a screen that comes back shows the workspace it showed, and windows sent to
+  another screen fit it and keep their spot.
+- A window goes back to its half of the screen after full screen if it was snapped, and to its own size
+  if it was unmaximized while full screen.
 - A notification that updates its progress no longer counts as unread again, and pictures of
   notifications that are gone are deleted.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
