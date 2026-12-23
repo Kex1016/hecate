@@ -245,6 +245,7 @@ impl RemoteDesktops {
 
         // A remembered grant, when everything in it is still there.
         let mut restored: Option<(String, Choice, Vec<Target>)> = None;
+        let mut again: Option<screencast::Again> = None;
         if let Some(token) = &asked.restore_token {
             let entry = self.casts.store.lock().unwrap().lookup(token, app_id).cloned();
             if let Some(entry) = entry
@@ -256,8 +257,8 @@ impl RemoteDesktops {
                 }) = entry.grant
             {
                 let found = restore::resolve(&entry.sources, &outputs, &windows)
-                    .map_err(|g| g.label())
-                    .and_then(|f| screencast::targets(&f, &outputs, &windows));
+                    .map_err(|m| (m.gone.label(), m.guess))
+                    .and_then(|f| screencast::targets(&f, &outputs, &windows).map_err(|gone| (gone, vec![])));
                 match found {
                     Ok(targets) => {
                         let mut devices = 0;
@@ -274,7 +275,10 @@ impl RemoteDesktops {
                         };
                         restored = Some((token.clone(), c, targets));
                     }
-                    Err(gone) => tracing::info!("remote desktop: remembered {gone} is gone, asking again"),
+                    Err((gone, guess)) => {
+                        tracing::info!("remote desktop: remembered {gone} is gone, asking again");
+                        again = Some(screencast::Again::new(&entry.sources, guess));
+                    }
                 }
             }
         }
@@ -316,7 +320,7 @@ impl RemoteDesktops {
                     .as_ref()
                     .filter(|s| s.types & MONITOR == 0 && s.types & WINDOW != 0)
                 {
-                    let q = screencast::question(app_id, parent_window, sel, None);
+                    let q = screencast::question(app_id, parent_window, sel, again.as_ref());
                     match shell::ask(request, q).await {
                         Outcome::Answered(a) => match screencast::choice(&a, sel) {
                             Some(sc) => found = sc.sources,

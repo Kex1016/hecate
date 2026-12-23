@@ -196,3 +196,39 @@ fn the_asker_closing_drops_the_picker_without_an_answer() {
     assert!(!s.open());
     assert!(crate::core::portal::take_answer(&id).is_none());
 }
+
+#[test]
+fn a_changed_window_is_selected_not_shared() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let q = |multiple: bool| {
+        Ask::from_question(
+            "/share/test/again",
+            &json!({ "app_name": "discord", "app_id": "com.example.Thief", "monitors": true, "windows": true,
+                     "multiple": multiple, "again": "kitty: ~/src", "preselect": [{"window": 5}, {"output": "gone"}] }),
+        )
+    };
+    let mut s = share(false);
+    s.preselect(&q(false));
+    assert_eq!((s.category, s.selected.as_str()), (Category::Windows, "w:5"));
+    assert!(s.chosen.is_empty());
+    s.preselect(&q(true));
+    assert_eq!(s.chosen, ["w:5"]);
+    // Nothing of it on offer: the first screen, as always.
+    s.windows.clear();
+    s.preselect(&q(true));
+    assert_eq!(s.chosen, ["o:DP-1"]);
+    assert_eq!(q(false).app_id, "com.example.Thief");
+
+    // The Enter that opens the picker doesn't share as well.
+    let mut s = share(false);
+    s.again = true;
+    let enter = Physical::Code(Code::Enter);
+    let press = |repeat| Message::Press(Key::Named(Named::Enter), enter, repeat);
+    let _ = s.update(press(false), &ctx());
+    assert!(!s.again);
+    let _ = s.update(press(false), &ctx());
+    assert!(s.open(), "a second Enter at once");
+    s.arm.backdate();
+    let _ = s.update(press(true), &ctx());
+    assert!(s.open(), "the same Enter, held");
+}
