@@ -13,9 +13,14 @@
 //! in Switch mode report) get Capture on `BTN_Z`, the Nintendo layout, and their top and left
 //! buttons by place: `hid-nintendo` sends the top one as `BTN_NORTH` and the left one as
 //! `BTN_WEST` (by the gamepad spec), while the default table follows `xpad`, which sends Xbox X
-//! (left) as `BTN_X` (the same code as `BTN_NORTH`).
+//! (left) as `BTN_X` (the same code as `BTN_NORTH`). Sony's drivers follow the spec too.
+//!
+//! Both readers of the pads use the same map: this menu's evdev reader, and the pad service,
+//! whose gilrs thread feeds the kit. What only gilrs knows (SDL's mapping database, whether the
+//! D-pad is a hat) comes in as [`Hw`], so A is the same button in the menu and in the panels. In
+//! order: the config's own codes, SDL's line for the pad, the built-ins, the default table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::schema::GamepadController;
 
@@ -23,9 +28,34 @@ use super::button::Button;
 use super::evdev::Node;
 
 const NINTENDO: u16 = 0x057e;
+const SONY: u16 = 0x054c;
+const BTN_SOUTH: u16 = 0x130;
+const BTN_EAST: u16 = 0x131;
 const BTN_Z: u16 = 0x135;
 const BTN_NORTH: u16 = 0x133;
 const BTN_WEST: u16 = 0x134;
+/// `BTN_TRIGGER_HAPPY1` to `4`: a wireless 360's D-pad, or extra buttons on a pad whose D-pad
+/// is a hat.
+const HAPPY_DPAD: std::ops::RangeInclusive<u16> = 0x2c0..=0x2c3;
+
+/// SDL's mapping line for a pad, as gilrs resolved it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sdl {
+    /// Key code to button.
+    pub keys: BTreeMap<u16, Button>,
+    /// Every button the line names, those on an axis or a hat included. A key code the line
+    /// doesn't have is never a second one of these.
+    pub named: BTreeSet<Button>,
+}
+
+/// What gilrs knows about a pad beyond its node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hw {
+    /// Its line in SDL's database, if it has one.
+    pub sdl: Option<Sdl>,
+    /// Its D-pad is a hat (`ABS_HAT0X`), not keys.
+    pub hat: bool,
+}
 
 /// Which glyphs a pad wears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,6 +133,8 @@ pub struct Map {
     /// The config's (`gamepad.controllers` buttons): key code to button, `None` to ignore it.
     /// Taken as written, so not face-swapped by `labels`.
     pub own: BTreeMap<u16, Option<Button>>,
+    /// What gilrs knows about the pad.
+    pub hw: Hw,
     pub glyphs: Glyphs,
 }
 
@@ -112,11 +144,31 @@ impl Map {
         if let Some(own) = self.own.get(&code) {
             return *own;
         }
-        let b = match self.keys.get(&code) {
-            Some(mapped) => *mapped,
-            None => default(code),
+        let fallback = || {
+            let extra = self.hw.hat && HAPPY_DPAD.contains(&code);
+            default(code).filter(|_| !extra)
+        };
+        let b = match (&self.hw.sdl, self.keys.get(&code)) {
+            (Some(sdl), built_in) => match sdl.keys.get(&code) {
+                Some(b) => Some(*b),
+                None => built_in
+                    .copied()
+                    .unwrap_or_else(fallback)
+                    .filter(|b| !sdl.named.contains(b)),
+            },
+            (None, Some(mapped)) => *mapped,
+            (None, None) => fallback(),
         }?;
         Some(self.face(b))
+    }
+
+    /// What a button event of gilrs's means on this pad: `code` when a key sent it (gilrs also
+    /// makes button events of hats and analog triggers), `name` what gilrs calls it.
+    pub fn gilrs(&self, code: Option<u16>, name: Option<Button>) -> Option<Button> {
+        match code {
+            Some(code) => self.key(code, super::evdev::key_button),
+            None => name.map(|b| self.face(b)),
+        }
     }
 
     /// The face swap of `labels` on a Nintendo pad.
@@ -131,6 +183,20 @@ impl Map {
             Button::Y => Button::X,
             b => b,
         }
+    }
+}
+
+/// Some of SDL's lines for Nintendo pads name the face buttons by label (A on the right). The
+/// shell goes by place unless `labels` says otherwise, so those are turned around.
+fn by_place(sdl: &mut Sdl) {
+    let at = |sdl: &Sdl, code| sdl.keys.get(&code).copied();
+    if at(sdl, BTN_EAST) == Some(Button::A) && at(sdl, BTN_SOUTH) == Some(Button::B) {
+        sdl.keys.insert(BTN_SOUTH, Button::A);
+        sdl.keys.insert(BTN_EAST, Button::B);
+    }
+    if at(sdl, BTN_NORTH) == Some(Button::X) && at(sdl, BTN_WEST) == Some(Button::Y) {
+        sdl.keys.insert(BTN_NORTH, Button::Y);
+        sdl.keys.insert(BTN_WEST, Button::X);
     }
 }
 
@@ -162,7 +228,16 @@ pub fn matches(key: &str, node: &Node) -> bool {
 /// match after the name matches, so the more exact one wins). Bad entries are left out, with
 /// their reasons in the second value.
 pub fn resolve(node: &Node, controllers: &BTreeMap<String, GamepadController>) -> (Map, Vec<String>) {
-    let mut map = Map::default();
+    resolve_with(node, Hw::default(), controllers)
+}
+
+/// [`resolve`] with what gilrs knows about the pad.
+pub fn resolve_with(
+    node: &Node,
+    hw: Hw,
+    controllers: &BTreeMap<String, GamepadController>,
+) -> (Map, Vec<String>) {
+    let mut map = Map { hw, ..Map::default() };
     let mut bad = Vec::new();
     if node.vendor == 0x28de || node.is_360() {
         map.glyphs.layout = Layout::X360;
@@ -170,6 +245,13 @@ pub fn resolve(node: &Node, controllers: &BTreeMap<String, GamepadController>) -
     if is_nintendo(node) {
         map.glyphs.layout = Layout::Nintendo;
         map.keys.insert(BTN_Z, Some(Button::Capture));
+        map.keys.insert(BTN_NORTH, Some(Button::Y));
+        map.keys.insert(BTN_WEST, Some(Button::X));
+        if let Some(sdl) = &mut map.hw.sdl {
+            by_place(sdl);
+        }
+    }
+    if node.vendor == SONY {
         map.keys.insert(BTN_NORTH, Some(Button::Y));
         map.keys.insert(BTN_WEST, Some(Button::X));
     }
