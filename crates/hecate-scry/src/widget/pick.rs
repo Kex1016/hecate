@@ -19,6 +19,8 @@ pub enum Kind {
     Hdr,
     Video,
     Audio,
+    /// A font file with outlines, drawn by itself (`super::font`).
+    Font,
     /// Nothing the viewer knows; mpv may still open it.
     Other,
 }
@@ -36,6 +38,7 @@ impl Kind {
             Kind::Hdr => "an hdr still",
             Kind::Video => "a video",
             Kind::Audio => "audio",
+            Kind::Font => "a font",
             Kind::Other => "a file",
         }
     }
@@ -89,6 +92,14 @@ impl Pick {
 /// Look at `path`: its mime type (name and content), and the image headers when it is one.
 pub fn pick(path: &Path, db: &MimeDb) -> Pick {
     let mime = db.guess_path(path);
+    if super::font::is_font(path, mime.as_str()) {
+        return Pick {
+            mime,
+            kind: Kind::Font,
+            probe: None,
+            draw: Draw::Native,
+        };
+    }
     let media = gallery::Kind::of(&mime, db);
     // Probe images, and files of unknown type whose bytes may still be an image.
     let probe = match media {
@@ -187,5 +198,18 @@ mod tests {
         let p = pick(&text, &db);
         assert_eq!(p.kind, Kind::Other);
         assert!(!p.native_possible());
+    }
+
+    #[test]
+    fn a_font_is_scrys_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_d, db) = crate::widget::tests::db();
+        let ttf = dir.path().join("face.ttf");
+        std::fs::write(&ttf, b"\0\x01\0\0 a font in name").unwrap();
+        let p = pick(&ttf, &db);
+        assert_eq!((p.kind, p.draw), (Kind::Font, Draw::Native));
+        assert!(!p.native_possible());
+        assert_eq!(p.kind.noun(), "a font");
+        assert!(!p.kind.is_image());
     }
 }

@@ -132,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_entry_lists_media_types_once() {
+    fn the_desktop_entry_lists_what_scry_shows_once() {
         let entry = include_str!("../data/hecate-scry.desktop");
         assert!(entry.starts_with("[Desktop Entry]\n"));
         assert!(entry.contains("\nExec=hecate-scry %U\n"));
@@ -144,11 +144,14 @@ mod tests {
             .filter(|t| !t.is_empty())
             .collect();
         assert!(types.len() > 40);
+        assert!(types.contains(&"font/ttf") && types.contains(&"font/otf"));
         let mut seen = std::collections::HashSet::new();
         for t in &types {
             assert!(
-                ["image/", "video/", "audio/"].iter().any(|p| t.starts_with(p)),
-                "{t} isn't a picture, video or audio type"
+                ["image/", "video/", "audio/", "font/", "application/x-font-"]
+                    .iter()
+                    .any(|p| t.starts_with(p)),
+                "{t} isn't a picture, video, audio or font type"
             );
             assert!(seen.insert(*t), "{t} twice");
         }

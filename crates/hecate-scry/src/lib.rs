@@ -23,6 +23,6 @@
 pub mod widget;
 
 pub use widget::{
-    AudioMeta, Background, Draw, Info, Kind, Message, Meta, Mode, MpvView, Options, Pick, Playback, PosterFn,
-    Scry, Section, Stream, dither, host, info, media, pick,
+    AudioMeta, Background, Draw, FontBackground, Info, Kind, Message, Meta, Mode, MpvView, Options, Pick,
+    Playback, PosterFn, Scry, Section, Stream, dither, font, host, info, media, pick,
 };

@@ -32,6 +32,8 @@
 //! falls back to the software renderer.
 
 pub mod dither;
+pub mod font;
+pub mod font_view;
 pub mod info;
 pub mod media;
 pub mod mpv_view;
@@ -56,6 +58,7 @@ use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::widget::{column, container, mouse_area, responsive, row, space, stack};
 use iced::{Color, Element, Length, Point, Size, Subscription, Task, Vector, mouse, window};
 
+pub use font_view::{FontBackground, LoadedFont};
 pub use hecate_preview::widget::Background;
 pub use info::{Info, Section, Stream};
 pub use media::{AudioMeta, PosterFn};
@@ -148,6 +151,11 @@ pub enum Message {
     Meta(u64, Arc<Meta>),
     Poster(u64, Option<Arc<Shown>>),
     Derived(u64, (bool, bool, bool), Arc<Shown>),
+    Font(u64, Arc<Result<LoadedFont, String>>),
+    /// A font's pictures, by file and by the job that drew them.
+    Drawn(u64, u64, Arc<font_view::FontShot>),
+    /// The wheel over every glyph of a font: pages.
+    GlyphWheel(i32),
     Mpv(MpvEvent),
     StillView(View),
     Pointer(Point),
@@ -189,6 +197,9 @@ struct Current {
     /// Loaded in mpv.
     loaded: bool,
     mpv_failed: Option<String>,
+    /// A font file, once read, or why it can't be.
+    font: Option<Arc<Result<LoadedFont, String>>>,
+    shot: Option<Arc<font_view::FontShot>>,
 }
 
 /// The viewer widget's state. See the module documentation.
@@ -217,6 +228,8 @@ pub struct Scry {
     drag: Option<Point>,
     playback: Playback,
     stream: Stream,
+    /// The size, line, page and paper fonts are shown with.
+    fonts: font_view::FontSettings,
 }
 
 fn decoded_receivers() -> &'static Mutex<HashMap<u64, UnboundedReceiver<PathBuf>>> {
@@ -264,6 +277,7 @@ impl Scry {
         }));
         let mut view = View::default();
         view.background = opts.background;
+        let fonts = font_view::FontSettings::new(opts.mode);
         Scry {
             id,
             opts,
@@ -286,6 +300,7 @@ impl Scry {
             drag: None,
             playback: Playback::default(),
             stream: Stream::default(),
+            fonts,
         }
     }
 
@@ -346,11 +361,15 @@ impl Scry {
         if c.loaded || c.mpv_failed.is_some() || c.still_failed.is_some() {
             return true;
         }
+        if let Some(f) = &c.font {
+            return f.is_err() || c.shot.is_some();
+        }
         let Some(pick) = &c.pick else {
             return c.still.is_some();
         };
         match (effective(c, pick), pick.kind) {
             (_, Kind::Audio) => c.meta.is_some(),
+            (_, Kind::Font) => false,
             (Draw::Native, _) => c.derived.is_some(),
             (Draw::Mpv, Kind::Video) => c.poster_done,
             (Draw::Mpv, _) => c.still.is_some() || !pick.native_possible(),
@@ -405,7 +424,10 @@ impl Scry {
             meta: None,
             loaded: false,
             mpv_failed: None,
+            font: None,
+            shot: None,
         };
+        self.fonts.page = 0;
         // A still the gallery decoded ahead shows in this frame (asked for by name: picking
         // confirms it a few milliseconds later).
         if hecate_preview::decode::Format::from_name(&path).is_some_and(|f| f.native())
@@ -467,6 +489,22 @@ impl Scry {
                 }
                 Task::none()
             }
+            Message::Font(generation, font) => {
+                let Some(c) = self.current_mut(generation) else {
+                    return Task::none();
+                };
+                c.font = Some(font);
+                self.draw_font()
+            }
+            Message::Drawn(generation, serial, shot) => {
+                if serial == self.fonts.serial
+                    && let Some(c) = self.current_mut(generation)
+                {
+                    c.shot = Some(shot);
+                }
+                Task::none()
+            }
+            Message::GlyphWheel(by) => self.glyph_page(by),
             Message::Mpv(e) => {
                 self.mpv_event(e);
                 Task::none()
@@ -531,6 +569,10 @@ impl Scry {
         c.pick = Some(pick.clone());
         let path = c.path.clone();
         let mut tasks = vec![self.meta_task(generation, &path, &pick)];
+        if pick.kind == Kind::Font {
+            tasks.push(font_view::load_task(generation, &path));
+            return Task::batch(tasks);
+        }
         let draw = pick.draw;
         // The native decode: the still itself, or (in preview) the first frame of what mpv
         // would draw.
@@ -776,6 +818,9 @@ impl Scry {
         let Some(pick) = c.pick.clone() else {
             return Task::none();
         };
+        if pick.kind == Kind::Font {
+            return Task::none();
+        }
         let now = effective(c, &pick);
         let next = now.other();
         if (next == Draw::Native && !pick.native_possible()) || (next == Draw::Mpv && !pick.mpv_possible()) {
@@ -1053,6 +1098,7 @@ impl Scry {
             exif: meta.and_then(|m| m.exif.clone()),
             stream: on_mpv.then(|| self.stream.clone()),
             audio: meta.and_then(|m| m.audio.clone()),
+            font: c.font_facts(),
         }
     }
 
@@ -1092,6 +1138,9 @@ impl Scry {
         };
         if pick.kind == Kind::Audio {
             return self.audio_stage(c, size);
+        }
+        if pick.kind == Kind::Font {
+            return self.font_stage(c);
         }
         if c.loaded
             && let Some(p) = &self.player
@@ -1327,6 +1376,7 @@ fn kind_line(kind: Kind) -> &'static str {
         Kind::Animated => "an animation",
         Kind::Hdr => "an hdr picture",
         Kind::Audio => "audio",
+        Kind::Font => "a font",
         Kind::Still => "a picture scry can't draw itself",
         Kind::Other => "nothing scry knows how to show",
     }

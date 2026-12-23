@@ -8,10 +8,10 @@ use std::path::PathBuf;
 /// Lengths of the videos and tracks played this session (a video's poster has none).
 pub type Lengths = HashMap<PathBuf, f64>;
 
+use crate::gallery::Kind;
 use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, responsive, space, stack};
 use haiiro_iced::iced::{Alignment, Background, Border, ContentFit, Element, Length, Padding, mouse};
 use haiiro_iced::{Dith, Ink, Role, dith, rich, seg, text};
-use hecate_preview::gallery::Kind;
 
 use super::{Gallery, Item, Thumbs};
 use crate::app::Message;
@@ -40,6 +40,7 @@ pub fn glyph(k: Kind) -> &'static str {
         Kind::Image => "▣",
         Kind::Video => "▷",
         Kind::Audio => "♪",
+        Kind::Font => "A",
     }
 }
 
@@ -75,6 +76,7 @@ fn card<'a>(it: &Item, pending: bool, w: f32, h: f32) -> Element<'a, Message> {
         Kind::Image => "picture",
         Kind::Video => "video",
         Kind::Audio => "audio",
+        Kind::Font => "font",
     };
     let label: Element<'a, Message> = if pending {
         space::horizontal().into()
@@ -304,8 +306,13 @@ pub fn strip<'a>(g: &'a Gallery, thumbs: &'a Thumbs, sorted_like_satchel: bool) 
         } else {
             "in the order given"
         };
+        let count = if g.fonts_only() {
+            format!("{} font{} here", g.len(), if g.len() == 1 { "" } else { "s" })
+        } else {
+            format!("{n} of {} shown", g.len())
+        };
         let words = Column::new()
-            .push(text(Role::Caption, format!("{n} of {} shown", g.len())).ink(Ink::Subtle))
+            .push(text(Role::Caption, count).ink(Ink::Subtle))
             .push(text(Role::Caption, how).ink(Ink::InkMuted))
             .width(words_w)
             .align_x(Alignment::End);
