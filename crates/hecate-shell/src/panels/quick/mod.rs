@@ -970,7 +970,7 @@ impl Panel for Quick {
         match event {
             Event::Enabled(true) => {
                 self.sync_config(ctx);
-                // Game Mode can outlive a shell restart: the compositor still has animations off
+                // Game Mode can outlive a shell restart
                 return Task::perform(toggles::game_mode_active(), Message::GameModeIs);
             }
             Event::Enabled(false) => {
