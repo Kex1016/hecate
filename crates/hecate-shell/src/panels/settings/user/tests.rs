@@ -493,3 +493,37 @@ fn the_page_is_in_the_list_with_your_name() {
     assert!(t.p.draws());
     assert!(Path::new(&t.p.home).is_absolute());
 }
+
+#[test]
+fn what_opens_under_the_lower_rows_is_scrolled_to() {
+    assert_eq!(
+        [Row::Picture, Row::Password, Row::Fingers].map(Row::depth),
+        [0., 1., 1.]
+    );
+}
+
+/// The lock screen's own fingerprint check needs the reader, and nothing typed should wait in
+/// memory while the machine is away from its owner.
+#[test]
+fn locking_the_screen_wipes_the_password_and_lets_the_reader_go() {
+    let mut t = page();
+    t.key(c("p"));
+    t.fill("old", "battery", "battery");
+    assert_eq!(subscriptions(&t), 0);
+    t.ctx.locking = true;
+    assert_eq!(subscriptions(&t), 1, "nothing tells the page");
+    t.send(Msg::Locked);
+    assert!(matches!(t.p.form, Form::None));
+    assert_eq!(subscriptions(&t), 0);
+
+    let mut t = page();
+    t.key(c("f"));
+    t.key(ENTER);
+    assert_eq!(subscriptions(&t), 1, "the reader");
+    t.send(Msg::Locked);
+    assert_eq!(subscriptions(&t), 0);
+}
+
+fn subscriptions(t: &Page) -> usize {
+    iced::advanced::subscription::into_recipes(t.p.subscription(&t.ctx)).len()
+}

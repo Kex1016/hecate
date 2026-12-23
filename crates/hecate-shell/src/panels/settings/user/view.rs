@@ -25,6 +25,9 @@ pub const FACE: u32 = 92;
 /// The small one of the previews.
 pub const FACE_SMALL: u32 = 36;
 
+/// The box of the name.
+const NAME_WIDTH: f32 = 200.;
+
 /// The fingerprint of the board, 16 pixels square.
 const PRINT: [&str; 12] = [
     "    ########    ",
@@ -158,8 +161,7 @@ fn push_said<'a>(col: Column<'a, Msg>, p: &'a State, row: Row) -> Column<'a, Msg
 
 /// One line on overlay with a bar of its ink.
 fn band<'a>(ink: Ink, words: Vec<haiiro_iced::Seg>) -> Element<'a, Msg> {
-    let ink_of_words = words;
-    deco(rich(ink_of_words))
+    deco(rich(words))
         .width(Length::Fill)
         .padding([6., 12.])
         .under(move |r, b| {
@@ -199,19 +201,26 @@ fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
         Form::Name(t) => Some(t.as_str()),
         _ => None,
     };
-    let current = p.shown_name(s);
-    let field = TextInput::new(editing.unwrap_or(&current))
-        .boxed()
-        .id(NAME_ID)
-        .max_len(NAME_LEN)
-        .placeholder(p.seen.name.clone())
-        .read_only(editing.is_none())
-        .on_input(Msg::NameInput)
-        .width(Length::Fixed(200.));
-    let field: Element<'a, Msg> = if editing.is_some() {
-        field.into()
-    } else {
-        mouse_area(field).on_press(Msg::Open(Open::Name)).into()
+    let field: Element<'a, Msg> = match editing {
+        Some(name) => TextInput::new(name)
+            .boxed()
+            .id(NAME_ID)
+            .max_len(NAME_LEN)
+            .placeholder(p.seen.name.clone())
+            .on_input(Msg::NameInput)
+            .width(NAME_WIDTH)
+            .into(),
+        None => mouse_area(
+            deco(text(Role::Body, p.shown_name(s)))
+                .width(NAME_WIDTH)
+                .padding([6., 8.])
+                .under(|r, b| {
+                    draw::rect(r, b, Ink::Base);
+                    draw::outline(r, b, 1., Ink::HighlightHigh);
+                }),
+        )
+        .on_press(Msg::Open(Open::Name))
+        .into(),
     };
     let mut col = Column::new()
         .push(
@@ -356,20 +365,14 @@ fn password<'a>(f: &'a PasswordForm) -> Element<'a, Msg> {
         );
     }
     if let Some(why) = &f.refused {
-        col = col.push(
-            deco(
-                text(Role::Body, format!("not changed · {}", why.words()))
-                    .ink(Ink::Love)
-                    .wrap()
-                    .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([6., 12.])
-            .under(|r, b| {
-                draw::rect(r, b, Ink::Overlay);
-                draw::rect(r, Rectangle { width: 3., ..b }, Ink::Love);
-            }),
-        );
+        col = col.push(band(
+            Ink::Love,
+            vec![
+                seg("not changed", Ink::Love),
+                seg(" · ", Ink::Muted),
+                seg(why.words(), Ink::Text),
+            ],
+        ));
     }
     let mut buttons = row![
         InkButton::new("change enter")
@@ -594,11 +597,6 @@ fn shows<'a>(p: &'a State, s: &'a Settings) -> Element<'a, Msg> {
         if !name {
             continue;
         }
-        let img = if picture {
-            p.seen.faces.as_ref().map(|f| &f.small)
-        } else {
-            None
-        };
         let who = p.shown_name(s);
         let words: Element<'a, Msg> = match place {
             Place::LoginScreen | Place::LockScreen => text(Role::Body, who).into(),
@@ -617,7 +615,7 @@ fn shows<'a>(p: &'a State, s: &'a Settings) -> Element<'a, Msg> {
                 text(Role::Label, place.name()).ink(Ink::InkMuted),
                 deco(
                     row![
-                        face(img, FACE_SMALL as f32),
+                        picture.then(|| face(p.seen.faces.as_ref().map(|f| &f.small), FACE_SMALL as f32)),
                         words,
                         Space::new().width(Length::Fill),
                         text(Role::Body, aside).ink(Ink::Subtle),

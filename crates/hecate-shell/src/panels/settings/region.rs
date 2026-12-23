@@ -15,7 +15,7 @@ use serde_json::json;
 use super::model::{Body, Group, Page};
 use super::slot::{Keyed, Slot, SlotId};
 use super::source::{self, Mark};
-use super::user::parts::{Line, heading, value};
+use super::user::parts::{self, Line, heading, value};
 use super::{PAGE_SCROLL, Settings};
 use crate::config::schema::section;
 use crate::core::panel::Ctx;
@@ -75,6 +75,17 @@ const ROWS: [Row; 10] = [
     Row::Theme,
     Row::Size,
 ];
+
+impl Row {
+    /// How far down its column the row is, 0 to 1.
+    fn depth(self) -> f32 {
+        match self {
+            // the short second column
+            Row::Theme | Row::Size => 0.,
+            r => r as u8 as f32 / Row::Serif as u8 as f32,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -160,10 +171,11 @@ impl State {
         })
     }
 
-    fn walk(&mut self, by: isize) {
+    fn walk(&mut self, by: isize) -> Task<Msg> {
         let at = ROWS.iter().position(|r| *r == self.row).unwrap_or(0);
         self.row = ROWS[at.saturating_add_signed(by).min(ROWS.len() - 1)];
         self.copied = None;
+        parts::reveal(self.row.depth())
     }
 
     fn set_size(&mut self, s: &mut Settings, to: i64, mark: Option<Mark>) {
@@ -481,8 +493,8 @@ impl Slot for State {
             Key::Named(Named::Tab) | Key::Character("/") => return Keyed::Pass,
             // a control that had the focus took it
             _ if captured => {}
-            Key::Named(Named::ArrowDown) | Key::Character("j") => self.walk(1),
-            Key::Named(Named::ArrowUp) | Key::Character("k") => self.walk(-1),
+            Key::Named(Named::ArrowDown) | Key::Character("j") => return Keyed::Done(self.walk(1)),
+            Key::Named(Named::ArrowUp) | Key::Character("k") => return Keyed::Done(self.walk(-1)),
             Key::Named(Named::ArrowLeft) if !self.step(s, -1) => return Keyed::Back,
             Key::Character("h") => {
                 self.step(s, -1);

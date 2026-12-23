@@ -177,3 +177,8 @@ fn the_settings_list_says_the_city() {
     p.facts.zone = "Europe/Budapest".into();
     assert_eq!(p.meta(&s).as_deref(), Some("budapest"));
 }
+
+#[test]
+fn the_last_row_of_a_column_is_scrolled_to() {
+    assert_eq!([Row::Zone, Row::Serif, Row::Theme].map(Row::depth), [0., 1., 0.]);
+}

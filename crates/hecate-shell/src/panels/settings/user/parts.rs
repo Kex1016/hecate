@@ -5,7 +5,17 @@ use haiiro_iced::iced;
 use haiiro_iced::tokens::{CH, Role};
 use haiiro_iced::{Ink, caption, deco, draw, text};
 use iced::widget::{Column, Space, container, mouse_area, row};
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding, Task};
+
+use super::super::PAGE_SCROLL;
+
+/// Scrolls the page so that what is `depth` of the way down (0 to 1) is on the screen.
+pub fn reveal<M: Send + 'static>(depth: f32) -> Task<M> {
+    iced::widget::operation::snap_to(
+        iced::widget::Id::new(PAGE_SCROLL),
+        iced::widget::scrollable::RelativeOffset { x: 0., y: depth },
+    )
+}
 
 /// One row.
 pub struct Line<'a, M> {

@@ -77,32 +77,43 @@ const ROWS: [Row; 6] = [
     Row::AutoLogin,
 ];
 
+impl Row {
+    /// How far down the page the row and what opens under it are, 0 to 1.
+    fn depth(self) -> f32 {
+        match self {
+            Row::Picture | Row::Name => 0.,
+            Row::UserName => 0.3,
+            Row::Password | Row::Fingers | Row::AutoLogin => 1.,
+        }
+    }
+}
+
 /// What is read when the page comes up.
 #[derive(Debug, Clone, Default)]
 pub struct Seen {
     /// The login name, by uid.
-    name: String,
-    host: String,
-    os: Os,
+    pub name: String,
+    pub host: String,
+    pub os: Os,
     /// The `passwd` that can change a password.
-    program: Option<PathBuf>,
-    age: Option<Age>,
+    pub program: Option<PathBuf>,
+    pub age: Option<Age>,
     /// Whether this machine logs in by itself, when its Nix file says so.
-    auto: Option<bool>,
-    face: Option<Found>,
-    faces: Option<Faces>,
+    pub auto: Option<bool>,
+    pub face: Option<Found>,
+    pub faces: Option<Faces>,
 }
 
 /// Your picture at the sizes the page shows.
 #[derive(Debug, Clone)]
 pub struct Faces {
-    big: Handle,
-    small: Handle,
+    pub big: Handle,
+    pub small: Handle,
 }
 
 /// A chosen picture, printed by its size only.
 #[derive(Clone)]
-pub struct Picked(Arc<RgbaImage>);
+pub struct Picked(pub Arc<RgbaImage>);
 
 impl std::fmt::Debug for Picked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -278,6 +289,8 @@ pub enum Msg {
     Changed(Result<(), Refused>),
     Touch(Touch),
     Forgot(Result<(), String>),
+    /// The screen is being locked over the open page.
+    Locked,
     Chosen(Result<Option<Picked>, String>),
     /// The picture was saved or taken away.
     Kept(Result<(), String>),
@@ -406,10 +419,11 @@ impl State {
         Task::perform(on_runtime(fingers::list(), Reader::default), Msg::Reader)
     }
 
-    fn walk(&mut self, by: isize) {
+    fn walk(&mut self, by: isize) -> Task<Msg> {
         let at = ROWS.iter().position(|r| *r == self.row).unwrap_or(0);
         self.row = ROWS[at.saturating_add_signed(by).min(ROWS.len() - 1)];
         self.said = None;
+        parts::reveal(self.row.depth())
     }
 
     fn saved(&self) -> &[String] {
@@ -422,6 +436,11 @@ impl State {
     // ── opening ──────────────────────────────────────────────────────────────────────
 
     fn open(&mut self, what: Open, s: &mut Settings, ctx: &Ctx) -> Task<Msg> {
+        let task = self.open_form(what, s, ctx);
+        Task::batch([parts::reveal(self.row.depth()), task])
+    }
+
+    fn open_form(&mut self, what: Open, s: &mut Settings, ctx: &Ctx) -> Task<Msg> {
         self.said = None;
         self.form = Form::None;
         match what {
@@ -750,6 +769,12 @@ impl Slot for State {
 
     fn hints(&self) -> &'static [(&'static str, &'static str)] {
         match &self.form {
+            Form::None if !matches!(self.reader, Reader::Saved(_)) => &[
+                ("j k", "row"),
+                ("c", "picture"),
+                ("enter", "edit"),
+                ("p", "password"),
+            ],
             Form::None => &[
                 ("j k", "row"),
                 ("c", "picture"),
@@ -799,8 +824,12 @@ impl Slot for State {
         self.said = None;
     }
 
-    fn subscription(&self, _: &Ctx) -> Subscription<Msg> {
+    fn subscription(&self, ctx: &Ctx) -> Subscription<Msg> {
         match &self.form {
+            // `hidden` is not called for a lock: the settings are still there behind it
+            Form::Password(_) | Form::Learn(_) if ctx.locking => {
+                Subscription::run(|| futures::stream::iter([Msg::Locked]))
+            }
             Form::Learn(f) if f.going => {
                 Subscription::run_with(f.finger(), |finger| fingers::learn((*finger).to_owned()))
                     .map(Msg::Touch)
@@ -868,6 +897,7 @@ impl Slot for State {
                 }
                 return self.read_fingers();
             }
+            Msg::Locked => self.form = Form::None,
             Msg::Chosen(got) => self.chosen(got, s, ctx),
             Msg::Kept(r) => {
                 self.form = Form::None;
@@ -908,14 +938,8 @@ impl Slot for State {
             Key::Named(Named::Escape | Named::ArrowLeft) => return Keyed::Back,
             Key::Named(Named::Tab) | Key::Character("/") => return Keyed::Pass,
             _ if captured => return Keyed::Done(Task::none()),
-            Key::Named(Named::ArrowDown) | Key::Character("j") => {
-                self.walk(1);
-                None
-            }
-            Key::Named(Named::ArrowUp) | Key::Character("k") => {
-                self.walk(-1);
-                None
-            }
+            Key::Named(Named::ArrowDown) | Key::Character("j") => return Keyed::Done(self.walk(1)),
+            Key::Named(Named::ArrowUp) | Key::Character("k") => return Keyed::Done(self.walk(-1)),
             Key::Character("c") => Some(Open::Picture),
             Key::Character("r") => Some(Open::RemovePicture),
             Key::Character("p") => Some(Open::Password),
