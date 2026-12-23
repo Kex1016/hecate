@@ -119,6 +119,9 @@ pub enum Message {
     Sense(senses::Act),
     /// Its last line: Settings › privacy.
     PrivacyPage,
+    /// The quiet mark's window: "end it now" and "show them".
+    EndQuiet,
+    ShowHeld,
     /// Memento's mark: stop, pause or save.
     Memento(MementoAct),
     /// An AirPods noise mode chip.
@@ -885,14 +888,12 @@ impl Bar {
                 ),
             );
         }
-        if self.notes.unread > 0 || self.notes.silent {
-            let mut r = Row::new().spacing(8).align_y(iced::Alignment::Center);
-            if self.notes.silent {
-                r = r.push(text(Role::Body, "dnd").ink(Ink::Muted));
-            }
-            if self.notes.unread > 0 {
-                r = r.push(haiiro_iced::ink_block(self.notes.unread.to_string(), Ink::Love));
-            }
+        if self.notes.unread > 0 || self.notes.quiet.is_some() {
+            let n = self.notes.unread;
+            let r: Element<'a, Message> = match self.notes.quiet {
+                None => haiiro_iced::ink_block(n.to_string(), Ink::Love),
+                Some(_) => quiet_mark(n),
+            };
             right.push(self.segment(output, Seg::Notify, r));
         }
 
@@ -940,6 +941,7 @@ impl Bar {
                 300.,
                 30. + 46. + if self.profiles.is_some() { 8. + 26. } else { 0. },
             ),
+            Seg::Notify if self.notes.quiet.is_some() => (360., 3. * 26. + 30.),
             Seg::Notify => {
                 let n = self.notes.list.len().min(3);
                 (360., n as f32 * 44. + line)
@@ -1404,6 +1406,7 @@ impl Bar {
                 }
                 ("bat".into(), if low { Ink::Love } else { Ink::Pine }, c.into())
             }
+            Seg::Notify if self.notes.quiet.is_some() => ("quiet".into(), Ink::Pine, quiet_body(&self.notes)),
             Seg::Notify => {
                 let latest: Vec<&notifications::Notification> =
                     self.notes.list.iter().rev().take(3).collect();
@@ -1688,8 +1691,9 @@ impl Panel for Bar {
             Message::Network(s) => self.network = s,
             Message::Power(s) => self.power = s,
             Message::Notes(s) => {
-                if self.notes.unread == 0
-                    && s.unread == 0
+                let empty = |s: &notifications::State| s.unread == 0 && s.quiet.is_none();
+                if empty(&self.notes)
+                    && empty(&s)
                     && matches!(self.popup, Some(Open { seg: Seg::Notify, .. }))
                 {
                     self.close_popup();
@@ -1763,6 +1767,14 @@ impl Panel for Bar {
             Message::Memento(c) => {
                 Handle::<recorder::Recorder>::get().send(c.command());
             }
+            Message::EndQuiet => {
+                Handle::<notifications::Notifications>::get().send(notifications::Command::EndQuiet);
+                self.close_popup();
+            }
+            Message::ShowHeld => {
+                self.close_popup();
+                return call_shell("sidebarRight", "open", &[]);
+            }
             Message::Pods(s) => {
                 if !s.connected && matches!(self.popup, Some(Open { seg: Seg::Pods, .. })) {
                     self.close_popup();
@@ -1798,7 +1810,7 @@ impl Panel for Bar {
                 self.pointer.insert(o, x);
             }
             Message::Enter(o, seg) => {
-                if seg == Seg::Notify && self.notes.unread == 0 {
+                if seg == Seg::Notify && self.notes.unread == 0 && self.notes.quiet.is_none() {
                     return Task::none();
                 }
                 self.hover_gen += 1;
@@ -2041,6 +2053,83 @@ impl Panel for Bar {
         }
         Task::none()
     }
+}
+
+/// The count without its fill while nothing pops up (board NotifyToasts, 5).
+fn quiet_mark<'a>(unread: u32) -> Element<'a, Message> {
+    let words = if unread > 0 {
+        format!("quiet {unread}")
+    } else {
+        "quiet".to_owned()
+    };
+    haiiro_iced::deco(text(Role::Body, words).ink(Ink::Muted))
+        .padding([0., 8.])
+        .under(|r, b| haiiro_iced::draw::dashed(r, b, 1., 2., Ink::InkMuted.color()))
+        .into()
+}
+
+/// "discord 2, calendar 1": the most first.
+fn held_words(notes: &notifications::State) -> String {
+    let mut apps: Vec<(String, usize)> = Vec::new();
+    for n in notes.held() {
+        let key = n.key();
+        match apps.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, count)) => *count += 1,
+            None => apps.push((key, 1)),
+        }
+    }
+    apps.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let words: Vec<String> = apps.iter().map(|(app, count)| format!("{app} {count}")).collect();
+    words.join(", ")
+}
+
+/// Why it is quiet, until when, and what waits.
+fn quiet_body<'a>(notes: &notifications::State) -> Element<'a, Message> {
+    use notifications::rules::{Why, clock};
+    let Some(hush) = notes.quiet else {
+        return Space::new().into();
+    };
+    let why = match hush.why {
+        Why::On => "you switched it on",
+        Why::Clock => "by the clock",
+        Why::Shared => "the screen is shared or recorded",
+        Why::Fullscreen => "something is fullscreen",
+    };
+    let line = |name: &'static str, value: String, more: String| {
+        row![
+            text(Role::Body, name).ink(Ink::Muted).width(88),
+            text(Role::Body, value).ink(Ink::Text),
+            text(Role::Body, more)
+                .ink(Ink::Subtle)
+                .truncate()
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+    };
+    let held = notes.held().count();
+    let mut c = Column::new().spacing(8).push(match hush.until {
+        Some(t) => line("until", clock(t), why.to_owned()),
+        None => line("while", why.to_owned(), String::new()),
+    });
+    c = c.push(line("held back", held.to_string(), held_words(notes)));
+    let before = (notes.unread as usize).saturating_sub(held);
+    if before > 0 {
+        c = c.push(line("unread", before.to_string(), "from before".into()));
+    }
+    let button = |words: &'static str, m: Message| {
+        haiiro_iced::InkButton::new(words)
+            .muted()
+            .show_focus(false)
+            .on_press(m)
+    };
+    c.push(
+        row![
+            button("show them", Message::ShowHeld),
+            button("end it now", Message::EndQuiet)
+        ]
+        .spacing(8),
+    )
+    .into()
 }
 
 impl Bar {

@@ -1,13 +1,19 @@
 //! `notify`: the notification popups (`modules/ii/notificationPopup/`). A stack of notify
-//! windows under the bar, top right of the focused output, 420px wide. At most three show,
-//! urgent first, then newest; the rest are counted under the stack. Critical ones (love) and
-//! permission requests (gold) stay until answered; the rest follow the server's timeout.
+//! windows in a corner of the focused output (`notifications.corner`, top right under the bar
+//! by default), 420px wide. At most three show, urgent first, then newest; the rest are counted
+//! under the stack. Critical ones (love) and permission requests (gold) stay until answered; the
+//! rest follow the server's timeout.
 //!
-//! Do-not-disturb and a fullscreen window on the output (`notifications.silentInFullscreen`)
-//! hold every toast back; held-back notifications wait in the quick panel.
+//! What pops up is the server's decision ([`notifications::store`]). This panel only tells it
+//! what is on the screen: a fullscreen window on the focused output, and whether anyone sees the
+//! screen (a portal cast, a capture that lasts, a recording).
 //!
 //! A notification with the `value` hint (a copy, a download) draws its progress bar under the
 //! body; the app replacing it moves the bar without counting a new unread one.
+//!
+//! One whose app takes a reply has a reply button; it, or the shortcut `notificationReply`, opens
+//! a line in the toast, which has the keyboard until the reply is sent or left with escape.
+//! Never while the session locks.
 //!
 //! Switching `notify` on starts the notification server ([`notifications`]), which takes
 //! `org.freedesktop.Notifications`.
@@ -20,8 +26,8 @@ use std::time::Duration;
 
 use haiiro_iced::slider::{Job, progress};
 use haiiro_iced::{Ink, Role};
-use haiiro_iced::{InkButton, Pixelate, Toast, Urgency, caption, text, toast_stack};
-use iced::widget::{Column, Space, container, image, mouse_area, row};
+use haiiro_iced::{InkButton, Pixelate, TextInput, Toast, Urgency, caption, text};
+use iced::widget::{Column, Space, column, container, image, keyed, mouse_area, row};
 use iced::{Element, Length, Subscription, Task};
 
 use crate::core::panel::{Ctx, Event, Panel};
@@ -29,7 +35,9 @@ use crate::core::surfaces::KeyboardInteractivity;
 use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
 use crate::ipc::compositor;
 use crate::panels::pad as pp;
+use crate::services::casts::{self, Casts};
 use crate::services::notifications::{self, Notification};
+use crate::services::recorder::{self, Recorder};
 use crate::services::{self, Handle};
 use haiiro_iced::pad as kit;
 use std::time::Instant;
@@ -45,6 +53,12 @@ const BODY_COLS: usize = ((WIDTH - 40.) / haiiro_iced::tokens::CH) as usize;
 const BODY_COLS_ART: usize = ((WIDTH - 40. - 60.) / haiiro_iced::tokens::CH) as usize;
 /// Body lines at most (`maximumLineCount: 4`).
 const BODY_LINES: usize = 4;
+/// The reply line's field.
+const REPLY_FIELD: &str = "notify-reply";
+/// Characters of a reply.
+const REPLY_MAX: usize = 2000;
+/// A capture shorter than this is a screenshot, not somebody watching.
+const LASTS: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -57,6 +71,16 @@ pub enum Message {
     Discard(u32),
     Invoke(u32, String),
     Closed(u32),
+    // the reply line
+    Hover(u32, bool),
+    Reply(u32),
+    ReplyText(String),
+    ReplySend,
+    ReplyBack,
+    // who sees the screen
+    Casts(Arc<casts::State>),
+    Recorder(Arc<recorder::State>),
+    CaptureLasted,
     // the pad list (plan part 5)
     OpenList(bool),
     CloseList,
@@ -77,6 +101,15 @@ struct Entry {
     shown: bool,
 }
 
+/// A reply being typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reply {
+    id: u32,
+    text: String,
+    /// How many replies had been sent when the line opened ([`notifications::State::replied`]).
+    before: u64,
+}
+
 #[derive(Default)]
 pub struct Notify {
     notes: Arc<notifications::State>,
@@ -85,6 +118,13 @@ pub struct Notify {
     now_ms: i64,
     more: usize,
     handle: Option<Handle<notifications::Notifications>>,
+    reply: Option<Reply>,
+    /// The toast under the pointer.
+    hover: Option<u32>,
+    casts: Arc<casts::State>,
+    recorder: Arc<recorder::State>,
+    /// Since when something captures the screen by itself, without the portal.
+    captured: Option<Instant>,
     /// The pad list (square menu's bell cell).
     pub list_open: bool,
     list_mapped: bool,
@@ -178,15 +218,55 @@ fn toast_body(n: &Notification) -> String {
     clip_body(&plain(&n.body), cols, 0)
 }
 
-/// What should be on screen now: urgent first, then newest. `None` when muted.
-pub fn wanted(notes: &notifications::State, muted: bool) -> Vec<&Notification> {
-    if muted {
-        return Vec::new();
-    }
+/// What should be on screen now: the one being answered, then urgent ones, then the newest.
+pub fn wanted(notes: &notifications::State, answering: Option<u32>) -> Vec<&Notification> {
     let mut list: Vec<&Notification> = notes.popups().collect();
     let urgent = |n: &Notification| is_critical(n) || is_permission(n);
-    list.sort_by(|a, b| urgent(b).cmp(&urgent(a)).then(b.time.cmp(&a.time)));
+    list.sort_by_key(|n| (Some(n.id) != answering, !urgent(n), std::cmp::Reverse(n.time)));
     list
+}
+
+/// What is above the toasts in their corner, in pixels.
+fn above() -> i32 {
+    0
+}
+
+/// The corner's anchor and margins for a stack at `corner`, under a bar of `bar` pixels.
+fn place(corner: &str, bar: i32) -> (Anchor, Margin) {
+    let pad = PAD as i32;
+    let (bottom, left) = (corner.starts_with("bottom"), corner.ends_with("left"));
+    let mut margin = Margin {
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+    };
+    let vertical = if bottom {
+        margin.bottom = 24 - pad;
+        Anchor::Bottom
+    } else {
+        margin.top = bar + 32 + above() - pad;
+        Anchor::Top
+    };
+    let side = if left {
+        margin.left = 24 - pad;
+        Anchor::Left
+    } else {
+        margin.right = 24 - pad;
+        Anchor::Right
+    };
+    (vertical | side, margin)
+}
+
+/// A calendar reminder's buttons keep their inks (board AlarmRinging).
+fn reminder_ink(app: &str, action: &str) -> Option<Ink> {
+    app.to_lowercase().starts_with("remind: ").then_some(())?;
+    match action {
+        "snooze" => Some(Ink::Gold),
+        "open" => Some(Ink::Pine),
+        "dismiss" => Some(Ink::Muted),
+        _ => None,
+    }
 }
 
 /// Whether a fullscreen window sits on `output`'s visible workspace.
@@ -203,20 +283,116 @@ pub fn fullscreen_on(c: &compositor::State, output: Option<&str>) -> bool {
 }
 
 impl Notify {
-    fn muted(&self, ctx: &Ctx) -> bool {
-        self.notes.silent
-            || (ctx.config.notifications.silent_in_fullscreen
-                && fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref()))
+    /// Whether a program captures the screen by itself; the shell's own helpers don't count.
+    fn captures(&self, ctx: &Ctx) -> bool {
+        use crate::panels::bar::captures;
+        captures::marks(
+            &ctx.compositor.captures,
+            &self.casts,
+            &ctx.compositor.windows,
+            std::process::id() as i32,
+            services::capture_helpers::is_helper,
+        )
+        .iter()
+        .any(|m| matches!(m.stop, captures::Stop::Compositor(_)))
+    }
+
+    /// Tell the server what is on the screen and who sees it, when that changed.
+    fn look(&mut self, ctx: &Ctx) -> Task<Message> {
+        let n = &ctx.config.notifications;
+        let fullscreen = n.silent_in_fullscreen
+            && fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
+        let mut task = Task::none();
+        let (mut shared, mut recording) = (false, false);
+        if n.silent_while_shared {
+            if !self.captures(ctx) {
+                self.captured = None;
+            } else if self.captured.is_none() {
+                self.captured = Some(Instant::now());
+                task = Task::perform(crate::panels::common::sleep(LASTS), |()| Message::CaptureLasted);
+            }
+            recording = self.recorder.recording.is_some();
+            shared = self.casts.casts.iter().any(|c| !c.sources.is_empty())
+                || self.captured.is_some_and(|t| t.elapsed() >= LASTS);
+        }
+        if self.notes.situation != (fullscreen, shared, recording) {
+            self.send(notifications::Command::Situation {
+                fullscreen,
+                shared,
+                recording,
+            });
+        }
+        task
+    }
+
+    // ── the reply line ───────────────────────────────────────────────────────────────────
+
+    /// The toast the reply shortcut answers: the one under the pointer, else the newest that
+    /// takes a reply.
+    fn answerable(&self) -> Option<u32> {
+        let takes = |e: &&Entry| e.shown && e.n.live && e.n.reply.is_some();
+        self.entries
+            .iter()
+            .filter(takes)
+            .max_by_key(|e| (Some(e.n.id) == self.hover, e.n.time))
+            .map(|e| e.n.id)
+    }
+
+    fn answering(&self) -> Option<u32> {
+        self.reply.as_ref().map(|r| r.id)
+    }
+
+    fn open_reply(&mut self, id: u32, ctx: &Ctx) -> Task<Message> {
+        if ctx.locking || !self.takes_reply(id) || self.answering() == Some(id) {
+            return Task::none();
+        }
+        self.close_reply();
+        self.reply = Some(Reply {
+            id,
+            text: String::new(),
+            before: self.notes.replied.0,
+        });
+        self.send(notifications::Command::Pin(id, true));
+        Task::batch([self.sync(ctx), crate::panels::common::focus(REPLY_FIELD)])
+    }
+
+    /// Whether `id` can be answered: its popup is still there and still takes a reply.
+    fn takes_reply(&self, id: u32) -> bool {
+        self.notes
+            .popups()
+            .any(|n| n.id == id && n.live && n.reply.is_some())
+    }
+
+    fn close_reply(&mut self) {
+        if let Some(r) = self.reply.take() {
+            self.send(notifications::Command::Pin(r.id, false));
+        }
     }
 
     /// Bring `entries` in line with what is wanted: new ones queue at the top, the rest are
     /// marked shown or not (a hidden one stays until its close frames played).
     fn sync(&mut self, ctx: &Ctx) -> Task<Message> {
-        let muted = self.muted(ctx);
-        let mut wanted = wanted(&self.notes, muted);
+        // the lock takes the keyboard, and a reply that was sent is done
+        let (count, id) = self.notes.replied;
+        let done = |r: &Reply| ctx.locking || (r.id == id && r.before < count);
+        if self.reply.as_ref().is_some_and(done) {
+            self.close_reply();
+        }
+        let answering = self.answering();
+        let mut wanted = wanted(&self.notes, answering);
+        // An app can close its message while a reply to it is typed (it was read on the phone).
+        // The line stays until Escape, or the rest of the sentence would go to the window behind.
+        let taken = self
+            .entries
+            .iter()
+            .find(|e| Some(e.n.id) == answering && !wanted.iter().any(|n| n.id == e.n.id))
+            .map(|e| e.n.clone());
+        if let Some(n) = &taken {
+            wanted.insert(0, n);
+        }
         // pad mode: the pad bar shows new ones instead; only what needs an answer pops up
         if pp::on(ctx) || self.list_open {
-            wanted.retain(|n| is_critical(n) || is_permission(n));
+            wanted.retain(|n| is_critical(n) || is_permission(n) || Some(n.id) == answering);
         }
         let ids: Vec<u32> = wanted.iter().take(MAX_SHOWN).map(|n| n.id).collect();
         self.more = wanted.len().saturating_sub(MAX_SHOWN);
@@ -289,7 +465,10 @@ impl Notify {
     }
 
     fn send(&mut self, c: notifications::Command) {
-        self.handle.get_or_insert_with(Handle::get).send(c);
+        // a panel's test has no bus to serve
+        if !cfg!(test) {
+            self.handle.get_or_insert_with(Handle::get).send(c);
+        }
     }
 
     /// The surface's height: each toast's estimate, the gaps and the "more" line.
@@ -300,6 +479,9 @@ impl Notify {
                 h += haiiro_iced::tokens::TOAST_GAP;
             }
             h += toast_height(&e.n);
+            if self.answering() == Some(e.n.id) {
+                h += REPLY_H - BUTTONS_H;
+            }
         }
         if self.more > 0 {
             h += 6. + 16.;
@@ -362,11 +544,28 @@ impl Notify {
                 .height(48),
             );
         }
+        if let Some(r) = self.reply.as_ref().filter(|r| r.id == n.id) {
+            return mouse_area(t.push(self.reply_line(n, r))).into();
+        }
+        if let Some(line) = n.reply.as_ref().filter(|_| n.live) {
+            let word = if line.label.trim().is_empty() {
+                "reply"
+            } else {
+                line.label.as_str()
+            };
+            t = t.action(
+                InkButton::new(word.to_lowercase())
+                    .foam()
+                    .on_press(Message::Reply(n.id)),
+            );
+        }
         let buttons: Vec<&notifications::Action> =
             n.actions.iter().filter(|a| a.identifier != "default").collect();
         for (i, a) in buttons.iter().enumerate() {
             let lower = a.text.to_lowercase();
-            let ink = if ["deny", "refuse", "reject", "no", "block"]
+            let ink = if let Some(ink) = reminder_ink(&n.app_name, &a.identifier) {
+                ink
+            } else if ["deny", "refuse", "reject", "no", "block"]
                 .iter()
                 .any(|w| lower.starts_with(w))
             {
@@ -388,9 +587,66 @@ impl Notify {
             t = t.action(InkButton::new("dismiss").muted().on_press(Message::Discard(n.id)));
         }
         mouse_area(t)
+            .on_enter(Message::Hover(n.id, true))
+            .on_exit(Message::Hover(n.id, false))
             .on_press(Message::Click(n.id))
             .on_right_press(Message::Discard(n.id))
             .into()
+    }
+
+    /// The line a reply is typed in, and what is under it.
+    fn reply_line<'a>(&'a self, n: &'a Notification, r: &'a Reply) -> Element<'a, Message> {
+        let line = n.reply.as_ref();
+        let words = |f: fn(&notifications::ReplyLine) -> &str, or: &'a str| {
+            line.map(f).filter(|s| !s.trim().is_empty()).unwrap_or(or)
+        };
+        let failed = self.notes.undelivered.contains(&n.id);
+        let closed = !self.takes_reply(n.id);
+        let send = if closed {
+            InkButton::new("close").muted().on_press(Message::ReplyBack)
+        } else {
+            InkButton::new(words(|l| &l.submit, "send").to_lowercase())
+                .foam()
+                .disabled(r.text.trim().is_empty())
+                .on_press(Message::ReplySend)
+        };
+        let under: Element<'a, Message> = if closed {
+            caption("can't be sent: this message was closed. your text is still here")
+                .ink(Ink::Love)
+                .truncate()
+                .into()
+        } else if failed {
+            caption("not sent: the app is gone. your text is still here")
+                .ink(Ink::Love)
+                .truncate()
+                .into()
+        } else {
+            row![
+                haiiro_iced::hint("esc", "back"),
+                haiiro_iced::hint("enter", "send")
+            ]
+            .spacing(16)
+            .into()
+        };
+        column![
+            row![
+                text(Role::Body, "»").ink(Ink::Rose),
+                TextInput::new(&r.text)
+                    .boxed()
+                    .width(Length::Fill)
+                    .placeholder(words(|l| &l.placeholder, ""))
+                    .max_len(REPLY_MAX)
+                    .id(REPLY_FIELD)
+                    .on_input(Message::ReplyText)
+                    .on_submit(Message::ReplySend),
+                send,
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            under,
+        ]
+        .spacing(8)
+        .into()
     }
 }
 
@@ -412,6 +668,11 @@ pub fn progress_words(percent: u8) -> (&'static str, Job) {
     }
 }
 
+/// A row of buttons and the gap over it.
+const BUTTONS_H: f32 = 18. + 6.;
+/// The reply line instead of it: the field, the hints and their gaps.
+const REPLY_H: f32 = 28. + 8. + 18. + 6.;
+
 /// How tall a toast draws: the frame (40px), the title, the body lines, the buttons.
 pub fn toast_height(n: &Notification) -> f32 {
     let lines = toast_body(n).lines().count();
@@ -423,9 +684,12 @@ pub fn toast_height(n: &Notification) -> f32 {
     if n.progress.is_some() {
         h += PROGRESS_H + 6.;
     }
-    let buttons = n.actions.iter().any(|a| a.identifier != "default") || is_critical(n) || is_permission(n);
+    let buttons = n.actions.iter().any(|a| a.identifier != "default")
+        || (n.live && n.reply.is_some())
+        || is_critical(n)
+        || is_permission(n);
     if buttons {
-        h += 18. + 6.;
+        h += BUTTONS_H;
     }
     h
 }
@@ -484,21 +748,22 @@ impl Panel for Notify {
         if self.entries.is_empty() {
             return out;
         }
-        let bar = pp::bar_height(ctx) as i32;
+        let (anchor, margin) = place(&ctx.config.notifications.corner, pp::bar_height(ctx) as i32);
+        let keyboard = if self.reply.is_some() && !ctx.locking {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
         out.extend([Surface::layer(
             "main",
             On::Focused,
             LayerSpec {
                 layer: Layer::Overlay,
-                anchor: Anchor::Top | Anchor::Right,
+                anchor,
                 size: LayerSize::px((WIDTH + 2. * PAD) as u32, self.height().ceil() as u32),
                 exclusive_zone: Some(0),
-                margin: Some(Margin {
-                    top: bar + 32 - PAD as i32,
-                    right: 24 - PAD as i32,
-                    bottom: 0,
-                    left: 0,
-                }),
+                margin: Some(margin),
+                keyboard,
                 ..Default::default()
             },
         )
@@ -511,14 +776,20 @@ impl Panel for Notify {
             return pad::view(self, ctx);
         }
         let reduced = ctx.config.motion.reduced;
-        let toasts = self.entries.iter().enumerate().map(|(i, e)| {
-            Pixelate::new(self.toast(e), e.shown)
-                .index(i)
-                .reduced_motion(reduced)
-                .on_closed(Message::Closed(e.n.id))
-                .into()
-        });
-        let mut col = Column::new().push(toast_stack(toasts)).width(WIDTH);
+        // by id: a toast keeps its field and its frames when another comes in over it
+        let mut stack = keyed::Column::new()
+            .spacing(haiiro_iced::tokens::TOAST_GAP)
+            .padding(iced::Padding::ZERO.top(4));
+        for (i, e) in self.entries.iter().enumerate() {
+            stack = stack.push(
+                e.n.id,
+                Pixelate::new(self.toast(e), e.shown)
+                    .index(i)
+                    .reduced_motion(reduced)
+                    .on_closed(Message::Closed(e.n.id)),
+            );
+        }
+        let mut col = Column::new().push(stack).width(WIDTH);
         if self.more > 0 {
             col = col.push(Space::new().height(6)).push(
                 caption(format!("+{} more in the quick panel (Mod+N)", self.more))
@@ -535,7 +806,7 @@ impl Panel for Notify {
             Message::Notes(s) => {
                 self.notes = s;
                 self.now_ms = now_ms();
-                let t = self.sync(ctx);
+                let t = Task::batch([self.look(ctx), self.sync(ctx)]);
                 if self.list_open {
                     // a dismissed card takes its focus with it
                     return Task::batch([t, kit::ensure_focus(&self.pad, Message::PadEvent)]);
@@ -572,6 +843,43 @@ impl Panel for Notify {
                 activation_token: None,
             }),
             Message::Closed(id) => self.entries.retain(|e| e.shown || e.n.id != id),
+            Message::Hover(id, true) => self.hover = Some(id),
+            // the next toast's enter can come before this one's exit
+            Message::Hover(id, false) => {
+                if self.hover == Some(id) {
+                    self.hover = None;
+                }
+            }
+            Message::Reply(id) => return self.open_reply(id, ctx),
+            Message::ReplyText(text) => {
+                if let Some(r) = &mut self.reply {
+                    r.text = text;
+                }
+            }
+            Message::ReplySend => {
+                if let Some(r) = self.reply.clone().filter(|r| !r.text.trim().is_empty())
+                    && !ctx.locking
+                    && self.takes_reply(r.id)
+                {
+                    self.send(notifications::Command::Reply {
+                        id: r.id,
+                        text: r.text,
+                    });
+                }
+            }
+            Message::ReplyBack => {
+                self.close_reply();
+                return self.sync(ctx);
+            }
+            Message::Casts(s) => {
+                self.casts = s;
+                return self.look(ctx);
+            }
+            Message::Recorder(s) => {
+                self.recorder = s;
+                return self.look(ctx);
+            }
+            Message::CaptureLasted => return self.look(ctx),
             Message::OpenList(open) => return self.set_list(open, ctx),
             Message::CloseList => return self.set_list(false, ctx),
             Message::ListClosed => {
@@ -622,7 +930,15 @@ impl Panel for Notify {
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
-        if self.list_open {
+        if self.reply.is_some() {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::ReplyBack),
+                _ => None,
+            })
+        } else if self.list_open {
             iced::event::listen_with(|event, _, _| match event {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
@@ -636,7 +952,12 @@ impl Panel for Notify {
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
-        &["notificationsToggle", "notificationsOpen", "notificationsClose"]
+        &[
+            "notificationsToggle",
+            "notificationsOpen",
+            "notificationsClose",
+            "notificationReply",
+        ]
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
@@ -647,6 +968,10 @@ impl Panel for Notify {
             "notificationsToggle" => self.set_list(!self.list_open, ctx),
             "notificationsOpen" => self.set_list(true, ctx),
             "notificationsClose" => self.set_list(false, ctx),
+            "notificationReply" => match self.answerable() {
+                Some(id) => self.open_reply(id, ctx),
+                None => Task::none(),
+            },
             _ => Task::none(),
         }
     }
@@ -659,13 +984,14 @@ impl Panel for Notify {
                 } else {
                     self.entries.clear();
                     self.handle = None;
+                    self.reply = None;
                     self.list_open = false;
                     self.list_mapped = false;
                 }
                 Task::none()
             }
             // fullscreen came or went, or the config changed
-            Event::Compositor(_) | Event::Config => self.sync(ctx),
+            Event::Compositor(_) | Event::Config => Task::batch([self.look(ctx), self.sync(ctx)]),
             Event::Outputs => Task::none(),
         }
     }
@@ -678,6 +1004,10 @@ impl Panel for Notify {
                 pp::input(ctx, self.list_open).map(Message::Pad),
             ]),
         ];
+        if ctx.config.notifications.silent_while_shared {
+            subs.push(services::watch::<Casts>(ctx).map(Message::Casts));
+            subs.push(services::watch::<Recorder>(ctx).map(Message::Recorder));
+        }
         if self.list_open {
             subs.push(self.pad.subscription().map(Message::PadTick));
             subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::Tick));

@@ -114,9 +114,11 @@ pub struct Shown {
     pub media: Option<Media>,
     pub layout: String,
     pub battery: Option<Battery>,
+    /// How many notifications there are that `recent` does not name.
     pub unread: u32,
-    /// The last notifications, `app: summary` (`lock.notifications` = "all").
-    pub recent: Vec<String>,
+    /// What the notifications' rules let the lock say: an app and how many, or a title and its
+    /// text.
+    pub recent: Vec<(String, String)>,
     /// Who uses the microphone or the camera (empty at login).
     pub senses: Vec<senses::Entry>,
     /// Some of it can be muted from here.
@@ -362,13 +364,6 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             .spacing(Role::Body.ch()),
         );
     }
-    if s.unread > 0 {
-        strip = strip.push(
-            container(haiiro_iced::body(s.unread.to_string()).ink(Ink::Base))
-                .padding([0., Role::Body.ch()])
-                .style(|_| container::Style::default().background(Ink::Love.color())),
-        );
-    }
     let armed = |t: Target, idle: Ink| if s.target == t { Ink::Text } else { idle };
     strip = strip
         .push(InkButton::new("sleep").ink(Ink::Muted).on_press(Message::Suspend))
@@ -383,17 +378,30 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
                 .on_press(Message::Arm(Target::Poweroff)),
         );
     let mut col = column![].spacing(0.);
-    for line in &s.recent {
-        col = col.push(
-            haiiro_iced::caption(line.clone())
-                .ink(Ink::Rose)
-                .truncate()
-                .width(Length::Fixed((size.width * 0.5).max(100.))),
-        );
+    let more = match (s.unread, s.recent.is_empty()) {
+        (0, _) => None,
+        (1, true) => Some("1 notification".to_owned()),
+        (n, true) => Some(format!("{n} notifications")),
+        (n, false) => Some(format!("and {n} more")),
+    };
+    for (name, words) in &s.recent {
+        let line = row![
+            haiiro_iced::body(name.clone()).ink(Ink::Pine),
+            haiiro_iced::body(words.clone()).truncate().width(Length::Fill),
+        ]
+        .spacing(Role::Body.ch());
+        col = col.push(container(line).width(Length::Fixed((size.width * 0.5).max(100.))));
+    }
+    if let Some(words) = &more {
+        col = col.push(haiiro_iced::body(words.clone()));
     }
     column![
         col,
-        Space::new().height(if s.recent.is_empty() { 0. } else { 12. }),
+        Space::new().height(if s.recent.is_empty() && more.is_none() {
+            0.
+        } else {
+            12.
+        }),
         strip
     ]
     .width(Length::Fill)

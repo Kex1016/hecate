@@ -614,7 +614,7 @@ fn the_view_draws_with_and_without_everything() {
         low: true,
     });
     s.unread = 3;
-    s.recent = vec!["app: hello".into()];
+    s.recent = vec![("app".into(), "2".into())];
     s.senses = vec![Default::default()];
     s.can_mute = true;
     let _ = view::view(s);
