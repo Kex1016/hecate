@@ -197,7 +197,11 @@ in
       enable = lib.mkEnableOption ''
         `hecate-steam`: Steam's big-screen UI fullscreen in gamescope on the output you are on,
         started from the launcher ("Steam (gamescope)") or `hecate-steam --run <appid>`. It
-        needs `programs.hecate.gaming.enable` and Steam (`programs.steam.enable`) on the system
+        needs `programs.hecate.gaming.enable` and Steam (`programs.steam.enable`) on the system.
+
+        It adds a window rule for every gamescope window, since gamescope can't be given another
+        app id: a game you start in gamescope yourself opens fullscreen without a frame too. A
+        rule of your own for `gamescope` in `settings.window_rules` overrides it
       '';
 
       package = lib.mkOption {
