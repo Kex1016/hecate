@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
+  each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
+  location and the rest), with forget, which takes it out of the portal's permission store so the
+  app has to ask again; and the clipboard history and the list of recent files, with how long
+  they are kept and a button to forget them.
+- The clipboard history can be told to keep nothing (`clipboard.keep`), to keep what apps mark as
+  secret too (`clipboard.skipSecrets` off) and to forget what isn't pinned when the screen locks
+  (`clipboard.forgetOnLock`). The defaults are what it did before.
+- The shell package no longer brings `pavucontrol`; Settings › sound does its work. A config with
+  `apps.volumeMixer = "pavucontrol"` still tries to run it: install it yourself or drop the line.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).

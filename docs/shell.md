@@ -137,7 +137,8 @@ Switch name in brackets where it differs from the panel's module.
   entries first, thumbnails of pictures, the whole entry on Tab, "what it never keeps" on F1.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.
   Settings: `clipboard.max` (200), `clipboard.days` (7), `clipboard.ignore` (app ids whose
-  copies are skipped), `clipboard.paste` (false).
+  copies are skipped), `clipboard.paste` (false), `clipboard.keep` (true; off keeps nothing new),
+  `clipboard.skipSecrets` (true) and `clipboard.forgetOnLock` (false; pinned entries stay).
 - **lens** (`lens`, IPC `lens`): everything the capture path does, in three windows. `lens open`
   (or `toggle`) shows them; `lens capturing` opens on the second, which a right click on the bar's
   marks calls. **record**: a screen (with its live picture), a window (picked from a list) or a region
@@ -341,6 +342,25 @@ draws them next to who sees the screen. No setting hides them.
   corner, on a layer of their own that clicks go through and captures leave out
   (`hecate-shell:senses`). A muted microphone or your own recording alone doesn't bring them up.
 - **On the lock screen** they stay in the corner. A click or Alt+M mutes; nothing there unmutes.
+
+## Settings › privacy
+
+`panels/settings/privacy.rs`. "In use now" is the senses window's list with the same buttons.
+
+The apps are put together from the portal's permission store
+(`org.freedesktop.impl.portal.PermissionStore`, the tables in `privacy/grants.rs`), Crossroads'
+remembered shares (`moe.haiiro.hecate.ScreenCasts1.Remembered`) and its shortcuts
+(`Shortcuts1.List`), and who senses something right now. The store is the truth: "forget" deletes
+the entry there (and the token in Crossroads), then reads it all again and says so if the entry
+is still held. A remembered share is one entry in `screencast` or `remote-desktop` whose data is
+Crossroads' `("hecate", 1, token)`. Every forget asks first, and a held key doesn't answer.
+Documents an app was handed through the file chooser are not listed.
+
+The clipboard rows are the `clipboard` settings above. The recent files are
+`~/.local/share/recently-used.xbel`; "remember" writes GTK's
+`org.gnome.desktop.privacy remember-recent-files` through `dconf` and KDE's
+`[RecentDocuments] UseRecent` in `kdeglobals` (unless that is a link into the Nix store), "keep
+them for" writes `recent-files-max-age`, which KDE has no like of.
 
 ## Lock screen
 

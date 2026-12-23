@@ -1161,3 +1161,22 @@ fn a_held_d_is_one_d() {
         assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
     }
 }
+
+#[test]
+fn a_held_key_is_one_press_where_the_page_says_so() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let x = Key::Character("x".into());
+    let f = Physical::Code(Code::KeyX);
+    let on = |page: &str, zone: Zone| {
+        let mut s = Settings::new(Arc::new(Config::default()));
+        (s.open, s.home, s.zone, s.page) = (true, false, zone, page.into());
+        assert!(s.new_press(&x, false, &f, false), "the first press");
+        s.new_press(&x, false, &f, false)
+    };
+    assert!(
+        !on("privacy", Zone::Page),
+        "x asks: holding it isn't asking twice"
+    );
+    assert!(on("privacy", Zone::Rail), "not while the rail has the keys");
+    assert!(on("sound", Zone::Page), "other pages are as before");
+}

@@ -799,6 +799,20 @@ impl Interface {
     }
 }
 
+/// One token of [`Control`]'s `Remembered`.
+fn remembered_row(token: String, e: restore::Entry) -> Json {
+    json!({
+        "token": token,
+        "app_id": e.app_id,
+        "app_name": crate::desktop::display_name(&e.app_id),
+        "sources": e.sources.iter().map(Remembered::label).collect::<Vec<_>>(),
+        "persist_mode": e.persist_mode,
+        "created": e.created,
+        "last_used": e.last_used,
+        "grant": e.grant,
+    })
+}
+
 /// `moe.haiiro.hecate.ScreenCasts1`.
 pub struct Control(pub Arc<ScreenCasts>);
 
@@ -824,22 +838,12 @@ impl Control {
     }
 
     /// The restore tokens: `[{token, app_id, app_name, sources: [label], persist_mode,
-    /// last_used}]`, most recently used first.
+    /// created, last_used, grant}]`, most recently used first.
     fn remembered(&self) -> String {
         let all = self.0.store.lock().unwrap().all();
         Json::Array(
             all.into_iter()
-                .map(|(token, e)| {
-                    json!({
-                        "token": token,
-                        "app_id": e.app_id,
-                        "app_name": crate::desktop::display_name(&e.app_id),
-                        "sources": e.sources.iter().map(Remembered::label).collect::<Vec<_>>(),
-                        "persist_mode": e.persist_mode,
-                        "last_used": e.last_used,
-                        "grant": e.grant,
-                    })
-                })
+                .map(|(token, e)| remembered_row(token, e))
                 .collect(),
         )
         .to_string()
@@ -868,6 +872,28 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Settings › privacy shows since when each choice stands.
+    #[test]
+    fn a_remembered_choice_says_when_it_was_made() {
+        let entry = restore::Entry {
+            grant: None,
+            app_id: "zen".into(),
+            sources: vec![Remembered::Window {
+                app_id: "zen".into(),
+                title: "a page".into(),
+            }],
+            cursor: CursorMode::Hidden,
+            created: 1_764_700_000,
+            last_used: 1_764_800_000,
+            persist_mode: 2,
+        };
+        let row = remembered_row("tok".into(), entry);
+        assert_eq!(row["created"], 1_764_700_000u64);
+        assert_eq!(row["last_used"], 1_764_800_000u64);
+        assert_eq!(row["token"], "tok");
+        assert_eq!(row["sources"][0].as_str().map(str::is_empty), Some(false));
     }
 
     #[test]
