@@ -58,7 +58,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `{"pick": "window" \| "layer" \| "output" \| "point" \| "color"}` | enters pick mode (crosshair cursor, `Esc` cancels) and replies with what was clicked |
 | `{"identify": {"ms": 1500}}` | flashes each window's border and draws id + app_id on top |
 | `"clients"`               | connected clients: pid, executable, security context, bound globals |
-| `"protocols"`             | advertised globals and versions |
+| `"protocols"`             | advertised globals, by interface name |
 | `"gaming"`                | per output: VRR, tearing, direct scanout (+ reason when not), explicit sync; per window: content type, tearing request, pointer constraints (`pointer_locked`, `pointer_confined`, the `pointer_lock` rule, `pointer_lock_released`); `release_pointer_lock`, the keys that release a lock |
 | `{"frames": {"output": ...}}` | frame timing stats |
 | `{"debug": {"overlay": "damage", "enable": true}}` | visual debug overlays |

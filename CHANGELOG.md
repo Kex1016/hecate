@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New protocols: pointer-warp, alpha-modifier, xdg-toplevel-icon (drawn in Alt+Tab),
+  xdg-toplevel-tag, xdg-dialog (the hint is only stored), xdg-system-bell (the bell marks the
+  window urgent), wl_fixes, and wlr-virtual-pointer, which sandboxed clients don't get and which
+  does nothing while the session is locked.
+- `docs/protocols.md` lists every global by name, with what a sandboxed client sees, and a test
+  compares it with the registry. `hecate msg protocols` no longer names dmabuf where it isn't
+  offered, and names explicit sync and DRM leases where they are.
 - `Mod+T` opens the shell's settings on Ley's VPN page (Tailscale), and closes it there; `s` on a
   tailnet machine's row opens `ssh <its MagicDNS name>` in the terminal.
 - A virtual output is no monitor for output profiles: adding one for a stream no longer puts

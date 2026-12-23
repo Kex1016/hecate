@@ -28,6 +28,7 @@ mod output_profiles;
 mod overview;
 mod pointer_lock;
 mod popup_grab;
+mod protocols;
 mod remote;
 mod render;
 mod screencopy;

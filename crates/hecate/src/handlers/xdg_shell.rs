@@ -6,11 +6,15 @@ use smithay::input::pointer::Focus;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Rectangle, Serial};
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::xdg::dialog::XdgDialogHandler;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
+use smithay::wayland::xdg_system_bell::XdgSystemBellHandler;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagHandler;
 
 use crate::state::State;
 use crate::wm::window::ResizeEdge;
@@ -226,6 +230,46 @@ impl XdgShellHandler for State {
             self.apply_window_rules(&window, false);
             self.on_window_changed(&window);
         }
+    }
+}
+
+impl XdgToplevelTagHandler for State {
+    fn set_tag(&mut self, toplevel: xdg_toplevel::XdgToplevel, _tag: String) {
+        // Normally set before the window's first commit, which applies the rules anyway.
+        let window = self
+            .hecate
+            .xdg_shell_state
+            .get_toplevel(&toplevel)
+            .and_then(|t| self.hecate.window_for_surface(t.wl_surface()));
+        if let Some(window) = window {
+            self.apply_window_rules(&window, false);
+            self.on_window_changed(&window);
+            self.hecate.queue_redraw_all();
+        }
+    }
+}
+
+/// Smithay keeps the hint (`XdgToplevelSurfaceRoleAttributes::dialog_hint`); nothing in hecate
+/// acts on it yet.
+impl XdgDialogHandler for State {}
+
+impl XdgSystemBellHandler for State {
+    /// The window that rang wants attention. The focused one has it already, and would stay
+    /// urgent, since only getting the focus clears that. A bell without a surface names no
+    /// window.
+    fn ring(&mut self, surface: Option<WlSurface>) {
+        let Some(window) =
+            surface.and_then(|s| self.hecate.window_for_surface(&crate::utils::root_surface(&s)))
+        else {
+            return;
+        };
+        if self.focused_window().as_ref() == Some(&window)
+            || window.data().rules.ignore_focus_requests
+            || std::mem::replace(&mut window.data().urgent, true)
+        {
+            return;
+        }
+        self.hecate.queue_redraw_all();
     }
 }
 

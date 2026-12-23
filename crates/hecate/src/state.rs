@@ -18,9 +18,11 @@ use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle};
 use smithay::utils::{ClockSource, Logical, Monotonic, Point};
+use smithay::wayland::alpha_modifier::AlphaModifierState;
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::DmabufState;
+use smithay::wayland::fixes::FixesState;
 use smithay::wayland::fractional_scale::FractionalScaleManagerState;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
@@ -29,6 +31,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
+use smithay::wayland::pointer_warp::PointerWarpManager;
 use smithay::wayland::presentation::PresentationState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::security_context::{SecurityContext, SecurityContextState};
@@ -41,6 +44,7 @@ use smithay::wayland::shell::kde::decoration::KdeDecorationState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::socket::ListeningSocketSource;
@@ -50,6 +54,9 @@ use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_foreign::XdgForeignState;
+use smithay::wayland::xdg_system_bell::XdgSystemBellState;
+use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
 use crate::backend::Backend;
 use crate::config::keys::{KeyCombo, Modifiers};
@@ -164,6 +171,14 @@ pub struct Hecate {
     pub input_method_state: InputMethodManagerState,
     pub virtual_keyboard_state: VirtualKeyboardManagerState,
     pub tablet_state: TabletManagerState,
+    pub pointer_warp_state: PointerWarpManager,
+    pub alpha_modifier_state: AlphaModifierState,
+    pub toplevel_icon_state: XdgToplevelIconManager,
+    pub toplevel_tag_state: XdgToplevelTagManager,
+    pub dialog_state: XdgDialogState,
+    pub system_bell_state: XdgSystemBellState,
+    pub fixes_state: FixesState,
+    pub virtual_pointers: crate::protocols::virtual_pointer::VirtualPointers,
 
     pub seat: Seat<State>,
     pub popups: PopupManager,
@@ -457,6 +472,16 @@ impl Hecate {
         let virtual_keyboard_state =
             VirtualKeyboardManagerState::new::<State, _>(&dh, client_is_unrestricted);
         let tablet_state = TabletManagerState::new::<State>(&dh);
+        let pointer_warp_state = PointerWarpManager::new::<State>(&dh);
+        let alpha_modifier_state = AlphaModifierState::new::<State>(&dh);
+        let mut toplevel_icon_state = XdgToplevelIconManager::new::<State>(&dh);
+        toplevel_icon_state.replace_icon_sizes(crate::handlers::toplevel_icon::SIZES);
+        let toplevel_tag_state = XdgToplevelTagManager::new::<State>(&dh);
+        let dialog_state = XdgDialogState::new::<State>(&dh);
+        let system_bell_state = XdgSystemBellState::new::<State>(&dh);
+        let fixes_state = FixesState::new::<State>(&dh);
+        let virtual_pointers =
+            crate::protocols::virtual_pointer::VirtualPointers::new(&dh, client_is_unrestricted);
 
         let mut seat: Seat<State> = seat_state.new_wl_seat(&dh, backend.seat_name());
         let kb = &config.keyboard;
@@ -607,6 +632,14 @@ impl Hecate {
             input_method_state,
             virtual_keyboard_state,
             tablet_state,
+            pointer_warp_state,
+            alpha_modifier_state,
+            toplevel_icon_state,
+            toplevel_tag_state,
+            dialog_state,
+            system_bell_state,
+            fixes_state,
+            virtual_pointers,
             seat,
             popups: PopupManager::default(),
             popup_grab: None,
@@ -813,7 +846,8 @@ impl Hecate {
     }
 }
 
-/// Interface names of the globals hecate advertises (for `hecate msg protocols`).
+/// Interface names of the globals hecate always advertises (for `hecate msg protocols`), next to
+/// `Backend::hardware_globals`. A test holds them and docs/protocols.md to the registry.
 pub fn advertised_globals() -> Vec<String> {
     [
         "wl_compositor",
@@ -828,7 +862,6 @@ pub fn advertised_globals() -> Vec<String> {
         "org_kde_kwin_server_decoration_manager",
         "zwlr_layer_shell_v1",
         "ext_session_lock_manager_v1",
-        "zwp_linux_dmabuf_v1",
         "wp_viewporter",
         "wp_fractional_scale_manager_v1",
         "wp_presentation",
@@ -867,6 +900,14 @@ pub fn advertised_globals() -> Vec<String> {
         "wp_content_type_manager_v1",
         "wp_fifo_manager_v1",
         "wp_commit_timing_manager_v1",
+        "wp_pointer_warp_v1",
+        "wp_alpha_modifier_v1",
+        "xdg_toplevel_icon_manager_v1",
+        "xdg_toplevel_tag_manager_v1",
+        "xdg_wm_dialog_v1",
+        "xdg_system_bell_v1",
+        "wl_fixes",
+        "zwlr_virtual_pointer_manager_v1",
     ]
     .iter()
     .map(|s| s.to_string())
