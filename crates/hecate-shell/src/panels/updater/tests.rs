@@ -423,7 +423,10 @@ fn an_app_that_was_replaced_since_the_check_is_not_installed() {
     let a = app("a");
     let mut job = AppsJob::new(vec![a.clone()], &[]);
     job.next();
-    assert_eq!(job.allowed(compared("c", &a, Some("app/org.b/x86_64/stable"))), None);
+    assert_eq!(
+        job.allowed(compared("c", &a, Some("app/org.b/x86_64/stable"))),
+        None
+    );
     assert_eq!(job.items[0].state, ItemState::Skipped(jobs::MOVED));
 }
 
@@ -436,7 +439,9 @@ fn a_replaced_app_that_was_agreed_to_is_updated_without_a_named_commit() {
     });
     let mut job = AppsJob::new(vec![a.clone()], &[]);
     job.next();
-    let args = job.allowed(compared("c", &a, Some("app/org.b/x86_64/stable"))).unwrap();
+    let args = job
+        .allowed(compared("c", &a, Some("app/org.b/x86_64/stable")))
+        .unwrap();
     assert_eq!(args, ["update", "--user", "-y", a.reference.as_str()]);
 }
 
@@ -452,7 +457,10 @@ fn an_update_flatpak_did_nothing_for_is_not_called_updated() {
     job.exit(0);
     job.next();
     assert_eq!(job.summary()[0], "Nothing was updated.");
-    assert_eq!(job.summary()[1], format!("{} was not: flatpak had nothing to update.", a.name));
+    assert_eq!(
+        job.summary()[1],
+        format!("{} was not: flatpak had nothing to update.", a.name)
+    );
 }
 
 /// `fwupdmgr --assume-yes` skips its own warnings: the question carries them.
@@ -477,7 +485,11 @@ fn the_firmware_question_carries_the_warnings_that_assume_yes_skips() {
     assert!(all.contains("may not work while it is written"), "{all}");
     assert!(all.contains("also writes Controller, Hub"), "{all}");
     let warned = logic::firmware_words(&d);
-    assert!(warned.iter().any(|(w, warns)| *warns && w.contains("recovery key")));
+    assert!(
+        warned
+            .iter()
+            .any(|(w, warns)| *warns && w.contains("recovery key"))
+    );
 }
 
 #[test]
@@ -485,7 +497,10 @@ fn what_the_device_asks_for_is_kept_while_it_is_written() {
     let mut u = with_device(device());
     u.firmware = Some(FwJob::new(device()));
     let _ = u.handle(Message::FwRequest("Plug it in again.".into()), &ctx());
-    assert_eq!(u.firmware.as_ref().unwrap().request.as_deref(), Some("Plug it in again."));
+    assert_eq!(
+        u.firmware.as_ref().unwrap().request.as_deref(),
+        Some("Plug it in again.")
+    );
 }
 
 /// The toolkit sends a held key's repeats as presses: one that was down before the question

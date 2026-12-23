@@ -196,7 +196,10 @@ fn join(devices: Devices, updates: Devices, history: Devices) -> Vec<Device> {
         .devices
         .iter()
         .filter_map(|u| {
-            let r = u.releases.iter().find(|r| r.flags.iter().any(|f| f == "is-upgrade"))?;
+            let r = u
+                .releases
+                .iter()
+                .find(|r| r.flags.iter().any(|f| f == "is-upgrade"))?;
             Some((u.device_id.as_str(), r))
         })
         .collect();
@@ -318,7 +321,9 @@ async fn json<T: Default + for<'de> Deserialize<'de>>(
     tool: &impl Tool,
     what: &str,
 ) -> Option<Result<T, String>> {
-    let out = tool.run(&[what, "--json", "--no-unreported-check"], QUICK).await?;
+    let out = tool
+        .run(&[what, "--json", "--no-unreported-check"], QUICK)
+        .await?;
     // "nothing to report" comes back as an error from some of these
     let nothing = |m: &str| {
         let m = m.to_lowercase();
@@ -383,14 +388,17 @@ async fn check_with(tool: &impl Tool) -> Result<Option<Report>, String> {
 
 /// Ask for a newer list. A failure leaves the old one, whose date the report carries.
 pub async fn refresh() {
-    let _ = Installed.run(&["refresh", "--no-unreported-check"], REFRESH).await;
+    let _ = Installed
+        .run(&["refresh", "--no-unreported-check"], REFRESH)
+        .await;
 }
 
 // ---- what fwupd asks for during an install ---------------------------------------------
 
 /// `fwupdmgr` without a terminal says none of this: "unplug it and plug it back in".
 async fn requests_on(conn: &zbus::Connection) -> zbus::Result<BoxStream<'static, String>> {
-    let heard = crate::services::dbus::signals_any_member(conn, "org.freedesktop.fwupd", "DeviceRequest").await?;
+    let heard =
+        crate::services::dbus::signals_any_member(conn, "org.freedesktop.fwupd", "DeviceRequest").await?;
     Ok(heard
         .filter_map(|m| async move {
             let body: (HashMap<String, OwnedValue>,) = m.body().deserialize().ok()?;

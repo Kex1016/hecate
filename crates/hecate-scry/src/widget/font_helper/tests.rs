@@ -37,13 +37,19 @@ fn a_helper_says_what_the_program_would() {
 #[test]
 fn a_helper_that_never_ends_is_killed() {
     let at = Instant::now();
-    assert_eq!(pictures(&Ask::Hang, jacquard(), &go()).err().as_deref(), Some(TOO_MUCH));
+    assert_eq!(
+        pictures(&Ask::Hang, jacquard(), &go()).err().as_deref(),
+        Some(TOO_MUCH)
+    );
     assert!(at.elapsed() < WAIT + Duration::from_secs(3), "{:?}", at.elapsed());
 }
 
 #[test]
 fn a_helper_that_takes_all_the_memory_ends() {
-    assert_eq!(pictures(&Ask::Hog, jacquard(), &go()).err().as_deref(), Some(TOO_MUCH));
+    assert_eq!(
+        pictures(&Ask::Hog, jacquard(), &go()).err().as_deref(),
+        Some(TOO_MUCH)
+    );
 }
 
 /// Leaving the file doesn't leave its helper working.
@@ -56,7 +62,10 @@ fn a_stopped_helper_is_killed_at_once() {
         std::thread::sleep(Duration::from_millis(100));
         other.store(true, Ordering::Relaxed);
     });
-    assert_eq!(pictures(&Ask::Hang, jacquard(), &stop).err().as_deref(), Some(STOPPED));
+    assert_eq!(
+        pictures(&Ask::Hang, jacquard(), &stop).err().as_deref(),
+        Some(STOPPED)
+    );
     assert!(at.elapsed() < Duration::from_secs(3), "{:?}", at.elapsed());
 }
 
@@ -81,6 +90,9 @@ fn a_font_that_reads_but_cannot_be_drawn_says_so() {
     }
     let data = Arc::new(data);
     assert!(face(data.clone(), &go()).is_ok());
-    let ask = Ask::Thumbnail { width: 64, height: 36 };
+    let ask = Ask::Thumbnail {
+        width: 64,
+        height: 36,
+    };
     assert_eq!(pictures(&ask, data, &go()).err().as_deref(), Some(CANNOT_DRAW));
 }

@@ -200,7 +200,11 @@ fn spaces_around_the_equals_sign_hide_nothing() {
         "[Context]\nfilesystems= home;\n",
         " [Context]  \n  filesystems = home;\n",
     ] {
-        assert_eq!(words("", new), ["read and change everything in your home folder"], "{new:?}");
+        assert_eq!(
+            words("", new),
+            ["read and change everything in your home folder"],
+            "{new:?}"
+        );
     }
     for new in [
         "[Session Bus Policy]\norg.freedesktop.Flatpak= talk\n",
@@ -236,33 +240,82 @@ fn what_is_not_understood_is_asked() {
         words("", "[Brand New Policy]\nx=1\n"),
         ["something this shell doesn't know: x=1"]
     );
-    assert!(words("", "[Application]\nname=a\n[Extension x]\ny=1\n[Environment]\nA=b\n").is_empty());
+    assert!(
+        words(
+            "",
+            "[Application]\nname=a\n[Extension x]\ny=1\n[Environment]\nA=b\n"
+        )
+        .is_empty()
+    );
 }
 
 /// `home` and `host` don't reach everything under their names.
 #[test]
 fn what_home_and_host_leave_out_is_asked() {
     let home = "[Context]\nfilesystems=home;\n";
-    for more in ["~/.var/app", "~/.var", "xdg-data/flatpak", "~/.local/share/flatpak", "home/.var/app"] {
-        assert_eq!(words(home, &format!("[Context]\nfilesystems=home;{more};\n")).len(), 1, "{more}");
+    for more in [
+        "~/.var/app",
+        "~/.var",
+        "xdg-data/flatpak",
+        "~/.local/share/flatpak",
+        "home/.var/app",
+    ] {
+        assert_eq!(
+            words(home, &format!("[Context]\nfilesystems=home;{more};\n")).len(),
+            1,
+            "{more}"
+        );
     }
     let host = "[Context]\nfilesystems=host;\n";
-    for more in ["/tmp", "/run/docker.sock", "/var/lib", "/root", "/etc", "/usr/bin", "host-etc", "host-root", "xdg-run/x"] {
-        assert_eq!(words(host, &format!("[Context]\nfilesystems=host;{more};\n")).len(), 1, "{more}");
+    for more in [
+        "/tmp",
+        "/run/docker.sock",
+        "/var/lib",
+        "/root",
+        "/etc",
+        "/usr/bin",
+        "host-etc",
+        "host-root",
+        "xdg-run/x",
+    ] {
+        assert_eq!(
+            words(host, &format!("[Context]\nfilesystems=host;{more};\n")).len(),
+            1,
+            "{more}"
+        );
     }
-    for more in ["home", "~/games", "xdg-music", "/mnt/disk", "/media/x", "/run/media/me"] {
-        assert!(words(host, &format!("[Context]\nfilesystems=host;{more};\n")).is_empty(), "{more}");
+    for more in [
+        "home",
+        "~/games",
+        "xdg-music",
+        "/mnt/disk",
+        "/media/x",
+        "/run/media/me",
+    ] {
+        assert!(
+            words(host, &format!("[Context]\nfilesystems=host;{more};\n")).is_empty(),
+            "{more}"
+        );
     }
     for more in ["~/games", "xdg-config/x"] {
-        assert!(words(home, &format!("[Context]\nfilesystems=home;{more};\n")).is_empty(), "{more}");
+        assert!(
+            words(home, &format!("[Context]\nfilesystems=home;{more};\n")).is_empty(),
+            "{more}"
+        );
     }
 }
 
 #[test]
 fn a_refusal_that_goes_away_is_asked() {
     let old = "[Context]\nfilesystems=home;!~/.ssh;\n";
-    assert_eq!(words(old, "[Context]\nfilesystems=home;\n"), ["read and change ~/.ssh, which it was kept out of"]);
-    assert_eq!(words(old, "[Context]\nfilesystems=home;~/.ssh;\n"), ["read and change ~/.ssh"]);
+    assert_eq!(
+        words(old, "[Context]\nfilesystems=home;\n"),
+        ["read and change ~/.ssh, which it was kept out of"]
+    );
+    assert_eq!(
+        words(old, "[Context]\nfilesystems=home;~/.ssh;\n"),
+        ["read and change ~/.ssh"]
+    );
     // nothing reaches it any more
     assert!(words(old, "[Context]\nfilesystems=xdg-music;\n").is_empty());
     assert!(words(old, "[Context]\n").is_empty());
@@ -275,7 +328,10 @@ features=bluetooth;\nfilesystems=host;xdg-music;\n[Session Bus Policy]\norg.a.B=
     let said = words("", new);
     assert_eq!(said.len(), 13);
     assert_eq!(said[0], RUN_ANY);
-    assert_eq!(said[1], "read and change everything in your files and the system's");
+    assert_eq!(
+        said[1],
+        "read and change everything in your files and the system's"
+    );
     let at = |w: &str| said.iter().position(|s| s.contains(w)).unwrap();
     for grave in ["SSH", "X11", "every device"] {
         assert!(at(grave) < at("the network"), "{grave}");
@@ -285,13 +341,20 @@ features=bluetooth;\nfilesystems=host;xdg-music;\n[Session Bus Policy]\norg.a.B=
 /// Characters that turn the text around or take no room are never drawn, and nothing is long.
 #[test]
 fn what_an_app_says_is_drawn_plain() {
-    let long = format!("[Session Bus Policy]\norg.free\u{202e}desktop.{}=talk\n", "x".repeat(5000));
+    let long = format!(
+        "[Session Bus Policy]\norg.free\u{202e}desktop.{}=talk\n",
+        "x".repeat(5000)
+    );
     let said = words("", &long);
     assert!(!said[0].contains('\u{202e}'), "{}", said[0]);
     assert!(said[0].chars().count() <= 200);
     // two long names that only differ past the cut are still two requests
     let named = |end: &str| {
-        let text = format!("[Session Bus Policy]\n{}{end}{}=talk\n", "n".repeat(300), "n".repeat(300));
+        let text = format!(
+            "[Session Bus Policy]\n{}{end}{}=talk\n",
+            "n".repeat(300),
+            "n".repeat(300)
+        );
         asks_more(&parse_perms(""), &parse_perms(&text))
     };
     assert_ne!(named("a"), named("b"));
@@ -322,8 +385,14 @@ const REPLACED: &str = r#"[
 fn a_replaced_app_is_followed_to_the_one_that_takes_its_place() {
     let replaced = parse_replaced(REPLACED).unwrap();
     let at = |r: &str| end_of(&replaced, "t", r);
-    assert_eq!(at("org.t.Old/x86_64/1").as_deref(), Some("app/org.t.New/x86_64/1"));
-    assert_eq!(at("org.t.Twice/x86_64/1").as_deref(), Some("app/org.t.New/x86_64/1"));
+    assert_eq!(
+        at("org.t.Old/x86_64/1").as_deref(),
+        Some("app/org.t.New/x86_64/1")
+    );
+    assert_eq!(
+        at("org.t.Twice/x86_64/1").as_deref(),
+        Some("app/org.t.New/x86_64/1")
+    );
     assert_eq!(at("org.t.Plain/x86_64/1"), None);
     // one that points at itself ends
     assert!(at("org.t.Round/x86_64/1").is_some());
@@ -334,7 +403,10 @@ fn a_replaced_app_is_followed_to_the_one_that_takes_its_place() {
 #[test]
 fn a_replaced_app_waits_for_its_own_yes() {
     let replaced = parse_replaced(REPLACED).unwrap();
-    let here = [listed("org.t.Old/x86_64/1", "user,current"), listed("org.t.Plain/x86_64/1", "user")];
+    let here = [
+        listed("org.t.Old/x86_64/1", "user,current"),
+        listed("org.t.Plain/x86_64/1", "user"),
+    ];
     let mut apps = Vec::new();
     add_replaced(Inst::User, &mut apps, &here, &replaced);
     let [app] = &apps[..] else { panic!("{apps:?}") };
@@ -349,7 +421,8 @@ fn a_replaced_app_waits_for_its_own_yes() {
 
 #[test]
 fn a_held_back_app_is_left_out() {
-    let patterns = parse_masks("  org.t.Masked\n  org.gnome.*\n  app/org.a.B/x86_64/beta\n  runtime/org.r.*\n");
+    let patterns =
+        parse_masks("  org.t.Masked\n  org.gnome.*\n  app/org.a.B/x86_64/beta\n  runtime/org.r.*\n");
     for (reference, held) in [
         ("app/org.t.Masked/x86_64/1", true),
         ("app/org.t.Masked2/x86_64/1", false),
@@ -367,13 +440,20 @@ fn a_held_back_app_is_left_out() {
 #[test]
 fn a_list_that_fails_is_an_error_not_no_flatpak() {
     let ran = |ok, stdout: &str| {
-        Some(Output { ok, stdout: stdout.into(), stderr: "error: it broke\n".into() })
+        Some(Output {
+            ok,
+            stdout: stdout.into(),
+            stderr: "error: it broke\n".into(),
+        })
     };
     assert_eq!(read_listed(false, None).map(|l| l.is_none()), Ok(true));
     assert!(read_listed(true, None).is_err(), "it hung");
     assert!(read_listed(true, ran(false, "")).is_err());
     assert!(read_listed(true, ran(true, "rubbish")).is_err());
-    assert_eq!(read_listed(true, ran(true, "")).map(|l| l.map(|l| l.len())), Ok(Some(0)));
+    assert_eq!(
+        read_listed(true, ran(true, "")).map(|l| l.map(|l| l.len())),
+        Ok(Some(0))
+    );
 }
 
 #[test]
@@ -388,5 +468,8 @@ fn names_and_versions_are_drawn_plain() {
 
 #[test]
 fn release_notes_are_drawn_plain() {
-    assert_eq!(clean("Fixes\u{202e} a\u{200b} bug &amp;  more"), "Fixes a bug & more");
+    assert_eq!(
+        clean("Fixes\u{202e} a\u{200b} bug &amp;  more"),
+        "Fixes a bug & more"
+    );
 }

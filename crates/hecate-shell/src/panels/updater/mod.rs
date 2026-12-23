@@ -501,10 +501,9 @@ impl Updater {
             });
         }
         let reference = app.reference.clone();
-        Task::perform(
-            async move { flatpak::compare(&app).await },
-            move |found| Message::Compared(reference.clone(), found),
-        )
+        Task::perform(async move { flatpak::compare(&app).await }, move |found| {
+            Message::Compared(reference.clone(), found)
+        })
     }
 
     fn install(&mut self, found: flatpak::Compared) -> Task<Message> {

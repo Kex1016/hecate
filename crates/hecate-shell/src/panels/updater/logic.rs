@@ -37,7 +37,10 @@ pub fn firmware_words(d: &fwupd::Device) -> Vec<(String, bool)> {
     said.push((how, false));
     if d.unusable && !d.capsule {
         said.push((
-            format!("{} and what is connected to it may not work while it is written.", d.name),
+            format!(
+                "{} and what is connected to it may not work while it is written.",
+                d.name
+            ),
             false,
         ));
     }

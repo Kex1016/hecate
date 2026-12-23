@@ -6,8 +6,8 @@
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,10 @@ pub(super) enum Ask {
         cell: f32,
         ink: u32,
     },
-    Thumbnail { width: u32, height: u32 },
+    Thumbnail {
+        width: u32,
+        height: u32,
+    },
     #[cfg(test)]
     Hang,
     #[cfg(test)]
@@ -161,11 +164,7 @@ fn exchange(ask: &Ask, data: Arc<Vec<u8>>, stop: &AtomicBool) -> Result<(Header,
     if !status.is_some_and(|s| s.success()) {
         return Err(TOO_MUCH);
     }
-    let at = out
-        .windows(MARK.len())
-        .position(|w| w == MARK)
-        .ok_or(TOO_MUCH)?
-        + MARK.len();
+    let at = out.windows(MARK.len()).position(|w| w == MARK).ok_or(TOO_MUCH)? + MARK.len();
     let (length, rest) = out[at..].split_first_chunk::<4>().ok_or(TOO_MUCH)?;
     let length = u32::from_le_bytes(*length) as usize;
     let header = rest.get(..length).ok_or(TOO_MUCH)?;
@@ -290,7 +289,10 @@ fn serve() -> i32 {
 fn answer(ask: Ask, data: Arc<Vec<u8>>) -> (Header, Vec<Bitmap>) {
     let refused = |why: &str| (Header::Refused(why.to_owned()), Vec::new());
     let shown = |drawn: Vec<Option<Bitmap>>| {
-        let sizes = drawn.iter().map(|b| b.as_ref().map(|b| (b.width, b.height))).collect();
+        let sizes = drawn
+            .iter()
+            .map(|b| b.as_ref().map(|b| (b.width, b.height)))
+            .collect();
         (Header::Pictures(sizes), drawn.into_iter().flatten().collect())
     };
     match ask {

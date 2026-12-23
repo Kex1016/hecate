@@ -251,7 +251,10 @@ fn parse_replaced(json: &str) -> Result<Replaced, String> {
     Ok(json_list::<Offered>(json)?
         .into_iter()
         .filter_map(|o| {
-            let new = o.options.split(',').find_map(|p| p.trim().strip_prefix("eol-rebase="))?;
+            let new = o
+                .options
+                .split(',')
+                .find_map(|p| p.trim().strip_prefix("eol-rebase="))?;
             Some(((o.origin, bare(&o.reference).to_owned()), new.to_owned()))
         })
         .collect())
@@ -391,7 +394,11 @@ fn keys(metadata: &str) -> BTreeMap<(&str, &str), &str> {
         if line.starts_with('#') {
             continue;
         }
-        if let Some(s) = line.trim_end().strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Some(s) = line
+            .trim_end()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
             section = s;
             continue;
         }
@@ -609,7 +616,9 @@ fn reach(p: &Perms, path: &str) -> u8 {
 fn policy(p: &Perms, bus: &str, name: &str) -> u8 {
     p.names
         .iter()
-        .filter(|((b, n), _)| b == bus && (n == name || n.strip_suffix('*').is_some_and(|s| name.starts_with(s))))
+        .filter(|((b, n), _)| {
+            b == bus && (n == name || n.strip_suffix('*').is_some_and(|s| name.starts_with(s)))
+        })
         .map(|(_, &level)| level)
         .max()
         .unwrap_or(0)
@@ -629,7 +638,12 @@ const RUN_ANY: &str = "run any program on this computer, outside its sandbox";
 pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
     let mut more: Vec<Ask> = Vec::new();
     let mut ask = |rank: u8, key: String, what: String, before: Option<String>| {
-        more.push(Ask { rank, what, before, key });
+        more.push(Ask {
+            rank,
+            what,
+            before,
+            key,
+        });
     };
     for (key, value) in new.flags.difference(&old.flags) {
         // `all` already covered every single device
@@ -660,7 +674,11 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
             None if old.files.is_empty() => Some("only its own folder".to_owned()),
             None => None,
         };
-        let rank = if path.starts_with("host") || path == "home" { 1 } else { 3 };
+        let rank = if path.starts_with("host") || path == "home" {
+            1
+        } else {
+            3
+        };
         ask(rank, format!("file={path}:{level}"), what, before);
     }
     // a refusal that goes away, where something still reaches what it kept out
@@ -1028,7 +1046,13 @@ async fn installed() -> Result<Option<Vec<Listed>>, String> {
 
 /// What the remotes of `inst` (or the one named) have replaced.
 async fn replaced(inst: Inst, origin: Option<&str>) -> Result<Replaced, String> {
-    let mut args = vec!["remote-ls", inst.flag(), "-a", "-j", "--columns=origin,ref,options"];
+    let mut args = vec![
+        "remote-ls",
+        inst.flag(),
+        "-a",
+        "-j",
+        "--columns=origin,ref,options",
+    ];
     args.extend(origin);
     let out = flatpak(&args, REMOTE).await.ok_or("flatpak didn't answer")?;
     if !out.ok {

@@ -288,10 +288,9 @@ impl AppsJob {
                 ItemState::Skipped(why) if *why == MOVED => {
                     said.push(format!("{} has been replaced since you looked.", i.app.name))
                 }
-                ItemState::Skipped(why) if *why == NOTHING => said.push(format!(
-                    "{} was not: flatpak had nothing to update.",
-                    i.app.name
-                )),
+                ItemState::Skipped(why) if *why == NOTHING => {
+                    said.push(format!("{} was not: flatpak had nothing to update.", i.app.name))
+                }
                 ItemState::Skipped(why) if *why == BY_YOU => {
                     said.push(format!("{} stays on {}.", i.app.name, i.app.from))
                 }

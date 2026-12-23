@@ -179,7 +179,10 @@ async fn what_fwupd_asks_for_during_an_install_is_heard() {
     let mut heard = requests_on(&listener).await.unwrap();
     let daemon = crate::services::testing::client(bus).await;
     let body: HashMap<&str, Value<'_>> = [
-        ("UpdateMessage", Value::from("Unplug the dock,\u{202e} then plug it back in.")),
+        (
+            "UpdateMessage",
+            Value::from("Unplug the dock,\u{202e} then plug it back in."),
+        ),
         ("RequestKind", Value::from(2u32)),
     ]
     .into();
@@ -193,6 +196,8 @@ async fn what_fwupd_asks_for_during_an_install_is_heard() {
         )
         .await
         .unwrap();
-    let said = tokio::time::timeout(Duration::from_secs(5), heard.next()).await.unwrap();
+    let said = tokio::time::timeout(Duration::from_secs(5), heard.next())
+        .await
+        .unwrap();
     assert_eq!(said.as_deref(), Some("Unplug the dock, then plug it back in."));
 }
