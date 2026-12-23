@@ -281,6 +281,78 @@ fn an_app_never_shows_more_on_the_lock_screen_than_the_setting() {
 }
 
 #[test]
+fn the_lock_screen_says_no_more_than_each_rule() {
+    let lines = |global: &str, apps: serde_json::Value| {
+        let config = serde_json::from_value(serde_json::json!({
+            "lock": { "notifications": global },
+            "notifications": { "apps": apps },
+        }));
+        let mut s = Store::new(vec![]);
+        s.rules = Rules::new(&config.unwrap());
+        s.notify(from("Mail", "old"), 0);
+        s.mark_all_read();
+        for (app, summary) in [("Discord", "mira"), ("Calendar", "dentist"), ("Discord", "ada")] {
+            let n = Incoming {
+                body: "<b>secret</b>\nwords".into(),
+                ..from(app, summary)
+            };
+            s.notify(n, 0);
+        }
+        let state = State {
+            list: s.list.clone(),
+            ..Default::default()
+        };
+        let out = state.on_lock(&s.rules, 0);
+        let words: Vec<String> = out.lines.iter().map(|(a, b)| format!("{a}|{b}")).collect();
+        (words.join("; "), out.more)
+    };
+    let none = serde_json::json!({});
+    let app = |level: &str| serde_json::json!({ "discord": { "lock": level } });
+    assert_eq!(lines("none", none.clone()), (String::new(), 0));
+    assert_eq!(lines("none", app("all")), (String::new(), 0));
+    assert_eq!(lines("count", app("all")), (String::new(), 3));
+    assert_eq!(lines("app", app("all")), ("discord|2; calendar|1".into(), 0));
+    assert_eq!(lines("app", app("none")), ("calendar|1".into(), 0));
+    assert_eq!(
+        lines("all", none),
+        (
+            "mira|secret words; dentist|secret words; ada|secret words".into(),
+            0
+        )
+    );
+    assert_eq!(lines("all", app("count")), ("dentist|secret words".into(), 2));
+    let muted = serde_json::json!({ "discord": { "muted": 0 } });
+    assert_eq!(lines("all", muted), ("dentist|secret words".into(), 0));
+}
+
+#[test]
+fn off_the_clock_it_stays_as_it_is() {
+    let clock = |enable: bool| {
+        rules(serde_json::json!({
+            "quiet": { "enable": enable, "from": "22:00", "to": "07:00" },
+        }))
+    };
+    let night = at(0, 23, 0);
+    let mut s = Store::new(vec![]);
+    s.set_rules(clock(true), night);
+    assert!(s.dnd(night).is_some());
+    // the page picks "on": the config and the command come in either order
+    let mut other = s.clone();
+    s.set_rules(clock(false), night);
+    s.set_silent(true, night);
+    other.set_silent(true, night);
+    other.set_rules(clock(false), night);
+    assert_eq!(s.dnd(at(1, 12, 0)).unwrap().why, Why::On);
+    assert_eq!(other.dnd(at(1, 12, 0)), s.dnd(at(1, 12, 0)));
+    // and "off"
+    let mut s = Store::new(vec![]);
+    s.set_rules(clock(true), night);
+    s.set_silent(false, night);
+    s.set_rules(clock(false), night);
+    assert!(s.dnd(night).is_none());
+}
+
+#[test]
 fn a_rule_keeps_the_keys_it_does_not_know() {
     let old = serde_json::json!({ "later": 1, "sound": true });
     let mut rule = rules::AppRule::read(&old);

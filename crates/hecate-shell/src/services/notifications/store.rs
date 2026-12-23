@@ -354,6 +354,11 @@ impl Store {
     }
 
     pub fn set_rules(&mut self, rules: Rules, now: i64) {
+        if rules.hours.enable != self.rules.hours.enable {
+            // off the clock, it stays as it is; onto it, the hours have the say
+            let on = !rules.hours.enable && self.dnd(now).is_some();
+            self.kept.switch = Switch { on, instead: None };
+        }
         self.rules = rules;
         self.settle(now);
     }

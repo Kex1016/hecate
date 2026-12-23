@@ -26,7 +26,7 @@ use zbus::names::BusName;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Structure, Value};
 
-use rules::{Hush, Rules};
+use rules::{Hush, OnLock, Rules};
 pub use store::{Action, CloseReason, Notification, ReplyLine, Seen, Urgency};
 use store::{Incoming, Kept, Outgoing, REPLY, Store};
 
@@ -59,6 +59,18 @@ pub enum Ownership {
     Owned,
 }
 
+/// Lines of each kind on the lock screen; what is over is counted.
+const LOCK_LINES: usize = 3;
+
+/// What the lock screen says about the notifications.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OnLockLines {
+    /// A title and its text, or an app and how many it sent.
+    pub lines: Vec<(String, String)>,
+    /// How many there are besides those.
+    pub more: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub status: Status,
@@ -73,6 +85,8 @@ pub struct State {
     /// The screen is shared or recorded, and that keeps popups away.
     pub screen_seen: bool,
     pub popups_inhibited: bool,
+    /// What [`Command::Situation`] said last: something is fullscreen, the screen is seen.
+    pub situation: (bool, bool),
     /// The apps that sent something, by [`rules::key`].
     pub apps: BTreeMap<String, Seen>,
     /// Notifications whose reply could not be sent, because the app is gone.
@@ -80,6 +94,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the shell's own toasts stay away too: do not disturb, or somebody sees the screen.
+    pub fn keeps_quiet(&self) -> bool {
+        self.silent || self.screen_seen
+    }
+
     pub fn popups(&self) -> impl Iterator<Item = &Notification> {
         self.list.iter().filter(|n| n.popup)
     }
@@ -87,6 +106,43 @@ impl State {
     /// What waits for the quiet to end, oldest first.
     pub fn held(&self) -> impl Iterator<Item = &Notification> {
         self.list.iter().filter(|n| n.held)
+    }
+
+    /// What the lock screen may say at `now`: the unread ones, each as far as its app's rule
+    /// goes ([`rules::Rule::lock`]). Hidden and muted ones are not even counted.
+    pub fn on_lock(&self, rules: &Rules, now: i64) -> OnLockLines {
+        let mut out = OnLockLines::default();
+        let mut apps: Vec<(String, u32)> = Vec::new();
+        for n in self.list.iter().rev().filter(|n| n.unread) {
+            let rule = rules.app(&n.key(), now);
+            if rule.muted.is_some() {
+                continue;
+            }
+            match rule.lock {
+                OnLock::Hidden => {}
+                OnLock::Everything if out.lines.len() < LOCK_LINES => {
+                    let line = |s: &str| {
+                        let plain = crate::panels::notify::plain(s);
+                        plain.split_whitespace().collect::<Vec<_>>().join(" ")
+                    };
+                    out.lines.push((line(&n.summary), line(&n.body)));
+                }
+                OnLock::App => match apps.iter_mut().find(|(app, _)| *app == n.key()) {
+                    Some((_, count)) => *count += 1,
+                    None => apps.push((n.key(), 1)),
+                },
+                OnLock::Everything | OnLock::Count => out.more += 1,
+            }
+        }
+        out.lines.reverse();
+        for (i, (app, count)) in apps.into_iter().enumerate() {
+            if i < LOCK_LINES {
+                out.lines.push((app, count.to_string()));
+            } else {
+                out.more += count;
+            }
+        }
+        out
     }
 
     /// Grouped by app, the group with the newest notification first; inside a group oldest
@@ -178,6 +234,7 @@ struct Shared {
     history: Saver,
     kept: Saver,
     images: PathBuf,
+    config: tokio::sync::watch::Receiver<Arc<crate::config::Config>>,
     undelivered: Mutex<Vec<u32>>,
     last_sound: Mutex<Option<Instant>>,
     /// Wakes the timer when something changes sooner.
@@ -261,6 +318,7 @@ impl Shared {
             s.quiet = store.hush(now);
             s.screen_seen = store.screen_seen();
             s.popups_inhibited = store.popups_inhibited;
+            s.situation = (store.fullscreen, store.shared);
             s.apps = store.kept.apps.clone();
             s.undelivered = undelivered;
         });
@@ -350,12 +408,8 @@ impl Shared {
             return;
         }
         *last = Some(Instant::now());
-        play(&name);
+        super::sounds::play(&name, &self.config.borrow());
     }
-}
-
-fn play(name: &str) {
-    tracing::debug!("notifications: sound {name}");
 }
 
 async fn send_reply(
@@ -409,6 +463,7 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
         history: Saver::new(file),
         kept: Saver::new(kept),
         images,
+        config: io.config.clone(),
         undelivered: Mutex::default(),
         last_sound: Mutex::default(),
         wake: tokio::sync::Notify::new(),

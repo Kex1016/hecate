@@ -49,7 +49,8 @@ fn src_key(r: &model::Row) -> Option<&'static str> {
     }
 }
 
-/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone.
+/// QML rows the port dropped on purpose: nothing read their key, or what they set is gone, or
+/// they moved to a page of their own.
 /// (page, name, key), as in the fixture.
 const DROPPED: &[(&str, &str, &str)] = &[
     ("Bar", "hide when not in use", "bar.autoHide.enable"),
@@ -59,8 +60,15 @@ const DROPPED: &[(&str, &str, &str)] = &[
         "bar.autoHide.showWhenPressingSuper.enable",
     ),
     ("Desktop", "corner", "background.clock.corner"),
+    ("Desktop", "show notifications", "lock.notifications"),
+    (
+        "Desktop",
+        "silent in fullscreen",
+        "notifications.silentInFullscreen",
+    ),
     ("Desktop", "sounds", "notifications.sounds"),
     ("Desktop", "style", "background.clock.style"),
+    ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
     ("LoginScreen", "status text", "greeter.statusText"),

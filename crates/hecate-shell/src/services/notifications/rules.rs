@@ -163,6 +163,7 @@ pub struct Rules {
     pub while_shared: bool,
     /// Milliseconds a popup stays.
     pub timeout: i64,
+    pub corner: String,
     pub hours: Hours,
     pub apps: HashMap<String, AppRule>,
 }
@@ -186,6 +187,7 @@ impl Rules {
             in_fullscreen: n.silent_in_fullscreen,
             while_shared: n.silent_while_shared,
             timeout: n.timeout,
+            corner: n.corner.clone(),
             hours: Hours::new(&n.quiet),
             apps: read_apps(&n.apps),
         }
@@ -318,7 +320,7 @@ impl Hush {
         match (self.why, self.until) {
             (_, Some(t)) => format!("until {}", clock(t)),
             (Why::On | Why::Clock, None) => "until you end it".into(),
-            (Why::Shared, None) => "while the screen is seen".into(),
+            (Why::Shared, None) => "while the screen is shared".into(),
             (Why::Fullscreen, None) => "while something is fullscreen".into(),
         }
     }

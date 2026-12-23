@@ -508,7 +508,7 @@ fn the_view_draws_with_and_without_everything() {
         low: true,
     });
     s.unread = 3;
-    s.recent = vec!["app: hello".into()];
+    s.recent = vec![("app".into(), "2".into())];
     let _ = view::view(s);
     let _ = std::fs::remove_file(&lock.flag);
 }
