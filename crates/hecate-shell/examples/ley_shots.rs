@@ -263,6 +263,7 @@ fn audio() -> audio::State {
             active_profile: "a2dp-sink".into(),
             profiles: vec!["a2dp-sink".into(), "headset-head-unit".into(), "off".into()],
             bluez_address: "AC:80:0A:11:22:33".into(),
+            ..Card::default()
         }],
         ..audio::State::default()
     }
