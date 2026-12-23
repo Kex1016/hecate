@@ -9,7 +9,11 @@ let
     name: answer:
     let
       binds = import ../shell-binds.nix { shell = answer; };
-      key = k: assert binds.${k}.allow_when_locked; binds.${k}.spawn_sh;
+      # the description is the name Settings › keybinds shows
+      key =
+        k:
+        assert binds.${k}.allow_when_locked && binds.${k} ? description;
+        binds.${k}.spawn_sh;
     in
     ''
       echo "== ${name}" >> log
