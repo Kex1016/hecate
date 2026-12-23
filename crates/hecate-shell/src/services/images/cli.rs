@@ -79,7 +79,7 @@ impl Args<'_> {
 
 fn thumbgen(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let a = Args { args };
-    let dirs = a
+    let dir = a
         .value(&["-d", "--img_dirs"])?
         .ok_or("Missing option '-d' / '--img_dirs'")?;
     let size = a.value(&["-s", "--size"])?.unwrap_or_else(|| "normal".into());
@@ -93,7 +93,8 @@ fn thumbgen(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let root = thumbs::cache_root();
     let w = |e: std::io::Error| e.to_string();
 
-    for dir in dirs.split_whitespace().map(PathBuf::from) {
+    // one path: a folder's name may have spaces
+    for dir in [PathBuf::from(dir)] {
         if !dir.is_dir() {
             return Err(format!(
                 "{} doesn't exist or isn't a valid directory!",
@@ -289,6 +290,19 @@ mod tests {
         let (code, _, err) = run_tool("regions", &["--image", "/nonexistent.png"], b"");
         assert_eq!(code, 1);
         assert!(err.contains("Could not load image"));
+    }
+
+    #[test]
+    fn thumbgen_takes_a_folder_with_a_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("my walls");
+        std::fs::create_dir(&dir).unwrap();
+        let (code, out, err) = run_tool("thumbgen", &["-d", dir.to_str().unwrap()], b"");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(
+            out.contains(&format!("Found 0 files in the directory: {}", dir.display())),
+            "{out}"
+        );
     }
 
     #[test]
