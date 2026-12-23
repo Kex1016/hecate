@@ -228,11 +228,32 @@ pub struct PendingDrop {
     pub offer: Option<dnd::Dropped>,
 }
 
+/// A folder to open, and the file in it the cursor goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub dir: PathBuf,
+    pub select: Option<OsString>,
+}
+
+impl Place {
+    pub fn folder(dir: PathBuf) -> Place {
+        Place { dir, select: None }
+    }
+
+    /// The path it stands for: the file, else the folder.
+    pub fn path(&self) -> PathBuf {
+        match &self.select {
+            Some(n) => self.dir.join(n),
+            None => self.dir.clone(),
+        }
+    }
+}
+
 /// Where Satchel starts, and how.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
-    pub dir: PathBuf,
-    pub select: Option<OsString>,
+    /// One tab each, the first one shown.
+    pub places: Vec<Place>,
     /// Bring back the last session's tabs (no PATH was given).
     pub restore: bool,
     /// `--chooser-file`: opening files writes their paths here and quits.
@@ -246,8 +267,7 @@ pub struct Start {
 impl Start {
     pub fn at(dir: PathBuf, select: Option<OsString>) -> Start {
         Start {
-            dir,
-            select,
+            places: vec![Place { dir, select }],
             ..Start::default()
         }
     }
@@ -359,7 +379,10 @@ const CONFIG_FILE: &str = "hecate-satchel.toml";
 
 impl App {
     pub fn new(start: Start, chooser: Option<crate::portal::Chooser>) -> (App, Task<Message>) {
-        let dirs = Dirs::from_env();
+        App::with_dirs(start, chooser, Dirs::from_env())
+    }
+
+    fn with_dirs(start: Start, chooser: Option<crate::portal::Chooser>, dirs: Dirs) -> (App, Task<Message>) {
         let loaded = Config::load(&dirs.satchel_config().join(CONFIG_FILE));
         let cfg = loaded.config;
         let mut warnings = loaded.warnings;
@@ -439,12 +462,17 @@ impl App {
             active = a;
         }
         if tabs.is_empty() {
-            let mut tab = Tab::new(Loc::Local(start.dir.clone()));
-            if let Some(name) = start.select.clone() {
-                tab.cursors.insert(tab.cwd.clone(), name);
+            for p in &start.places {
+                let mut tab = Tab::new(Loc::Local(p.dir.clone()));
+                if let Some(name) = p.select.clone() {
+                    tab.cursors.insert(tab.cwd.clone(), name);
+                }
+                tabs.push(tab);
             }
-            tabs.push(tab);
             active = 0;
+        }
+        if tabs.is_empty() {
+            tabs.push(Tab::new(Loc::Local(dirs.home.clone())));
         }
 
         let mut app = App {
