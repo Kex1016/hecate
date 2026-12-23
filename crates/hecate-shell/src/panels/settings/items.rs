@@ -10,7 +10,7 @@ use super::model::{self, Act, Body, Info, Item, Kind, Num, Page, Row, Src, When}
 use super::source::Mark;
 use super::{Form, FormKind, Settings};
 use crate::config::schema::ScreenRecord;
-use crate::services::recorder;
+use crate::services::{recorder, schedule};
 
 /// What a row writes when it changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +94,10 @@ pub enum Control {
     /// `‹ value ›` stepped by [`Setting::step`].
     Spin {
         text: String,
+    },
+    /// A spin of sounds with a button that plays the one shown.
+    Sound {
+        name: String,
     },
     /// Two spins side by side (a display's position).
     Pair {
@@ -774,11 +778,207 @@ impl Settings {
         }
         right.push(Entry::Section("where events show".into()));
         right.push(Entry::Note {
-            text: "dashboard calendar, quick panel calendar, countdown widget, the desktop clock's narration line, and a toast 10 minutes before.".into(),
+            text: "dashboard calendar, quick panel calendar, countdown widget, the desktop clock's narration line, and the reminders set below.".into(),
             ink: Ink::Text,
             code: true,
         });
+        self.reminder_rows(&mut left);
+        self.alarm_rows(&mut right);
         vec![left, right]
+    }
+
+    /// A spin over `options`, each a label and what it writes to `key`; `current` is the
+    /// label and place of what is set now.
+    fn choice_spin(
+        &self,
+        id: String,
+        name: &str,
+        key: &str,
+        options: Vec<(String, Value)>,
+        current: (String, usize),
+    ) -> Setting {
+        let (text, index) = current;
+        let mut s = Setting::new(id, name, Control::Spin { text }, Op::Cfg(key.to_owned()));
+        s.range = Some((0.0, options.len().saturating_sub(1) as f64, 1.0));
+        s.values = options.into_iter().map(|(_, v)| v).collect();
+        s.fallback = json!(index);
+        s
+    }
+
+    /// Minutes of `key`, out of `steps`.
+    fn minutes_spin(&self, name: &str, key: &str, steps: &[i64]) -> Setting {
+        let now = self.get(key).as_i64().unwrap_or(0);
+        let options = steps.iter().map(|m| (format!("{m} min"), json!(m))).collect();
+        // one typed into the file by hand steps to its neighbours
+        let index = steps.iter().position(|m| *m >= now).unwrap_or(steps.len() - 1);
+        self.choice_spin(
+            format!("cfg:{key}"),
+            name,
+            key,
+            options,
+            (format!("{now} min"), index),
+        )
+    }
+
+    fn sound_row(&self, key: &str) -> Setting {
+        let names = schedule::sound::SOUNDS;
+        let now = self.get(key);
+        let index = names.iter().position(|n| Some(*n) == now.as_str()).unwrap_or(0);
+        let mut s = self.choice_spin(
+            format!("cfg:{key}"),
+            "sound",
+            key,
+            names.iter().map(|n| ((*n).to_owned(), json!(n))).collect(),
+            (names[index].to_owned(), index),
+        );
+        s.ctl = Control::Sound {
+            name: names[index].to_owned(),
+        };
+        s
+    }
+
+    fn switch(&self, name: &'static str, key: &'static str, desc: &'static str) -> Entry {
+        let row = Row {
+            name,
+            desc,
+            src: Src::Config(key),
+            kind: Kind::Toggle {
+                on: "on",
+                off: "off",
+                inverted: false,
+            },
+            when: &[],
+        };
+        Entry::Setting(Box::new(self.row_setting(&row, 0)))
+    }
+
+    /// The calendars that hold events: `(config key, name, colour)`.
+    fn event_calendars(&self) -> Vec<(String, String, Ink)> {
+        let mut out = vec![("local".to_owned(), "local".to_owned(), Ink::Muted)];
+        for a in &self.accounts {
+            for c in &a.calendars {
+                if c.shown && c.components.iter().any(|x| x == "VEVENT") {
+                    out.push((
+                        schedule::reminders::calendar_key(&a.name, &c.name),
+                        c.name.clone(),
+                        cal::calendar_ink(&c.color),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    fn reminder_rows(&self, col: &mut Column) {
+        use schedule::reminders::{LEADS, Lead, time_of_day};
+        col.push(Entry::Section("reminders".into()));
+        col.push(self.switch(
+            "reminders",
+            "schedule.reminders",
+            "A notice before an event starts.",
+        ));
+        let all_day_at = self
+            .get("schedule.allDayAt")
+            .as_str()
+            .unwrap_or("09:00")
+            .to_owned();
+        let leads = self.get("schedule.calendarLeads");
+        let leads = leads.as_object().cloned().unwrap_or_default();
+        let usual = Lead::Minutes(self.get("schedule.leadMinutes").as_i64().unwrap_or(10));
+        for (key, name, ink) in self.event_calendars() {
+            let now = leads
+                .get(&key)
+                .and_then(Value::as_str)
+                .and_then(Lead::parse)
+                .unwrap_or(usual);
+            // each choice writes the whole table: a calendar's name may hold dots
+            let options = LEADS
+                .iter()
+                .map(|l| {
+                    let mut all = leads.clone();
+                    all.insert(key.clone(), json!(l.value()));
+                    (l.label(&all_day_at), Value::Object(all))
+                })
+                .collect();
+            let index = LEADS
+                .iter()
+                .position(|l| *l == now)
+                .unwrap_or_else(|| LEADS.iter().position(|l| *l == Lead::Minutes(10)).unwrap_or(0));
+            let mut s = self.choice_spin(
+                format!("lead:{key}"),
+                &name,
+                "schedule.calendarLeads",
+                options,
+                (now.label(&all_day_at), index),
+            );
+            s.name_segs = vec![("■".into(), ink), (format!(" {name}"), Ink::Text)];
+            col.push(Entry::Setting(Box::new(s)));
+        }
+        col.push(self.switch(
+            "the event's own alarms",
+            "schedule.eventAlarms",
+            "An alarm set on the event itself, on your phone, counts as well.",
+        ));
+        const HOURS: [&str; 7] = ["07:00", "08:00", "09:00", "10:00", "12:00", "18:00", "20:00"];
+        let (h, m) = time_of_day(&all_day_at);
+        let at = format!("{h:02}:{m:02}");
+        let index = HOURS
+            .iter()
+            .position(|t| *t >= at.as_str())
+            .unwrap_or(HOURS.len() - 1);
+        let mut s = self.choice_spin(
+            "cfg:schedule.allDayAt".into(),
+            "all-day events",
+            "schedule.allDayAt",
+            HOURS
+                .iter()
+                .map(|t| (format!("{t} on the day"), json!(t)))
+                .collect(),
+            (format!("{at} on the day"), index),
+        );
+        s.desc = "For calendars that remind “before”.".into();
+        col.push(Entry::Setting(Box::new(s)));
+        col.push(Entry::Setting(Box::new(self.minutes_spin(
+            "snooze",
+            "schedule.reminderSnooze",
+            &[1, 5, 10, 15, 30, 60],
+        ))));
+        col.push(Entry::Setting(Box::new(self.sound_row("schedule.reminderSound"))));
+    }
+
+    fn alarm_rows(&self, col: &mut Column) {
+        col.push(Entry::Section("alarms".into()));
+        col.push(Entry::Setting(Box::new(self.minutes_spin(
+            "snooze",
+            "schedule.alarmSnooze",
+            &[1, 5, 9, 10, 15, 20, 30],
+        ))));
+        let mut ring = self.minutes_spin("ring for", "schedule.ringMinutes", &[1, 2, 5, 10, 15, 30]);
+        ring.desc = "Then it stops and stays in the quick panel as missed.".into();
+        col.push(Entry::Setting(Box::new(ring)));
+        col.push(self.switch(
+            "ring through do not disturb",
+            "schedule.throughDnd",
+            "And over a fullscreen window.",
+        ));
+        col.push(self.switch(
+            "next alarm in the bar",
+            "schedule.barAlarm",
+            "A bell and the time, next to the tray.",
+        ));
+        col.push(Entry::Setting(Box::new(self.sound_row("schedule.alarmSound"))));
+        col.push(Entry::Section("after sleep".into()));
+        col.push(Entry::Note {
+            text: "What was due while the computer slept is listed once when it wakes. Alarms and reminders never wake it.".into(),
+            ink: Ink::Muted,
+            code: false,
+        });
+        col.push(Entry::Section("on the lock screen".into()));
+        col.push(Entry::Note {
+            text: "An alarm shows its label and can be snoozed. Reminders follow Settings › panels › show notifications.".into(),
+            ink: Ink::Muted,
+            code: false,
+        });
     }
 
     fn calendar_form(&self, f: &Form, col: &mut Column) {

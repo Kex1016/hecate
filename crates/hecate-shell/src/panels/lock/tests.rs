@@ -12,6 +12,7 @@ use super::*;
 use crate::config::Config;
 use crate::core::panel::Event as PanelEvent;
 use crate::services::idle::Idled;
+use crate::services::schedule;
 
 fn ctx() -> Ctx {
     Ctx::new(Arc::new(Config::default()))
@@ -720,4 +721,108 @@ fn pam_helper_against_a_real_service() {
     drop(conv.answers);
     let rest: Vec<Event> = futures::executor::block_on(events.collect());
     assert!(!rest.contains(&Event::Done(Outcome::Success)), "{rest:?}");
+}
+
+/// A lock that is up with `ringing` alarms (ids from 1), and what it told the scheduler.
+fn ringing_lock(
+    password: &'static str,
+    ringing: usize,
+) -> (Lock, Arc<Fake>, Arc<Mutex<Vec<schedule::Command>>>) {
+    let (mut lock, fake) = lock_with(password);
+    lock.want = true;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let record = sent.clone();
+    lock.alarm_commands = Arc::new(move |c| record.lock().unwrap().push(c));
+    let state = schedule::State {
+        ready: true,
+        ringing: (1..=ringing as u64).map(ring).collect(),
+        ..schedule::State::default()
+    };
+    let _ = lock.update(Message::Schedule(Arc::new(state)), &ctx());
+    (lock, fake, sent)
+}
+
+fn ring(id: u64) -> schedule::engine::Ring {
+    schedule::engine::Ring {
+        id,
+        label: "wake up".into(),
+        hour: 7,
+        minute: 0,
+        sound: "bell".into(),
+        at: 0,
+    }
+}
+
+fn snoozed(sent: &Mutex<Vec<schedule::Command>>) -> Vec<u64> {
+    let sent = sent.lock().unwrap();
+    sent.iter()
+        .map(|c| match c {
+            schedule::Command::Snooze(id) => *id,
+            other => panic!("the lock may only snooze: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_ringing_alarm_takes_no_letter_of_the_password_and_leaves_enter_alone() {
+    let (mut lock, fake, sent) = ringing_lock("a b", 1);
+    let ctx = ctx();
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    tap(&mut lock, Key::Named(Named::Space), Some(" "), &ctx);
+    tap(&mut lock, Key::Character("b".into()), Some("b"), &ctx);
+    assert_eq!(lock.auth.typed.as_str(), "a b");
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 1, "enter submits the password");
+    assert_eq!(snoozed(&sent), Vec::<u64>::new());
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn esc_snoozes_a_ringing_alarm_and_keeps_what_was_typed() {
+    let (mut lock, _, sent) = ringing_lock("esc-snoozes", 2);
+    let ctx = ctx();
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    let esc = Key::Named(Named::Escape);
+    let _ = lock.update(press(esc.clone(), None), &ctx);
+    let _ = lock.update(press(esc.clone(), None), &ctx);
+    let _ = lock.update(Message::KeyUp(esc), &ctx);
+    assert_eq!(snoozed(&sent), [1], "the oldest, once, however long Esc is held");
+    assert_eq!(lock.auth.typed.as_str(), "a");
+}
+
+#[test]
+fn esc_clears_as_ever_once_nothing_rings_out_loud() {
+    let (mut lock, _, sent) = ringing_lock("esc-clears", 1);
+    let ctx = ctx();
+    let quiet = schedule::State {
+        ready: true,
+        ringing: vec![ring(1)],
+        quiet: [1].into(),
+        ..schedule::State::default()
+    };
+    let _ = lock.update(Message::Schedule(Arc::new(quiet)), &ctx);
+    assert_eq!(lock.shown(&ctx).alarm, None, "do not disturb keeps it quiet");
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    tap(&mut lock, Key::Named(Named::Escape), None, &ctx);
+    assert!(lock.auth.typed.is_empty());
+    assert_eq!(snoozed(&sent), Vec::<u64>::new());
+}
+
+#[test]
+fn the_lock_shows_the_alarm_and_says_how_to_stop_it() {
+    let (mut lock, _, sent) = ringing_lock("shown", 1);
+    let ctx = ctx();
+    let shown = lock.shown(&ctx);
+    assert_eq!(
+        shown.alarm,
+        Some(view::Alarm {
+            time: "07:00".into(),
+            label: "wake up".into(),
+            snooze_minutes: ctx.config.schedule.alarm_snooze,
+        })
+    );
+    assert_eq!(shown.hint, "unlock to stop the alarm");
+    let _ = view::view(shown);
+    let _ = lock.update(Message::SnoozeAlarm, &ctx);
+    assert_eq!(snoozed(&sent), [1], "the button snoozes");
 }

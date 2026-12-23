@@ -1,0 +1,521 @@
+//! The engine is told the time, so these neither wait nor depend on today.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::alarms::{Alarm, EVERY_DAY, day_word, days_label, in_words};
+use super::engine::{Engine, Late, Memory, Out};
+use super::reminders::{Lead, Reminder, clean, markup_safe};
+use super::*;
+use crate::panels::widgets::time::{DAY, HOUR, Local};
+use crate::services::apple::calendars::Event;
+
+const MIN: Ms = 60_000;
+
+/// A local time on Wednesday 9 December 2026, plus `days`.
+fn at(days: i32, hour: i32, minute: i32) -> Ms {
+    Local::make(2026, 11, 9 + days, hour, minute)
+}
+
+fn alarm(hour: u32, minute: u32, days: u8) -> Alarm {
+    Alarm {
+        hour,
+        minute,
+        days,
+        label: "wake up".into(),
+        ..Alarm::default()
+    }
+}
+
+fn engine(a: Alarm, set_at: Ms) -> (Engine, u64) {
+    let mut e = Engine::default();
+    let id = e.save(a, set_at);
+    e.memory.checked = set_at;
+    (e, id)
+}
+
+fn cfg() -> Config {
+    Config::default()
+}
+
+fn event(title: &str, start: Ms, minutes: i64) -> Event {
+    Event {
+        uid: title.into(),
+        title: title.into(),
+        start: calendars::iso_local(start),
+        end: calendars::iso_local(start + minutes * MIN),
+        account: "icloud".into(),
+        calendar: "work".into(),
+        ..Event::default()
+    }
+}
+
+fn all_day(title: &str, day: i32) -> Event {
+    let date = |d: i32| {
+        let l = Local::at(at(d, 12, 0));
+        format!("{:04}-{:02}-{:02}T00:00:00", l.year, l.month + 1, l.day)
+    };
+    Event {
+        start: date(day),
+        end: date(day + 1),
+        all_day: true,
+        ..event(title, at(day, 0, 0), 0)
+    }
+}
+
+fn reminded(out: &[Out]) -> Vec<&str> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Remind(r) => Some(r.title.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn late(out: &[Out]) -> Vec<Late> {
+    out.iter()
+        .flat_map(|o| match o {
+            Out::Late(l) => l.clone(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+// ── alarms ──────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn an_alarm_rings_at_its_time_and_not_before() {
+    let (mut e, id) = engine(alarm(7, 0, 0), at(0, 6, 0));
+    assert_eq!(e.next_wake(at(0, 6, 0), None, &cfg()), Some(at(0, 7, 0)));
+    assert_eq!(e.step(at(0, 6, 59), None, &cfg()), []);
+    assert_eq!(e.step(at(0, 7, 0), None, &cfg()), [Out::Rang(id)]);
+    assert_eq!(e.memory.ringing.len(), 1);
+    // once: it turned itself off
+    assert!(!e.alarms[0].on);
+    // and looking again doesn't ring it again
+    assert_eq!(e.step(at(0, 7, 0) + 500, None, &cfg()), []);
+    assert_eq!(e.memory.ringing.len(), 1);
+}
+
+#[test]
+fn a_time_already_past_when_it_is_set_is_tomorrows() {
+    let (mut e, _) = engine(alarm(7, 0, 0), at(0, 7, 5));
+    assert_eq!(e.step(at(0, 7, 6), None, &cfg()), []);
+    assert_eq!(e.next_wake(at(0, 7, 6), None, &cfg()), Some(at(1, 7, 0)));
+}
+
+#[test]
+fn repeating_days_are_kept() {
+    // Monday to Friday, set on Friday the 11th after it rang
+    let (e, _) = engine(alarm(7, 0, 0b0001_1111), at(2, 8, 0));
+    assert_eq!(e.next_wake(at(2, 8, 0), None, &cfg()), Some(at(5, 7, 0)));
+}
+
+#[test]
+fn an_unanswered_alarm_stops_and_is_listed_as_missed() {
+    let (mut e, id) = engine(alarm(7, 0, EVERY_DAY), at(0, 6, 0));
+    e.step(at(0, 7, 0), None, &cfg());
+    assert_eq!(e.next_wake(at(0, 7, 0), None, &cfg()), Some(at(0, 7, 5)));
+    assert_eq!(e.step(at(0, 7, 5), None, &cfg()), []);
+    assert!(e.memory.ringing.is_empty());
+    assert_eq!(e.memory.missed.len(), 1);
+    assert_eq!((e.memory.missed[0].id, e.memory.missed[0].at), (id, at(0, 7, 0)));
+    assert_eq!(e.next_wake(at(0, 7, 5), None, &cfg()), Some(at(1, 7, 0)));
+}
+
+#[test]
+fn snooze_rings_again_after_the_set_minutes() {
+    let (mut e, id) = engine(alarm(7, 0, 0), at(0, 6, 0));
+    e.step(at(0, 7, 0), None, &cfg());
+    e.snooze(id, at(0, 7, 0) + 20_000, &cfg());
+    assert!(e.memory.ringing.is_empty());
+    let again = at(0, 7, 9) + 20_000;
+    assert_eq!(e.next_alarm(at(0, 7, 1)), Some((again, "wake up".into())));
+    assert_eq!(e.next_wake(at(0, 7, 1), None, &cfg()), Some(again));
+    assert_eq!(e.step(again - 1, None, &cfg()), []);
+    assert_eq!(e.step(again, None, &cfg()), [Out::Rang(id)]);
+    e.stop(id);
+    assert!(e.memory.ringing.is_empty() && e.memory.snoozed.is_empty());
+    assert_eq!(e.next_wake(at(0, 7, 10), None, &cfg()), None);
+}
+
+#[test]
+fn turning_a_snoozed_alarm_off_ends_the_snooze() {
+    let (mut e, id) = engine(alarm(7, 0, 0), at(0, 6, 0));
+    e.step(at(0, 7, 0), None, &cfg());
+    e.snooze(id, at(0, 7, 0), &cfg());
+    // the once alarm is off already, but it still has a ring to come
+    e.toggle(id, at(0, 7, 1));
+    assert!(!e.alarms[0].on);
+    assert!(e.memory.snoozed.is_empty());
+    assert_eq!(e.next_alarm(at(0, 7, 1)), None);
+}
+
+#[test]
+fn what_was_due_during_a_sleep_is_listed_once_with_the_latest_only() {
+    let (mut e, _) = engine(alarm(7, 0, EVERY_DAY), at(0, 22, 0));
+    let out = e.step(at(3, 9, 42), None, &cfg());
+    assert_eq!(
+        late(&out),
+        [Late {
+            at: at(3, 7, 0),
+            what: "wake up".into(),
+            from: "alarm".into(),
+            all_day: false
+        }]
+    );
+    assert!(!out.iter().any(|o| matches!(o, Out::Rang(_))));
+    assert_eq!(e.step(at(3, 9, 43), None, &cfg()), []);
+}
+
+#[test]
+fn a_clock_set_back_does_not_ring_a_stopped_alarm_again() {
+    let (mut e, id) = engine(alarm(7, 0, EVERY_DAY), at(0, 6, 0));
+    e.step(at(0, 7, 0), None, &cfg());
+    e.stop(id);
+    assert_eq!(e.step(at(0, 7, 0) - 2000, None, &cfg()), []);
+    assert_eq!(e.step(at(0, 7, 0), None, &cfg()), []);
+    // the next day it does
+    assert_eq!(e.step(at(1, 7, 0), None, &cfg()), [Out::Rang(id)]);
+}
+
+#[test]
+fn editing_a_ringing_alarm_silences_it_and_sets_the_new_time() {
+    let (mut e, id) = engine(alarm(7, 0, EVERY_DAY), at(0, 6, 0));
+    e.step(at(0, 7, 0), None, &cfg());
+    let mut edited = e.alarms[0].clone();
+    edited.minute = 2;
+    e.save(edited, at(0, 7, 0) + 30_000);
+    assert!(e.memory.ringing.is_empty());
+    assert_eq!(e.step(at(0, 7, 2), None, &cfg()), [Out::Rang(id)]);
+}
+
+#[test]
+fn ids_are_not_reused_while_an_alarm_is_there() {
+    let mut e = Engine::default();
+    let a = e.save(alarm(9, 0, 0), 0);
+    let b = e.save(alarm(8, 0, 0), 0);
+    e.delete(a);
+    let c = e.save(alarm(7, 0, 0), 0);
+    assert!(c != b);
+    assert_eq!(e.alarms.iter().map(|a| a.hour).collect::<Vec<_>>(), [7, 8]);
+}
+
+#[test]
+fn days_read_the_way_the_board_writes_them() {
+    assert_eq!(days_label(0), "once");
+    assert_eq!(days_label(EVERY_DAY), "every day");
+    assert_eq!(days_label(0b0001_1111), "mo to fr");
+    assert_eq!(days_label(0b0000_0101), "mo we");
+    assert_eq!(days_label(0b0110_0000), "sa su");
+    assert_eq!(in_words(at(0, 8, 28), at(0, 13, 45)), "in 5 h 17 min");
+    assert_eq!(in_words(at(0, 8, 0), at(0, 8, 0) + 1), "in 1 min");
+    assert_eq!(day_word(at(1, 7, 0), at(0, 23, 0)), "tomorrow");
+    assert_eq!(day_word(at(0, 23, 0), at(0, 1, 0)), "today");
+}
+
+// ── reminders ───────────────────────────────────────────────────────────────────────────────
+
+fn step(e: &mut Engine, now: Ms, events: &[Event], cfg: &Config) -> Vec<Out> {
+    e.step(now, Some(events), cfg)
+}
+
+fn watching(since: Ms) -> Engine {
+    Engine {
+        memory: Memory {
+            seen: since,
+            checked: since,
+            ..Memory::default()
+        },
+        ..Engine::default()
+    }
+}
+
+#[test]
+fn a_reminder_comes_the_lead_time_before_and_once() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    assert_eq!(
+        e.next_wake(at(0, 7, 0), Some(&events), &cfg()),
+        Some(at(0, 8, 20))
+    );
+    assert_eq!(step(&mut e, at(0, 8, 19), &events, &cfg()), []);
+    let out = step(&mut e, at(0, 8, 20), &events, &cfg());
+    assert_eq!(reminded(&out), ["stand-up"]);
+    assert_eq!(step(&mut e, at(0, 8, 25), &events, &cfg()), []);
+    assert_eq!(e.next_wake(at(0, 8, 25), Some(&events), &cfg()), None);
+}
+
+#[test]
+fn each_calendar_has_its_own_lead_and_none_leaves_the_events_alarms() {
+    let mut cfg = cfg();
+    cfg.calendar_leads.insert("icloud: work".into(), "none".into());
+    let mut ev = event("review", at(0, 14, 0), 60);
+    assert_eq!(
+        watching(0).next_wake(at(0, 7, 0), Some(&[ev.clone()]), &cfg),
+        None
+    );
+    ev.alarms = vec![60, 5];
+    let events = [ev];
+    let mut e = watching(at(0, 7, 0));
+    assert_eq!(e.next_wake(at(0, 7, 0), Some(&events), &cfg), Some(at(0, 13, 0)));
+    assert_eq!(reminded(&step(&mut e, at(0, 13, 0), &events, &cfg)), ["review"]);
+    assert_eq!(reminded(&step(&mut e, at(0, 13, 55), &events, &cfg)), ["review"]);
+    cfg.event_alarms = false;
+    assert_eq!(watching(0).next_wake(at(0, 7, 0), Some(&events), &cfg), None);
+}
+
+#[test]
+fn all_day_events_remind_at_their_hour() {
+    let events = [all_day("birthday", 1)];
+    let e = watching(at(0, 7, 0));
+    assert_eq!(e.next_wake(at(0, 7, 0), Some(&events), &cfg()), Some(at(1, 9, 0)));
+    let mut later = cfg();
+    later.all_day_at = "18:30".into();
+    assert_eq!(
+        e.next_wake(at(0, 7, 0), Some(&events), &later),
+        Some(at(1, 18, 30))
+    );
+    // still worth saying in the afternoon of the day itself
+    let mut e = watching(at(0, 7, 0));
+    assert_eq!(
+        reminded(&step(&mut e, at(1, 15, 0), &events, &cfg())),
+        ["birthday"]
+    );
+}
+
+#[test]
+fn an_event_added_inside_its_lead_time_is_reminded_of_at_once() {
+    let events = [event("call", at(0, 10, 0), 30)];
+    let mut e = watching(at(0, 9, 57));
+    assert_eq!(reminded(&step(&mut e, at(0, 9, 58), &events, &cfg())), ["call"]);
+}
+
+#[test]
+fn events_that_ran_while_asleep_are_listed_and_older_ones_are_left_alone() {
+    let events = [
+        event("long ago", at(-3, 10, 0), 30),
+        event("stand-up", at(1, 8, 30), 15),
+    ];
+    let mut e = watching(at(0, 23, 10));
+    let out = step(&mut e, at(1, 9, 42), &events, &cfg());
+    assert_eq!(reminded(&out), [""; 0]);
+    let l = late(&out);
+    assert_eq!(l.len(), 1);
+    assert_eq!(
+        (l[0].what.as_str(), l[0].at, l[0].from.as_str()),
+        ("stand-up", at(1, 8, 30), "work")
+    );
+    assert_eq!(step(&mut e, at(1, 9, 43), &events, &cfg()), []);
+}
+
+#[test]
+fn a_first_run_owes_nothing_from_the_past() {
+    let events = [event("earlier", at(0, 8, 0), 30)];
+    let mut e = Engine::default();
+    assert_eq!(step(&mut e, at(0, 9, 0), &events, &cfg()), []);
+}
+
+#[test]
+fn calendars_not_read_yet_leave_the_sleep_unaccounted_for() {
+    let events = [event("stand-up", at(1, 8, 30), 15)];
+    let mut e = watching(at(0, 23, 10));
+    assert_eq!(e.step(at(1, 9, 42), None, &cfg()), []);
+    assert_eq!(late(&step(&mut e, at(1, 9, 43), &events, &cfg())).len(), 1);
+}
+
+#[test]
+fn reminders_switched_off_say_nothing_later() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut off = cfg();
+    off.reminders = false;
+    let mut e = watching(at(0, 7, 0));
+    assert_eq!(step(&mut e, at(0, 9, 0), &events, &off), []);
+    assert_eq!(e.next_wake(at(0, 7, 0), Some(&events), &off), None);
+    assert_eq!(step(&mut e, at(0, 9, 1), &events, &cfg()), []);
+}
+
+#[test]
+fn a_snoozed_reminder_comes_back() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    let out = step(&mut e, at(0, 8, 20), &events, &cfg());
+    let Some(Out::Remind(r)) = out.into_iter().next() else {
+        panic!("no reminder");
+    };
+    e.snooze_reminder(r, at(0, 8, 21), &cfg());
+    assert_eq!(
+        e.next_wake(at(0, 8, 21), Some(&events), &cfg()),
+        Some(at(0, 8, 26))
+    );
+    assert_eq!(
+        reminded(&step(&mut e, at(0, 8, 26), &events, &cfg())),
+        ["stand-up"]
+    );
+}
+
+#[test]
+fn a_moved_event_is_reminded_of_again() {
+    let mut e = watching(at(0, 7, 0));
+    step(
+        &mut e,
+        at(0, 8, 20),
+        &[event("stand-up", at(0, 8, 30), 15)],
+        &cfg(),
+    );
+    let moved = [event("stand-up", at(0, 11, 0), 15)];
+    assert_eq!(
+        reminded(&step(&mut e, at(0, 10, 50), &moved, &cfg())),
+        ["stand-up"]
+    );
+}
+
+#[test]
+fn old_keys_are_forgotten() {
+    let events = [event("stand-up", at(0, 8, 30), 15)];
+    let mut e = watching(at(0, 7, 0));
+    step(&mut e, at(0, 8, 20), &events, &cfg());
+    assert_eq!(e.memory.fired.len(), 1);
+    step(&mut e, at(0, 8, 30) + 2 * DAY + HOUR, &[], &cfg());
+    assert!(e.memory.fired.is_empty());
+}
+
+#[test]
+fn a_reminder_reads_like_the_board() {
+    let mut ev = event("stand-up", at(0, 8, 30), 15);
+    ev.location = "meet.example/standup".into();
+    let r = Reminder::of(&ev, at(0, 8, 30), at(0, 8, 20));
+    assert_eq!(
+        r.body(at(0, 8, 20)),
+        "in 10 min, 08:30 to 08:45 · meet.example/standup"
+    );
+    assert_eq!(r.body(at(0, 8, 30)), "now, 08:30 to 08:45 · meet.example/standup");
+    let r = Reminder::of(&all_day("holiday", 1), at(1, 0, 0), at(1, 9, 0));
+    assert_eq!(r.body(at(0, 12, 0)), "tomorrow, all day");
+}
+
+#[test]
+fn calendar_text_is_one_line_short_and_not_markup() {
+    assert_eq!(clean("a\nb\u{1b}[31m\tc", 80), "a b [31m c");
+    assert_eq!(clean(&"x".repeat(500), 20).chars().count(), 20);
+    assert_eq!(
+        markup_safe("<a href=\"x\">&</a>"),
+        "&lt;a href=\"x\"&gt;&amp;&lt;/a&gt;"
+    );
+}
+
+#[test]
+fn leads_survive_the_config_file() {
+    for l in super::reminders::LEADS {
+        assert_eq!(Lead::parse(&l.value()), Some(l));
+    }
+    assert_eq!(Lead::parse("-5"), None);
+    assert_eq!(Lead::Minutes(1440).label("09:00"), "1 day before");
+    assert_eq!(Lead::OnTheDay.label("07:15"), "on the day, 07:15");
+}
+
+// ── the service's own parts ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_notice_of_a_sleep_keeps_to_four_lines() {
+    let list: Vec<Late> = (0..6)
+        .map(|i| Late {
+            at: at(0, 1 + i, 0),
+            what: format!("thing {i}"),
+            from: "work".into(),
+            all_day: false,
+        })
+        .collect();
+    let note = Note::late(&list, Some((at(-1, 23, 10), at(0, 9, 42))), at(0, 9, 42));
+    assert_eq!(note.app, "remind: while it slept");
+    assert_eq!(note.summary, "The computer was asleep from 23:10 to 09:42.");
+    assert_eq!(
+        note.body,
+        "3 earlier\n04:00  thing 3 · work\n05:00  thing 4 · work\n06:00  thing 5 · work"
+    );
+    assert_eq!(Note::late(&list[..1], None, at(0, 9, 0)).app, "remind: missed");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_kept_aside() {
+    let dir = std::env::temp_dir().join(format!("hecate-schedule-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("alarms.json");
+    std::fs::write(&path, "[{ half").unwrap();
+    assert_eq!(load::<Vec<Alarm>>(&path), []);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("alarms.json.unreadable")).unwrap(),
+        "[{ half"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_clock_wakes_at_a_time_of_day() {
+    let clock = clock::WallClock::new().unwrap();
+    let start = now_ms();
+    tokio::time::timeout(Duration::from_secs(20), clock.until(Some(start + 300)))
+        .await
+        .expect("the timer never fired");
+    assert!(now_ms() >= start + 300, "woke early");
+    // a time already past fires at once, and the same clock can be set again
+    tokio::time::timeout(Duration::from_secs(20), clock.until(Some(start - HOUR)))
+        .await
+        .expect("a past time never fired");
+}
+
+/// The running service against its files: an alarm due this minute rings at start, is stopped
+/// by a command, and both are written down.
+#[tokio::test]
+async fn the_service_rings_what_is_due_and_keeps_it() {
+    let dir = std::env::temp_dir().join(format!("hecate-schedule-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = Paths {
+        alarms: dir.join("alarms.json"),
+        memory: dir.join("schedule.json"),
+        accounts: dir.join("calendars.toml"),
+        local: dir.join("local.ics"),
+    };
+    let now = now_ms();
+    let l = Local::at(now);
+    store(
+        &paths.alarms,
+        &vec![Alarm {
+            id: 1,
+            ..alarm(l.hour, l.minute, EVERY_DAY)
+        }],
+    );
+    store(
+        &paths.memory,
+        &Memory {
+            checked: now - 2 * MIN,
+            ..Memory::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::watch::channel(Arc::new(State::default()));
+    let (commands, inbox) = tokio::sync::mpsc::unbounded_channel();
+    let (_config, config) = tokio::sync::watch::channel(Arc::new(crate::config::Config::default()));
+    let task = tokio::spawn(service(paths.clone(), Publisher::new(tx), inbox, config));
+    let wait = |rx: &mut tokio::sync::watch::Receiver<Arc<State>>, f: fn(&State) -> bool| {
+        let mut rx = rx.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(20), rx.wait_for(|s| f(s)))
+                .await
+                .expect("the state never came")
+                .unwrap();
+        }
+    };
+    wait(&mut rx, |s| s.ringing.len() == 1).await;
+    commands.send(Command::Stop(1)).unwrap();
+    wait(&mut rx, |s| s.ready && s.ringing.is_empty()).await;
+    let memory: Memory = load(&paths.memory);
+    assert!(memory.ringing.is_empty());
+    assert!(memory.rang.contains_key(&1));
+    drop(commands);
+    tokio::time::timeout(Duration::from_secs(20), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

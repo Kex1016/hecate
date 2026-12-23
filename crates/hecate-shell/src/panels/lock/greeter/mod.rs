@@ -482,6 +482,7 @@ impl Greeter {
                 low: b.state != upower::Charge::Charging && b.percentage <= ctx.config.battery.low as f64,
             });
         view::Shown {
+            alarm: None,
             time: qt_format(&self.now, &ctx.config.time.format),
             date: qt_format(&self.now, "dddd, d MMMM").to_lowercase(),
             status: if users.is_empty() {

@@ -522,7 +522,7 @@ def _in_window(start, end, win_start: dt.datetime, win_end: dt.datetime) -> bool
 
 def events_from_ics(text: str, win_start: dt.datetime, win_end: dt.datetime) -> list[dict]:
     """Every VEVENT instance of a calendar object (or whole .ics file) that overlaps
-    the window: { uid, title, start, end, allDay, location, notes, recurring }."""
+    the window: { uid, title, start, end, allDay, location, notes, recurring, alarms }."""
     out: list[dict] = []
     for cal in parse(text):
         if cal.name != "VCALENDAR":
@@ -561,7 +561,43 @@ def _times(ev: Component, zones: Zones):
     return start, end
 
 
-def _instance(uid, ev, start, end, recurring):
+MAX_ALARMS = 5
+MAX_ALARM_MINUTES = 366 * 24 * 60
+
+
+def _alarms(ev: Component, start, end, zones: Zones, recurring: bool) -> list[int]:
+    """The event's own alarms (VALARM) as whole minutes before this instance's start
+    (negative: after it). E-mail alarms are the server's business, and Apple writes
+    ACTION:NONE for "no alarm". A fixed time only belongs to an event that happens once."""
+
+    def instant(t):
+        if isinstance(t, dt.datetime):
+            return t
+        return dt.datetime.combine(t, dt.time()).astimezone()  # all day: local midnight
+
+    found: set[int] = set()
+    for alarm in ev.walk("VALARM"):
+        if alarm.value("ACTION").strip().upper() in ("NONE", "EMAIL"):
+            continue
+        trigger = alarm.get("TRIGGER")
+        if not trigger:
+            continue
+        _, params, value = trigger
+        offset = parse_duration(value)
+        if offset is not None:
+            related_end = params.get("RELATED", [""])[0].upper() == "END"
+            at = instant(end if related_end else start) + offset
+        else:
+            at = parse_dt(value, params, zones)
+            if recurring or not isinstance(at, dt.datetime):
+                continue
+        minutes = round((instant(start) - at).total_seconds() / 60)
+        if abs(minutes) <= MAX_ALARM_MINUTES:
+            found.add(minutes)
+    return sorted(found)[:MAX_ALARMS]
+
+
+def _instance(uid, ev, start, end, recurring, zones):
     all_day = not isinstance(start, dt.datetime)
     return {
         "uid": uid,
@@ -572,6 +608,7 @@ def _instance(uid, ev, start, end, recurring):
         "location": text_value(ev.value("LOCATION")).strip(),
         "notes": text_value(ev.value("DESCRIPTION")).strip(),
         "recurring": recurring,
+        "alarms": _alarms(ev, start, end, zones, recurring),
     }
 
 
@@ -591,7 +628,7 @@ def _expand_group(uid, comps, zones, win_start, win_end) -> list[dict]:
             continue
         times = _times(ov, zones)
         if times and _in_window(*times, win_start, win_end):
-            out.append(_instance(uid, ov, *times, True))
+            out.append(_instance(uid, ov, *times, True, zones))
     if master is None or master.value("STATUS").upper() == "CANCELLED":
         return out
     times = _times(master, zones)
@@ -603,7 +640,7 @@ def _expand_group(uid, comps, zones, win_start, win_end) -> list[dict]:
     rdates = master.all("RDATE")
     if not rrule and not rdates:
         if _in_window(start, end, win_start, win_end):
-            out.append(_instance(uid, master, start, end, False))
+            out.append(_instance(uid, master, start, end, False, zones))
         return out
     if isinstance(start, dt.datetime):
         limit = win_end.astimezone(start.tzinfo)
@@ -635,7 +672,7 @@ def _expand_group(uid, comps, zones, win_start, win_end) -> list[dict]:
         seen.add(key)
         e = s + duration
         if _in_window(s, e, win_start, win_end):
-            out.append(_instance(uid, master, s, e, True))
+            out.append(_instance(uid, master, s, e, True, zones))
     return out
 
 

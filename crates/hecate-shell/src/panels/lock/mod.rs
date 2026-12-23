@@ -44,6 +44,7 @@ use crate::panels::bar::fmt::{Now, qt_format};
 use crate::panels::bar::senses;
 use crate::panels::common;
 use crate::services::privacy::{self, Privacy};
+use crate::services::{Handle, schedule};
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
 use view::KeyPress;
@@ -90,6 +91,10 @@ pub enum Message {
     PickUser(String),
     /// A session chip was clicked (the greeter's).
     PickSession(String),
+    /// The scheduler's state: an alarm may be ringing.
+    Schedule(Arc<schedule::State>),
+    /// The ringing window's button.
+    SnoozeAlarm,
 }
 
 /// The fingerprint conversation.
@@ -123,6 +128,9 @@ pub struct Lock {
     notes: Option<Arc<notifications::State>>,
     senses: Arc<privacy::State>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
+    schedule: Arc<schedule::State>,
+    /// Where an answer to a ringing alarm goes.
+    alarm_commands: Arc<dyn Fn(schedule::Command) + Send + Sync>,
     pub user: String,
     pub host: String,
     /// Where "the session is locked" is kept across a crash.
@@ -162,6 +170,8 @@ impl Lock {
             notes: None,
             senses: Default::default(),
             layouts: None,
+            schedule: Arc::default(),
+            alarm_commands: Arc::new(|c| Handle::<schedule::Schedule>::get().send(c)),
             user: account().unwrap_or_else(uid),
             host: hostname(),
             flag: flag_path(),
@@ -219,9 +229,24 @@ impl Lock {
         }
     }
 
+    /// The one key a ringing alarm takes: Esc snoozes it, and what was typed stays. Every
+    /// other key is the password's.
+    fn alarm_key(&mut self, press: &KeyPress) -> bool {
+        press.key == Key::Named(Named::Escape) && self.snooze_alarm()
+    }
+
+    /// Snooze the alarm the lock shows, if one rings. Stopping it needs the password.
+    fn snooze_alarm(&self) -> bool {
+        let Some(ring) = self.schedule.loud().next() else {
+            return false;
+        };
+        (self.alarm_commands)(schedule::Command::Snooze(ring.id));
+        true
+    }
+
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
-        if !press.counts(&mut self.down) {
+        if !press.counts(&mut self.down) || self.alarm_key(&press) {
             return Task::none();
         }
         let m = press.modifiers;
@@ -414,6 +439,7 @@ impl Lock {
         } else {
             self.auth.typed.as_str().to_owned()
         };
+        let ringing = self.schedule.loud().next().is_some();
         let cfg = &ctx.config;
         let media = self
             .media
@@ -457,6 +483,7 @@ impl Lock {
                 Target::Poweroff => "enter to shut down".into(),
                 Target::Reboot => "enter to reboot".into(),
                 Target::Unlock if self.ctrl => "enter to unlock and keep the screen awake".into(),
+                Target::Unlock if ringing => "unlock to stop the alarm".into(),
                 Target::Unlock
                     if self.finger.enrolled
                         && self.finger_backend.is_some()
@@ -468,6 +495,11 @@ impl Lock {
             }
         };
         let minutes = self.locked_minutes();
+        let alarm = self.schedule.loud().next().map(|r| view::Alarm {
+            time: r.time(),
+            label: r.label.clone(),
+            snooze_minutes: cfg.schedule.alarm_snooze.clamp(1, 120),
+        });
         view::Shown {
             time: qt_format(&self.now, &cfg.time.format),
             date: qt_format(&self.now, "dddd, d MMMM").to_lowercase(),
@@ -513,6 +545,7 @@ impl Lock {
             reduced_motion: common::reduced_motion(ctx),
             users: Vec::new(),
             sessions: Vec::new(),
+            alarm,
             leaving: false,
             unveiled: false,
             distro_mark: false,
@@ -798,6 +831,14 @@ impl Panel for Lock {
                 Task::none()
             }
             Message::PickUser(_) | Message::PickSession(_) => Task::none(),
+            Message::Schedule(s) => {
+                self.schedule = s;
+                Task::none()
+            }
+            Message::SnoozeAlarm => {
+                self.snooze_alarm();
+                Task::none()
+            }
         }
     }
 
@@ -893,6 +934,10 @@ impl Panel for Lock {
             }
             if ctx.config.lock.notifications != "none" {
                 subs.push(crate::services::watch::<notifications::Notifications>(ctx).map(Message::Notes));
+            }
+            // Whoever holds the scheduler runs it; the lock never starts it.
+            if Handle::<schedule::Schedule>::is_running() {
+                subs.push(crate::services::watch::<schedule::Schedule>(ctx).map(Message::Schedule));
             }
         }
         Subscription::batch(subs)
