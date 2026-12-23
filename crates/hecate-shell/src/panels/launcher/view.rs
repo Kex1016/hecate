@@ -19,12 +19,14 @@ use crate::panels::common;
 const WIDTH: f32 = 720.;
 /// Where the launcher sits, from the output's top.
 const TOP: f32 = 160.;
+/// The screen's edge to the windows, and the bar to them, where larger text leaves no more.
+const EDGE: f32 = 12.;
+/// A screen lower than this has no room for [`TOP`].
+const LOW: f32 = 700.;
 /// Space between the launcher and `man launch`.
 const STACK_GAP: f32 = 40.;
 /// What `man launch` takes: four lines of prefixes in a frame.
 const HELP_HEIGHT: f32 = 130.;
-/// Inside the frame: the window's width less its padding and frame.
-const INNER: f32 = WIDTH - 40.;
 const GROUP_GAP: f32 = 10.;
 const ROW: f32 = 28.;
 const IMAGE_ROW: f32 = 100.;
@@ -48,8 +50,9 @@ fn heading_shown(mode: Mode, group: &Group, groups: usize) -> bool {
     mode == Mode::Search || group.grid || groups > 1
 }
 
-fn cell() -> f32 {
-    ((INNER - (GRID_COLUMNS - 1) as f32 * GRID_GAP) / GRID_COLUMNS as f32).floor()
+/// A grid cell in a window `width` wide: inside the frame's padding, in [`GRID_COLUMNS`].
+fn cell(width: f32) -> f32 {
+    ((width - 40. - (GRID_COLUMNS - 1) as f32 * GRID_GAP) / GRID_COLUMNS as f32).floor()
 }
 
 fn cell_height(group: &Group) -> f32 {
@@ -111,20 +114,30 @@ fn content_height(l: &Launcher, groups: &[Group]) -> f32 {
 pub fn view<'a>(l: &'a Launcher, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
     let mode = l.mode();
     let reduced = common::reduced_motion(ctx);
-    let height = surface
+    let (screen_w, height) = surface
         .output
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref())
-        .map_or(1080., |g| haiiro_iced::access::px(g.height as f32));
+        .map_or((1920., 1080.), |g| {
+            use haiiro_iced::access::px;
+            (px(g.width as f32), px(g.height as f32))
+        });
+    let width = WIDTH.min(screen_w - 2. * EDGE);
+    // larger text on a small screen: nearer the bar, so what is under it stays on screen
+    let top = if haiiro_iced::access::scale() > 1. && height < LOW {
+        BAR_HEIGHT + EDGE
+    } else {
+        TOP
+    };
     let help_shown = l.open && mode == Mode::Search;
     let list_max =
-        (height - TOP - 80. - if help_shown { HELP_HEIGHT + STACK_GAP } else { 0. } - 200.).max(160.);
+        (height - top - 80. - if help_shown { HELP_HEIGHT + STACK_GAP } else { 0. } - 200.).max(160.);
 
-    let launcher = Pixelate::new(window(l, list_max), l.open)
+    let launcher = Pixelate::new(window(l, list_max, width), l.open)
         .reduced_motion(reduced)
         .on_closed(Message::Closed);
-    let help = Pixelate::new(help_window(l), help_shown)
+    let help = Pixelate::new(help_window(l, width), help_shown)
         .index(1)
         .reduced_motion(reduced);
 
@@ -133,10 +146,7 @@ pub fn view<'a>(l: &'a Launcher, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<
         common::veil(false, l.open.then_some(Message::Close)),
     ];
     let windows = container(column![launcher, help].spacing(STACK_GAP))
-        .padding(Padding {
-            top: TOP,
-            ..Padding::ZERO
-        })
+        .padding(Padding { top, ..Padding::ZERO })
         .width(Length::Fill)
         .align_x(Alignment::Center);
     stack![veil, windows].into()
@@ -215,20 +225,20 @@ fn empty_words(l: &Launcher) -> &'static str {
     }
 }
 
-fn window<'a>(l: &'a Launcher, list_max: f32) -> Element<'a, Message> {
+fn window<'a>(l: &'a Launcher, list_max: f32, width: f32) -> Element<'a, Message> {
     let mode = l.mode();
     let groups = l.groups();
     let flat = sources::flatten(&groups);
     let current = flat.get(l.selected).map(|(_, r)| (*r).clone());
     let (label, _, _) = look(mode);
 
-    let mut frame = Frame::new().label(label).width(WIDTH).gap(10.).push(prompt(l));
+    let mut frame = Frame::new().label(label).width(width).gap(10.).push(prompt(l));
     if !flat.is_empty() || mode != Mode::Search || !l.text().is_empty() {
         frame = frame.push(hr());
     }
     if !flat.is_empty() {
         let total = content_height(l, &groups);
-        let list = haiiro_iced::list::scroll(groups_view(l, &groups))
+        let list = haiiro_iced::list::scroll(groups_view(l, &groups, width))
             .id(iced::widget::Id::new(LIST))
             .height(total.min(list_max))
             .on_scroll(|v| Message::Scrolled(v.absolute_offset().y, v.bounds().height));
@@ -257,7 +267,7 @@ fn window<'a>(l: &'a Launcher, list_max: f32) -> Element<'a, Message> {
     frame.into()
 }
 
-fn groups_view<'a>(l: &'a Launcher, groups: &[Group]) -> Element<'a, Message> {
+fn groups_view<'a>(l: &'a Launcher, groups: &[Group], width: f32) -> Element<'a, Message> {
     let mode = l.mode();
     let flat = sources::flatten(groups);
     let mut start = 0;
@@ -268,7 +278,7 @@ fn groups_view<'a>(l: &'a Launcher, groups: &[Group]) -> Element<'a, Message> {
             group = group.push(haiiro_iced::label(g.name.clone()));
         }
         if g.grid {
-            group = group.push(grid(l, g, start));
+            group = group.push(grid(l, g, start, width));
         } else {
             let rows = g.rows.iter().enumerate().map(|(i, r)| {
                 let index = start + i;
@@ -390,9 +400,9 @@ fn launcher_row<'a>(
     mouse_area(body).on_enter(Message::Hover(index)).into()
 }
 
-fn grid<'a>(l: &'a Launcher, g: &Group, start: usize) -> Element<'a, Message> {
+fn grid<'a>(l: &'a Launcher, g: &Group, start: usize, width: f32) -> Element<'a, Message> {
     let size = if g.name == "symbols" { 16. } else { 24. };
-    let cell_w = cell();
+    let cell_w = cell(width);
     let cell_h = cell_height(g);
     let mut lines = Column::new().spacing(GRID_GAP);
     for (li, chunk) in g.rows.chunks(GRID_COLUMNS).enumerate() {
@@ -426,7 +436,7 @@ fn grid<'a>(l: &'a Launcher, g: &Group, start: usize) -> Element<'a, Message> {
 }
 
 /// `man launch`: the prefixes, two to a line. `?` stays out until Claude is on.
-fn help_window<'a>(l: &'a Launcher) -> Element<'a, Message> {
+fn help_window<'a>(l: &'a Launcher, width: f32) -> Element<'a, Message> {
     let entries: Vec<_> = PREFIXES
         .iter()
         .filter(|p| p.mode != Mode::Claude || l.inputs.claude_ready)
@@ -453,5 +463,5 @@ fn help_window<'a>(l: &'a Launcher) -> Element<'a, Message> {
         }
         col = col.push(line);
     }
-    Frame::new().label("man launch").width(WIDTH).push(col).into()
+    Frame::new().label("man launch").width(width).push(col).into()
 }
