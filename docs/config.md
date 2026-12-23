@@ -220,6 +220,12 @@ show_when_locked = true        # keep drawing it under the lock screen (no input
                                # with no lock screen, the lock shows the blobs or black
 
 [[layer_rules]]
+match = { namespace = "^hecate-shell:share$" }
+no_capture = true              # leave it out of screenshots and shared screens (its own live
+                               # previews would show the picker). Still in the picture of a
+                               # virtual output, whose capture is its only screen
+
+[[layer_rules]]
 match = { namespace = "^hecate-shell:bar$" }
 animation = "slide"
 

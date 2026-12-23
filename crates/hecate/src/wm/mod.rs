@@ -121,6 +121,8 @@ pub struct Closing {
     pub workspace: Option<u64>,
     /// For layer surfaces: drawn at this layer's level, else above the windows.
     pub layer: Option<smithay::wayland::shell::wlr_layer::Layer>,
+    /// The layer surface's `no_capture` rule: left out of captures like the surface was.
+    pub no_capture: bool,
     pub anim: Animation,
     /// Where a sliding close ends up, relative to `rect`.
     pub slide: Point<f64, Logical>,
