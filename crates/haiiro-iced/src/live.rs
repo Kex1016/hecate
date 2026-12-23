@@ -101,7 +101,10 @@ where
     }
 
     fn window(&self) -> Option<window::Settings> {
-        self.0.window()
+        let mut window = self.0.window()?;
+        // iced_winit puts the text size on the first size, not on the smallest one.
+        window.min_size = window.min_size.map(|s| s * access::scale());
+        Some(window)
     }
 
     fn boot(&self) -> (Self::State, Task<Self::Message>) {

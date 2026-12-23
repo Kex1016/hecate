@@ -275,7 +275,7 @@ impl<'a, M> Widget<M, haiiro_iced::iced::Theme, Renderer> for Scribe<'a, M> {
                     && let Some(r) = self.cursor_rect(b)
                 {
                     shell.request_input_method(&InputMethod::<&str>::Enabled {
-                        cursor: r,
+                        cursor: haiiro_iced::access::in_window(r),
                         purpose: input_method::Purpose::Normal,
                         preedit: None,
                     });

@@ -160,6 +160,12 @@ pub fn px(n: f32) -> f32 {
     n / scale()
 }
 
+/// A rectangle of iced's in the window's units, for what leaves iced as coordinates and keeps
+/// its own: the runtime puts the text size on what it draws, not on the input method's caret.
+pub fn in_window(r: iced::Rectangle) -> iced::Rectangle {
+    r * scale()
+}
+
 /// `n` moved to the nearest screen pixel.
 pub fn snap(n: f32) -> f32 {
     let scale = scale();
