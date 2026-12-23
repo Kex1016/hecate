@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 
 use super::hecate;
 
+pub mod option;
+pub use option::Options;
+
 /// How deep `include` is followed, which also ends a cycle.
 const DEPTH: u8 = 8;
 
@@ -62,6 +65,8 @@ pub struct Nix {
     under: Value,
     /// Set after it (`extraConfigFiles`), so it wins over the pages.
     over: Value,
+    /// The option that sets `over`.
+    extra: String,
 }
 
 impl Nix {
@@ -70,7 +75,10 @@ impl Nix {
         let main = std::env::var_os("HECATE_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| dir.join("config.toml"));
-        Nix::read_from(&main, &dir.join("shell.toml"), Path::new("/nix/store"))
+        Nix {
+            extra: option::extra_files(Path::new("/"), &super::user::whoami()),
+            ..Nix::read_from(&main, &dir.join("shell.toml"), Path::new("/nix/store"))
+        }
     }
 
     /// What Nix would set if `toml` were its config.
@@ -78,14 +86,30 @@ impl Nix {
     pub(super) fn of(toml: &str) -> Nix {
         Nix {
             under: toml::from_str(toml).unwrap(),
-            over: Value::Null,
+            ..Nix::default()
         }
+    }
+
+    /// What Nix would set if `toml` were read after the pages' file.
+    #[cfg(test)]
+    pub(super) fn after(toml: &str) -> Nix {
+        Nix {
+            over: toml::from_str(toml).unwrap(),
+            extra: "extraConfigFiles".into(),
+            ..Nix::default()
+        }
+    }
+
+    /// The option of every row marked [`Mark::NixOnly`] here.
+    pub fn only_option(&self) -> &str {
+        &self.extra
     }
 
     fn read_from(main: &Path, ours: &Path, store: &Path) -> Nix {
         let mut nix = Nix {
             under: Value::Object(Map::new()),
             over: Value::Object(Map::new()),
+            extra: String::new(),
         };
         nix.file(main, ours, store, &mut false, 0);
         nix

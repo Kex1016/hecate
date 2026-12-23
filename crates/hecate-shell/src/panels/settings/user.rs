@@ -326,6 +326,22 @@ pub fn whoami() -> String {
         .unwrap_or_else(common::user)
 }
 
+impl State {
+    /// The Nix option of a row only the Nix config can change.
+    fn option(&self, row: Row) -> Option<String> {
+        let name = match (row, self.seen.os) {
+            (Row::UserName, Os::CakeOs) => "cakeos.primaryUser".into(),
+            (Row::UserName, Os::NixOs) => {
+                format!("users.users.{}", super::source::option::nix_name(&self.seen.name))
+            }
+            (Row::AutoLogin, Os::CakeOs) => "cakeos.autoLogin".into(),
+            (Row::AutoLogin, Os::NixOs) => "services.displayManager.autoLogin".into(),
+            _ => return None,
+        };
+        Some(name)
+    }
+}
+
 /// `autoLogin = true;` in this machine's Nix file.
 fn auto_login(nix: &str) -> Option<bool> {
     nix.lines()
@@ -368,8 +384,7 @@ async fn look(home: PathBuf) -> Seen {
                 .trim()
                 .to_owned(),
             os: f.os,
-            auto: f
-                .machine_file
+            auto: super::source::option::machine_file(std::path::Path::new("/"))
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|t| auto_login(&t)),
             face,
@@ -844,6 +859,7 @@ impl Slot for State {
             Msg::Seen(seen) => self.seen = *seen,
             Msg::Reader(r) => self.reader = r,
             Msg::Row(r) => {
+                s.options.forget();
                 if matches!(self.form, Form::None) {
                     self.row = r;
                     self.said = None;
@@ -955,6 +971,11 @@ impl Slot for State {
             },
             _ => None,
         };
+        if open.is_none()
+            && let Some(o) = self.option(self.row)
+        {
+            s.options.key(&o, key);
+        }
         Keyed::Done(match open {
             Some(what) => self.open(what, s, ctx),
             None => Task::none(),
