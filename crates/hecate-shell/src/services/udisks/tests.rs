@@ -690,10 +690,11 @@ fn has_notice(s: &State, f: impl Fn(&NoticeKind) -> bool) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::await_holding_lock)]
 async fn mounts_ejects_and_unlocks() {
+    // the bus first: starting it takes ENV_LOCK itself
+    let Some(bus) = testing::bus() else { return };
     let _env = crate::services::claude::ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Some(bus) = testing::bus() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let at = |n: &str| scratch.path().join(n).to_string_lossy().into_owned();
 

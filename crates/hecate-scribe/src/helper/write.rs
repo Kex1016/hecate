@@ -37,13 +37,33 @@ impl FileId {
     }
 }
 
+/// A file as somebody read it: which one, how long, and when it was last written. The inode
+/// alone misses a program that writes in place (`sed` without `-i`, `echo >>`, an installer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub id: FileId,
+    pub size: u64,
+    /// Seconds and nanoseconds.
+    pub mtime: (i64, i64),
+}
+
+impl Seen {
+    fn of(st: &libc::stat) -> Seen {
+        Seen {
+            id: FileId::of(st),
+            size: st.st_size as u64,
+            mtime: (st.st_mtime, st.st_mtime_nsec),
+        }
+    }
+}
+
 /// What the editor believes is at the path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expect {
     /// A file it made: nothing may be there yet.
     New,
-    /// The file it opened.
-    Existing(FileId),
+    /// The file it opened, as it was then.
+    Existing(Seen),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -283,7 +303,7 @@ impl Fs {
                     "a file named {name_shown} appeared since: open it before saving over it"
                 )));
             }
-            (Some(st), Expect::Existing(id)) => {
+            (Some(st), Expect::Existing(seen)) => {
                 match kind(st.st_mode) {
                     libc::S_IFREG => {}
                     libc::S_IFLNK => {
@@ -298,9 +318,14 @@ impl Fs {
                         "{name_shown} has other hard links, which a save would split from it"
                     )));
                 }
-                if FileId::of(st) != id {
+                if FileId::of(st) != seen.id {
                     return Err(WriteError::Stale(format!(
                         "{name_shown} was replaced since it was opened"
+                    )));
+                }
+                if Seen::of(st) != seen {
+                    return Err(WriteError::Stale(format!(
+                        "{name_shown} was changed since it was opened"
                     )));
                 }
             }
@@ -315,7 +340,7 @@ impl Fs {
 
     /// Replaces the file at `path` with `data`: a temporary file beside it, the old owner,
     /// group and mode, synced, then renamed over it. Returns the new file.
-    pub fn save(&self, path: &str, data: &[u8], expect: Expect) -> Result<FileId, WriteError> {
+    pub fn save(&self, path: &str, data: &[u8], expect: Expect) -> Result<Seen, WriteError> {
         let target = self.walk(path, expect)?;
         let (uid, gid, mode) = target.owner_mode(self.trust);
         let name = target.name.as_bytes();
@@ -365,14 +390,15 @@ impl Fs {
             return Err(unlink(failed("sync", e)));
         }
         let new = match fstat(raw) {
-            Ok(st) => FileId::of(&st),
+            Ok(st) => Seen::of(&st),
             Err(e) => return Err(unlink(failed("stat", e))),
         };
-        // The folder is root's alone, so nothing can have changed; check anyway.
+        // The folder is root's alone, so nobody can have swapped the file, but another program
+        // of root's (or the file's owner) may have written to it.
         let now = stat_at(dir, &target.name).ok();
         let same = match (&now, &target.old) {
             (None, None) => true,
-            (Some(a), Some(b)) => FileId::of(a) == FileId::of(b),
+            (Some(a), Some(b)) => Seen::of(a) == Seen::of(b),
             _ => false,
         };
         if !same {
@@ -457,9 +483,13 @@ mod tests {
 
     fn id(p: &Path) -> Expect {
         let m = std::fs::symlink_metadata(p).unwrap();
-        Expect::Existing(FileId {
-            dev: m.dev(),
-            ino: m.ino(),
+        Expect::Existing(Seen {
+            id: FileId {
+                dev: m.dev(),
+                ino: m.ino(),
+            },
+            size: m.size(),
+            mtime: (m.mtime(), m.mtime_nsec()),
         })
     }
 
@@ -495,7 +525,7 @@ mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"new\n");
         let m = std::fs::metadata(&f).unwrap();
         assert_eq!(m.mode() & 0o7777, 0o640);
-        assert_eq!(m.ino(), new.ino);
+        assert_eq!(m.ino(), new.id.ino);
         assert_ne!(
             Expect::Existing(new),
             before,
@@ -598,6 +628,36 @@ mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"secret");
         std::fs::remove_file(&f).unwrap();
         assert!(matches!(fs.save("/f", b"y", before), Err(WriteError::Stale(_))));
+    }
+
+    #[test]
+    fn a_file_written_in_place_is_stale() {
+        use std::io::Write;
+        let (d, fs) = fs();
+        let f = d.path().join("f");
+        std::fs::write(&f, "one\n").unwrap();
+        let before = id(&f);
+        // Longer, the same inode: `echo >>` as root while the editor had it open.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&f)
+            .unwrap()
+            .write_all(b"two\n")
+            .unwrap();
+        assert!(matches!(fs.walk("/f", before), Err(WriteError::Stale(_))));
+        assert!(matches!(fs.save("/f", b"y", before), Err(WriteError::Stale(_))));
+        assert_eq!(std::fs::read(&f).unwrap(), b"one\ntwo\n");
+        // The same length, another time.
+        let before = id(&f);
+        let file = std::fs::OpenOptions::new().write(true).open(&f).unwrap();
+        (&file).write_all(b"ONE\n").unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1))
+            .unwrap();
+        assert!(matches!(fs.save("/f", b"y", before), Err(WriteError::Stale(_))));
+        // What a save returns is what the next one expects.
+        let new = fs.save("/f", b"three\n", id(&f)).unwrap();
+        fs.save("/f", b"four\n", Expect::Existing(new)).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"four\n");
     }
 
     #[test]

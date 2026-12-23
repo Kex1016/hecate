@@ -15,9 +15,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
-use sevenz_rust2::{Archive, ArchiveEntry, ArchiveReader, ArchiveWriter, EncoderMethod, NtTime, Password};
+use sevenz_rust2::{Archive, ArchiveEntry, ArchiveReader, ArchiveWriter, NtTime, Password};
 
 use super::ffi::{self, ARCHIVE_FAILED, ARCHIVE_FATAL, Header, LibError, NewEntry};
+use super::sevenz_check;
 
 /// `FILE_ATTRIBUTE_UNIX_EXTENSION`: the high 16 bits hold the unix mode (p7zip, 7-Zip).
 const UNIX_EXTENSION: u32 = 0x8000;
@@ -36,20 +37,12 @@ pub(crate) fn is_encrypted_7z(f: &mut File) -> bool {
     if !is_7z(f) {
         return false;
     }
-    let r = guarded(|| match Archive::read(&mut *f, &Password::empty()) {
-        Err(sevenz_rust2::Error::PasswordRequired) => Ok(true),
-        Ok(a) => Ok(a.blocks.iter().any(|b| {
-            b.coders
-                .iter()
-                .any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
-        })),
-        Err(_) => Ok(false),
-    });
+    let r = sevenz_check::is_encrypted(f, sevenz_check::memory_limit());
     let _ = f.seek(SeekFrom::Start(0));
-    r.unwrap_or(false)
+    r
 }
 
-fn err(message: impl Into<String>) -> LibError {
+pub(super) fn err(message: impl Into<String>) -> LibError {
     LibError {
         code: ARCHIVE_FATAL,
         message: message.into(),
@@ -57,7 +50,7 @@ fn err(message: impl Into<String>) -> LibError {
 }
 
 /// The library's error, worded so `lib_error` sorts it the same as libarchive's.
-fn sz_error(e: sevenz_rust2::Error, had_password: bool) -> LibError {
+pub(super) fn sz_error(e: sevenz_rust2::Error, had_password: bool) -> LibError {
     match e {
         sevenz_rust2::Error::PasswordRequired if had_password => err("Incorrect passphrase"),
         sevenz_rust2::Error::PasswordRequired => err("Passphrase required for this entry"),
@@ -126,7 +119,7 @@ enum Msg {
 }
 
 /// Runs the library on untrusted bytes: a panic in it becomes an error.
-fn guarded<T>(f: impl FnOnce() -> Result<T, LibError>) -> Result<T, LibError> {
+pub(super) fn guarded<T>(f: impl FnOnce() -> Result<T, LibError>) -> Result<T, LibError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err(err("the 7z is damaged (its decoder gave up)")))
 }
@@ -149,8 +142,10 @@ impl SzReader {
     pub fn open(mut file: File, password: Option<&str>, data: bool) -> Result<Self, LibError> {
         let pw = password.map(Password::from).unwrap_or_else(Password::empty);
         let had = password.is_some();
-        file.seek(SeekFrom::Start(0)).map_err(|e| err(e.to_string()))?;
-        let archive = guarded(|| Archive::read(&mut file, &pw).map_err(|e| sz_error(e, had)))?;
+        // the library believes the numbers in the file, so they are checked first
+        let checked = sevenz_check::check(&mut file, &pw, had, sevenz_check::memory_limit())?;
+        let mut table = checked.with_file(&mut file)?;
+        let archive = guarded(|| Archive::read(&mut table, &pw).map_err(|e| sz_error(e, had)))?;
         let order = order(&archive);
         let headers: Vec<Header> = order.iter().map(|&i| header_of(&archive.files[i])).collect();
         let (stream, thread) = if data {
@@ -249,6 +244,10 @@ fn decode(archive: Archive, file: File, pw: Password, had: bool, order: Vec<usiz
     let size = std::mem::size_of::<ArchiveEntry>().max(1);
     let files_len = archive.files.len();
     let mut reader = ArchiveReader::from_archive(archive, file, pw);
+    // With more threads the library unpacks each independent run of a stream into memory whole,
+    // and most encoders (ours too) write a stream as one run: a big archive, or a small one that
+    // unpacks to a lot, would take all there is.
+    reader.set_thread_count(1);
     let mut k = 0usize;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         reader.for_each_entries(|entry, r| {

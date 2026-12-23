@@ -35,10 +35,11 @@ fn times_come_from_the_config_in_seconds() {
 #[allow(clippy::await_holding_lock)]
 async fn keeps_awake_and_idles() {
     // the global config is shared with the Claude bridge test
+    // the bus first: starting it takes ENV_LOCK itself
+    let Some(bus) = testing::bus() else { return };
     let _env = crate::services::claude::ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Some(bus) = testing::bus() else { return };
     let file = states_file();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, r#"{"other": {"x": 1}, "idle": {"inhibit": true}}"#).unwrap();

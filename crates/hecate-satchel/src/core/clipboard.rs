@@ -7,18 +7,17 @@
 //!   Thunar);
 //! - `text/uri-list`: one URI per line, CRLF (everyone);
 //! - `application/x-kde-cutselection`: `1` for cut, `0` for copy (Dolphin);
-//! - `text/plain`: the paths, one per line (terminals, text fields).
+//! - `text/plain`: the paths, one per line (terminals, text fields), always UTF-8: a path that
+//!   isn't goes as its URI.
 //!
 //! Reading prefers GNOME's format (it carries the operation), then the URI list with KDE's
 //! flag. The Wayland side (offers, pipes) is F2a's; this module only turns paths into bytes
 //! and back. URIs percent-encode every byte that isn't unreserved, so names that aren't UTF-8
 //! survive the trip.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, percent_encode};
+use crate::core::open::uri::{path_to_uri, uri_to_path};
 
 pub const GNOME: &str = "x-special/gnome-copied-files";
 pub const URI_LIST: &str = "text/uri-list";
@@ -42,41 +41,14 @@ pub struct ClipFiles {
     pub paths: Vec<PathBuf>,
 }
 
-/// RFC 3986 unreserved characters and `/` stay; everything else is `%XX`.
-const PATH: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'/')
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
-
-/// `file:///path` for an absolute path.
-pub fn file_uri(path: &Path) -> String {
-    format!("file://{}", percent_encode(path.as_os_str().as_bytes(), PATH))
-}
-
-/// The path of a `file:` URI: `file:///p`, `file://localhost/p`, or `file://<this host>/p`.
-pub fn uri_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.trim().strip_prefix("file://")?;
-    let (host, path) = match rest.find('/') {
-        Some(0) => ("", rest),
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => return None,
-    };
-    if !host.is_empty() && host != "localhost" && Some(host) != hostname().as_deref() {
-        return None;
+/// A path as text: as it is when it is UTF-8, else its `file://` URI (plain ASCII, and every byte
+/// survives). The text formats promise UTF-8, and an app may drop the whole paste over one byte
+/// that isn't.
+fn as_text(path: &Path) -> String {
+    match path.to_str() {
+        Some(s) => s.to_owned(),
+        None => path_to_uri(path),
     }
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let bytes: Vec<u8> = percent_decode(path.as_bytes()).collect();
-    Some(PathBuf::from(OsStr::from_bytes(&bytes)))
-}
-
-fn hostname() -> Option<String> {
-    rustix::system::uname()
-        .nodename()
-        .to_str()
-        .ok()
-        .map(str::to_owned)
 }
 
 impl ClipFiles {
@@ -86,7 +58,7 @@ impl ClipFiles {
 
     /// The bytes for one of the [`OFFER`] types.
     pub fn encode(&self, mime: &str) -> Option<Vec<u8>> {
-        let uris = || self.paths.iter().map(|p| file_uri(p));
+        let uris = || self.paths.iter().map(|p| path_to_uri(p));
         Some(match mime {
             GNOME => {
                 let mut s = String::from(match self.op {
@@ -108,14 +80,8 @@ impl ClipFiles {
                 ClipOp::Copy => b"0".to_vec(),
             },
             TEXT | TEXT_UTF8 | UTF8_STRING => {
-                let mut out = Vec::new();
-                for (i, p) in self.paths.iter().enumerate() {
-                    if i > 0 {
-                        out.push(b'\n');
-                    }
-                    out.extend_from_slice(p.as_os_str().as_bytes());
-                }
-                out
+                let lines: Vec<String> = self.paths.iter().map(|p| as_text(p)).collect();
+                lines.join("\n").into_bytes()
             }
             _ => return None,
         })
@@ -154,7 +120,7 @@ impl ClipFiles {
             "cut" => ClipOp::Cut,
             _ => return None,
         };
-        let paths: Vec<PathBuf> = lines.filter_map(uri_path).collect();
+        let paths: Vec<PathBuf> = lines.map(str::trim).filter_map(uri_to_path).collect();
         (!paths.is_empty()).then_some(Self { op, paths })
     }
 }
@@ -165,7 +131,7 @@ pub fn parse_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(uri_path)
+        .filter_map(uri_to_path)
         .collect()
 }
 
@@ -196,6 +162,8 @@ pub fn paste_as_file(offered: &[String]) -> Option<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
     fn offered(types: &[&str]) -> Vec<String> {
         types.iter().map(|s| s.to_string()).collect()
@@ -232,6 +200,24 @@ mod tests {
     }
 
     #[test]
+    fn the_text_formats_are_utf8_whatever_the_names_are() {
+        let clip = ClipFiles::new(
+            ClipOp::Copy,
+            vec![
+                PathBuf::from("/tmp/a b"),
+                PathBuf::from(OsStr::from_bytes(b"/tmp/bad\xff name")),
+                PathBuf::from("/tmp/日本"),
+            ],
+        );
+        for mime in [TEXT, TEXT_UTF8, UTF8_STRING] {
+            let text = String::from_utf8(clip.encode(mime).unwrap()).expect(mime);
+            assert_eq!(text, "/tmp/a b\nfile:///tmp/bad%FF%20name\n/tmp/日本");
+        }
+        // the formats that carry files still have every byte
+        assert_eq!(parse_uri_list(&clip.encode(URI_LIST).unwrap()), clip.paths);
+    }
+
+    #[test]
     fn reads_what_others_write() {
         // Dolphin writes file:/// with UTF-8 percent-encoded; Firefox may send comments
         let list = b"# from firefox\r\nfile:///home/d/a%20b\r\nhttps://example.com/x\r\nfile://localhost/etc/hosts\r\n";
@@ -239,8 +225,10 @@ mod tests {
             parse_uri_list(list),
             vec![PathBuf::from("/home/d/a b"), PathBuf::from("/etc/hosts")]
         );
-        assert_eq!(uri_path("file://otherhost.invalid/x"), None);
-        assert_eq!(uri_path("file:///a?query#frag"), Some(PathBuf::from("/a")));
+        assert_eq!(
+            parse_uri_list(b"file://otherhost.invalid/x\r\nfile:///a?query#frag\r\n"),
+            [PathBuf::from("/a")]
+        );
         assert!(ClipFiles::decode(&offered(&[TEXT]), |_| Some(b"hello".to_vec())).is_none());
     }
 
