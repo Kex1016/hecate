@@ -120,6 +120,9 @@ pub enum Control {
     },
 }
 
+/// The most letters of [`Setting::says`].
+const SAYS: usize = 24;
+
 /// One row of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
@@ -175,7 +178,7 @@ impl Setting {
 
     /// The value in words, for a row that has nothing to work: only the Nix config changes it.
     pub fn says(&self) -> String {
-        match &self.ctl {
+        let all = match &self.ctl {
             Control::Toggle {
                 on: true, on_text, ..
             } => on_text.clone(),
@@ -185,6 +188,12 @@ impl Setting {
             Control::Pair { a, b } => format!("{a} {b}"),
             Control::Text { secret: true, .. } | Control::Buttons { .. } => String::new(),
             Control::Text { value, .. } => value.clone(),
+        };
+        // as wide as a text field: the name and the option need the rest
+        if all.chars().count() > SAYS {
+            all.chars().take(SAYS - 1).chain(['…']).collect()
+        } else {
+            all
         }
     }
 

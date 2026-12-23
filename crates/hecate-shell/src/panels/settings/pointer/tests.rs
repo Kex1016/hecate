@@ -246,3 +246,14 @@ fn a_row_only_nix_can_change_names_its_option() {
     let row = find(&p.columns(&s), "mouse:pointer:natural_scroll");
     assert_eq!((row.enabled, row.option), (true, None));
 }
+
+#[test]
+fn a_long_value_only_nix_can_change_is_cut() {
+    let says = |v: &str| edit::field("a", "a", "a", v, "", false).says();
+    assert_eq!(says("altwin:swap_lalt_lwin"), "altwin:swap_lalt_lwin");
+    assert_eq!(
+        says("altwin:swap_lalt_lwin,eurosign:e,terminate:ctrl_alt_bksp"),
+        "altwin:swap_lalt_lwin,e…"
+    );
+    assert_eq!(says(&"é".repeat(24)), "é".repeat(24));
+}
