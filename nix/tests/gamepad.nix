@@ -158,6 +158,8 @@ pkgs.testers.runNixOSTest {
 
     OWNER = "${fakes}/libexec/owner.py"
     KEYS = "${./native-shell/keys.py}"
+    # Not in the installed package, which wraps the shell alone.
+    TESTPAD = "${if withShell then "${shell.native}/bin/hecate-testpad" else ""}"
     SHELL, HOME, SQUARE, MENU = ${py withShell}, ${py withHome}, ${py withSquare}, ${py withMenu}
     ACTIVITY = ${py withActivity}
     PASSWORD = "${password}"
@@ -425,7 +427,7 @@ pkgs.testers.runNixOSTest {
             for when, threads in quiet.items():
                 assert all(n < 20 for n in threads.values()), f"{when}: {threads}"
             node = next(p for p in state()["pads"] if p["vendor"] == "045e")["nodes"][0]
-            sh(f"hecate-testpad rumble {node} 120")
+            sh(f"{TESTPAD} rumble {node} 120")
             machine.succeed("grep -q '360 rumble 40000 0 120$' /run/gamepad-marks")
             time.sleep(3)  # the shell menu's reader looks for new pads every 2 s
 
