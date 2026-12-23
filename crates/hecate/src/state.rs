@@ -195,6 +195,7 @@ pub struct Hecate {
     /// Outputs that show another output's picture (`outputs.<name>.mirror`).
     pub mirrors: crate::backend::mirror::Mirrors,
     pub satellite: Option<crate::xwayland::Satellite>,
+    pub satellite_pids: crate::xwayland::SatellitePids,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
     /// Which input devices are virtual (uinput) and how far each pointer moved lately.
@@ -647,6 +648,7 @@ impl Hecate {
             virtual_outputs: Default::default(),
             output_heads_dirty: true,
             satellite: None,
+            satellite_pids: Default::default(),
             wake_outputs_on_input: false,
             input_devices: Default::default(),
             output_profiles: Default::default(),

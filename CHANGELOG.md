@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Window rules: `tag` and `is_x11` match the windows they name. Until now a rule with either one
+  alone matched every window. `sandbox_engine` takes a glob, as the docs said, and `border.style`
+  and `border.label` in a rule do something. `hecate msg pick` shows a window's tag.
 - New protocols: pointer-warp, alpha-modifier, xdg-toplevel-icon (drawn in Alt+Tab),
   xdg-toplevel-tag, xdg-dialog (the hint is only stored), xdg-system-bell (the bell marks the
   window urgent), wl_fixes, and wlr-virtual-pointer, which sandboxed clients don't get and which

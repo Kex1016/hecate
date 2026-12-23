@@ -65,7 +65,7 @@ impl State {
             always_on_top: d.always_on_top,
             always_on_bottom: d.always_on_bottom,
             omnipresent: d.omnipresent,
-            is_x11: false,
+            is_x11: self.is_x11(w),
             focus_serial: d.focus_serial,
             border_tint: self.ipc_border_tint(w),
         }
@@ -313,6 +313,7 @@ impl State {
         let pointer_lock_released = self.constraint_status(w).released;
         ipc::WindowDetails {
             window,
+            tag: w.tag(),
             sandbox_engine: ctx.as_ref().and_then(|c| c.sandbox_engine.clone()),
             sandbox_app_id: ctx.as_ref().and_then(|c| c.app_id.clone()),
             decoration: decoration.into(),
