@@ -71,6 +71,8 @@ pub enum Action {
     ResizeTo(Size),
     SnapToEdge(Edge),
     Unsnap,
+    /// The snap layouts picker for the window: open it, or put it away (`snapping.layouts`).
+    SnapPicker,
     FocusDirection(Direction),
     FocusNext,
     FocusPrev,
@@ -96,6 +98,16 @@ pub enum Action {
     // Input
     SwitchKeyboardLayout(LayoutRef),
     SetCursorTheme(CursorTheme),
+
+    // Accessibility
+    /// Turn the screen zoom on, at the level last used, or off.
+    ToggleZoom,
+    /// Zoom half a step closer, turning the zoom on.
+    ZoomIn,
+    /// Zoom half a step out; past the lowest level the zoom is off.
+    ZoomOut,
+    /// Zoom to this level (`{ zoom_to = 3.0 }`); 1 or less turns the zoom off.
+    ZoomTo(f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -238,6 +250,46 @@ pub struct CursorTheme {
 
 fn default_cursor_size() -> u32 {
     24
+}
+
+/// An action, or `"none"` for nothing: what a gesture or a screen corner does.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MaybeAction(pub Option<Action>);
+
+const NONE: &str = "none";
+
+impl<'de> Deserialize<'de> for MaybeAction {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        if v == NONE {
+            return Ok(MaybeAction(None));
+        }
+        serde_json::from_value(v)
+            .map(|a| MaybeAction(Some(a)))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for MaybeAction {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Some(a) => a.serialize(s),
+            None => NONE.serialize(s),
+        }
+    }
+}
+
+impl JsonSchema for MaybeAction {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MaybeAction".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let action = generator.subschema_for::<Action>();
+        schemars::json_schema!({
+            "description": "An action, or \"none\" for nothing.",
+            "anyOf": [{ "const": NONE }, action]
+        })
+    }
 }
 
 #[cfg(test)]

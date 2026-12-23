@@ -7,8 +7,9 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size};
 
-use super::geometry::{self, centered, clamp_into, snap_rect};
-use super::window::{Maximized, ResizeEdge, ResolvedRules, Snap, clamp_size};
+use super::geometry::{self, centered, clamp_into};
+use super::snap::layout::Zone;
+use super::window::{Maximized, ResizeEdge, ResolvedRules, clamp_size};
 use super::{WindowExt, Wm};
 use crate::anim::Animation;
 use crate::config::action::Edge;
@@ -773,7 +774,7 @@ impl State {
 
     /// Move and resize a window to a rect (geometry, border excluded).
     pub fn set_window_rect(&mut self, window: &Window, rect: Rectangle<i32, Logical>) {
-        window.data().loc = rect.loc;
+        window.data().place(rect.loc);
         window.request_size(Some(rect.size));
         self.hecate.queue_redraw_all();
     }
@@ -788,10 +789,24 @@ impl State {
 
     fn take_restore(&mut self, window: &Window) {
         let restore = window.data().restore.take();
-        match restore {
+        match restore.map(|r| self.in_view(r, window)) {
             Some(r) => self.set_window_rect(window, r),
             None => window.request_size(None),
         }
+    }
+
+    /// Where a window goes back to: `rect`, unless its output is gone since. Then it is kept on the
+    /// output the window is on.
+    fn in_view(&self, rect: Rectangle<i32, Logical>, window: &Window) -> Rectangle<i32, Logical> {
+        let wm = &self.hecate.wm;
+        if wm.outputs().any(|o| Wm::output_geometry(o).overlaps(rect)) {
+            return rect;
+        }
+        let Some(output) = wm.output_for_window(window) else {
+            return rect;
+        };
+        let room = super::takeover::room(output, &self.hecate.config);
+        super::takeover::move_rect(rect, None, room)
     }
 
     fn set_tiled_states(window: &Window, tiled: bool) {
@@ -812,9 +827,13 @@ impl State {
     }
 
     pub fn set_maximized(&mut self, window: &Window, how: Maximized) {
-        let Some(output) = self.hecate.wm.output_for_window(window).cloned() else {
-            return;
-        };
+        if let Some(output) = self.hecate.wm.output_for_window(window).cloned() {
+            self.maximize_on(window, &output, how);
+        }
+    }
+
+    /// [`set_maximized`](Self::set_maximized) on an output the window may not be on yet.
+    pub(super) fn maximize_on(&mut self, window: &Window, output: &Output, how: Maximized) {
         let current = window.data().maximized;
         if current == how {
             return;
@@ -825,14 +844,17 @@ impl State {
                 .toplevel_surface()
                 .with_pending_state(|s| s.states.unset(xdg_toplevel::State::Maximized));
             Self::set_tiled_states(window, false);
-            self.take_restore(window);
+            // Full screen stays, and so does the size for when that ends.
+            if !window.data().fullscreen {
+                self.take_restore(window);
+            }
         } else {
             if window.data().fullscreen {
                 return;
             }
             self.save_restore(window);
             let cur = window.data().restore;
-            let rect = self.maximized_rect(&output, how, cur);
+            let rect = self.maximized_rect(output, how, cur);
             {
                 let mut d = window.data();
                 d.maximized = how;
@@ -876,10 +898,15 @@ impl State {
                 s.states.unset(xdg_toplevel::State::Fullscreen);
                 s.fullscreen_output = None;
             });
-            let maximized = window.data().maximized;
+            let (maximized, snapped, cur) = {
+                let d = window.data();
+                (d.maximized, d.snapped, d.restore)
+            };
             if maximized != Maximized::No {
-                let cur = window.data().restore;
                 let rect = self.maximized_rect(&output, maximized, cur);
+                self.set_window_rect(window, rect);
+            } else if let Some(zone) = snapped {
+                let rect = self.snapped_rect(&output, zone);
                 self.set_window_rect(window, rect);
             } else {
                 self.take_restore(window);
@@ -919,27 +946,34 @@ impl State {
         let Some(output) = self.hecate.wm.output_for_window(window).cloned() else {
             return;
         };
-        if window.data().fullscreen {
-            return;
-        }
-        if edge == Edge::Top && self.hecate.config.snapping.top_maximize {
-            self.set_maximized(window, Maximized::Both);
-            return;
-        }
+        let zone = if edge == Edge::Top && self.hecate.config.snapping.top_maximize {
+            Zone::WHOLE
+        } else {
+            edge.into()
+        };
+        self.snap_to_zone(window, &output, zone);
+    }
+
+    /// The rect a window snapped to `zone` takes. Its frame is part of what's snapped: it stays
+    /// clear of the bar and of the other zones.
+    pub(super) fn snapped_rect(&self, output: &Output, zone: Zone) -> Rectangle<i32, Logical> {
+        let area = Wm::usable_area(output, &self.hecate.config);
+        self.frame_extents()
+            .inside(zone.rect(area, self.hecate.config.general.gaps))
+    }
+
+    pub(super) fn snap_on(&mut self, window: &Window, output: &Output, zone: Zone) {
         self.save_restore(window);
-        let area = Wm::usable_area(&output, &self.hecate.config);
-        let gap = self.hecate.config.general.gaps;
-        // The frame is part of what's snapped: it stays clear of the bar and the other half.
-        let rect = self.frame_extents().inside(snap_rect(area, edge, gap));
         {
             let mut d = window.data();
-            d.snapped = Some(Snap::Edge(edge));
+            d.snapped = Some(zone);
             d.maximized = Maximized::No;
         }
         window
             .toplevel_surface()
             .with_pending_state(|s| s.states.unset(xdg_toplevel::State::Maximized));
         Self::set_tiled_states(window, true);
+        let rect = self.snapped_rect(output, zone);
         self.set_window_rect(window, rect);
     }
 
@@ -953,7 +987,9 @@ impl State {
         } else if snapped {
             window.data().snapped = None;
             Self::set_tiled_states(window, false);
-            self.take_restore(window);
+            if !window.data().fullscreen {
+                self.take_restore(window);
+            }
         }
     }
 
@@ -972,6 +1008,18 @@ impl State {
         self.hecate.queue_redraw(output);
     }
 
+    /// Send a window to a workspace. When that is on another output, the window fits it.
+    pub fn send_to_workspace(&mut self, window: &Window, id: u64) {
+        let wm = &mut self.hecate.wm;
+        let owner = |wm: &Wm, id| wm.workspace(id).and_then(|ws| ws.output.clone());
+        let from = owner(wm, window.data().workspace);
+        wm.move_window_to_workspace(window, id);
+        let to = owner(wm, id).filter(|to| from.as_ref() != Some(to));
+        if let Some(to) = to.and_then(|n| wm.output_by_name(&n)).cloned() {
+            self.refit_window(window, &to);
+        }
+    }
+
     /// Fit a maximized, fullscreen or snapped window to `output` again, and give any window
     /// that output's bounds.
     pub fn refit_window(&mut self, w: &Window, output: &Output) {
@@ -986,10 +1034,8 @@ impl State {
         } else if maximized != Maximized::No {
             let rect = self.maximized_rect(output, maximized, restore);
             self.set_window_rect(w, rect);
-        } else if let Some(Snap::Edge(edge)) = snapped {
-            let rect = self
-                .frame_extents()
-                .inside(snap_rect(area, edge, self.hecate.config.general.gaps));
+        } else if let Some(zone) = snapped {
+            let rect = self.snapped_rect(output, zone);
             self.set_window_rect(w, rect);
         }
         w.toplevel_surface()
@@ -1002,7 +1048,7 @@ impl State {
         };
         let area = Wm::usable_area(&output, &self.hecate.config);
         let size = window.geometry().size;
-        window.data().loc = centered(area, size);
+        window.data().place(centered(area, size));
         self.hecate.queue_redraw_all();
     }
 

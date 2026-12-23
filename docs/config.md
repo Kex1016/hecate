@@ -136,10 +136,13 @@ policy = "center"              # "center" | "cursor" | "cascade" | "automatic"
 width_presets = [0.3333, 0.5, 0.6667]
 height_presets = [0.5, 1.0]
 
-[snapping]
+[snapping]                     # see "Snap layouts"
+layouts = true                 # the picker, at the top edge and on Mod+S (snap_picker)
+edges = true                   # dropped at an edge: that half; in a corner: that quarter
+resize_together = true         # snapped neighbours share the edge you drag
 range = { inner = 10, outer = 10 }
 corner_range = 50
-top_maximize = true
+top_maximize = true            # with layouts off: the top edge maximizes (false: the top half)
 
 [blur]                         # used by layer_rules and ext-background-effect
 enable = true
@@ -178,9 +181,17 @@ disable_while_typing = true
 map_to_output = "eDP-1"        # absolute devices: which output they cover
 
 [gestures]
-workspace_swipe_fingers = 3    # horizontal swipes switch workspaces (0: off; other counts go to apps)
+workspace_swipe_fingers = 3    # horizontal swipes switch workspaces (0: off)
 workspace_swipe_distance = 200
 workspace_swipe_invert = false
+swipe_distance = 120           # how far a swipe in [gesture_binds] goes before it acts
+
+[gesture_binds]                # see "Gestures and hot corners"
+"swipe:4:up" = "toggle_overview"   # the default; "none" takes it away
+"pinch:3:in" = "toggle_show_desktop"
+
+[hot_corners]                  # top_left, top_right, bottom_left, bottom_right; all off
+top_left = "toggle_overview"
 
 [environment]
 NIXOS_OZONE_WL = "1"
@@ -259,6 +270,44 @@ match = { app_id = "kitty" }
 border = { radius = { top_left = 15, top_right = 15, bottom_right = 4, bottom_left = 4 } }
 ```
 
+## Snap layouts
+
+Drag a window to the top edge and the picker comes out under the bar: each
+tile is a way to cut the screen, and a window dropped on a zone takes that
+place. A dashed frame shows where the window will land. `Esc`, or moving
+away, puts the picker back. The left and right edges give that half and the
+corners that quarter (`snapping.edges`). `Mod+S` (`snap_picker`) brings the
+same picker out for the focused window, with keys
+([keybinds.md](keybinds.md#snap-picker)). On a screen 21:9 or wider the
+layouts are cut for its shape. Other windows stay as they are; dragging a
+snapped window off gives it back the size it had.
+
+Drag an edge that snapped windows share and all of them follow
+(`snapping.resize_together`). It stops where one of them would get smaller
+than its app allows. `general.gaps` is the space between snapped windows, and
+to the screen's edges and the bar.
+
+## Gestures and hot corners
+
+`gesture_binds` gives touchpad gestures an action: `"swipe:<fingers>:<up|down|left|right>"`
+with 3 to 5 fingers, `"pinch:<fingers>:<in|out>"` with 2 to 5. Any action a
+key can have works, and `"none"` takes a default away. A gesture acts once,
+as soon as it has gone far enough. A finger count with a bind for that kind
+of gesture is hecate's; everything else goes to the app, so four-finger
+swipes reach apps again with `"swipe:4:up" = "none"`. Horizontal swipes with
+`workspace_swipe_fingers` keep switching workspaces.
+
+`hot_corners` runs an action when the pointer goes into a corner of the
+screen, once per visit. Nothing happens while a button is held, while an app
+holds the pointer, over a fullscreen window, in a corner where another
+screen goes on, or while a prompt or the region tool has the keyboard to
+itself.
+
+Neither gestures nor corners do anything while the session is locked. With
+keybinds off (`toggle_keybinds`) the app gets every gesture, the workspace
+swipe too, and corners do nothing. An app that asks for the shortcuts gets
+only the keys: gestures and corners go on, like mouse binds.
+
 ## Haiiro look
 
 With the bundled shell, `theming.compositor` (on by default) sets the
@@ -304,6 +353,54 @@ The Home Manager module sets `resume` to
 the file hecate-greetd writes when you log in, so the first blob frame of
 the session follows the login screen's last one. A missing file just starts
 the blobs afresh.
+
+## Accessibility
+
+Everything here is off by default, and no hidden key turns any of it on. It works on the lock
+screen too, except that the lock and password prompts let go of every modifier sticky keys hold. A
+slow key only counts in the window it was pressed in, and its bar names the key only if it types
+nothing.
+
+```toml
+[accessibility.zoom]
+enable = false
+level = 2.0                    # 1.5 to 8; the zoom's keys start from it
+follow = "pointer_and_typing"  # or "pointer". The view moves when the pointer nears its edge,
+                               # and goes to the text cursor and to a window that gets the focus
+
+[accessibility.color_filter]
+kind = "none"                  # "protanopia", "deuteranopia", "tritanopia" (move the colours that
+                               # look alike apart), "grey", "inverted"
+strength = 1.0                 # 0 to 1
+
+[accessibility.sticky_keys]
+enable = false                 # a modifier pressed and let go stays down for the next key;
+                               # pressed twice it stays until pressed again
+
+[accessibility.slow_keys]
+enable = false                 # a key counts once held for delay_ms (2000 at most)
+delay_ms = 300
+
+[accessibility.bounce_keys]
+enable = false                 # the same key again within delay_ms is dropped. Modifiers aren't
+delay_ms = 300                 # while sticky keys are on: twice is how one locks
+
+[accessibility.mouse_keys]
+enable = false                 # the number pad moves the pointer while Num Lock is off
+speed = "normal"               # "slow", "fast"
+```
+
+The zoom's keys (`toggle_zoom`, `zoom_in`, `zoom_out` and `zoom_to`, see
+[keybinds.md](keybinds.md#screen-zoom)) change what is on screen, not the file: a reload leaves
+them alone unless `zoom` itself changed. Screenshots and shared monitors show the whole screen in
+its true colours. A virtual output's stream shows the zoom and the filter, as its own screen does.
+
+With mouse keys, 1 to 9 around the 5 move the pointer, faster the longer they are held. `5`
+clicks and `+` double-clicks. `0` holds the button down for a drag and `.` lets it go. `/`, `*`
+and `-` pick the left, middle and right button.
+
+The pointer hides with `cursor.hide_after_ms` (unused for that long) and
+`cursor.hide_while_typing = true`, and shows again when it moves.
 
 ## Desktop widgets
 

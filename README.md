@@ -18,7 +18,7 @@ configurable width and per-corner radii.
 
 ## What's in it
 
-- **Stacking window management**: snapping, edge resistance, size presets,
+- **Stacking window management**: snap layouts, edge resistance, size presets,
   placement policies, window rules, margins and regions, workspaces per output
   or global, fixed or automatic.
 - **Borders and effects**: per-corner rounded borders with content clipping,
@@ -32,7 +32,7 @@ configurable width and per-corner radii.
   control, drm-syncobj, fifo and commit-timing, DRM leasing for VR headsets,
   `hecate msg gaming` and `hecate msg frames`.
 - **Input**: libinput settings per device, touch screens, touchpad gestures
-  (three-finger workspace swipes), drawing tablets, input methods.
+  (workspace swipes, binds for swipes and pinches), hot corners, drawing tablets, input methods.
 - **Tooling**: `hecate msg` IPC with JSON output, window identification
   (`pick`, `identify`, `rules`, `tree`), runtime overrides
   (`hecate msg set animations.enable false`), `hecate validate`, a JSON Schema

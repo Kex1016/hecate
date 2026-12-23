@@ -478,6 +478,7 @@ impl Hecate {
         self.mirrors.gamma.remove(&output.name());
         self.mirrors.dirty = true;
         self.output_state.remove(output);
+        self.zoom.output_removed(output);
         self.output_heads_dirty = true;
         self.queue_redraw_all();
     }
@@ -488,6 +489,7 @@ impl Hecate {
         self.gamma_control_state.output_removed(output);
         self.output_power_state.output_removed(output);
         self.screencopy_state.remove_output(output);
+        self.note_stranded_windows(output);
         self.wm.remove_output(output);
         if let Some(global) = self.output_state.get_mut(output).and_then(|s| s.global.take()) {
             // Disable first so clients stop binding, remove once they had time to notice.
