@@ -1096,18 +1096,41 @@ fn a_failed_grab_is_not_reported_as_held() {
     assert_eq!(h.turn(false, &[false]), Some(false));
 }
 
-/// A pad that goes lets go of its keys, so Settings › gamepad stops waiting for one.
+/// A pad that goes lets go of all it held, so Settings › gamepad stops waiting for a release, and
+/// the shell menu, which has forgotten the pad by then, doesn't take that for a tap.
 #[test]
-fn a_pad_that_goes_releases_its_keys() {
-    let ups = evdev::ups(3, &[0x130, 0x2c4].into());
-    let got: Vec<(u32, u16, bool)> = ups
-        .into_iter()
-        .map(|i| match i {
-            Input::Key { pad, code, pressed } => (pad, code, pressed),
-            i => panic!("{i:?}"),
+fn a_pad_that_goes_lets_go() {
+    let mut d = Decoder::new(BTreeMap::new(), 0.35);
+    for code in [0x13a, 0x13b, 0x138] {
+        d.decode(1, 1, code, 1); // View, Menu, LT
+    }
+    d.decode(1, 3, 0x10, -1); // the hat, left
+    let ups = evdev::ups(1, &[0x13a, 0x13b, 0x138].into(), &mut d);
+    let keys = ups
+        .iter()
+        .filter(|i| matches!(i, Input::Key { pressed: false, .. }));
+    assert_eq!(keys.count(), 3);
+    let released: Vec<PadEvent> = ups
+        .iter()
+        .filter_map(|i| match i {
+            Input::Event(e) => Some(*e),
+            _ => None,
         })
         .collect();
-    assert_eq!(got, [(3, 0x130, false), (3, 0x2c4, false)]);
+    assert_eq!(
+        released,
+        [Button::LT, Button::View, Button::Menu, Button::Left].map(|b| ev(b, false))
+    );
+    assert!(d.let_go(1).is_empty());
+
+    let mut s = sb();
+    let t = Instant::now();
+    s.feed(ev(Button::View, true), t);
+    s.feed(ev(Button::Menu, true), t);
+    s.forget(1);
+    for e in released {
+        assert!(s.feed(e, t).is_empty());
+    }
 }
 
 #[test]

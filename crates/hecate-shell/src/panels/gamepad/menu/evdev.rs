@@ -357,6 +357,26 @@ impl Decoder {
         }
     }
 
+    /// Lets go of everything down: the pad is gone.
+    pub fn let_go(&mut self, pad: u32) -> Vec<PadEvent> {
+        let keys = std::mem::take(&mut self.keys);
+        let mut down: BTreeSet<Button> = keys
+            .into_values()
+            .filter(|b| !b.is_direction() && !matches!(b, Button::LT | Button::RT))
+            .collect();
+        down.append(&mut self.dirs);
+        down.append(&mut self.triggers);
+        self.dpad.clear();
+        self.stick.clear();
+        down.into_iter()
+            .map(|button| PadEvent {
+                pad,
+                button,
+                pressed: false,
+            })
+            .collect()
+    }
+
     fn stick_dirs(&mut self) {
         // Press past the dead zone, let go a little inside it, so a stick resting on the edge
         // doesn't chatter.
@@ -615,15 +635,16 @@ impl Hold {
     }
 }
 
-/// The releases of the keys down on a pad that is going: whoever waits for one (Settings ›
-/// gamepad, after it learned a button) must not wait for ever.
-pub fn ups(pad: u32, down: &BTreeSet<u16>) -> Vec<Input> {
-    down.iter()
-        .map(|&code| Input::Key {
-            pad,
-            code,
-            pressed: false,
-        })
+/// The releases of what is down on a pad that is gone: whoever waits for one (Settings ›
+/// gamepad, while it learns a button or a chord) must not wait for ever. Sent after the
+/// [`Input::Pads`] without it, on which the shell menu forgets the pad: there they mean nothing.
+pub fn ups(pad: u32, down: &BTreeSet<u16>, decoder: &mut Decoder) -> Vec<Input> {
+    let keys = down.iter().map(|&code| Input::Key {
+        pad,
+        code,
+        pressed: false,
+    });
+    keys.chain(decoder.let_go(pad).into_iter().map(Input::Event))
         .collect()
 }
 
@@ -691,12 +712,11 @@ fn reader(tx: broadcast::Sender<Input>) {
             last_scan = Some(now);
             let nodes = pad_nodes();
             let before: Vec<u32> = open.iter().map(|o| o.node.id).collect();
-            open.retain(|o| {
+            let mut gone = Vec::new();
+            open.retain_mut(|o| {
                 let stays = nodes.iter().any(|n| n == &o.node);
                 if !stays {
-                    for up in ups(o.node.id, &o.down) {
-                        let _ = tx.send(up);
-                    }
+                    gone.extend(ups(o.node.id, &o.down, &mut o.decoder));
                 }
                 stays
             });
@@ -711,6 +731,9 @@ fn reader(tx: broadcast::Sender<Input>) {
             if before != after || first {
                 first = false;
                 let _ = tx.send(Input::Pads(open.iter().map(|o| o.node.clone()).collect()));
+            }
+            for up in gone {
+                let _ = tx.send(up);
             }
         }
         for o in &mut open {
@@ -841,14 +864,16 @@ fn reader(tx: broadcast::Sender<Input>) {
             }
         }
         if !gone.is_empty() {
+            let mut left = Vec::new();
             for i in gone.into_iter().rev() {
                 // Dropping the fd ends its grab (the node is gone anyway).
-                let o = open.remove(i);
-                for up in ups(o.node.id, &o.down) {
-                    let _ = tx.send(up);
-                }
+                let mut o = open.remove(i);
+                left.extend(ups(o.node.id, &o.down, &mut o.decoder));
             }
             let _ = tx.send(Input::Pads(open.iter().map(|o| o.node.clone()).collect()));
+            for up in left {
+                let _ = tx.send(up);
+            }
         }
     }
     // Every fd closes here, and with it every grab.
