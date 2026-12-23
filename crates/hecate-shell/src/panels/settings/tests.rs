@@ -1165,3 +1165,78 @@ fn a_held_d_is_one_d() {
         assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
     }
 }
+
+/// Mouse, keyboard and tablet rows whose value Nix sets after the page's own file.
+#[test]
+fn a_row_only_nix_can_change_takes_y_and_enter() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.hecate = hecate::Settings::new(dir.path().to_owned());
+    p.hecate.load();
+    let _ = p.set_open(true, &ctx);
+    p.is_hecate = true;
+    p.home = false;
+    p.page = "keyboard".into();
+    p.zone = Zone::Page;
+    p.hecate.nix = source::Nix::after("[keyboard]\nrepeat_rate = 40\n");
+    p.options.root = dir.path().to_owned();
+    let file = dir.path().join("etc/nixos/configuration.nix");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let row = items::walk(&p.columns())
+        .into_iter()
+        .find(|r| r.option.is_some())
+        .expect("a dashed row")
+        .clone();
+    p.cursor = row.id.clone();
+
+    // `page_key`, not `key`, which would look for a hecate and drop its pages
+    let on_page = |p: &mut Settings, key| {
+        let _ = p.page_key(key, keyboard::Modifiers::empty(), false, &ctx);
+    };
+    on_page(&mut p, Key::Character("y".into()));
+    assert_eq!(
+        p.options.words("extraConfigFiles", true),
+        "extraConfigFiles · copied"
+    );
+    // its control stays as it is
+    on_page(&mut p, Key::Named(Named::ArrowRight));
+    assert!(p.hecate.edits.is_empty());
+
+    // held, Enter opens one window; the toolkit's own repeats say `repeat: false`
+    let enter = Key::Named(Named::Enter);
+    let code = keyboard::key::Physical::Code(keyboard::key::Code::Enter);
+    for _ in 0..3 {
+        p.new_press(&enter, false, &code, false);
+        on_page(&mut p, enter.clone());
+    }
+    let open = vec!["hecate-scribe".to_owned(), file.to_string_lossy().into_owned()];
+    assert_eq!(
+        p.options.did,
+        [vec!["copy".to_owned(), "extraConfigFiles".to_owned()], open]
+    );
+
+    on_page(&mut p, Key::Named(Named::ArrowLeft));
+    assert_eq!(p.zone, Zone::Rail);
+}
+
+#[test]
+fn a_text_row_only_nix_can_change_is_not_typed_into() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.hecate = hecate::Settings::new(dir.path().to_owned());
+    p.hecate.load();
+    let _ = p.set_open(true, &ctx);
+    p.is_hecate = true;
+    p.home = false;
+    p.page = "keyboard".into();
+    p.zone = Zone::Page;
+    let _ = p.focus_row("keyboard:other", &ctx);
+    assert!(p.edit.is_some(), "a row of the page's own is");
+    p.edit = None;
+    p.hecate.nix = source::Nix::after("[keyboard]\noptions = \"altwin:swap_lalt_lwin\"\n");
+    let _ = p.focus_row("keyboard:other", &ctx);
+    assert_eq!(p.edit, None);
+}
