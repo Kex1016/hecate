@@ -251,11 +251,10 @@ pub fn parse_conf(name: &str, text: &str) -> Result<Imported, String> {
             ipv6: v6,
             ..Profile::default()
         },
-        secrets: Secrets {
-            wireguard_private_key: Some(private),
-            wireguard_preshared,
-            ..Secrets::default()
-        },
+        secrets: Secrets::with(|s| {
+            s.wireguard_private_key = Some(private);
+            s.wireguard_preshared = wireguard_preshared;
+        }),
         public_key,
     })
 }

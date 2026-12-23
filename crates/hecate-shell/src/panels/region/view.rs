@@ -10,7 +10,7 @@ use iced::widget::canvas::{self, Path, Stroke, stroke};
 use iced::widget::{Space, column, container, image, mouse_area, pin, row, stack};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
-use super::{Action, Kind, MODES, Message, Region, Shot, Target, Toast, description};
+use super::{Action, Kind, MODES, Message, PortalShot, Region, Shot, Target, Toast, description};
 use crate::core::panel::Ctx;
 use crate::panels::common;
 
@@ -156,7 +156,8 @@ fn tag<'a>(segs: Vec<(String, Ink)>) -> Element<'a, Message> {
 }
 
 /// The bar while an app's screenshot request holds the board: what it gets, no modes.
-fn portal_bar<'a>(r: &'a Region, app: &'a str) -> Element<'a, Message> {
+fn portal_bar<'a>(r: &'a Region, shot: &'a PortalShot) -> Element<'a, Message> {
+    let app = shot.app.as_str();
     let at = [Target::Region, Target::Screen, Target::Free]
         .iter()
         .position(|t| *t == r.target)
@@ -164,10 +165,14 @@ fn portal_bar<'a>(r: &'a Region, app: &'a str) -> Element<'a, Message> {
     let targets = segmented(["region", "screen", "free"], at, |i| {
         Message::Target([Target::Region, Target::Screen, Target::Free][i])
     });
-    Frame::new()
+    let mut frame = Frame::new()
         .label(format!("screenshot: {app} asks"))
         .gold()
-        .width(BAR_WIDTH)
+        .width(BAR_WIDTH);
+    if !shot.app_id.is_empty() {
+        frame = frame.push(text(Role::Caption, format!("app id {}", shot.app_id)).ink(Ink::InkMuted));
+    }
+    frame
         .push(
             row![
                 text(Role::Body, app).ink(Ink::Iris),
@@ -185,7 +190,7 @@ fn portal_bar<'a>(r: &'a Region, app: &'a str) -> Element<'a, Message> {
 
 fn mode_bar<'a>(r: &'a Region, ctx: &'a Ctx) -> Element<'a, Message> {
     if let Some(p) = &r.portal {
-        return portal_bar(r, &p.app);
+        return portal_bar(r, p);
     }
     let mode = r.action.mode();
     let mut buttons = row![].spacing(8.).align_y(Alignment::Center);

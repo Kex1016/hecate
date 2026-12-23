@@ -139,12 +139,13 @@ impl Portal {
 
     fn handle(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
+            Message::Yes if !self.arm.may_click() => Task::none(),
             Message::Yes => self.decide(Some(true), ctx),
             Message::No => self.decide(Some(false), ctx),
             Message::Cancel => self.decide(None, ctx),
             Message::Key(key, mods, captured, physical, repeat) => {
                 // every key goes through the arm, so keys held from before are known
-                let armed = self.active && self.arm.press(&physical, repeat);
+                let armed = self.arm.press(&physical, repeat) && self.active;
                 self.key(key, mods, captured, armed, ctx)
             }
             Message::KeyUp(physical) => {

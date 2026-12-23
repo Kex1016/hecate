@@ -152,6 +152,34 @@ impl<'a, M: 'a> Ui<'a, M> {
         }
         messages
     }
+
+    /// Events for what the widgets show over the others (an open list).
+    pub(crate) fn send_overlay(&mut self, events: &[Event]) -> Vec<M> {
+        let mut messages = vec![];
+        let mut overlay = self
+            .root
+            .as_widget_mut()
+            .overlay(
+                &mut self.tree,
+                Layout::new(&self.node),
+                &self.renderer,
+                &Rectangle::with_size(SIZE),
+                iced::Vector::ZERO,
+            )
+            .expect("nothing is open");
+        let node = overlay.as_overlay_mut().layout(&self.renderer, SIZE);
+        for event in events {
+            overlay.as_overlay_mut().update(
+                event,
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &self.renderer,
+                &mut self.clipboard,
+                &mut Shell::new(&mut messages),
+            );
+        }
+        messages
+    }
 }
 
 pub(crate) fn press(key: Key, text: Option<&str>) -> Event {

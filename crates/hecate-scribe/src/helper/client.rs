@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use zbus::blocking::{Connection, connection};
 
-use super::write::{Expect, FileId};
-use super::{BUS_NAME, INTERFACE, OBJECT_PATH};
+use super::write::{Expect, FileId, Seen};
+use super::{BUS_NAME, INTERFACE, OBJECT_PATH, WireSeen};
 
 /// How long a save may wait, password prompt included.
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -58,7 +58,7 @@ fn memfd(bytes: &[u8]) -> std::io::Result<OwnedFd> {
 }
 
 /// Saves `bytes` to `path` (absolute, through real folders) as root. Returns the new file.
-pub fn save_as_root(path: &str, bytes: &[u8], expect: Expect) -> Result<FileId, SaveError> {
+pub fn save_as_root(path: &str, bytes: &[u8], expect: Expect) -> Result<Seen, SaveError> {
     let fd =
         memfd(bytes).map_err(|e| SaveError::new("Failed", format!("could not hand over the text: {e}")))?;
     let conn = connection::Builder::system()
@@ -67,25 +67,29 @@ pub fn save_as_root(path: &str, bytes: &[u8], expect: Expect) -> Result<FileId, 
     call(&conn, path, fd, expect)
 }
 
-fn call(conn: &Connection, path: &str, fd: OwnedFd, expect: Expect) -> Result<FileId, SaveError> {
-    let (exists, dev, ino) = match expect {
-        Expect::New => (false, 0u64, 0u64),
-        Expect::Existing(id) => (true, id.dev, id.ino),
+fn call(conn: &Connection, path: &str, fd: OwnedFd, expect: Expect) -> Result<Seen, SaveError> {
+    let (exists, seen) = match expect {
+        Expect::New => (false, WireSeen::default()),
+        Expect::Existing(s) => (true, (s.id.dev, s.id.ino, s.size, s.mtime.0, s.mtime.1)),
     };
     let reply = conn.call_method(
         Some(BUS_NAME),
         OBJECT_PATH,
         Some(INTERFACE),
         "Save",
-        &(path, zbus::zvariant::Fd::from(&fd), exists, dev, ino),
+        &(path, zbus::zvariant::Fd::from(&fd), exists, seen),
     );
     match reply {
         Ok(m) => {
-            let (dev, ino): (u64, u64) = m
+            let (dev, ino, size, sec, nsec): WireSeen = m
                 .body()
                 .deserialize()
                 .map_err(|e| SaveError::new("Failed", format!("a strange reply: {e}")))?;
-            Ok(FileId { dev, ino })
+            Ok(Seen {
+                id: FileId { dev, ino },
+                size,
+                mtime: (sec, nsec),
+            })
         }
         Err(zbus::Error::MethodError(name, msg, _)) => {
             let n = name.as_str();
