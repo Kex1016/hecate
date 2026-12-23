@@ -539,6 +539,8 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 key,
                 modifiers,
                 text: typed,
+                physical_key,
+                repeat,
                 ..
             }) if state.focused => {
                 let select = modifiers.shift();
@@ -629,7 +631,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         if self.multiline() && self.editable() {
                             changed = edit::replace(&mut value, e, "\n", self.filter, self.max_len, true);
                         } else if let Some(m) = &self.on_submit {
-                            if crate::held::fresh(key) {
+                            if crate::held::fresh(physical_key, *repeat) {
                                 shell.publish(m.clone());
                             }
                         } else {
@@ -650,6 +652,8 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                                 changed = edit::replace(&mut value, e, "", self.filter, None, true);
                             }
                         }
+                        // held, it would paste a password twice, unseen
+                        "v" if self.secret && !crate::held::fresh(physical_key, *repeat) => {}
                         "v" if self.editable() => {
                             if let Some(pasted) = clipboard.read(Kind::Standard).map(Zeroizing::new) {
                                 changed = edit::replace(
@@ -671,7 +675,10 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                             && !modifiers.command()
                             && t.chars().any(|c| !c.is_control())
                         {
-                            changed = edit::replace(&mut value, e, t, self.filter, self.max_len, false);
+                            // nobody sees a password's letter double, so there only a new press types
+                            if !self.secret || crate::held::fresh(physical_key, *repeat) {
+                                changed = edit::replace(&mut value, e, t, self.filter, self.max_len, false);
+                            }
                             handled = true;
                         }
                     }

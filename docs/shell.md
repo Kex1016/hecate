@@ -125,8 +125,10 @@ Switch name in brackets where it differs from the panel's module.
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
 - **osd** (`osdVolume`): volume, mic, brightness and layout changes, bottom centre of the
   focused output.
-- **notify** (`notify`): notification popups top right. Critical and permission requests stay
-  until answered.
+- **notify** (`notify`): notification popups, top right unless `notifications.corner` says
+  otherwise. Critical and permission requests stay until answered. A popup whose app takes a
+  reply has a reply line (click it, or Mod+Y): it has the keyboard only while it is open, and
+  never while the screen is locked.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
   calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
   the clipboard service keeps; Enter copies the entry back, and pastes it too only with
@@ -184,7 +186,10 @@ Switch name in brackets where it differs from the panel's module.
   Settings › network (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections
   and their editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio
   services. The
-  "Network" and "Bluetooth" launcher entries open them. With the pad, every page walks with the
+  "Network" and "Bluetooth" launcher entries open them. Settings › sound (also the bar's volume and
+  the quick settings' mixer button) has the outputs and inputs with their volume, default, card
+  profile, speaker test and microphone level, the volume and output of every app, and the rules:
+  how far a volume key goes, louder than 100 %, the hearing protection. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
@@ -223,7 +228,7 @@ Switch name in brackets where it differs from the panel's module.
 - **greeter**: the login screen, `hecate-shell greeter` only. See below.
 - **altTab** (`altTab`): no surfaces. Alt+Tab is hecate's own switcher, next to the overview.
   The name only keeps the old binds quiet.
-- **mpris**, **brightness**: services that answer their old targets with no surfaces.
+- **mpris**, **brightness**, **audio**: services that answer their old targets with no surfaces.
 - **apple**: the `airpods`, `icloudDrive` and `cider` targets, with no surfaces.
 - **greeterSync**: runs `hecate-greetd sync --json` at start and 2 s after a change to what it
   reads (`illogical-impulse/config.json`, `~/.face`, hecate's `config.toml` and `shell.toml`),
@@ -243,9 +248,39 @@ Cider and its library, iCloud Photos, the calendars and their contacts through
 bridge's Python stays Python), `images` (thumbnails, region detection, text colour, in Rust with
 the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custom order),
 `greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
-check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below).
+check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below),
+`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
+
+What the audio service keeps itself, in `audio.json` in the state directory: the output each app
+was sent to, and the names of devices seen. When an output that apps were sent to comes back, it
+sends them there again (PipeWire leaves them on the output they moved to). The default is
+WirePlumber's to keep. The shell's own streams (meters, the speaker test, sounds) carry the
+property `hecate.shell`, and the service leaves them out of its lists.
+
+### Notifications
+
+`services/notifications` keeps the list, `rules.rs` decides. Settings › notifications writes the
+`notifications` section of the shell's config:
+
+- `popups`, `sound.enable`, `sound.name`: the rule for any app. `apps.<name in small letters>`
+  holds what differs for one: `popups`, `sound`, `soundName`, `lock`, `through` (comes through
+  do not disturb), `reply`, `muted` (until then in milliseconds, 0 for good). A muted app's
+  notifications still sit in the quick panel, without a popup, a sound or an unread mark.
+- `quiet.enable`, `quiet.from`, `quiet.to`, `quiet.days` (1 is Monday, the day it starts on): do
+  not disturb by the clock. The switch in the quick panel is the same do not disturb; turned by
+  hand it holds until the clock's next change. `through.urgent`, `through.alarms` and
+  `through.calls` say what comes through, `held` whether the rest waits in the quick panel
+  (`wait`) or pops up when the quiet ends (`after`).
+- `silentInFullscreen`, `silentWhileShared`: no popups over a window that fills the focused
+  screen, or while the screen is shared or recorded.
+- `lock.notifications`: `none`, `count`, `app` (who and how many, the default) or `all`. An app's
+  `lock` can show less than that, never more.
+
+A notification that only updates its progress never counts as unread again. Replies follow KDE's
+`inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
+asked and to no one else.
 
 ## Scripts
 

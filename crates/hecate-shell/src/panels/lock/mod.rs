@@ -30,9 +30,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use haiiro_iced::iced;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::key::{Named, Physical};
+use iced::keyboard::{Key, Modifiers};
 use iced::{Element, Subscription, Task};
 
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, LockEvent, Panel};
 use crate::core::surfaces::SurfaceKey;
 use crate::ipc::Checked;
@@ -40,7 +42,7 @@ use crate::panels::bar::fmt::{Now, qt_format};
 use crate::panels::common;
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
-use view::{KeyPress, LastKey};
+use view::KeyPress;
 
 /// Seconds after the last keystroke before the field clears (`passwordClearTimer`).
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10);
@@ -55,8 +57,10 @@ const RELOCK_MOST: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(KeyPress),
-    /// A key let go: what tells a held key from a new press ([`LastKey`]).
-    KeyUp(Key),
+    /// A key let go: what tells a held key from a new press ([`Held`]).
+    KeyUp(Physical),
+    /// The keyboard came to this surface or left it: the keys that were down are let go elsewhere.
+    KeyboardMoved,
     Modifiers(Modifiers),
     /// An event of password conversation `serial`.
     Auth(u64, auth::Event),
@@ -104,7 +108,7 @@ pub struct Lock {
     finger_backend: Option<Arc<dyn Backend>>,
     finger: Finger,
     ctrl: bool,
-    down: LastKey,
+    down: Held,
     clear_generation: u64,
     now: Now,
     /// When the lock came up, in minutes since the epoch.
@@ -143,7 +147,7 @@ impl Lock {
             finger_backend,
             finger: Finger::default(),
             ctrl: false,
-            down: LastKey::default(),
+            down: Held::until_released(),
             clear_generation: 0,
             now: Now::local(),
             locked_at: 0,
@@ -181,7 +185,7 @@ impl Lock {
         self.locked_at = minutes_now();
         self.finger.failures = 0;
         self.found_account(account());
-        self.down = LastKey::default();
+        self.down = Held::until_released();
         if let Some(dir) = self.flag.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -210,7 +214,7 @@ impl Lock {
 
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
-        if !self.down.press(&press) {
+        if !press.counts(&mut self.down) {
             return Task::none();
         }
         let effect = match press.key.as_ref() {
@@ -407,7 +411,16 @@ impl Lock {
                 percent: b.percentage.round() as i64,
                 low: b.state != upower::Charge::Charging && b.percentage <= cfg.battery.low as f64,
             });
-        let notes = self.notes.as_ref().filter(|_| cfg.lock.notifications != "none");
+        let notes = self
+            .notes
+            .as_ref()
+            .map(|n| {
+                n.on_lock(
+                    &notifications::rules::Rules::new(cfg),
+                    crate::panels::widgets::time::now_ms(),
+                )
+            })
+            .unwrap_or_default();
         let hint = if self.auth.busy() {
             "checking…".to_owned()
         } else {
@@ -458,19 +471,8 @@ impl Lock {
                 .map(|n| crate::panels::bar::layout_code(n))
                 .unwrap_or_default(),
             battery,
-            unread: notes.map_or(0, |n| n.unread),
-            recent: notes
-                .filter(|_| cfg.lock.notifications == "all")
-                .map(|n| {
-                    n.list
-                        .iter()
-                        .rev()
-                        .take(3)
-                        .rev()
-                        .map(|n| format!("{}: {}", n.app_name, n.summary))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            unread: notes.more,
+            recent: notes.lines,
             reduced_motion: common::reduced_motion(ctx),
             users: Vec::new(),
             sessions: Vec::new(),
@@ -745,11 +747,15 @@ impl Panel for Lock {
                 }
                 self.activate(ctx)
             }
-            // The greeter's chips; the lock has none.
+            Message::KeyboardMoved => {
+                self.down.clear();
+                Task::none()
+            }
             Message::KeyUp(key) => {
                 self.down.release(&key);
                 Task::none()
             }
+            // The greeter's chips; the lock has none.
             Message::PickUser(_) | Message::PickSession(_) => Task::none(),
         }
     }

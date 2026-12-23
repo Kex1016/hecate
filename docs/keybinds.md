@@ -101,6 +101,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Slash` / `Mod+Shift+Slash` | `shell:claudeAskToggle` / `claudeSessionsToggle` (Claude ask panel / sessions panel) |
 | `Mod+F1`                     | `shell:keysToggle` (the cheat sheet: every bind, searchable) |
 | `Mod+N`                      | `shell:sidebarRightToggle` (notifications, quick settings) |
+| `Mod+Y`                      | `shell:notificationReply` (the reply line of the popup under the pointer, else of the newest that takes one) |
 | `Mod+M`                      | `shell:mediaControlsToggle`             |
 | `Mod+J`                      | `shell:barToggle`                       |
 | `Ctrl+Alt+Delete`            | `shell:sessionToggle`                   |
@@ -121,6 +122,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Mod+Ctrl+R`                 | restart the shell (`systemctl --user restart hecate-shell`) |
 | `Mod+Shift+N` / `B` / `P` / `M` | media next / previous / play-pause / mute |
 | `Mod+Alt+M`                  | mic mute                                |
+| `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` | volume by the step in Settings › sound; `wpctl` does it when the shell doesn't answer |
 
 end-4's app launchers (`Mod+E`, `Mod+X`, `Mod+I`, ...)
 are left out of the shell profile; apps are personal.
