@@ -209,6 +209,7 @@ fn the_lock_lets_go_of_modifiers() {
     tap(&mut f, SHIFT);
     tap(&mut f, SHIFT);
     assert_eq!(stuck(&mut f), ("ctrl".into(), "shift".into()));
+    assert_eq!(f.hecate().ipc_accessibility().modifiers.locked, ["shift"]);
     typed(&mut f, id, &s);
     f.client(id).lock_session();
     f.double_roundtrip(id);
@@ -219,6 +220,12 @@ fn the_lock_lets_go_of_modifiers() {
     // They stick there as well, and not back on the desktop.
     tap(&mut f, SHIFT);
     assert_eq!(stuck(&mut f).0, "shift");
+    let told = f.hecate().ipc_accessibility().modifiers;
+    assert_eq!(
+        told,
+        Default::default(),
+        "a password's modifiers are nobody's business"
+    );
     f.client(id).unlock_session();
     f.double_roundtrip(id);
     assert_eq!(stuck(&mut f), ("".into(), "".into()));
