@@ -24,6 +24,7 @@
 
 pub mod captures;
 pub mod fmt;
+mod held;
 pub mod pad;
 pub mod resources;
 pub mod senses;
@@ -724,6 +725,7 @@ impl Bar {
             }
             right.push(self.segment(output, Seg::Media, kit::bar_playing(words)));
         }
+        right.extend(held::view(&ctx.compositor.accessibility.modifiers));
         let items = self.tray.pinned(&cfg.tray);
         if !items.is_empty() {
             let mut icons = self.icons.borrow_mut();

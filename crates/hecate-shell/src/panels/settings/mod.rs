@@ -917,10 +917,16 @@ impl Settings {
 
     /// What was done to a row of the slot on screen.
     fn use_slot_row(&mut self, key: &str, what: Use, ctx: &Ctx) -> Task<Message> {
-        match self.slot_page() {
-            Some(id) => self.slot_used(id, key, what, ctx).map(Message::Slot),
-            None => Task::none(),
+        let Some(id) = self.slot_page() else {
+            return Task::none();
+        };
+        let before = self.hecate.edits.clone();
+        let task = self.slot_used(id, key, what, ctx).map(Message::Slot);
+        if self.hecate.edits == before {
+            return task;
         }
+        // The page changed hecate's settings: hecate reads them, as after any other row.
+        Task::batch([task, self.schedule_reload()])
     }
 
     fn commit_text(&mut self, id: &str, text: &str, ctx: &Ctx) -> Task<Message> {

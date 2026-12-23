@@ -112,7 +112,7 @@ impl Hecate {
 
     /// Where a surface's top left corner is among the outputs, for a mapped window, a layer
     /// surface, or a popup or subsurface of one.
-    fn surface_origin(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
+    pub(crate) fn surface_origin(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
         let root = root_surface(surface);
         let mut offset = None;
         with_surface_tree_downward(

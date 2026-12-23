@@ -68,6 +68,17 @@ nearest stacking equivalent or dropped.
 | `XF86Audio*`                 | `wpctl` / `playerctl`          | labwc, end-4 |
 | `XF86MonBrightness*`         | `brightnessctl`                | labwc, end-4 |
 
+### Screen zoom
+
+These work on the lock and login screens too, and in a program that takes over the shortcuts.
+Without a plain `=` key on your layout, bind `zoom_in` to another one.
+
+| bind                         | action                         | origin |
+| ---------------------------- | ------------------------------ | ------ |
+| `Mod+Alt+8`                  | `toggle_zoom`                  | macOS, GNOME |
+| `Mod+Alt+Equal` / `Mod+Alt+WheelScrollUp` | `zoom_in`         | macOS, GNOME |
+| `Mod+Alt+Minus` / `Mod+Alt+WheelScrollDown` | `zoom_out`      | macOS, GNOME |
+
 ### Mouse
 
 | bind                         | context  | action      | origin |

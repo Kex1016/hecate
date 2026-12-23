@@ -403,11 +403,16 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         );
     }
     let control = control(s, &set, selected);
-    let r = Row::new()
-        .spacing(24.)
-        .align_y(Alignment::Center)
-        .push(left)
-        .push(control);
+    let mut r = Row::new().spacing(24.).align_y(Alignment::Center).push(left);
+    if set.keys.is_empty() {
+        r = r.push(control);
+    } else {
+        let mut keys = Row::new().spacing(12.).align_y(Alignment::Center);
+        for key in &set.keys {
+            keys = keys.push(haiiro_iced::keycap(key.clone()));
+        }
+        r = r.push(keys.push(control));
+    }
     let id = set.id.clone();
     let body_ = deco(r).width(Length::Fill).padding(8.).under(move |rd, b| {
         if selected {

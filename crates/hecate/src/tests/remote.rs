@@ -157,7 +157,7 @@ impl InputBackend for Fake {
     type SpecialEvent = UnusedEvent;
 }
 
-fn physical_key(f: &mut Fixture, key: u32, pressed: bool) {
+pub(super) fn physical_key(f: &mut Fixture, key: u32, pressed: bool) {
     let state = if pressed {
         KeyState::Pressed
     } else {
@@ -168,7 +168,7 @@ fn physical_key(f: &mut Fixture, key: u32, pressed: bool) {
     });
 }
 
-fn physical_motion(f: &mut Fixture, dx: f64, dy: f64) {
+pub(super) fn physical_motion(f: &mut Fixture, dx: f64, dy: f64) {
     f.hecate().process_input_event::<Fake>(InputEvent::PointerMotion {
         event: Motion(dx, dy),
     });

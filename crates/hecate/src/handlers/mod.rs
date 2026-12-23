@@ -62,8 +62,6 @@ use crate::config::DecorationMode;
 use crate::state::{ClientState, State};
 use crate::wm::WindowExt;
 
-smithay::delegate_dispatch2!(State);
-
 impl SeatHandler for State {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
