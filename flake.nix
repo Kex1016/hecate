@@ -126,6 +126,12 @@
           common = common pkgs;
         };
         hecate-wisp-helper-deps = hecate-wisp-helper.cargoArtifacts;
+        # The process that reads PDF files for Lectern (crates/hecate-lectern/helper).
+        hecate-lectern-helper = pkgs.callPackage ./nix/lectern-helper.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+        };
+        hecate-lectern-helper-deps = hecate-lectern-helper.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
@@ -208,6 +214,7 @@
           hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
+          hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # The session wiring: portal backends and the power daemon, by evaluation only.
           session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
@@ -270,6 +277,8 @@
           vm-session = import ./nix/tests/vm-session.nix { inherit self pkgs; };
           # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
+          # A password change from the settings also changes the login keyring's.
+          vm-passwd = import ./nix/tests/vm-passwd.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
           vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
           # programs.hecate.wisp: the privileged helper through D-Bus and polkit.
