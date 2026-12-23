@@ -3,8 +3,8 @@
 //!
 //! A opens, B goes up a folder, X selects, Y opens the actions (the context menu, every entry
 //! one press), Menu the places list (goto), View finds, LB/RB switch tabs, LT/RT page, the
-//! right stick scrolls the preview. Rename and find type on the kit's two-stick keyboard
-//! ([`haiiro_iced::pad::Keyboard`]).
+//! right stick scrolls the preview. Rename, find and the like are typed on the shell's on-screen
+//! keyboard (`ui::osk` opens it).
 //!
 //! The commands come from the shell's pad route (`haiiro_iced::pad::route`, portal plan J1);
 //! `ui::pad_route` runs them.

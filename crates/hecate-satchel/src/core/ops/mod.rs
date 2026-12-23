@@ -51,6 +51,8 @@ pub struct Progress {
     pub bytes_total: AtomicU64,
     pub files_done: AtomicU64,
     pub files_total: AtomicU64,
+    /// Bytes the destination has too few of for what was counted (0: it fits, or nobody knows).
+    pub short_of: AtomicU64,
     current: Mutex<PathBuf>,
 }
 

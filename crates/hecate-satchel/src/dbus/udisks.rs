@@ -348,9 +348,27 @@ fn op(conn: &Connection, op: Op) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// What tests asked udisks for: they never touch a real drive.
+#[cfg(test)]
+pub static ASKED: std::sync::Mutex<Vec<Op>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn only_noted(o: &Op) -> bool {
+    ASKED.lock().unwrap().push(o.clone());
+    true
+}
+
+#[cfg(not(test))]
+fn only_noted(_: &Op) -> bool {
+    false
+}
+
 /// Runs `o` on a worker: the result comes back as [`Event::Drives`] (the new list) and, for an
 /// open or unlock, [`Event::DriveOpened`].
 pub fn run(o: Op) {
+    if only_noted(&o) {
+        return;
+    }
     std::thread::Builder::new()
         .name("satchel-udisks".into())
         .spawn(move || {
