@@ -211,7 +211,10 @@ impl Note {
             summary: r.title.clone(),
             body: markup_safe(&r.body(now)),
             actions: vec![
-                ("snooze", format!("snooze {} min", cfg.reminder_snooze.clamp(1, 120))),
+                (
+                    "snooze",
+                    format!("snooze {} min", cfg.reminder_snooze.clamp(1, 120)),
+                ),
                 ("open", "open".into()),
                 ("dismiss", "dismiss".into()),
             ],
@@ -222,7 +225,11 @@ impl Note {
     fn alarm(r: &Ring, cfg: &Config) -> Note {
         Note {
             app: format!("alarm: {}", r.time()),
-            summary: if r.label.is_empty() { "alarm".into() } else { r.label.clone() },
+            summary: if r.label.is_empty() {
+                "alarm".into()
+            } else {
+                r.label.clone()
+            },
             body: String::new(),
             actions: vec![
                 ("snooze", format!("snooze {} min", cfg.alarm_snooze.clamp(1, 120))),
@@ -289,7 +296,16 @@ impl Note {
                 SERVER_PATH,
                 Some(SERVER),
                 "Notify",
-                &(&self.app, 0u32, "", &self.summary, &self.body, actions, hints, 0i32),
+                &(
+                    &self.app,
+                    0u32,
+                    "",
+                    &self.summary,
+                    &self.body,
+                    actions,
+                    hints,
+                    0i32,
+                ),
             )
             .await?
             .body()
@@ -317,7 +333,13 @@ async fn server_signals() -> BoxStream<'static, zbus::Message> {
 async fn close(id: u32) {
     if let Ok(conn) = bus::session().await {
         let _ = conn
-            .call_method(Some(SERVER), SERVER_PATH, Some(SERVER), "CloseNotification", &(id,))
+            .call_method(
+                Some(SERVER),
+                SERVER_PATH,
+                Some(SERVER),
+                "CloseNotification",
+                &(id,),
+            )
             .await;
     }
 }
@@ -326,7 +348,10 @@ async fn close(id: u32) {
 /// suspend is ahead of the one that doesn't.
 fn slept_total() -> Ms {
     let read = |clock| {
-        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         // SAFETY: writes the `timespec` we own.
         unsafe { libc::clock_gettime(clock, &mut t) };
         t.tv_sec as Ms * 1000 + t.tv_nsec as Ms / 1_000_000
@@ -374,7 +399,8 @@ impl Loop {
                     self.outbox.push((Note::reminder(r, now, cfg), 0, Instant::now()));
                 }
                 Out::Late(list) => {
-                    self.outbox.push((Note::late(&list, slept, now), 0, Instant::now()));
+                    self.outbox
+                        .push((Note::late(&list, slept, now), 0, Instant::now()));
                 }
             }
         }

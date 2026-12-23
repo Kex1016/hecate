@@ -250,7 +250,11 @@ impl Engine {
     /// The next moment anything is due, always after `now` (call it after [`Engine::step`]).
     pub fn next_wake(&self, now: Ms, events: Option<&[Event]>, cfg: &Config) -> Option<Ms> {
         let m = &self.memory;
-        let alarms = self.alarms.iter().filter(|a| a.on).filter_map(|a| a.next_after(now));
+        let alarms = self
+            .alarms
+            .iter()
+            .filter(|a| a.on)
+            .filter_map(|a| a.next_after(now));
         let snoozed = m.snoozed.iter().map(|s| s.at);
         let ringing = m.ringing.iter().map(|r| r.at + ring_for(cfg));
         let mut next = alarms.chain(snoozed).chain(ringing).filter(|t| *t > now).min();

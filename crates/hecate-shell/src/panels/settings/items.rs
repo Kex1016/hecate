@@ -862,7 +862,11 @@ impl Settings {
     fn reminder_rows(&self, col: &mut Column) {
         use schedule::reminders::{LEADS, Lead, time_of_day};
         col.push(Entry::Section("reminders".into()));
-        col.push(self.switch("reminders", "schedule.reminders", "A notice before an event starts."));
+        col.push(self.switch(
+            "reminders",
+            "schedule.reminders",
+            "A notice before an event starts.",
+        ));
         let all_day_at = self
             .get("schedule.allDayAt")
             .as_str()
@@ -908,12 +912,18 @@ impl Settings {
         const HOURS: [&str; 7] = ["07:00", "08:00", "09:00", "10:00", "12:00", "18:00", "20:00"];
         let (h, m) = time_of_day(&all_day_at);
         let at = format!("{h:02}:{m:02}");
-        let index = HOURS.iter().position(|t| *t >= at.as_str()).unwrap_or(HOURS.len() - 1);
+        let index = HOURS
+            .iter()
+            .position(|t| *t >= at.as_str())
+            .unwrap_or(HOURS.len() - 1);
         let mut s = self.choice_spin(
             "cfg:schedule.allDayAt".into(),
             "all-day events",
             "schedule.allDayAt",
-            HOURS.iter().map(|t| (format!("{t} on the day"), json!(t))).collect(),
+            HOURS
+                .iter()
+                .map(|t| (format!("{t} on the day"), json!(t)))
+                .collect(),
             (format!("{at} on the day"), index),
         );
         s.desc = "For calendars that remind “before”.".into();

@@ -21,7 +21,8 @@ pub struct WallClock(AsyncFd<OwnedFd>);
 impl WallClock {
     pub fn new() -> io::Result<WallClock> {
         // SAFETY: no pointers; the descriptor is checked and then owned by `OwnedFd`.
-        let fd = unsafe { libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC) };
+        let fd =
+            unsafe { libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -34,7 +35,10 @@ impl WallClock {
         // a zero `it_value` would disarm the timer instead of firing at once
         let at = at.max(1);
         let spec = libc::itimerspec {
-            it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
             it_value: libc::timespec {
                 tv_sec: (at / 1000) as libc::time_t,
                 tv_nsec: ((at % 1000) * 1_000_000) as _,

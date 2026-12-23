@@ -10,11 +10,11 @@
 //! or the QML shell keeps the bus name and this list stays empty. (Chips with a list open it
 //! on a right click or Shift+Enter, where the QML shell used a long press.)
 
+pub mod alarm;
 mod lists;
 pub mod pad;
 pub mod support;
 pub mod timer;
-pub mod alarm;
 pub mod todo;
 pub mod toggles;
 mod view;

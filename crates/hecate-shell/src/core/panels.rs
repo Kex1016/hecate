@@ -80,7 +80,10 @@ pub const PANELS: &[PanelName] = &[
         "privacy",
         "the microphone and camera watch, a service (not built yet)",
     ),
-    p("schedule", "calendar reminders and alarms: the scheduler and the ringing window"),
+    p(
+        "schedule",
+        "calendar reminders and alarms: the scheduler and the ringing window",
+    ),
     p(
         "health",
         "disk, drive, crash and sign-in notices, a service (not built yet)",

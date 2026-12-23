@@ -640,7 +640,11 @@ impl Bar {
         {
             let r = row![
                 haiiro_iced::pixel::glyph_in(haiiro_iced::Glyph::Bell, 1., Ink::Gold.color()),
-                text(Role::Body, alarm_words(*at, crate::panels::widgets::time::now_ms())).ink(Ink::Gold),
+                text(
+                    Role::Body,
+                    alarm_words(*at, crate::panels::widgets::time::now_ms())
+                )
+                .ink(Ink::Gold),
             ]
             .spacing(6)
             .align_y(iced::Alignment::Center);
@@ -825,8 +829,11 @@ impl Bar {
                         let what = if label.is_empty() { "alarm" } else { label.as_str() };
                         column![
                             text(Role::Body, what.to_owned()).truncate().width(Length::Fill),
-                            text(Role::Caption, format!("{}, {}", day_word(*at, now), in_words(now, *at)))
-                                .ink(Ink::InkMuted),
+                            text(
+                                Role::Caption,
+                                format!("{}, {}", day_word(*at, now), in_words(now, *at))
+                            )
+                            .ink(Ink::InkMuted),
                         ]
                         .into()
                     }

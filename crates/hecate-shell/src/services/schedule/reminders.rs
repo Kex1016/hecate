@@ -1,7 +1,7 @@
 //! Calendar reminders: when an event is due a notice, and what the notice says.
 
-use super::alarms::{day_word, in_words};
 use super::Config;
+use super::alarms::{day_word, in_words};
 use crate::panels::widgets::time::{DAY, Local, Ms};
 use crate::services::apple::calendars::Event;
 
@@ -40,7 +40,11 @@ impl Lead {
         match s.trim() {
             "none" => Some(Lead::None),
             "day" => Some(Lead::OnTheDay),
-            n => n.parse().ok().filter(|m| (0..=366 * 1440).contains(m)).map(Lead::Minutes),
+            n => n
+                .parse()
+                .ok()
+                .filter(|m| (0..=366 * 1440).contains(m))
+                .map(Lead::Minutes),
         }
     }
 
@@ -192,10 +196,7 @@ pub fn dues(e: &Event, start: Ms, cfg: &Config) -> Vec<Ms> {
 
 /// Text from outside, on one line and no longer than `max` characters.
 pub fn clean(s: &str, max: usize) -> String {
-    let line: String = s
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let line: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
         line

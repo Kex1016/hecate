@@ -470,11 +470,13 @@ fn tabs<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
         hr(),
         head,
         container(content)
-            .height(if q.tab == super::Tab::Timer && q.timer_mode == super::ALARM_MODE {
-                super::alarm::BODY
-            } else {
-                TAB_BODY
-            })
+            .height(
+                if q.tab == super::Tab::Timer && q.timer_mode == super::ALARM_MODE {
+                    super::alarm::BODY
+                } else {
+                    TAB_BODY
+                }
+            )
             .width(Length::Fill)
     ]
     .spacing(8)

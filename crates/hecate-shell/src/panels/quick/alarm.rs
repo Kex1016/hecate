@@ -213,7 +213,12 @@ impl Alarms {
                     clean(&m.label, ROW_LABEL)
                 };
                 missed = missed.push(
-                    caption(format!("missed {} {what}, {}", l.hhmm(false), day_word(m.at, now))).ink(Ink::Love),
+                    caption(format!(
+                        "missed {} {what}, {}",
+                        l.hhmm(false),
+                        day_word(m.at, now)
+                    ))
+                    .ink(Ink::Love),
                 );
             }
             top = top.push(
@@ -281,7 +286,9 @@ impl Alarms {
         press(
             row![
                 text(Role::Body, a.time()).ink(ink),
-                text(Role::Body, clean(&a.label, ROW_LABEL)).ink(ink).width(Length::Fill),
+                text(Role::Body, clean(&a.label, ROW_LABEL))
+                    .ink(ink)
+                    .width(Length::Fill),
                 caption(days).ink(Ink::InkMuted),
                 switch,
             ]

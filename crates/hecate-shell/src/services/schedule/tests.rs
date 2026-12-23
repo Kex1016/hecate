@@ -235,7 +235,10 @@ fn watching(since: Ms) -> Engine {
 fn a_reminder_comes_the_lead_time_before_and_once() {
     let events = [event("stand-up", at(0, 8, 30), 15)];
     let mut e = watching(at(0, 7, 0));
-    assert_eq!(e.next_wake(at(0, 7, 0), Some(&events), &cfg()), Some(at(0, 8, 20)));
+    assert_eq!(
+        e.next_wake(at(0, 7, 0), Some(&events), &cfg()),
+        Some(at(0, 8, 20))
+    );
     assert_eq!(step(&mut e, at(0, 8, 19), &events, &cfg()), []);
     let out = step(&mut e, at(0, 8, 20), &events, &cfg());
     assert_eq!(reminded(&out), ["stand-up"]);
@@ -248,7 +251,10 @@ fn each_calendar_has_its_own_lead_and_none_leaves_the_events_alarms() {
     let mut cfg = cfg();
     cfg.calendar_leads.insert("icloud: work".into(), "none".into());
     let mut ev = event("review", at(0, 14, 0), 60);
-    assert_eq!(watching(0).next_wake(at(0, 7, 0), Some(&[ev.clone()]), &cfg), None);
+    assert_eq!(
+        watching(0).next_wake(at(0, 7, 0), Some(&[ev.clone()]), &cfg),
+        None
+    );
     ev.alarms = vec![60, 5];
     let events = [ev];
     let mut e = watching(at(0, 7, 0));
@@ -266,10 +272,16 @@ fn all_day_events_remind_at_their_hour() {
     assert_eq!(e.next_wake(at(0, 7, 0), Some(&events), &cfg()), Some(at(1, 9, 0)));
     let mut later = cfg();
     later.all_day_at = "18:30".into();
-    assert_eq!(e.next_wake(at(0, 7, 0), Some(&events), &later), Some(at(1, 18, 30)));
+    assert_eq!(
+        e.next_wake(at(0, 7, 0), Some(&events), &later),
+        Some(at(1, 18, 30))
+    );
     // still worth saying in the afternoon of the day itself
     let mut e = watching(at(0, 7, 0));
-    assert_eq!(reminded(&step(&mut e, at(1, 15, 0), &events, &cfg())), ["birthday"]);
+    assert_eq!(
+        reminded(&step(&mut e, at(1, 15, 0), &events, &cfg())),
+        ["birthday"]
+    );
 }
 
 #[test]
@@ -281,13 +293,19 @@ fn an_event_added_inside_its_lead_time_is_reminded_of_at_once() {
 
 #[test]
 fn events_that_ran_while_asleep_are_listed_and_older_ones_are_left_alone() {
-    let events = [event("long ago", at(-3, 10, 0), 30), event("stand-up", at(1, 8, 30), 15)];
+    let events = [
+        event("long ago", at(-3, 10, 0), 30),
+        event("stand-up", at(1, 8, 30), 15),
+    ];
     let mut e = watching(at(0, 23, 10));
     let out = step(&mut e, at(1, 9, 42), &events, &cfg());
     assert_eq!(reminded(&out), [""; 0]);
     let l = late(&out);
     assert_eq!(l.len(), 1);
-    assert_eq!((l[0].what.as_str(), l[0].at, l[0].from.as_str()), ("stand-up", at(1, 8, 30), "work"));
+    assert_eq!(
+        (l[0].what.as_str(), l[0].at, l[0].from.as_str()),
+        ("stand-up", at(1, 8, 30), "work")
+    );
     assert_eq!(step(&mut e, at(1, 9, 43), &events, &cfg()), []);
 }
 
@@ -326,16 +344,30 @@ fn a_snoozed_reminder_comes_back() {
         panic!("no reminder");
     };
     e.snooze_reminder(r, at(0, 8, 21), &cfg());
-    assert_eq!(e.next_wake(at(0, 8, 21), Some(&events), &cfg()), Some(at(0, 8, 26)));
-    assert_eq!(reminded(&step(&mut e, at(0, 8, 26), &events, &cfg())), ["stand-up"]);
+    assert_eq!(
+        e.next_wake(at(0, 8, 21), Some(&events), &cfg()),
+        Some(at(0, 8, 26))
+    );
+    assert_eq!(
+        reminded(&step(&mut e, at(0, 8, 26), &events, &cfg())),
+        ["stand-up"]
+    );
 }
 
 #[test]
 fn a_moved_event_is_reminded_of_again() {
     let mut e = watching(at(0, 7, 0));
-    step(&mut e, at(0, 8, 20), &[event("stand-up", at(0, 8, 30), 15)], &cfg());
+    step(
+        &mut e,
+        at(0, 8, 20),
+        &[event("stand-up", at(0, 8, 30), 15)],
+        &cfg(),
+    );
     let moved = [event("stand-up", at(0, 11, 0), 15)];
-    assert_eq!(reminded(&step(&mut e, at(0, 10, 50), &moved, &cfg())), ["stand-up"]);
+    assert_eq!(
+        reminded(&step(&mut e, at(0, 10, 50), &moved, &cfg())),
+        ["stand-up"]
+    );
 }
 
 #[test]
@@ -353,7 +385,10 @@ fn a_reminder_reads_like_the_board() {
     let mut ev = event("stand-up", at(0, 8, 30), 15);
     ev.location = "meet.example/standup".into();
     let r = Reminder::of(&ev, at(0, 8, 30), at(0, 8, 20));
-    assert_eq!(r.body(at(0, 8, 20)), "in 10 min, 08:30 to 08:45 · meet.example/standup");
+    assert_eq!(
+        r.body(at(0, 8, 20)),
+        "in 10 min, 08:30 to 08:45 · meet.example/standup"
+    );
     assert_eq!(r.body(at(0, 8, 30)), "now, 08:30 to 08:45 · meet.example/standup");
     let r = Reminder::of(&all_day("holiday", 1), at(1, 0, 0), at(1, 9, 0));
     assert_eq!(r.body(at(0, 12, 0)), "tomorrow, all day");
@@ -363,7 +398,10 @@ fn a_reminder_reads_like_the_board() {
 fn calendar_text_is_one_line_short_and_not_markup() {
     assert_eq!(clean("a\nb\u{1b}[31m\tc", 80), "a b [31m c");
     assert_eq!(clean(&"x".repeat(500), 20).chars().count(), 20);
-    assert_eq!(markup_safe("<a href=\"x\">&</a>"), "&lt;a href=\"x\"&gt;&amp;&lt;/a&gt;");
+    assert_eq!(
+        markup_safe("<a href=\"x\">&</a>"),
+        "&lt;a href=\"x\"&gt;&amp;&lt;/a&gt;"
+    );
 }
 
 #[test]
@@ -405,7 +443,10 @@ fn a_file_that_cannot_be_read_is_kept_aside() {
     let path = dir.join("alarms.json");
     std::fs::write(&path, "[{ half").unwrap();
     assert_eq!(load::<Vec<Alarm>>(&path), []);
-    assert_eq!(std::fs::read_to_string(dir.join("alarms.json.unreadable")).unwrap(), "[{ half");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("alarms.json.unreadable")).unwrap(),
+        "[{ half"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -472,6 +513,9 @@ async fn the_service_rings_what_is_due_and_keeps_it() {
     assert!(memory.ringing.is_empty());
     assert!(memory.rang.contains_key(&1));
     drop(commands);
-    tokio::time::timeout(Duration::from_secs(20), task).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(20), task)
+        .await
+        .unwrap()
+        .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }

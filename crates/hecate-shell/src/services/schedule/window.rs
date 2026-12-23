@@ -16,7 +16,9 @@ use iced::{Element, Length, Subscription, Task};
 use super::engine::Ring;
 use super::{Command, Config, Schedule, State, face};
 use crate::core::panel::{Ctx, Event, Panel};
-use crate::core::surfaces::{Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
+use crate::core::surfaces::{
+    Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
+};
 use crate::panels::pad as pp;
 use crate::panels::widgets::time::{Ms, now_ms};
 use crate::services::{self, Handle};
@@ -42,11 +44,18 @@ pub fn ringing_window<'a, M: Clone + 'a>(
     } else {
         format!("ringing for {} min", seconds / 60)
     };
-    let mut under = format!("{ringing} · it stops by itself after {} min", cfg.ring_minutes.clamp(1, 60));
+    let mut under = format!(
+        "{ringing} · it stops by itself after {} min",
+        cfg.ring_minutes.clamp(1, 60)
+    );
     if more > 0 {
         under = format!("{ringing} · {more} more after this");
     }
-    let name = if ring.label.is_empty() { "alarm".to_owned() } else { ring.label.clone() };
+    let name = if ring.label.is_empty() {
+        "alarm".to_owned()
+    } else {
+        ring.label.clone()
+    };
     let head = row![
         glyph_in(Glyph::Bell, 4.0, Ink::Gold.color()),
         column![
@@ -100,7 +109,8 @@ impl Target {
     }
 
     fn look_for_fullscreen(&mut self, ctx: &Ctx) {
-        let on = crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
+        let on =
+            crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
         if on != self.fullscreen {
             self.fullscreen = on;
             self.send(Command::Fullscreen(on));
@@ -198,6 +208,9 @@ impl Panel for Target {
         if self.state.loud().next().is_none() {
             return state;
         }
-        Subscription::batch([state, iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)])
+        Subscription::batch([
+            state,
+            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+        ])
     }
 }
