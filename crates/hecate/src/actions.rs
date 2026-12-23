@@ -260,7 +260,7 @@ impl State {
                     return;
                 };
                 if let Some(id) = self.hecate.wm.resolve_workspace(&output, &r) {
-                    self.hecate.wm.move_window_to_workspace(&w, id);
+                    self.send_to_workspace(&w, id);
                     self.focus_topmost();
                     self.hecate.queue_redraw_all();
                 }
@@ -284,8 +284,7 @@ impl State {
                     .unwrap_or_default();
                 let target = self.hecate.wm.active_workspace_id(&to);
                 for w in windows {
-                    self.hecate.wm.move_window_to_workspace(&w, target);
-                    self.refit_window(&w, &to);
+                    self.send_to_workspace(&w, target);
                 }
                 self.hecate.wm.focused_output = Some(to);
                 self.focus_topmost();
@@ -325,7 +324,7 @@ impl State {
                     let target_ws = self.hecate.wm.active_workspace_id(&to);
                     if self.hecate.wm.scope == crate::config::WorkspaceScope::PerOutput {
                         // Takes it to the same spot on that output as well.
-                        self.hecate.wm.move_window_to_workspace(&w, target_ws);
+                        self.send_to_workspace(&w, target_ws);
                     } else {
                         self.hecate.wm.translate_between_outputs(&w, &from, &to);
                     }
