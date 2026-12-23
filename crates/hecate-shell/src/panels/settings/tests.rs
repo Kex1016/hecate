@@ -543,6 +543,10 @@ impl Slot for Probe {
         self.log.push("shown".into());
         Task::none()
     }
+
+    fn hidden(&mut self, _settings: &mut Settings, _ctx: &Ctx) {
+        self.log.push("hidden".into());
+    }
 }
 
 /// A panel on the probe's page, as the rail would leave it.
@@ -588,6 +592,35 @@ fn a_slot_pages_rows_reach_it() {
         ]
     );
     assert!(!p.slots.probe.on, "the state the page kept is still there");
+}
+
+/// Something done to a panel that takes it off the page it is on.
+type Leave = fn(&mut Settings, &Ctx);
+
+#[test]
+fn a_slot_page_hears_once_when_it_leaves_the_screen() {
+    let ctx = ctx();
+    let leave: [(&str, Leave); 4] = [
+        ("home", |p, ctx| {
+            let _ = p.update(Message::Go(true), ctx);
+        }),
+        ("another page", |p, ctx| {
+            let _ = p.update(Message::Select("bar".into()), ctx);
+        }),
+        ("search", |p, ctx| press(p, Key::Character("b".into()), ctx)),
+        ("closed", |p, ctx| {
+            let _ = p.shortcut("settingsToggle", true, ctx);
+        }),
+    ];
+    for (how, leave) in leave {
+        let mut p = on_probe(&ctx);
+        let _ = p.update(Message::Slot(SlotMsg::Probe(ProbeMsg::Tick)), &ctx);
+        assert!(!p.slots.probe.log.contains(&"hidden".to_owned()), "{how}");
+        leave(&mut p, &ctx);
+        let _ = p.update(Message::Slot(SlotMsg::Probe(ProbeMsg::Tick)), &ctx);
+        let times = p.slots.probe.log.iter().filter(|l| *l == "hidden").count();
+        assert_eq!(times, 1, "{how}");
+    }
 }
 
 #[test]
@@ -640,6 +673,165 @@ fn page_ids_are_unique_and_the_rail_hides_hecate_off_hecate() {
             .all(|p| p.group != model::Group::Hecate)
     );
     assert!(model::pages(true).len() > model::pages(false).len());
+}
+
+fn group_lines(lines: &[model::Line]) -> Vec<(&'static str, bool, usize)> {
+    lines
+        .iter()
+        .filter_map(|l| match l {
+            model::Line::Group {
+                name, open, pages, ..
+            } => Some((*name, *open, *pages)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn page_lines(lines: &[model::Line]) -> Vec<&'static str> {
+    lines
+        .iter()
+        .filter_map(|l| match l {
+            model::Line::Page { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_page_has_one_place_in_the_rail() {
+    let placed: Vec<&str> = model::RAIL.iter().flat_map(|(_, p)| p.iter().copied()).collect();
+    for page in model::PAGES {
+        let times = placed.iter().filter(|id| **id == page.id).count();
+        let expected = usize::from(page.group != model::Group::End);
+        assert_eq!(times, expected, "{}", page.id);
+    }
+    for id in &placed {
+        assert!(model::PAGES.iter().any(|p| p.id == *id), "{id}");
+    }
+}
+
+#[test]
+fn only_the_group_of_the_current_page_is_open() {
+    let lines = model::rail(true, "bar");
+    let groups = group_lines(&lines);
+    let names: Vec<&str> = groups.iter().map(|g| g.0).collect();
+    assert_eq!(names, ["shell", "system", "input", "hecate"]);
+    for (name, open, _) in &groups {
+        assert_eq!(*open, *name == "shell", "{name}");
+    }
+    let shown = page_lines(&lines);
+    assert!(shown.contains(&"general"));
+    assert!(!shown.contains(&"wi-fi") && !shown.contains(&"windows"));
+    assert_eq!(shown.last(), Some(&"about"));
+}
+
+#[test]
+fn a_closed_group_counts_the_lines_it_opens_into() {
+    for (name, ids) in model::RAIL {
+        let Some(first) = ids.iter().find(|id| model::page_by_id(id).is_some()) else {
+            continue;
+        };
+        let open = model::rail(true, first);
+        let closed = model::rail(true, "about");
+        let counted = group_lines(&closed).into_iter().find(|g| g.0 == name).unwrap().2;
+        let entries = open
+            .iter()
+            .filter(|l| matches!(l, model::Line::Page { depth: 1, .. } | model::Line::Fold { .. }))
+            .count();
+        assert_eq!(counted, entries, "{name}");
+    }
+}
+
+#[test]
+fn every_page_can_be_reached_in_the_rail() {
+    for hecate in [true, false] {
+        for page in model::pages(hecate) {
+            let lines = model::rail(hecate, page.id);
+            assert!(page_lines(&lines).contains(&page.id), "{}", page.id);
+        }
+    }
+}
+
+#[test]
+fn network_folds_into_one_line_until_you_are_in_it() {
+    let closed = model::rail(true, "bluetooth");
+    assert!(closed.iter().any(|l| matches!(
+        l,
+        model::Line::Fold {
+            name: "network",
+            open: false,
+            first: "wi-fi"
+        }
+    )));
+    assert!(!page_lines(&closed).contains(&"vpn"));
+    let open = model::rail(true, "vpn");
+    assert!(open.iter().any(|l| matches!(
+        l,
+        model::Line::Fold {
+            name: "network",
+            open: true,
+            ..
+        }
+    )));
+    for id in ["wi-fi", "ethernet", "vpn", "saved"] {
+        assert!(open.contains(&model::Line::Page { id, depth: 2 }), "{id}");
+    }
+}
+
+#[test]
+fn a_group_never_holds_one_page_or_none() {
+    for hecate in [true, false] {
+        let groups = group_lines(&model::rail(hecate, "general"));
+        assert!(groups.iter().all(|g| g.2 > 1), "{groups:?}");
+    }
+    // off hecate the gamepad is all there is of input: it stands where its group would
+    let lines = model::rail(false, "general");
+    assert!(lines.contains(&model::Line::Page {
+        id: "gamepad",
+        depth: 0
+    }));
+    assert!(group_lines(&lines).iter().all(|g| g.0 != "hecate"));
+}
+
+#[test]
+fn the_arrows_step_through_the_pages_in_the_rails_order() {
+    let order: Vec<&str> = model::RAIL.iter().flat_map(|(_, p)| p.iter().copied()).collect();
+    let visible: Vec<&str> = model::pages(true).iter().map(|p| p.id).collect();
+    let mut expected: Vec<&str> = order
+        .into_iter()
+        .filter(|id| model::page_by_id(id).is_some())
+        .collect();
+    expected.push("about");
+    assert_eq!(visible, expected);
+}
+
+#[test]
+fn moved_pages_still_open_by_name_and_search() {
+    let ctx = ctx();
+    for (id, group) in [
+        ("displays", "system"),
+        ("mouse", "input"),
+        ("gamepad", "input"),
+        ("shortcuts", "input"),
+    ] {
+        let mut p = Settings::new(ctx.config.clone());
+        let _ = p.open_page(id, &ctx);
+        p.is_hecate = true;
+        assert_eq!(p.current_page().id, id);
+        let open: Vec<&str> = group_lines(&model::rail(true, id))
+            .into_iter()
+            .filter(|g| g.1)
+            .map(|g| g.0)
+            .collect();
+        assert_eq!(open, [group], "{id}");
+        assert!(search::search(id, true, 40).iter().any(|h| h.page == id), "{id}");
+    }
+    // the rail's own words find the page too
+    assert!(
+        search::search("mouse and touchpad", true, 40)
+            .iter()
+            .any(|h| h.page == "mouse")
+    );
 }
 
 #[test]
@@ -868,8 +1060,6 @@ fn the_rail_meta_of_ley_pages_comes_from_ley() {
     let p = Settings::new(Arc::new(Config::default()));
     let bt = model::page_by_id("bluetooth").unwrap();
     assert_eq!(p.meta(bt), p.ley.meta("bluetooth"));
-    assert!(model::is_network(model::page_by_id("vpn").unwrap()));
-    assert!(!model::is_network(bt));
 }
 
 #[test]

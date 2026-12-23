@@ -523,6 +523,40 @@ fn the_event_stream_says_when_the_session_locks_and_unlocks() {
     assert_eq!(after, Some(false), "unlocked");
 }
 
+/// The shell sleeps the computer on `LockChanged`, so it means what `locked` means to the lock
+/// client: the desktop is off every screen.
+#[test]
+fn the_event_stream_says_locked_only_once_the_desktop_is_hidden() {
+    let mut f = Fixture::new();
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    f.hecate()
+        .virtual_output_add("screen", 1280, 720, 60_000)
+        .unwrap();
+    let app = f.add_client();
+    f.map_window(app, (400, 300), RED, Some("app"));
+    let mut events = KeyStream::open_request(&mut f, "lock-shown", "event_stream");
+    assert_eq!(next_lock_changed(&mut f, &mut events), Some(false));
+
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    assert!(f.hecate().hecate.wm.is_locked());
+    assert!(!f.client(locker).state.session_locked);
+    assert_eq!(
+        next_lock_changed(&mut f, &mut events),
+        None,
+        "the desktop is still on the screen"
+    );
+
+    for _ in 0..2 {
+        f.hecate().virtual_output_tick("screen", 1);
+        f.double_roundtrip(locker);
+    }
+    assert!(f.client(locker).state.session_locked);
+    assert_eq!(next_lock_changed(&mut f, &mut events), Some(true));
+}
+
 /// The next `CaptureSessionsChanged` on an event stream: how many sessions it lists.
 fn next_captures(f: &mut Fixture, events: &mut KeyStream) -> Option<usize> {
     while let Some(e) = events.next(f) {

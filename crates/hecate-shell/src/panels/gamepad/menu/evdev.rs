@@ -10,6 +10,10 @@
 //! - a pad unplugged takes its node (and that grab) with it;
 //! - the kernel drops every grab of a process that exits or crashes.
 //!
+//! `EVIOCGRAB` covers a pad's `eventN` and `jsN` nodes only. A game that reads the pad's
+//! `hidrawN` node itself (SDL's HIDAPI drivers do, for PlayStation and Switch pads) still sees
+//! every press; the menu looks for those and says so ([`super::hid_readers`]).
+//!
 //! A pad node is one with `BTN_GAMEPAD` and absolute axes (sysfs `capabilities`), as G1's
 //! owner check counts them; a virtual node (`/devices/virtual/`) only when it is Steam's
 //! (vendor 28de), so the game reading Steam's virtual pad is cut off too.
@@ -18,13 +22,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
 use super::button::{Button, PadEvent};
-use super::mapping::{self, Map};
+use super::mapping::{self, Hw, Map};
 use crate::config::schema::GamepadController;
 
 /// How long a grab lasts after the last pad input the menu saw.
@@ -87,7 +92,8 @@ pub enum Input {
         code: u16,
         pressed: bool,
     },
-    /// Whether the shell holds the pads now.
+    /// `true` once the shell holds every pad (never when one could not be taken: see
+    /// [`leaking`]), `false` when it gave them back.
     Grabbed(bool),
 }
 
@@ -212,6 +218,9 @@ pub struct Decoder {
     pub deadzone: f32,
     /// The pad's own map (`gamepad.controllers` and the built-ins).
     pub map: Map,
+    /// The keys down, with the button each was when pressed: a map that changes meanwhile must
+    /// not turn a release into another button's.
+    keys: BTreeMap<u16, Button>,
     dpad: BTreeSet<Button>,
     stick: BTreeSet<Button>,
     /// The directions as last sent (D-pad and stick together).
@@ -259,6 +268,13 @@ impl Decoder {
         }
     }
 
+    /// Take the node's current map. The D-pad is a hat when the device says so, whether gilrs
+    /// has seen the pad yet or not.
+    fn remap(&mut self, node: &Node) {
+        self.map = map_of(node);
+        self.map.hw.hat |= self.ranges.contains_key(&ABS_HAT0X);
+    }
+
     fn range(&self, code: u16) -> Range {
         self.ranges.get(&code).copied().unwrap_or(match code {
             ABS_HAT0X | ABS_HAT0Y => Range { min: -1, max: 1 },
@@ -275,11 +291,15 @@ impl Decoder {
         let ev = |button, pressed| PadEvent { pad, button, pressed };
         match kind {
             EV_KEY => {
-                let Some(b) = self.map.key(code, key_button) else {
-                    return vec![];
-                };
                 if value == 2 {
                     return vec![]; // autorepeat
+                }
+                let was = (value == 0).then(|| self.keys.remove(&code)).flatten();
+                let Some(b) = was.or_else(|| self.map.key(code, key_button)) else {
+                    return vec![];
+                };
+                if value != 0 {
+                    self.keys.insert(code, b);
                 }
                 if b.is_direction() {
                     if value != 0 {
@@ -336,6 +356,26 @@ impl Decoder {
             }
             _ => vec![],
         }
+    }
+
+    /// Lets go of everything down: the pad is gone.
+    pub fn let_go(&mut self, pad: u32) -> Vec<PadEvent> {
+        let keys = std::mem::take(&mut self.keys);
+        let mut down: BTreeSet<Button> = keys
+            .into_values()
+            .filter(|b| !b.is_direction() && !matches!(b, Button::LT | Button::RT))
+            .collect();
+        down.append(&mut self.dirs);
+        down.append(&mut self.triggers);
+        self.dpad.clear();
+        self.stick.clear();
+        down.into_iter()
+            .map(|button| PadEvent {
+                pad,
+                button,
+                pressed: false,
+            })
+            .collect()
     }
 
     fn stick_dirs(&mut self) {
@@ -411,6 +451,10 @@ struct Control {
     deadzone: f32,
     /// `gamepad.controllers`, and how often it changed (the reader re-maps its pads then).
     controllers: BTreeMap<String, GamepadController>,
+    /// The grab was asked for, but not every pad could be taken: the game still sees one.
+    leaking: bool,
+    /// What gilrs knows about the pads, by vendor and product.
+    hardware: BTreeMap<(u16, u16), Hw>,
     generation: u64,
 }
 
@@ -421,6 +465,8 @@ fn control() -> &'static Mutex<Control> {
             grab_until: None,
             deadzone: 0.35,
             controllers: BTreeMap::new(),
+            leaking: false,
+            hardware: BTreeMap::new(),
             generation: 0,
         })
     })
@@ -472,14 +518,28 @@ pub fn set_controllers(controllers: &BTreeMap<String, GamepadController>) {
     }
 }
 
+/// What the pad service's gilrs knows about the pads, by vendor and product, so both readers
+/// map a pad the same way ([`mapping`]).
+pub fn set_hardware(hardware: BTreeMap<(u16, u16), Hw>) {
+    if let Ok(mut c) = control().lock()
+        && c.hardware != hardware
+    {
+        c.hardware = hardware;
+        c.generation += 1;
+    }
+}
+
 /// A node's map under the current `gamepad.controllers`, warning about entries that can't be
 /// read.
 pub fn map_of(node: &Node) -> Map {
-    let controllers = control()
+    let (controllers, hw) = control()
         .lock()
-        .map(|c| c.controllers.clone())
+        .map(|c| {
+            let hw = c.hardware.get(&(node.vendor, node.product)).cloned();
+            (c.controllers.clone(), hw.unwrap_or_default())
+        })
         .unwrap_or_default();
-    let (map, bad) = mapping::resolve(node, &controllers);
+    let (map, bad) = mapping::resolve_with(node, hw, &controllers);
     for b in bad {
         tracing::warn!("gamepad.controllers: {b}");
     }
@@ -489,6 +549,20 @@ pub fn map_of(node: &Node) -> Map {
 /// Until when the pads are to be held (`None`: not held).
 pub fn grab_until() -> Option<Instant> {
     control().lock().ok().and_then(|c| c.grab_until)
+}
+
+/// Whether a pad the menu wanted could not be taken, so the game still sees its presses.
+pub fn leaking() -> bool {
+    control().lock().is_ok_and(|c| c.leaking)
+}
+
+/// No grab outlives the reader that would have enforced its deadline: without this the next
+/// reader, started for any other listener, took the pads with no menu up.
+fn forget_grab() {
+    if let Ok(mut c) = control().lock() {
+        c.grab_until = None;
+        c.leaking = false;
+    }
 }
 
 /// Whether the pads should be grabbed now.
@@ -516,6 +590,7 @@ pub fn subscribe() -> broadcast::Receiver<Input> {
     }
     let (tx, rx) = broadcast::channel(256);
     *b = Some(tx.clone());
+    forget_grab();
     std::thread::Builder::new()
         .name("pad-reader".into())
         .spawn(move || reader(tx))
@@ -528,6 +603,59 @@ struct Open {
     fd: OwnedFd,
     decoder: Decoder,
     grabbed: bool,
+    /// Its grab failed since the menu last asked (said once, tried again every turn).
+    failed: bool,
+    /// Every key code down on it.
+    down: BTreeSet<u16>,
+}
+
+/// How often a pad was given back after a grab.
+static GIVEN_BACK: AtomicU64 = AtomicU64::new(0);
+
+/// Changes whenever the menu gives a pad back. Nobody else saw what the pad did until then, so a
+/// stick that came to rest meanwhile did so unseen ([`crate::services::gamepad::filter`]).
+pub fn given_back() -> u64 {
+    GIVEN_BACK.load(Ordering::Acquire)
+}
+
+/// What the grabs came to, for the listeners.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Hold {
+    wanted: bool,
+    held: bool,
+}
+
+impl Hold {
+    /// One turn of the reader: whether the menu wants the pads, and which of them it has after
+    /// trying. Answers what to tell the listeners: `Some(true)` once every pad is held,
+    /// `Some(false)` when they are given back, held or not (the menu closes on it).
+    pub fn turn(&mut self, want: bool, taken: &[bool]) -> Option<bool> {
+        let held = want && !taken.is_empty() && taken.iter().all(|t| *t);
+        let said = if !want && self.wanted {
+            Some(false)
+        } else if held && !self.held {
+            Some(true)
+        } else {
+            None
+        };
+        self.wanted = want;
+        // a pad plugged in while the menu holds the others doesn't make it say so again
+        self.held = want && (held || self.held);
+        said
+    }
+}
+
+/// The releases of what is down on a pad that is gone: whoever waits for one (Settings ›
+/// gamepad, while it learns a button or a chord) must not wait for ever. Sent after the
+/// [`Input::Pads`] without it, on which the shell menu forgets the pad: there they mean nothing.
+pub fn ups(pad: u32, down: &BTreeSet<u16>, decoder: &mut Decoder) -> Vec<Input> {
+    let keys = down.iter().map(|&code| Input::Key {
+        pad,
+        code,
+        pressed: false,
+    });
+    keys.chain(decoder.let_go(pad).into_iter().map(Input::Event))
+        .collect()
 }
 
 fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
@@ -558,12 +686,14 @@ fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
         }
     }
     let mut decoder = Decoder::new(ranges, deadzone);
-    decoder.map = map_of(node);
+    decoder.remap(node);
     Some(Open {
         node: node.clone(),
         fd,
         decoder,
         grabbed: false,
+        failed: false,
+        down: BTreeSet::new(),
     })
 }
 
@@ -578,7 +708,7 @@ const EVENT_SIZE: usize = 24;
 fn reader(tx: broadcast::Sender<Input>) {
     let mut open: Vec<Open> = Vec::new();
     let mut last_scan: Option<Instant> = None;
-    let mut grabbed = false;
+    let mut hold = Hold::default();
     let mut first = true;
     let mut generation = control().lock().map(|c| c.generation).unwrap_or(0);
     let mut buf = [0u8; EVENT_SIZE * 64];
@@ -592,7 +722,14 @@ fn reader(tx: broadcast::Sender<Input>) {
             last_scan = Some(now);
             let nodes = pad_nodes();
             let before: Vec<u32> = open.iter().map(|o| o.node.id).collect();
-            open.retain(|o| nodes.iter().any(|n| n == &o.node));
+            let mut gone = Vec::new();
+            open.retain_mut(|o| {
+                let stays = nodes.iter().any(|n| n == &o.node);
+                if !stays {
+                    gone.extend(ups(o.node.id, &o.down, &mut o.decoder));
+                }
+                stays
+            });
             for n in &nodes {
                 if !open.iter().any(|o| &o.node == n)
                     && let Some(o) = open_node(n, deadzone)
@@ -605,6 +742,9 @@ fn reader(tx: broadcast::Sender<Input>) {
                 first = false;
                 let _ = tx.send(Input::Pads(open.iter().map(|o| o.node.clone()).collect()));
             }
+            for up in gone {
+                let _ = tx.send(up);
+            }
         }
         for o in &mut open {
             o.decoder.deadzone = deadzone;
@@ -613,7 +753,7 @@ fn reader(tx: broadcast::Sender<Input>) {
         if now_gen != generation {
             generation = now_gen;
             for o in &mut open {
-                o.decoder.map = map_of(&o.node);
+                o.decoder.remap(&o.node);
             }
         }
 
@@ -621,28 +761,35 @@ fn reader(tx: broadcast::Sender<Input>) {
         let want = want_grab(now);
         for o in &mut open {
             if o.grabbed != want {
+                if o.grabbed {
+                    // before the first event the others get again
+                    GIVEN_BACK.fetch_add(1, Ordering::Release);
+                }
                 let ok = set_grab(o.fd.as_raw_fd(), want);
                 o.grabbed = want && ok;
-                if want && !ok {
-                    tracing::warn!("gamepad: could not grab {}", o.node.path.display());
+                if want && !ok && !o.failed {
+                    tracing::warn!(
+                        "gamepad: could not grab {}: the game still sees it",
+                        o.node.path.display()
+                    );
                 }
+                o.failed = want && !ok;
             }
         }
-        if grabbed != want {
+        if let Ok(mut c) = control().lock() {
+            c.leaking = want && open.iter().any(|o| !o.grabbed);
+        }
+        let taken: Vec<bool> = open.iter().map(|o| o.grabbed).collect();
+        if let Some(on) = hold.turn(want, &taken) {
             tracing::debug!(
                 "gamepad: pads {} ({})",
-                if want { "grabbed" } else { "released" },
+                if on { "grabbed" } else { "released" },
                 open.iter()
-                    .map(|o| format!(
-                        "{}{}",
-                        o.node.path.display(),
-                        if o.grabbed == want { "" } else { " failed" }
-                    ))
+                    .map(|o| o.node.path.display().to_string())
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            grabbed = want;
-            let _ = tx.send(Input::Grabbed(want));
+            let _ = tx.send(Input::Grabbed(on));
         }
 
         // Sleep until input, a wake, the grab's deadline or the next scan.
@@ -713,6 +860,11 @@ fn reader(tx: broadcast::Sender<Input>) {
                     let code = u16::from_ne_bytes([ev[18], ev[19]]);
                     let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
                     if kind == EV_KEY && value != 2 {
+                        if value != 0 {
+                            o.down.insert(code);
+                        } else {
+                            o.down.remove(&code);
+                        }
                         let _ = tx.send(Input::Key {
                             pad: o.node.id,
                             code,
@@ -726,14 +878,25 @@ fn reader(tx: broadcast::Sender<Input>) {
             }
         }
         if !gone.is_empty() {
+            let mut left = Vec::new();
             for i in gone.into_iter().rev() {
                 // Dropping the fd ends its grab (the node is gone anyway).
-                open.remove(i);
+                let mut o = open.remove(i);
+                left.extend(ups(o.node.id, &o.down, &mut o.decoder));
             }
             let _ = tx.send(Input::Pads(open.iter().map(|o| o.node.clone()).collect()));
+            for up in left {
+                let _ = tx.send(up);
+            }
         }
     }
     // Every fd closes here, and with it every grab.
     drop(open);
+    // ... and the wish for one, unless a new reader has taken over.
+    let b = broadcaster().lock().unwrap_or_else(|e| e.into_inner());
+    if b.as_ref().is_some_and(|now| now.same_channel(&tx)) {
+        forget_grab();
+    }
+    drop(b);
     tracing::debug!("gamepad: pad reader stopped");
 }

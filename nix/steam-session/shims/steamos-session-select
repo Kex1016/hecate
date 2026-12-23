@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Steam's "Switch to Desktop" calls this with the session to go to. Here the desktop is
-# already running behind gamescope, so leaving means ending the gamescope session.
+# already running behind gamescope, so leaving means ending the gamescope session, which
+# hecate-steam refuses while a game runs (it says so in a notification).
 echo "[hecate-steam] steamos-session-select $*" >&2
 case "${1:-}" in
 gamescope) exit 0 ;; # already there
 *)
-    # Stop from a short-lived unit: this runs inside the unit being stopped.
-    exec systemd-run --user --collect --quiet systemctl --user stop hecate-steam.service
+    # Stop from a short-lived unit: this runs inside the unit being stopped. With this PATH,
+    # since it asks Steam to quit.
+    exec systemd-run --user --collect --quiet "--setenv=PATH=$PATH" \
+        "${HECATE_STEAM_BIN:?run through its wrapper}" --stop
     ;;
 esac

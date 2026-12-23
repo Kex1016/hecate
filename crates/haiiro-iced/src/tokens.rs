@@ -226,9 +226,14 @@ impl Role {
         matches!(self, Role::HeadingSm | Role::Label | Role::Badge)
     }
 
-    /// Extra space after each glyph: 0.08em (0.06em for badges), as a whole pixel.
+    /// Extra space after each glyph of a role in capitals, as a whole pixel: 0.08em. None for a
+    /// badge: its glyphs are 5.5px wide and drawn on a 6px step, which already holds the half
+    /// pixel its 0.06em adds (6.16px on the boards).
     pub const fn tracking(self) -> f32 {
-        if self.caps() { 1. } else { 0. }
+        match self {
+            Role::HeadingSm | Role::Label => 1.,
+            _ => 0.,
+        }
     }
 
     /// The line box: 1.15 times the size, as a whole pixel so the bitmap face never lands
