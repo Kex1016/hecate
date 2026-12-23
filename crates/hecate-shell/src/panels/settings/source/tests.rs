@@ -117,3 +117,35 @@ fn a_merged_value_takes_the_mark_of_the_first_key_nix_sets() {
     assert_eq!(nix.mark_first(&keys, None), Some(Mark::Nix));
     assert_eq!(nix.mark_first(&keys, Some(&json!(false))), Some(Mark::Yours));
 }
+
+#[test]
+fn a_json_file_is_read_as_hecate_reads_it() {
+    let home = Home::new("");
+    let shell = home.hecate().join("shell.toml");
+    let extra = home.store().join("extra.json");
+    std::fs::write(&extra, r#"{ "cursor": { "size": 32 } }"#).unwrap();
+    std::fs::write(
+        home.store().join("config.toml"),
+        format!("include = [{shell:?}, {extra:?}]\n"),
+    )
+    .unwrap();
+    assert_eq!(home.read().mark("cursor.size", None), Some(Mark::NixOnly));
+}
+
+#[test]
+fn a_bind_set_twice_is_the_later_one_whole() {
+    let home = Home::new("");
+    let extra = home.store().join("extra.toml");
+    std::fs::write(&extra, "[binds]\n\"Mod+V\" = { workspace = 3 }\n").unwrap();
+    std::fs::write(
+        home.store().join("config.toml"),
+        format!(
+            "include = [{extra:?}]\n[binds]\n\"Mod+V\" = {{ spawn = [\"kitty\"] }}\n\"Mod+B\" = \"close\"\n"
+        ),
+    )
+    .unwrap();
+    let nix = home.read();
+
+    assert_eq!(nix.value("binds.Mod+V"), Some(&json!({ "workspace": 3 })));
+    assert_eq!(nix.value("binds.Mod+B"), Some(&json!("close")));
+}
