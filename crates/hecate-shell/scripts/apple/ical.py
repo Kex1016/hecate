@@ -582,18 +582,22 @@ def _alarms(ev: Component, start, end, zones: Zones, recurring: bool) -> list[in
         trigger = alarm.get("TRIGGER")
         if not trigger:
             continue
-        _, params, value = trigger
-        offset = parse_duration(value)
-        if offset is not None:
-            related_end = params.get("RELATED", [""])[0].upper() == "END"
-            at = instant(end if related_end else start) + offset
-        else:
-            at = parse_dt(value, params, zones)
-            if recurring or not isinstance(at, dt.datetime):
-                continue
-        minutes = round((instant(start) - at).total_seconds() / 60)
-        if abs(minutes) <= MAX_ALARM_MINUTES:
-            found.add(minutes)
+        # one that can't be read (an offset past what a date holds) is left out, not the event
+        try:
+            _, params, value = trigger
+            offset = parse_duration(value)
+            if offset is not None:
+                related_end = params.get("RELATED", [""])[0].upper() == "END"
+                at = instant(end if related_end else start) + offset
+            else:
+                at = parse_dt(value, params, zones)
+                if recurring or not isinstance(at, dt.datetime):
+                    continue
+            minutes = round((instant(start) - at).total_seconds() / 60)
+            if abs(minutes) <= MAX_ALARM_MINUTES:
+                found.add(minutes)
+        except (ValueError, OverflowError):
+            continue
     return sorted(found)[:MAX_ALARMS]
 
 

@@ -81,6 +81,14 @@ class Alarms(unittest.TestCase):
     def test_all_day_alarm_is_counted_from_midnight(self):
         self.assertEqual(self.alarms("UID:a\nDTSTART;VALUE=DATE:20261124", "ACTION:DISPLAY\nTRIGGER:-PT15H"), [[900]])
 
+    def test_an_alarm_that_cannot_be_read_fails_alone(self):
+        absurd = ["TRIGGER:-P9999999999999D", "TRIGGER:-P999999999D", f"TRIGGER:-PT{'9' * 5000}M",
+                  "TRIGGER;VALUE=DATE-TIME:99999999T999999Z"]
+        for trigger in absurd:
+            with self.subTest(trigger=trigger[:40]):
+                self.assertEqual(self.alarms(self.TIMED, f"ACTION:DISPLAY\n{trigger}", "ACTION:DISPLAY\nTRIGGER:-PT5M"),
+                                 [[5]])
+
     def test_no_more_than_a_handful(self):
         many = [f"ACTION:DISPLAY\nTRIGGER:-PT{n}M" for n in range(1, 20)]
         self.assertEqual(len(self.alarms(self.TIMED, *many)[0]), ical.MAX_ALARMS)
