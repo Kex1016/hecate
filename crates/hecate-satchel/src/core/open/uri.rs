@@ -1,25 +1,32 @@
 //! `file://` URIs and paths. Paths are bytes, so both directions go through bytes: a name that
 //! isn't UTF-8 round-trips.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-fn unreserved(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
-}
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
+
+/// RFC 3986 unreserved characters and `/` stay; everything else is `%XX`.
+const PATH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
 
 /// Percent-encodes bytes, keeping `/`: a name that isn't UTF-8 becomes plain ASCII.
 pub fn encode_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        if unreserved(b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    percent_encoding::percent_encode(bytes, PATH).to_string()
+}
+
+/// The bytes a percent-encoded string stands for; a bad escape stays as it is.
+pub fn percent_decode(s: &str) -> Vec<u8> {
+    decode(s.as_bytes())
+}
+
+fn decode(b: &[u8]) -> Vec<u8> {
+    percent_encoding::percent_decode(b).collect()
 }
 
 /// `file:///home/u/a%20b` for an absolute path.
@@ -27,47 +34,43 @@ pub fn path_to_uri(path: &Path) -> String {
     format!("file://{}", encode_bytes(path.as_os_str().as_bytes()))
 }
 
-/// The path of a `file://` URI (host empty or `localhost`), or `None` for any other scheme or
-/// a remote host.
+/// The path of a `file:` URI: `file:///p`, `file:/p`, `file://localhost/p` or
+/// `file://<this host>/p`. A `?query` or `#fragment` is not part of the path. `None` for any
+/// other scheme or another machine. Every place a URI comes in (the command line, the bus, the
+/// clipboard, drops, bookmarks) goes through here.
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let path = if rest.starts_with('/') {
-        rest
-    } else {
-        rest.strip_prefix("localhost")?
-    };
-    if !path.starts_with('/') {
-        return None;
-    }
-    Some(PathBuf::from(OsString::from_vec(percent_decode(path))))
+    bytes_to_path(uri.as_bytes())
 }
 
-pub fn percent_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
-        {
-            out.push(h << 4 | l);
-            i += 3;
-            continue;
+/// [`uri_to_path`] of bytes that need not be UTF-8 (a command line argument).
+pub fn bytes_to_path(uri: &[u8]) -> Option<PathBuf> {
+    let rest = uri.strip_prefix(b"file:")?;
+    let path = match rest.strip_prefix(b"//") {
+        Some(at) => {
+            let slash = at.iter().position(|&b| b == b'/')?;
+            let (host, path) = at.split_at(slash);
+            if !host.is_empty() && host != b"localhost" && !is_this_host(host) {
+                return None;
+            }
+            path
         }
-        out.push(b[i]);
-        i += 1;
-    }
-    out
+        None if rest.starts_with(b"/") => rest,
+        None => return None,
+    };
+    let end = path
+        .iter()
+        .position(|b| matches!(b, b'?' | b'#'))
+        .unwrap_or(path.len());
+    Some(PathBuf::from(OsString::from_vec(decode(&path[..end]))))
 }
 
-fn hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+/// What a caller hands over as a file: a `file:` URI, or a plain path (as it is).
+pub fn path_or_uri(arg: &OsStr) -> PathBuf {
+    bytes_to_path(arg.as_bytes()).unwrap_or_else(|| PathBuf::from(arg))
+}
+
+fn is_this_host(host: &[u8]) -> bool {
+    rustix::system::uname().nodename().to_bytes() == host
 }
 
 #[cfg(test)]
@@ -95,9 +98,31 @@ mod tests {
     fn hosts_and_schemes() {
         assert_eq!(uri_to_path("file://localhost/a").unwrap(), Path::new("/a"));
         assert_eq!(uri_to_path("file:///a").unwrap(), Path::new("/a"));
-        assert!(uri_to_path("file://other/a").is_none());
+        assert_eq!(uri_to_path("file:/a%20b").unwrap(), Path::new("/a b"));
+        assert_eq!(uri_to_path("file:///a?query#frag").unwrap(), Path::new("/a"));
+        let me = rustix::system::uname().nodename().to_string_lossy().into_owned();
+        assert_eq!(uri_to_path(&format!("file://{me}/a")).unwrap(), Path::new("/a"));
+        assert!(uri_to_path("file://other.invalid/a").is_none());
+        assert!(uri_to_path("file:a").is_none());
+        assert!(uri_to_path("file://").is_none());
         assert!(uri_to_path("sftp://h/a").is_none());
         assert!(uri_to_path("/a").is_none());
+    }
+
+    #[test]
+    fn a_path_or_a_uri_and_bytes_that_are_not_utf8() {
+        let raw = OsString::from_vec(b"/tmp/\xff%20x".to_vec());
+        assert_eq!(
+            path_or_uri(&raw),
+            PathBuf::from(&raw),
+            "a plain path keeps its %20"
+        );
+        let uri = OsString::from_vec(b"file:///tmp/\xff%20x".to_vec());
+        assert_eq!(
+            path_or_uri(&uri),
+            PathBuf::from(OsString::from_vec(b"/tmp/\xff x".to_vec()))
+        );
+        assert_eq!(path_or_uri(OsStr::new("smb://nas/a")), Path::new("smb://nas/a"));
     }
 
     #[test]

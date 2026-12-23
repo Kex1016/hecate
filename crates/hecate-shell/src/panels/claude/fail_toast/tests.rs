@@ -106,4 +106,10 @@ async fn a_written_record_is_noticed_without_polling() {
     assert_eq!(next(5000).await, Ok(Some(())));
     std::fs::read_to_string(&file).unwrap();
     assert!(next(300).await.is_err(), "reading it is no change");
+    // the whole state directory is cleared and made again
+    std::fs::remove_dir_all(dir.path().join("user")).unwrap();
+    while next(500).await.is_ok() {}
+    assert!(file.parent().unwrap().is_dir());
+    std::fs::write(&file, r#"{"command":"b"}"#).unwrap();
+    assert_eq!(next(5000).await, Ok(Some(())), "watched again");
 }
