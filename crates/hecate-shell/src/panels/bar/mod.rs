@@ -80,6 +80,8 @@ pub enum Seg {
     Network,
     Battery,
     Notify,
+    /// The next alarm, next to the tray.
+    Alarm,
     /// Who sees the screen (board CaptureMarks).
     Capture,
     /// Memento: your recording, or the replay buffer armed (board CaptureMarks).
@@ -112,6 +114,8 @@ pub enum Message {
     StopCapture(captures::Stop),
     /// Memento's mark: stop, pause or save.
     Memento(MementoAct),
+    /// The scheduler's next alarm.
+    Schedule(crate::services::schedule::face::Face),
     /// An AirPods noise mode chip.
     Noise(String),
     /// power-profiles-daemon's state, read when the battery window opens and after a set.
@@ -159,6 +163,8 @@ pub struct Bar {
     notes: Arc<notifications::State>,
     mpris: Arc<mpris::State>,
     tray: Arc<tray_svc::State>,
+    /// When the next alarm rings, and its label.
+    next_alarm: Option<(i64, String)>,
     updates: Arc<updates::State>,
     bridge: Arc<bridge::State>,
     pods: Arc<airpods::State>,
@@ -209,6 +215,7 @@ impl Default for Bar {
             notes: Default::default(),
             mpris: Default::default(),
             tray: Default::default(),
+            next_alarm: None,
             updates: Default::default(),
             bridge: Default::default(),
             pods: Default::default(),
@@ -329,6 +336,34 @@ pub fn memento_popup(
         lines,
         Some(("save the clip", MementoAct::Save)),
     )
+}
+
+/// The quick panel, on the timer tab's alarms.
+fn open_alarms() -> Task<Message> {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
+    Task::perform(
+        async move {
+            let r = tokio::process::Command::new(exe)
+                .args(["msg", "quickPanel", "tab", "alarm"])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .await;
+            if let Err(e) = r {
+                tracing::warn!("bar: opening the alarms: {e}");
+            }
+        },
+        |_| Message::Done,
+    )
+}
+
+/// `07:00`, with the weekday when that is more than a day away.
+fn alarm_words(at: i64, now: i64) -> String {
+    let l = crate::panels::widgets::time::Local::at(at);
+    if at - now < crate::panels::widgets::time::DAY {
+        l.hhmm(false)
+    } else {
+        format!("{} {}", &l.weekday_name()[..2], l.hhmm(false))
+    }
 }
 
 fn call_shell(target: &str, function: &str) -> Task<Message> {
@@ -600,6 +635,17 @@ impl Bar {
             }
             right.push(self.segment(output, Seg::Media, kit::bar_playing(words)));
         }
+        if cfg.schedule.bar_alarm
+            && let Some((at, _)) = &self.next_alarm
+        {
+            let r = row![
+                haiiro_iced::pixel::glyph_in(haiiro_iced::Glyph::Bell, 1., Ink::Gold.color()),
+                text(Role::Body, alarm_words(*at, crate::panels::widgets::time::now_ms())).ink(Ink::Gold),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+            right.push(self.segment(output, Seg::Alarm, r));
+        }
         let items = self.tray.pinned(&cfg.tray);
         if !items.is_empty() {
             let mut icons = self.icons.borrow_mut();
@@ -763,6 +809,7 @@ impl Bar {
                 let n = self.notes.list.len().min(3);
                 (360., n as f32 * 44. + line)
             }
+            Seg::Alarm => (320., lines(2) + 4.),
         };
         // the frame's chrome: 2 x 20px
         (w, h + 40.)
@@ -770,6 +817,23 @@ impl Bar {
 
     fn popup_body<'a>(&'a self, seg: &Seg, ctx: &'a Ctx) -> (String, Ink, Element<'a, Message>) {
         match seg {
+            Seg::Alarm => {
+                let now = crate::panels::widgets::time::now_ms();
+                let body: Element<'a, Message> = match &self.next_alarm {
+                    Some((at, label)) => {
+                        use crate::services::schedule::alarms::{day_word, in_words};
+                        let what = if label.is_empty() { "alarm" } else { label.as_str() };
+                        column![
+                            text(Role::Body, what.to_owned()).truncate().width(Length::Fill),
+                            text(Role::Caption, format!("{}, {}", day_word(*at, now), in_words(now, *at)))
+                                .ink(Ink::InkMuted),
+                        ]
+                        .into()
+                    }
+                    None => Space::new().into(),
+                };
+                ("alarm".into(), Ink::Gold, body)
+            }
             Seg::Logo => {
                 let u = self.usage.unwrap_or_default();
                 let warn = &ctx.config.bar.resources;
@@ -1540,6 +1604,7 @@ impl Panel for Bar {
             }
             Message::Mpris(s) => self.mpris = s,
             Message::Tray(s) => self.tray = s,
+            Message::Schedule(face) => self.next_alarm = face.next,
             Message::Updates(s) => {
                 if s.count == 0
                     && matches!(
@@ -1787,6 +1852,8 @@ impl Panel for Bar {
             services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
             services::watch::<mpris::Mpris>(ctx).map(Message::Mpris),
             services::watch::<tray_svc::Tray>(ctx).map(Message::Tray),
+            // the scheduler's face only: the bar doesn't start it
+            crate::services::schedule::face::watch().map(Message::Schedule),
             services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
             pp::crumbs().map(Message::Crumb),
         ];
@@ -1873,6 +1940,7 @@ impl Bar {
                 Task::none()
             }
             (Seg::Volume, mouse::Button::Left) => quick(),
+            (Seg::Alarm, mouse::Button::Left) => open_alarms(),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));
                 Task::none()
