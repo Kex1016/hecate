@@ -473,3 +473,97 @@ fn release_notes_are_drawn_plain() {
         "Fixes a bug & more"
     );
 }
+
+const HOME_ALL: &str = "read and change everything in your home folder";
+
+/// `info -m` and `remote-info -m` write out what can't be printed, and double a backslash.
+/// GLib reads a tab or a carriage return around a section as nothing.
+#[test]
+fn white_space_flatpak_writes_out_hides_nothing() {
+    // around a section a tab or form feed, at the end of every line a carriage return
+    for (lead, after, end) in [("", r"\x09", ""), ("", "", r"\x0D"), (r"\x09", "", ""), (r"\x0C", "", "")] {
+        let new = [
+            format!("{lead}[Context]{after}"),
+            "shared=ipc;".into(),
+            "filesystems=home;".into(),
+            format!("{lead}[Session Bus Policy]{after}"),
+            "org.freedesktop.Flatpak=talk".into(),
+        ]
+        .join(&format!("{end}\n"))
+            + end;
+        assert_eq!(
+            words("", &printed(&new))[..2],
+            [RUN_ANY.to_owned(), HOME_ALL.to_owned()],
+            "{new:?}"
+        );
+    }
+    assert_eq!(
+        printed("a=\\\\x09 \\u2028\\U000E0001 \\x5Cn \\q"),
+        "a=\\x09 \u{2028}\u{e0001} \\n \\q"
+    );
+}
+
+#[test]
+fn a_line_that_is_not_understood_is_asked() {
+    for new in ["[Context]\nnonsense\n", "nonsense\n[Context]\n", "[Context] x\n", "x=1\n[Context]\n"] {
+        assert!(!words("", new).is_empty(), "{new:?}");
+    }
+    assert!(words("", "[Context]\n\n  # a comment\n\t\n").is_empty());
+}
+
+/// Only ASCII space is space to GLib: a key with a no-break space in it is another key.
+#[test]
+fn a_no_break_space_does_not_make_a_key_the_same() {
+    let new = printed("[Context]\nfilesystems=home;\n\\xA0filesystems=\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.freedesktop.Flatpak\\xA0=none\n");
+    let found = words("", &new);
+    assert_eq!(found[..2], [RUN_ANY.to_owned(), HOME_ALL.to_owned()]);
+}
+
+/// What was taken back again isn't something the installed version had.
+#[test]
+fn a_permission_taken_back_is_not_credited() {
+    for (old, new, asked) in [
+        ("sockets=session-bus;!session-bus;", "sockets=session-bus;", "talk to every program in your session"),
+        ("filesystems=home;!home;", "filesystems=home;", HOME_ALL),
+        ("sockets=wayland;x11;if:x11:!has-wayland;", "sockets=wayland;x11;", "use X11, where it can watch other X11 windows and keys"),
+        ("sockets=wayland;", "sockets=wayland;x11;if:x11:!has-wayland;", "use X11, where it can watch other X11 windows and keys (unless has-wayland)"),
+        ("sockets=x11;if:x11:false;", "sockets=x11;if:x11:true;", "use X11, where it can watch other X11 windows and keys (if true)"),
+    ] {
+        let (old, new) = (format!("[Context]\n{old}\n"), format!("[Context]\n{new}\n"));
+        assert_eq!(words(&old, &new), [asked], "{old:?} {new:?}");
+    }
+    for (old, new) in [
+        ("sockets=!session-bus;session-bus;", "sockets=session-bus;"),
+        ("filesystems=!home;home;", "filesystems=home;"),
+        ("sockets=x11;", "sockets=x11;if:x11:!has-wayland;"),
+        ("sockets=x11;if:x11:!has-wayland;", "sockets=x11;if:x11:!has-wayland;"),
+        ("sockets=session-bus;", "sockets=session-bus;!session-bus;"),
+        ("devices=all;", "devices=dri;if:dri:has-wayland;"),
+    ] {
+        let (old, new) = (format!("[Context]\n{old}\n"), format!("[Context]\n{new}\n"));
+        assert!(words(&old, &new).is_empty(), "{old:?} {new:?}");
+    }
+    assert_eq!(
+        words("[Policy a]\nb=v;!v;\n", "[Policy a]\nb=v;\n"),
+        ["Policy a b: v"]
+    );
+}
+
+/// flatpak reads its permissions from `[Context]` only.
+#[test]
+fn a_permission_in_another_section_is_not_credited() {
+    assert_eq!(
+        words("[USB Devices]\nfilesystems=home;\n", "[Context]\nfilesystems=home;\n"),
+        [HOME_ALL]
+    );
+}
+
+/// flatpak ends the path at the first `:`, and reads an ending it doesn't know as read and write.
+#[test]
+fn a_folder_is_read_as_flatpak_reads_it() {
+    assert_eq!(words("", "[Context]\nfilesystems=home:x:ro;\n"), [HOME_ALL]);
+    assert_eq!(
+        words("", "[Context]\nfilesystems=~/a\\\\:b:ro;\n"),
+        ["read ~/a:b"]
+    );
+}

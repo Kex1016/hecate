@@ -371,6 +371,8 @@ fn masked(patterns: &[String], reference: &str) -> bool {
 pub struct Perms {
     /// `shared`, `sockets`, `devices`, `features` and USB entries.
     flags: BTreeSet<(String, String)>,
+    /// The same, given only where a condition holds: (key, name, condition).
+    when: BTreeSet<(String, String, String)>,
     /// Path to access: 1 read, 2 write, 3 write and create.
     files: BTreeMap<String, u8>,
     /// Paths it is kept out of (`!`), and USB devices hidden from it.
@@ -384,29 +386,76 @@ pub struct Perms {
     unknown: BTreeSet<String>,
 }
 
-/// Every key once, the last time it is given, as GLib reads a key file: space around `=`
-/// means nothing.
-fn keys(metadata: &str) -> BTreeMap<(&str, &str), &str> {
-    let mut keys = BTreeMap::new();
-    let mut section = "";
-    for line in metadata.lines() {
-        let line = line.trim_start();
-        if line.starts_with('#') {
-            continue;
-        }
-        if let Some(s) = line
-            .trim_end()
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
+/// What `flatpak info -m` and `remote-info -m` print, as it was before they wrote it out:
+/// every unprintable character but the line end is `\x09`, `\u2028` or `\U000E0001`, and a
+/// backslash is `\\`.
+fn printed(out: &str) -> String {
+    let mut text = String::with_capacity(out.len());
+    let mut rest = out;
+    while let Some(at) = rest.find('\\') {
+        text.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let digits = match rest.chars().next() {
+            Some('x') => 2,
+            Some('u') => 4,
+            Some('U') => 8,
+            _ => 0,
+        };
+        let code = rest.get(1..1 + digits).filter(|_| digits > 0);
+        if let Some(c) = code
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .and_then(char::from_u32)
         {
-            section = s;
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            keys.insert((section, key.trim_end()), value.trim_start());
+            text.push(c);
+            rest = &rest[1 + digits..];
+        } else {
+            text.push('\\');
+            rest = rest.strip_prefix('\\').unwrap_or(rest);
         }
     }
-    keys
+    text.push_str(rest);
+    text
+}
+
+/// A key file as GLib reads it, which flatpak reads with.
+struct KeyFile<'a> {
+    /// Every key once, the last time it is given.
+    keys: BTreeMap<(&'a str, &'a str), &'a str>,
+    /// The lines GLib wouldn't take.
+    bad: Vec<&'a str>,
+}
+
+/// Only ASCII space is space here, so a no-break space is part of a name. A line may end
+/// in `\r\n`, space around `=` and before a line means nothing, and after `]` only spaces
+/// and tabs may follow.
+fn key_file(metadata: &str) -> KeyFile<'_> {
+    let space = |c: char| c.is_ascii_whitespace();
+    let mut file = KeyFile {
+        keys: BTreeMap::new(),
+        bad: Vec::new(),
+    };
+    let mut section = None;
+    for whole in metadata.split('\n') {
+        let line = whole.strip_suffix('\r').unwrap_or(whole).trim_start_matches(space);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, after)) = line.strip_prefix('[').and_then(|l| l.split_once(']'))
+            && after.chars().all(|c| c == ' ' || c == '\t')
+            && !name.contains(|c: char| c == '[' || c.is_control())
+        {
+            section = Some(name);
+            continue;
+        }
+        match (section, line.split_once('=')) {
+            (Some(section), Some((key, value))) if !key.is_empty() => {
+                let key = key.trim_end_matches(space);
+                file.keys.insert((section, key), value.trim_start_matches(space));
+            }
+            _ => file.bad.push(line),
+        }
+    }
+    file
 }
 
 /// A key file's list: split at `;`, with its escapes undone.
@@ -447,40 +496,128 @@ fn spelled(path: &str) -> String {
     if absolute { format!("/{joined}") } else { joined }
 }
 
+/// A filesystem entry as flatpak reads it: the path ends at the first `:` (a backslash takes
+/// the next character as it is), then `ro`, `rw` or `create`; any other ending means read and
+/// write.
+fn filesystem(entry: &str) -> (String, u8) {
+    let mut path = String::new();
+    let mut chars = entry.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ':' => break,
+            '\\' => path.extend(chars.next()),
+            c => path.push(c),
+        }
+    }
+    let level = match chars.as_str() {
+        "ro" => 1,
+        "create" => 3,
+        _ => 2,
+    };
+    (path, level)
+}
+
+/// One permission after flatpak has read its whole list.
+#[derive(Default)]
+struct Grant {
+    /// Given whatever else is so.
+    plain: bool,
+    /// Or only where one of these holds.
+    when: Vec<String>,
+    /// The last plain `x` may be there for a flatpak that doesn't know `if:x:...`.
+    compat: bool,
+    saved: Vec<String>,
+}
+
+/// A permission list in flatpak's order: `x` gives, `!x` takes back, and `if:x:c` gives only
+/// where `c` holds (the plain `x` before it is for older flatpaks). The second half is what
+/// flatpak wouldn't take.
+fn grants(items: Vec<String>) -> (BTreeMap<String, Grant>, Vec<String>) {
+    let mut grants: BTreeMap<String, Grant> = BTreeMap::new();
+    let mut bad = Vec::new();
+    for item in items {
+        let parts: Vec<&str> = item.splitn(3, ':').collect();
+        match parts[..] {
+            ["if", name, condition] => {
+                let grant = grants.entry(name.to_owned()).or_default();
+                if grant.compat {
+                    grant.plain = false;
+                    grant.compat = false;
+                    std::mem::swap(&mut grant.when, &mut grant.saved);
+                    grant.saved.clear();
+                }
+                grant.when.push(condition.to_owned());
+            }
+            [name] if name != "if" => match name.strip_prefix('!') {
+                Some(name) => {
+                    let grant = grants.entry(name.to_owned()).or_default();
+                    grant.plain = false;
+                    grant.when.clear();
+                }
+                None => {
+                    let grant = grants.entry(name.to_owned()).or_default();
+                    grant.compat = true;
+                    std::mem::swap(&mut grant.when, &mut grant.saved);
+                    grant.plain = true;
+                }
+            },
+            _ => bad.push(item),
+        }
+    }
+    (grants, bad)
+}
+
 pub fn parse_perms(metadata: &str) -> Perms {
     let mut p = Perms::default();
-    for ((section, key), value) in keys(metadata) {
+    let file = key_file(metadata);
+    p.unknown.extend(file.bad.iter().map(|line| (*line).to_owned()));
+    for ((section, key), value) in file.keys {
         let unknown = |p: &mut Perms, values: Vec<String>| {
             for v in values {
                 p.unknown.insert(format!("{key}={v}"));
             }
         };
         match section {
-            "Context" | "USB Devices" => match key {
+            "Context" => match key {
                 "filesystems" => {
+                    // in order: the last word on a path is the one that counts
                     for v in list(value) {
                         if let Some(refused) = v.strip_prefix('!') {
-                            let refused = refused.strip_suffix(":reset").unwrap_or(refused);
-                            p.refused.insert(spelled(refused));
-                            continue;
+                            let path = spelled(&filesystem(refused).0);
+                            p.files.remove(&path);
+                            p.refused.insert(path);
+                        } else {
+                            let (path, level) = filesystem(&v);
+                            let path = spelled(&path);
+                            p.refused.remove(&path);
+                            p.files.insert(path, level);
                         }
-                        let (path, level) = match v.rsplit_once(':') {
-                            Some((path, "ro")) => (path, 1),
-                            Some((path, "rw")) => (path, 2),
-                            Some((path, "create")) => (path, 3),
-                            _ => (v.as_str(), 2),
-                        };
-                        p.files.insert(spelled(path), level);
                     }
                 }
-                "shared" | "sockets" | "devices" | "features" | "enumerable-devices" => {
-                    for v in list(value).into_iter().filter(|v| !v.starts_with('!')) {
+                "shared" | "sockets" | "devices" | "features" => {
+                    let (grants, bad) = grants(list(value));
+                    unknown(&mut p, bad);
+                    for (name, grant) in grants {
+                        if grant.plain {
+                            p.flags.insert((key.to_owned(), name));
+                        } else {
+                            for when in grant.when {
+                                p.when.insert((key.to_owned(), name.clone(), when));
+                            }
+                        }
+                    }
+                }
+                // its own folder and its own environment: nothing it couldn't reach
+                "persistent" | "unset-environment" => {}
+                _ => unknown(&mut p, list(value)),
+            },
+            "USB Devices" => match key {
+                "enumerable-devices" => {
+                    for v in list(value) {
                         p.flags.insert((key.to_owned(), v));
                     }
                 }
                 "hidden-devices" => p.hidden.extend(list(value)),
-                // its own folder and its own environment: nothing it couldn't reach
-                "persistent" | "unset-environment" => {}
                 _ => unknown(&mut p, list(value)),
             },
             s if s.ends_with("Bus Policy") => {
@@ -497,12 +634,20 @@ pub fn parse_perms(metadata: &str) -> Perms {
                 p.names.insert((s.to_owned(), key.to_owned()), level);
             }
             s if s.starts_with("Policy ") => {
-                for v in list(value).into_iter().filter(|v| !v.starts_with('!')) {
+                let mut given: Vec<String> = Vec::new();
+                for v in list(value) {
+                    let name = v.strip_prefix('!').unwrap_or(&v);
+                    given.retain(|g| g != name);
+                    if name == v {
+                        given.push(v);
+                    }
+                }
+                for v in given {
                     p.other.insert((format!("{s} {key}"), v));
                 }
             }
             // what it is and what comes with it, not what it may do
-            "" | "Application" | "Runtime" | "Environment" | "ExtensionOf" | "Extra Data" | "Build" => {}
+            "Application" | "Runtime" | "Environment" | "ExtensionOf" | "Extra Data" | "Build" => {}
             s if s.starts_with("Extension ") => {}
             _ => unknown(&mut p, list(value)),
         }
@@ -645,15 +790,31 @@ pub fn asks_more(old: &Perms, new: &Perms) -> Vec<Ask> {
             key,
         });
     };
-    for (key, value) in new.flags.difference(&old.flags) {
-        // `all` already covered every single device
-        let covered = key == "devices" && old.flags.contains(&("devices".into(), "all".into()))
+    // `all` already covered every single device, and `x11` its fallback
+    let covered = |key: &str, value: &str| {
+        old.flags.contains(&(key.to_owned(), value.to_owned()))
+            || key == "devices" && old.flags.contains(&("devices".into(), "all".into()))
             || key == "sockets"
                 && value == "fallback-x11"
-                && old.flags.contains(&(key.clone(), "x11".into()));
-        if !covered {
+                && old.flags.contains(&(key.to_owned(), "x11".into()))
+    };
+    for (key, value) in &new.flags {
+        if !covered(key, value) {
             let (rank, what) = flag_words(key, value);
-            ask(rank, format!("{key}={value}"), what, None);
+            let some = old.when.iter().any(|(k, v, _)| (k, v) == (key, value));
+            let before = some.then(|| "only in some setups".to_owned());
+            ask(rank, format!("{key}={value}"), what, before);
+        }
+    }
+    for entry @ (key, value, when) in new.when.difference(&old.when) {
+        if !covered(key, value) {
+            let (rank, what) = flag_words(key, value);
+            let (word, when) = match when.strip_prefix('!') {
+                Some(not) => ("unless", not),
+                None => ("if", entry.2.as_str()),
+            };
+            let what = format!("{what} ({word} {})", plain(when, SAID));
+            ask(rank, format!("{key}=if:{value}:{}", entry.2), what, None);
         }
     }
     for (path, &level) in &new.files {
@@ -1080,14 +1241,15 @@ async fn remote_metadata(inst: Inst, origin: &str, reference: &str) -> Option<(S
         return None;
     }
     let (head, metadata) = out.stdout.split_once('\n')?;
+    let metadata = printed(metadata);
     let commit = head.split_whitespace().nth(1)?;
     (commit.len() == 64 && commit.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| (commit.to_owned(), metadata.to_owned()))
+        .then(|| (commit.to_owned(), metadata))
 }
 
 async fn installed_metadata(app: &App) -> Option<String> {
     let out = flatpak(&["info", app.inst.flag(), "-m", &app.reference], QUICK).await?;
-    out.ok.then_some(out.stdout)
+    out.ok.then(|| printed(&out.stdout))
 }
 
 /// What an update of an app would do now.
