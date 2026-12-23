@@ -463,11 +463,32 @@ fn snapshot(gilrs: &gilrs::Gilrs) -> Vec<RawPad> {
         .collect()
 }
 
-fn run(out: mpsc::UnboundedSender<FromPads>) {
-    // gilrs's state must stay on: its hat filter turns a hat back at the centre into the D-pad
-    // release only for an arm its state has as pressed. Without it a D-pad that is a hat (xpad,
+/// The next event worth passing on, `None` after `limit` or when a filter drops it. Left to do its
+/// default filters itself, gilrs waits on after each event they drop, the whole limit again, and a
+/// stick that never quite lies still then keeps the thread from everything else.
+fn next_event(gilrs: &mut gilrs::Gilrs, limit: Duration) -> Option<gilrs::Event> {
+    use gilrs::ev::filter::{Filter, Jitter, axis_dpad_to_button, deadzone};
+    let ev = gilrs
+        .next_event_blocking(Some(limit))
+        .filter_ev(&axis_dpad_to_button, gilrs)
+        .filter_ev(&Jitter::new(), gilrs)
+        .filter_ev(&deadzone, gilrs)
+        .filter(|ev| !ev.is_dropped())?;
+    // The state must stay up to date: the hat filter turns a hat back at the centre into the D-pad
+    // release only for an arm the state has as pressed. Without it a D-pad that is a hat (xpad,
     // every XInput dongle) never comes up, and the kit repeats the direction for ever.
-    let mut gilrs = match gilrs::GilrsBuilder::new().with_force_feedback(false).build() {
+    gilrs.update(&ev);
+    Some(ev)
+}
+
+fn run(out: mpsc::UnboundedSender<FromPads>) {
+    // [`next_event`] does the filters and the state.
+    let built = gilrs::GilrsBuilder::new()
+        .with_force_feedback(false)
+        .with_default_filters(false)
+        .set_update_state(false)
+        .build();
+    let mut gilrs = match built {
         Ok(g) => g,
         Err(gilrs::Error::NotImplemented(g)) => {
             let _ = out.send(FromPads::Failed("gilrs: no pad support on this platform".into()));
@@ -492,7 +513,7 @@ fn run(out: mpsc::UnboundedSender<FromPads>) {
             }
         }
         // A pad plugged in or pulled out ends the wait too: gilrs watches udev.
-        let Some(ev) = gilrs.next_event_blocking(Some(wait(last_battery.elapsed()))) else {
+        let Some(ev) = next_event(&mut gilrs, wait(last_battery.elapsed())) else {
             continue;
         };
         let at = Instant::now();
