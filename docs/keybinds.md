@@ -65,7 +65,7 @@ nearest stacking equivalent or dropped.
 | `Mod+Shift+E`                | `exit`                         | niri default |
 | `Mod+Ctrl+Alt+R`             | `reload`                       | new; `Mod+Shift+C` is end-4's colour picker |
 | `Mod+Shift+L`                | `systemctl suspend`            | end-4 |
-| `XF86Audio*`                 | `wpctl` / `playerctl`          | labwc, end-4 |
+| `XF86Audio*`                 | `wpctl` / `playerctl`; the microphone key only mutes while locked | labwc, end-4 |
 | `XF86MonBrightness*`         | `brightnessctl`                | labwc, end-4 |
 
 ### Mouse

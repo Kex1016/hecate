@@ -4,8 +4,9 @@
 //!
 //! [`view`] draws from [`Shown`] alone (plain strings and flags), so hecate-greetd's greeter
 //! ([`super::greeter`]) fills one from greetd's conversation and draws the same screen. The
-//! greeter's parts are empty or off on the lock: the user and session chips ([`Shown::users`],
-//! [`Shown::sessions`]) and the way out at login ([`Shown::leaving`], [`Shown::unveiled`]).
+//! marks in the corner are the lock's alone ([`Shown::senses`]). The greeter's parts are empty or
+//! off on the lock: the user and session chips ([`Shown::users`], [`Shown::sessions`]) and the way
+//! out at login ([`Shown::leaving`], [`Shown::unveiled`]).
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
@@ -24,6 +25,7 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
 use super::Message;
 use super::auth::Target;
 use crate::core::arm::Held;
+use crate::panels::bar::senses;
 use crate::panels::distro_logo;
 use crate::services::mpris;
 
@@ -117,6 +119,10 @@ pub struct Shown {
     /// What the notifications' rules let the lock say: an app and how many, or a title and its
     /// text.
     pub recent: Vec<(String, String)>,
+    /// Who uses the microphone or the camera (empty at login).
+    pub senses: Vec<senses::Entry>,
+    /// Some of it can be muted from here.
+    pub can_mute: bool,
     pub reduced_motion: bool,
     /// The greeter's accounts, when it offers more than one (empty on the lock).
     pub users: Vec<Pick>,
@@ -269,6 +275,11 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             .height(Length::Fill)
             .into()
     };
+    let marks: Element<'a, Message> = if s.senses.is_empty() || s.leaving {
+        Space::new().into()
+    } else {
+        container(sense_tag(s)).align_right(Length::Fill).into()
+    };
     stack([
         veil,
         middle.width(Length::Fill).height(Length::Fill).into(),
@@ -287,10 +298,29 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             left: 24.,
         })
         .into(),
+        marks,
     ])
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Who hears or sees you, in the corner, with the way to mute it.
+fn sense_tag<'a>(s: &Shown) -> Element<'a, Message> {
+    let scale = senses::Scale::BAR;
+    let mut line = senses::strip(&s.senses, scale);
+    if s.can_mute {
+        line = line.push(
+            mouse_area(
+                row![haiiro_iced::keycap("alt m"), haiiro_iced::caption("mute")]
+                    .spacing(6.)
+                    .align_y(iced::Alignment::Center),
+            )
+            .on_press(Message::MuteMicrophones)
+            .interaction(mouse::Interaction::Pointer),
+        );
+    }
+    senses::tag(line, scale)
 }
 
 /// The strip along the bottom, and the last notifications above it.
