@@ -78,6 +78,8 @@ pub struct AppsJob {
     pub lines: Vec<String>,
     /// Where the current item's lines start.
     from: usize,
+    /// The ids flatpak may name as the current item's replacements.
+    expected: Vec<String>,
     pub finished: bool,
     /// The disk was full.
     pub disk_full: bool,
@@ -130,6 +132,7 @@ impl AppsJob {
             return None;
         };
         self.from = self.lines.len();
+        self.expected.clear();
         self.items[at].state = ItemState::Checking;
         Some(&self.items[at].app)
     }
@@ -140,7 +143,12 @@ impl AppsJob {
     pub fn allowed(&mut self, found: Compared) -> Option<Vec<String>> {
         let item = &mut self.items[self.current?];
         let app = &item.app;
-        let Compared { commit, asks, moved } = found;
+        let Compared {
+            commit,
+            asks,
+            moved,
+            via,
+        } = found;
         if !app.runtime {
             if commit.is_none() {
                 item.state = ItemState::Failed(format!("{} didn't answer", app.origin));
@@ -163,6 +171,7 @@ impl AppsJob {
             args.push(format!("--commit={commit}"));
         }
         args.push(app.reference.clone());
+        self.expected = via;
         item.state = ItemState::Running(0.);
         Some(args)
     }
@@ -195,7 +204,27 @@ impl AppsJob {
         let nothing = said
             .iter()
             .any(|l| matches!(l.trim(), "Nothing to update." | "Nothing to do."));
-        self.items[at].state = if code == 0 && nothing {
+        // what flatpak replaced on the way, held against what was asked about
+        let item = &self.items[at].app;
+        let mut parts = item
+            .reference
+            .strip_prefix("app/")
+            .unwrap_or(&item.reference)
+            .split('/');
+        let (id, branch) = (parts.next().unwrap_or_default(), parts.nth(1).unwrap_or_default());
+        let mut ids = vec![id.to_owned()];
+        ids.extend(self.expected.iter().cloned());
+        let said = said.join("\n");
+        let unasked = ids
+            .iter()
+            .flat_map(|id| flatpak::favored(&said, id, branch))
+            .map(|(new, _)| new)
+            .find(|new| !self.expected.contains(new));
+        self.items[at].state = if let Some(new) = unasked.filter(|_| !item.runtime) {
+            ItemState::Failed(format!(
+                "flatpak put {new} in its place, which you weren't asked about"
+            ))
+        } else if code == 0 && nothing {
             ItemState::Skipped(NOTHING)
         } else if code == 0 {
             ItemState::Done

@@ -407,6 +407,7 @@ fn found(commit: Option<String>, asks: &[Ask]) -> flatpak::Compared {
         commit,
         asks: asks.to_vec(),
         moved: None,
+        via: Vec::new(),
     }
 }
 
@@ -415,6 +416,7 @@ fn compared(commit: &str, app: &App, moved: Option<&str>) -> flatpak::Compared {
         commit: Some(commit.into()),
         asks: app.more.clone(),
         moved: moved.map(str::to_owned),
+        via: Vec::new(),
     }
 }
 
@@ -554,5 +556,41 @@ fn what_ended_while_the_window_was_away_is_shown() {
         assert_eq!(u.outcome, outcome);
         let _ = u.set_open(false);
         assert_eq!(reopen(&mut u), Page::Overview);
+    }
+}
+
+/// What flatpak says it replaces while it updates is held against what was asked about.
+#[test]
+fn a_replacement_nobody_was_asked_about_is_an_error() {
+    let line = |to: &str| format!("Info: app org.a branch stable is end-of-life, in favor of {to} branch stable");
+    for (via, to, done) in [
+        (vec!["org.b".to_owned()], "org.b", true),
+        (vec!["org.b".to_owned()], "org.evil", false),
+        (vec![], "org.evil", false),
+    ] {
+        let mut a = app("org.a");
+        if !via.is_empty() {
+            a.moved = Some(flatpak::Moved {
+                reference: "app/org.b/x86_64/stable".into(),
+                id: "org.b".into(),
+            });
+        }
+        let mut job = AppsJob::new(vec![a.clone()], &[]);
+        job.next();
+        let moved = a.moved.as_ref().map(|m| m.reference.as_str());
+        let found = flatpak::Compared { via: via.clone(), ..compared("c", &a, moved) };
+        job.allowed(found).unwrap();
+        job.line("Info: runtime org.p branch 1 is end-of-life, in favor of org.q branch 1".into());
+        job.line(line(to));
+        job.exit(0);
+        if done {
+            assert_eq!(job.items[0].state, ItemState::Done, "{via:?} {to}");
+        } else {
+            assert_eq!(
+                job.items[0].state,
+                ItemState::Failed("flatpak put org.evil in its place, which you weren't asked about".into()),
+                "{via:?}"
+            );
+        }
     }
 }

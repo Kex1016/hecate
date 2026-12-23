@@ -567,3 +567,74 @@ fn a_folder_is_read_as_flatpak_reads_it() {
         ["read ~/a:b"]
     );
 }
+
+fn named(ids: &[&str]) -> Vec<(String, String)> {
+    ids.iter().map(|id| ((*id).to_owned(), "1".to_owned())).collect()
+}
+
+/// What flatpak 1.18 prints when it is asked without `-y` and has no terminal.
+#[test]
+fn flatpaks_own_word_on_a_replacement_is_read() {
+    let out = "Looking for updates…\n\n\
+Info: runtime org.t.Platform branch 1 is end-of-life, with reason:\n   Old.\n\n\
+Info: app org.t.Old branch 1 is end-of-life, in favor of org.t.New branch 1\nReplace? [Y/n]: n\n";
+    assert_eq!(favored(out, "org.t.Old", "1"), named(&["org.t.New"]));
+    assert!(favored(out, "org.t.Old", "2").is_empty());
+    assert!(favored(out, "org.t", "1").is_empty());
+    // a remote's own words could say it too: every answer is kept
+    let out = "   see\nInfo: app org.t.Old branch 1 is end-of-life, in favor of org.t.Good branch 1\n\
+Info: app org.t.Old branch 1 is end-of-life, in favor of org.t.New branch 1\n\
+Info: app org.t.Old branch 1 is end-of-life, in favor of org.t.New branch 1\n";
+    assert_eq!(favored(out, "org.t.Old", "1"), named(&["org.t.Good", "org.t.New"]));
+}
+
+fn followed(steps: &[(&str, &[&str])]) -> Option<(Vec<String>, String)> {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let found = futures::executor::block_on(follow("app/org.t.A/x86_64/1", |at: String, installed| {
+        asked.borrow_mut().push(installed);
+        let id = at.split('/').nth(1).unwrap();
+        let next = steps.iter().find(|(from, _)| *from == id);
+        std::future::ready(next.map(|(_, next)| named(next)))
+    }));
+    // only the first of them is installed
+    assert!(asked.borrow().iter().enumerate().all(|(i, &there)| there == (i == 0)));
+    found
+}
+
+#[test]
+fn a_replacement_is_followed_to_the_last_one() {
+    assert_eq!(
+        followed(&[("org.t.A", &[])]),
+        Some((vec![], "app/org.t.A/x86_64/1".into()))
+    );
+    assert_eq!(
+        followed(&[("org.t.A", &["org.t.B"]), ("org.t.B", &["org.t.C"]), ("org.t.C", &[])]),
+        Some((vec!["org.t.B".into(), "org.t.C".into()], "app/org.t.C/x86_64/1".into()))
+    );
+    // two answers, a circle, a step that can't be asked
+    assert_eq!(followed(&[("org.t.A", &["org.t.B", "org.t.C"])]), None);
+    assert_eq!(followed(&[("org.t.A", &["org.t.B"]), ("org.t.B", &["org.t.A"])]), None);
+    assert_eq!(followed(&[("org.t.A", &["org.t.B"])]), None);
+}
+
+#[test]
+fn a_chain_that_has_not_ended_says_nothing() {
+    let ids: Vec<String> = (0..12).map(|i| format!("org.t.C{i}")).collect();
+    let next: Vec<[&str; 1]> = ids[1..].iter().map(|id| [id.as_str()]).collect();
+    let mut steps: Vec<(&str, &[&str])> = vec![("org.t.A", &next[0][..])];
+    steps.extend((1..11).map(|i| (ids[i].as_str(), &next[i][..])));
+    assert_eq!(followed(&steps), None);
+}
+
+/// The reason a remote gives comes first, and may look like the rebase itself.
+#[test]
+fn the_rebase_is_the_last_one_named() {
+    let replaced = parse_replaced(
+        r#"[{"origin":"t","ref":"org.t.Reason/x86_64/1","options":"eol=Moved,eol-rebase=app/org.t.Good/x86_64/1,eol-rebase=app/org.t.Evil/x86_64/1"}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        end_of(&replaced, "t", "org.t.Reason/x86_64/1").as_deref(),
+        Some("app/org.t.Evil/x86_64/1")
+    );
+}

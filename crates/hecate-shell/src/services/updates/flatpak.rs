@@ -251,10 +251,12 @@ fn parse_replaced(json: &str) -> Result<Replaced, String> {
     Ok(json_list::<Offered>(json)?
         .into_iter()
         .filter_map(|o| {
+            // the last one: the reason a remote gives comes first and may look the same
             let new = o
                 .options
                 .split(',')
-                .find_map(|p| p.trim().strip_prefix("eol-rebase="))?;
+                .filter_map(|p| p.trim().strip_prefix("eol-rebase="))
+                .next_back()?;
             Some(((o.origin, bare(&o.reference).to_owned()), new.to_owned()))
         })
         .collect())
@@ -1205,29 +1207,97 @@ async fn installed() -> Result<Option<Vec<Listed>>, String> {
     read_listed(run::there("flatpak"), out)
 }
 
-/// What the remotes of `inst` (or the one named) have replaced.
-async fn replaced(inst: Inst, origin: Option<&str>) -> Result<Replaced, String> {
-    let mut args = vec![
+/// What flatpak says it would put in place of the app `id` on `branch`: every (id, branch)
+/// it names, once. A remote's own words are printed too and could say the same, so none is
+/// taken over another.
+pub fn favored(out: &str, id: &str, branch: &str) -> Vec<(String, String)> {
+    let start = format!("Info: app {id} branch {branch} is end-of-life, in favor of ");
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in out.lines() {
+        if let Some((new, branch)) = line
+            .strip_prefix(&start)
+            .and_then(|rest| rest.trim_end().split_once(" branch "))
+        {
+            let target = (new.to_owned(), branch.to_owned());
+            if !found.contains(&target) {
+                found.push(target);
+            }
+        }
+    }
+    found
+}
+
+/// The longest chain of replacements that is followed.
+const CHAIN: usize = 8;
+
+/// Where `reference` ends up: the ids on the way and the last ref. `ask(ref, installed)` is
+/// what flatpak says would replace a ref. `None`: it couldn't say, gave two answers, or
+/// there is no end to it.
+async fn follow<F: Future<Output = Option<Vec<(String, String)>>>>(
+    reference: &str,
+    ask: impl Fn(String, bool) -> F,
+) -> Option<(Vec<String>, String)> {
+    let arch = bare(reference).split('/').nth(1)?.to_owned();
+    let mut at = reference.to_owned();
+    let mut seen = vec![bare(reference).to_owned()];
+    let mut via = Vec::new();
+    loop {
+        match ask(at.clone(), via.is_empty()).await?.as_slice() {
+            [] => return Some((via, at)),
+            [(id, branch)] if via.len() < CHAIN => {
+                let next = format!("{id}/{arch}/{branch}");
+                if seen.contains(&next) {
+                    return None;
+                }
+                at = format!("app/{next}");
+                seen.push(next);
+                via.push(id.clone());
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// What flatpak would put in `reference`'s place, asked without `-y` and with no terminal:
+/// it answers its own questions with no and changes nothing. `None`: it couldn't say.
+async fn would_replace(
+    inst: Inst,
+    origin: &str,
+    reference: &str,
+    installed: bool,
+) -> Option<Vec<(String, String)>> {
+    let mut parts = bare(reference).split('/');
+    let (id, branch) = (parts.next()?, parts.nth(1)?);
+    let update = ["update", inst.flag(), reference];
+    let install = ["install", inst.flag(), origin, reference];
+    let args: &[&str] = if installed { &update } else { &install };
+    let mut out = flatpak(args, REMOTE).await?;
+    // one on the way may be installed already
+    if !installed && format!("{}{}", out.stdout, out.stderr).contains("is already installed") {
+        out = flatpak(&update, REMOTE).await?;
+    }
+    let out = format!("{}\n{}", out.stdout, out.stderr);
+    // it got as far as its last question, or there was nothing to ask
+    ["Proceed with these changes", "Nothing to do.", "Nothing to update."]
+        .iter()
+        .any(|said| out.contains(said))
+        .then(|| favored(&out, id, branch))
+}
+
+/// What the remotes of `inst` say they have replaced, for the list of what waits.
+async fn replaced(inst: Inst) -> Result<Replaced, String> {
+    let args = [
         "remote-ls",
         inst.flag(),
         "-a",
         "-j",
         "--columns=origin,ref,options",
     ];
-    args.extend(origin);
     let out = flatpak(&args, REMOTE).await.ok_or("flatpak didn't answer")?;
     if !out.ok {
-        return Err(check_error(origin.unwrap_or("a remote"), &out));
+        return Err(check_error("a remote", &out));
     }
-    let mut found = parse_replaced(&out.stdout)?;
-    // with a remote named, flatpak leaves its name out of the rows
-    if let Some(origin) = origin {
-        found = found
-            .into_iter()
-            .map(|((_, reference), new)| ((origin.to_owned(), reference), new))
-            .collect();
-    }
-    Ok(found)
+    parse_replaced(&out.stdout)
 }
 
 /// The full commit a remote holds for `reference`, and its metadata.
@@ -1260,6 +1330,8 @@ pub struct Compared {
     pub asks: Vec<Ask>,
     /// The ref that would take its place.
     pub moved: Option<String>,
+    /// The ids flatpak names on the way there.
+    pub via: Vec<String>,
 }
 
 fn uncompared() -> Vec<Ask> {
@@ -1275,14 +1347,21 @@ fn uncompared() -> Vec<Ask> {
 /// that has been replaced is another app: all it may do is new. When either side can't be
 /// read the answer is itself a question, never "nothing".
 pub async fn compare(app: &App) -> Compared {
-    let Ok(replaced) = replaced(app.inst, Some(&app.origin)).await else {
+    let (inst, origin) = (app.inst, app.origin.clone());
+    let found = follow(&app.reference, move |at, installed| {
+        let origin = origin.clone();
+        async move { would_replace(inst, &origin, &at, installed).await }
+    })
+    .await;
+    let Some((via, target)) = found else {
         return Compared {
             commit: None,
             asks: uncompared(),
             moved: None,
+            via: Vec::new(),
         };
     };
-    let moved = end_of(&replaced, &app.origin, &app.reference);
+    let moved = (!via.is_empty()).then_some(target);
     let target = moved.as_deref().unwrap_or(&app.reference);
     let new = remote_metadata(app.inst, &app.origin, target).await;
     let (commit, new) = new.map_or((None, None), |(c, m)| (Some(c), Some(m)));
@@ -1294,7 +1373,12 @@ pub async fn compare(app: &App) -> Compared {
         (None, Some(old), Some(new)) => asks_more(&parse_perms(&old), &parse_perms(new)),
         _ => uncompared(),
     };
-    Compared { commit, asks, moved }
+    Compared {
+        commit,
+        asks,
+        moved,
+        via,
+    }
 }
 
 async fn running_apps() -> BTreeSet<String> {
@@ -1350,7 +1434,7 @@ pub async fn check() -> Result<Option<Report>, String> {
             return Err(check_error(&origin, &out));
         }
         let mut apps = join(inst, json_list(&out.stdout)?, &listed);
-        add_replaced(inst, &mut apps, &listed, &replaced(inst, None).await?);
+        add_replaced(inst, &mut apps, &listed, &replaced(inst).await?);
         // held back with `flatpak mask`: an update would do nothing
         let masks = match flatpak(&["mask", inst.flag()], QUICK).await {
             Some(o) if o.ok => parse_masks(&o.stdout),
@@ -1363,7 +1447,12 @@ pub async fn check() -> Result<Option<Report>, String> {
     for app in &mut report.apps {
         app.running = running.contains(&app.id);
         if !app.runtime {
-            app.more = compare(app).await.asks;
+            let found = compare(app).await;
+            app.more = found.asks;
+            // flatpak's own word, over what the list said
+            if found.commit.is_some() {
+                app.moved = found.moved.map(moved_to);
+            }
         }
     }
     report.apps.sort_by_key(|a| a.runtime);

@@ -498,6 +498,7 @@ impl Updater {
                 commit: None,
                 asks: Vec::new(),
                 moved: None,
+                via: Vec::new(),
             });
         }
         let reference = app.reference.clone();
