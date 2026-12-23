@@ -9,6 +9,7 @@
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
+use haiiro_iced::pixel::{Glyph, glyph_in};
 use haiiro_iced::text::seg;
 use haiiro_iced::tokens::{Ink, Role};
 use haiiro_iced::{Dith, Frame, InkButton, Pixelate, dith, rich};
@@ -89,6 +90,14 @@ pub struct Battery {
     pub low: bool,
 }
 
+/// An alarm ringing while the screen is locked: it can be snoozed here, not stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Alarm {
+    pub time: String,
+    pub label: String,
+    pub snooze_minutes: i64,
+}
+
 /// What the lock screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Shown {
@@ -133,6 +142,8 @@ pub struct Shown {
     /// The login screen: the distribution's logo bottom left, when the system gives one
     /// ([`crate::panels::distro_logo`]). Off on the lock, which has no mark.
     pub distro_mark: bool,
+    /// The ringing alarm (the lock's; the login screen has none).
+    pub alarm: Option<Alarm>,
 }
 
 /// One chip of a choice (a user, a session).
@@ -145,6 +156,34 @@ pub struct Pick {
 }
 
 const WINDOW_WIDTH: f32 = 520.;
+/// The alarm's window, the room between it and the login window, and what the clock takes.
+const ALARM_HEIGHT: f32 = 76.;
+const ALARM_GAP: f32 = 20.;
+const CLOCK_ROOM: f32 = 250.;
+
+fn alarm<'a>(a: &Alarm) -> Element<'a, Message> {
+    let name = if a.label.is_empty() {
+        "alarm".to_owned()
+    } else {
+        a.label.clone()
+    };
+    Frame::new()
+        .label_segs([seg("alarm: ", Ink::Text), seg(a.time.clone(), Ink::Gold)])
+        .gold()
+        .width(WINDOW_WIDTH)
+        .push(
+            row![
+                glyph_in(Glyph::Bell, 3.0, Ink::Gold.color()),
+                haiiro_iced::text(Role::Nav, name).truncate().width(Length::Fill),
+                InkButton::new(format!("snooze {} min  esc", a.snooze_minutes))
+                    .gold()
+                    .on_press(Message::SnoozeAlarm),
+            ]
+            .spacing(14.)
+            .align_y(iced::Alignment::Center),
+        )
+        .into()
+}
 
 pub fn view<'a>(s: Shown) -> Element<'a, Message> {
     KeyTrap::new(responsive(move |size| screen(&s, size))).into()
@@ -243,12 +282,21 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
         });
 
     let shown = !s.leaving;
-    let windows = column![
-        Pixelate::new(login, shown).reduced_motion(s.reduced_motion),
-        Space::new().height(20.),
-        Pixelate::new(fail, s.failed && shown).reduced_motion(s.reduced_motion),
-    ]
-    .align_x(iced::Alignment::Center);
+    let mut windows = column![].align_x(iced::Alignment::Center);
+    if let Some(a) = &s.alarm {
+        windows = windows
+            .push(Pixelate::new(alarm(a), shown).reduced_motion(s.reduced_motion))
+            .push(Space::new().height(ALARM_GAP));
+    }
+    let windows = windows.extend([
+        Pixelate::new(login, shown)
+            .reduced_motion(s.reduced_motion)
+            .into(),
+        Space::new().height(20.).into(),
+        Pixelate::new(fail, s.failed && shown)
+            .reduced_motion(s.reduced_motion)
+            .into(),
+    ]);
 
     let middle = column![
         Space::new().height(clock_top),
@@ -260,8 +308,14 @@ fn screen<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
         )
         .center_x(Length::Fill)
     ];
+    // The alarm takes the room between the clock and the login window, which stays where it
+    // was when there is enough.
+    let above = match s.alarm {
+        Some(_) => (login_top - clock_top - CLOCK_ROOM).clamp(0., ALARM_HEIGHT + ALARM_GAP),
+        None => 0.,
+    };
     let upper = column![
-        Space::new().height(login_top),
+        Space::new().height(login_top - above),
         container(windows).center_x(Length::Fill),
     ];
 
