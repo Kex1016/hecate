@@ -199,6 +199,28 @@ pub fn polkit_log() -> PathBuf {
     PathBuf::from(helper).with_file_name("polkit-helper.log")
 }
 
+/// Write an executable script without this process ever holding it open for writing.
+///
+/// Tests run on parallel threads that spawn processes. Had this process written the file, a
+/// child forked on another thread meanwhile would inherit the write handle until its own exec,
+/// and running the script in that window fails with ETXTBSY ("Text file busy"). A separate
+/// `sh` writes it instead, and has exited by the time this returns.
+pub fn write_script(path: &Path, contents: &str) {
+    use std::io::Write;
+    let mut sh = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("sh");
+    sh.stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes())
+        .expect("write");
+    assert!(sh.wait().expect("sh").success(), "writing {}", path.display());
+}
+
 /// A `polkit-agent-helper-1` that says hello, asks for a password and takes `hunter2`.
 fn fake_polkit_helper(home: &Path) -> std::io::Result<PathBuf> {
     let script = home.join("polkit-agent-helper-1");
