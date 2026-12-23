@@ -3,21 +3,22 @@
 #
 #   hecate-steam                 start the session (or focus it when it is up)
 #   hecate-steam --run <appid>   start a game in the session's Steam
-#   hecate-steam --stop          end the session
+#   hecate-steam --stop          end the session (not while a game runs in it, see --force)
 #   hecate-steam --status        say whether the session is up (exit 0) or not (exit 1)
 #
 # Options: --keep (never shut desktop Steam down, refuse instead), --dry-run (print the command),
-# --output <name>, --width/--height/--refresh <n> (instead of asking hecate).
+# --output <name>, --width/--height/--refresh <n> (instead of asking hecate), --force (--stop even
+# with a game running: what it hasn't saved is lost).
 #
-# Exit codes: 0 done, 1 error, 2 refused by --keep, 3 a game runs in desktop Steam, 4 desktop
-# Steam did not shut down in time, 64 usage.
+# Exit codes: 0 done, 1 error, 2 refused by --keep, 3 a game is running and nothing was shut down,
+# 4 desktop Steam did not shut down in time, 64 usage.
 set -euo pipefail
 
 unit=hecate-steam
 shims="${HECATE_STEAM_SHIMS:?run through the hecate-steam wrapper}"
 mangoapp="${HECATE_STEAM_MANGOAPP:?run through the hecate-steam wrapper}"
 
-keep=0 dry=0 stop=0 status=0 appid="" output="" width="" height="" refresh="" vrr=""
+keep=0 dry=0 stop=0 force=0 status=0 appid="" output="" width="" height="" refresh="" vrr=""
 
 say() { printf 'hecate-steam: %s\n' "$*" >&2; }
 die() {
@@ -38,6 +39,7 @@ while [ $# -gt 0 ]; do
     --keep) keep=1 ;;
     --dry-run) dry=1 ;;
     --stop) stop=1 ;;
+    --force) force=1 ;;
     --status) status=1 ;;
     --output)
         output=$2
@@ -56,7 +58,7 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     -h | --help)
-        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *) die 64 "unknown argument: $1" ;;
@@ -72,8 +74,18 @@ esac
 
 session_up() { systemctl --user is-active --quiet "$unit.service"; }
 
-# Steam running on the desktop. Only asked while the session is down, so any `steam` is the desktop's.
-desktop_steam() { pgrep -u "$(id -u)" -x steam >/dev/null; }
+# Steam running anywhere: the session's while it is up, else the desktop's (the two never run at
+# the same time).
+steam_runs() { pgrep -u "$(id -u)" -x steam >/dev/null; }
+
+# Wait up to 30 s for a command to fail.
+until_not() {
+    for _ in $(seq 1 120); do
+        "$@" || return 0
+        sleep 0.25
+    done
+    ! "$@"
+}
 
 # App ids of games Steam has started (each runs under a `reaper SteamLaunch AppId=<n>`).
 running_games() {
@@ -91,13 +103,30 @@ if [ "$status" = 1 ]; then
     exit 0
 fi
 
+# Ending the unit signals Steam and the game together, so the game can't save and Steam can't sync
+# it. Refuse while one runs, and let Steam close by itself first; the unit ends with it.
 if [ "$stop" = 1 ]; then
+    if ! session_up; then
+        say "no session running"
+        exit 0
+    fi
+    games=$(running_games | tr '\n' ' ')
+    games=${games% }
+    if [ -n "$games" ] && [ "$force" = 0 ]; then
+        # "Switch to Desktop" and the launcher's "Stop" have no terminal to read this in.
+        [ -t 2 ] || notify-send -a Steam -i steam "Close the game first" \
+            "A game is still running in Steam (app $games). The session stays up." >/dev/null 2>&1 || true
+        die 3 "a game is running in the session (app $games); close it first or use --force, nothing was stopped"
+    fi
+    if steam_runs && command -v steam >/dev/null 2>&1; then
+        say "asking Steam to quit"
+        steam -shutdown >/dev/null 2>&1 || true
+        until_not session_up || say "Steam did not quit within 30 s; ending it"
+    fi
     if session_up; then
         systemctl --user stop "$unit.service"
-        say "session stopped"
-    else
-        say "no session running"
     fi
+    say "session stopped"
     exit 0
 fi
 
@@ -115,7 +144,7 @@ fi
 
 # Desktop Steam would take `steam -gamepadui` for itself and open it outside gamescope. Ask it
 # to quit first, but never take a running game down with it.
-if desktop_steam; then
+if steam_runs; then
     [ "$keep" = 0 ] || die 2 "Steam is running on the desktop and --keep was given; quit it first"
     games=$(running_games | tr '\n' ' ')
     if [ -n "${games// /}" ]; then
@@ -130,11 +159,7 @@ if desktop_steam; then
         say "would run: steam -shutdown"
     else
         steam -shutdown >/dev/null 2>&1 || true
-        for _ in $(seq 1 120); do
-            desktop_steam || break
-            sleep 0.25
-        done
-        ! desktop_steam || die 4 "desktop Steam did not shut down within 30 s"
+        until_not steam_runs || die 4 "desktop Steam did not shut down within 30 s"
     fi
 fi
 

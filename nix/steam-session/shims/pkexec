@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Steam runs its helpers through `pkexec --disable-internal-agent <helper>`. They are the shims
-# in this directory (nothing here needs root), so run them as the user.
+# in this directory (nothing here needs root), so run them as the user. This is first on PATH for
+# the games Steam starts too: anything that isn't one of Steam's helpers goes to the real pkexec.
 args=()
 for a in "$@"; do
     [ "$a" = --disable-internal-agent ] || args+=("$a")
 done
-[ ${#args[@]} -gt 0 ] || exit 1
-# Steam names helpers by absolute SteamOS path; ours are on PATH.
-args[0]=${args[0]##*/}
-exec "${args[@]}"
+case ${args[0]:-} in
+# Steam names helpers by absolute SteamOS path or by name.
+*/steamos-polkit-helpers/* | [!/]*)
+    helper=${0%/*}/${args[0]##*/}
+    if [ "${helper##*/}" != pkexec ] && [ -x "$helper" ] && [ ! -d "$helper" ]; then
+        exec "$helper" "${args[@]:1}"
+    fi
+    ;;
+esac
+exec /run/wrappers/bin/pkexec "$@"
