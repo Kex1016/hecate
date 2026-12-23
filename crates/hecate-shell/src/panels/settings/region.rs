@@ -378,7 +378,7 @@ impl State {
         let at = SIZES.iter().position(|z| *z == now).unwrap_or(usize::MAX);
         let control = match mark_of(s, SIZE) {
             Some(Mark::NixOnly) => text(Role::Body, now.to_string()).into(),
-            _ => segmented(SIZES.map(|z| z.to_string()), at, Msg::Size).into(),
+            _ => segmented(SIZES.map(|z| z.to_string()), at, Msg::Size),
         };
         let desc = if at == usize::MAX {
             format!("it is {now} now, which these don't have")
