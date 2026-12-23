@@ -75,7 +75,7 @@ pkgs.testers.runNixOSTest {
       disp = "$(basename $(ls /run/user/1000/wayland-? | head -1))"
       # systemd-run doesn't pass our environment to the unit; hand it over explicitly.
       machine.succeed(as_alice(
-          f"systemd-run --user --unit layer-test -E WAYLAND_DISPLAY={disp} swaybg -c '#191724'"
+          f"systemd-run --user --unit layer-test -E WAYLAND_DISPLAY={disp} swaybg -c 191724"
       ))
       try:
           machine.wait_until_succeeds(
