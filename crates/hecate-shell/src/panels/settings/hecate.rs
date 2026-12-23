@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use super::source::Nix;
+
 /// Paths the shell never writes.
 pub const FORBIDDEN: &[&str] = &["border.", "animations.", "blur."];
 
@@ -39,6 +41,8 @@ pub struct Settings {
     pub effective: Value,
     pub edits: BTreeMap<String, Value>,
     pub loaded: bool,
+    /// What the Nix config sets, for the marks.
+    pub nix: Nix,
 }
 
 impl Settings {
@@ -48,7 +52,12 @@ impl Settings {
             effective: Value::Null,
             edits: BTreeMap::new(),
             loaded: false,
+            nix: Nix::default(),
         }
+    }
+
+    pub fn read_nix(&mut self) {
+        self.nix = Nix::read(&self.dir);
     }
 
     pub fn json_path(&self) -> PathBuf {
@@ -76,6 +85,7 @@ impl Settings {
         let dropped = kept.len() != all.len();
         self.edits = kept;
         self.loaded = true;
+        self.read_nix();
         if dropped {
             self.save();
         } else if missing {
@@ -154,6 +164,7 @@ pub fn split_path(path: &str) -> Vec<String> {
 }
 
 /// `name` as one part of a path, quoted when a dot or a quote would split it.
+#[allow(dead_code)] // for pages that write a section per device
 pub fn segment(name: &str) -> String {
     if name.contains(['.', '"']) {
         format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
