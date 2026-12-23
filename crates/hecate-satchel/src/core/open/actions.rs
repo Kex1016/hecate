@@ -5,7 +5,8 @@
 //! `%d` is the folder. With no code the files are appended.
 //!
 //! A shell gets its files as arguments: `sh -c 'sort "$1" > sorted' sh %f`. A code inside the
-//! script itself is refused, since a file named `$(...)` would run there.
+//! script itself is refused, since a file named `$(...)` would run there. That can only be told for
+//! the usual shells and interpreters: `ssh host 'cat %f'` or `watch 'cat %f'` still run the name.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

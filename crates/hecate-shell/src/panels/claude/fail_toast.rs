@@ -19,7 +19,8 @@ use haiiro_iced::tokens::{BAR_HEIGHT, TOAST_WIDTH};
 use haiiro_iced::{Ink, InkButton, Pixelate, Role, Toast, Urgency, text, toast_stack};
 use iced::widget::{Column, container};
 use iced::{Element, Length, Subscription, Task};
-use notify::{RecursiveMode, Watcher};
+use notify::event::ModifyKind;
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde_json::Value;
 
 use super::format;
@@ -112,35 +113,63 @@ const SETTLE: Duration = Duration::from_millis(50);
 /// file, which may not exist yet.
 fn changes(path: PathBuf) -> impl Stream<Item = ()> {
     iced::stream::channel(1, async move |mut out: futures::channel::mpsc::Sender<()>| {
-        let Some(dir) = path.parent() else { return };
-        let name = path.file_name().map(|n| n.to_owned());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res
-                && !event.kind.is_access()
-                && event.paths.iter().any(|p| p.file_name() == name.as_deref())
-            {
-                let _ = tx.send(());
-            }
-        });
-        let _ = std::fs::create_dir_all(dir);
-        let _watcher = match watcher.and_then(|mut w| w.watch(dir, RecursiveMode::NonRecursive).map(|()| w)) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("failed-command toast: can't watch {}: {e}", dir.display());
-                return;
-            }
+        let Some(dir) = path.parent().map(Path::to_owned) else {
+            return;
         };
-        // What was written before the watch began.
-        let _ = out.send(()).await;
-        while rx.recv().await.is_some() {
-            tokio::time::sleep(SETTLE).await;
-            while rx.try_recv().is_ok() {}
+        loop {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Seen>();
+            let (file, folder) = (path.clone(), dir.clone());
+            let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                let Ok(event) = res else { return };
+                if event.kind.is_access() {
+                    return;
+                }
+                if event.paths.contains(&folder)
+                    && (event.kind.is_remove()
+                        || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
+                {
+                    let _ = tx.send(Seen::Gone);
+                } else if event.paths.iter().any(|p| p.file_name() == file.file_name()) {
+                    let _ = tx.send(Seen::Written);
+                }
+            });
+            let _ = std::fs::create_dir_all(&dir);
+            let _watcher =
+                match watcher.and_then(|mut w| w.watch(&dir, RecursiveMode::NonRecursive).map(|()| w)) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        tracing::warn!("failed-command toast: can't watch {}: {e}", dir.display());
+                        return;
+                    }
+                };
+            // What was written before the watch began.
             if out.send(()).await.is_err() {
                 return;
             }
+            // The watch goes with the directory: a removed one is made and watched again.
+            while let Some(Seen::Written) = rx.recv().await {
+                tokio::time::sleep(SETTLE).await;
+                let mut gone = false;
+                while let Ok(seen) = rx.try_recv() {
+                    gone |= seen == Seen::Gone;
+                }
+                if out.send(()).await.is_err() {
+                    return;
+                }
+                if gone {
+                    break;
+                }
+            }
+            tokio::time::sleep(SETTLE).await;
         }
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Written,
+    /// The directory itself was removed or moved away.
+    Gone,
 }
 
 #[derive(Debug, Clone)]
