@@ -72,15 +72,8 @@ impl Edit {
 
     /// Keeps both ends inside `text` and on character boundaries.
     pub fn clamp(&mut self, text: &str) {
-        let fix = |mut o: usize| {
-            o = o.min(text.len());
-            while !text.is_char_boundary(o) {
-                o -= 1;
-            }
-            o
-        };
-        self.cursor = fix(self.cursor);
-        self.anchor = fix(self.anchor);
+        self.cursor = floor_boundary(text, self.cursor);
+        self.anchor = floor_boundary(text, self.anchor);
     }
 
     /// Moves the caret; with `select`, the anchor stays where it was.
@@ -90,6 +83,15 @@ impl Edit {
             self.anchor = to;
         }
     }
+}
+
+/// `offset`, or the nearest character boundary of `text` before it.
+pub fn floor_boundary(text: &str, offset: usize) -> usize {
+    let mut at = offset.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 /// The grapheme boundary before `offset`.
@@ -293,6 +295,12 @@ mod tests {
         assert!(!replace(&mut t, &mut e, "1", Filter::Digits, Some(4), false));
         assert!(Filter::Name.allows('-'));
         assert!(!Filter::NoSpace.allows(' '));
+    }
+
+    #[test]
+    fn offsets_inside_a_glyph_fall_back_to_its_start() {
+        assert_eq!(floor_boundary("你好", 4), 3);
+        assert_eq!(floor_boundary("你好", 40), 6);
     }
 
     #[test]

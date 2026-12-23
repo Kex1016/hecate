@@ -26,6 +26,8 @@ pub mod prompt;
 pub mod shell;
 pub mod slider;
 pub mod table;
+#[cfg(test)]
+mod testing;
 pub mod text;
 pub mod tokens;
 
