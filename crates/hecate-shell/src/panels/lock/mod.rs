@@ -149,7 +149,7 @@ impl Lock {
             power: None,
             notes: None,
             layouts: None,
-            user: account(),
+            user: account().unwrap_or_else(uid),
             host: hostname(),
             flag: flag_path(),
             started: false,
@@ -178,7 +178,7 @@ impl Lock {
         self.now = Now::local();
         self.locked_at = minutes_now();
         self.finger.failures = 0;
-        self.user = account();
+        self.found_account(account());
         if let Some(dir) = self.flag.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -186,6 +186,15 @@ impl Lock {
             tracing::warn!("lock: {}: {e}", self.flag.display());
         }
         Task::none()
+    }
+
+    /// A lookup that fails (no free descriptor, a directory service that is down) keeps the name
+    /// found before: with the wrong one the right password is refused.
+    fn found_account(&mut self, name: Option<String>) {
+        match name {
+            Some(name) => self.user = name,
+            None => tracing::warn!("lock: the account lookup failed, still {}", self.user),
+        }
     }
 
     /// Nothing left to take back: another locker unlocked the session.
@@ -475,11 +484,16 @@ fn flag_path() -> PathBuf {
 }
 
 /// The account the lock authenticates: the one this process runs as, by its uid. `$USER` is
-/// whatever the environment says. An unknown uid gives its number, which PAM turns down.
-fn account() -> String {
+/// whatever the environment says.
+fn account() -> Option<String> {
     // SAFETY: getuid never fails.
-    let uid = unsafe { libc::getuid() };
-    crate::services::polkit::user_name(uid).unwrap_or_else(|| uid.to_string())
+    crate::services::polkit::user_name(unsafe { libc::getuid() })
+}
+
+/// The uid as a name, when it has none: PAM turns it down.
+fn uid() -> String {
+    // SAFETY: getuid never fails.
+    unsafe { libc::getuid() }.to_string()
 }
 
 fn minutes_now() -> i64 {

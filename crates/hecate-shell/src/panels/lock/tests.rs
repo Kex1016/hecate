@@ -450,7 +450,13 @@ fn the_account_is_the_uid_s_not_the_environment_s() {
     // SAFETY: getuid never fails.
     let uid = unsafe { libc::getuid() };
     let me = crate::services::polkit::user_name(uid).unwrap_or_else(|| uid.to_string());
-    assert_eq!((at_start, lock.user), (me.clone(), me));
+    assert_eq!(
+        (at_start.as_str(), lock.user.as_str()),
+        (me.as_str(), me.as_str())
+    );
+    // A lookup that fails later doesn't lose the name.
+    lock.found_account(None);
+    assert_eq!(lock.user, me);
 }
 
 #[test]
