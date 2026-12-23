@@ -112,7 +112,13 @@ impl Nix {
                 &mut self.under
             };
             // hecate takes a bind whole from the last file that has it, not field by field
-            for binds in ["binds", "shell_binds", "mouse_binds"] {
+            for binds in [
+                "binds",
+                "shell_binds",
+                "mouse_binds",
+                "gesture_binds",
+                "hot_corners",
+            ] {
                 if let (Some(Value::Object(theirs)), Some(Value::Object(ours))) =
                     (table.get(binds), layer.get_mut(binds))
                 {
