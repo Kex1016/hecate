@@ -11,6 +11,9 @@
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.
+- Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
+  other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
+  single devices, and a tablet and touchscreen page (screen mapping and calibration).
 - Settings › notifications: popups, sound, lock screen and mute per app, do not disturb by the
   clock, the corner popups come up in. Popups can take a reply (`Mod+Y`), and the bar says how
   many the quiet holds back.

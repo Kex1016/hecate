@@ -502,7 +502,9 @@ works unchanged once action names are mapped, because binds have the same
   `allow_when_inhibited` for the escape bind and `repeat` (default true for
   non-spawn actions).
 - `spawn` takes an argv list (no shell); `spawn_sh` runs through `sh -c`,
-  like niri's `spawn-sh`.
+  like niri's `spawn-sh`. A command started while the session is locked has
+  `HECATE_LOCKED=1` in its environment, so a bind with `allow_when_locked` can do less there:
+  `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${HECATE_LOCKED:-toggle}` only mutes under the lock.
 - `signal = "name"` posts `{"Signal":{"name":"name"}}` on the IPC event stream, for a shell
   that listens there: cheaper than spawning a process per key press (the bundled shell's
   Alt+Tab switcher uses it).

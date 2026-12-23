@@ -15,13 +15,18 @@
 //! - the shell's own ([`hold`]): a game holding a pad, Game Mode, a running capture;
 //! - while the session is locked ([`set_locked`]), the screens turn off after
 //!   `hyprland.idle.lockedScreenOff` seconds without input;
-//! - input the compositor doesn't see (the pads) through [`activity`].
+//! - input the compositor doesn't see (the pads) through [`activity`];
+//! - `power.dim` seconds before the lock or the screens turning off, the screens dim ([`dim`]).
+//!
+//! It also runs [`login::buttons`](super::login::buttons) (the power button and the lid), since
+//! it is the power side of the session that is always there.
 //!
 //! Keep-awake is a zwp-idle-inhibit inhibitor on a bare `wl_surface` of the service's own
 //! Wayland connection (hecate takes an inhibitor on any surface), and it is remembered in
 //! `$XDG_STATE_HOME/quickshell/states.json` under `idle.inhibit`, the key `Persistent.qml`
 //! uses, so either shell starts with the other's choice.
 
+pub mod dim;
 pub mod holds;
 pub mod screensaver;
 
@@ -44,8 +49,8 @@ use zbus::object_server::SignalEmitter;
 
 use super::hub::{Backoff, Io, Publisher, Service, Status};
 use crate::config::Config;
+use holds::{DIM, LOCK, LOCKED_SCREEN_OFF, PROBE, PROBE_MS, SCREEN_OFF, SLOTS, SUSPEND, Want};
 pub use holds::{Hold, Source};
-use holds::{LOCK, LOCKED_SCREEN_OFF, PROBE, PROBE_MS, SCREEN_OFF, SLOTS, SUSPEND, Want};
 use screensaver::Shared;
 
 /// How often logind's `BlockInhibited` is read.
@@ -59,6 +64,8 @@ pub struct Times {
     pub suspend: u32,
     /// While locked.
     pub locked_screen_off: u32,
+    /// How long before the lock or the screens turning off they dim.
+    pub dim: u32,
 }
 
 impl Times {
@@ -70,6 +77,7 @@ impl Times {
             screen_off: s(idle.screen_off),
             suspend: s(idle.suspend),
             locked_screen_off: s(idle.locked_screen_off),
+            dim: s(config.power.dim),
         }
     }
 
@@ -79,6 +87,7 @@ impl Times {
             screen_off: self.screen_off,
             suspend: self.suspend,
             locked_screen_off: self.locked_screen_off,
+            dim: self.dim,
         }
     }
 }
@@ -110,6 +119,8 @@ pub struct State {
     pub status: Status,
     pub times: Times,
     pub idled: Idled,
+    /// The screens are dimmed.
+    pub dimmed: bool,
     /// Keep-awake.
     pub inhibit: bool,
     /// False when the compositor has no zwp-idle-inhibit (keep-awake does nothing).
@@ -214,6 +225,9 @@ impl Service for Idle {
             super::hub::runtime()
                 .spawn(watch_logind(shared.clone()))
                 .abort_handle(),
+            super::hub::runtime()
+                .spawn(super::login::buttons::run(io.config.clone()))
+                .abort_handle(),
         ]);
         let mut backoff = Backoff::default();
         loop {
@@ -225,6 +239,7 @@ impl Service for Idle {
                     io.state.modify(|s| {
                         s.status = Status::Unavailable(e);
                         s.idled = Idled::default();
+                        s.dimmed = false;
                     });
                 }
             }
@@ -432,6 +447,7 @@ async fn serve(io: &mut Io<Idle>, shared: &Arc<Shared>) -> Result<(), String> {
         Default::default();
     let mut inhibitor: Option<zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1> = None;
     let can_inhibit = inhibit_manager.is_some();
+    let mut dimmer = dim::Dimmer::default();
 
     let result = loop {
         // Bring the objects in line with the config, the holds and keep-awake.
@@ -474,11 +490,13 @@ async fn serve(io: &mut Io<Idle>, shared: &Arc<Shared>) -> Result<(), String> {
         if let Err(e) = queue.dispatch_pending(&mut wl) {
             break Err(e.to_string());
         }
+        dimmer.set(wl.idled[DIM]);
         io.state.modify(|s| {
             s.status = Status::Ready;
             s.can_inhibit = can_inhibit;
             s.times = times;
             s.idled = Idled::from_flags(wl.idled);
+            s.dimmed = wl.idled[DIM];
             s.holds = holds;
             s.locked = now_side.locked;
         });

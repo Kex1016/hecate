@@ -8,6 +8,7 @@
 use hecate_ipc::{CaptureSession, CaptureTarget, Window};
 
 use crate::services::casts;
+use crate::services::privacy::names;
 
 /// How a mark is stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,11 +30,6 @@ pub struct Mark {
     pub control: bool,
     /// When it started, Unix seconds (0: unknown; hecate's own sessions carry no start).
     pub since: u64,
-}
-
-/// The executable's file name.
-fn base(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 fn target_word(t: &CaptureTarget, windows: &[Window]) -> Option<String> {
@@ -116,8 +112,13 @@ pub fn marks(
         if pid.is_some_and(|p| p == me || helper(p)) {
             continue;
         }
-        let exe = s.client.executable.as_deref().map(base).unwrap_or("");
-        let crossroads = casts.pid.is_some_and(|p| Some(p as i32) == pid) || exe == "hecate-crossroads";
+        let exe = s
+            .client
+            .executable
+            .as_deref()
+            .map(names::clean)
+            .unwrap_or_default();
+        let crossroads = casts.pid.is_some_and(|p| Some(p as i32) == pid) || exe == "crossroads";
         if crossroads && named {
             // named above, by app
             continue;
@@ -125,7 +126,7 @@ pub fn marks(
         let Some(what) = target_word(&s.target, windows) else {
             continue;
         };
-        let key = pid.map_or_else(|| exe.to_owned(), |p| p.to_string());
+        let key = pid.map_or_else(|| exe.clone(), |p| p.to_string());
         if let Some((_, m)) = clients.iter_mut().find(|(k, _)| *k == key) {
             if let Stop::Compositor(ids) = &mut m.stop {
                 ids.push(s.id);
@@ -140,7 +141,7 @@ pub fn marks(
         } else if exe.is_empty() {
             "an app".to_owned()
         } else {
-            exe.to_owned()
+            exe.clone()
         };
         clients.push((
             key,
@@ -155,17 +156,6 @@ pub fn marks(
     }
     out.extend(clients.into_iter().map(|(_, m)| m));
     out
-}
-
-/// Something controls this PC: the dot is gold.
-pub fn gold(marks: &[Mark]) -> bool {
-    marks.iter().any(|m| m.control)
-}
-
-/// The bar's words: the first app and how many more.
-pub fn words(marks: &[Mark]) -> Option<(String, usize)> {
-    let first = marks.first()?;
-    Some((first.name.clone(), marks.len() - 1))
 }
 
 #[cfg(test)]
@@ -227,7 +217,6 @@ mod tests {
         assert_eq!(m[1].name, "obs");
         assert_eq!(m[1].what, "DP-1, HDMI-A-1");
         assert_eq!(m[1].stop, Stop::Compositor(vec![5, 6]));
-        assert_eq!(words(&m), Some(("discord".into(), 1)));
     }
 
     #[test]
@@ -250,7 +239,6 @@ mod tests {
         let m = marks(&sessions, &casts::State::default(), &[], 10, |_| false);
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].name, "portal");
-        assert!(words(&[]).is_none());
     }
 
     #[test]
@@ -306,8 +294,6 @@ mod tests {
         assert_eq!(m[1].what, "has your keyboard and pointer");
         assert_eq!(m[2].name, "discord");
         assert!(!m[2].control);
-        assert!(gold(&m));
-        assert!(!gold(&m[2..]));
         let parsed = casts::parse(
             r#"[{"session": "/s/2", "app_name": "rustdesk", "sources": [],
                 "control": {"kind": "desktop", "keyboard": true, "pointer": false, "touch": true}}]"#,

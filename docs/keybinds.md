@@ -66,7 +66,7 @@ nearest stacking equivalent or dropped.
 | `Mod+Shift+E`                | `exit`                         | niri default |
 | `Mod+Ctrl+Alt+R`             | `reload`                       | new; `Mod+Shift+C` is end-4's colour picker |
 | `Mod+Shift+L`                | `systemctl suspend`            | end-4 |
-| `XF86Audio*`                 | `wpctl` / `playerctl`          | labwc, end-4 |
+| `XF86Audio*`                 | `wpctl` / `playerctl`; the microphone key only mutes while locked | labwc, end-4 |
 | `XF86MonBrightness*`         | `brightnessctl`                | labwc, end-4 |
 
 ### Mouse
@@ -94,6 +94,7 @@ so `hecate msg binds` shows each bind's layer.
 | `Super_L`, `Super_R` (hold)  | press/release `shell:workspaceNumber` (shows workspace numbers) |
 | `Mod+V`                      | `shell:overviewClipboardToggle`         |
 | `Alt+Tab` / `Alt+Shift+Tab`  | shell Alt+Tab switcher: `signal` `alt-tab-next` / `alt-tab-prev` |
+| `XF86PowerOff`               | Settings › power (`signal` `power-button`); logind handles the button until it is changed there |
 | `Alt_L`, `Alt_R` (release)   | `signal` `alt-tab-commit`: switch to the selected window (transparent) |
 | `Alt+Escape`                 | `signal` `alt-tab-cancel`: close the switcher |
 | `Mod+Period`                 | `shell:overviewEmojiToggle`             |

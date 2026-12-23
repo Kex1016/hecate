@@ -396,15 +396,6 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         haiiro_iced::rich(set.name_segs.iter().map(|(t, i)| haiiro_iced::seg(t.clone(), *i)))
     };
     let _ = dim;
-    let name = match set.mark {
-        Some(mark) => Row::new()
-            .spacing(8.)
-            .align_y(Alignment::Center)
-            .push(name)
-            .push(source::badge(mark))
-            .into(),
-        None => name,
-    };
     let mut left = Column::new().spacing(2.).width(Length::Fill).push(name);
     if !set.desc.is_empty() {
         left = left.push(
@@ -415,6 +406,16 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         );
     }
     let control = control(s, &set, selected);
+    // the mark sits at the row's right end, after the control
+    let control = match set.mark {
+        Some(mark) => Row::new()
+            .spacing(12.)
+            .align_y(Alignment::Center)
+            .push(control)
+            .push(source::badge(mark))
+            .into(),
+        None => control,
+    };
     let r = Row::new()
         .spacing(24.)
         .align_y(Alignment::Center)
