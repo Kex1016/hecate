@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -608,6 +609,15 @@ struct Open {
     down: BTreeSet<u16>,
 }
 
+/// How often a pad was given back after a grab.
+static GIVEN_BACK: AtomicU64 = AtomicU64::new(0);
+
+/// Changes whenever the menu gives a pad back. Nobody else saw what the pad did until then, so a
+/// stick that came to rest meanwhile did so unseen ([`crate::services::gamepad::filter`]).
+pub fn given_back() -> u64 {
+    GIVEN_BACK.load(Ordering::Acquire)
+}
+
 /// What the grabs came to, for the listeners.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Hold {
@@ -751,6 +761,10 @@ fn reader(tx: broadcast::Sender<Input>) {
         let want = want_grab(now);
         for o in &mut open {
             if o.grabbed != want {
+                if o.grabbed {
+                    // before the first event the others get again
+                    GIVEN_BACK.fetch_add(1, Ordering::Release);
+                }
                 let ok = set_grab(o.fd.as_raw_fd(), want);
                 o.grabbed = want && ok;
                 if want && !ok && !o.failed {

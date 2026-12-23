@@ -215,6 +215,14 @@ impl Filter {
         pads.into_iter().flat_map(|p| self.forget(p, now)).collect()
     }
 
+    /// The menu had the pads to itself and gave them back. A stick that was held back may have
+    /// come to rest unseen, and its next push must not be swallowed, so none is held back now.
+    pub fn given_back(&mut self) {
+        for p in self.pads.values_mut() {
+            p.held_back.clear();
+        }
+    }
+
     /// Forget everything without a word: the pad is blocked, and nothing may reach the shell.
     pub fn reset(&mut self) {
         self.button.reset();
@@ -317,6 +325,22 @@ mod tests {
         assert!(f.axis(PAD, Axis::LeftY, -0.8, ms(t, 440)).is_some());
         // the other pad never noticed
         assert!(f.axis(PadId(1), Axis::LeftX, 0.8, ms(t, 440)).is_some());
+    }
+
+    #[test]
+    fn a_stick_let_go_during_the_grab_works_at_once_after_it() {
+        let (mut f, t) = filter();
+        f.axis(PAD, Axis::LeftX, 0.9, t);
+        f.button(PAD, Any::View, true, ms(t, 10));
+        f.button(PAD, Any::Menu, true, ms(t, 20));
+        f.button(PAD, Any::Menu, false, ms(t, 60));
+        f.button(PAD, Any::View, false, ms(t, 70));
+        // the menu opened and has the pad: the stick's way back to rest reaches nobody here
+        f.given_back();
+        assert_eq!(
+            f.axis(PAD, Axis::LeftX, 0.8, ms(t, 5000)).map(|e| e.input),
+            Some(Input::Axis(Axis::LeftX, 0.8))
+        );
     }
 
     #[test]

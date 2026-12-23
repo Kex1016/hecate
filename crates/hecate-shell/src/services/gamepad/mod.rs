@@ -334,6 +334,8 @@ struct Run {
     maps: BTreeMap<PadId, mapping::Map>,
     /// Keeps the shell button and its chords from the kit and the apps.
     filter: filter::Filter,
+    /// [`evdev::given_back`] as last seen.
+    given_back: u64,
 }
 
 impl Run {
@@ -548,6 +550,11 @@ impl Run {
         if let Some(p) = self.pads.iter().find(|p| p.id == pad) {
             self.last_kind = Some(p.kind);
         }
+        let given_back = evdev::given_back();
+        if given_back != self.given_back {
+            self.given_back = given_back;
+            self.filter.given_back();
+        }
         let listened = bus().receiver_count() > 0;
         let passed = match (input, button) {
             (pads::RawInput::Axis(a, v), _) => self.filter.axis(pad, a, v, at).into_iter().collect(),
@@ -681,6 +688,7 @@ async fn run(mut io: Io<Gamepad>) {
         last_kind: None,
         maps: BTreeMap::new(),
         filter: filter::Filter::default(),
+        given_back: evdev::given_back(),
     };
     r.filter.configure(&r.config.gamepad, Instant::now());
     r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
