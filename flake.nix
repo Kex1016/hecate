@@ -224,6 +224,8 @@
                 python3 ${./nix/tests/keybind-docs.py} ${./docs/keybinds.md} "$bindsPath"
                 touch $out
               '';
+          # The volume keys work with and without a running shell.
+          volume-keys = import ./nix/tests/volume-keys.nix { inherit pkgs; };
           # The Home Manager module with the shell: builds the home and validates the generated
           # config (shell binds included) with `hecate validate`.
           hm =

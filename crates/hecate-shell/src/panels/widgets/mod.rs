@@ -1221,16 +1221,12 @@ impl Widgets {
                 if let Some(words) = next.advance(laps, now) {
                     self.data.pomodoro = next;
                     self.write_pomodoro();
-                    let sound = ctx.config.sounds.pomodoro;
+                    if ctx.config.sounds.pomodoro {
+                        services::sounds::play("alarm-clock-elapsed", &ctx.config);
+                    }
                     tasks.push(Task::perform(
                         async move {
                             let _ = services::notify::send("Shell", "Pomodoro", &words, false, false).await;
-                            if sound {
-                                let _ = tokio::process::Command::new("canberra-gtk-play")
-                                    .args(["-i", "alarm-clock-elapsed"])
-                                    .output()
-                                    .await;
-                            }
                         },
                         |_| Message::Nothing,
                     ));

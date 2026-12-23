@@ -262,10 +262,12 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 - `share/hecate-shell/scripts`: the scripts it runs (`crates/hecate-shell/scripts`), also
   `passthru.scripts`.
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
-  text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio and
-  pavucontrol, ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard,
+  text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio,
+  pavucontrol and pipewire (`pw-metadata`), ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard,
   fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset, cava,
   icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
+- Sounds: `HECATE_SHELL_SOUNDS` is the freedesktop sound theme's `stereo` directory, for alarms
+  and notifications.
 - Fonts: the shell loads its own copies of the haiiro faces; `haiiro-fonts` goes into
   `home.packages` (and system-wide with the NixOS module's `fonts.enable`) for every other
   program.
@@ -279,9 +281,12 @@ What the HM module does with it:
   exits), restarted on failure. One process draws every panel.
 - Adds the shell keybind profile to the generated hecate config (your own
   `settings.binds` still win).
-- Adds `include = [ "shell.toml" ]` so the shell's settings UI can write
-  compositor tweaks to `~/.config/hecate/shell.toml` without touching the
-  Nix-made file.
+- Includes `~/.config/hecate/shell.toml` and then `keybinds.toml`, so the
+  shell's settings UI can write compositor tweaks and binds without touching
+  the Nix-made file. `extraConfigFiles` come after both and win over them.
+  The binds are kept in a file of their own because an older hecate can't read
+  a `"none"` bind: after a rollback it doesn't include that file, so the rest
+  of the config still loads.
 - Installs the dotfiles above into `~/.config` and the haiiro templates
   (see Fixed haiiro templates).
 - Leaves mutable shell state alone: `~/.config/illogical-impulse/`

@@ -46,6 +46,8 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"layers"`                | layer-shell surfaces: namespace, layer, output, exclusive zone, keyboard mode |
 | `"cursor_position"`       | x, y in global logical coords, output under the cursor |
 | `"binds"`                 | the resolved bind list (for hotkey cheat sheets) |
+| `"bind_layers"` / `{"bind_layers": {"without": "keybinds.toml"}}` | every bind of every layer, the ones a later layer wins over included, for a keybind editor: `mod_key`, `layers` (keyboard) and `mouse`, each bind with its `active`. With `without`, as the files on disk would have them without the include of that name |
+| `"chord"`                 | reads the next key combination the person presses (below) |
 | `"config"`                | effective config as JSON                     |
 | `{"reload": {}}`          | ok / validation errors                       |
 | `{"validate": {"path": ...}}` | validation errors without applying       |
@@ -108,6 +110,22 @@ buffers its main surface committed over the last second (a game's frame
 rate; gamescope's output rate for gamescope), `null` until it has been
 watched for a second. It is read on request only and never part of the
 event stream, which would otherwise change every frame.
+
+### Reading a key combination
+
+`"chord"` is for a keybind editor: until it is answered, no bind fires and no
+window gets the keys, so any combination can be read, `Mod+3` included. The
+reply is `{"chord": {"keys": "Mod+Shift+q"}}`, spelled as a bind, once every key
+is up again, `{"chord": "cancelled"}` for `Esc` alone, or `{"chord":
+"timed_out"}` after 20 s, or `{"chord": "interrupted"}` (below). Keys held since
+before the request don't count, and VT switches keep working.
+
+It hands key presses to a program, so it is narrow: one combination, for one
+connection at a time (closing the connection ends it), refused while the session
+is locked or another program's surface has the keyboard to itself (a password
+prompt), and `interrupted` as soon as either happens or the keyboard moves to
+another window. Everyone on the event stream hears of it (`ChordChanged`), and
+the shell shows a note while a program other than itself is reading.
 
 ### Client shortcuts
 
@@ -302,6 +320,10 @@ desktop is off every screen, a frame or two after input is locked, so it is safe
 to sleep on. It is part of the full state a stream starts with. A lock whose client died keeps the session
 locked, and so `locked` stays true until a new locker unlocks it. Shells hide
 what must not show through the lock screen on it.
+
+`ChordChanged` says a `chord` request started or stopped reading the keyboard,
+and for whom: `{"ChordChanged": {"waiting": true, "pid": 4242}}`. It is part of
+the full state.
 
 ### Capture sessions
 

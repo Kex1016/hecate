@@ -425,14 +425,6 @@ const GENERAL: [&[Item]; 2] = [
         number("low", "battery.low", Num::new(5.0, 50.0).unit("%")).desc("A warning at this charge."),
         number("critical", "battery.critical", Num::new(1.0, 25.0).unit("%")),
         toggle("suspend when critical", "battery.automaticSuspend"),
-        section("audio"),
-        toggle("volume protection", "audio.protection.enable").desc("Holds back sudden jumps in volume."),
-        number(
-            "loudest",
-            "audio.protection.maxAllowed",
-            Num::new(10.0, 100.0).step(5.0).unit("%"),
-        )
-        .when(&[When::On("audio.protection.enable")]),
     ],
 ];
 
