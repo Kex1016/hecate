@@ -345,12 +345,17 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
                     shell.request_redraw();
                 }
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) if state.focused && !state.open => {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                repeat,
+                ..
+            }) if state.focused && !state.open => {
                 let next = match key {
                     Key::Named(Named::ArrowLeft) => Some(self.step(self.selected, -1)),
                     Key::Named(Named::ArrowRight) => Some(self.step(self.selected, 1)),
                     Key::Named(Named::Enter | Named::Space | Named::ArrowDown) => {
-                        if crate::held::fresh(key) {
+                        if crate::held::fresh(physical_key, *repeat) {
                             open(state, self);
                         }
                         shell.capture_event();
@@ -590,7 +595,13 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
                 }
                 shell.capture_event();
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, text, .. }) => {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                text,
+                physical_key,
+                repeat,
+                ..
+            }) => {
                 let target = match key {
                     Key::Named(Named::ArrowUp) => self.select.step(Some(self.state.active), -1),
                     Key::Named(Named::ArrowDown) => self.select.step(Some(self.state.active), 1),
@@ -603,7 +614,7 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
                         return;
                     }
                     Key::Named(Named::Enter | Named::Space) => {
-                        if !crate::held::fresh(key) {
+                        if !crate::held::fresh(physical_key, *repeat) {
                             shell.capture_event();
                             return;
                         }

@@ -83,6 +83,11 @@ pub const TARGETS: &[Target] = &[
         functions: &[fr("status", Str), fa("noise", &[("mode", Str)])],
     },
     Target {
+        name: "audio",
+        panel: None,
+        functions: &[f("increment"), f("decrement")],
+    },
+    Target {
         name: "bar",
         panel: Some("bar"),
         functions: OPEN_CLOSE,
@@ -157,6 +162,11 @@ pub const TARGETS: &[Target] = &[
         name: "icloudPhotos",
         panel: Some("wallpapers"),
         functions: &[f("next"), f("sync"), fr("status", Str)],
+    },
+    Target {
+        name: "keys",
+        panel: Some("keys"),
+        functions: OPEN_CLOSE,
     },
     Target {
         name: "lens",
