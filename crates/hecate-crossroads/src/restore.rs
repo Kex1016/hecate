@@ -141,7 +141,24 @@ pub fn resolve(
     outputs: &BTreeMap<String, Output>,
     windows: &[Window],
 ) -> Result<Vec<Found>, Missing> {
-    let found: Vec<Option<Found>> = sources.iter().map(|r| find(r, outputs, windows)).collect();
+    // Each thing once: two remembered windows with the same title need two windows.
+    let mut taken: Vec<Found> = Vec::new();
+    let mut take = |f: Option<Found>| {
+        let f = f.filter(|f| !taken.contains(f))?;
+        taken.push(f.clone());
+        Some(f)
+    };
+    let mut free = windows.to_vec();
+    let found: Vec<Option<Found>> = sources
+        .iter()
+        .map(|r| {
+            let f = take(find(r, outputs, &free));
+            if let Some(Found::Window(id)) = &f {
+                free.retain(|w| w.id != *id);
+            }
+            f
+        })
+        .collect();
     match found.iter().position(Option::is_none) {
         None => Ok(found.into_iter().flatten().collect()),
         Some(i) => Err(Missing {
@@ -149,7 +166,7 @@ pub fn resolve(
             guess: sources
                 .iter()
                 .zip(found)
-                .filter_map(|(r, f)| f.or_else(|| guess(r, windows)))
+                .filter_map(|(r, f)| f.or_else(|| take(guess(r, windows))))
                 .collect(),
         }),
     }
@@ -536,6 +553,29 @@ mod tests {
                 gone: r,
                 guess: vec![Found::Window(4)]
             })
+        );
+        // Two of the same app: one window that is left is guessed once ...
+        let kitty = |t: &str| Remembered::of_window(&window(0, "kitty", t));
+        let (a, b) = (kitty("a"), kitty("b"));
+        let ws = [window(7, "kitty", "c")];
+        assert_eq!(
+            resolve(&[a.clone(), b.clone()], &BTreeMap::new(), &ws)
+                .unwrap_err()
+                .guess,
+            [Found::Window(7)]
+        );
+        // ... also when it is one of the two, whichever comes first ...
+        let ws = [window(7, "kitty", "b")];
+        let found = resolve(&[a.clone(), b], &BTreeMap::new(), &ws).unwrap_err();
+        assert_eq!((found.gone, found.guess), (a.clone(), vec![Found::Window(7)]));
+        // ... and two with one title need two windows.
+        let twice = [a.clone(), a];
+        let ws = [window(7, "kitty", "a")];
+        assert!(resolve(&twice, &BTreeMap::new(), &ws).is_err());
+        let ws = [window(7, "kitty", "a"), window(8, "kitty", "a")];
+        assert_eq!(
+            resolve(&twice, &BTreeMap::new(), &ws),
+            Ok(vec![Found::Window(7), Found::Window(8)])
         );
     }
 
