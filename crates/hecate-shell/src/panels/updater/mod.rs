@@ -13,7 +13,8 @@ use futures::channel::mpsc;
 use haiiro_iced::iced;
 use haiiro_iced::tokens::Role;
 use haiiro_iced::{
-    Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, body, caption, chip, deco, hint, hr, rich, text,
+    Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, Typed, body, caption, chip, deco, hint, hr, rich,
+    text,
 };
 use haiiro_iced::{draw, scroll, seg, slider::Job};
 use iced::widget::{Column, Row, Space, stack};
@@ -74,7 +75,7 @@ pub enum Message {
     Checked(Option<String>),
     CheckAgain,
     Choose(Mode),
-    Password(String),
+    Password(Typed),
     Submit,
     Back,
     Close,
@@ -86,8 +87,6 @@ pub enum Message {
     Reboot,
     TryAgain,
     Key(iced::keyboard::Key),
-    /// Tab and Shift+Tab walk the buttons.
-    Walk(haiiro_iced::focus::Step),
 }
 
 #[derive(Default)]
@@ -101,7 +100,7 @@ pub struct Updater {
     status: Option<Status>,
     step: Option<Page>,
     mode: Mode,
-    password: String,
+    password: Typed,
     applying: bool,
     outcome: Outcome,
     apply_mode: Mode,
@@ -142,7 +141,7 @@ pub(crate) async fn check(tool: String) -> Option<String> {
 
 /// `sudo -S update-cakeos apply`, the password on stdin; every line it prints (both streams)
 /// becomes a message, then its exit code.
-fn apply_stream(tool: String, mode: Mode, password: String) -> impl futures::Stream<Item = Message> {
+fn apply_stream(tool: String, mode: Mode, password: Typed) -> impl futures::Stream<Item = Message> {
     iced::stream::channel(64, async move |mut out: mpsc::Sender<Message>| {
         let spawned = tokio::process::Command::new("sudo")
             .args(["-S", "-k", "-p", ""])
@@ -166,7 +165,8 @@ fn apply_stream(tool: String, mode: Mode, password: String) -> impl futures::Str
             }
         };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(format!("{password}\n").as_bytes()).await;
+            let _ = stdin.write_all(password.as_bytes()).await;
+            let _ = stdin.write_all(b"\n").await;
             // closed: sudo doesn't wait for more
         }
         let mut stdout = BufReader::new(child.stdout.take().expect("piped")).lines();
@@ -381,12 +381,11 @@ impl Panel for Updater {
         let window = Pixelate::new(self.window(), self.open)
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::Closed);
-        stack([
+        haiiro_iced::focus::walk(stack([
             // a click outside is a click on "later"; mid-update it hides the window
             common::veil(true, self.open.then_some(Message::Close)),
             iced::widget::container(window).center(Length::Fill).into(),
-        ])
-        .into()
+        ]))
     }
 
     fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
@@ -442,7 +441,6 @@ impl Panel for Updater {
                 self.outcome = Outcome::None;
                 self.step = Some(Page::Overview);
             }
-            Message::Walk(step) => return haiiro_iced::focus::apply(step),
             Message::Key(key) => {
                 if self.open
                     && matches!(
@@ -461,16 +459,14 @@ impl Panel for Updater {
         if let Event::Enabled(false) = event {
             self.open = false;
             self.mapped = false;
+            self.password.clear();
         }
         Task::none()
     }
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.open {
-            Subscription::batch([
-                event::listen_with(keys),
-                haiiro_iced::focus::listen().map(Message::Walk),
-            ])
+            event::listen_with(keys)
         } else {
             Subscription::none()
         }
@@ -608,7 +604,7 @@ impl Updater {
                 .id(PASSWORD_FIELD)
                 .secret()
                 .prompt("password", "")
-                .on_input(Message::Password)
+                .on_input(|text| Message::Password(text.into()))
                 .on_submit(Message::Submit),
         );
         if self.outcome == Outcome::WrongPassword {

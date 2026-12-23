@@ -461,8 +461,8 @@ fn the_open_transition_runs_and_ends() {
     f.hecate().do_action(Action::AltTabNext, None);
     let now = f.hecate().hecate.wm.clock.now();
     assert!(
-        f.hecate().hecate.alt_tab.animating(now),
-        "waiting out the delay counts"
+        !f.hecate().hecate.alt_tab.animating(now),
+        "waiting out the delay is a timer's, not a frame's"
     );
     wait_shown(&mut f);
     let now = f.hecate().hecate.wm.clock.now();
@@ -497,4 +497,66 @@ fn many_windows_scroll_to_keep_the_selection_in_view() {
     f.hecate().do_action(Action::AltTabNext, None);
     let g = f.hecate().hecate.alt_tab.geometry.clone().unwrap();
     assert_eq!(g.cards[0].index, 0, "wrapped to the start");
+}
+
+fn frames_drawn(f: &mut Fixture) -> u32 {
+    f.hecate()
+        .hecate
+        .output_state
+        .values()
+        .map(|s| s.frame_callback_sequence)
+        .sum()
+}
+
+/// R2 #10: waiting out the show delay drew a frame per refresh.
+#[test]
+fn the_show_delay_draws_nothing_and_still_ends_by_itself() {
+    let mut f = Fixture::with_toml("[animations]\nenable = false");
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (300, 200), RED, Some("a"));
+    f.map_window(id, (300, 200), GREEN, Some("b"));
+    for _ in 0..5 {
+        f.dispatch();
+    }
+    f.hecate().do_action(Action::AltTabNext, None);
+    f.dispatch();
+    let opened = frames_drawn(&mut f);
+    let start = std::time::Instant::now();
+    while !f.hecate().hecate.alt_tab.shown {
+        assert!(start.elapsed().as_secs() < 10, "never shown");
+        assert_eq!(frames_drawn(&mut f), opened, "a frame during the delay");
+        // Only what wakes the compositor by itself: its own event loop, no client.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        f.dispatch();
+    }
+    assert!(start.elapsed() >= std::time::Duration::from_millis(100));
+    f.dispatch();
+    assert!(frames_drawn(&mut f) > opened, "then it is drawn");
+}
+
+/// R2 #10: a title that keeps changing left a text buffer for every one it had.
+#[test]
+fn changing_titles_do_not_pile_up_text_buffers() {
+    let (mut f, id, _) = three();
+    if !f.enable_rendering() {
+        return;
+    }
+    let window = f.client(id).state.windows[0].surface.clone();
+    f.hecate().do_action(Action::AltTabNext, None);
+    wait_shown(&mut f);
+    f.advance_clock(2000);
+    f.dispatch();
+    f.render("headless-1");
+    let before = f.hecate().hecate.alt_tab.cache.len();
+    assert!(before > 0);
+    for i in 0..20 {
+        let w = f.client(id).window(&window);
+        w.set_title(&format!("track {i}"));
+        w.commit();
+        f.double_roundtrip(id);
+        f.render("headless-1");
+    }
+    let after = f.hecate().hecate.alt_tab.cache.len();
+    assert!(after <= before + 2, "{before} buffers became {after}");
 }

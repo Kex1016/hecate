@@ -245,6 +245,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        crate::held::watch(event);
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -290,7 +291,9 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if state.focused => match key
             {
                 Key::Named(Named::Enter | Named::Space) if self.on_press.is_some() => {
-                    if let Some(message) = &self.on_press {
+                    if let Some(message) = &self.on_press
+                        && crate::held::fresh(key)
+                    {
                         shell.publish(message.clone());
                     }
                     shell.capture_event();

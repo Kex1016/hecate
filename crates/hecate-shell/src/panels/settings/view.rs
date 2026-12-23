@@ -11,8 +11,7 @@ use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack
 use iced::{Alignment, Element, Length, Padding};
 
 use super::items::{Btn, Control, Entry, Setting};
-use super::model::{self, Body, Group, Page};
-use super::network::LeyPage;
+use super::model::{self, Body, Line, Page};
 use super::{EDIT_ID, GREP_ID, Message, PAGE_SCROLL, RAIL_SCROLL, Settings, Zone, home, search};
 use crate::core::panel::Ctx;
 use crate::panels::{common, distro_logo, pad};
@@ -117,57 +116,76 @@ fn settings_page<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     column![title, panes].spacing(18.).height(Length::Fill).into()
 }
 
+/// A rail row `depth` steps in. Its marker goes in with the text, so the band of the selected
+/// row keeps the rail's width.
+fn indented<'a>(r: ListRow<'a, Message>, depth: u8, selected: bool) -> ListRow<'a, Message> {
+    if depth == 0 {
+        return r;
+    }
+    let glyph = if selected { "»" } else { "" };
+    r.marker("", Ink::Rose).leading(row![
+        Space::new().width(CH * 2.5 * f32::from(depth - 1)),
+        body(glyph).ink(Ink::Rose).width(CH)
+    ])
+}
+
 fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
-    let pages = s.pages();
     let mut col = Column::new().width(Length::Fill);
-    let mut previous: Option<Group> = None;
     let current = s.current_page();
-    // Settings › network: one "network" line, opened up into its pages while one is current
-    let in_network = model::is_network(current);
-    let mut network_drawn = false;
-    for (i, page) in pages.iter().enumerate() {
-        if i > 0 && previous != Some(page.group) {
-            col = col.push(hr());
-            if page.group == Group::Hecate {
-                col = col.push(container(text(Role::Label, "hecate").ink(Ink::InkMuted)).padding([0., 8.]));
+    for line in model::rail(s.is_hecate, current.id) {
+        let row: Element<'a, Message> = match line {
+            Line::Rule => hr(),
+            Line::Group {
+                name,
+                open,
+                pages,
+                first,
+            } => {
+                let row = ListRow::new(name).tab_stop(false);
+                if open {
+                    row.label_ink(Ink::Foam).marker("▾", Ink::Foam).into()
+                } else {
+                    row.label_ink(Ink::Subtle)
+                        .marker("▸", Ink::InkMuted)
+                        .meta(pages.to_string())
+                        .on_press(Message::Select(first.to_owned()))
+                        .into()
+                }
             }
-        }
-        previous = Some(page.group);
-        let network = model::is_network(page);
-        if network && !network_drawn {
-            network_drawn = true;
-            let mut r = ListRow::new("network")
-                .tab_stop(false)
-                .on_press(Message::Select(LeyPage::Wifi.id().to_owned()));
-            if in_network {
-                r = r.label_ink(Ink::Foam).marker("▾", Ink::Foam);
-            } else {
-                r = r.marker("▸", Ink::InkMuted).meta(s.ley.meta("network"));
+            Line::Fold { name, open, first } => {
+                let mut row = indented(ListRow::new(name), 1, false)
+                    .tab_stop(false)
+                    .on_press(Message::Select(first.to_owned()));
+                if open {
+                    row = row.label_ink(Ink::Foam);
+                } else {
+                    let meta = match name {
+                        "network" => s.ley.meta("network"),
+                        _ => model::page_by_id(first).map(|p| s.meta(p)).unwrap_or_default(),
+                    };
+                    if !meta.is_empty() {
+                        row = row.meta(meta);
+                    }
+                }
+                row.into()
             }
-            col = col.push(r);
-        }
-        if network && !in_network {
-            continue;
-        }
-        let mut r = ListRow::new(page.id)
-            .selected(page.id == current.id)
-            .tab_stop(false)
-            .on_press(Message::Select(page.id.to_owned()));
-        let meta = s.meta(page);
-        if !meta.is_empty() {
-            r = r.meta(meta);
-        }
-        let r: Element<'a, Message> = if network {
-            container(r)
-                .padding(Padding {
-                    left: CH * 2.,
-                    ..Padding::ZERO
-                })
-                .into()
-        } else {
-            r.into()
+            Line::Page { id, depth } => {
+                let Some(page) = model::page_by_id(id) else {
+                    continue;
+                };
+                let selected = id == current.id;
+                let mut row = indented(ListRow::new(model::label(id)), depth, selected)
+                    .selected(selected)
+                    .tab_stop(false)
+                    .on_press(Message::Select(id.to_owned()));
+                let meta = s.meta(page);
+                if !meta.is_empty() {
+                    row = row.meta(meta);
+                }
+                row.into()
+            }
         };
-        col = col.push(r);
+        col = col.push(row);
     }
     Frame::new()
         .label("ls")

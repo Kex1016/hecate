@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod label;
 pub mod pixelate;
 pub mod screencopy;
+pub mod zoom;
 
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::{SolidColorBuffer, SolidColorRenderElement};
@@ -43,6 +44,7 @@ render_elements! {
     Blur = blur::BlurElement,
     Blobs = blobs::BlobsElement,
     Mirror = crate::backend::mirror::MirrorElement,
+    Zoom = zoom::ZoomElement,
 }
 
 /// A layer surface that wants blur behind it, found while building the element list.
@@ -225,6 +227,7 @@ pub fn layer_rules_for(config: &Config, namespace: &str) -> LayerRule {
             xray,
             no_keyboard_focus,
             show_when_locked,
+            no_capture,
             opacity,
             animation
         );
@@ -235,7 +238,8 @@ pub fn layer_rules_for(config: &Config, namespace: &str) -> LayerRule {
 impl Hecate {
     /// Render elements for an output, topmost first.
     pub fn render_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<HecateElement> {
-        self.render_elements_for(renderer, output, true, false)
+        let elements = self.render_elements_for(renderer, output, true, false);
+        self.zoom_elements(renderer, output, elements)
     }
 
     /// Render elements for an output, topmost first, optionally without the cursor (captures).
@@ -247,6 +251,34 @@ impl Hecate {
         output: &Output,
         include_cursor: bool,
         desktop_only: bool,
+    ) -> Vec<HecateElement> {
+        self.scene_elements(renderer, output, include_cursor, desktop_only, false)
+    }
+
+    /// What a client's capture of an output gets: the screen without the layers whose rule says
+    /// `no_capture`. A virtual output's capture is the only screen it has, so nothing is left
+    /// out there.
+    pub fn capture_elements_for(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        include_cursor: bool,
+    ) -> Vec<HecateElement> {
+        if crate::virtual_output::is_virtual(output) {
+            let elements = self.scene_elements(renderer, output, include_cursor, false, false);
+            self.zoom_elements(renderer, output, elements)
+        } else {
+            self.scene_elements(renderer, output, include_cursor, false, true)
+        }
+    }
+
+    fn scene_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        include_cursor: bool,
+        desktop_only: bool,
+        hide_no_capture: bool,
     ) -> Vec<HecateElement> {
         // A mirror shows its source's picture and nothing of its own.
         if let Some(elements) = self.mirror_elements(renderer, output) {
@@ -298,6 +330,9 @@ impl Hecate {
                     if !lock_drawn || rules.show_when_locked != Some(true) {
                         continue;
                     }
+                    if hide_no_capture && rules.no_capture == Some(true) {
+                        continue;
+                    }
                     let Some(geo) = map.layer_geometry(surface) else {
                         continue;
                     };
@@ -334,12 +369,15 @@ impl Hecate {
                           markers: &mut Vec<BlurMarker>,
                           renderer: &mut GlesRenderer,
                           layer: Layer| {
-            self.push_closing(renderer, out, output, Some(layer), now);
+            self.push_closing(renderer, out, output, Some(layer), now, hide_no_capture);
             for surface in map.layers_on(layer).rev() {
                 let Some(geo) = map.layer_geometry(surface) else {
                     continue;
                 };
                 let rules = layer_rules_for(&self.config, surface.namespace());
+                if hide_no_capture && rules.no_capture == Some(true) {
+                    continue;
+                }
                 let (anim_scale, anim_alpha, slide, cell) = surface
                     .user_data()
                     .get::<std::cell::RefCell<crate::anim::LayerAnimState>>()
@@ -440,6 +478,7 @@ impl Hecate {
         if !desktop_only {
             // The Alt+Tab switcher, over the shell's overlays.
             self.push_alt_tab(renderer, &mut out, output, now);
+            self.push_snap_picker(renderer, &mut out, output);
             push_layer(&mut out, &mut markers, renderer, Layer::Overlay);
         }
 
@@ -462,7 +501,7 @@ impl Hecate {
             .map(|s| crate::utils::root_surface(&s));
         // A window closed from the overview would pop out at full size where it lived.
         if !desktop_only && !overview {
-            self.push_closing(renderer, &mut out, output, None, now);
+            self.push_closing(renderer, &mut out, output, None, now, hide_no_capture);
         }
         // A workspace switch slides the new workspace in over the old one's way out. With
         // `pixelate` nothing moves: the old workspace is cut and the new one's windows
@@ -788,6 +827,7 @@ impl Hecate {
         output: &Output,
         layer: Option<Layer>,
         now: std::time::Duration,
+        hide_no_capture: bool,
     ) {
         let output_geo = Wm::output_geometry(output);
         let scale = Scale::from(output.current_scale().fractional_scale());
@@ -795,6 +835,7 @@ impl Hecate {
             // One that is over is gone, even before it is dropped: a close that doesn't fade
             // would show for another frame.
             if c.layer != layer
+                || (hide_no_capture && c.no_capture)
                 || c.anim.is_done(now)
                 || !c.rect.overlaps(output_geo)
                 || c.workspace.is_some_and(|ws| !self.wm.is_workspace_active(ws))
@@ -859,7 +900,9 @@ impl Hecate {
         let int_scale = output.current_scale().integer_scale();
         let local = pos - output_geo.loc.to_f64();
 
-        if let Some(icon) = &self.dnd_icon {
+        if let Some(icon) = &self.dnd_icon
+            && !self.wm.is_locked()
+        {
             out.extend(
                 render_elements_from_surface_tree(
                     renderer,
@@ -1061,6 +1104,7 @@ impl crate::state::State {
             rect,
             workspace: Some(workspace),
             layer: None,
+            no_capture: false,
             anim,
             slide: Point::default(),
         });
@@ -1209,10 +1253,8 @@ impl crate::state::State {
             return;
         }
         let scale = Scale::from(output.current_scale().fractional_scale());
-        let alpha = layer_rules_for(&self.hecate.config, layer.namespace())
-            .opacity
-            .unwrap_or(1.0)
-            .clamp(0., 1.);
+        let rules = layer_rules_for(&self.hecate.config, layer.namespace());
+        let alpha = rules.opacity.unwrap_or(1.0).clamp(0., 1.);
         let texture = self.backend.with_renderer(|renderer| {
             let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                 layer.render_elements(renderer, Point::from((0, 0)), scale, alpha);
@@ -1235,6 +1277,7 @@ impl crate::state::State {
             rect: Rectangle::new(geo.loc + output_loc, geo.size),
             workspace: None,
             layer: Some(layer.layer()),
+            no_capture: rules.no_capture == Some(true),
             anim,
             slide,
         });
