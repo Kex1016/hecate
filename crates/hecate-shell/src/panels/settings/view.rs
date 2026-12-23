@@ -492,6 +492,18 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
                 segmented(labels.clone(), *sel, move |i| Message::Pick(id2.clone(), i));
             if set.enabled { el } else { mouse_area(el).into() }
         }
+        // Off with the row it belongs to: the same shape, and nothing to press.
+        Control::Spin { text: t } if !set.enabled => {
+            let word = |t: String, ink| body(t).ink(ink);
+            let width = CH * t.chars().count().max(6) as f32;
+            row![
+                word("‹".into(), Ink::Muted),
+                word(t.clone(), Ink::Subtle).width(width).center(),
+                word("›".into(), Ink::Muted)
+            ]
+            .spacing(CH)
+            .into()
+        }
         Control::Spin { text: t } => {
             let id2 = id.clone();
             spin(t.clone(), 6, move |d| Message::Step(id2.clone(), 0, d))

@@ -616,7 +616,7 @@ impl State {
         Ok(())
     }
 
-    fn ipc_accessibility(&self) -> ipc::Accessibility {
+    pub(crate) fn ipc_accessibility(&self) -> ipc::Accessibility {
         ipc::Accessibility {
             zoomed: self.hecate.zoom.on,
             zoom_level: self.hecate.zoom.level,

@@ -162,7 +162,7 @@ fn the_keys_beside_the_rows_are_the_ones_bound() {
     let keys = Keys::of(&[
         bind("Mod+Alt+WheelScrollUp", json!({ "action": "zoom_in" })),
         bind(
-            "Mod+Alt+Equal",
+            "Mod+Alt+equal",
             json!({ "action": "zoom_in", "allow_when_locked": true }),
         ),
         bind("Mod+F9", json!("toggle_zoom")),

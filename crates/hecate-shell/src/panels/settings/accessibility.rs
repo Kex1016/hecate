@@ -4,6 +4,7 @@
 //! The zoom has keys of its own, which change what is on screen and not the config, so its two
 //! rows show what hecate says is live. A change here goes to the config and to the live zoom.
 
+use haiiro_iced::Ink;
 use haiiro_iced::iced::{Subscription, Task, futures};
 use serde_json::json;
 
@@ -192,8 +193,8 @@ impl Keys {
             };
             let key = &binds.iter().find(does)?.key;
             Some(match key.rsplit_once('+') {
-                Some((mods, "Equal")) => format!("{mods}+="),
-                Some((mods, "Minus")) => format!("{mods}+-"),
+                Some((mods, "equal")) => format!("{mods}+="),
+                Some((mods, "minus")) => format!("{mods}+-"),
                 _ => key.clone(),
             })
         };
@@ -287,8 +288,10 @@ impl Slot for State {
     fn columns(&self, settings: &Settings) -> Vec<Column> {
         let mut columns: Vec<Column> = COLUMNS.iter().map(|c| settings.column(c)).collect();
         for entry in columns.iter_mut().flatten() {
-            if let Entry::Setting(set) = entry {
-                self.adjust(settings, set);
+            match entry {
+                Entry::Setting(set) => self.adjust(settings, set),
+                Entry::Note { ink, code, .. } => (*ink, *code) = (Ink::Muted, false),
+                _ => {}
             }
         }
         columns

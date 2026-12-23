@@ -343,3 +343,33 @@ fn the_map_goes_a_second_after_the_view_stopped() {
     }
     assert_eq!(zoomed_bg(&f.render("headless-1")), BG);
 }
+
+/// Zoomed at its middle, a screen shows the middle of what it showed, turned or not.
+#[test]
+fn a_turned_or_scaled_screen_zooms_the_same_way() {
+    for output in ["transform = \"90\"", "transform = \"flipped-270\"", "scale = 2.0"] {
+        let Some((mut f, _)) = fixture(&format!("[outputs.\"headless-1\"]\n{output}\n")) else {
+            return;
+        };
+        let w = f.windows()[0].clone();
+        w.data().loc = (60, 40).into();
+        let geometry = {
+            let hecate = &f.hecate().hecate;
+            crate::wm::Wm::output_geometry(hecate.wm.outputs().next().unwrap()).to_f64()
+        };
+        pointer(&mut f, geometry.size.w / 2., geometry.size.h / 2.);
+        let plain = f.render("headless-1");
+        assert!(
+            (0..plain.h).any(|y| (0..plain.w).any(|x| plain.pixel(x, y) == RED)),
+            "{output}: the window is there"
+        );
+        zoom_to(&mut f, 2.);
+        let zoomed = shown(&mut f);
+        for y in (0..zoomed.h).step_by(7) {
+            for x in (0..zoomed.w).step_by(7) {
+                let from = plain.pixel(plain.w / 4 + x / 2, plain.h / 4 + y / 2);
+                assert_eq!(zoomed.pixel(x, y), from, "{output}: at {x}, {y}");
+            }
+        }
+    }
+}
