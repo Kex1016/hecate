@@ -181,3 +181,29 @@ fn removed_and_hidden_apps_are_not_offered() {
     let t = Table::load(env);
     assert_eq!(t.shown(&IMAGES).candidates, ["scry.desktop"]);
 }
+
+#[test]
+fn a_choice_made_for_one_type_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let mut t = system(root.path());
+    app(root.path(), "gimp.desktop", "GIMP", "image/gif;text/markdown;");
+    write(
+        &t.env.xdg.config_home.join(WRITE_FILE),
+        "[Default Applications]\nimage/gif=gimp.desktop;\ntext/markdown=gimp.desktop;\n",
+    );
+    t = Table::load(t.env);
+    // a type of its own is not a change of the role
+    assert_eq!(t.shown(&IMAGES).mark, Some(Mark::Nix));
+    assert!(t.shown(&EDITOR).unpicked);
+    t.choose(&IMAGES, "scry.desktop").unwrap();
+    t.choose(&IMAGES, "gwenview.desktop").unwrap();
+    assert_eq!(t.opens("image/gif"), Some("gimp.desktop"));
+    t.choose(&EDITOR, "scribe.desktop").unwrap();
+    assert_eq!(t.opens("text/plain"), Some("scribe.desktop"));
+    assert_eq!(t.opens("text/markdown"), Some("gimp.desktop"));
+    t.reset(&EDITOR).unwrap();
+    t.reset(&IMAGES).unwrap();
+    assert_eq!(t.opens("text/markdown"), Some("gimp.desktop"));
+    assert_eq!(t.opens("image/gif"), Some("gimp.desktop"));
+    assert_eq!(t.opens("text/plain"), Some("nvim.desktop"));
+}

@@ -296,15 +296,24 @@ impl Table {
         out
     }
 
+    /// Whether `mime` goes where the role goes. A choice of its own for one type (Satchel's
+    /// "always open with") does not, and the page leaves it alone.
+    fn follows(&self, role: &Role, mime: &str, current: Option<&str>) -> bool {
+        mime == role.primary[0] || self.ours(mime).is_none_or(|own| Some(own) == current)
+    }
+
     pub fn shown(&self, role: &Role) -> Shown {
         let main = role.primary[0];
         let current = self.opens(main).map(str::to_owned);
         let base = self.base(main);
         let types = self.types(role);
-        let changed = types.iter().any(|t| match self.ours(t) {
-            Some(id) => role.text || self.base(t).map(|(b, _)| b) != Some(id),
-            None => false,
-        });
+        let changed = types
+            .iter()
+            .filter(|t| self.follows(role, t, current.as_deref()))
+            .any(|t| match self.ours(t) {
+                Some(id) => role.text || self.base(t).map(|(b, _)| b) != Some(id),
+                None => false,
+            });
         let from_nix = base.is_some_and(|(_, path)| self.env.in_store(path));
         let mark = if self.managed() {
             Some(Mark::NixOnly)
@@ -333,7 +342,7 @@ impl Table {
         let mut candidates: Vec<String> = ids.into_iter().map(str::to_owned).collect();
         candidates.sort_by_cached_key(|id| (self.label(id).to_lowercase(), id.clone()));
         Shown {
-            unpicked: role.text && types.iter().all(|t| self.ours(t).is_none()),
+            unpicked: role.text && self.ours(main).is_none(),
             current,
             candidates,
             mark,
@@ -357,15 +366,18 @@ impl Table {
         shown.candidates.get(next).cloned()
     }
 
-    /// Makes `id` the app of the role. A type the app doesn't declare, and a choice that is
-    /// what Nix says anyway, are left to the files below.
+    /// Makes `id` the app of the role, for the types that [follow](Self::follows) it. A type
+    /// the app doesn't declare, and a choice that is what Nix says anyway, are left to the
+    /// files below.
     pub fn choose(&mut self, role: &Role, id: &str) -> Result<(), WriteError> {
         let Some(declared) = self.app(id).map(|a| a.mime.clone()) else {
             return Ok(());
         };
+        let current = self.opens(role.primary[0]).map(str::to_owned);
         let plan: Vec<(String, bool)> = self
             .types(role)
             .into_iter()
+            .filter(|t| self.follows(role, t, current.as_deref()))
             .map(|t| {
                 let takes = t == role.primary[0] || role.text || declared.contains(&t);
                 let keep = takes && (role.text || self.base(&t).map(|(b, _)| b) != Some(id));
@@ -387,7 +399,9 @@ impl Table {
 
     /// Back to what the files below say.
     pub fn reset(&mut self, role: &Role) -> Result<(), WriteError> {
-        let types = self.types(role);
+        let current = self.opens(role.primary[0]).map(str::to_owned);
+        let mut types = self.types(role);
+        types.retain(|t| self.follows(role, t, current.as_deref()));
         self.writer().edit(|c| {
             for t in &types {
                 c.clear_default(t);
