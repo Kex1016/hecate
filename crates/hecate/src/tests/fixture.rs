@@ -182,7 +182,11 @@ impl Fixture {
             .insert_source(
                 Generic::new(fd, Interest::READ, Mode::Level),
                 move |_, _, state: &mut TestState| {
-                    state.client(id).dispatch();
+                    // Killed clients are gone from the list (`kill_client`).
+                    let Some(client) = state.clients.iter_mut().find(|c| c.id == id) else {
+                        return Ok(PostAction::Remove);
+                    };
+                    client.dispatch();
                     Ok(PostAction::Continue)
                 },
             )
@@ -194,6 +198,20 @@ impl Fixture {
 
     pub fn client(&mut self, id: ClientId) -> &mut Client {
         self.state.client(id)
+    }
+
+    /// Stop running a client but keep its connection open.
+    pub fn detach_client(&mut self, id: ClientId) -> Client {
+        let idx = self.state.clients.iter().position(|c| c.id == id).unwrap();
+        self.state.clients.remove(idx)
+    }
+
+    /// The client's process dies: its socket closes with every object still alive.
+    pub fn kill_client(&mut self, id: ClientId) {
+        drop(self.detach_client(id));
+        for _ in 0..5 {
+            self.dispatch();
+        }
     }
 
     pub fn roundtrip(&mut self, id: ClientId) {
