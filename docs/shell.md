@@ -329,7 +329,7 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
   the shell, so logind has them back if it dies. The button comes from the shell profile's
   `XF86PowerOff` bind (`signal = "power-button"`); without that bind logind keeps the button. On
   the lock screen the button can sleep, but it opens no menu. A closed lid is left alone while
-  another monitor is connected.
+  another monitor is connected, and locks once the last one is unplugged.
 - **Session menu**: log out, reboot, shut down and firmware settings ask Crossroads'
   `QueryEnd` first and list the apps keeping the session ("Zen is keeping the session:
   Download in progress"); sleep and hibernate list the apps that asked not to sleep.

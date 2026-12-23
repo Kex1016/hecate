@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt};
-use hecate_ipc::{Event, Output, Payload, Request};
+use hecate_ipc::{Bind, Event, Output, Payload, Request};
 use tokio::sync::{mpsc, watch};
 use zbus::zvariant::OwnedFd;
 
@@ -35,6 +35,10 @@ pub const SIGNAL: &str = "power-button";
 
 /// A press this soon after waking up is the one that woke the machine.
 const AFTER_WAKE: Duration = Duration::from_secs(3);
+
+/// How long UPower may be away before the lid goes back to logind. A restart is shorter, and
+/// letting go of a closed lid in the middle of one could put the machine to sleep.
+const UPOWER_AWAY: Duration = Duration::from_secs(20);
 
 /// What the power button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,8 @@ enum News {
     Pressed,
     /// The binds may have changed.
     Binds,
+    /// A monitor came or went.
+    Outputs,
 }
 
 fn news() -> &'static watch::Sender<Option<mpsc::UnboundedSender<News>>> {
@@ -117,6 +123,7 @@ pub fn event(event: &Event) {
         Event::Signal { name } if name == SIGNAL => News::Pressed,
         // the first LockChanged opens every event stream, a restarted hecate's too
         Event::ConfigReloaded { .. } | Event::LockChanged { .. } => News::Binds,
+        Event::OutputsChanged { .. } => News::Outputs,
         _ => return,
     };
     if let Some(tx) = &*news().borrow() {
@@ -147,11 +154,16 @@ fn sends_signal(action: &serde_json::Value) -> bool {
     }
 }
 
+/// The bind that reports the button: that key alone, sending [`SIGNAL`].
+fn reports_button(bind: &Bind) -> bool {
+    bind.key.eq_ignore_ascii_case("XF86PowerOff") && sends_signal(&bind.action)
+}
+
 /// Whether hecate has the bind that reports the button.
 fn bound() -> BoxFuture<'static, bool> {
     async {
         match compositor::request(Request::Binds).await {
-            Ok(Payload::Binds(binds)) => binds.iter().any(|b| sends_signal(&b.action)),
+            Ok(Payload::Binds(binds)) => binds.iter().any(reports_button),
             _ => false,
         }
     }
@@ -182,14 +194,60 @@ fn press(button: Button, config: &Config) {
     }
 }
 
-/// Lock, then turn the screen off under the lid.
-async fn close_lid() {
-    if let Ok(Payload::Outputs(outputs)) = compositor::request(Request::Outputs).await
-        && docked(outputs.values())
-    {
-        tracing::info!("lid: closed with another monitor connected, left alone");
-        return;
+/// The lid as `power.lid = "lock"` sees it.
+#[derive(Debug, Default)]
+struct Shut {
+    /// `None` until UPower has said so once: the first reading is where it stands, no closing.
+    closed: Option<bool>,
+    /// The closed lid was left alone for another monitor.
+    left_alone: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LidStep {
+    Close,
+    Open,
+}
+
+impl Shut {
+    /// UPower says how the lid is.
+    fn lid(&mut self, closed: bool, docked: bool) -> Option<LidStep> {
+        let before = self.closed.replace(closed);
+        if before == Some(closed) {
+            return None;
+        }
+        self.left_alone = closed && docked;
+        before?;
+        match closed {
+            true if docked => None,
+            true => Some(LidStep::Close),
+            false => Some(LidStep::Open),
+        }
     }
+
+    /// A monitor came or went. Once the last one is unplugged, a lid that was left alone counts
+    /// as closed now.
+    fn outputs(&mut self, docked: bool) -> Option<LidStep> {
+        if self.closed != Some(true) {
+            return None;
+        }
+        let go = self.left_alone && !docked;
+        self.left_alone = docked;
+        go.then_some(LidStep::Close)
+    }
+}
+
+/// Whether another monitor is connected. Not knowing counts as no: better locked than not.
+async fn docked_now() -> bool {
+    match compositor::request(Request::Outputs).await {
+        Ok(Payload::Outputs(outputs)) => docked(outputs.values()),
+        _ => false,
+    }
+}
+
+/// Lock, then turn the screen off under the lid. `closed` is the lid as it is by then: opened
+/// in the meantime, the screen stays on.
+async fn close_lid(closed: watch::Receiver<bool>) {
     tracing::info!("lid: closed, locking");
     if !idle::locked() {
         let _ = tokio::task::spawn_blocking(|| {
@@ -198,11 +256,26 @@ async fn close_lid() {
         .await;
         if !idle::wait_locked(sleep::LOCK_WAIT).await {
             tracing::warn!("lid: the screen didn't lock");
+            let _ = crate::services::notify::send(
+                "hecate",
+                "Not locked",
+                "The lid was closed, but the screen didn't lock.",
+                false,
+                true,
+            )
+            .await;
             return;
         }
     }
+    if !*closed.borrow() {
+        return;
+    }
     if let Err(e) = compositor::action(serde_json::json!("power_off_outputs")).await {
         tracing::warn!("lid: screens off: {e}");
+    }
+    // opened while that was on its way: it may have come after the opening's screens on
+    if !*closed.borrow() {
+        open_lid().await;
     }
 }
 
@@ -266,8 +339,9 @@ async fn serve(
     let upower = Handle::<UPower>::get();
     let mut power = upower.changes().boxed();
     let mut lid_present = false;
-    // the first reading is where it stands, not a closing
-    let mut lid_closed: Option<bool> = None;
+    let mut shut = Shut::default();
+    let closed = watch::Sender::new(false);
+    let mut upower_gone: Option<tokio::time::Instant> = None;
     let mut bound_now = bound().await;
     let mut woke: Option<Instant> = None;
     let (mut button_fd, mut lid_fd) = (None, None);
@@ -297,6 +371,7 @@ async fn serve(
         };
         held_tx().send_if_modified(|h| std::mem::replace(h, held) != held);
 
+        let mut step = None;
         tokio::select! {
             changed = config.changed() => {
                 if changed.is_err() {
@@ -305,6 +380,12 @@ async fn serve(
             }
             Some(what) = events.recv() => match what {
                 News::Binds => bound_now = bound().await,
+                News::Outputs => {
+                    // nothing to ask hecate about while the lid is open
+                    if shut.closed == Some(true) {
+                        step = shut.outputs(docked_now().await);
+                    }
+                }
                 News::Pressed => {
                     // without the inhibitor logind acts on it
                     if held.button
@@ -316,20 +397,22 @@ async fn serve(
                 }
             },
             Some(state) = power.next() => {
-                lid_present = state.lid_present;
-                if !state.status.is_ready() {
-                    lid_closed = None;
-                    continue;
-                }
-                let before = lid_closed.replace(state.lid_closed);
-                if held.lid && lid == Lid::Lock && before.is_some_and(|b| b != state.lid_closed) {
-                    if state.lid_closed {
-                        hub::runtime().spawn(close_lid());
-                    } else {
-                        hub::runtime().spawn(open_lid());
-                    }
+                if state.status.is_ready() {
+                    upower_gone = None;
+                    lid_present = state.lid_present;
+                    closed.send_replace(state.lid_closed);
+                    let docked = state.lid_closed && shut.closed != Some(true) && docked_now().await;
+                    step = shut.lid(state.lid_closed, docked);
+                } else if upower_gone.is_none() {
+                    upower_gone = Some(tokio::time::Instant::now());
                 }
             }
+            () = async {
+                match upower_gone {
+                    Some(at) if lid_present => tokio::time::sleep_until(at + UPOWER_AWAY).await,
+                    _ => std::future::pending().await,
+                }
+            } => lid_present = false,
             Some(m) = sleeps.next() => {
                 if m.body().deserialize::<bool>().is_ok_and(|start| !start) {
                     woke = Some(Instant::now());
@@ -340,6 +423,15 @@ async fn serve(
                 button_fd = None;
                 lid_fd = None;
             }
+        }
+        match step {
+            Some(step) if held.lid && lid == Lid::Lock => {
+                hub::runtime().spawn(match step {
+                    LidStep::Close => close_lid(closed.subscribe()).boxed(),
+                    LidStep::Open => open_lid().boxed(),
+                });
+            }
+            _ => {}
         }
     }
 }

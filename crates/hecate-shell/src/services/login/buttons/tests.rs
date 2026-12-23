@@ -70,6 +70,52 @@ fn another_monitor_is_a_dock() {
     );
 }
 
+#[test]
+fn only_the_button_itself_reports_it() {
+    let bind = |key: &str, action| Bind {
+        key: key.into(),
+        source: "config".into(),
+        action,
+        description: None,
+    };
+    let signal = || json!({"signal": "power-button"});
+    assert!(reports_button(&bind("XF86PowerOff", signal())));
+    assert!(!reports_button(&bind("Mod+P", signal())), "another key sends it");
+    assert!(!reports_button(&bind("XF86PowerOff", json!("none"))));
+}
+
+#[test]
+fn a_closed_lid_waits_for_the_last_monitor() {
+    let mut s = Shut::default();
+    assert_eq!(s.lid(true, false), None, "started with it closed");
+    assert_eq!(s.lid(false, false), Some(LidStep::Open));
+    assert_eq!(s.lid(true, false), Some(LidStep::Close));
+    assert_eq!(
+        s.outputs(false),
+        None,
+        "its own screen turning off is no unplugging"
+    );
+    s.lid(false, false);
+
+    assert_eq!(s.lid(true, true), None, "docked");
+    assert_eq!(s.lid(true, true), None, "said again");
+    assert_eq!(s.outputs(true), None);
+    assert_eq!(s.outputs(false), Some(LidStep::Close), "unplugged");
+    assert_eq!(s.outputs(false), None, "once");
+    s.outputs(true);
+    assert_eq!(
+        s.outputs(false),
+        Some(LidStep::Close),
+        "docked and unplugged again"
+    );
+    s.lid(false, false);
+    assert_eq!(s.outputs(false), None, "open");
+
+    let mut s = Shut::default();
+    assert_eq!(s.lid(true, true), None, "started closed on the desk");
+    assert_eq!(s.outputs(false), Some(LidStep::Close));
+}
+
 /// logind's `Inhibit`, keeping the other end of each descriptor to see it closed.
 #[derive(Clone, Default)]
 struct Logind(Arc<Mutex<Vec<(String, std::os::unix::net::UnixStream)>>>);
@@ -127,7 +173,9 @@ async fn takes_and_gives_back_the_inhibitor() {
 
     let mut config = Config::default();
     let (tx, rx) = watch::channel(Arc::new(config.clone()));
-    let serving = tokio::spawn(serve(rx, FAKE, fake_bound));
+    // On the runtime that outlives this test: `serve` may be the first to open the shared bus
+    // connection, which lives on the runtime that opened it.
+    let serving = hub::runtime().spawn(serve(rx, FAKE, fake_bound));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(logind.now().is_empty(), "logind keeps the button by default");
 
