@@ -36,6 +36,45 @@ fn settings_globs() {
 }
 
 #[test]
+fn accessibility_settings() {
+    use settings::{TextSize, Values};
+    let read = settings::accessibility_from_json;
+    assert_eq!(
+        read(r#"{"accessibility":{"textSize":"large","strongerContrast":true}}"#),
+        (true, TextSize::Large)
+    );
+    assert_eq!(
+        read(r#"{"accessibility":{"textSize":"larger"}}"#),
+        (false, TextSize::Larger)
+    );
+    for text in [r#"{"accessibility":{"textSize":3}}"#, "{}", "not json"] {
+        assert_eq!(read(text), (false, TextSize::Normal), "{text}");
+    }
+
+    let normal = Values::default();
+    let larger = Values {
+        stronger_contrast: true,
+        text_size: TextSize::Larger,
+        ..normal
+    };
+    let told = |from: Values, to: Values| {
+        from.changed(&to)
+            .into_iter()
+            .map(|(n, k, v)| (n, k, format!("{v:?}")))
+            .collect::<Vec<_>>()
+    };
+    let up = told(normal, larger);
+    assert_eq!(up.len(), 2, "{up:?}");
+    assert_eq!(up[0].1, "contrast");
+    assert_eq!((up[1].0, up[1].1), (settings::INTERFACE_NS, settings::TEXT_SCALE));
+    assert!(up[1].2.contains("2.0"), "{up:?}");
+    let down = told(larger, normal);
+    assert_eq!(down.len(), 2, "{down:?}");
+    assert!(down[1].2.contains("1.0"), "{down:?}");
+    assert!(told(larger, larger).is_empty());
+}
+
+#[test]
 fn settings_values() {
     let s = settings::Settings::new();
     let all = s.read_all(&[]);
@@ -55,6 +94,9 @@ fn settings_values() {
     assert!(!bool::try_from(all[settings::HECATE]["game-mode"].clone()).unwrap());
     assert_eq!(s.read_all(&["moe.haiiro.*".into()]).len(), 1);
     assert!(s.read("org.freedesktop.appearance", "nope").is_none());
+
+    // At normal size the text scale is the toolkit's own.
+    assert!(!all.contains_key(settings::INTERFACE_NS));
 
     let old = settings::Values::default();
     let new = settings::Values {
