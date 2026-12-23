@@ -153,45 +153,46 @@
         hecate-steam = self.packages.${final.stdenv.hostPlatform.system}.hecate-steam;
       };
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.hecate ];
-          packages = with pkgs; [
-            cargo
-            rustc
-            clippy
-            rustfmt
-            rust-analyzer
-            wayland-utils
-            foot
-            xwayland-satellite
-          ];
-          # The shell's lock links libpam; Lens (in Crossroads and the shell) links PipeWire and
-          # GBM, and pipewire-sys runs bindgen; Satchel's archive explorer links libarchive;
-          # Memento links GStreamer.
-          buildInputs = with pkgs; [
-            linux-pam
-            pipewire
-            libgbm
-            (common pkgs).libarchiveLz4
-            gst_all_1.gstreamer
-            gst_all_1.gst-plugins-base
-          ];
-          nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
-          LD_LIBRARY_PATH = lib.makeLibraryPath (
-            with pkgs;
-            [
-              libGL
-              libxkbcommon
-              wayland
-            ]
+      devShells = forAllSystems (
+        pkgs:
+        let
+          inherit (common pkgs) workspaceArgs ortEnv;
+        in
+        {
+          default = pkgs.mkShell (
+            ortEnv
+            // {
+              packages = with pkgs; [
+                cargo
+                rustc
+                clippy
+                rustfmt
+                rust-analyzer
+                wayland-utils
+                foot
+                xwayland-satellite
+              ];
+              # What clippy and the tests build against, so a crate that adds a system library
+              # adds it here too (nix/common.nix).
+              inherit (workspaceArgs) buildInputs;
+              # bindgenHook is in there for pipewire-sys and libspa-sys.
+              inherit (workspaceArgs) nativeBuildInputs;
+              LD_LIBRARY_PATH = lib.makeLibraryPath (
+                with pkgs;
+                [
+                  libGL
+                  libxkbcommon
+                  wayland
+                ]
+              );
+              # Software EGL for the headless render tests.
+              __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+              LIBGL_ALWAYS_SOFTWARE = "1";
+              GALLIUM_DRIVER = "llvmpipe";
+            }
           );
-          # Software EGL for the headless render tests.
-          __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
-          LIBGL_ALWAYS_SOFTWARE = "1";
-          GALLIUM_DRIVER = "llvmpipe";
-        };
-      });
+        }
+      );
 
       checks = forAllSystems (
         pkgs:

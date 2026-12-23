@@ -9,6 +9,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagSurfaceData;
 
 use crate::anim::Animation;
 use crate::config::{BorderOverride, Color, DecorationMode};
@@ -213,6 +214,8 @@ pub trait WindowExt {
     fn toplevel_surface(&self) -> &ToplevelSurface;
     fn app_id(&self) -> String;
     fn title(&self) -> String;
+    /// The tag the app gave the window through xdg-toplevel-tag.
+    fn tag(&self) -> Option<String>;
     fn min_size(&self) -> Size<i32, Logical>;
     fn max_size(&self) -> Size<i32, Logical>;
     /// Ask the client for a new size (and send the configure).
@@ -260,6 +263,13 @@ impl WindowExt for Window {
                 .and_then(|d| d.lock().unwrap().title.clone())
         })
         .unwrap_or_default()
+    }
+
+    fn tag(&self) -> Option<String> {
+        with_states(self.toplevel_surface().wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelTagSurfaceData>()?;
+            data.tag().map(|t| t.to_string())
+        })
     }
 
     fn min_size(&self) -> Size<i32, Logical> {

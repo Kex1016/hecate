@@ -500,7 +500,11 @@ impl State {
                 Reply::unit()
             }
             Request::Clients => Reply::ok(Payload::Clients(self.ipc_clients())),
-            Request::Protocols => Reply::ok(Payload::Strings(crate::state::advertised_globals())),
+            Request::Protocols => {
+                let mut globals = crate::state::advertised_globals();
+                globals.extend(self.backend.hardware_globals().map(String::from));
+                Reply::ok(Payload::Strings(globals))
+            }
             Request::Gaming => Reply::ok(Payload::Gaming(self.ipc_gaming())),
             Request::Frames { output } => {
                 let stats: Vec<_> = self

@@ -849,6 +849,15 @@ impl Tty {
         Ok(builder)
     }
 
+    /// Whether dmabuf, explicit sync and DRM leases are offered.
+    pub fn hardware_globals(&self) -> (bool, bool, bool) {
+        (
+            self.dmabuf_global.is_some(),
+            self.syncobj_state.is_some(),
+            self.devices.values().any(|d| d.lease_state.is_some()),
+        )
+    }
+
     pub fn lease_state(&mut self, node: DrmNode) -> Option<&mut DrmLeaseState> {
         self.devices.get_mut(&node)?.lease_state.as_mut()
     }

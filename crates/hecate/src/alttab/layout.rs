@@ -22,6 +22,9 @@ pub const CARD_PAD: i32 = 8;
 pub const PREVIEW_H: i32 = 130;
 /// One caption line.
 pub const LINE_H: i32 = label::NOTCH_HEIGHT;
+/// The window's icon in the caption, and the room after it.
+pub const ICON: i32 = 16;
+pub const ICON_GAP: i32 = 5;
 pub const CARD_H: i32 = CARD_PAD + PREVIEW_H + CARD_PAD + LINE_H + CARD_PAD;
 /// The preview's frame line; the selected preview gets a second one 3 px in.
 pub const PREVIEW_LINE: i32 = 2;
