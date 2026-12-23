@@ -485,6 +485,21 @@ fn the_greeter_locks_and_falls_back_to_an_overlay() {
     assert_eq!(preview.greeter.surfaces(&preview.ctx).len(), 1);
 }
 
+/// Without hecate-greetd nobody can log in, so nothing could unlock: it never locks.
+#[test]
+fn without_a_supervisor_it_is_only_a_preview() {
+    let mut greeter = Greeter {
+        started: true,
+        exit_on_close: false,
+        ..Greeter::default()
+    };
+    greeter.connect(None);
+    assert!(!greeter.session_lock(), "it would lock its owner out");
+    let ctx = Ctx::new(Arc::default());
+    assert_eq!(greeter.surfaces(&ctx).len(), 1);
+    assert!(greeter.shown(&ctx).hint.contains("esc closes"));
+}
+
 #[test]
 fn answers_never_show_in_debug_output() {
     let up = Up::Answer {

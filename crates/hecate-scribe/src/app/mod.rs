@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use haiiro_iced::iced::{self, Size, Subscription, Task, event, keyboard, window};
 
 use crate::helper::client::SaveError as RootError;
-use crate::helper::write::FileId;
+use crate::helper::write::Seen;
 use crate::widget::{Input, Keys, keys::APP_COMMANDS};
 
 use check::Report;
@@ -103,7 +103,7 @@ pub enum Message {
         tab: u64,
         rev: u64,
         path: PathBuf,
-        result: Result<FileId, RootError>,
+        result: Result<Seen, RootError>,
     },
     /// `g s` looked for the option in the CakeOS source.
     Found {

@@ -9,8 +9,9 @@
 //! - **Surfaces**: the session lock ([`Panel::session_lock`]), so every output has a surface,
 //!   outputs plugged in later too, and the keyboard always reaches it. hecate draws its blobs
 //!   behind a lock screen whose background is clear. If hecate refuses the lock, and always in
-//!   `hecate-greetd preview` (inside a session, where locking would lock its owner out), it is
-//!   one overlay layer surface on the focused output instead.
+//!   `hecate-greetd preview` (inside a session, where locking would lock its owner out) or
+//!   without hecate-greetd (nothing could log in, so nothing could unlock), it is one overlay
+//!   layer surface on the focused output instead, which Esc closes in the last two cases.
 //! - **Login**: Enter opens a conversation for the selected user with what was typed, as the
 //!   lock does, so an account without a password logs in only on Enter, never by being
 //!   selected. On success every part pixelates out, the veil lifts, and with only the blobs on
@@ -103,11 +104,7 @@ pub struct Greeter {
     exit_on_close: bool,
     /// Cut instead of pixelating (`motion.reduced`).
     reduced: bool,
-    /// The last key pressed, until it is let go: pressed again before that, it is a repeat.
-    /// `iced_exwlshell` marks its own repeats as fresh presses, and a compositor that stalls
-    /// (applying a user's monitors, say) can let the client repeat a tapped key, which would
-    /// skip a user or double a letter of the password. Only Backspace repeats.
-    down: Option<Key>,
+    down: view::LastKey,
 }
 
 /// A conversation with greetd, through the supervisor.
@@ -140,7 +137,7 @@ impl Default for Greeter {
             host: hostname(),
             exit_on_close: true,
             reduced: false,
-            down: None,
+            down: view::LastKey::default(),
         }
     }
 }
@@ -155,6 +152,19 @@ impl Greeter {
             exit_on_close: false,
             ..Greeter::default()
         }
+    }
+
+    /// Take the supervisor's link. Without one this can log nobody in, so it is only a preview:
+    /// it must never lock the session it was started in.
+    fn connect(&mut self, link: Option<Arc<Link>>) {
+        if link.is_none() {
+            tracing::warn!(
+                "greeter: not started by hecate-greetd ({} is not set), showing a preview",
+                link::FD_ENV
+            );
+            self.preview = true;
+        }
+        self.link = link;
     }
 
     /// The conversation in flight, if any: its link id.
@@ -273,11 +283,9 @@ impl Greeter {
             return Task::none();
         }
         let m = press.modifiers;
-        let repeat = press.repeat || self.down.as_ref() == Some(&press.key);
-        if repeat && press.key != Key::Named(Named::Backspace) {
+        if !self.down.press(&press) {
             return Task::none();
         }
-        self.down = Some(press.key.clone());
         let effect = match press.key.as_ref() {
             Key::Named(Named::Tab) => {
                 self.cycle_user(if m.shift() { -1 } else { 1 });
@@ -538,9 +546,7 @@ impl Greeter {
         match m {
             LockMessage::Key(press) => self.key(press),
             LockMessage::KeyUp(key) => {
-                if self.down.as_ref() == Some(&key) {
-                    self.down = None;
-                }
+                self.down.release(&key);
                 Task::none()
             }
             LockMessage::PickUser(name) => {
@@ -664,13 +670,7 @@ impl Panel for Greeter {
             Event::Enabled(true) if !self.started => {
                 self.started = true;
                 self.preview = std::env::var_os(PREVIEW_ENV).is_some_and(|v| v == "1");
-                self.link = link::global();
-                if self.link.is_none() {
-                    tracing::warn!(
-                        "greeter: not started by hecate-greetd ({} is not set)",
-                        link::FD_ENV
-                    );
-                }
+                self.connect(link::global());
                 Task::none()
             }
             Event::Compositor(e) => {

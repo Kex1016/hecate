@@ -88,6 +88,9 @@ jobs:
           nix build -L --keep-going --no-link "${checks[@]/#/.#checks.x86_64-linux.}"
       - name: Push to the cache
         # Also after a failed build: whatever did build is still worth keeping.
+        # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
+        continue-on-error: true
+        timeout-minutes: 90
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
@@ -158,6 +161,9 @@ jobs:
           retention-days: 14
       - name: Push to the cache
         # Also after a failed build: whatever did build is still worth keeping.
+        # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
+        continue-on-error: true
+        timeout-minutes: 90
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
@@ -213,6 +219,9 @@ jobs:
             echo "| $attr | $(( $(date +%s) - start )) |" >> "$GITHUB_STEP_SUMMARY"
           done
       - name: Push to the cache
+        # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
+        continue-on-error: true
+        timeout-minutes: 120
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}

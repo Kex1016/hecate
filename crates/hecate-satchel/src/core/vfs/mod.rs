@@ -25,6 +25,28 @@ pub use entry::{Entry, Extra, Kind, extension};
 pub use error::{Error, ErrorKind, IoContext, Op, Result};
 pub use list::{ListEvent, ListHandle, Lister, list_local};
 
+/// Opens a file to read it, only a regular one (links are followed). A named pipe nobody
+/// writes to would hold the thread that opens it for good, and whoever fills a folder picks the
+/// names in it: everything that reads a file because of its name or type opens it here.
+pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let meta = f.metadata()?;
+    if meta.is_dir() {
+        return Err(std::io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(f)
+}
+
 /// Where a file or folder is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Loc {
@@ -209,7 +231,7 @@ impl Backend for LocalBackend {
         let Loc::Local(path) = loc else {
             return Err(Error::unsupported(PathBuf::new(), "not a local path"));
         };
-        Ok(Box::new(std::fs::File::open(path).ctx(Op::Open, path)?))
+        Ok(Box::new(open_regular(path).ctx(Op::Open, path)?))
     }
 }
 
@@ -250,5 +272,74 @@ impl Vfs {
                 .as_deref()
                 .ok_or_else(|| Error::unsupported(inner, "archives aren't available")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::core::archive::Archives;
+    use crate::core::meta::checksum::{Algo, Checksum, file_digest};
+    use crate::core::mime::Mimes;
+
+    /// A named pipe with nobody at the other end, named like the files that get opened by
+    /// themselves: whatever reads one has to come back.
+    #[test]
+    fn a_pipe_is_never_waited_for() {
+        let d = tempfile::tempdir().unwrap();
+        let pipe = |name: &str| {
+            let p = d.path().join(name);
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                &p,
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::from_raw_mode(0o600),
+                0,
+            )
+            .unwrap();
+            p
+        };
+        let (text, zip) = (pipe("notes.txt"), pipe("a.zip"));
+        let link = d.path().join("link.txt");
+        std::os::unix::fs::symlink(&text, &link).unwrap();
+        let spool = d.path().join("spool");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for p in [&text, &link] {
+                let e = open_regular(p).unwrap_err();
+                assert_eq!(e.to_string(), "not a regular file");
+                assert!(LocalBackend.read(&Loc::Local(p.clone())).is_err());
+                assert!(file_digest(p, Algo::Md5, &Checksum::default()).is_err());
+                Mimes::system().sniff(p, &Entry::from_path(p).unwrap());
+            }
+            let inside = Loc::Archive {
+                archive: Box::new(Loc::Local(zip)),
+                inner: PathBuf::new(),
+            };
+            let archives = Archives::with_spool_dir(spool);
+            assert!(archives.list(&inside, &Cancel::default(), &mut |_| true).is_err());
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("something waited for a pipe");
+    }
+
+    #[test]
+    fn only_a_regular_file_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let e = open_regular(d.path()).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EISDIR));
+        std::fs::write(d.path().join("f"), "x").unwrap();
+        std::os::unix::fs::symlink("f", d.path().join("l")).unwrap();
+        let mut s = String::new();
+        open_regular(&d.path().join("l"))
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
+        assert_eq!(s, "x");
+        assert!(open_regular(Path::new("/dev/null")).is_err());
     }
 }

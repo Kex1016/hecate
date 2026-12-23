@@ -602,13 +602,23 @@ mod tests {
         ));
     }
 
+    /// An executable script, written by a child `sh`: a test that forks on another thread takes a
+    /// file this process has open for writing along, and such a file can't be run (ETXTBSY).
+    fn write_script(path: &Path, text: &str) {
+        let written = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .arg(text)
+            .status();
+        assert!(written.unwrap().success(), "writing {}", path.display());
+    }
+
     #[test]
     fn run_and_desktop_file_launch() {
         let t = tempfile::tempdir().unwrap();
         let marker = t.path().join("ran");
         let script = t.path().join("go.sh");
-        std::fs::write(&script, format!("#!/bin/sh\npwd > {}\n", marker.display())).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &format!("#!/bin/sh\npwd > {}\n", marker.display()));
         let o = opener("", vec![], None);
         o.run(&script, false).unwrap().wait().unwrap();
         // Run in the file's own folder.

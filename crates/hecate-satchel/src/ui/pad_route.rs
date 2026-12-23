@@ -3,7 +3,8 @@
 //! and View pressed alone. This runs them through F2b's mapping (`crate::pad`): the file list
 //! by the keymap's own commands, Y the context menu on the cursor's row, Menu the places (goto's
 //! list as a menu), the right stick the preview. While a menu or a prompt is up, the pad is the
-//! arrows, Enter (A) and Esc (B), as the keyboard would be.
+//! arrows, Enter (A) and Esc (B), as the keyboard would be; what is typed comes from the shell's
+//! on-screen keyboard ([`super::osk`]), which Y brings back.
 
 use haiiro_iced::iced::{Point, Task};
 use haiiro_iced::pad::route::Routed;
@@ -28,7 +29,9 @@ impl App {
             Routed::On(kind) => self.pad = Some(kind),
             Routed::Off => self.pad = None,
             _ if self.pad.is_none() => {}
+            Routed::Cmd(Cmd::Y) if self.osk_again() => {}
             Routed::Cmd(cmd) if self.pad_asking() => {
+                self.osk_gone();
                 let key = match cmd {
                     Cmd::Move(Dir::Up) => "<Up>",
                     Cmd::Move(Dir::Down) => "<Down>",
@@ -38,7 +41,10 @@ impl App {
                 };
                 return self.pad_key(key);
             }
-            Routed::Cmd(cmd) => return self.pad_act(pad::act(&cmd)),
+            Routed::Cmd(cmd) => {
+                self.osk_gone();
+                return self.pad_act(pad::act(&cmd));
+            }
             Routed::View if !self.pad_asking() => return self.pad_act(Some(pad::VIEW)),
             Routed::View | Routed::Stick(..) => {}
         }
@@ -47,7 +53,7 @@ impl App {
 
     fn pad_key(&mut self, key: &str) -> Task<Message> {
         match Key::parse(key) {
-            Ok(k) => self.on_key(k, None),
+            Ok(k) => self.on_key(k, None, false),
             Err(_) => Task::none(),
         }
     }
@@ -114,6 +120,10 @@ impl App {
         let Ok(seq) = hecate_keys::parse_sequence(keys) else {
             return Task::none();
         };
-        Task::batch(seq.into_iter().map(|k| self.on_key(k, None)).collect::<Vec<_>>())
+        Task::batch(
+            seq.into_iter()
+                .map(|k| self.on_key(k, None, false))
+                .collect::<Vec<_>>(),
+        )
     }
 }

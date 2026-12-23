@@ -2,14 +2,15 @@
 //! (an Inhibit monitor now; ScreenCast, GlobalShortcuts and RemoteDesktop later). The
 //! frontend ends it with `Close`; the backend ends it with the `Closed` signal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use tokio::sync::watch;
+use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
-use zbus::{Connection, interface};
+use zbus::{Connection, fdo, interface};
 
 type OnClose = Box<dyn FnOnce() + Send + Sync>;
 
@@ -44,15 +45,19 @@ impl Registry {
     ) -> zbus::Result<Session> {
         let path = OwnedObjectPath::from(path.into_owned());
         let (tx, rx) = watch::channel(false);
-        self.entries.lock().unwrap().insert(
-            path.clone(),
-            Entry {
+        match self.entries.lock().unwrap().entry(path.clone()) {
+            // Whoever holds it keeps it: a second call at the same handle can't take a live
+            // one's place (and its `Close`).
+            hash_map::Entry::Occupied(_) => {
+                return Err(fdo::Error::ObjectPathInUse(format!("{path} is in use")).into());
+            }
+            hash_map::Entry::Vacant(v) => v.insert(Entry {
                 sender: sender.map(str::to_owned),
                 app_id: app_id.to_owned(),
                 closed: tx,
                 on_close: None,
-            },
-        );
+            }),
+        };
         let object = Object {
             path: path.clone(),
             registry: self.clone(),
@@ -115,6 +120,31 @@ impl Registry {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Whether the open session at `path` was made by `caller` (a unique name). True for one
+    /// that is gone: closing it does nothing.
+    fn owned_by(&self, path: &OwnedObjectPath, caller: Option<&str>) -> bool {
+        self.entries
+            .lock()
+            .unwrap()
+            .get(path)
+            .is_none_or(|e| e.sender.is_none() || e.sender.as_deref() == caller)
+    }
+
+    /// The session at `path`, for a method the frontend calls about it. Anyone on the bus can
+    /// guess a handle and claim an app id, so for a caller that didn't make the session this is
+    /// the root path, where there never is one: the method then answers as for a session that is
+    /// gone.
+    pub fn of_caller(&self, path: ObjectPath<'_>, header: &Header<'_>) -> OwnedObjectPath {
+        let path = OwnedObjectPath::from(path.into_owned());
+        let caller = header.sender().map(|s| s.as_str());
+        if self.owned_by(&path, caller) {
+            path
+        } else {
+            tracing::warn!("session {path}: {caller:?} may not use it");
+            OwnedObjectPath::default()
+        }
     }
 
     /// Close every session of a caller that leaves the bus.
@@ -190,11 +220,21 @@ struct Object {
 
 #[interface(name = "org.freedesktop.impl.portal.Session")]
 impl Object {
-    async fn close(&self) {
+    /// Only for who made the call this belongs to: anyone on the bus can guess a handle.
+    async fn close(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        let caller = header.sender().map(|s| s.as_str());
+        if !self.registry.owned_by(&self.path, caller) {
+            tracing::warn!("session {}: {caller:?} may not close it", self.path);
+            return Err(fdo::Error::AccessDenied(format!(
+                "{} is not yours to close",
+                self.path
+            )));
+        }
         tracing::debug!("session {}: closed by the frontend", self.path);
         let registry = self.registry.clone();
         let path = self.path.clone();
         tokio::spawn(async move { registry.close(&path, false).await });
+        Ok(())
     }
 
     #[zbus(signal)]

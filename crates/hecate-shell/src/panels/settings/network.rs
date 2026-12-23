@@ -201,6 +201,8 @@ pub struct Ley {
     pub typing: Option<Typing>,
     /// A forget waiting for its second D: the uuid or device path.
     pub confirm: Option<String>,
+    /// When it was armed.
+    pub confirm_at: Option<Instant>,
     /// The last thing said: words and their ink.
     pub said: Option<(String, Ink)>,
     pub pad: pad::Pad,
@@ -228,6 +230,7 @@ impl Default for Ley {
             share: None,
             typing: None,
             confirm: None,
+            confirm_at: None,
             said: None,
             pad: pad::Pad::default(),
             keyboard: osk::Keyboard::new(),
@@ -678,13 +681,21 @@ impl Ley {
         self.said = Some((words.into(), ink));
     }
 
-    /// D once arms, D again forgets.
-    fn arm(&mut self, what: &str, name: &str) -> bool {
+    /// D once arms, D again forgets: once the person can have read what the first one said, as
+    /// in every consent dialog ([`crate::core::arm`]).
+    pub(super) fn arm(&mut self, what: &str, name: &str) -> bool {
         if self.confirm.as_deref() == Some(what) {
+            if self
+                .confirm_at
+                .is_none_or(|t| t.elapsed() < crate::core::arm::DELAY)
+            {
+                return false;
+            }
             self.confirm = None;
             return true;
         }
         self.confirm = Some(what.to_owned());
+        self.confirm_at = Some(Instant::now());
         self.say(format!("press D again to forget {name}"), Ink::Love);
         false
     }
@@ -3067,6 +3078,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn ssh_goes_to_the_magicdns_name_of_another_online_machine() {
@@ -3204,9 +3216,19 @@ mod tests {
     #[test]
     fn forget_needs_d_twice() {
         let mut l = Ley::default();
+        let later = |l: &mut Ley| {
+            l.confirm_at = l
+                .confirm_at
+                .map(|t| t - crate::core::arm::DELAY - Duration::from_millis(100));
+        };
         assert!(!l.arm("u1", "home"));
-        assert!(l.arm("u1", "home"));
-        assert!(!l.arm("u1", "home"));
+        assert!(!l.arm("u1", "home"), "at once: nobody has read it");
+        assert_eq!(l.confirm.as_deref(), Some("u1"), "still armed");
+        later(&mut l);
+        assert!(!l.arm("u2", "work"), "another one starts over");
+        later(&mut l);
+        assert!(l.arm("u2", "work"));
+        assert!(!l.arm("u2", "work"));
     }
 
     #[test]

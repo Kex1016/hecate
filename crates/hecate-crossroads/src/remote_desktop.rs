@@ -245,6 +245,7 @@ impl RemoteDesktops {
 
         // A remembered grant, when everything in it is still there.
         let mut restored: Option<(String, Choice, Vec<Target>)> = None;
+        let mut again: Option<screencast::Again> = None;
         if let Some(token) = &asked.restore_token {
             let entry = self.casts.store.lock().unwrap().lookup(token, app_id).cloned();
             if let Some(entry) = entry
@@ -256,8 +257,8 @@ impl RemoteDesktops {
                 }) = entry.grant
             {
                 let found = restore::resolve(&entry.sources, &outputs, &windows)
-                    .map_err(|g| g.label())
-                    .and_then(|f| screencast::targets(&f, &outputs, &windows));
+                    .map_err(|m| (m.gone.label(), m.guess))
+                    .and_then(|f| screencast::targets(&f, &outputs, &windows).map_err(|gone| (gone, vec![])));
                 match found {
                     Ok(targets) => {
                         let mut devices = 0;
@@ -274,7 +275,10 @@ impl RemoteDesktops {
                         };
                         restored = Some((token.clone(), c, targets));
                     }
-                    Err(gone) => tracing::info!("remote desktop: remembered {gone} is gone, asking again"),
+                    Err((gone, guess)) => {
+                        tracing::info!("remote desktop: remembered {gone} is gone, asking again");
+                        again = Some(screencast::Again::new(&entry.sources, guess));
+                    }
                 }
             }
         }
@@ -316,7 +320,7 @@ impl RemoteDesktops {
                     .as_ref()
                     .filter(|s| s.types & MONITOR == 0 && s.types & WINDOW != 0)
                 {
-                    let q = screencast::question(app_id, parent_window, sel, None);
+                    let q = screencast::question(app_id, parent_window, sel, again.as_ref());
                     match shell::ask(request, q).await {
                         Outcome::Answered(a) => match screencast::choice(&a, sel) {
                             Some(sc) => found = sc.sources,
@@ -558,13 +562,14 @@ impl Interface {
 
     async fn select_devices(
         &self,
+        #[zbus(header)] header: Header<'_>,
         handle: ObjectPath<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let _ = handle;
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         let mut state = self.desktops.state.lock().unwrap();
         match state.get_mut(&path) {
             Some(rd) if rd.app_id == app_id && !rd.started => {
@@ -593,7 +598,7 @@ impl Interface {
                 return refused();
             }
         };
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         let out = self.desktops.start(&request, &path, app_id, parent_window).await;
         // A refused Start: the frontend closes the session itself.
         request.finish().await;
@@ -602,25 +607,27 @@ impl Interface {
 
     async fn notify_pointer_motion(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         dx: f64,
         dy: f64,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops
             .input(&path, POINTER, |_| Some(RemoteInput::PointerMotion { dx, dy }));
     }
 
     async fn notify_pointer_motion_absolute(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         stream: u32,
         x: f64,
         y: f64,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, POINTER, |rd| {
             Some(RemoteInput::PointerAbsolute {
                 output: output_of(rd, stream)?,
@@ -632,12 +639,13 @@ impl Interface {
 
     async fn notify_pointer_button(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         button: i32,
         state: u32,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, POINTER, |_| {
             Some(RemoteInput::Button {
                 button: u32::try_from(button).ok()?,
@@ -648,25 +656,27 @@ impl Interface {
 
     async fn notify_pointer_axis(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         options: HashMap<String, OwnedValue>,
         dx: f64,
         dy: f64,
     ) {
         let finish = get::<bool>(&options, "finish").unwrap_or(false);
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops
             .input(&path, POINTER, |_| Some(RemoteInput::Axis { dx, dy, finish }));
     }
 
     async fn notify_pointer_axis_discrete(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         axis: u32,
         steps: i32,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, POINTER, |_| {
             Some(RemoteInput::AxisDiscrete { axis, steps })
         });
@@ -674,12 +684,13 @@ impl Interface {
 
     async fn notify_keyboard_keycode(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         keycode: i32,
         state: u32,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, KEYBOARD, |_| {
             Some(RemoteInput::Key {
                 key: u32::try_from(keycode).ok()?,
@@ -690,12 +701,13 @@ impl Interface {
 
     async fn notify_keyboard_keysym(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         keysym: i32,
         state: u32,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, KEYBOARD, |_| {
             Some(RemoteInput::Keysym {
                 keysym: keysym as u32,
@@ -704,8 +716,10 @@ impl Interface {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn notify_touch_down(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         stream: u32,
@@ -713,7 +727,7 @@ impl Interface {
         x: f64,
         y: f64,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, TOUCHSCREEN, |rd| {
             Some(RemoteInput::TouchDown {
                 output: output_of(rd, stream)?,
@@ -724,8 +738,10 @@ impl Interface {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn notify_touch_motion(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         stream: u32,
@@ -733,7 +749,7 @@ impl Interface {
         x: f64,
         y: f64,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops.input(&path, TOUCHSCREEN, |rd| {
             Some(RemoteInput::TouchMotion {
                 output: output_of(rd, stream)?,
@@ -746,11 +762,12 @@ impl Interface {
 
     async fn notify_touch_up(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         _options: HashMap<String, OwnedValue>,
         slot: u32,
     ) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         self.desktops
             .input(&path, TOUCHSCREEN, |_| Some(RemoteInput::TouchUp { slot }));
     }
@@ -758,11 +775,12 @@ impl Interface {
     #[zbus(name = "ConnectToEIS")]
     async fn connect_to_eis(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         _options: HashMap<String, OwnedValue>,
     ) -> Result<zbus::zvariant::OwnedFd, PortalError> {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.desktops.casts.sessions.of_caller(session_handle, &header);
         let link = self
             .desktops
             .link(&path, app_id)

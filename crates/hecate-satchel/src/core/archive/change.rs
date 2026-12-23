@@ -208,10 +208,11 @@ impl Change {
         let dropped = |p: &Path| drop_exact.contains(p) || drop_trees.iter().any(|t| p.starts_with(t));
 
         let srcs: Vec<PathBuf> = adds.iter().map(|a| a.src.clone()).collect();
-        let (bytes, files) = measure(&task.ctx, &srcs)?;
+        let added = measure(&task.ctx, &srcs)?;
         let p = &task.ctx.progress;
-        p.bytes_total.store(bytes + ix.total_size, Ordering::Relaxed);
-        p.files_total.store(files + ix.files, Ordering::Relaxed);
+        p.bytes_total
+            .store(added.bytes + ix.total_size, Ordering::Relaxed);
+        p.files_total.store(added.files + ix.files, Ordering::Relaxed);
 
         let root = Beneath::open(parent)?;
         let fd = root.root();
