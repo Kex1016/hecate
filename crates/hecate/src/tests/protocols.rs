@@ -292,6 +292,34 @@ mod virtual_pointer {
         f.roundtrip(id);
         assert!(!pressed(&mut f));
     }
+
+    /// Letting go ends the pointer's implicit grab, which sends an enter to what is under it
+    /// by then: here another window of the client that is just being torn down.
+    #[test]
+    fn a_client_may_die_dragging_from_one_of_its_windows_to_another() {
+        let (mut f, id) = setup();
+        let other = f.add_client();
+        // First, so its id is lower and it is destroyed before the windows and the wl_pointer
+        // (see client_death.rs). A failure aborts the test binary.
+        let p = create(&mut f, other);
+        f.double_roundtrip(other);
+        f.map_window(other, (400, 300), RED, Some("from"));
+        let to = f.map_window(other, (400, 300), BLUE, Some("to"));
+        f.client(other).state.renew_pointer_after(&to);
+        f.double_roundtrip(other);
+        let windows = f.windows();
+        windows[0].data().loc = (0, 0).into();
+        windows[1].data().loc = (1000, 0).into();
+        p.motion_absolute(0, 100, 100, 1920, 1080);
+        p.button(0, BTN_LEFT, ButtonState::Pressed);
+        p.motion_absolute(0, 1100, 100, 1920, 1080);
+        f.double_roundtrip(other);
+        assert!(pressed(&mut f));
+        f.kill_client(other);
+        f.roundtrip(id);
+        assert!(!pressed(&mut f));
+        assert!(f.windows().is_empty());
+    }
 }
 
 // ---- pointer-warp ----

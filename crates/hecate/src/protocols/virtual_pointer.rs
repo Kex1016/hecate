@@ -212,9 +212,17 @@ impl Dispatch2<ZwlrVirtualPointerV1, State> for EmptyData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrVirtualPointerV1) {
         let device = state.hecate.virtual_pointers.devices.remove(&resource.id());
-        for button in device.into_iter().flat_map(|d| d.held) {
-            state.pointer_button(button, ButtonState::Released, InputTime::now());
+        let held = device.map(|d| d.held).unwrap_or_default();
+        if held.is_empty() {
+            return;
         }
+        // Not from here: the client may be going away, and letting go can move the pointer's
+        // focus to another of its surfaces, which are half destroyed by now.
+        state.hecate.event_loop.insert_idle(move |state| {
+            for button in held {
+                state.pointer_button(button, ButtonState::Released, InputTime::now());
+            }
+        });
     }
 }
 

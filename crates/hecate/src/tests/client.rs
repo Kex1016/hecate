@@ -792,6 +792,17 @@ impl State {
         }
     }
 
+    /// Swap the wl_pointer for a new one with a higher object id than `surface`.
+    pub fn renew_pointer_after(&mut self, surface: &WlSurface) {
+        self.use_ids_below(surface);
+        for (seat, data) in &mut self.seats {
+            if let Some(old) = data.pointer.take() {
+                old.release();
+            }
+            data.pointer = Some(seat.get_pointer(&self.qh, ()));
+        }
+    }
+
     pub fn create_surface(&mut self) -> WlSurface {
         let compositor = self.compositor.as_ref().unwrap();
         let surface = compositor.create_surface(&self.qh, ());
