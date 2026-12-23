@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Settings › default apps picks what opens links, mail, folders, archives, text, documents,
+  pictures, video and music. Settings › startup apps turns login programs on or off and adds
+  installed apps. Satchel and Crossroads now share one `mimeapps.list` reader and writer with
+  them.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
   and region pickers use it, so the share picker's previews no longer show the picker.
 - The lock is confirmed once every monitor shows it, or after a second, and `LockChanged` waits
