@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
+  other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
+  single devices, and a tablet and touchscreen page (screen mapping and calibration).
 - Window rules: `tag` and `is_x11` match the windows they name. Until now a rule with either one
   alone matched every window. `sandbox_engine` takes a glob, as the docs said, and `border.style`
   and `border.label` in a rule do something. `hecate msg pick` shows a window's tag.
