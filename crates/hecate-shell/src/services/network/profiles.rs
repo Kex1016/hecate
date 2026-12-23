@@ -227,8 +227,8 @@ pub struct WgPeer {
     pub keepalive: u32,
 }
 
-/// Secrets for a save, or read back for "copy the password". Values never print; whoever
-/// holds one past its use calls [`Secrets::wipe`].
+/// Secrets for a save, or read back for "copy the password". Values never print, and every
+/// byte is zeroed when it is dropped ([`Secrets::wipe`] does it sooner).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secrets {
     /// Wi-Fi password (WPA personal, WPA3, WEP key 0).
@@ -259,7 +259,20 @@ impl std::fmt::Debug for Secrets {
     }
 }
 
+impl Drop for Secrets {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 impl Secrets {
+    /// The secrets `fill` sets, the rest empty.
+    pub fn with(fill: impl FnOnce(&mut Secrets)) -> Secrets {
+        let mut s = Secrets::default();
+        fill(&mut s);
+        s
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Secrets::default()
     }
@@ -564,13 +577,13 @@ fn string_map(v: &Value<'_>) -> BTreeMap<String, String> {
 /// Secrets out of a `GetSecrets` reply (any setting's).
 pub fn parse_secrets(s: &Settings) -> Secrets {
     let get = |setting: &str, key: &str| props(s, setting).and_then(|p| p.str(key));
-    let mut out = Secrets {
-        psk: get("802-11-wireless-security", "psk").or_else(|| get("802-11-wireless-security", "wep-key0")),
-        eap_password: get("802-1x", "password"),
-        private_key_password: get("802-1x", "private-key-password"),
-        wireguard_private_key: get("wireguard", "private-key"),
-        ..Secrets::default()
-    };
+    let mut out = Secrets::with(|s| {
+        s.psk =
+            get("802-11-wireless-security", "psk").or_else(|| get("802-11-wireless-security", "wep-key0"));
+        s.eap_password = get("802-1x", "password");
+        s.private_key_password = get("802-1x", "private-key-password");
+        s.wireguard_private_key = get("wireguard", "private-key");
+    });
     if let Some(w) = props(s, "wireguard")
         && let Some(peers) = w.get("peers")
     {
@@ -1090,10 +1103,7 @@ mod tests {
             port: 3128,
         };
         p.secondaries = vec!["vpn-uuid".into()];
-        let secrets = Secrets {
-            psk: Some("correct horse".into()),
-            ..Secrets::default()
-        };
+        let secrets = Secrets::with(|s| s.psk = Some("correct horse".into()));
         let s = new_settings(&p, &secrets).unwrap();
         assert_eq!(
             value::str(get(&s, "802-11-wireless-security", "psk")).unwrap(),
@@ -1151,10 +1161,7 @@ mod tests {
             server_name: "radius.uni.example".into(),
             ..Eap::default()
         };
-        let secrets = Secrets {
-            eap_password: Some("hunter2".into()),
-            ..Secrets::default()
-        };
+        let secrets = Secrets::with(|s| s.eap_password = Some("hunter2".into()));
         let s = new_settings(&wifi(WifiSecurity::Enterprise(e.clone())), &secrets).unwrap();
         assert_eq!(
             value::str(get(&s, "802-11-wireless-security", "key-mgmt")).unwrap(),
@@ -1189,10 +1196,7 @@ mod tests {
 
     #[test]
     fn bad_values_are_refused() {
-        let bad_psk = Secrets {
-            psk: Some("short".into()),
-            ..Secrets::default()
-        };
+        let bad_psk = Secrets::with(|s| s.psk = Some("short".into()));
         assert!(new_settings(&wifi(WifiSecurity::Personal), &bad_psk).is_err());
         let mut p = wifi(WifiSecurity::Open);
         p.ipv4.method = IpMethod::Manual;
@@ -1247,10 +1251,7 @@ mod tests {
                 "vpn.example:1194".to_string(),
             )])),
         );
-        let secrets = Secrets {
-            vpn: BTreeMap::from([("password".into(), "pw".into())]),
-            ..Secrets::default()
-        };
+        let secrets = Secrets::with(|s| s.vpn = BTreeMap::from([("password".into(), "pw".into())]));
         apply(&mut s, &p, &secrets).unwrap();
         let data = string_map(get(&s, "vpn", "data"));
         assert_eq!(data["password-flags"], "0");
@@ -1266,19 +1267,28 @@ mod tests {
     }
 
     #[test]
+    fn secrets_are_zeroed_before_their_memory_goes_back() {
+        let mut s = Secrets::with(|s| {
+            s.psk = Some("hunter22".into());
+            s.vpn = BTreeMap::from([("password".into(), "hunter23".into())]);
+        });
+        let at = [s.psk.as_ref().unwrap().as_ptr(), s.vpn["password"].as_ptr()];
+        // What `Drop` does; the strings keep their buffers, so they can still be read here.
+        s.wipe();
+        for p in at {
+            // SAFETY: within the allocation, which `wipe` keeps.
+            assert_eq!(unsafe { std::slice::from_raw_parts(p, 8) }, [0; 8]);
+        }
+        assert!(std::mem::needs_drop::<Secrets>());
+    }
+
+    #[test]
     fn secrets_never_print_and_merge() {
-        let a = Secrets {
-            psk: Some("hunter22".into()),
-            ..Secrets::default()
-        };
+        let a = Secrets::with(|s| s.psk = Some("hunter22".into()));
         assert!(!format!("{a:?}").contains("hunter22"));
         let b = Secrets::default().or(&a);
         assert_eq!(b.psk.as_deref(), Some("hunter22"));
-        let c = Secrets {
-            psk: Some("new-pass".into()),
-            ..Secrets::default()
-        }
-        .or(&a);
+        let c = Secrets::with(|s| s.psk = Some("new-pass".into())).or(&a);
         assert_eq!(c.psk.as_deref(), Some("new-pass"));
     }
 

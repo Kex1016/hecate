@@ -468,7 +468,7 @@ impl Interface {
             Ok(r) => r,
             Err(_) => return refused(),
         };
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         let out = self
             .captures
             .start(&request, &path, app_id, parent_window, &options)
@@ -489,7 +489,7 @@ impl Interface {
         if let Ok(r) = self.requests.export(handle, sender.as_deref()).await {
             r.finish().await;
         }
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         if self.captures.link(&path, app_id).is_none() {
             return refused();
         }
@@ -528,7 +528,7 @@ impl Interface {
         if let Ok(r) = self.requests.export(handle, sender.as_deref()).await {
             r.finish().await;
         }
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         let Some(link) = self.captures.link(&path, app_id) else {
             return refused();
         };
@@ -571,21 +571,23 @@ impl Interface {
 
     async fn enable(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         _options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         self.captures.ask(&path, app_id, Remote::Enable).await
     }
 
     async fn disable(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         _options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         let out = self.captures.ask(&path, app_id, Remote::Disable).await;
         if out.0 == 0 {
             let caps = self
@@ -603,11 +605,12 @@ impl Interface {
 
     async fn release(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         let activation_id = get::<u32>(&options, "activation_id");
         let cursor = options
             .get("cursor_position")
@@ -640,11 +643,12 @@ impl Interface {
     #[zbus(name = "ConnectToEIS")]
     async fn connect_to_eis(
         &self,
+        #[zbus(header)] header: Header<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         _options: HashMap<String, OwnedValue>,
     ) -> Result<zbus::zvariant::OwnedFd, PortalError> {
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.captures.casts.sessions.of_caller(session_handle, &header);
         let link = self
             .captures
             .link(&path, app_id)

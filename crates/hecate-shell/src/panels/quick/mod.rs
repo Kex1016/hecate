@@ -592,11 +592,18 @@ impl Quick {
         let title = a.title;
         crate::panels::launcher::apps::sh_args("notify-send \"$1\" \"$2\" -a Shell", &[title, &message]);
         if ctx.config.sounds.pomodoro {
-            crate::panels::launcher::apps::sh(
-                "canberra-gtk-play -i alarm-clock-elapsed 2>/dev/null || paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga 2>/dev/null",
-            );
+            crate::services::sounds::play("alarm-clock-elapsed", &ctx.config);
         }
     }
+}
+
+/// What the mixer button runs: Settings › sound, unless the config names a program.
+fn mixer(program: &str) -> String {
+    if !program.trim().is_empty() {
+        return program.to_owned();
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
+    format!("{} msg settings open sound", support::q(&exe.to_string_lossy()))
 }
 
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
@@ -778,7 +785,7 @@ impl Panel for Quick {
                 return t;
             }
             Message::MixerSettings => {
-                let cmd = ctx.config.apps.volume_mixer.clone();
+                let cmd = mixer(&ctx.config.apps.volume_mixer);
                 let t = self.set_open(false, ctx);
                 crate::panels::launcher::apps::sh(&cmd);
                 return t;
@@ -970,7 +977,7 @@ impl Panel for Quick {
         match event {
             Event::Enabled(true) => {
                 self.sync_config(ctx);
-                // Game Mode can outlive a shell restart: the compositor still has animations off
+                // Game Mode can outlive a shell restart
                 return Task::perform(toggles::game_mode_active(), Message::GameModeIs);
             }
             Event::Enabled(false) => {

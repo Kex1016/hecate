@@ -19,8 +19,10 @@
 //!
 //! Besides the common fields ([`crate::shell`]): `monitors` and `windows` (which tabs to offer),
 //! `multiple`, `cursor` (what the app asked: `hidden`, `embedded`, `metadata`), `persist` (0 no,
-//! 1 while the app runs, 2 until revoked) and `again` (when a remembered choice couldn't be
-//! found: what it was, e.g. `kitty: ~/src/hecate`; empty otherwise). The answer:
+//! 1 while the app runs, 2 until revoked), `again` (when a remembered choice couldn't be
+//! found: what it was, e.g. `kitty: ~/src/hecate`; empty otherwise) and `preselect` (what of it
+//! is still there, or stands closest, as in the answer's `sources`: selected, never shared
+//! before the person says so). The answer:
 //! `{"response", "sources": [{"output": "DP-1"} | {"window": <hecate window id>}], "cursor":
 //! "hidden"|"shown", "remember": bool}`. The person can hide a pointer the app asked for, never
 //! show one it didn't.
@@ -137,9 +139,39 @@ pub fn selection(options: &HashMap<String, OwnedValue>) -> Selection {
     }
 }
 
+/// A remembered choice that has to be asked for again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Again {
+    /// What it was, in words.
+    pub label: String,
+    /// What to preselect.
+    pub guess: Vec<Found>,
+}
+
+impl Again {
+    pub(crate) fn new(sources: &[Remembered], guess: Vec<Found>) -> Again {
+        Again {
+            label: sources
+                .iter()
+                .map(Remembered::label)
+                .collect::<Vec<_>>()
+                .join(", "),
+            guess,
+        }
+    }
+}
+
 /// The question for the shell.
-pub fn question(app_id: &str, parent_window: &str, sel: &Selection, again: Option<&str>) -> Json {
+pub fn question(app_id: &str, parent_window: &str, sel: &Selection, again: Option<&Again>) -> Json {
     let entry = crate::desktop::find(app_id).unwrap_or_default();
+    let preselect: Vec<Json> = again
+        .into_iter()
+        .flat_map(|a| &a.guess)
+        .map(|f| match f {
+            Found::Output(o) => json!({ "output": o }),
+            Found::Window(w) => json!({ "window": w }),
+        })
+        .collect();
     json!({
         "kind": "screencast",
         "app_id": app_id,
@@ -151,7 +183,8 @@ pub fn question(app_id: &str, parent_window: &str, sel: &Selection, again: Optio
         "multiple": sel.multiple,
         "cursor": cursor_name(sel.cursor),
         "persist": sel.persist_mode,
-        "again": again.unwrap_or_default(),
+        "again": again.map(|a| a.label.as_str()).unwrap_or_default(),
+        "preselect": preselect,
     })
 }
 
@@ -540,7 +573,7 @@ impl ScreenCasts {
         };
 
         // A remembered choice, when all of it is still there and nothing is locked.
-        let mut again: Option<String> = None;
+        let mut again: Option<Again> = None;
         let mut restored: Option<(String, Vec<Target>, CursorMode)> = None;
         if let Some(token) = &selection.restore_token {
             // a RemoteDesktop or InputCapture token doesn't answer ScreenCast
@@ -556,23 +589,18 @@ impl ScreenCasts {
                 Some(_) if self.inhibits.locked() => {
                     tracing::info!("screencast: locked, asking instead of restoring");
                 }
-                Some(entry) => match restore::resolve(&entry.sources, &outputs, &windows)
-                    .map_err(|gone| gone.label())
-                    .and_then(|found| targets(&found, &outputs, &windows))
-                {
-                    Ok(t) => restored = Some((token.clone(), t, entry.cursor)),
-                    Err(gone) => {
-                        tracing::info!("screencast: remembered {gone} is gone, asking again");
-                        again = Some(
-                            entry
-                                .sources
-                                .iter()
-                                .map(Remembered::label)
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        );
+                Some(entry) => {
+                    let found = restore::resolve(&entry.sources, &outputs, &windows)
+                        .map_err(|m| (m.gone.label(), m.guess))
+                        .and_then(|f| targets(&f, &outputs, &windows).map_err(|gone| (gone, vec![])));
+                    match found {
+                        Ok(t) => restored = Some((token.clone(), t, entry.cursor)),
+                        Err((gone, guess)) => {
+                            tracing::info!("screencast: remembered {gone} is gone, asking again");
+                            again = Some(Again::new(&entry.sources, guess));
+                        }
                     }
-                },
+                }
             }
         }
 
@@ -582,7 +610,7 @@ impl ScreenCasts {
                 (targets, cursor, Some(token))
             }
             None => {
-                let q = question(app_id, parent_window, &selection, again.as_deref());
+                let q = question(app_id, parent_window, &selection, again.as_ref());
                 let answer = match shell::ask(request, q).await {
                     Outcome::Answered(a) => a,
                     Outcome::Closed => return (2, HashMap::new()),
@@ -709,13 +737,14 @@ impl Interface {
 
     async fn select_sources(
         &self,
+        #[zbus(header)] header: Header<'_>,
         handle: ObjectPath<'_>,
         session_handle: ObjectPath<'_>,
         app_id: &str,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let _ = handle;
-        let path = OwnedObjectPath::from(session_handle.into_owned());
+        let path = self.casts.sessions.of_caller(session_handle, &header);
         let mut state = self.casts.state.lock().unwrap();
         match state.get_mut(&path) {
             Some(s) if s.app_id == app_id && s.running.is_empty() => {
@@ -745,7 +774,7 @@ impl Interface {
                 return (2, HashMap::new());
             }
         };
-        let session = OwnedObjectPath::from(session_handle.into_owned());
+        let session = self.casts.sessions.of_caller(session_handle, &header);
         let out = self.casts.start(&request, &session, app_id, parent_window).await;
         request.finish().await;
         out

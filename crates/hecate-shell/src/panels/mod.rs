@@ -40,11 +40,12 @@ pub mod wisp;
 
 /// Every native panel, switched on or off by the core.
 pub fn all() -> Vec<Box<dyn Erased>> {
-    use crate::services::targets::{BrightnessTarget, GreeterSyncTarget, MprisTarget};
+    use crate::services::targets::{AudioTarget, BrightnessTarget, GreeterSyncTarget, MprisTarget};
     vec![
         Box::new(crate::core::probe::Probe::default()),
         Box::new(MprisTarget::default()),
         Box::new(BrightnessTarget::default()),
+        Box::new(AudioTarget::default()),
         Box::new(GreeterSyncTarget::default()),
         Box::new(crate::services::recorder::target::RecorderTarget::default()),
         Box::new(crate::services::gamepad::target::GamepadTarget::default()),

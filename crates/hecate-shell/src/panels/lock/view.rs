@@ -16,12 +16,14 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
-use iced::keyboard::{self, Key, Modifiers};
+use iced::keyboard::key::Physical;
+use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack};
-use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
 
 use super::Message;
 use super::auth::Target;
+use crate::core::arm::Held;
 use crate::panels::distro_logo;
 use crate::services::mpris;
 
@@ -29,10 +31,28 @@ use crate::services::mpris;
 #[derive(Clone, PartialEq)]
 pub struct KeyPress {
     pub key: Key,
+    pub physical: Physical,
     pub text: Option<iced::advanced::graphics::core::SmolStr>,
     pub modifiers: Modifiers,
-    /// Sent by key repeat (a held key); the greeter doesn't cycle on those.
+    /// Sent by key repeat (a held key), as far as the toolkit says ([`Held`]).
     pub repeat: bool,
+}
+
+impl KeyPress {
+    /// Does this press count? A shell that stalls (applying a user's monitors, waking the screens)
+    /// can repeat a tapped key, which would double a letter of the password: only Backspace repeats.
+    pub fn counts(&self, held: &mut Held) -> bool {
+        held.press(&self.physical, self.repeat) || self.key == Key::Named(key::Named::Backspace)
+    }
+}
+
+/// Tests: where `key` would be on a keyboard, one place for each.
+#[cfg(test)]
+pub fn physical(key: &Key) -> Physical {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    Physical::Unidentified(key::NativeCode::Xkb(h.finish() as u32))
 }
 
 impl std::fmt::Debug for KeyPress {
@@ -92,9 +112,11 @@ pub struct Shown {
     pub media: Option<Media>,
     pub layout: String,
     pub battery: Option<Battery>,
+    /// How many notifications there are that `recent` does not name.
     pub unread: u32,
-    /// The last notifications, `app: summary` (`lock.notifications` = "all").
-    pub recent: Vec<String>,
+    /// What the notifications' rules let the lock say: an app and how many, or a title and its
+    /// text.
+    pub recent: Vec<(String, String)>,
     pub reduced_motion: bool,
     /// The greeter's accounts, when it offers more than one (empty on the lock).
     pub users: Vec<Pick>,
@@ -312,13 +334,6 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
             .spacing(Role::Body.ch()),
         );
     }
-    if s.unread > 0 {
-        strip = strip.push(
-            container(haiiro_iced::body(s.unread.to_string()).ink(Ink::Base))
-                .padding([0., Role::Body.ch()])
-                .style(|_| container::Style::default().background(Ink::Love.color())),
-        );
-    }
     let armed = |t: Target, idle: Ink| if s.target == t { Ink::Text } else { idle };
     strip = strip
         .push(InkButton::new("sleep").ink(Ink::Muted).on_press(Message::Suspend))
@@ -333,17 +348,30 @@ fn bottom<'a>(s: &Shown, size: Size) -> Element<'a, Message> {
                 .on_press(Message::Arm(Target::Poweroff)),
         );
     let mut col = column![].spacing(0.);
-    for line in &s.recent {
-        col = col.push(
-            haiiro_iced::caption(line.clone())
-                .ink(Ink::Rose)
-                .truncate()
-                .width(Length::Fixed((size.width * 0.5).max(100.))),
-        );
+    let more = match (s.unread, s.recent.is_empty()) {
+        (0, _) => None,
+        (1, true) => Some("1 notification".to_owned()),
+        (n, true) => Some(format!("{n} notifications")),
+        (n, false) => Some(format!("and {n} more")),
+    };
+    for (name, words) in &s.recent {
+        let line = row![
+            haiiro_iced::body(name.clone()).ink(Ink::Pine),
+            haiiro_iced::body(words.clone()).truncate().width(Length::Fill),
+        ]
+        .spacing(Role::Body.ch());
+        col = col.push(container(line).width(Length::Fixed((size.width * 0.5).max(100.))));
+    }
+    if let Some(words) = &more {
+        col = col.push(haiiro_iced::body(words.clone()));
     }
     column![
         col,
-        Space::new().height(if s.recent.is_empty() { 0. } else { 12. }),
+        Space::new().height(if s.recent.is_empty() && more.is_none() {
+            0.
+        } else {
+            12.
+        }),
         strip
     ]
     .width(Length::Fill)
@@ -432,16 +460,21 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Window(window::Event::Focused | window::Event::Unfocused) = event {
+            shell.publish(Message::KeyboardMoved);
+        }
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 text,
                 modifiers,
                 repeat,
+                physical_key,
                 ..
             }) => {
                 shell.publish(Message::Key(KeyPress {
                     key: key.clone(),
+                    physical: *physical_key,
                     text: text.clone(),
                     modifiers: *modifiers,
                     repeat: *repeat,
@@ -452,8 +485,8 @@ impl<'a> Widget<Message, iced::Theme, Renderer> for KeyTrap<'a> {
                 shell.publish(Message::Modifiers(*m));
                 shell.capture_event();
             }
-            Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
-                shell.publish(Message::KeyUp(key.clone()));
+            Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+                shell.publish(Message::KeyUp(*physical_key));
                 shell.capture_event();
             }
             _ => self

@@ -1,7 +1,8 @@
 //! xwayland-satellite on demand, with a fake satellite that records how it was started.
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::fixture::Fixture;
@@ -18,16 +19,31 @@ fn fake_satellite(dir: &std::path::Path, listenfd: bool) -> (PathBuf, PathBuf) {
     let log = dir.join("args.log");
     let script = dir.join("xwayland-satellite");
     let probe = if listenfd { "exit 0" } else { "exit 1" };
-    std::fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\nif [ \"$2\" = --test-listenfd-support ]; then {probe}; fi\necho \"$@\" >> {}\n",
             log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (script, log)
+}
+
+/// An executable script, written by a child `sh`: a file this process has open for writing can't
+/// be run (ETXTBSY), and a test forking on another thread inherits the handle.
+fn write_script(path: &std::path::Path, contents: &str) {
+    let mut sh = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("sh");
+    sh.stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes())
+        .expect("write");
+    assert!(sh.wait().expect("sh").success(), "writing {}", path.display());
 }
 
 fn wait_for(f: &mut Fixture, what: &str, mut cond: impl FnMut(&mut Fixture) -> bool) {

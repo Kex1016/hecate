@@ -276,6 +276,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        crate::held::watch(event);
         let stagger = self.stagger();
         if self.frozen.is_none() {
             let state = tree.state.downcast_mut::<State>();

@@ -7,7 +7,7 @@ use std::cell::Cell;
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::advanced::widget::{self, Tree};
 use iced::advanced::{Layout, Shell, clipboard, input_method, layout};
-use iced::keyboard::key::{NativeCode, Physical};
+use iced::keyboard::key::{Code, NativeCode, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::{Element, Event, Pixels, Rectangle, Size, mouse, window};
 
@@ -152,13 +152,41 @@ impl<'a, M: 'a> Ui<'a, M> {
         }
         messages
     }
+
+    /// Events for what the widgets show over the others (an open list).
+    pub(crate) fn send_overlay(&mut self, events: &[Event]) -> Vec<M> {
+        let mut messages = vec![];
+        let mut overlay = self
+            .root
+            .as_widget_mut()
+            .overlay(
+                &mut self.tree,
+                Layout::new(&self.node),
+                &self.renderer,
+                &Rectangle::with_size(SIZE),
+                iced::Vector::ZERO,
+            )
+            .expect("nothing is open");
+        let node = overlay.as_overlay_mut().layout(&self.renderer, SIZE);
+        for event in events {
+            overlay.as_overlay_mut().update(
+                event,
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &self.renderer,
+                &mut self.clipboard,
+                &mut Shell::new(&mut messages),
+            );
+        }
+        messages
+    }
 }
 
 pub(crate) fn press(key: Key, text: Option<&str>) -> Event {
     Event::Keyboard(keyboard::Event::KeyPressed {
+        physical_key: physical(&key),
         modified_key: key.clone(),
         key,
-        physical_key: Physical::Unidentified(NativeCode::Unidentified),
         location: Location::Standard,
         modifiers: Modifiers::empty(),
         text: text.map(Into::into),
@@ -167,13 +195,28 @@ pub(crate) fn press(key: Key, text: Option<&str>) -> Event {
 }
 
 pub(crate) fn release(key: keyboard::key::Named) -> Event {
-    Event::Keyboard(keyboard::Event::KeyReleased {
-        key: Key::Named(key),
-        modified_key: Key::Named(key),
-        physical_key: Physical::Unidentified(NativeCode::Unidentified),
+    Event::Keyboard(up(Key::Named(key)))
+}
+
+pub(crate) fn up(key: Key) -> keyboard::Event {
+    keyboard::Event::KeyReleased {
+        physical_key: physical(&key),
+        modified_key: key.clone(),
+        key,
         location: Location::Standard,
         modifiers: Modifiers::empty(),
-    })
+    }
+}
+
+/// Where `key` would be on a keyboard: one place for each.
+fn physical(key: &Key) -> Physical {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if let Key::Named(keyboard::key::Named::Enter) = key {
+        return Physical::Code(Code::Enter);
+    }
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    Physical::Unidentified(NativeCode::Xkb(h.finish() as u32))
 }
 
 pub(crate) fn named(key: keyboard::key::Named) -> Event {

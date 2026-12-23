@@ -5,6 +5,14 @@
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
+- Settings › notifications: popups, sound, lock screen and mute per app, do not disturb by the
+  clock, the corner popups come up in. Popups can take a reply (`Mod+Y`), and the bar says how
+  many the quiet holds back.
+- The lock screen names the apps that sent something instead of only counting. A config file that
+  already has `lock.notifications` keeps it.
+- Urgent notifications pop up over a fullscreen window too.
+- A notification that updates its progress no longer counts as unread again, and pictures of
+  notifications that are gone are deleted.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
   and region pickers use it, so the share picker's previews no longer show the picker.
 - The lock is confirmed once every monitor shows it, or after a second, and `LockChanged` waits
