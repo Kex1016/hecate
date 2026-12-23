@@ -2,6 +2,10 @@
 //! EasyEffects, and the VPN list's glue to Ley's network and Tailscale services. Each is what `QuickState.qml`, `Hyprsunset.qml`, `Vpn.qml` and
 //! `EasyEffects.qml` did, as commands run on the services' runtime.
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
 use super::support::{ok, out, run};
 use crate::services::network::{self, tailscale};
 
@@ -28,12 +32,50 @@ pub fn game_mode_script(on: bool) -> String {
         .join("; ")
 }
 
-/// Pick up a Game Mode that outlived a shell restart: animations off in the compositor.
+/// Says that Game Mode is on, and in which hecate. Animations off alone doesn't: the config may
+/// turn them off, and Game Mode holds off the lock.
+fn game_mode_file() -> Option<PathBuf> {
+    let run = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(PathBuf::from(run).join("hecate-shell/game-mode"))
+}
+
+/// This hecate: its socket's name carries its pid. What Game Mode sets goes with it.
+fn session() -> Option<OsString> {
+    std::env::var_os("HECATE_SOCKET").filter(|s| !s.is_empty())
+}
+
+fn save_game_mode(file: &Path, session: &OsStr, on: bool) -> std::io::Result<()> {
+    if on {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        return std::fs::write(file, session.as_bytes());
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn game_mode_saved(file: &Path, session: &OsStr) -> bool {
+    std::fs::read(file).is_ok_and(|b| b == session.as_bytes())
+}
+
+/// Pick up a Game Mode that outlived a shell restart: turned on here, in this hecate, and still
+/// in effect there.
 pub async fn game_mode_active() -> bool {
-    ok("test \"$(hecate msg -j get animations.enable)\" = false".into()).await
+    let saved = game_mode_file()
+        .zip(session())
+        .is_some_and(|(file, session)| game_mode_saved(&file, &session));
+    saved && ok("test \"$(hecate msg -j get animations.enable)\" = false".into()).await
 }
 
 pub async fn set_game_mode(on: bool) {
+    if let Some((file, session)) = game_mode_file().zip(session())
+        && let Err(e) = save_game_mode(&file, &session, on)
+    {
+        tracing::warn!("game mode: {}: {e}", file.display());
+    }
     run(game_mode_script(on)).await;
 }
 
@@ -247,6 +289,20 @@ mod tests {
             game_mode_script(false),
             "hecate msg unset animations.enable; hecate msg unset gaming.allow_tearing"
         );
+    }
+
+    #[test]
+    fn game_mode_is_remembered_for_one_hecate() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hecate-shell/game-mode");
+        let (now, next) = (OsStr::new("/run/hecate.1.sock"), OsStr::new("/run/hecate.2.sock"));
+        assert!(!game_mode_saved(&file, now), "never turned on");
+        save_game_mode(&file, now, false).unwrap();
+        save_game_mode(&file, now, true).unwrap();
+        assert!(game_mode_saved(&file, now), "a restarted shell finds it");
+        assert!(!game_mode_saved(&file, next), "the next login starts without it");
+        save_game_mode(&file, now, false).unwrap();
+        assert!(!game_mode_saved(&file, now));
     }
 
     #[test]

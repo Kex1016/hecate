@@ -330,7 +330,9 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
   `org.freedesktop.ScreenSaver.Inhibit`, a logind inhibitor on `idle` (logind's
   `BlockInhibited`, read every 5 s) and a game holding a pad, which hold all three; Game Mode
   and a running capture of another app, which hold lock and screens off but not sleep. A held
-  time counts again from the moment the hold ends.
+  time counts again from the moment the hold ends. Game Mode is only what the quick panel or
+  `gameMode` turned on (kept in `$XDG_RUNTIME_DIR/hecate-shell/game-mode` for a shell restart);
+  animations turned off in the config don't count.
 - **`org.freedesktop.ScreenSaver`** (`/org/freedesktop/ScreenSaver` and `/ScreenSaver`) and
   **`org.gnome.Mutter.IdleMonitor`** (`GetIdletime`) are the idle service's (`screensaver.rs`):
   Steam, SDL games and browsers call them. Only the caller that took a cookie can give it
