@@ -1,90 +1,29 @@
-//! `mimeapps.list`: which application opens which type, from every file the spec names, and
-//! the one file Satchel writes.
-//!
-//! cakeos writes `~/.config/mimeapps.list` through Home Manager, a read-only link into the Nix
-//! store. Choices made at runtime ("always open with", the AppChooser portal) go to
-//! `~/.config/hecate-mimeapps.list` instead: the desktop-specific file the spec reads before
-//! `mimeapps.list` when `XDG_CURRENT_DESKTOP` has `hecate` in it. Satchel always reads it,
-//! whatever the variable says.
+//! Which application opens which type: the three tiers `O` shows, read from every
+//! `mimeapps.list` through [`hecate_mimeapps`], which the other apps share.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+use hecate_mimeapps::XdgDirs;
+pub use hecate_mimeapps::{MimeAppsFile, WRITE_FILE, WriteError, Writer};
 
 use super::desktop::{App, AppIndex};
-use super::ini::{self, Ini};
 use crate::core::config::Dirs;
-
-pub const WRITE_FILE: &str = "hecate-mimeapps.list";
-const DEFAULTS: &str = "Default Applications";
-const ADDED: &str = "Added Associations";
-const REMOVED: &str = "Removed Associations";
-
-/// One parsed file, in cascade order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MimeAppsFile {
-    pub path: PathBuf,
-    defaults: Vec<(String, Vec<String>)>,
-    added: Vec<(String, Vec<String>)>,
-    removed: Vec<(String, Vec<String>)>,
-}
-
-impl MimeAppsFile {
-    pub fn parse(path: &Path, text: &str) -> MimeAppsFile {
-        let ini = Ini::parse(text);
-        let read = |g: &str| -> Vec<(String, Vec<String>)> {
-            ini.group(g)
-                .map(|g| g.entries().map(|(k, v)| (k.to_string(), ini::list(v))).collect())
-                .unwrap_or_default()
-        };
-        MimeAppsFile {
-            path: path.to_path_buf(),
-            defaults: read(DEFAULTS),
-            added: read(ADDED),
-            removed: read(REMOVED),
-        }
-    }
-
-    fn ids<'a>(list: &'a [(String, Vec<String>)], mime: &str) -> &'a [String] {
-        list.iter()
-            .find(|(m, _)| m == mime)
-            .map(|(_, v)| v.as_slice())
-            .unwrap_or(&[])
-    }
-}
 
 /// The files in the order the spec reads them, highest priority first.
 pub fn cascade_paths(dirs: &Dirs, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
-    let mut desktops: Vec<String> = vec!["hecate".into()];
-    if let Some(cur) = env("XDG_CURRENT_DESKTOP") {
-        for d in cur.to_string_lossy().split(':') {
-            let d = d.to_ascii_lowercase();
-            if !d.is_empty() && !desktops.contains(&d) {
-                desktops.push(d);
-            }
-        }
-    }
     let config_dirs: Vec<PathBuf> = env("XDG_CONFIG_DIRS")
         .map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![PathBuf::from("/etc/xdg")]);
-    let mut roots: Vec<PathBuf> = vec![dirs.config.clone()];
-    roots.extend(config_dirs.into_iter().filter(|p| p.is_absolute()));
-    roots.push(dirs.data.join("applications"));
-    roots.extend(
-        dirs.data_dirs(env)
-            .into_iter()
-            .skip(1)
-            .map(|d| d.join("applications")),
-    );
-    let mut out = Vec::new();
-    for root in roots {
-        for d in &desktops {
-            out.push(root.join(format!("{d}-mimeapps.list")));
-        }
-        out.push(root.join("mimeapps.list"));
+    XdgDirs {
+        config_home: dirs.config.clone(),
+        config_dirs: config_dirs.into_iter().filter(|p| p.is_absolute()).collect(),
+        data_home: dirs.data.clone(),
+        data_dirs: dirs.data_dirs(env).into_iter().skip(1).collect(),
     }
-    out
+    .cascade(env)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -110,10 +49,7 @@ impl MimeApps {
     pub fn load(dirs: &Dirs, env: &dyn Fn(&str) -> Option<OsString>) -> MimeApps {
         let files = cascade_paths(dirs, env)
             .into_iter()
-            .filter_map(|p| {
-                let text = std::fs::read_to_string(&p).ok()?;
-                Some(MimeAppsFile::parse(&p, &text))
-            })
+            .filter_map(|p| MimeAppsFile::read(&p))
             .collect();
         MimeApps {
             files,
@@ -142,7 +78,7 @@ impl MimeApps {
             .any(|f| {
                 types
                     .iter()
-                    .any(|m| MimeAppsFile::ids(&f.defaults, m).iter().any(|id| installed(id)))
+                    .any(|m| f.defaults(m).iter().any(|id| installed(id)))
             })
     }
 
@@ -160,7 +96,7 @@ impl MimeApps {
             .collect();
         for m in &lookups {
             for f in &self.files {
-                removed.extend(MimeAppsFile::ids(&f.removed, m).iter().cloned());
+                removed.extend(f.removed(m).iter().cloned());
             }
         }
         // Text opens in Satchel's own editor unless the user picked something in Satchel.
@@ -177,7 +113,7 @@ impl MimeApps {
         // every removal to every tier is the simple reading of that.
         for m in &lookups {
             for f in &self.files {
-                for id in MimeAppsFile::ids(&f.defaults, m) {
+                for id in f.defaults(m) {
                     if installed(id) && !removed.contains(id) && seen.insert(id.clone()) {
                         out.defaults.push(id.clone());
                     }
@@ -186,7 +122,7 @@ impl MimeApps {
         }
         for m in &lookups {
             for f in &self.files {
-                for id in MimeAppsFile::ids(&f.added, m) {
+                for id in f.added(m) {
                     if installed(id) && !removed.contains(id) && seen.insert(id.clone()) {
                         out.others.push(id.clone());
                     }
@@ -219,114 +155,10 @@ impl MimeApps {
     }
 }
 
-/// Edits `hecate-mimeapps.list`: the file Satchel owns.
-pub struct Writer {
-    path: PathBuf,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum WriteError {
-    #[error("{path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-}
-
-impl Writer {
-    pub fn new(dirs: &Dirs) -> Writer {
-        Writer {
-            path: dirs.config.join(WRITE_FILE),
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn edit(&self, f: impl FnOnce(&mut Ini)) -> Result<(), WriteError> {
-        let io = |source| WriteError::Io {
-            path: self.path.clone(),
-            source,
-        };
-        let mut ini = match std::fs::read_to_string(&self.path) {
-            Ok(t) => Ini::parse(&t),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ini::default(),
-            Err(e) => return Err(io(e)),
-        };
-        f(&mut ini);
-        crate::core::state::write_atomic(&self.path, ini.write().as_bytes()).map_err(io)
-    }
-
-    /// Makes `id` the first default for `mime` ("always open with"), keeping the others after.
-    pub fn set_default(&self, mime: &str, id: &str) -> Result<(), WriteError> {
-        self.edit(|ini| {
-            let g = ini.group_mut(DEFAULTS);
-            let mut ids = vec![id.to_string()];
-            ids.extend(
-                g.get(mime)
-                    .map(ini::list)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|x| x != id),
-            );
-            g.set(mime, join(&ids));
-            // The app can't be both default and removed.
-            let r = ini.group_mut(REMOVED);
-            if let Some(v) = r.get(mime) {
-                let left: Vec<String> = ini::list(v).into_iter().filter(|x| x != id).collect();
-                if left.is_empty() {
-                    r.remove(mime);
-                } else {
-                    r.set(mime, join(&left));
-                }
-            }
-        })
-    }
-
-    /// Adds `id` to the apps offered for `mime`.
-    pub fn add_association(&self, mime: &str, id: &str) -> Result<(), WriteError> {
-        self.edit(|ini| {
-            let g = ini.group_mut(ADDED);
-            let mut ids = g.get(mime).map(ini::list).unwrap_or_default();
-            if !ids.iter().any(|x| x == id) {
-                ids.push(id.to_string());
-            }
-            g.set(mime, join(&ids));
-        })
-    }
-
-    /// Stops offering `id` for `mime`.
-    pub fn remove_association(&self, mime: &str, id: &str) -> Result<(), WriteError> {
-        self.edit(|ini| {
-            let a = ini.group_mut(ADDED);
-            if let Some(v) = a.get(mime) {
-                let left: Vec<String> = ini::list(v).into_iter().filter(|x| x != id).collect();
-                if left.is_empty() {
-                    a.remove(mime);
-                } else {
-                    a.set(mime, join(&left));
-                }
-            }
-            let r = ini.group_mut(REMOVED);
-            let mut ids = r.get(mime).map(ini::list).unwrap_or_default();
-            if !ids.iter().any(|x| x == id) {
-                ids.push(id.to_string());
-            }
-            r.set(mime, join(&ids));
-        })
-    }
-}
-
-fn join(ids: &[String]) -> String {
-    let mut s = ids.join(";");
-    s.push(';');
-    s
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn app(id: &str, name: &str, mime: &[&str], hidden: bool) -> App {
@@ -473,90 +305,19 @@ mod tests {
         assert!(m.default_app("video/mp4", &[], &a).is_none());
     }
 
+    /// The shared reader and writer, driven with Satchel's directories.
     #[test]
-    fn cascade_order() {
-        let d = Dirs::under(Path::new("/r"));
-        let env = |k: &str| match k {
-            "XDG_CURRENT_DESKTOP" => Some(OsString::from("GNOME:KDE")),
-            "XDG_CONFIG_DIRS" => Some(OsString::from("/etc/xdg")),
-            "XDG_DATA_DIRS" => Some(OsString::from("/usr/share")),
-            _ => None,
-        };
-        let p = cascade_paths(&d, &env);
-        let names: Vec<String> = p.iter().map(|p| p.display().to_string()).collect();
-        assert_eq!(names[0], "/r/home/.config/hecate-mimeapps.list");
-        assert_eq!(names[1], "/r/home/.config/gnome-mimeapps.list");
-        assert_eq!(names[2], "/r/home/.config/kde-mimeapps.list");
-        assert_eq!(names[3], "/r/home/.config/mimeapps.list");
-        assert_eq!(names[4], "/etc/xdg/hecate-mimeapps.list");
-        assert!(names.contains(&"/r/home/.local/share/applications/mimeapps.list".to_string()));
-        assert_eq!(names.last().unwrap(), "/usr/share/applications/mimeapps.list");
-    }
-
-    #[test]
-    fn writer_round_trip() {
+    fn what_is_written_is_what_opens() {
         let t = tempfile::tempdir().unwrap();
         let d = Dirs::under(t.path());
-        std::fs::create_dir_all(&d.config).unwrap();
-        let w = Writer::new(&d);
-        assert_eq!(w.path(), d.config.join("hecate-mimeapps.list"));
-
-        w.set_default("image/png", "scry.desktop").unwrap();
+        let w = Writer::new(&d.config);
         w.set_default("image/png", "gimp.desktop").unwrap();
         w.set_default("image/png", "scry.desktop").unwrap();
-        w.add_association("image/png", "mixer.desktop").unwrap();
-        w.add_association("image/png", "mixer.desktop").unwrap();
         w.remove_association("image/png", "gwenview.desktop").unwrap();
-
-        let text = std::fs::read_to_string(w.path()).unwrap();
-        assert!(
-            text.contains("[Default Applications]\nimage/png=scry.desktop;gimp.desktop;\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("[Added Associations]\nimage/png=mixer.desktop;\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("[Removed Associations]\nimage/png=gwenview.desktop;\n"),
-            "{text}"
-        );
-
-        // Read back through the cascade: the app index decides what is installed.
         let env = |_: &str| None;
-        let m = MimeApps::load(&d, &env);
-        let c = m.candidates("image/png", &[], &index());
+        assert_eq!(cascade_paths(&d, &env)[0], d.config.join(WRITE_FILE));
+        let c = MimeApps::load(&d, &env).candidates("image/png", &[], &index());
         assert_eq!(c.defaults, ["scry.desktop", "gimp.desktop"]);
         assert!(!c.others.contains(&"gwenview.desktop".to_string()));
-
-        // Making a removed app the default un-removes it.
-        w.set_default("image/png", "gwenview.desktop").unwrap();
-        let text = std::fs::read_to_string(w.path()).unwrap();
-        assert!(!text.contains("[Removed Associations]\nimage/png"), "{text}");
-    }
-
-    #[test]
-    fn writer_keeps_what_it_does_not_know() {
-        let t = tempfile::tempdir().unwrap();
-        let d = Dirs::under(t.path());
-        std::fs::create_dir_all(&d.config).unwrap();
-        std::fs::write(
-            d.config.join(WRITE_FILE),
-            "# mine\n[Default Applications]\nx/y=z.desktop;\n[Other]\na=b\n",
-        )
-        .unwrap();
-        Writer::new(&d).set_default("image/png", "scry.desktop").unwrap();
-        let text = std::fs::read_to_string(d.config.join(WRITE_FILE)).unwrap();
-        assert!(text.contains("x/y=z.desktop;"));
-        assert!(text.contains("[Other]\na=b"));
-        assert!(text.contains("image/png=scry.desktop;"));
-    }
-
-    #[test]
-    fn a_missing_config_dir_is_created_by_the_write() {
-        let t = tempfile::tempdir().unwrap();
-        let d = Dirs::under(t.path());
-        Writer::new(&d).add_association("a/b", "c.desktop").unwrap();
-        assert!(d.config.join(WRITE_FILE).exists());
     }
 }

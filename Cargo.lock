@@ -3588,6 +3588,7 @@ dependencies = [
  "futures",
  "hecate-ipc",
  "hecate-lens",
+ "hecate-mimeapps",
  "libc",
  "notify",
  "serde",
@@ -3672,6 +3673,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-mimeapps"
+version = "1.0.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hecate-mpv"
 version = "1.0.0"
 dependencies = [
@@ -3729,6 +3738,7 @@ dependencies = [
  "grep-searcher",
  "haiiro-iced",
  "hecate-keys",
+ "hecate-mimeapps",
  "hecate-mpv",
  "hecate-preview",
  "hecate-satchel-helper",
