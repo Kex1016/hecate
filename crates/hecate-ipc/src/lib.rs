@@ -39,6 +39,21 @@ pub enum Request {
     KeyboardLayouts,
     CursorPosition,
     Binds,
+    /// Every bind of every layer, the ones another layer wins over included
+    /// (`Payload::BindLayers`): what a keybind editor needs to say what a key did before.
+    /// With `without`, the binds as the config files on disk would have them if the include
+    /// of that file name (`shell.toml`) weren't there.
+    BindLayers {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        without: Option<String>,
+    },
+    /// Read the next key combination the person presses, for a keybind editor
+    /// (`Payload::Chord`). Until the reply, no bind fires and no window gets the keys. The
+    /// combination counts once every key is up again; keys held since before the request
+    /// don't count, `Esc` alone cancels, and nothing is read for longer than 20 s. One
+    /// connection at a time. Refused while the session is locked or another program's
+    /// dialog has the keyboard to itself, and over as soon as either happens.
+    Chord,
     Config,
     Reload,
     Validate {
@@ -438,6 +453,8 @@ pub enum Payload {
     Gaming(Gaming),
     Frames(Vec<FrameStats>),
     CaptureSessions(Vec<CaptureSession>),
+    BindLayers(BindLayers),
+    Chord { chord: Chord },
     ShortcutResults(Vec<ShortcutResult>),
     Shortcuts(Vec<ClientShortcut>),
     OutputProfiles(OutputProfilesStatus),
@@ -741,6 +758,45 @@ pub struct Bind {
     pub description: Option<String>,
 }
 
+/// The answer to `bind_layers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BindLayers {
+    /// What `Mod` stands for in this session: `Super`, or `Alt` when nested.
+    pub mod_key: String,
+    /// Keyboard binds: base, then shell, config and client (shortcuts apps registered).
+    pub layers: Vec<LayerBind>,
+    /// Mouse binds: base, then config.
+    pub mouse: Vec<LayerBind>,
+}
+
+/// A bind in the layer that sets it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerBind {
+    pub key: String,
+    /// As [`Bind::source`].
+    pub source: String,
+    /// As in the config; `"none"` takes the keys from the layers below.
+    pub action: serde_json::Value,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Its keys do this: no other bind has them.
+    pub active: bool,
+}
+
+/// How a `chord` request ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Chord {
+    /// The keys, spelled as a bind's (`Mod+Shift+q`).
+    Keys(String),
+    /// `Esc`.
+    Cancelled,
+    /// Nothing was pressed for too long.
+    TimedOut,
+    /// The session locked, or something else took the keyboard.
+    Interrupted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Picked {
@@ -1006,6 +1062,13 @@ pub enum Event {
     /// full state a stream starts with.
     CaptureSessionsChanged {
         sessions: Vec<CaptureSession>,
+    },
+    /// A `chord` request started or stopped reading the keyboard. Part of the full state a
+    /// stream starts with. `pid` is who asked, so a shell can say that keys go to a program.
+    ChordChanged {
+        waiting: bool,
+        #[serde(default)]
+        pid: Option<i32>,
     },
     /// A registered shortcut went down (`pressed`) or up, on the connection that registered
     /// it only. `time` is the key event's time in milliseconds (CLOCK_MONOTONIC).
