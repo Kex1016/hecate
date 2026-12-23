@@ -173,6 +173,9 @@ const SESSION: &[Line] = &[
     (r#""release_pointer_lock""#, "let go of the pointer"),
     (r#""power_off_outputs""#, "screens off"),
     (r#""power_on_outputs""#, "screens on"),
+    (r#""toggle_zoom""#, "screen zoom on or off"),
+    (r#""zoom_in""#, "zoom in"),
+    (r#""zoom_out""#, "zoom out"),
     (r#"{"switch_keyboard_layout":"next"}"#, "next keyboard layout"),
     (r#"{"switch_keyboard_layout":"prev"}"#, "previous keyboard layout"),
     (
@@ -265,6 +268,7 @@ pub const UNLISTED: &[&str] = &[
     "resize_to",
     "move_cursor",
     "set_cursor_theme",
+    "zoom_to",
 ];
 
 /// The value that runs one of the shell's shortcuts.

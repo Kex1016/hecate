@@ -251,6 +251,8 @@ pub struct Hecate {
     pub pending_lock: Option<crate::handlers::lock_confirm::PendingLock>,
     pub gestures: crate::input::gestures::GestureState,
     pub a11y_keys: crate::input::a11y::A11yKeys,
+    pub carets: crate::input::caret::Carets,
+    pub idle_pointer: crate::input::idle_pointer::IdlePointer,
     pub window_layouts: crate::input::keyboard::WindowLayouts,
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
@@ -351,6 +353,8 @@ impl State {
             self.hecate.queue_redraw_all();
         }
         self.refresh_mirrors();
+        self.a11y_target_changed();
+        self.refresh_zoom();
         self.hecate.confirm_lock();
         self.redraw_queued_outputs();
         crate::protocols::foreign_toplevel::refresh(self);
@@ -584,6 +588,8 @@ impl Hecate {
         let mouse_binds = crate::config::load::resolved_mouse_binds(&config, mod_key);
         let cursor_manager = CursorManager::new(&config.cursor.theme, config.cursor.size);
 
+        let zoom = crate::render::zoom::Zoom::new(&config.accessibility);
+
         Ok(Hecate {
             wm: Wm::new(),
             file_config: config.clone(),
@@ -703,12 +709,14 @@ impl Hecate {
             pending_lock: None,
             gestures: Default::default(),
             a11y_keys: Default::default(),
+            carets: Default::default(),
+            idle_pointer: Default::default(),
             window_layouts: Default::default(),
             #[cfg(test)]
             slot_calls: Default::default(),
             corners: Default::default(),
             snap_layouts: Default::default(),
-            zoom: Default::default(),
+            zoom,
             pending_mod_tap: None,
             reload_pending: false,
             config_watcher: None,

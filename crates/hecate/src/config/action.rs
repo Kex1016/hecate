@@ -98,6 +98,16 @@ pub enum Action {
     // Input
     SwitchKeyboardLayout(LayoutRef),
     SetCursorTheme(CursorTheme),
+
+    // Accessibility
+    /// Turn the screen zoom on, at the level last used, or off.
+    ToggleZoom,
+    /// Zoom half a step closer, turning the zoom on.
+    ZoomIn,
+    /// Zoom half a step out; past the lowest level the zoom is off.
+    ZoomOut,
+    /// Zoom to this level (`{ zoom_to = 3.0 }`); 1 or less turns the zoom off.
+    ZoomTo(f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
