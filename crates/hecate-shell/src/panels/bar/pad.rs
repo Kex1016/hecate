@@ -1,7 +1,7 @@
 //! The pad bar (the "pad bar" board): in gamepad mode the 40px text bar becomes 64px with
 //! icons. Where you are on the left (the crumb: the open panel and its LB/RB pages, else
-//! "desktop"), the clock in the middle (a new notification takes its place for 4 s), status on
-//! the right with each pad last (player number, pad icon, four battery cells that turn love
+//! "desktop"), the clock in the middle (a new notification takes its place for 4 s), what senses
+//! you and the status on the right with each pad last (player number, pad icon, four battery cells that turn love
 //! under 20%), then the shell button's hint. Workspaces, the window title, the tray and the
 //! keyboard layout go: a pad can't act on them.
 
@@ -13,7 +13,7 @@ use haiiro_iced::tokens::Ink;
 use iced::widget::{Row, Space, container, row};
 use iced::{Alignment, Element, Length, Padding};
 
-use super::{Bar, Message, fmt};
+use super::{Bar, Message, fmt, senses};
 use crate::core::panel::Ctx;
 use crate::panels::pad as pp;
 use crate::services::gamepad::{self, Battery};
@@ -184,6 +184,10 @@ impl Bar {
         };
 
         let mut right = Row::new().spacing(28.).align_y(Alignment::Center);
+        let entries = self.sense_entries(ctx);
+        if !entries.is_empty() {
+            right = right.push(senses::strip(&entries, senses::Scale::PAD));
+        }
         if let Some(sink) = self.audio.sink() {
             let (word, ink) = if sink.mute {
                 ("mute".to_owned(), Ink::Muted)

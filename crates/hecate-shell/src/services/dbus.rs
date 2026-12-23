@@ -18,17 +18,23 @@ pub struct PropChange {
     pub invalidated: Vec<String>,
 }
 
-/// Every `PropertiesChanged` on objects under `namespace` (one match rule for a whole daemon,
-/// instead of a proxy per object).
+/// Every `PropertiesChanged` on objects under `namespace`, of interfaces named `interfaces` or
+/// below it (one match rule for a whole daemon, instead of a proxy per object).
+///
+/// The interfaces are there for `dbus-daemon`: taking a rule off, it doesn't compare
+/// `path_namespace`, so of two rules that differ in nothing else it may drop the wrong one, and a
+/// service that stopped would silence another. (`dbus-broker` compares it.)
 pub async fn properties_changed(
     conn: &Connection,
     namespace: &'static str,
+    interfaces: &'static str,
 ) -> zbus::Result<BoxStream<'static, PropChange>> {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface("org.freedesktop.DBus.Properties")?
         .member("PropertiesChanged")?
         .path_namespace(namespace)?
+        .arg0ns(interfaces)?
         .build();
     let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
     Ok(stream
@@ -187,4 +193,48 @@ pub async fn signals_any_member(
         .build();
     let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
     Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::services::testing;
+
+    /// One service stops listening; the other still hears its daemon.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_listener_leaves_the_others_alone() {
+        let Some(bus) = testing::bus() else { return };
+        let (listener, daemon) = (testing::client(bus).await, testing::client(bus).await);
+        let one = properties_changed(&listener, "/test/One", "test.One")
+            .await
+            .unwrap();
+        let mut two = properties_changed(&listener, "/test/Two", "test.Two")
+            .await
+            .unwrap();
+        drop(one);
+        // the rule goes from a task of its own
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        daemon
+            .emit_signal(
+                None::<&str>,
+                "/test/Two/thing",
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                &(
+                    "test.Two.Thing",
+                    HashMap::from([("Level", Value::from(5))]),
+                    Vec::<&str>::new(),
+                ),
+            )
+            .await
+            .unwrap();
+        let change = tokio::time::timeout(Duration::from_secs(5), two.next()).await;
+        assert_eq!(
+            change.expect("still listening").unwrap().path.as_str(),
+            "/test/Two/thing"
+        );
+    }
 }
