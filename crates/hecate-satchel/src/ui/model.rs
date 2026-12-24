@@ -524,7 +524,7 @@ impl Folder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use hecate_satchel::core::vfs::Kind;
     use std::sync::Arc;
@@ -564,6 +564,24 @@ mod tests {
             show_hidden: false,
             linemode: Linemode::Size,
         }
+    }
+
+    /// A folder with `n` files, for the list's tests.
+    pub fn files(n: usize) -> Folder {
+        let caps = Caps {
+            writable: true,
+            watch: WatchMode::Notify,
+            remote: false,
+        };
+        let mimes = Mimes::new(Arc::new(NoDb));
+        let mut f = Folder::new(Loc::local("/x"), view(), caps);
+        f.push(
+            (0..n)
+                .map(|i| Row::new(entry(&format!("file{i}"), false, 1), &mimes))
+                .collect(),
+        );
+        f.done(Ok(()));
+        f
     }
 
     fn names(f: &Folder) -> Vec<String> {

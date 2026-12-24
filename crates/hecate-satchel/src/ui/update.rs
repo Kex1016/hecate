@@ -711,6 +711,7 @@ impl App {
                 };
                 self.set_cursor((c as i64 + rows as i64 * 3).max(0) as usize);
             }
+            (Col::Current | Col::Search, ListMsg::Swipe { rows }) => self.scroll_rows(rows),
             (_, ListMsg::RowSize { bigger }) => {
                 let sizes = list::ROW_SIZES;
                 let at = sizes.iter().position(|s| *s == self.row_h).unwrap_or(1);

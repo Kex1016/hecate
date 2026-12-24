@@ -6,6 +6,7 @@ pub use iced;
 pub mod access;
 pub mod blobs;
 pub mod button;
+mod by_id;
 pub mod chip;
 pub mod choice;
 pub mod deco;
@@ -30,15 +31,17 @@ pub mod prompt;
 pub mod scroll;
 pub mod shell;
 pub mod slider;
+pub mod swipe;
 pub mod table;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod text;
 pub mod tokens;
 pub mod typed;
 
 pub use blobs::{Blobs, blobs};
 pub use button::{InkButton, button_row, ink_block};
+pub use by_id::{ById, by_id};
 pub use chip::{Status, Toggle, badge, chip, keycap, status_badge};
 pub use choice::{Choice, Select, segmented, spin, tab_bar};
 pub use deco::{Deco, deco};
@@ -54,10 +57,11 @@ pub use overlay::{
 };
 pub use pixel::{Glyph, PixelArt, cells, pixel_art};
 pub use pixelate::{Phase, Pixelate};
-pub use press::{Press, Ring, press};
+pub use press::{Press, Ring, card, press};
 pub use prompt::PromptLine;
 pub use shell::{Day, Osd, SettingRow, Ws, bar, osd, transport};
 pub use slider::{Job, Slider, level, progress, progress_stack, slider_row};
+pub use swipe::swipes;
 pub use table::{Col, DataTable, col, pager};
 pub use text::{Line, Seg, body, caption, display, free, label, plain, rich, rich_role, seg, text};
 pub use tokens::{Ink, Role};

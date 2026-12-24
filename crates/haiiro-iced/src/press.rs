@@ -6,6 +6,8 @@
 //! room. Text inside without a colour of its own takes the colour [`Press::fg`] picks for the
 //! state, which is how a flat button turns from subtle to text on hover.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use iced::advanced::layout;
 use iced::advanced::renderer;
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
@@ -14,7 +16,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Color, Element, Event, Length, Padding, Rectangle, Size, mouse, window};
 
 use crate::draw::{self, Renderer};
-use crate::pointer::{self, Act, By};
+use crate::pointer::{self, Act, By, Taps};
 use crate::tokens::{DISABLED, alpha};
 
 /// What a pressable part looks like right now.
@@ -50,6 +52,7 @@ type Keys<'a, M> = Box<dyn Fn(&Key, Modifiers) -> Option<M> + 'a>;
 pub struct Press<'a, M> {
     content: Element<'a, M>,
     on_press: Option<M>,
+    on_double: Option<M>,
     id: Option<widget::Id>,
     width: Length,
     height: Length,
@@ -61,6 +64,8 @@ pub struct Press<'a, M> {
     forced_focus: bool,
     disabled: bool,
     focusable: bool,
+    /// A card: what it is, and the mouse presses it at once.
+    card: Option<u64>,
 }
 
 /// A [`Press`] around `content`.
@@ -68,6 +73,7 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
     Press {
         content: content.into(),
         on_press: None,
+        on_double: None,
         id: None,
         width: Length::Shrink,
         height: Length::Shrink,
@@ -79,7 +85,26 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
         forced_focus: false,
         disabled: false,
         focusable: true,
+        card: None,
     }
+}
+
+/// A [`Press`] around something that is not a button (a card, a picture in a grid): as large as it
+/// asks to be, and Tab goes past it. The mouse presses it at once. A finger does when it is lifted,
+/// so a swipe that starts on it only scrolls (the toolkit's `mouse_area` answers when it is put
+/// down), and only if the same `id` is still there: lists change while a finger is down.
+pub fn card<'a, M: Clone>(id: impl Hash, content: impl Into<Element<'a, M>>) -> Press<'a, M> {
+    let content = content.into();
+    let Size { width, height } = content.as_widget().size();
+    let mut card = press(content).width(width).height(height).focusable(false);
+    card.card = Some(hash(id));
+    card
+}
+
+pub(crate) fn hash(id: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
 }
 
 impl<'a, M: Clone> Press<'a, M> {
@@ -92,6 +117,12 @@ impl<'a, M: Clone> Press<'a, M> {
     /// [`Press::on_press`] when there is a message.
     pub fn on_press_maybe(mut self, message: Option<M>) -> Self {
         self.on_press = message;
+        self
+    }
+
+    /// Also sent when the press is the second soon after one in the same place.
+    pub fn on_double(mut self, message: M) -> Self {
+        self.on_double = Some(message);
         self
     }
 
@@ -162,12 +193,26 @@ impl<'a, M: Clone> Press<'a, M> {
     }
 }
 
+impl<M: Clone> Press<'_, M> {
+    fn double(&self, state: &mut State, by: By, cursor: mouse::Cursor, shell: &mut Shell<'_, M>) {
+        if let Some(double) = &self.on_double
+            && let Some(at) = cursor.position()
+            && state.taps.count(by, at) == 2
+        {
+            shell.publish(double.clone());
+        }
+    }
+}
+
 /// The focus a [`Press`] keeps between frames.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct State {
     focused: bool,
     pressed: Option<By>,
+    /// The card that was pressed.
+    card: Option<u64>,
     hovered: bool,
+    taps: Taps,
 }
 
 impl widget::operation::Focusable for State {
@@ -282,9 +327,15 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     // its release never came
                     state.pressed = None;
                 }
-                if over && self.on_press.is_some() {
-                    state.pressed = Some(by);
-                    shell.request_redraw();
+                if over && let Some(message) = &self.on_press {
+                    if self.card.is_some() && by == By::Mouse {
+                        shell.publish(message.clone());
+                        self.double(state, by, cursor, shell);
+                    } else {
+                        state.pressed = Some(by);
+                        state.card = self.card;
+                        shell.request_redraw();
+                    }
                     shell.capture_event();
                 }
                 return;
@@ -294,9 +345,11 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     state.pressed = None;
                     shell.request_redraw();
                     if cursor.is_over(bounds)
+                        && state.card == self.card
                         && let Some(message) = &self.on_press
                     {
                         shell.publish(message.clone());
+                        self.double(state, by, cursor, shell);
                         shell.capture_event();
                     }
                 }
@@ -347,16 +400,23 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.disabled && self.on_press.is_some() && cursor.is_over(layout.bounds()) {
-            return mouse::Interaction::Pointer;
+        let inside = || {
+            self.content.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout.children().next().unwrap(),
+                cursor,
+                viewport,
+                renderer,
+            )
+        };
+        if self.disabled || self.on_press.is_none() || !cursor.is_over(layout.bounds()) {
+            return inside();
         }
-        self.content.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout.children().next().unwrap(),
-            cursor,
-            viewport,
-            renderer,
-        )
+        // a card can have a field or a slider in it
+        match self.card.map(|_| inside()) {
+            None | Some(mouse::Interaction::None | mouse::Interaction::Idle) => mouse::Interaction::Pointer,
+            Some(its) => its,
+        }
     }
 
     fn draw(

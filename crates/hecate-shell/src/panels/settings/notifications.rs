@@ -10,7 +10,7 @@ use haiiro_iced::iced;
 use haiiro_iced::tokens::CH;
 use haiiro_iced::{Ink, InkButton, Toggle, body, caption, deco, draw, label, scroll, segmented, spin};
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{Column, Row, Space, container, mouse_area, row, stack};
+use iced::widget::{Column, Row, Space, container, row, stack};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use serde_json::{Map, Value, json};
 
@@ -983,7 +983,7 @@ impl<'a> View<'a> {
                         draw::rect(r, b, Ink::Pine);
                     }
                 });
-            let day = mouse_area(day).on_press(Msg::Do(Stop::Days, Act::Tick(i)));
+            let day = haiiro_iced::card(i, day).on_press(Msg::Do(Stop::Days, Act::Tick(i)));
             days = days.push(ring(self.on(Stop::Days) && self.s.sub == i, day));
         }
         let through = [
@@ -1144,7 +1144,8 @@ impl<'a> View<'a> {
         let selected = self.s.app == app;
         let cell = |i: usize, width: f32, e: Element<'a, Msg>| {
             let on = self.on(Stop::App) && selected && self.s.sub == i;
-            container(mouse_area(ring(on, e)).on_press(Msg::Cell(app.clone(), i))).width(width)
+            container(haiiro_iced::card((&app, i), ring(on, e)).on_press(Msg::Cell(app.clone(), i)))
+                .width(width)
         };
         let quiet = muted.is_some();
         let ink = if any || quiet { Ink::Subtle } else { Ink::Text };
@@ -1181,7 +1182,7 @@ impl<'a> View<'a> {
             });
         marked(
             selected && row_h() > ROW_H && self.on(Stop::App),
-            mouse_area(line).on_press(Msg::Row(app)),
+            haiiro_iced::card(&app, line).on_press(Msg::Row(app.clone())),
         )
     }
 
