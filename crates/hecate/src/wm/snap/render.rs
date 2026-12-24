@@ -12,8 +12,7 @@ use super::seam::{Seam, Together};
 use super::{By, Landing, Picker, short_name};
 use crate::alttab::layout::{HINT_GAP, LINE_H};
 use crate::config::{AnimStyle, Color};
-use crate::render::look::Look;
-use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_width, text_width};
+use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_that_fit, hints_width, text_width};
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
 use crate::wm::Wm;
@@ -88,37 +87,24 @@ struct Dashes {
 
 type Text<'a> = (&'a str, Color);
 
-/// The key hints; the digits are the numbers of the picked layout's zones.
-fn footer(digits: &str) -> [Seg<'_>; 19] {
+/// The key hints, as many as fit `room`; the digits are the numbers of the picked layout's zones.
+fn footer(digits: &str, room: i32) -> Vec<Seg<'_>> {
     use Seg::*;
-    [
-        Key("← →"),
-        Gap(8),
-        Text("layout"),
-        Gap(HINT_GAP),
-        Key(digits),
-        Gap(8),
-        Text("into that zone"),
-        Gap(HINT_GAP),
-        Key("tab"),
-        Gap(8),
-        Text("next zone"),
-        Gap(HINT_GAP),
-        Key("enter"),
-        Gap(8),
-        Text("place it"),
-        Gap(HINT_GAP),
-        Key("esc"),
-        Gap(8),
-        Text("close"),
-    ]
+    let hints = vec![
+        (0, vec![Key("← →"), Gap(8), Text("layout")]),
+        (1, vec![Key(digits), Gap(8), Text("into that zone")]),
+        (4, vec![Key("tab"), Gap(8), Text("next zone")]),
+        (2, vec![Key("enter"), Gap(8), Text("place it")]),
+        (3, vec![Key("esc"), Gap(8), Text("close")]),
+    ];
+    hints_that_fit(hints, room)
 }
 
 /// The widest line under the tiles, so that the panel fits it.
 pub fn footer_width(key: bool) -> i32 {
     if key {
         // The bind on the right, too.
-        hints_width(&footer("1 2 3 4")) + 20 + HINT_GAP + text_width("Mod+Ctrl+S")
+        hints_width(&footer("1 2 3 4", i32::MAX)) + 20 + HINT_GAP + text_width("Mod+Ctrl+S")
     } else {
         text_width(DRAG_HINT)
     }
@@ -196,7 +182,7 @@ fn line(
         if x >= end {
             break;
         }
-        let loc = (x - label::NOTCH_PAD_X as i32, at.y).into();
+        let loc = (x - pen.look.px(label::NOTCH_PAD_X as i32), at.y).into();
         x += pen.text(out, renderer, text, loc, end - x, *ink, None);
     }
 }
@@ -231,14 +217,14 @@ impl Hecate {
         if picker.is_none() && landing.is_none() && together.is_none() {
             return;
         }
-        let inks = Inks::new(&self.config, Look::default());
+        let inks = Inks::new(&self.config, s.look);
         let pen = Pen {
             cache: &s.cache.pen,
             output: output.name(),
             origin: Wm::output_geometry(output).loc,
             scale: Scale::from(output.current_scale().fractional_scale()),
             alpha: 1.0,
-            look: Look::default(),
+            look: s.look,
         };
         if let Some(p) = picker {
             self.push_picker(renderer, out, p, &pen, &inks);
@@ -283,7 +269,7 @@ impl Hecate {
                 origin: panel.loc,
                 scale: pen.scale,
                 alpha: 1.0,
-                look: Look::default(),
+                look: pen.look,
             };
             self.picker_elements(renderer, &mut body, p, &own, inks);
             let loc: Point<i32, Physical> = (panel.loc - pen.origin).to_physical_precise_round(pen.scale);
@@ -301,7 +287,7 @@ impl Hecate {
             origin: pen.origin,
             scale: pen.scale,
             alpha: anim.map_or(1.0, |a| a.scale_alpha(now, p.closing).1),
-            look: Look::default(),
+            look: pen.look,
         };
         self.picker_elements(renderer, out, p, &faded, inks);
     }
@@ -316,7 +302,15 @@ impl Hecate {
     ) {
         let g: &Geometry = &p.geometry;
         let key = p.by == By::Key;
-        let centred = |text: &str, x: i32, room: i32| x + (room - text_width(text).min(room)) / 2;
+        let px = |length| pen.look.px(length);
+        let centred = |text: &str, x: i32, room: i32| x + (room - pen.width(text).min(room)) / 2;
+        let room = |tile: &Rectangle<i32, Logical>| tile.size.w + OUTLINE;
+        // Larger text or a small screen: only the picked layout says its name.
+        let all_named = p
+            .layouts
+            .iter()
+            .zip(&g.tiles)
+            .all(|(l, t)| pen.width(l.name) <= room(t));
         for (i, (layout, tile)) in p.layouts.iter().zip(&g.tiles).enumerate() {
             let here = p.at.filter(|(at, _)| *at == i);
             for (j, (zone, _)) in layout.zones.iter().enumerate() {
@@ -326,7 +320,7 @@ impl Hecate {
                     let n = (j + 1).to_string();
                     let at = (
                         centred(&n, rect.loc.x, rect.size.w),
-                        rect.loc.y + (rect.size.h - LINE_H) / 2,
+                        rect.loc.y + (rect.size.h - px(LINE_H)) / 2,
                     );
                     let ink = if on { inks.text } else { inks.subtle };
                     line(out, renderer, pen, &[(&n, ink)], at.into(), i32::MAX);
@@ -349,14 +343,14 @@ impl Hecate {
                 1,
                 outline,
             );
-            if key {
-                let room = tile.size.w + OUTLINE;
-                let at = (
-                    centred(layout.name, tile.loc.x - OUTLINE / 2, room),
-                    tile.loc.y + tile.size.h + OUTLINE + 6,
-                );
+            if key && (all_named || here.is_some()) {
+                let w = pen.width(layout.name);
+                let (first, last) = (g.prompt.x, 2 * g.panel.loc.x + g.panel.size.w - g.prompt.x);
+                let x = tile.loc.x + (tile.size.w - w) / 2;
+                let x = x.min(last - w).max(first);
+                let at = (x, tile.loc.y + tile.size.h + OUTLINE + px(6));
                 let ink = if here.is_some() { inks.text } else { inks.muted };
-                line(out, renderer, pen, &[(layout.name, ink)], at.into(), at.0 + room);
+                line(out, renderer, pen, &[(layout.name, ink)], at.into(), last);
             }
         }
         if key {
@@ -366,12 +360,15 @@ impl Hecate {
                 let ours = b.value.action == Some(crate::config::action::Action::SnapPicker);
                 ours.then(|| key_label(&b.combo.to_string()))
             });
-            if let Some(bind) = bind {
-                let end = g.footer.loc.x + g.footer.size.w - 10;
-                let at = (end - text_width(&bind), g.footer.loc.y + 8);
+            let end = g.footer.loc.x + g.footer.size.w - px(10);
+            let hints = footer(digits, pen.look.units(g.footer.size.w) - 20);
+            // The bind has what room the hints leave.
+            let hints_end = g.footer.loc.x + px(10 + hints_width(&hints) + HINT_GAP);
+            if let Some(bind) = bind.filter(|b| hints_end + pen.width(b) <= end) {
+                let at = (end - pen.width(&bind), g.footer.loc.y + px(8));
                 line(out, renderer, pen, &[(&bind, inks.muted)], at.into(), end);
             }
-            pen.footer(out, renderer, inks, &footer(digits), g.footer);
+            pen.footer(out, renderer, inks, &hints, g.footer);
             let what = crate::wm::WindowExt::title(&p.window);
             let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
             let what = match what.as_str() {
@@ -385,7 +382,6 @@ impl Hecate {
                 ("place ", inks.gold),
                 (&what, inks.text),
             ];
-            let end = g.footer.loc.x + g.footer.size.w - 10;
             line(out, renderer, pen, &prompt, g.prompt, end);
         } else {
             let f = g.footer;
@@ -411,13 +407,14 @@ impl Hecate {
     ) {
         let r = landing.rect;
         // In the corner, or below the picker when that covers it.
-        let mut at = Point::from((r.loc.x + 12, r.loc.y + 8));
-        let end = r.loc.x + r.size.w - 12;
-        let size = Size::from((text_width(text), LINE_H));
+        let px = |length| pen.look.px(length);
+        let mut at = Point::from((r.loc.x + px(12), r.loc.y + px(8)));
+        let end = r.loc.x + r.size.w - px(12);
+        let size = Size::from((pen.width(text), px(LINE_H)));
         if let Some(p) = panel.filter(|p| p.overlaps(Rectangle::new(at, size))) {
-            at.y = p.loc.y + p.size.h + 8;
+            at.y = p.loc.y + p.size.h + px(8);
         }
-        if at.y + LINE_H < r.loc.y + r.size.h {
+        if at.y + size.h < r.loc.y + r.size.h {
             line(out, renderer, pen, &[(text, inks.gold)], at, end);
         }
         let (x, y, w, h) = (r.loc.x, r.loc.y, r.size.w, r.size.h);
@@ -515,14 +512,22 @@ impl Hecate {
         };
         let now = all(Seam::now);
         let was = format!(" was {}", all(|s| s.sizes));
-        let size = Size::from((text_width(&now) + text_width(&was) + 20, LINE_H + 12));
+        let px = |length| pen.look.px(length);
+        let size = Size::from((pen.width(&now) + pen.width(&was) + px(20), px(LINE_H + 12)));
         let pointer = self.pointer_location.to_i32_round::<i32>();
         let at = crate::wm::geometry::clamp_into(
             t.area,
-            Rectangle::new((pointer.x + 24, pointer.y - size.h / 2).into(), size),
+            Rectangle::new((pointer.x + px(24), pointer.y - size.h / 2).into(), size),
         );
         let texts: [Text; 2] = [(&now, inks.gold), (&was, inks.muted)];
-        line(out, renderer, pen, &texts, (at.x + 10, at.y + 6).into(), i32::MAX);
+        line(
+            out,
+            renderer,
+            pen,
+            &texts,
+            (at.x + px(10), at.y + px(6)).into(),
+            i32::MAX,
+        );
         let rect = Rectangle::new(at, size);
         pen.ring(out, Part::SizesLine, rect, 1, inks.line);
         pen.solid(out, Part::SizesFill, rect, inks.overlay);
