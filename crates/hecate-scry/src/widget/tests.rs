@@ -229,8 +229,8 @@ fn a_load_waits_for_the_window_handles() {
     let video = dir.path().join("v.mkv");
     std::fs::write(&video, [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]).unwrap();
     let (_db, mut s) = scry(Options::full());
-    // What `attach` does before its task answers.
-    s.attaching = true;
+    // What the app does before its window is there.
+    s.will_attach();
     open(&mut s, &video);
     assert!(
         s.player().is_none() && s.load_waiting,

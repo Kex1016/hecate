@@ -40,7 +40,8 @@ impl App {
                 self.window = Some(id);
                 self.scry.attach(id).map(Message::Scry)
             }
-            Message::Opened(None) => Task::none(),
+            // no window to attach to: a load that waited goes on without
+            Message::Opened(None) => self.on_scry(hecate_scry::Message::Handles(None)),
             Message::Scry(m) => self.on_scry(m),
             Message::Key {
                 key,

@@ -154,3 +154,53 @@ fn a_popup_waits_for_the_old_one_to_go() {
     let steps = plan(&open_bar, &two);
     assert_eq!(hold_popup_opens(steps.clone(), &open_bar, true), steps);
 }
+
+/// Larger text draws each surface larger, so the compositor is asked for that much more.
+#[test]
+fn larger_text_asks_for_larger_surfaces() {
+    let toast = Surface::layer(
+        "toast",
+        On::Each,
+        LayerSpec {
+            anchor: Anchor::Top | Anchor::Right,
+            size: LayerSize::px(421, 90),
+            exclusive_zone: Some(-1),
+            margin: Some(Margin {
+                top: 8,
+                right: 3,
+                bottom: 0,
+                left: -2,
+            }),
+            ..Default::default()
+        },
+    );
+    let menu = Surface::popup("menu", "main", (200, 100), (10, 31, 1, 1));
+    let wanted = vec![("bar", vec![bar(), toast, menu])];
+    let none = BTreeMap::new();
+    let at_one = expand(&wanted, &outputs(&["DP-1"]), None, &none);
+
+    let mut same = at_one.clone();
+    scaled(&mut same, 1.);
+    assert_eq!(same, at_one);
+
+    let mut larger = at_one.clone();
+    scaled(&mut larger, 1.5);
+    let of = |key: &str| {
+        larger
+            .iter()
+            .find(|(k, _)| k.key == key)
+            .map(|(_, p)| p.kind.clone())
+            .unwrap()
+    };
+    let Kind::Layer(main) = of("main") else { panic!() };
+    assert_eq!(main.size, LayerSize::fill_width(48));
+    assert_eq!(main.exclusive_zone, Some(48));
+    let Kind::Layer(toast) = of("toast") else { panic!() };
+    assert_eq!(toast.size, LayerSize::px(632, 135));
+    assert_eq!(toast.exclusive_zone, Some(-1), "not a length");
+    let m = toast.margin.unwrap();
+    assert_eq!((m.top, m.right, m.bottom, m.left), (12, 5, 0, -3));
+    let Kind::Popup(menu) = of("menu") else { panic!() };
+    assert_eq!((menu.width, menu.height), (300, 150));
+    assert_eq!(menu.anchor_rect, (15, 47, 2, 2));
+}

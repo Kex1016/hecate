@@ -305,6 +305,12 @@ impl Scry {
         }
     }
 
+    /// The window is not up yet and [`Scry::attach`] will follow: a load before it waits for
+    /// the handles too, rather than settle on the software route for the window's life.
+    pub fn will_attach(&mut self) {
+        self.attaching = true;
+    }
+
     /// Get the window's Wayland handles, so mpv can draw on a subsurface of it.
     pub fn attach(&mut self, window: window::Id) -> Task<Message> {
         self.attaching = true;
