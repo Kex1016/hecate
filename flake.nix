@@ -308,6 +308,8 @@
           vm-wisp-helper = import ./nix/tests/vm-wisp-helper.nix { inherit self pkgs; };
           # The portal plan end to end (T1): every portal through xdg-desktop-portal, and the apps.
           vm-portal-services = import ./nix/tests/portal-services.nix { inherit self pkgs; };
+          # The everyday desktop in a real session: logging out and in, the lock, alarms, sleep, sound.
+          vm-desktop-gaps = import ./nix/tests/vm-desktop-gaps.nix { inherit self pkgs; };
         }
       );
 
