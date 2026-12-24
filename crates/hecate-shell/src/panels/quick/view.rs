@@ -423,7 +423,12 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
             let label = if a.text.is_empty() { &a.identifier } else { &a.text }.to_lowercase();
             let dismiss = label == "dismiss";
             dismisses |= dismiss;
-            let b = InkButton::new(label).on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
+            let press = if dismiss {
+                Message::NoteDismiss
+            } else {
+                Message::NoteInvoke
+            };
+            let b = InkButton::new(label).on_press(press(n.id, a.identifier.clone()));
             buttons = buttons.push(match i {
                 _ if dismiss => b.ink(Ink::Muted),
                 0 => b.gold(),
@@ -815,7 +820,12 @@ mod tests {
                 );
                 sent.extend(
                     said.iter()
-                        .filter(|m| matches!(m, Message::NoteInvoke(..) | Message::NoteDiscard(_)))
+                        .filter(|m| {
+                            matches!(
+                                m,
+                                Message::NoteInvoke(..) | Message::NoteDismiss(..) | Message::NoteDiscard(_)
+                            )
+                        })
                         .map(|m| format!("{m:?}")),
                 );
             }
@@ -827,7 +837,7 @@ mod tests {
     fn a_note_with_a_dismiss_of_its_own_shows_no_second_one() {
         assert_eq!(
             buttons(&["snooze", "dismiss"]),
-            ["NoteInvoke(1, \"dismiss\")", "NoteInvoke(1, \"snooze\")"]
+            ["NoteDismiss(1, \"dismiss\")", "NoteInvoke(1, \"snooze\")"]
         );
         assert_eq!(buttons(&["open"]), ["NoteDiscard(1)", "NoteInvoke(1, \"open\")"]);
     }
