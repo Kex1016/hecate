@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::path::Path;
+use std::time::Instant;
 
 use haiiro_iced::iced::keyboard::Modifiers;
 use haiiro_iced::iced::keyboard::key::{Code, Named};
@@ -282,19 +283,50 @@ fn a_yes_by_pad_is_held_and_letting_go_takes_it_back() {
     let mut rig = Rig::new("");
     let id = rig.open(&[]);
     let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    let _ = rig.app.update(Message::Pad(Routed::LetGo));
     // nothing here takes a yes, so this is enter
     let _ = rig.app.question(id, Cmd::A);
-    assert!(rig.app.pad.held() == 0.);
-    rig.app.pad.start_hold();
-    assert!(rig.app.pad.ticking().is_some());
+    assert!(
+        rig.app
+            .pad
+            .ticking()
+            .is_none_or(|every| every > Duration::from_millis(50))
+    );
+
+    assert!(!rig.app.pad.press());
+    let ms = Duration::from_millis;
+    let mut now = Instant::now();
+    let mut ticks = |rig: &mut Rig, count: u32, every: Duration| {
+        (0..count).any(|_| {
+            now += every;
+            rig.app.pad.grow(now)
+        })
+    };
+    assert!(!ticks(&mut rig, 9, ms(50)));
+    assert!(rig.app.pad.held() > 0.8);
+    // a window that stood still doesn't take that for holding
+    assert!(!ticks(&mut rig, 1, ms(5000)));
+    assert!(ticks(&mut rig, 2, ms(50)));
     let _ = rig.app.update(Message::Pad(Routed::LetGo));
     assert_eq!(rig.app.pad.held(), 0.);
-    rig.app.pad.start_hold();
-    std::thread::sleep(Duration::from_millis(510));
-    assert_eq!(rig.app.pad.held(), 1.);
-    // said once
-    let _ = rig.app.update(Message::PadTick);
-    assert_eq!(rig.app.pad.held(), 0.);
+
+    // it was for the window it was asked in
+    assert!(!rig.app.pad.press());
+    let _ = rig.app.update(Message::Window(id, window::Event::Unfocused));
+    assert!(!ticks(&mut rig, 20, ms(50)));
+}
+
+#[test]
+fn a_shell_that_doesnt_say_when_a_is_let_go_takes_a_twice() {
+    let mut rig = Rig::new("");
+    rig.open(&[]);
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    assert!(!rig.app.pad.press());
+    let later = Instant::now() + Duration::from_secs(1);
+    assert!(!rig.app.pad.grow(later), "time alone is no yes");
+    assert!(!rig.app.pad.press(), "a bounce is no second press");
+    std::thread::sleep(Duration::from_millis(310));
+    assert!(rig.app.pad.press());
 }
 
 #[test]

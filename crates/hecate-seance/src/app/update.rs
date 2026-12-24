@@ -167,6 +167,8 @@ impl App {
                 }
                 if front {
                     self.put_keys_away();
+                    // another window of this process says nothing of the pad's: a yes was for this one
+                    self.pad.let_go();
                 }
                 Task::none()
             }

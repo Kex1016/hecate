@@ -24,6 +24,10 @@ use crate::tabs::{Body, Tab};
 const HINTS: Duration = Duration::from_secs(3);
 /// How long A is held for a yes.
 const HOLD: Duration = Duration::from_millis(500);
+/// How often a hold grows.
+const TICK: Duration = Duration::from_millis(50);
+/// A shell that doesn't say when A is let go: A again is the yes, not sooner and not later than this.
+const AGAIN: std::ops::Range<Duration> = Duration::from_millis(300)..Duration::from_secs(4);
 /// The room of the hints at the bottom.
 const STRIP: f32 = 73.;
 /// The room the shell's keyboard takes at the bottom of the screen: the keys, the panel's padding, and
@@ -31,6 +35,15 @@ const STRIP: f32 = 73.;
 const KEYS: f32 = keyboard::HEIGHT + 2. * 16. + 24.;
 /// Pixels of the right stick for a row.
 const ROW: f32 = 32.;
+
+/// A is down on a question. It counts its own ticks and not the clock: a window that stood still knows
+/// nothing of what the hand did meanwhile.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    since: Instant,
+    tick: Instant,
+    grown: Duration,
+}
 
 pub struct PadState {
     /// The gamepad is in use, and these are its glyphs.
@@ -40,8 +53,9 @@ pub struct PadState {
     pub menu: Option<usize>,
     /// Since when the hints are shown.
     hints: Option<Instant>,
-    /// Since when A is down on a question.
-    hold: Option<Instant>,
+    hold: Option<Hold>,
+    /// The shell says when A is let go.
+    lets_go: bool,
     /// The shell's keyboard is up, as far as is known: it doesn't say when it is put away.
     keys: bool,
     /// What the right stick moved and no row came of yet.
@@ -56,6 +70,7 @@ impl Default for PadState {
             menu: None,
             hints: None,
             hold: None,
+            lets_go: false,
             keys: false,
             rest: 0.,
         }
@@ -65,19 +80,55 @@ impl Default for PadState {
 impl PadState {
     pub fn ticking(&self) -> Option<Duration> {
         if self.hold.is_some() {
-            return Some(Duration::from_millis(50));
+            return Some(TICK);
         }
         self.hints.map(|_| Duration::from_millis(250))
     }
 
-    pub fn start_hold(&mut self) {
-        self.hold = Some(Instant::now());
+    /// A went down where a yes is held for. Gives whether this was the yes already.
+    pub fn press(&mut self) -> bool {
+        let now = Instant::now();
+        let again = |h: &Hold| !self.lets_go && AGAIN.contains(&now.duration_since(h.since));
+        if self.hold.as_ref().is_some_and(again) {
+            self.hold = None;
+            return true;
+        }
+        self.hold = Some(Hold {
+            since: now,
+            tick: now,
+            grown: Duration::ZERO,
+        });
+        false
+    }
+
+    pub fn let_go(&mut self) {
+        self.hold = None;
+    }
+
+    /// Time went by, up to `now`. Gives whether A was held for long enough.
+    pub fn grow(&mut self, now: Instant) -> bool {
+        let Some(hold) = &mut self.hold else {
+            return false;
+        };
+        let took = now.saturating_duration_since(hold.tick);
+        hold.tick = now;
+        if !self.lets_go {
+            if now.saturating_duration_since(hold.since) > AGAIN.end {
+                self.hold = None;
+            }
+            return false;
+        }
+        // after a stall what came meanwhile is heard first: A may have been let go
+        if took < 3 * TICK {
+            hold.grown += took.min(TICK);
+        }
+        hold.grown >= HOLD
     }
 
     /// How much of the hold is done, 0 to 1.
     pub fn held(&self) -> f32 {
-        let since = self.hold.map_or(Duration::ZERO, |h| h.elapsed());
-        (since.as_secs_f32() / HOLD.as_secs_f32()).min(1.)
+        let grown = self.hold.map_or(Duration::ZERO, |h| h.grown);
+        (grown.as_secs_f32() / HOLD.as_secs_f32()).min(1.)
     }
 }
 
@@ -145,9 +196,10 @@ impl App {
             }
             Routed::Off => {
                 self.put_keys_away();
-                let zoom = self.pad.zoom;
+                let (zoom, lets_go) = (self.pad.zoom, self.pad.lets_go);
                 self.pad = PadState {
                     zoom,
+                    lets_go,
                     ..PadState::default()
                 };
             }
@@ -160,7 +212,10 @@ impl App {
                 self.pad.keys = false;
                 return self.pad_command(id, cmd);
             }
-            Routed::LetGo => self.pad.hold = None,
+            Routed::LetGo => {
+                self.pad.lets_go = true;
+                self.pad.let_go();
+            }
             Routed::Stick(..) | Routed::View => {}
         }
         Task::none()
@@ -171,8 +226,8 @@ impl App {
             self.pad.hints = None;
         }
         match self.front {
-            Some(id) if self.pad.held() >= 1. => {
-                self.pad.hold = None;
+            Some(id) if self.pad.grow(Instant::now()) => {
+                self.pad.let_go();
                 self.answer(id, hand::Answered::Yes)
             }
             _ => Task::none(),
@@ -194,7 +249,7 @@ impl App {
         if self.asks(id) || (matches!(cmd, Cmd::A | Cmd::B | Cmd::X) && self.holds(id)) {
             return self.question(id, cmd);
         }
-        self.pad.hold = None;
+        self.pad.let_go();
         if self.pad.menu.is_some() {
             return self.menu(id, cmd);
         }
@@ -274,14 +329,16 @@ impl App {
             Cmd::X => hand::Answered::Other(0),
             Cmd::Y => hand::Answered::Other(1),
             Cmd::A if self.holds(id) => {
-                self.pad.start_hold();
+                if self.pad.press() {
+                    return self.answer(id, hand::Answered::Yes);
+                }
                 return Task::none();
             }
             // there is more of the question to see first
             Cmd::A => return self.pad_key(id, Named::Enter, Modifiers::empty()),
             _ => return Task::none(),
         };
-        self.pad.hold = None;
+        self.pad.let_go();
         self.answer(id, answered)
     }
 
