@@ -212,7 +212,8 @@ impl Core {
         self.dirty = true;
     }
 
-    /// Tells the window something: it gets [`Event::Guest`].
+    /// Tells the window something: it gets [`Event::Guest`]. This always arrives, also at a window that is slow
+    /// to take it, so say what was asked for, and nothing for every bit of what a program prints.
     pub fn say(&self, what: impl Any + Send + Sync) {
         self.shared.tell(Event::Guest(Arc::new(what)));
     }

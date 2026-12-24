@@ -46,6 +46,11 @@ pub struct Limits {
     pub copy: usize,
 }
 
+impl Limits {
+    /// Pictures drawn at a time, however often a program places them: the ones in front.
+    pub const PLACEMENTS: usize = 1024;
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Limits {
@@ -172,7 +177,8 @@ pub enum Event {
     Exit(Exit),
 }
 
-/// Events waiting for a window that is slow to take them.
+/// Events waiting for a window that is slow to take them. A program can make as many as it likes, so its
+/// oldest go; what a guest says is an answer the window waits for, and always arrives.
 const MOST_WAITING: usize = 256;
 
 #[derive(Default)]
@@ -251,7 +257,7 @@ impl Shared {
             && let Some(at) = waiting
                 .events
                 .iter()
-                .position(|e| matches!(e, Event::Command(_) | Event::Notice(_) | Event::Guest(_)))
+                .position(|e| matches!(e, Event::Command(_) | Event::Notice(_)))
         {
             waiting.events.remove(at);
         }
