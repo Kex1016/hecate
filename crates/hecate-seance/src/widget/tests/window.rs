@@ -309,3 +309,34 @@ fn the_grid_is_drawn_and_unsent_text_on_it() {
     let ended = [has("にほんご"), Heard::InputMethod(input_method::Event::Closed)];
     assert!(drawn(&t, &ended, AREA) == still);
 }
+
+/// How many cells a picture goes over is the program's word. What is outside of the window costs nothing.
+#[test]
+fn a_picture_over_any_number_of_cells_is_drawn_at_once() {
+    let picture = |sent: &str, cols: u32, rows: u32| {
+        let script = format!(
+            "printf '\\033[?25l\\033_Ga=T,i=1,q=2,C=1,f=32,{sent},c={cols},r={rows};'
+             head -c $(({})) /dev/zero | tr '\\0' /; printf '\\033\\\\'; sleep 100",
+            if sent == "s=9000,v=1" { 48_000 } else { 16 },
+        );
+        let mut t = open(options(&script));
+        t.frame("a picture", |f| !f.pictures.is_empty());
+        let began = Instant::now();
+        let drawn = drawn(&t, &[], AREA);
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{sent} over {cols} by {rows}"
+        );
+        drawn
+    };
+    // over the limit, so a box is drawn, and one that is fine
+    for sent in ["s=9000,v=1", "s=3,v=1"] {
+        let some = picture(sent, 100, 100);
+        for (cols, rows) in [(1_000_000, 100), (100, 1_000_000), (20_000_000, 20_000_000)] {
+            assert!(picture(sent, cols, rows) == some, "{sent} over {cols} by {rows}");
+        }
+        for (cols, rows) in [(u32::MAX, 1), (1, u32::MAX), (u32::MAX, u32::MAX)] {
+            picture(sent, cols, rows);
+        }
+    }
+}
