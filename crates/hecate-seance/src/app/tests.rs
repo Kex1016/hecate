@@ -18,7 +18,12 @@ use crate::shell::notify::{Post, Toast};
 use crate::tabs::Body;
 use hecate_seance::input::DELAY;
 
+mod sight;
+
 const OURS: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
+
+/// What a yes is held for.
+const OF: super::sight::Held = (1, (1, (0, 0)));
 
 struct Rig {
     app: App,
@@ -85,6 +90,13 @@ impl Rig {
 
     fn chord(&mut self, id: window::Id, at: Code, key: &str) {
         self.key(id, press(at, key, &key.to_uppercase(), OURS));
+    }
+
+    /// The keys of a tab that is over were looked at.
+    fn wait(&mut self, id: window::Id) {
+        let (_, ticket) = self.win(id).over.expect("a tab that is over");
+        let _ = self.app.update(Message::OverSeen(id, ticket));
+        std::thread::sleep(Duration::from_millis(1010));
     }
 
     fn cmd(&mut self, cmd: Cmd) {
@@ -157,10 +169,15 @@ fn a_command_that_cannot_start_says_so_and_a_shell_can_take_its_place() {
     // other keys do nothing
     rig.key(id, press(Code::KeyR, "r", "r", Modifiers::empty()));
     assert!(matches!(rig.win(id).tabs[0].body, Body::Failed(_)));
+    // on its way to the program
+    rig.key(id, press(Code::KeyS, "s", "s", Modifiers::empty()));
+    assert!(matches!(rig.win(id).tabs[0].body, Body::Failed(_)));
+    rig.wait(id);
     rig.key(id, press(Code::KeyS, "s", "s", Modifiers::empty()));
     assert!(rig.win(id).tabs[0].is_live());
     assert!(!rig.win(id).tabs[0].is_command());
     let id = rig.open(&["-e", "no-such-program-here"]);
+    rig.wait(id);
     rig.key(id, named(Named::Enter, Modifiers::empty()));
     assert!(!rig.app.windows.contains_key(&id));
 }
@@ -179,15 +196,17 @@ fn what_failed_or_is_held_stays_to_be_read_and_the_rest_closes() {
     let id = rig.open(&["-e", "sleep", "60"]);
     exit(&mut rig, id, 3);
     assert_eq!(rig.win(id).tabs[0].result(), 3);
-    // typing closes nothing, `r` starts it over
+    // typing closes nothing, `r` starts it over once that was read
     rig.key(id, press(Code::KeyX, "x", "x", Modifiers::empty()));
     assert!(rig.win(id).tabs[0].ended.is_some());
+    rig.wait(id);
     rig.key(id, press(Code::KeyR, "r", "r", Modifiers::empty()));
     assert!(rig.win(id).tabs[0].is_live());
 
     let id = rig.open(&["--hold", "-e", "sleep", "60"]);
     exit(&mut rig, id, 0);
     assert!(rig.win(id).tabs[0].ended.is_some());
+    rig.wait(id);
     rig.key(id, named(Named::Enter, Modifiers::empty()));
     assert!(!rig.app.windows.contains_key(&id));
 }
@@ -299,7 +318,7 @@ fn a_yes_by_pad_is_held_and_letting_go_takes_it_back() {
             .is_none_or(|every| every > Duration::from_millis(50))
     );
 
-    assert!(!rig.app.pad.press());
+    assert!(!rig.app.pad.press(OF));
     let ms = Duration::from_millis;
     let mut now = Instant::now();
     let mut ticks = |rig: &mut Rig, count: u32, every: Duration| {
@@ -317,7 +336,7 @@ fn a_yes_by_pad_is_held_and_letting_go_takes_it_back() {
     assert_eq!(rig.app.pad.held(), 0.);
 
     // it was for the window it was asked in
-    assert!(!rig.app.pad.press());
+    assert!(!rig.app.pad.press(OF));
     let _ = rig.app.update(Message::Window(id, window::Event::Unfocused));
     assert!(!ticks(&mut rig, 20, ms(50)));
 }
@@ -327,12 +346,12 @@ fn a_shell_that_doesnt_say_when_a_is_let_go_takes_a_twice() {
     let mut rig = Rig::new("");
     rig.open(&[]);
     let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
-    assert!(!rig.app.pad.press());
+    assert!(!rig.app.pad.press(OF));
     let later = Instant::now() + Duration::from_secs(1);
     assert!(!rig.app.pad.grow(later), "time alone is no yes");
-    assert!(!rig.app.pad.press(), "a bounce is no second press");
+    assert!(!rig.app.pad.press(OF), "a bounce is no second press");
     std::thread::sleep(Duration::from_millis(310));
-    assert!(rig.app.pad.press());
+    assert!(rig.app.pad.press(OF));
 }
 
 #[test]

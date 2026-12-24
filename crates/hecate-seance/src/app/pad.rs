@@ -16,6 +16,7 @@ use hecate_seance::widget::{Action, Input, KeyPress, Mouse, MouseAct, Spot, Zoom
 
 use super::close::Msg;
 use super::keys::Command;
+use super::sight::Held;
 use super::update::next_zoom;
 use super::view::{EDGE, El, bottom, failed, tint};
 use super::{App, Message, Over, Win, hand};
@@ -41,6 +42,8 @@ const ROW: f32 = 32.;
 /// nothing of what the hand did meanwhile.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
+    /// What the yes is for.
+    of: Held,
     since: Instant,
     tick: Instant,
     grown: Duration,
@@ -58,7 +61,9 @@ pub struct PadState {
     /// The shell says when A is let go.
     lets_go: bool,
     /// The shell's keyboard is up, as far as is known: it doesn't say when it is put away.
-    keys: bool,
+    pub(super) keys: bool,
+    /// It was asked to go. The number is to hear when it has, and `true` once that is asked for.
+    leaving: Option<(u64, bool)>,
     /// What the right stick moved and no row came of yet.
     rest: f32,
 }
@@ -73,6 +78,7 @@ impl Default for PadState {
             hold: None,
             lets_go: false,
             keys: false,
+            leaving: None,
             rest: 0.,
         }
     }
@@ -87,14 +93,15 @@ impl PadState {
     }
 
     /// A went down where a yes is held for. Gives whether this was the yes already.
-    pub fn press(&mut self) -> bool {
+    pub fn press(&mut self, of: Held) -> bool {
         let now = Instant::now();
-        let again = |h: &Hold| !self.lets_go && AGAIN.contains(&now.duration_since(h.since));
+        let again = |h: &Hold| !self.lets_go && h.of == of && AGAIN.contains(&now.duration_since(h.since));
         if self.hold.as_ref().is_some_and(again) {
             self.hold = None;
             return true;
         }
         self.hold = Some(Hold {
+            of,
             since: now,
             tick: now,
             grown: Duration::ZERO,
@@ -104,6 +111,26 @@ impl PadState {
 
     pub fn let_go(&mut self) {
         self.hold = None;
+    }
+
+    /// What a yes would be for now. A hold for anything else ends.
+    pub(super) fn only(&mut self, of: Option<Held>) {
+        self.hold.take_if(|h| Some(h.of) != of);
+    }
+
+    /// Something of Seance's or the shell's lies over the terminal.
+    pub(super) fn covers(&self) -> bool {
+        self.menu.is_some() || self.leaving.is_some()
+    }
+
+    /// The keyboard was asked to go, and nobody waits for that yet.
+    pub(super) fn leaving(&mut self) -> Option<u64> {
+        let (ticket, asked) = self.leaving.as_mut()?;
+        (!std::mem::replace(asked, true)).then_some(*ticket)
+    }
+
+    pub(super) fn gone(&mut self, ticket: u64) {
+        self.leaving.take_if(|(n, _)| *n == ticket);
     }
 
     /// Time went by, up to `now`. Gives whether A was held for long enough.
@@ -203,10 +230,10 @@ impl App {
             }
             Routed::Off => {
                 self.put_keys_away();
-                let (zoom, lets_go) = (self.pad.zoom, self.pad.lets_go);
                 self.pad = PadState {
-                    zoom,
-                    lets_go,
+                    zoom: self.pad.zoom,
+                    lets_go: self.pad.lets_go,
+                    leaving: self.pad.leaving,
                     ..PadState::default()
                 };
                 if let Some(id) = self.front {
@@ -259,21 +286,30 @@ impl App {
         if self.asks_close(id) {
             return self.close_cmd(id, cmd);
         }
+        // the menu has the buttons while it is there, and a question closes it
+        if self.pad.menu.is_some() {
+            return self.menu(id, cmd);
+        }
         if self.asks(id) || (matches!(cmd, Cmd::A | Cmd::B | Cmd::X) && self.holds(id)) {
             return self.question(id, cmd);
         }
         self.pad.let_go();
-        if self.pad.menu.is_some() {
-            return self.menu(id, cmd);
-        }
         let Some(tab) = self.windows.get(&id).and_then(Win::tab) else {
             return Task::none();
         };
         let (tab_id, cannot, ended) = (tab.id, matches!(tab.body, Body::Failed(_)), tab.ended.is_some());
         match cmd {
-            Cmd::A | Cmd::B if cannot || ended => self.update(Message::Over(tab_id, Over::Close)),
-            Cmd::X if cannot => self.update(Message::Over(tab_id, Over::Shell)),
-            Cmd::X if ended => self.update(Message::Over(tab_id, Over::Again)),
+            Cmd::A | Cmd::B | Cmd::X if cannot || ended => {
+                if !self.windows.get_mut(&id).is_some_and(Win::over_counts) {
+                    return Task::none();
+                }
+                let over = match cmd {
+                    Cmd::X if cannot => Over::Shell,
+                    Cmd::X => Over::Again,
+                    _ => Over::Close,
+                };
+                self.over(tab_id, over)
+            }
             Cmd::Move(dir) => self.pad_key(id, arrow(dir), Modifiers::empty()),
             Cmd::A => self.pad_key(id, Named::Enter, Modifiers::empty()),
             Cmd::B => self.pad_key(id, Named::Escape, Modifiers::empty()),
@@ -342,10 +378,11 @@ impl App {
             Cmd::X => hand::Answered::Other(0),
             Cmd::Y => hand::Answered::Other(1),
             Cmd::A if self.holds(id) => {
-                if self.pad.press() {
-                    return self.answer(id, hand::Answered::Yes);
-                }
-                return Task::none();
+                // what isn't in sight yet takes no yes
+                return match self.held_for(id) {
+                    Some(of) if self.pad.press(of) => self.answer(id, hand::Answered::Yes),
+                    _ => Task::none(),
+                };
             }
             // there is more of the question to see first
             Cmd::A => return self.pad_key(id, Named::Enter, Modifiers::empty()),
@@ -361,11 +398,11 @@ impl App {
             Cmd::B => Some(Msg::Keep),
             Cmd::X => self.close_goes(id, 0),
             Cmd::Y => self.close_goes(id, 1),
-            Cmd::A if self.close_holds(id) => {
-                if self.pad.press() {
-                    return self.answer(id, hand::Answered::Yes);
-                }
-                return Task::none();
+            Cmd::A => {
+                return match self.held_for(id) {
+                    Some(of) if self.pad.press(of) => self.answer(id, hand::Answered::Yes),
+                    _ => Task::none(),
+                };
             }
             _ => None,
         };
@@ -481,12 +518,15 @@ impl App {
     /// Asks the shell for its keyboard, with the layer a terminal needs.
     fn keyboard(&mut self) {
         self.pad.keys = true;
+        self.pad.leaving = None;
         ask_shell("terminal");
     }
 
     /// The shell doesn't know which window its keyboard is for, so it is put away with the window.
     pub(super) fn put_keys_away(&mut self) {
         if std::mem::take(&mut self.pad.keys) {
+            self.ids += 1;
+            self.pad.leaving = Some((self.ids, false));
             ask_shell("close");
         }
     }
@@ -499,7 +539,10 @@ impl App {
         };
         let asks = self.asks(id) || win.closing.is_some();
         let strip = self.pad.hints.is_some() || self.pad.menu.is_some() || asks || !tab.is_live();
-        let covered = if self.pad.keys {
+        // a question stands in the middle of the window, whatever the grid does
+        let covered = if asks {
+            0.
+        } else if self.pad.keys {
             KEYS
         } else if strip {
             STRIP
@@ -524,10 +567,13 @@ impl App {
         } else if let Some(at) = self.pad.menu {
             layers = layers.push(veil(true)).push(self.menu_view(win, tab, at));
         } else if let Body::Failed(error) = &tab.body {
-            layers = layers.push(veil(true)).push(failed(tab, error).by_pad(kind));
+            let failed = failed(tab, error).by_pad(kind);
+            layers = layers.push(veil(true)).push(win.when_seen(id, failed));
         }
         if strip && !self.pad.keys && !asks {
-            layers = layers.push(bottom(self.strip(win, tab, kind)));
+            let strip = self.strip(win, tab, kind);
+            let ended = tab.ended.is_some();
+            layers = layers.push(bottom(if ended { win.when_seen(id, strip) } else { strip }));
         }
         container(layers)
             .padding(EDGE)

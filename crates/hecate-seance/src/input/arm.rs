@@ -23,6 +23,7 @@ pub const TYPING: Duration = Duration::from_secs(1);
 ///   [`Arm::release`], also while nothing is asked
 /// - [`Arm::ask`] when a question comes up, or [`Arm::asked`] when a program chose the moment, and
 ///   [`Arm::drawn`] when it is on the screen
+/// - [`Arm::asked`] too for a question that was up before and comes back into sight
 /// - [`Arm::again`] for every key that is no answer, held ones too
 /// - a "no" doesn't wait, but asks [`Arm::press`] too, or a held escape says no to a row of questions
 /// - [`Arm::left_window`] when the window loses the keyboard
@@ -62,6 +63,16 @@ impl Arm {
     pub fn asked(&mut self) {
         self.since = None;
         self.typing = self.last.is_some_and(|last| last.elapsed() < TYPING);
+    }
+
+    /// When a key went down last.
+    pub fn last(&self) -> Option<Instant> {
+        self.last
+    }
+
+    /// A key went down then, somewhere else in the window.
+    pub fn typed(&mut self, at: Option<Instant>) {
+        self.last = self.last.max(at);
     }
 
     /// A key that is no answer: the wait begins again.

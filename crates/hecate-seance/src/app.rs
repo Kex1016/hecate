@@ -12,6 +12,7 @@ mod help;
 mod keys;
 mod notices;
 mod pad;
+mod sight;
 pub mod single;
 #[cfg(test)]
 mod tests;
@@ -32,7 +33,7 @@ use haiiro_iced::iced::{self, Size, Subscription, Task, event, window};
 use haiiro_iced::pad::route::{self, Routed};
 use haiiro_iced::{Ink, access, fonts};
 use hecate_keys::Keymap;
-use hecate_seance::input::{self as hand, Arm};
+use hecate_seance::input as hand;
 use hecate_seance::widget::{Event, KeyPress, Zoom};
 
 use crate::config::{Config, Dirs};
@@ -76,8 +77,10 @@ pub struct Win {
     notice: Option<(String, Ink)>,
     /// Asked before something that runs is ended.
     closing: Option<close::Closing>,
-    /// When a yes to that counts. It sees every key.
-    arm: Arm,
+    /// All its keys, and when a yes counts: to the question about closing, and on a tab that is over.
+    arm: hand::Arm,
+    /// The tab in sight that is over, with a new number each time it comes into sight.
+    over: Option<(u64, u64)>,
 }
 
 impl Win {
@@ -135,6 +138,10 @@ pub enum Message {
     Show(window::Id, u64),
     CloseTab(u64),
     Over(u64, Over),
+    /// The keys of a tab that is over are on the screen.
+    OverSeen(window::Id, u64),
+    /// The shell's keyboard is gone by now.
+    KeysGone(u64),
     /// Time to see which program is in front.
     Look(u64),
     Sized(window::Id, u64),

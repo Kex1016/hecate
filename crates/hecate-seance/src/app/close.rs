@@ -13,6 +13,7 @@ use haiiro_iced::{Ink, Role, seg, text};
 use hecate_seance::widget::{Action, KeyPress};
 
 use super::keys::{self, Command};
+use super::sight::Held;
 use super::view::{EDGE, El, TABS, root};
 use super::{App, Message, Win, after};
 use crate::tabs::{Name, Tab};
@@ -43,6 +44,8 @@ pub struct Closing {
     busy: Vec<u64>,
     /// The line under the yes is being drawn.
     ticking: bool,
+    /// The window had the keys, with the question in it, when it was last looked.
+    seen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,18 +126,12 @@ impl App {
         win.help = false;
         win.pending.clear();
         win.arm.ask();
-        // the shell's keyboard would lie over it
-        if self.front == Some(id) {
-            self.put_keys_away();
-        }
-        let Some(win) = self.windows.get_mut(&id) else {
-            return;
-        };
         win.closing = Some(Closing {
             what,
             serial,
             busy,
             ticking: false,
+            seen: win.focused,
         });
         if self.front == Some(id) {
             self.pad.menu = None;
@@ -184,18 +181,35 @@ impl App {
         closing.serial = serial;
         closing.ticking = false;
         win.arm.ask();
-        if self.front == Some(id) {
-            self.pad.let_go();
+    }
+
+    /// A question that comes back into sight, with the window's keys, waits anew.
+    pub(super) fn close_sight(&mut self) {
+        let mut back = vec![];
+        for (id, win) in &mut self.windows {
+            if let Some(closing) = &mut win.closing
+                && std::mem::replace(&mut closing.seen, win.focused) != win.focused
+                && win.focused
+            {
+                back.push(*id);
+            }
+        }
+        for id in back {
+            self.rearm(id);
         }
     }
 
-    /// Takes the question down. What was held for its yes is for nothing else.
+    /// What a yes by gamepad would be for while the question is up.
+    pub(super) fn close_held(&self, id: window::Id) -> Option<Held> {
+        let win = self.windows.get(&id)?;
+        let closing = win.closing.as_ref()?;
+        // no tab has this number
+        (win.focused && self.close_holds(id)).then_some((u64::MAX, (closing.serial, (0, 0))))
+    }
+
+    /// Takes the question down.
     pub(super) fn unask(&mut self, id: window::Id) -> Option<Closing> {
-        let closing = self.windows.get_mut(&id)?.closing.take()?;
-        if self.front == Some(id) {
-            self.pad.let_go();
-        }
-        Some(closing)
+        self.windows.get_mut(&id)?.closing.take()
     }
 
     pub(super) fn closing(&mut self, id: window::Id, msg: Msg) -> Task<Message> {

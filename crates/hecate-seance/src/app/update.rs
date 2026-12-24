@@ -19,10 +19,14 @@ use super::{
 };
 use crate::config::{Bell, TabLine};
 use crate::tabs::{Body, Mark, Start, Tab};
-use hecate_seance::input::Arm;
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.does(message);
+        Task::batch([task, self.settle()])
+    }
+
+    fn does(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Asked(asked) => {
                 let client = asked.1.lock().ok().and_then(|mut c| c.take());
@@ -46,7 +50,20 @@ impl App {
                 at.map_or_else(Task::none, |at| self.show(id, at))
             }
             Message::CloseTab(tab) => self.close_tab(tab),
-            Message::Over(tab, over) => self.over(tab, over),
+            // a click, which can have been on its way to something else, too
+            Message::Over(tab, over) => {
+                let ready = |w: &Win| w.over.is_some_and(|(t, _)| t == tab) && w.arm.ready();
+                let ready = self.find(tab).is_some_and(|(id, _)| ready(&self.windows[&id]));
+                if ready { self.over(tab, over) } else { Task::none() }
+            }
+            Message::OverSeen(id, ticket) => {
+                self.over_seen(id, ticket);
+                Task::none()
+            }
+            Message::KeysGone(ticket) => {
+                self.pad.gone(ticket);
+                Task::none()
+            }
             Message::Look(tab) => {
                 if let Some((window, _)) = self.find(tab) {
                     if let Some(tab) = self.tab_mut(tab) {
@@ -126,7 +143,8 @@ impl App {
                 ours: vec![],
                 notice: None,
                 closing: None,
-                arm: Arm::default(),
+                arm: hand::Arm::default(),
+                over: None,
             },
         );
         let scale = window::scale_factor(id).map(move |scale| Message::Scale(id, scale));
@@ -167,7 +185,6 @@ impl App {
             window::Event::Focused => {
                 win.focused = true;
                 self.front = Some(id);
-                self.rearm(id);
                 self.seen(id)
             }
             window::Event::Unfocused => {
@@ -360,7 +377,13 @@ impl App {
         self.seen(id)
     }
 
-    fn over(&mut self, id: u64, over: Over) -> Task<Message> {
+    pub(super) fn over(&mut self, id: u64, over: Over) -> Task<Message> {
+        if let Some((window, _)) = self.find(id)
+            && let Some(win) = self.windows.get_mut(&window)
+        {
+            // a program that ends at once waits for itself again
+            win.over = None;
+        }
         match over {
             Over::Close => return self.close_tab(id),
             Over::Again => {}
@@ -516,17 +539,18 @@ impl App {
 
     /// Every key comes here before the program gets it.
     pub(super) fn key(&mut self, id: window::Id, key: KeyPress) -> Task<Message> {
+        // no key meets something that came into sight unnoticed
+        let settled = self.settle();
+        Task::batch([settled, self.pressed(id, key)])
+    }
+
+    fn pressed(&mut self, id: window::Id, key: KeyPress) -> Task<Message> {
         let keymap = &self.keymap;
         let Some(win) = self.windows.get_mut(&id) else {
             return Task::none();
         };
-        let fresh = if key.action == Action::Release {
-            win.arm.release(&key.physical);
-            false
-        } else {
-            win.arm.press(&key.physical, key.action == Action::Repeat)
-        };
         if key.action == Action::Release {
+            win.arm.release(&key.physical);
             if let Some(at) = win.ours.iter().position(|k| *k == key.physical) {
                 win.ours.swap_remove(at);
                 // it sees every key, so that one that is held never counts as pressed anew
@@ -537,7 +561,8 @@ impl App {
             }
             return self.input(id, Input::Key(key));
         }
-        let first = key.action == Action::Press;
+        let fresh = win.arm.press(&key.physical, key.action == Action::Repeat);
+        let first = fresh && key.action == Action::Press;
         if first {
             // its release never came
             win.ours.retain(|k| *k != key.physical);
@@ -558,7 +583,7 @@ impl App {
                 Some(command) => self.run(id, command),
             };
         }
-        let Some(tab) = win.tab_mut() else {
+        let Some(tab) = win.tab() else {
             return Task::none();
         };
         let tab_id = tab.id;
@@ -566,9 +591,19 @@ impl App {
             let over = over_key(&key).filter(|_| first);
             if let Some(over) = over.filter(|o| *o != Over::Again) {
                 win.mine(key.physical);
-                return self.over(tab_id, over);
+                return if win.over_counts() {
+                    self.over(tab_id, over)
+                } else {
+                    Task::none()
+                };
+            }
+            if plain {
+                win.arm.again();
             }
         }
+        let Some(tab) = win.tab_mut() else {
+            return Task::none();
+        };
         // What the terminal's side has open comes first: a question, a menu, a field.
         if let Some((_, hand)) = tab.open()
             && hand.takes(&key)
@@ -589,12 +624,22 @@ impl App {
             return self.chord(id, section, key);
         }
         if ended {
+            // every key that goes down is typing, also one that means nothing here
             return match over_key(&key).filter(|o| first && *o != Over::Shell) {
                 Some(over) => {
                     win.mine(key.physical);
-                    self.over(tab_id, over)
+                    if win.over_counts() {
+                        self.over(tab_id, over)
+                    } else {
+                        Task::none()
+                    }
                 }
-                None => Task::none(),
+                None => {
+                    if plain {
+                        win.arm.again();
+                    }
+                    Task::none()
+                }
             };
         }
         self.input(id, Input::Key(key))

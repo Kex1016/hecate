@@ -174,7 +174,7 @@ impl App {
         } else {
             nothing()
         };
-        let foot = (self.close_foot(id, win)).unwrap_or_else(|| self.foot_view(win, tab));
+        let foot = (self.close_foot(id, win)).unwrap_or_else(|| self.foot_view(id, win, tab));
         let help = if win.help {
             self.help_view(win, tab)
         } else {
@@ -221,9 +221,9 @@ impl App {
     }
 
     /// What Seance says for itself: why a tab is over, a notice, or how things are.
-    fn foot_view<'a>(&'a self, win: &'a Win, tab: &'a Tab) -> El<'a> {
+    fn foot_view<'a>(&'a self, id: window::Id, win: &'a Win, tab: &'a Tab) -> El<'a> {
         if let Body::Failed(error) = &tab.body {
-            return foot::foot([failed(tab, error).view()]);
+            return foot::foot([win.when_seen(id, failed(tab, error).view())]);
         }
         // the terminal's own side has the foot in its modes
         if tab.hand().is_some_and(|h| h.section().is_some() || h.asks()) {
@@ -234,7 +234,7 @@ impl App {
             return foot::foot([line.view()]);
         }
         if tab.ended.is_some() {
-            return foot::foot([over_keys(held(tab), tab.id)]);
+            return foot::foot([win.when_seen(id, over_keys(held(tab), tab.id))]);
         }
         if self.config.status_always {
             return foot::foot([self.status(win, tab).view()]);
