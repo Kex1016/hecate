@@ -2,7 +2,7 @@
 //! board). It stands at the foot, and by gamepad in a window of its own. A tab at a prompt, one
 //! that has ended and one that never started close without a word.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use haiiro_iced::iced::keyboard::Key;
 use haiiro_iced::iced::keyboard::key::{Code, Named, Physical};
@@ -42,11 +42,29 @@ pub struct Closing {
     pub serial: u64,
     /// The tabs that had something running when it was last looked.
     busy: Vec<u64>,
+    /// What each tab was last seen to run: one for a tab, whatever its program says.
+    last: Vec<Runs>,
+    /// How often new words have made it wait anew, and when that last was.
+    anew: (u32, Instant),
     /// The line under the yes is being drawn.
     ticking: bool,
     /// The window had the keys, with the question in it, when it was last looked.
     seen: bool,
 }
+
+/// What a tab runs, as far as the question says it: its id, the line its shell was given, and
+/// the program in front. A title isn't part of it: one that spins would never let a yes count.
+type Runs = (u64, Option<String>, Option<String>);
+
+fn runs(tab: &Tab) -> Runs {
+    let front = tab.said.front.as_ref().filter(|f| !f.first);
+    (tab.id, tab.said.running.clone(), front.map(|f| f.name.clone()))
+}
+
+/// New words make the question wait anew. After this many times, only once in [`STEADY`]: a
+/// program can always say something new, and mustn't be able to hold the yes off for ever.
+const FEW: u32 = 3;
+pub(super) const STEADY: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg {
@@ -116,6 +134,7 @@ impl App {
     /// Puts the question up. The same one asked again stays as it is, with its wait.
     fn ask_close(&mut self, id: window::Id, what: What) {
         let busy = self.busy_tabs(id, what);
+        let last = self.run_in(id, &busy);
         let serial = self.id();
         let Some(win) = self.windows.get_mut(&id) else {
             return;
@@ -130,6 +149,8 @@ impl App {
             what,
             serial,
             busy,
+            last,
+            anew: (0, Instant::now()),
             ticking: false,
             seen: win.focused,
         });
@@ -153,17 +174,59 @@ impl App {
             .collect()
     }
 
+    fn run_in(&self, id: window::Id, busy: &[u64]) -> Vec<Runs> {
+        let Some(win) = self.windows.get(&id) else {
+            return vec![];
+        };
+        win.tabs
+            .iter()
+            .filter(|t| busy.contains(&t.id))
+            .map(runs)
+            .collect()
+    }
+
     /// Something may have started or ended: a question that says something else waits anew.
+    /// What stops running is nothing new, so a tab seen between two programs changes nothing.
     pub(super) fn recheck(&mut self, id: window::Id) {
         let Some(what) = self.windows.get(&id).and_then(|w| Some(w.closing.as_ref()?.what)) else {
             return;
         };
         let busy = self.busy_tabs(id, what);
-        let closing = self.windows.get_mut(&id).and_then(|w| w.closing.as_mut());
-        if let Some(closing) = closing
-            && closing.busy != busy
-        {
-            closing.busy = busy;
+        let now = self.run_in(id, &busy);
+        let Some(win) = self.windows.get_mut(&id) else {
+            return;
+        };
+        let Some(closing) = &mut win.closing else {
+            return;
+        };
+        // a tab it has listed is closed: no program can bring one back, so these waits end
+        let listed = closing.last.len();
+        closing
+            .last
+            .retain(|last| win.tabs.iter().any(|tab| tab.id == last.0));
+        let gone = closing.last.len() != listed;
+        let mut new = false;
+        for runs in now {
+            match closing.last.iter_mut().find(|last| last.0 == runs.0) {
+                // the same, or the same line with its shell in front for a moment
+                Some(last) if last.1 == runs.1 && (runs.2.is_none() || last.2 == runs.2) => {}
+                Some(last) => {
+                    *last = runs;
+                    new = true;
+                }
+                None => {
+                    closing.last.push(runs);
+                    new = true;
+                }
+            }
+        }
+        closing.busy = busy;
+        let (times, at) = closing.anew;
+        let due = new && (times < FEW || at.elapsed() >= STEADY);
+        if due {
+            closing.anew = (times.saturating_add(1), Instant::now());
+        }
+        if due || gone {
             self.rearm(id);
         }
     }

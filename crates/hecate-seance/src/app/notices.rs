@@ -1,7 +1,7 @@
 //! What is worth telling the desktop about a tab nobody is looking at, and what its "show"
 //! does. The sending is in [`crate::shell::notify`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use haiiro_iced::iced::{Task, window};
@@ -69,16 +69,21 @@ impl App {
         let Some((window, at)) = self.find(id) else {
             return Task::none();
         };
-        // hecate may still know the window by the title it had
-        let before = self.title(window);
         let shown = self.show(window, at);
-        let titles = [before, self.title(window)];
+        // another window can be called the same, so this one is marked while hecate is asked
+        let mark = notify::mark(self.id());
+        if let Some(win) = self.windows.get_mut(&window) {
+            win.raising = Some(mark.clone());
+        }
         let raise = Task::future(async move {
             if let Some(socket) = std::env::var_os(hecate_ipc::SOCKET_ENV) {
-                notify::raise(Path::new(&socket), std::process::id(), &titles);
+                let (socket, wanted) = (PathBuf::from(socket), mark.clone());
+                let ask = move || notify::raise(&socket, std::process::id(), &wanted);
+                let _ = tokio::task::spawn_blocking(ask).await;
             }
+            Message::Raised(window, mark)
         });
-        Task::batch([shown, window::gain_focus(window), raise.discard()])
+        Task::batch([shown, window::gain_focus(window), raise])
     }
 }
 

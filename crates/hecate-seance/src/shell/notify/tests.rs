@@ -155,50 +155,170 @@ fn a_notice_reaches_the_desktop_and_show_comes_back_with_its_tab() {
     });
 }
 
-#[test]
-fn hecate_is_asked_for_the_window_with_the_title() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("socket");
-    let titles = ["seance: before".to_owned(), "seance: sh".to_owned()];
-    assert_eq!(raise(&path, 5, &titles), None, "no hecate");
-    let listener = UnixListener::bind(&path).unwrap();
-    let hecate = std::thread::spawn(move || {
+/// A window of hecate's, as its socket tells it.
+fn window(id: u64, pid: i32, title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "title": title, "app_id": "hecate-seance", "pid": pid,
+        "workspace_id": 1, "is_focused": false, "is_floating": false, "is_urgent": false,
+        "layout": {
+            "window_size": [1, 1], "tile_size": [1.0, 1.0], "pos_in_scrolling_layout": null,
+            "tile_pos_in_workspace_view": null, "window_offset_in_tile": [0.0, 0.0],
+        },
+        "output": null, "geometry": {"x": 0, "y": 0, "width": 1, "height": 1}, "stacking": 0,
+        "is_maximized": false, "is_fullscreen": false, "is_minimized": false,
+        "always_on_top": false, "always_on_bottom": false, "omnipresent": false,
+        "is_x11": false, "focus_order": 0,
+    })
+}
+
+/// A stand-in for hecate's socket: `list` says which windows there are the nth time it is asked.
+/// Gives back what else it was asked to do.
+fn hecate(
+    path: &std::path::Path,
+    list: impl Fn(usize) -> Vec<serde_json::Value> + Send + 'static,
+) -> std::thread::JoinHandle<Vec<Request>> {
+    let listener = UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut out = stream.try_clone().unwrap();
-        let mut lines = BufReader::new(stream).lines();
-        let asked: Request = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        assert_eq!(asked, Request::Windows);
-        let window = |id: u64, pid: i32, title: &str| {
-            serde_json::json!({
-                "id": id, "title": title, "app_id": "hecate-seance", "pid": pid,
-                "workspace_id": 1, "is_focused": false, "is_floating": false, "is_urgent": false,
-                "layout": {
-                    "window_size": [1, 1], "tile_size": [1.0, 1.0], "pos_in_scrolling_layout": null,
-                    "tile_pos_in_workspace_view": null, "window_offset_in_tile": [0.0, 0.0],
-                },
-                "output": null, "geometry": {"x": 0, "y": 0, "width": 1, "height": 1}, "stacking": 0,
-                "is_maximized": false, "is_fullscreen": false, "is_minimized": false,
-                "always_on_top": false, "always_on_bottom": false, "omnipresent": false,
-                "is_x11": false, "focus_order": 0,
-            })
-        };
-        let windows = [
-            window(1, 9, "seance: sh"),
-            window(2, 5, "seance: other"),
-            window(3, 5, "seance: sh"),
-        ];
-        let reply = serde_json::json!({ "ok": windows });
-        writeln!(out, "{reply}").unwrap();
-        let asked: Request = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        writeln!(out, "{}", serde_json::json!({ "ok": null })).unwrap();
-        asked
-    });
-    assert_eq!(raise(&path, 5, &titles), Some(()));
-    assert_eq!(
-        hecate.join().unwrap(),
-        Request::Action {
-            action: serde_json::json!("focus"),
-            target: Some(Selector::Id(3)),
+        let (mut asked, mut listed) = (vec![], 0);
+        for line in BufReader::new(stream).lines() {
+            let answer = match serde_json::from_str(&line.unwrap()).unwrap() {
+                Request::Windows => {
+                    listed += 1;
+                    serde_json::json!({ "ok": list(listed) })
+                }
+                other => {
+                    asked.push(other);
+                    serde_json::json!({ "ok": null })
+                }
+            };
+            writeln!(out, "{answer}").unwrap();
         }
-    );
+        asked
+    })
+}
+
+fn focus(id: u64) -> Request {
+    Request::Action {
+        action: serde_json::json!("focus"),
+        target: Some(Selector::Id(id)),
+    }
+}
+
+#[test]
+fn hecate_is_asked_for_the_window_that_carries_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    // one isn't the start of another, or a late title would do for a newer one
+    let (ours, newer) = (mark(1), mark(3));
+    assert!(!newer.starts_with(&ours) && !ours.starts_with(&newer));
+    assert_eq!(raise(&path, 5, &ours), None, "no hecate");
+    // two windows at the same prompt, and the mark takes a moment to arrive
+    let marked = format!("{ours}seance: ~");
+    let fake = hecate(&path, move |time| {
+        let third = if time < 3 { "seance: ~" } else { &marked };
+        vec![
+            window(1, 9, &marked),
+            window(2, 5, "seance: ~"),
+            window(3, 5, third),
+        ]
+    });
+    assert_eq!(raise(&path, 5, &ours), Some(()));
+    assert_eq!(fake.join().unwrap(), [focus(3)]);
+}
+
+#[test]
+fn hecate_is_left_alone_when_the_window_cant_be_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    let fake = hecate(&path, |_| {
+        vec![window(2, 5, "seance: ~"), window(3, 5, "seance: ~")]
+    });
+    assert_eq!(raise(&path, 5, &mark(1)), None);
+    assert_eq!(fake.join().unwrap(), []);
+}
+
+#[test]
+fn hecate_is_asked_for_the_only_window_whatever_it_is_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    let fake = hecate(&path, |_| vec![window(1, 9, "other"), window(2, 5, "seance: ~")]);
+    assert_eq!(raise(&path, 5, &mark(1)), Some(()));
+    assert_eq!(fake.join().unwrap(), [focus(2)]);
+}
+
+#[test]
+fn a_server_that_starts_again_has_none_of_our_numbers() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (said, mut heard) = mpsc::unbounded();
+        let server = Builder::async_io_unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at(PATH, Desktop { said, last: 0 })
+            .unwrap()
+            .build();
+        let client = Builder::async_io_unix_stream(ours).p2p().build();
+        let (server, client) = futures::future::join(server, client).await;
+        let (server, client) = (server.unwrap(), client.unwrap());
+
+        let (mut post, toasts) = Post::new();
+        let connect = move || {
+            let client = client.clone();
+            async move { Ok(client) }
+        };
+        let (tabs, mut asked) = mpsc::unbounded();
+        tokio::spawn(serve_on(toasts, connect).for_each(move |tab| {
+            let _ = tabs.unbounded_send(tab);
+            async {}
+        }));
+        // what the bus says when the name passes from one process to another
+        let passes = async |old: &str, new: &str| {
+            let signal = zbus::Message::signal(
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameOwnerChanged",
+            )
+            .unwrap()
+            .sender("org.freedesktop.DBus")
+            .unwrap()
+            .build(&(NAME, old, new))
+            .unwrap();
+            server.send(&signal).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+
+        let start = Instant::now();
+        post.send(Toast::program(41, 1, "sh", "", "one"), start);
+        soon(heard.next()).await.unwrap();
+        // a server that the first notice started: nothing to forget
+        passes("", ":1.2").await;
+        post.send(Toast::program(41, 1, "sh", "", "two"), start + 3 * SECOND);
+        let (replaces, ..) = soon(heard.next()).await.unwrap();
+        assert_eq!(replaces, 1);
+
+        // it ends and starts again, and counts from 1
+        passes(":1.2", "").await;
+        passes("", ":1.3").await;
+        let desktop = server.object_server();
+        let desktop = desktop.interface::<_, Desktop>(PATH).await.unwrap();
+        desktop.get_mut().await.last = 0;
+        // number 1 is another app's now
+        Desktop::action_invoked(desktop.signal_emitter(), 1, "default")
+            .await
+            .unwrap();
+        post.send(Toast::program(42, 2, "sh", "", "three"), start + 6 * SECOND);
+        let (replaces, ..) = soon(heard.next()).await.unwrap();
+        assert_eq!(replaces, 0);
+        post.send(Toast::program(41, 1, "sh", "", "four"), start + 9 * SECOND);
+        let (replaces, ..) = soon(heard.next()).await.unwrap();
+        assert_eq!(replaces, 0, "the number from before is nothing of ours");
+        Desktop::action_invoked(desktop.signal_emitter(), 1, "default")
+            .await
+            .unwrap();
+        assert_eq!(soon(asked.next()).await, Some(42));
+    });
 }

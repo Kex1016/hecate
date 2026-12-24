@@ -40,12 +40,17 @@ pub struct Command {
 struct Kept {
     command: Command,
     began: Instant,
-    row: TrackedGridRef<'static>,
+    /// `None` once a reset took its rows.
+    row: Option<TrackedGridRef<'static>>,
 }
 
 impl Kept {
     fn row(&self) -> Option<u64> {
-        row_of(&self.row)
+        self.row.as_ref().and_then(row_of)
+    }
+
+    fn runs(&self) -> bool {
+        self.command.state == CommandState::Running
     }
 }
 
@@ -84,13 +89,14 @@ impl Marks {
         match mark.kind {
             Kind::PromptStart => {
                 self.line = here();
+                // the shell didn't say how the last one ended, but it is done with it
+                let ended = self.end(None, now);
                 // Commands are above the prompt. One that isn't was cleared away with its rows.
                 let row = self.line.as_ref().and_then(row_of);
                 while self.kept.back().is_some_and(|k| k.row() >= row) {
                     self.kept.pop_back();
                 }
-                // the shell didn't say how the last one ended, but it is done with it
-                self.end(None, now)
+                ended
             }
             Kind::InputStart => {
                 self.line = here().or(self.line.take());
@@ -99,8 +105,7 @@ impl Marks {
             Kind::OutputStart => {
                 // With no prompt since the last one it is the same command, told twice: nushell marks
                 // the output itself, after the mark that carries the command's words.
-                let running = |k: &Kept| k.command.state == CommandState::Running;
-                if self.line.is_none() && self.kept.back().is_some_and(running) {
+                if self.line.is_none() && self.kept.back().is_some_and(Kept::runs) {
                     return None;
                 }
                 self.end(None, now);
@@ -118,7 +123,7 @@ impl Marks {
                 self.kept.push_back(Kept {
                     command: command.clone(),
                     began: now,
-                    row,
+                    row: Some(row),
                 });
                 Some(command)
             }
@@ -129,7 +134,7 @@ impl Marks {
 
     fn end(&mut self, code: Option<i32>, now: Instant) -> Option<Command> {
         let last = self.kept.back_mut()?;
-        if last.command.state != CommandState::Running {
+        if !last.runs() {
             return None;
         }
         last.command.state = CommandState::Ended(code);
@@ -137,8 +142,13 @@ impl Marks {
         Some(last.command.clone())
     }
 
+    /// The screen was reset. A command that still runs is kept, without a row, so that its end is
+    /// heard.
     pub fn clear(&mut self) {
-        self.kept.clear();
+        self.kept.retain(Kept::runs);
+        for k in &mut self.kept {
+            k.row = None;
+        }
         self.line = None;
     }
 
@@ -155,7 +165,8 @@ impl Marks {
 
     /// The commands that began in `count` rows from `top`, each row once.
     pub fn within(&mut self, top: u64, count: u16) -> Vec<(u16, CommandState)> {
-        while self.kept.front().is_some_and(|k| k.row().is_none()) {
+        // One that runs stays, row or not: whoever heard that it began waits for its end.
+        while self.kept.front().is_some_and(|k| !k.runs() && k.row().is_none()) {
             self.kept.pop_front();
         }
         // They are in the order they were run in, and so are their rows.
