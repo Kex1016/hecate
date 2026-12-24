@@ -10,7 +10,7 @@ use haiiro_iced::{FreeWidget, Ink, InkButton, Role, TextInput, display, frame};
 use iced::widget::{Space, mouse_area, row};
 use iced::{Alignment, Element, Length};
 
-use super::claude::{self, CLIP_ACTIONS, Msg, Which};
+use super::claude::{self, CLIP_ACTIONS, Msg, Source, Which};
 use super::desk::tap;
 use super::views::V;
 use super::{Field, Message, sources};
@@ -356,7 +356,6 @@ fn brief<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
     if shows_sent(v, Which::Brief) {
         kids.push(comment_block(v.w.brief_lines()));
     }
-    let lines = v.w.brief_lines();
     kids.push(buttons(vec![
         InkButton::new(if b.run.running {
             "writing…"
@@ -367,7 +366,7 @@ fn brief<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
         })
         .flat()
         .disabled(b.run.running)
-        .on_press(m(Msg::Generate(lines)))
+        .on_press(m(Msg::Write(Source::Brief)))
         .into(),
         InkButton::new("hourly")
             .flat()
@@ -387,22 +386,12 @@ fn brief<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
 
 // ── update notes ────────────────────────────────────────────────────────────────────────────
 
-fn commits<'a>(v: &V<'a>) -> &'a [sources::Commit] {
-    match &v.w.data.updates {
-        Some(sources::Updates::CakeOs { commits, .. }) => &commits[..commits.len().min(30)],
-        _ => &[],
-    }
-}
-
 fn notes<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
     let c = &v.w.claude;
-    let list = commits(v);
+    let list = v.w.commits();
     let cakeos = matches!(&v.w.data.updates, Some(sources::Updates::CakeOs { .. }));
     let behind = cakeos && !list.is_empty();
-    let sent: Vec<String> = list
-        .iter()
-        .map(|c| format!("{} {}", c.sha.chars().take(7).collect::<String>(), c.subject))
-        .collect();
+    let sent = v.w.notes_lines();
     let mut kids: Vec<El<'a>> = Vec::new();
     if c.notes.answered() {
         for (tag, text) in claude::parse_notes(&c.notes.result) {
@@ -456,7 +445,7 @@ fn notes<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
         );
     }
     if shows_sent(v, Which::Notes) && !sent.is_empty() {
-        kids.push(comment_block(sent.clone()));
+        kids.push(comment_block(sent));
     }
     if behind {
         let mut bs: Vec<El<'a>> = Vec::new();
@@ -478,7 +467,7 @@ fn notes<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
                     "explain"
                 })
                 .disabled(c.notes.running)
-                .on_press(m(Msg::Notes(sent.join("\n"))));
+                .on_press(m(Msg::Write(Source::Notes)));
                 if c.notes.answered() { b.flat() } else { b.gold() }
             }
             .into(),
@@ -499,13 +488,7 @@ fn notes<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
 
 fn digest<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
     let c = &v.w.claude;
-    let all =
-        v.w.data
-            .notifications
-            .as_ref()
-            .map(|n| n.list.as_slice())
-            .unwrap_or(&[]);
-    let missed = c.missed(all);
+    let missed = v.w.missed();
     let picks = if c.digest.answered() {
         claude::parse_picks(&c.digest.result, missed.len())
     } else {
@@ -616,7 +599,7 @@ fn digest<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
                 })
                 .gold()
                 .disabled(c.digest.running)
-                .on_press(m(Msg::Digest(input)))
+                .on_press(m(Msg::Write(Source::Digest)))
                 .into(),
             );
         } else if !rest.is_empty() {

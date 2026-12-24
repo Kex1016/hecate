@@ -402,6 +402,14 @@ pub fn which_key(w: Which) -> &'static str {
     }
 }
 
+/// The tasks written from what the widgets show.
+#[derive(Debug, Clone, Copy)]
+pub enum Source {
+    Brief,
+    Notes,
+    Digest,
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Load,
@@ -410,6 +418,9 @@ pub enum Msg {
     Usage(Arc<usage::State>),
     Locked(bool),
     Sent(Which),
+    /// A button: start this task with what there is to send now. The text isn't in the message,
+    /// because it changes by itself and a click would be lost.
+    Write(Source),
     Generate(Vec<String>),
     Scheduled(bool),
     Ran(Which, Result<String, String>),
@@ -589,7 +600,8 @@ impl State {
             Msg::Terminal(command, cwd) => {
                 crate::panels::claude::detach(&["sh".into(), "-c".into(), command], Some(&cwd));
             }
-            Msg::Tick => {}
+            // `Widgets` has what they are written from
+            Msg::Write(_) | Msg::Tick => {}
         }
         Task::none()
     }
