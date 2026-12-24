@@ -904,8 +904,6 @@ impl Hecate {
         self.window_for_surface(&root)
     }
 
-    /// Run a command with the compositor's environment. Under the lock it has `HECATE_LOCKED=1` too,
-    /// so that a bind can do less there.
     /// `error_command`, when the last read of the config went wrong: at the start as on a reload.
     pub fn run_error_command(&self) {
         if let (Some(error), Some(cmd)) = (&self.last_config_error, &self.config.general.error_command) {
@@ -914,6 +912,8 @@ impl Hecate {
         }
     }
 
+    /// Run a command with the compositor's environment. Under the lock it has `HECATE_LOCKED=1` too,
+    /// so that a bind can do less there.
     pub fn spawn(&self, argv: &[String]) {
         let mut env = self.config.environment.clone();
         env.remove("HECATE_LOCKED");
