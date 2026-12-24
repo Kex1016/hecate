@@ -97,6 +97,12 @@ impl Marks {
                 None
             }
             Kind::OutputStart => {
+                // With no prompt since the last one it is the same command, told twice: nushell marks
+                // the output itself, after the mark that carries the command's words.
+                let running = |k: &Kept| k.command.state == CommandState::Running;
+                if self.line.is_none() && self.kept.back().is_some_and(running) {
+                    return None;
+                }
                 self.end(None, now);
                 let row = self.line.take().or_else(here)?;
                 self.last += 1;

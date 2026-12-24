@@ -227,6 +227,36 @@ fn a_shell_that_marks_its_commands() {
     t.frame("cleared", |f| f.marks.is_empty());
 }
 
+/// nushell marks where the output starts, and Seance's setup says it first, with the command's words. A
+/// program that goes on marking changes neither.
+#[test]
+fn an_output_marked_twice_is_one_command() {
+    let script = r#"
+        mark() { printf '\033]133;%s\033\\' "$1"; }
+        mark A; printf '> '; mark B; echo ls; mark 'C;cmdline_url=ls%20-l'; mark C
+        echo out; mark C; mark 'C;cmdline_url=something%20else'; i=0
+        while [ $i -lt 2000 ]; do mark C; i=$((i+1)); done
+        mark 'D;0'; mark A; printf '> '; sleep 100
+    "#;
+    let mut t = open(options(script));
+    let frame = t.frame("it ended", |f| {
+        f.marks.first().is_some_and(|(_, s)| *s == CommandState::Ended(Some(0)))
+    });
+    assert_eq!(frame.marks, [(0, CommandState::Ended(Some(0)))]);
+    let told: Vec<(u64, String)> = t
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Command(c) => Some((c.id, c.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        told.iter().all(|(id, text)| *id == 1 && text == "ls -l"),
+        "{told:?}"
+    );
+}
+
 #[test]
 fn what_a_program_says_is_cleaned_and_told() {
     let mut t = open(options(
