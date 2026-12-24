@@ -124,6 +124,17 @@ impl Field {
         if name.is_empty() { &self.name } else { name }
     }
 
+    /// About how many bytes it takes.
+    pub fn weight(&self) -> usize {
+        let kind = match &self.kind {
+            FieldKind::Text { value, .. } | FieldKind::Radio { value, .. } => value.len(),
+            FieldKind::Choice { value, options, .. } => value.len() + options.0.len(),
+            FieldKind::List { options, chosen, .. } => options.0.len() + 4 * chosen.len(),
+            FieldKind::Check { .. } | FieldKind::Button | FieldKind::Signature => 0,
+        };
+        size_of::<Field>() + self.name.len() + self.label.as_ref().map_or(0, String::len) + kind
+    }
+
     /// Whether it is something to fill in here.
     pub fn is_open(&self) -> bool {
         !self.read_only && !matches!(self.kind, FieldKind::Button | FieldKind::Signature)

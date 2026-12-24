@@ -1,6 +1,7 @@
 //! The form in a document: its fields, the one being filled in, and what is put into them.
 
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 use haiiro_iced::iced::task::Handle as Running;
 use haiiro_iced::iced::{Point, Task};
@@ -10,6 +11,10 @@ use crate::engine::{Document, Error, Field, FieldKind, Fill, Form, Priority};
 
 /// Forms are looked through for fields up to this page.
 const PAGES: u32 = 400;
+/// The most fields kept, and what is in them, in bytes. Pages can share one list of fields, so a small
+/// file can have any number. The page that goes over it is the last one that is read.
+const MOST: usize = 10_000;
+const WEIGHT: usize = 16 << 20;
 
 #[derive(Default)]
 pub(super) struct Fields {
@@ -17,6 +22,8 @@ pub(super) struct Fields {
     /// Pages whose fields are still to be read, the next one last.
     left: Vec<u32>,
     reading: Option<Running>,
+    /// There are more than were read.
+    cut: bool,
     /// The page and the number of the one that is being filled in.
     current: Option<(u32, u32)>,
     filling: bool,
@@ -64,6 +71,11 @@ impl Viewer {
         (all.values().filter(|f| **f).count(), all.len())
     }
 
+    /// Whether the form is so long that only a part of its fields is here.
+    pub fn has_more_fields(&self) -> bool {
+        self.fields.cut
+    }
+
     pub fn is_filling(&self) -> bool {
         self.fields.filling
     }
@@ -107,14 +119,20 @@ impl Viewer {
     /// The next or the previous field, around the ends. A group of buttons is one stop.
     pub fn step_field(&mut self, forward: bool) -> Task<Message> {
         let mut stops: Vec<(u32, &Field)> = vec![];
+        let mut groups: HashMap<&str, usize> = HashMap::new();
         for (page, field) in self.fields().filter(|(_, f)| f.is_open()) {
-            let radio = matches!(field.kind, FieldKind::Radio { .. });
-            let same = stops.iter_mut().find(|(_, s)| radio && s.name == field.name);
-            match same {
-                Some(stop) if field.is_filled() => *stop = (page, field),
-                Some(_) => {}
-                None => stops.push((page, field)),
+            if matches!(field.kind, FieldKind::Radio { .. }) {
+                match groups.entry(&field.name) {
+                    Entry::Occupied(at) => {
+                        if field.is_filled() {
+                            stops[*at.get()] = (page, field);
+                        }
+                        continue;
+                    }
+                    Entry::Vacant(new) => new.insert(stops.len()),
+                };
             }
+            stops.push((page, field));
         }
         let now = self.field();
         let at = now.and_then(|(page, field)| {
@@ -225,6 +243,7 @@ impl Viewer {
         }
         let first = self.page;
         let count = self.page_count().min(PAGES);
+        self.fields.cut = count < self.page_count();
         self.fields.left = (0..count).filter(|p| *p != first).rev().collect();
         self.fields.left.push(first);
         self.read_fields()
@@ -257,6 +276,17 @@ impl Viewer {
             self.fields.pages.remove(&page);
         } else {
             self.fields.pages.insert(page, fields);
+        }
+        if !self.fields.left.is_empty() {
+            let (count, weight) = self
+                .fields()
+                .fold((0, 0), |(n, w), (_, f)| (n + 1, w + f.weight()));
+            if count >= MOST || weight >= WEIGHT {
+                // those that are here already may still have to be read again
+                let Fields { pages, left, .. } = &mut self.fields;
+                left.retain(|p| pages.contains_key(p));
+                self.fields.cut = true;
+            }
         }
         self.read_fields()
     }

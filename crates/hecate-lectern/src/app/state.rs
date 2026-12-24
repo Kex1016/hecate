@@ -6,12 +6,13 @@
 //!
 //! The files themselves are never written to. A file is known by its path and by a fingerprint of
 //! its two ends, so it is found again after it was moved, and after it was made anew in place (as
-//! LaTeX does). Several windows may write at once: every change is made to what is on disk then,
+//! LaTeX does). A copy of it is a file of its own, which begins with the same notes. Several windows may write at once: every change is made to what is on disk then,
 //! under a lock, and the file is replaced as a whole.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -143,7 +144,7 @@ pub struct Note {
     pub to: usize,
     pub rects: Vec<Rect>,
     pub colour: SavedColour,
-    /// What is highlighted. Empty for a file with a password.
+    /// What is highlighted. Empty for a file that was opened with a password.
     #[serde(default)]
     pub quote: String,
     #[serde(default)]
@@ -199,6 +200,10 @@ pub struct Known {
     pub size: u64,
     pub entry: Option<Entry>,
     pub notes: Vec<Note>,
+    /// Where the file really is, with links followed: what it is kept under.
+    pub path: PathBuf,
+    /// The name of an entry of its own, if it needs one.
+    pub fresh: String,
     /// It is the same file as when it was read last, to the byte as far as was looked.
     pub same: bool,
 }
@@ -228,14 +233,32 @@ impl Store {
     /// Looks a file up: the place it was left at, its notes. Reads the file's two ends.
     pub fn look_up(&self, path: &Path) -> io::Result<Known> {
         let (fingerprint, size) = fingerprint(path)?;
+        let real = path.canonicalize().unwrap_or_else(|_| path.into());
         let entries: Vec<Entry> = read(&self.places()).unwrap_or_default();
-        let both = |e: &&Entry| e.path == path && e.fingerprint == fingerprint;
-        let entry = entries
+        let here = |e: &&Entry| e.path == real;
+        let same = |e: &&Entry| e.fingerprint == fingerprint;
+        // only what isn't where it was can have been moved
+        let gone = |e: &&Entry| matches!(e.path.try_exists(), Ok(false));
+        let fresh = unused_id(&entries, &fingerprint, &real);
+        let mut entry = entries
             .iter()
-            .find(both)
-            .or_else(|| entries.iter().find(|e| e.fingerprint == fingerprint))
-            .or_else(|| entries.iter().find(|e| e.path == path))
+            .find(|e| here(e) && same(e))
+            .or_else(|| entries.iter().find(|e| same(e) && gone(e)))
+            .or_else(|| entries.iter().find(here))
             .cloned();
+        if entry.is_none()
+            && let Some(original) = entries.iter().find(same)
+        {
+            let copy = Entry {
+                id: fresh.clone(),
+                path: real.clone(),
+                ..original.clone()
+            };
+            entry = self
+                .copy_notes(original, copy)
+                .inspect_err(|e| tracing::warn!("the notes of {}: {e}", original.path.display()))
+                .ok();
+        }
         let notes = entry
             .as_ref()
             .and_then(|e| read(&self.notes(&e.id)?))
@@ -246,7 +269,34 @@ impl Store {
             size,
             entry,
             notes,
+            path: real,
+            fresh,
         })
+    }
+
+    /// Gives a file's copy notes of its own, the same ones to begin with.
+    fn copy_notes(&self, original: &Entry, copy: Entry) -> io::Result<Entry> {
+        if original.notes == 0 {
+            return Ok(copy);
+        }
+        let _lock = self.lock()?;
+        let path = self.places();
+        let mut entries: Vec<Entry> = self.read_or_set_aside(&path)?;
+        // another window was first
+        if let Some(there) = entries.iter().find(|e| e.id == copy.id) {
+            return Ok(there.clone());
+        }
+        let damaged = || io::Error::other("a damaged entry");
+        let from = self.notes(&original.id).ok_or_else(damaged)?;
+        let notes: Vec<Note> = self.read_or_set_aside(&from)?;
+        write(&self.notes(&copy.id).ok_or_else(damaged)?, &notes)?;
+        let copy = Entry {
+            notes: notes.len(),
+            ..copy
+        };
+        entries.insert(0, copy.clone());
+        write(&path, &entries)?;
+        Ok(copy)
     }
 
     /// The files read last that are still there, for a window without one.
@@ -277,25 +327,27 @@ impl Store {
     }
 
     /// Changes a file's notes and gives all of them. `entry` says which file they belong to.
-    pub fn change_notes(&self, entry: &Entry, change: Change) -> io::Result<Vec<Note>> {
+    pub fn change_notes(&self, entry: &Entry, changes: Vec<Change>) -> io::Result<Vec<Note>> {
         let notes = {
             let _lock = self.lock()?;
             let path = self
                 .notes(&entry.id)
                 .ok_or_else(|| io::Error::other("a damaged entry"))?;
             let mut notes: Vec<Note> = self.read_or_set_aside(&path)?;
-            match change {
-                Change::Put(note) => match notes.iter_mut().find(|n| n.id == note.id) {
-                    Some(old) => *old = *note,
-                    None => notes.push(*note),
-                },
-                Change::Remove(id) => notes.retain(|n| n.id != id),
-                Change::Found(found) => {
-                    for note in found {
-                        if let Some(old) = notes.iter_mut().find(|n| n.id == note.id) {
-                            // the words may have been changed meanwhile
-                            let words = std::mem::take(&mut old.note);
-                            *old = Note { note: words, ..note };
+            for change in changes {
+                match change {
+                    Change::Put(note) => match notes.iter_mut().find(|n| n.id == note.id) {
+                        Some(old) => *old = *note,
+                        None => notes.push(*note),
+                    },
+                    Change::Remove(id) => notes.retain(|n| n.id != id),
+                    Change::Found(found) => {
+                        for note in found {
+                            if let Some(old) = notes.iter_mut().find(|n| n.id == note.id) {
+                                // the words may have been changed meanwhile
+                                let words = std::mem::take(&mut old.note);
+                                *old = Note { note: words, ..note };
+                            }
                         }
                     }
                 }
@@ -402,13 +454,25 @@ pub fn fingerprint(path: &Path) -> io::Result<(String, u64)> {
         file.take(END).read_to_end(&mut end)?;
         hash.update(&end);
     }
-    let hex: String = hash
-        .finalize()
-        .iter()
-        .take(16)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok((hex, size))
+    Ok((short_hex(hash), size))
+}
+
+/// What a new entry is called: like the file, or when another entry has that name already (the file
+/// is a copy, or took the place of another one), like the file and where it is.
+fn unused_id(entries: &[Entry], fingerprint: &str, path: &Path) -> String {
+    let mut id = fingerprint.to_owned();
+    while entries.iter().any(|e| e.id == id) {
+        let mut hash = Sha256::new();
+        hash.update(&id);
+        hash.update(path.as_os_str().as_bytes());
+        id = short_hex(hash);
+    }
+    id
+}
+
+fn short_hex(hash: Sha256) -> String {
+    let all = hash.finalize();
+    all.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn now() -> i64 {
@@ -484,6 +548,54 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_has_notes_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("state"));
+        let (file, copy) = (dir.path().join("thesis.pdf"), dir.path().join("backup.pdf"));
+        fs::write(&file, "one").unwrap();
+        fs::write(&copy, "one").unwrap();
+        let of = entry(&file, 3);
+        store
+            .change_notes(&of, vec![Change::Put(Box::new(note(1, 0)))])
+            .unwrap();
+        for _ in 0..2 {
+            let known = store.look_up(&copy).unwrap();
+            let own = known.entry.unwrap();
+            assert_ne!(own.id, of.id);
+            assert_eq!((&own.path, own.place.page, known.notes.len()), (&copy, 3, 1));
+            store.remember(own).unwrap();
+        }
+        let own = store.look_up(&copy).unwrap().entry.unwrap();
+        store
+            .change_notes(&own, vec![Change::Put(Box::new(note(2, 0)))])
+            .unwrap();
+        // the original is found by its place when it changed, with its own notes
+        fs::write(&file, "two").unwrap();
+        let known = store.look_up(&file).unwrap();
+        assert_eq!((known.entry.unwrap().id, known.notes.len()), (of.id.clone(), 1));
+        // the copy still isn't the original, though nothing else is like it now
+        fs::write(&copy, "three").unwrap();
+        assert_eq!(store.look_up(&copy).unwrap().notes.len(), 2);
+        // a name for what comes to a place whose notes stay with another file
+        let fresh = store.look_up(&file).unwrap().fresh;
+        assert!(![of.id, own.id].contains(&fresh));
+    }
+
+    #[test]
+    fn a_link_to_a_file_is_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("state"));
+        let (file, link) = (dir.path().join("thesis.pdf"), dir.path().join("link.pdf"));
+        fs::write(&file, "one").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        store
+            .change_notes(&entry(&file, 3), vec![Change::Put(Box::new(note(1, 0)))])
+            .unwrap();
+        let known = store.look_up(&link).unwrap();
+        assert_eq!((&known.path, known.notes.len()), (&file, 1));
+    }
+
+    #[test]
     fn what_is_kept_is_only_for_the_person() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -491,7 +603,7 @@ mod tests {
         let file = dir.path().join("a.pdf");
         fs::write(&file, "one").unwrap();
         store
-            .change_notes(&entry(&file, 0), Change::Put(Box::new(note(1, 0))))
+            .change_notes(&entry(&file, 0), vec![Change::Put(Box::new(note(1, 0)))])
             .unwrap();
         for (path, mode) in [
             (store.dir.clone(), 0o700),
@@ -516,7 +628,9 @@ mod tests {
         std::thread::scope(|s| {
             for id in 0..20 {
                 let (store, of) = (&store, &of);
-                s.spawn(move || store.change_notes(of, Change::Put(Box::new(note(id, 20 - id as u32)))));
+                s.spawn(move || {
+                    store.change_notes(of, vec![Change::Put(Box::new(note(id, 20 - id as u32)))])
+                });
             }
         });
         store.remember(entry(&file, 3)).unwrap();
@@ -528,16 +642,18 @@ mod tests {
             note: "mine".into(),
             ..note(3, 17)
         };
-        store.change_notes(&of, Change::Put(Box::new(words))).unwrap();
+        store
+            .change_notes(&of, vec![Change::Put(Box::new(words))])
+            .unwrap();
         let moved = Note {
             page: 40,
             ..note(3, 17)
         };
-        let all = store.change_notes(&of, Change::Found(vec![moved])).unwrap();
+        let all = store.change_notes(&of, vec![Change::Found(vec![moved])]).unwrap();
         let there = all.iter().find(|n| n.id == 3).unwrap();
         assert_eq!((there.page, there.note.as_str()), (40, "mine"));
         for id in 0..20 {
-            store.change_notes(&of, Change::Remove(id)).unwrap();
+            store.change_notes(&of, vec![Change::Remove(id)]).unwrap();
         }
         assert_eq!(fs::read_dir(store.dir.join("notes")).unwrap().count(), 0);
     }
@@ -550,7 +666,7 @@ mod tests {
         fs::write(&file, "one").unwrap();
         let of = entry(&file, 0);
         store
-            .change_notes(&of, Change::Put(Box::new(note(1, 0))))
+            .change_notes(&of, vec![Change::Put(Box::new(note(1, 0)))])
             .unwrap();
         let many: Vec<Entry> = (0..MOST + 50)
             .map(|i| Entry {

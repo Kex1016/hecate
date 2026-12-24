@@ -58,13 +58,28 @@ pub fn highlights(notes: &[Note]) -> Vec<Highlight> {
 }
 
 /// Looks for the notes' words in a file that changed, on their pages first and then around them.
-/// Those that aren't found are marked as lost. This reads pages, so not in the window's thread.
+/// Those that aren't found are marked as lost. The words of a locked file aren't kept, so its notes
+/// stay where they were as long as the page has that much text. This reads pages, so not in the
+/// window's thread.
 pub fn place_again(document: &Document, notes: Vec<Note>) -> Vec<Note> {
     let mut pages: HashMap<u32, Option<Page>> = HashMap::new();
     let count = document.page_count();
     notes
         .into_iter()
         .map(|note| {
+            if note.quote.is_empty() {
+                let page = note.page;
+                let there = page < count;
+                let read = there.then(|| pages.entry(page).or_insert_with(|| Page::read(document, page)));
+                return match read {
+                    Some(Some(read)) if note.from < note.to && note.to <= read.text.len() => Note {
+                        rects: read.text.rects(note.from..note.to),
+                        lost: false,
+                        ..note
+                    },
+                    _ => Note { lost: true, ..note },
+                };
+            }
             let words = letters(&note.quote);
             let near = (0..=REACH).flat_map(|d| [note.page.checked_add(d), note.page.checked_sub(d.max(1))]);
             for page in near.flatten().filter(|p| *p < count) {

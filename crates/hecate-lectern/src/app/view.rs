@@ -10,6 +10,7 @@ use haiiro_iced::iced::{
 use haiiro_iced::pad::{hints, item};
 use haiiro_iced::{
     Ink, InkButton, Role, Seg, TextInput, body, by_id, caption, card, draw, keycap, rich, scroll, seg, text,
+    text::{width, wrapped},
 };
 use hecate_lectern::art::{LOCK, TORN, picture};
 use hecate_lectern::engine::{self, Choices, Field, FieldKind, Form, Rotation, Target};
@@ -31,6 +32,8 @@ const FACTS: f32 = 300.;
 const NOTE: f32 = 300.;
 /// The most lines of a list to pick from.
 const PICKS: usize = 10;
+/// The most fields listed at once, around the one that is being filled in.
+const LISTED: usize = 400;
 
 type El<'a> = Element<'a, Message>;
 
@@ -97,6 +100,24 @@ fn sheet<'a>(content: impl Into<El<'a>>) -> El<'a> {
             .padding([6., SIDE])
             .style(|_| tint(Ink::Overlay)),
     )
+}
+
+/// The part of a site's name that is somebody's: `example.org` of `www.example.org`, and
+/// `example.co.uk`. Where that can't be told for sure it is a part too much.
+fn owner(site: &str) -> &str {
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = site.rsplit('.');
+    let (last, second) = (parts.next().unwrap_or(site), parts.next().unwrap_or_default());
+    if site.starts_with('[') || number(last) {
+        return site;
+    }
+    let count = if last.len() == 2 && second.len() <= 3 {
+        3
+    } else {
+        2
+    };
+    let from = site.rmatch_indices('.').nth(count - 1);
+    from.map_or(site, |(at, _)| &site[at + 1..])
 }
 
 fn dot<'a>() -> El<'a> {
@@ -728,7 +749,14 @@ impl App {
             s(all)
         );
         let label = |f: &Field| f.title().to_owned();
-        let mut rows: Vec<((u32, u32), El<'a>)> = vec![];
+        // the button of each group that is on
+        let mut on: std::collections::HashMap<&str, &Field> = Default::default();
+        for (_, field) in viewer.fields() {
+            if matches!(field.kind, FieldKind::Radio { .. }) && field.is_filled() {
+                on.entry(&field.name).or_insert(field);
+            }
+        }
+        let mut listed: Vec<(u32, &Field)> = vec![];
         let mut groups = std::collections::HashSet::new();
         let mut not_here = vec![];
         for (page, field) in viewer.fields() {
@@ -740,17 +768,28 @@ impl App {
                 continue;
             }
             let radio = matches!(field.kind, FieldKind::Radio { .. });
-            if radio && !groups.insert(field.name.clone()) {
-                continue;
+            if !radio || groups.insert(&field.name) {
+                listed.push((page, field));
             }
+        }
+        let group = viewer
+            .field()
+            .filter(|(_, f)| matches!(f.kind, FieldKind::Radio { .. }));
+        let at = listed.iter().position(|(page, f)| {
+            current == Some((*page, f.id)) || group.is_some_and(|(_, g)| g.name == f.name)
+        });
+        let from = at
+            .unwrap_or(0)
+            .saturating_sub(LISTED / 2)
+            .min(listed.len().saturating_sub(LISTED));
+        let below = listed.len().saturating_sub(from + LISTED);
+        let mut rows: Vec<((u32, u32), El<'a>)> = vec![];
+        for (page, field) in listed.into_iter().skip(from).take(LISTED) {
+            let radio = matches!(field.kind, FieldKind::Radio { .. });
             // one line for the buttons of a group: the one that is on, or that the reader is at
             let group = |f: &Field| f.name == field.name;
             let shown = if radio {
-                viewer
-                    .fields()
-                    .map(|(_, f)| f)
-                    .find(|f| group(f) && f.is_filled())
-                    .unwrap_or(field)
+                on.get(field.name.as_str()).copied().unwrap_or(field)
             } else {
                 field
             };
@@ -787,11 +826,21 @@ impl App {
                 ])
                 .padding(Padding::from([12., 16.])),
             )
-            .push(head(format!("fields · {filled} of {all} filled")))
-            .push(by_id(rows).width(Length::Fill));
+            .push(head(format!("fields · {filled} of {all} filled")));
+        if from > 0 {
+            list = list.push(head(format!("{from} more before")));
+        }
+        list = list.push(by_id(rows).width(Length::Fill));
+        if below > 0 {
+            list = list.push(head(format!("{below} more after")));
+        }
+        if viewer.has_more_fields() {
+            let says = "This form is too long: the fields on its last pages aren't here.";
+            list = list.push(container(caption(says).ink(Ink::Gold).wrap()).padding([8, 16]));
+        }
         if !not_here.is_empty() {
             list = list.push(head("not filled here".into()));
-            for (name, why) in not_here {
+            for (name, why) in not_here.into_iter().take(LISTED) {
                 let line = row![
                     text(Role::Body, name).ink(Ink::Muted).truncate().width(110),
                     text(Role::Body, why).ink(Ink::Gold).wrap().width(Length::Fill),
@@ -1029,32 +1078,64 @@ impl App {
             Prompt::Pick {
                 options, at, many, ..
             } => self.pick_view(options, *at, *many),
-            Prompt::Address(address) => {
-                let lines = haiiro_iced::text::wrapped(address, (room / 8.) as usize, 0, 1000).len();
-                let whole =
-                    container(text(Role::Body, address.clone()).ink(Ink::Foam).wrap()).width(Length::Fill);
-                let hints = [
-                    ("enter", "open it in the browser"),
-                    ("y", "copy it"),
-                    ("esc", "don't"),
-                ];
-                let buttons = row![
-                    InkButton::new("open").pine().on_press(Message::Answer(true)),
-                    InkButton::new("don't").muted().on_press(Message::Answer(false)),
-                    keys_row(owned(&hints), room - 160.),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center);
-                sheet(
-                    column![
-                        say("This link leaves the file. It goes to:", Ink::Text),
-                        scroll(whole).height((lines as f32 * 20.).min(160.)),
-                        buttons,
-                    ]
-                    .spacing(6),
-                )
-            }
+            Prompt::Address(address) => self.address_view(address),
         }
+    }
+
+    /// Where a link leads. The person decides by this, so nothing of it is cut off in silence: the
+    /// site's name is shown whole, broken wherever a line ends, and the address can be scrolled.
+    fn address_view<'a>(&'a self, address: &'a str) -> El<'a> {
+        let room = self.size.width - 2. * SIDE;
+        let line = Role::Body.line_box();
+        // the scrollbar takes some
+        let cols = ((room - 16.) / width(Role::Body, 1)).max(8.) as usize;
+        let site = engine::site_of(address).map(|site| {
+            // the end of the name says whose it is
+            let end = site.len() - owner(site).len();
+            let mut at = 0;
+            let lines = wrapped(site, cols, 0, usize::MAX).into_iter().map(|words| {
+                let before = end.saturating_sub(at).min(words.len());
+                at += words.len();
+                let (before, after) = words.split_at(before);
+                rich([
+                    seg(before.to_owned(), Ink::Muted),
+                    seg(after.to_owned(), Ink::Gold),
+                ])
+            });
+            Column::with_children(lines)
+        });
+        let lines = wrapped(address, cols, 0, usize::MAX);
+        let tall = lines.len() as f32 * line;
+        let whole = lines
+            .into_iter()
+            .map(|words| text(Role::Body, words).ink(Ink::Foam).into());
+        let names = site.as_ref().map_or(0., |_| {
+            line * (1.
+                + wrapped(engine::site_of(address).unwrap_or_default(), cols, 0, usize::MAX).len() as f32)
+        });
+        let left = (self.size.height - names - 8. * line).clamp(line, 8. * line);
+        let hints = [
+            ("enter", "open it in the browser"),
+            ("y", "copy it"),
+            ("esc", "don't"),
+        ];
+        let buttons = row![
+            InkButton::new("open").pine().on_press(Message::Answer(true)),
+            InkButton::new("don't").muted().on_press(Message::Answer(false)),
+            keys_row(owned(&hints), room - 160.),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let mut all = Column::new().spacing(6);
+        all = match site {
+            Some(site) => all
+                .push(say("This link leaves the file. It goes to this site:", Ink::Text))
+                .push(site)
+                .push(say("at this address:", Ink::Text)),
+            None => all.push(say("This link leaves the file. It goes to:", Ink::Text)),
+        };
+        let whole = Column::with_children(whole).width(Length::Fill);
+        sheet(all.push(scroll(whole).height(tall.min(left))).push(buttons))
     }
 
     fn pick_view<'a>(&'a self, options: &'a Choices, at: usize, many: bool) -> El<'a> {

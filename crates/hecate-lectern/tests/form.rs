@@ -107,3 +107,45 @@ fn a_field_is_clicked_and_filled_in() {
     assert_eq!(rig.program.0.field().unwrap().1.name, "name");
     rig.shot("widget-form");
 }
+
+/// Every page has the same long list of fields, so a small file has a great many.
+#[test]
+fn a_form_without_end_has_an_end_here() {
+    rig::helper();
+    for (count, value, kind) in [(1000, 3000, "/FT /Tx"), (4000, 10, "/FT /Btn /Ff 32768")] {
+        let mut pdf = Pdf::new();
+        let list = pdf.next();
+        let all: String = (0..count).map(|i| format!("{} 0 R ", list + 2 + i)).collect();
+        pdf.add(format!("[{all}]"));
+        pdf.add(format!("({})", "v".repeat(value)));
+        let value = list + 1;
+        for i in 0..count {
+            pdf.add(format!(
+                "<< /Type /Annot /Subtype /Widget /DA (/F1 10 Tf 0 g) {kind} /T (n{i}) /V {value} 0 R /F 4 \
+                 /Rect [20 200 120 220] >>"
+            ));
+        }
+        for _ in 0..100 {
+            pdf.page(&format!("/Annots {list} 0 R"), "");
+        }
+        pdf.catalog = format!("/AcroForm << /Fields [{all}] /DR {} >>", rig::pdf::FONT);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("form.pdf");
+        std::fs::write(&path, pdf.bytes()).unwrap();
+        let (viewer, task) = Viewer::open(path, Options::default());
+        let mut rig = Rig::new(One(viewer), task, Size::new(400., 600.), 1.);
+        rig.until("the fields", |p| p.0.has_more_fields());
+        for _ in 0..50 {
+            rig.turn();
+        }
+        let there = rig.program.0.fields().count();
+        let weight: usize = rig.program.0.fields().map(|(_, f)| f.weight()).sum();
+        assert!(
+            there < 10_000 + count && weight < 32 << 20,
+            "{there} fields, {weight} bytes"
+        );
+        let now = std::time::Instant::now();
+        drop(rig.program.0.step_field(true));
+        assert!(now.elapsed().as_millis() < 500, "{:?}", now.elapsed());
+    }
+}

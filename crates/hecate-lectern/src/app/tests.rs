@@ -359,7 +359,7 @@ fn noted(desk: &mut Desk, words: &str) {
     desk.shot("app-note-prompt");
     desk.say(Message::Submit);
     desk.until("the note", |a| {
-        a.docs[0].notes.len() == 1 && a.docs[0].changes.is_empty() && !a.docs[0].writing
+        a.docs[0].notes.len() == 1 && a.unwritten.is_empty()
     });
 }
 
@@ -378,9 +378,7 @@ fn a_note_is_written_kept_coloured_and_removed() {
     drawn(&mut desk);
     desk.shot("app-note");
     press(&mut desk, "3");
-    desk.until("the colour", |a| {
-        !a.docs[0].writing && a.docs[0].changes.is_empty()
-    });
+    desk.until("the colour", |a| a.unwritten.is_empty());
     drop(desk);
 
     let mut desk = home.open(&[&book]);
@@ -402,7 +400,9 @@ fn a_note_is_written_kept_coloured_and_removed() {
     assert_eq!(std::fs::read(&book).unwrap(), novel(30).bytes());
 
     keys(&mut desk, "a d");
-    desk.until("it to go", |a| a.docs[0].notes.is_empty() && !a.docs[0].writing);
+    desk.until("it to go", |a| {
+        a.docs[0].notes.is_empty() && a.unwritten.is_empty()
+    });
 }
 
 #[test]
@@ -425,6 +425,139 @@ fn notes_move_with_their_words() {
     desk.until("the note to be placed", |a| {
         a.docs[0].notes.first().is_some_and(|n| n.page == 2)
     });
+}
+
+/// All that is kept about the files, as one text.
+fn kept(home: &Home) -> String {
+    let dir = home.0.path().join("state/hecate-lectern");
+    let notes = std::fs::read_dir(dir.join("notes"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let files = notes.map(|e| e.path()).chain([dir.join("places.json")]);
+    files.filter_map(|f| std::fs::read_to_string(f).ok()).collect()
+}
+
+fn close(mut desk: Desk) {
+    press(&mut desk, "q");
+    desk.until_closed();
+}
+
+#[test]
+fn a_copy_that_was_opened_leaves_the_notes_with_the_original() {
+    let home = Home::new();
+    let book = home.file("thesis.pdf", &novel(5));
+    let mut desk = home.open(&[&book]);
+    noted(&mut desk, "important");
+    close(desk);
+    let copy = home.0.path().join("backup.pdf");
+    std::fs::copy(&book, &copy).unwrap();
+    let desk = home.open(&[&copy]);
+    assert_eq!(desk.program.docs[0].notes.len(), 1);
+    close(desk);
+    // LaTeX makes it anew
+    home.file("thesis.pdf", &novel(6));
+    let mut desk = home.open(&[&book]);
+    desk.until("the notes to be placed", |a| {
+        a.unwritten.is_empty() && a.docs[0].placed_in == a.docs[0].fingerprint
+    });
+    assert_eq!(desk.program.docs[0].notes[0].note, "important");
+    assert!(!desk.program.docs[0].notes[0].lost);
+}
+
+#[test]
+fn quitting_writes_all_notes_first() {
+    let home = Home::new();
+    let books = ["a.pdf", "b.pdf"].map(|name| home.file(name, &novel(if name == "a.pdf" { 5 } else { 6 })));
+    let mut desk = home.open(&[&books[0], &books[1]]);
+    desk.until("the text", |a| a.viewer().unwrap().text(0).is_some());
+    let viewer = desk.program.docs[0].viewer.as_mut().unwrap();
+    viewer.start_caret();
+    viewer.select_page();
+    let part = viewer.selected_parts().unwrap().remove(0);
+    // all before the disk has answered once
+    for _ in 0..30 {
+        let note = super::notes::made(part.clone(), Colour::Gold, "x", 1);
+        let task = desk
+            .program
+            .change_notes(0, super::state::Change::Put(Box::new(note)));
+        desk.run(task);
+    }
+    // one file is closed, then the window
+    press(&mut desk, "q");
+    drawn(&mut desk);
+    close(desk);
+    assert_eq!(kept(&home).matches("\"quote\"").count(), 30);
+}
+
+#[test]
+fn the_words_of_a_locked_file_are_not_kept() {
+    let home = Home::new();
+    let bytes = include_bytes!("../../tests/locked-novel.pdf");
+    let book = home.bytes("locked.pdf", bytes);
+    let unlocked = || {
+        let mut desk = home.start(&[&book], Size::new(1280., 800.));
+        desk.until("the lock", App::is_locked);
+        write(&mut desk, "secret");
+        desk.say(Message::Submit);
+        drawn(&mut desk);
+        desk
+    };
+    let mut desk = unlocked();
+    noted(&mut desk, "mine");
+    let doc = &desk.program.docs[0];
+    let words = doc.quote(&doc.notes[0]);
+    assert!(words.starts_with("a second"), "{words}");
+    let rects = doc.notes[0].rects.clone();
+    close(desk);
+    let kept = kept(&home);
+    assert!(kept.contains("mine") && !kept.contains("second"), "{kept}");
+    // nothing says where the words went when the file changes, so the highlights stay in their place
+    home.bytes("locked.pdf", &[&bytes[..], b"\n%\n"].concat());
+    let mut desk = unlocked();
+    desk.until("the notes to be placed", |a| {
+        a.unwritten.is_empty() && a.docs[0].placed_in == a.docs[0].fingerprint
+    });
+    let note = &desk.program.docs[0].notes[0];
+    assert_eq!((note.lost, &note.rects), (false, &rects));
+    assert!(said(&desk).contains("look whether"), "{}", said(&desk));
+}
+
+/// Another program writes the file over in its place: what was filled in fits nowhere any more.
+#[test]
+fn nothing_is_called_saved_that_is_not_in_the_copy() {
+    let home = Home::new();
+    let file = home.file("form.pdf", &form());
+    let mut desk = home.open(&[&file]);
+    ready_form(&mut desk);
+    keys(&mut desk, "<Enter> <Enter>");
+    write(&mut desk, "Ada Lovelace");
+    desk.say(Message::Submit);
+    desk.until("it to be in", |a| a.docs[0].unsaved);
+    let other = String::from_utf8(form().bytes()).unwrap();
+    std::fs::write(
+        &file,
+        other.replace("/T (name) /TU (Your name)", "/T (name) /Ff 1 /TU (Yours)"),
+    )
+    .unwrap();
+    desk.say(Message::Touched(file.clone()));
+    desk.until("the change", |a| a.docs[0].stale);
+    press(&mut desk, "<Esc>");
+    press(&mut desk, "s");
+    let copy = home.0.path().join("copy.pdf");
+    save_as(&mut desk, &copy);
+    desk.say(Message::Submit);
+    desk.until("the answer", |a| {
+        matches!(&a.prompt, Some(Prompt::Save { error: Some(_), .. }))
+    });
+    desk.shot("app-save-not");
+    assert!(!copy.exists() && desk.program.docs[0].unsaved);
+    // and a copy from before the last thing that was filled in is no reason to forget that
+    let fills = desk.program.docs[0].fills;
+    desk.say(Message::Saved(1, fills - 1, Ok(copy.clone())));
+    assert!(desk.program.docs[0].unsaved);
+    desk.say(Message::Saved(1, fills, Ok(copy)));
+    assert!(!desk.program.docs[0].unsaved);
 }
 
 #[test]
@@ -520,6 +653,46 @@ fn links_out_of_the_file_show_their_whole_address() {
     desk.say(Message::KeyUp(PHYSICAL));
     press(&mut desk, "<Esc>");
     assert!(desk.program.prompt.is_none());
+}
+
+/// Somebody decides by the address, and the end of a site's name says whose it is.
+#[test]
+fn the_end_of_a_long_address_is_on_screen() {
+    let home = Home::new();
+    let front = [
+        "signin".repeat(10),
+        "account".repeat(8),
+        "session".repeat(8),
+        "x".repeat(40),
+    ]
+    .join(".");
+    let site = |end: &str| format!("https://www.bank.example.{front}.{end}/");
+    let long = format!("https://a.example/{}", "b".repeat(8000));
+    let shown = |address: &str, size: Size, name: &str| {
+        let mut pdf = Pdf::new();
+        let link = "/Type /Annot /Subtype /Link /Rect [20 200 120 220]";
+        pdf.text_page(
+            &format!("/Annots [<< {link} /A << /S /URI /URI ({address}) >> >>]"),
+            &["a link"],
+        );
+        let path = home.file("link.pdf", &pdf);
+        let mut desk = home.start(&[&path], size);
+        desk.until("the links", |a| {
+            a.viewer().is_some_and(|v| v.page_items(0).is_some())
+        });
+        drawn(&mut desk);
+        keys(&mut desk, "f a");
+        assert!(matches!(&desk.program.prompt, Some(Prompt::Address(a)) if a == address));
+        desk.shot(name);
+        desk.pixels().2
+    };
+    for (width, height) in [(1280., 800.), (640., 480.), (480., 320.)] {
+        let size = Size::new(width, height);
+        let of = |end: &str| shown(&site(end), size, &format!("app-address-{width}"));
+        // one letter of the name's end makes a difference that is seen
+        assert!(of("evil.example") != of("evil.examplf"), "{width}");
+        shown(&long, size, &format!("app-address-long-{width}"));
+    }
 }
 
 #[test]

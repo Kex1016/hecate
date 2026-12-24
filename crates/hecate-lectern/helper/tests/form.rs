@@ -378,9 +378,7 @@ fn a_font_called_bitstream_hides_no_other_form() {
 fn widgets(fields: &[&str]) -> Pdf {
     let mut pdf = Pdf::new();
     let first = pdf.next() + 2;
-    let all: String = (0..fields.len())
-        .map(|i| format!("{} 0 R ", first + i))
-        .collect();
+    let all: String = (0..fields.len()).map(|i| format!("{} 0 R ", first + i)).collect();
     pdf.text_page(&format!("/Annots [{all}]"), &["A form"]);
     for field in fields {
         pdf.add(format!(

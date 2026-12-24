@@ -19,7 +19,7 @@ mod view;
 mod watch;
 mod when;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,17 +121,20 @@ pub struct Doc {
     /// What the file was like on disk when it was read.
     stamp: Option<watch::Stamp>,
     bytes: u64,
-    /// What it is kept under.
+    /// What it is kept under, and what it would be if that belonged to another file.
     entry: String,
+    fresh: String,
+    real: PathBuf,
     marks: BTreeMap<char, Place>,
     notes: Vec<Note>,
     /// The file changed since the notes were placed.
     misplaced: bool,
     /// They are from an earlier time, and weren't looked for in the file yet.
     from_before: bool,
-    /// Changes to the notes, written one after the other.
-    changes: VecDeque<Change>,
-    writing: bool,
+    /// The fingerprint of the file as it was when they were placed.
+    placed_in: String,
+    /// It was opened with a password: the words that are highlighted aren't kept.
+    secret: bool,
     rail: Rail,
     /// The chapter the page is in, a line of the contents.
     chapter: Option<usize>,
@@ -145,10 +148,20 @@ pub struct Doc {
     wrong: bool,
     /// Something was filled in that isn't in any file yet, and closing was asked for once.
     unsaved: bool,
+    /// How often something was filled in.
+    fills: u64,
     warned: bool,
     /// It changed on disk, and reading it again would lose what was filled in.
     stale: bool,
     touched: u64,
+}
+
+/// Changes to a file's notes that aren't on disk yet. They are written one after the other, all that
+/// wait at once, also when the file was closed meanwhile.
+struct Unwritten {
+    entry: Entry,
+    changes: Vec<Change>,
+    writing: bool,
 }
 
 #[derive(Debug)]
@@ -165,6 +178,7 @@ pub struct App {
     docs: Vec<Doc>,
     at: usize,
     ids: u64,
+    unwritten: BTreeMap<u64, Unwritten>,
     /// Without a file: those that were read before, and the one the arrows are on.
     recent: Vec<Entry>,
     recent_at: usize,
@@ -189,6 +203,8 @@ pub struct App {
     /// The list at the left was asked for, or sent away.
     rail_shown: Option<bool>,
     leaving: bool,
+    /// The places in the files are kept, so what still has to be written are notes.
+    places_kept: bool,
 
     size: Size,
     /// The window's pixels in a logical one, without the text size.
@@ -247,7 +263,8 @@ pub enum Message {
     Case,
     Word,
     SaveName(String),
-    Saved(u64, Result<PathBuf, String>),
+    /// The file, and how often something was filled in before the copy was begun.
+    Saved(u64, u64, Result<PathBuf, String>),
     Did(Result<(), String>),
     NoticeGone(u64),
     Keep(u64),
@@ -272,12 +289,14 @@ impl Doc {
             stamp: None,
             bytes: 0,
             entry: String::new(),
+            fresh: String::new(),
+            real: PathBuf::new(),
             marks: BTreeMap::new(),
             notes: vec![],
             misplaced: false,
             from_before: false,
-            changes: VecDeque::new(),
-            writing: false,
+            placed_in: String::new(),
+            secret: false,
             rail: Rail {
                 tab: Tab::Contents,
                 contents: 0,
@@ -296,6 +315,7 @@ impl Doc {
             password: Zeroizing::default(),
             wrong: false,
             unsaved: false,
+            fills: 0,
             warned: false,
             stale: false,
             touched: 0,
@@ -324,19 +344,30 @@ impl Doc {
         self.notes.iter().find(|n| n.id == id)
     }
 
-    /// What to keep about it: `None` while there is nothing to say.
-    fn to_keep(&self, now: i64) -> Option<Entry> {
-        let viewer = self.open()?;
-        Some(Entry {
+    /// What is highlighted. In a locked file it is read from the page, once that is there.
+    fn quote(&self, note: &Note) -> String {
+        if !note.quote.is_empty() {
+            return note.quote.clone();
+        }
+        let text = self.viewer.as_ref().and_then(|v| v.text(note.page));
+        text.filter(|t| !note.lost && note.to <= t.len())
+            .map_or_else(String::new, |t| t.text(note.from..note.to))
+    }
+
+    /// What to keep about it.
+    fn entry(&self, now: i64) -> Entry {
+        let viewer = self.viewer.as_ref().filter(|v| v.document().is_some());
+        Entry {
             id: self.entry.clone(),
-            path: self.path.clone(),
-            fingerprint: self.fingerprint.clone(),
-            place: viewer.spot().into(),
+            path: self.real.clone(),
+            // until the notes are placed in a file that changed, they are the old one's
+            fingerprint: self.placed_in.clone(),
+            place: viewer.map_or_else(Place::default, |v| v.spot().into()),
             marks: self.marks.clone(),
-            look: Some(viewer.look().into()),
+            look: viewer.map(|v| v.look().into()),
             read: now,
             notes: self.notes.len(),
-        })
+        }
     }
 }
 
@@ -356,6 +387,7 @@ impl App {
             docs: vec![],
             at: 0,
             ids: 0,
+            unwritten: BTreeMap::new(),
             recent: vec![],
             recent_at: 0,
             mode: Mode::Read,
@@ -373,6 +405,7 @@ impl App {
             keeping: false,
             rail_shown: None,
             leaving: false,
+            places_kept: false,
             size: Size::new(1280., 800.),
             scale: 1.,
             fullscreen: false,

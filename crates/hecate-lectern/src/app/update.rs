@@ -14,7 +14,9 @@ use zeroize::Zeroizing;
 use super::keys::{Command, Goto, Tab, To};
 use super::pad::{self, Pane};
 use super::state::{Change, Known, Note, now};
-use super::{App, Doc, Message, Mode, NoteFor, Press, Prompt, after, chapter, files, is_start, notes, watch};
+use super::{
+    App, Doc, Message, Mode, NoteFor, Press, Prompt, Unwritten, after, chapter, files, is_start, notes, watch,
+};
 
 pub const FIELD: &str = "prompt";
 /// The most a note, or a field of a form, takes.
@@ -150,7 +152,7 @@ impl App {
                 });
                 self.focus_field()
             }
-            Message::Saved(id, result) => self.saved(id, result),
+            Message::Saved(id, fills, result) => self.saved(id, fills, result),
             Message::Did(Ok(())) => Task::none(),
             Message::Did(Err(why)) => self.tell(why, Ink::Love),
             Message::NoticeGone(ticket) => {
@@ -163,7 +165,10 @@ impl App {
                 self.keeping = false;
                 self.keep(id)
             }
-            Message::Left => iced::exit(),
+            Message::Left => {
+                self.places_kept = true;
+                self.go()
+            }
 
             Message::Pad(routed) => self.pad(routed),
             Message::PadTick => match self.pad.tick() {
@@ -289,7 +294,9 @@ impl App {
         doc.misplaced = !known.same;
         doc.notes = known.notes;
         doc.from_before = true;
-        doc.entry = doc.fingerprint.clone();
+        (doc.real, doc.fresh) = (known.path, known.fresh);
+        doc.entry = doc.fresh.clone();
+        doc.placed_in = doc.fingerprint.clone();
         let mut options = Options {
             look,
             density: Some(density),
@@ -304,6 +311,7 @@ impl App {
                 doc.marks = entry.marks;
             }
             doc.entry = entry.id;
+            doc.placed_in = entry.fingerprint;
             doc.page = options.at.map_or(0, |s| s.page);
         }
         let (viewer, task) = Viewer::open(&doc.path, options);
@@ -325,6 +333,7 @@ impl App {
         if password.is_empty() {
             return Task::none();
         }
+        doc.secret = true;
         let options = Options {
             password: Some(password),
             at: old.starts_at(),
@@ -414,9 +423,19 @@ impl App {
             // asked again: a disk that doesn't answer keeps no window open
             return iced::exit();
         }
+        self.places_kept = false;
         let ids: Vec<u64> = self.docs.iter().map(|d| d.id).collect();
         let kept = Task::batch(ids.into_iter().map(|id| self.keep(id)).collect::<Vec<_>>());
         kept.chain(Task::done(Message::Left))
+    }
+
+    /// Closes the window if that was asked for and nothing is left to write.
+    fn go(&self) -> Task<Message> {
+        if self.leaving && self.places_kept && self.unwritten.is_empty() {
+            iced::exit()
+        } else {
+            Task::none()
+        }
     }
 
     /// Writes down where the reader is in a file, when that changed.
@@ -427,9 +446,10 @@ impl App {
         if !self.config.remember {
             return Task::none();
         }
-        let Some(entry) = doc.to_keep(now()) else {
+        if doc.open().is_none() {
             return Task::none();
-        };
+        }
+        let entry = doc.entry(now());
         let store = self.store.clone();
         let write = files::beside(move || store.remember(entry).map_err(|e| e.to_string()));
         Task::perform(write, |r| {
@@ -523,6 +543,7 @@ impl App {
             Event::Filled => {
                 let doc = &mut self.docs[at];
                 (doc.unsaved, doc.warned) = (true, false);
+                doc.fills += 1;
                 Task::none()
             }
             Event::NotFilled(e) => self.tell(format!("not filled in: {e}"), Ink::Love),
@@ -552,6 +573,7 @@ impl App {
                 });
             }
         } else {
+            doc.placed_in = doc.fingerprint.clone();
             viewer.set_marks(notes::marks(&doc.notes));
         }
         if at != self.at {
@@ -569,17 +591,26 @@ impl App {
         let doc = &mut self.docs[at];
         let (all, lost) = (found.len(), found.iter().filter(|n| n.lost).count());
         let from_before = std::mem::take(&mut doc.from_before);
-        if lost == all && from_before && doc.entry != doc.fingerprint {
+        if !doc.misplaced {
+            doc.placed_in = doc.fingerprint.clone();
+        }
+        if lost == all && from_before && doc.entry != doc.fresh {
             // nothing of it is here: another file has taken the path, and the notes stay with the
             // one they were made in
-            doc.entry = doc.fingerprint.clone();
+            doc.entry = doc.fresh.clone();
             doc.notes = vec![];
             return self.tell(
                 "another file is here than last time, so its notes were left with the old one",
                 Ink::Gold,
             );
         }
+        let by_words = found.iter().any(|n| !n.quote.is_empty());
         let task = self.change_notes(at, Change::Found(found));
+        if lost == 0 && !by_words {
+            let says = "the file changed. Its words aren't kept, for it has a password, so look whether \
+                        your highlights are still in the right place";
+            return Task::batch([task, self.tell(says, Ink::Gold)]);
+        }
         if lost == 0 {
             return task;
         }
@@ -593,8 +624,13 @@ impl App {
     }
 
     /// Changes the notes here at once, and on disk after the changes before.
-    fn change_notes(&mut self, at: usize, change: Change) -> Task<Message> {
+    pub(super) fn change_notes(&mut self, at: usize, mut change: Change) -> Task<Message> {
         let doc = &mut self.docs[at];
+        if let Change::Put(note) = &mut change
+            && doc.secret
+        {
+            note.quote.clear();
+        }
         match &change {
             Change::Put(note) => match doc.notes.iter_mut().find(|n| n.id == note.id) {
                 Some(old) => *old = (**note).clone(),
@@ -603,9 +639,16 @@ impl App {
             Change::Remove(id) => doc.notes.retain(|n| n.id != *id),
             Change::Found(found) => doc.notes = found.clone(),
         }
-        doc.changes.push_back(change);
+        let (id, entry) = (doc.id, doc.entry(now()));
+        let unwritten = self.unwritten.entry(id).or_insert_with(|| Unwritten {
+            entry: entry.clone(),
+            changes: vec![],
+            writing: false,
+        });
+        unwritten.entry = entry;
+        unwritten.changes.push(change);
         self.arrange_notes(at);
-        self.write_notes(at)
+        self.write_notes(id)
     }
 
     fn arrange_notes(&mut self, at: usize) {
@@ -618,40 +661,43 @@ impl App {
         }
     }
 
-    fn write_notes(&mut self, at: usize) -> Task<Message> {
-        let time = now();
-        let doc = &mut self.docs[at];
-        if doc.writing {
-            return Task::none();
-        }
-        let Some(entry) = doc.to_keep(time) else {
+    fn write_notes(&mut self, id: u64) -> Task<Message> {
+        let Some(unwritten) = self.unwritten.get_mut(&id).filter(|u| !u.writing) else {
             return Task::none();
         };
-        let Some(change) = doc.changes.pop_front() else {
-            return Task::none();
-        };
-        doc.writing = true;
-        let (id, store) = (doc.id, self.store.clone());
-        let write = files::beside(move || store.change_notes(&entry, change).map_err(|e| e.to_string()));
+        unwritten.writing = true;
+        let (entry, changes) = (unwritten.entry.clone(), std::mem::take(&mut unwritten.changes));
+        let store = self.store.clone();
+        let write = files::beside(move || store.change_notes(&entry, changes).map_err(|e| e.to_string()));
         Task::perform(write, move |r| Message::Notes(id, r))
     }
 
     fn notes_written(&mut self, id: u64, result: Result<Vec<Note>, String>) -> Task<Message> {
-        let Some(at) = self.docs.iter().position(|d| d.id == id) else {
-            return Task::none();
+        let mut more = false;
+        if let Some(unwritten) = self.unwritten.get_mut(&id) {
+            unwritten.writing = false;
+            more = !unwritten.changes.is_empty();
+        }
+        let next = if more {
+            self.write_notes(id)
+        } else {
+            self.unwritten.remove(&id);
+            Task::none()
         };
-        self.docs[at].writing = false;
         match result {
             // with more to write, what is on disk is behind what is here
-            Ok(notes) if self.docs[at].changes.is_empty() => {
-                self.docs[at].notes = notes;
-                self.arrange_notes(at);
-                Task::none()
+            Ok(notes) => {
+                let at = self.docs.iter().position(|d| d.id == id).filter(|_| !more);
+                if let Some(at) = at {
+                    self.docs[at].notes = notes;
+                    self.arrange_notes(at);
+                }
+                Task::batch([next, self.go()])
             }
-            Ok(_) => self.write_notes(at),
             Err(e) => {
-                let more = self.write_notes(at);
-                Task::batch([more, self.tell(format!("the note isn't kept: {e}"), Ink::Love)])
+                // the window stays, to say so
+                (self.leaving, self.places_kept) = (false, false);
+                Task::batch([next, self.tell(format!("the note isn't kept: {e}"), Ink::Love)])
             }
         }
     }
@@ -1253,19 +1299,20 @@ impl App {
             return Task::none();
         };
         *saving = true;
-        let (id, original) = (doc.id, doc.path.clone());
+        let (id, fills, original) = (doc.id, doc.fills, doc.path.clone());
         let marks = notes::highlights(&doc.notes);
         let write = files::beside(move || files::save_copy(&document, marks, &original, &to).map(|()| to));
-        Task::perform(write, move |r| Message::Saved(id, r))
+        Task::perform(write, move |r| Message::Saved(id, fills, r))
     }
 
-    fn saved(&mut self, id: u64, result: Result<std::path::PathBuf, String>) -> Task<Message> {
+    fn saved(&mut self, id: u64, fills: u64, result: Result<std::path::PathBuf, String>) -> Task<Message> {
         match result {
             Ok(path) => {
                 if matches!(self.prompt, Some(Prompt::Save { .. })) {
                     self.prompt = None;
                 }
-                if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+                // what was filled in meanwhile isn't in it
+                if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id && d.fills == fills) {
                     doc.unsaved = false;
                 }
                 let shown = files::home_relative(&path, &self.dirs.home);
@@ -1736,13 +1783,13 @@ impl App {
 
     fn copy(&mut self) -> Task<Message> {
         if let Mode::Note(id) = self.mode {
-            let quote = self.doc().and_then(|d| d.note(id)).map(|n| n.quote.clone());
+            let quote = self.doc().and_then(|d| Some(d.quote(d.note(id)?)));
             return match quote {
-                Some(quote) => Task::batch([
+                Some(quote) if !quote.is_empty() => Task::batch([
                     clipboard::write(quote),
                     self.tell("copied what is highlighted", Ink::Foam),
                 ]),
-                None => Task::none(),
+                _ => Task::none(),
             };
         }
         let marked = self

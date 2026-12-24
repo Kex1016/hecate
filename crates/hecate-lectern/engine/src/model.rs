@@ -308,6 +308,8 @@ pub enum Target {
 
 /// The longest address a link may have.
 const MAX_ADDRESS: usize = 8192;
+/// The longest name of a site, in the way names are looked up.
+const MAX_SITE: usize = 253;
 
 impl Target {
     /// Decides on this side of the wall what counts as a web address. The helper reads hostile
@@ -335,7 +337,12 @@ fn web_address(address: &str) -> Option<String> {
             if !site.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[') {
                 return None;
             }
-            address.len() - site.len() + site.find(['/', '?', '#']).unwrap_or(site.len())
+            let end = site.find(['/', '?', '#']).unwrap_or(site.len());
+            // browsers take a backslash for a slash, others don't, and no name is longer than that
+            if site[..end].contains('\\') || site_of(address)?.len() > MAX_SITE {
+                return None;
+            }
+            address.len() - site.len() + end
         }
         "mailto" if is_message(rest) => address.len() - rest.len() + rest.find('?').unwrap_or(rest.len()),
         _ => return None,
@@ -351,6 +358,21 @@ fn web_address(address: &str) -> Option<String> {
         }
     }
     (out.len() <= MAX_ADDRESS && out.chars().all(|c| c.is_ascii_graphic())).then_some(out)
+}
+
+/// The name of the site that a web address leads to, as browsers read it: without who signs in there
+/// (`https://www.bank.example@evil.example/`) and without the port. Nothing for a letter.
+pub fn site_of(address: &str) -> Option<&str> {
+    let (scheme, rest) = address.split_once("://")?;
+    if !["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let site = rest.split(['/', '\\', '?', '#']).next()?;
+    let site = site.rsplit('@').next()?;
+    if site.starts_with('[') {
+        return Some(site.split_inclusive(']').next().unwrap_or(site));
+    }
+    Some(site.split(':').next().unwrap_or(site))
 }
 
 /// Whether what follows `mailto:` only fills in a message. Some mail programs know more fields, such
@@ -535,6 +557,7 @@ mod tests {
             "mailto:a@example.org?subject=x%0AAttach:%20y",
             "mailto:%0abcc:x@example.org",
             "https://bank\u{ad}.example/",
+            "https://evil.example\\@bank.example/",
             "https://b\u{430}nk.example/",
             "mailto:\u{3164}a@example.org",
             "",
@@ -542,6 +565,17 @@ mod tests {
             assert_eq!(kind(bad), "refused", "{bad:?}");
         }
         assert_eq!(kind(&format!("https://e.org/{}", "a".repeat(9000))), "refused");
+        assert_eq!(kind(&format!("https://{}.org/", "a.".repeat(125))), "refused");
+        for (address, site) in [
+            ("https://example.org/a?b=c@d", Some("example.org")),
+            ("HTTP://a:b@example.org:80#x", Some("example.org")),
+            ("https://bank.example@evil.example", Some("evil.example")),
+            ("https://evil.example\\@bank.example/", Some("evil.example")),
+            ("http://u@[::1]:8080/", Some("[::1]")),
+            ("mailto:a@example.org", None),
+        ] {
+            assert_eq!(site_of(address), site, "{address}");
+        }
         let opened = |s: &str| match Target::Web(s.into()).sane(1) {
             Target::Web(address) => address,
             other => panic!("{s}: {other:?}"),

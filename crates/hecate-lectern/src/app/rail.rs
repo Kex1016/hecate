@@ -702,7 +702,7 @@ impl App {
             Colour::Rose => Ink::Rose,
         };
         let square = container(space().width(10).height(10)).style(move |_| tint(colour));
-        let quote = hecate_lectern::engine::one_line(&note.quote, cells);
+        let quote = hecate_lectern::engine::one_line(&doc.quote(note), cells);
         let first = Row::new()
             .push(pointer_cell(marked))
             .push(square)
