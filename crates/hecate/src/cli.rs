@@ -191,14 +191,14 @@ fn run_compositor(
         h.add_output(hecate, "headless-1", (1920, 1080));
     }
 
+    if let Err(err) = crate::ipc::IpcServer::start(&mut state) {
+        tracing::warn!("IPC disabled: {err}");
+    }
     // A nested hecate is a try-out beside the session, whose memory this is.
     if !matches!(kind, BackendKind::Winit)
         && let Some(path) = crate::wm::placement::memory::default_path()
     {
         state.hecate.window_memory.open(&path);
-    }
-    if let Err(err) = crate::ipc::IpcServer::start(&mut state) {
-        tracing::warn!("IPC disabled: {err}");
     }
     let socket = state.hecate.socket_name.clone().unwrap_or_default();
     tracing::info!("listening on WAYLAND_DISPLAY={socket}");
