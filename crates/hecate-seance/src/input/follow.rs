@@ -4,6 +4,9 @@ use haiiro_iced::iced::Task;
 
 use super::*;
 
+/// Nothing is opened that can't be seen whole first.
+const SMALL: &str = "the window is too small to show where this goes, so it wasn't opened";
+
 impl Hand {
     pub(super) fn find_links(&mut self, term: &Term) -> Task<Message> {
         let scroll = match self.mode {
@@ -124,13 +127,17 @@ impl Hand {
     }
 
     pub(super) fn link_key(&mut self, term: &Term, key: &KeyPress, fresh: bool) -> Task<Message> {
+        let id = self.links.as_ref().map_or(0, |l| l.id);
+        let picked = self.picked().is_some();
         if key.is_modifier() {
             return Task::none();
         }
-        let id = self.links.as_ref().map_or(0, |l| l.id);
         match &key.key {
             Key::Named(Named::Escape) => self.end_links(term),
-            Key::Named(Named::Enter) if fresh => return self.follow(term, id, true),
+            Key::Named(Named::Enter) if fresh && (!picked || !self.holds() || self.arm.waited()) => {
+                return self.follow(term, id, true);
+            }
+            Key::Named(Named::Enter) => return self.no_answer(id),
             Key::Named(Named::Backspace) => {
                 if let Some(state) = &mut self.links {
                     state.picked = None;
@@ -150,7 +157,10 @@ impl Hand {
                 if letter == 'y' {
                     return self.follow(term, id, false);
                 }
-                if let Some(state) = self.links.as_mut().filter(|s| s.picked.is_none()) {
+                if picked {
+                    return self.no_answer(id);
+                }
+                if let Some(state) = &mut self.links {
                     state.typed.push(letter);
                 }
                 return self.pick(term);
@@ -176,6 +186,9 @@ impl Hand {
         }
         if !link.target.opens() || link.tricks && !self.arm.waited() {
             return Task::none();
+        }
+        if !view::fits(&term.frame(), &link) {
+            return self.say("LINK", SMALL, true);
         }
         self.end_links(term);
         self.open(link.target)
@@ -237,7 +250,8 @@ impl Hand {
                     return Task::none();
                 }
                 self.hover = None;
-                let aimed = self.aim.take().is_some_and(|t| t == link.target);
+                let aimed =
+                    self.aim.take().is_some_and(|t| t == link.target) && view::fits(&term.frame(), &link);
                 if aimed && link.target.opens() && !link.tricks {
                     return self.open(link.target);
                 }

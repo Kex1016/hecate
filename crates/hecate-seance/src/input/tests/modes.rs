@@ -1,5 +1,6 @@
 //! Scroll mode, find, selecting and links.
 
+use super::pointer::NONE;
 use super::*;
 
 fn numbers(n: u32) -> String {
@@ -423,4 +424,66 @@ fn the_grid_leaves_room_for_a_line_of_the_window() {
         drop(Ui::sized(view, AREA).send_at(mouse::Cursor::Unavailable, &[redraw()]));
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn a_trick_is_awake_after_another_link_too() {
+    let mut t = tab(
+        "printf 'https://a.example/\\n\\033]8;;file:///etc/passwd\\033\\\\https://c.example\\033]8;;\\033\\\\\\n'; cat",
+    );
+    t.shows("c.example");
+    t.run("links");
+    t.until("letters", |t| {
+        t.hand.links.as_ref().filter(|l| l.ready).map(|_| ())
+    });
+    t.press(Named::ArrowDown);
+    t.until("the first is drawn", |t| t.hand.arm.left());
+    t.press(Named::ArrowDown);
+    assert!(t.hand.picked().unwrap().tricks);
+    t.wait();
+    // a letter that was still on its way
+    t.typed("k");
+    t.press(Named::Enter);
+    t.settle();
+    assert!(t.hosts.is_empty());
+    t.wait();
+    t.press(Named::Enter);
+    t.until("opened", |t| t.hosts.pop());
+}
+
+#[test]
+fn nothing_opens_that_can_t_be_seen_whole() {
+    let host = "login-session-verify.".repeat(11) + "example.net";
+    let mut t = tab(&format!(
+        "printf '\\033]8;;https://github.com.{host}/a\\033\\\\the pull request\\033]8;;\\033\\\\\\n'; cat"
+    ));
+    t.shows("pull request");
+    let show = |t: &mut Tab| {
+        t.act(MouseAct::Move, 60, 13, NONE);
+        t.act(MouseAct::Move, 4, 0, Modifiers::CTRL);
+        t.until("it is shown", |t| t.hand.hover.clone())
+    };
+    let link = show(&mut t);
+    let frame = t.term.frame();
+    assert!(view::fits(&frame, &link));
+    let rows = view::on_rows(&frame, &link.target, haiiro_iced::Ink::Text, 0).unwrap();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| row.iter().map(|s| s.text.as_str()).collect())
+        .collect();
+    assert!(rows.iter().all(|r| r.len() < usize::from(COLS)), "{rows:?}");
+    assert_eq!(rows.concat(), format!("https://github.com.{host}/a"));
+
+    t.area = Area::new(24. + 30. * 8., 16. + 5. * 16.);
+    t.until("a small window", |t| {
+        (t.term.frame().size.cols == 30).then_some(())
+    });
+    t.run("links");
+    t.until("letters", |t| {
+        t.hand.links.as_ref().filter(|l| l.ready).map(|_| ())
+    });
+    t.typed("a");
+    t.press(Named::Enter);
+    let said = t.until("why not", |t| t.hand.said.clone());
+    assert!(said.text.starts_with("the window is too small"), "{}", said.text);
 }

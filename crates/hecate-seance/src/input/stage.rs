@@ -38,6 +38,9 @@ pub struct Bar {
     pub marks: Vec<f32>,
 }
 
+/// What is shown: the number of the question, and which part of it or which link.
+pub type Shown = (u64, (usize, usize));
+
 pub struct Stage<'a, M> {
     /// The grid, then what lies over it: the foot, the words above its right end, the menu.
     parts: Vec<Element<'a, M>>,
@@ -50,7 +53,7 @@ pub struct Stage<'a, M> {
     block: Option<Range<u16>>,
     bar: Option<Bar>,
     on_track: Option<Box<dyn Fn(f32) -> M + 'a>>,
-    shown: Option<(u64, M)>,
+    shown: Option<(Shown, M)>,
 }
 
 impl<'a, M> Stage<'a, M> {
@@ -117,8 +120,8 @@ impl<'a, M> Stage<'a, M> {
         self
     }
 
-    /// Says `message` once this was on the screen, once for each number.
-    pub fn shown(mut self, shown: Option<(u64, M)>) -> Self {
+    /// Says `message` once this was on the screen, once for each thing that is shown.
+    pub fn shown(mut self, shown: Option<(Shown, M)>) -> Self {
         self.shown = shown;
         self
     }
@@ -189,7 +192,7 @@ impl<'a, M> Stage<'a, M> {
 #[derive(Default)]
 struct State {
     /// The last thing that was said to be on the screen.
-    shown: Option<u64>,
+    shown: Option<Shown>,
     /// The handle is held.
     held: bool,
 }

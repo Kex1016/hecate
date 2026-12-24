@@ -88,7 +88,7 @@ use desk::Offer;
 use find::Query;
 use line::{Line, edits};
 use links::{Link, Opens, Target};
-use preview::{Clean, Preview};
+use preview::{Clean, Part, Preview};
 pub use reader::{Along, Kind, Step};
 use reader::{Reader, Seen, Told};
 
@@ -213,7 +213,7 @@ pub enum Own {
     #[doc(hidden)]
     Offered(u64, Offered),
     #[doc(hidden)]
-    Shown(u64),
+    Shown(u64, Part),
     #[doc(hidden)]
     Tick(u64),
     #[doc(hidden)]
@@ -321,6 +321,8 @@ pub struct Hand {
     /// How many things the other half was told.
     told: u64,
     arm: Arm,
+    /// The question whose wait is being drawn.
+    ticks: Option<u64>,
     /// The key that went past [`Hand::takes`] and if it was up before.
     fresh: Option<(Physical, bool)>,
     /// The keys that went down at the prompt, and those of the find line: only there they repeat, and the
@@ -400,6 +402,7 @@ impl Hand {
             last: 0,
             told: 0,
             arm: Arm::default(),
+            ticks: None,
             fresh: None,
             down: Vec::new(),
             asks: VecDeque::new(),
@@ -524,7 +527,11 @@ impl Hand {
         match input {
             Input::Key(key) => self.key(term, key),
             Input::Text(text) => match self.mode {
-                _ if self.asks() || self.menu.is_some() => Task::none(),
+                _ if self.asks() => {
+                    let id = self.asks[0].id;
+                    self.no_answer(id)
+                }
+                _ if self.menu.is_some() => Task::none(),
                 Mode::Prompt => {
                     self.typed(term);
                     term.text(text);
@@ -788,9 +795,8 @@ impl Hand {
 
     fn frame(&mut self, term: &Term) -> Task<Message> {
         let frame = term.frame();
-        let (cols, room) = view::room(&frame);
         for ask in &mut self.asks {
-            ask.preview.fit(cols, room);
+            view::fit(&frame, ask);
         }
         let Some(seen) = frame.guest::<Seen>() else {
             return Task::none();
@@ -893,7 +899,7 @@ impl Hand {
             // for a program that was allowed to read it while it runs
             Own::Offered(0, Offered(offer)) => {
                 let text = match offer {
-                    Offer::Text(text) if self.granted(&self.who(term)) => Some(text),
+                    Offer::Text(text) if self.granted(&self.who(term)) => Some(Clean::new(&text).text),
                     _ => None,
                 };
                 let secret = text.is_none();
@@ -904,14 +910,12 @@ impl Hand {
                 Task::none()
             }
             Own::Offered(id, Offered(offer)) => self.got_offer(term, id, offer),
-            Own::Shown(id) => self.shown(id),
+            Own::Shown(id, part) => self.shown(id, part),
             Own::Tick(id) => {
                 let up = self.asks.front().is_some_and(|a| a.id == id)
                     || self.links.as_ref().is_some_and(|l| l.id == id);
-                if up && !self.arm.waited() {
-                    return after(TICK, Own::Tick(id));
-                }
-                Task::none()
+                self.ticks.take_if(|ticks| *ticks == id);
+                if up { self.tick(id) } else { Task::none() }
             }
             Own::Quiet(id) => {
                 self.said.take_if(|s| s.id == id);
@@ -925,8 +929,11 @@ impl Hand {
             Own::Answer(..) => Task::none(),
             Own::Page(id, by) => {
                 if let Some(ask) = self.asks.front_mut().filter(|a| a.id == id) {
-                    ask.preview.page(by > 0);
-                    ask.preview.seen();
+                    if by > 0 {
+                        ask.preview.next();
+                    } else {
+                        ask.preview.page(false);
+                    }
                 }
                 Task::none()
             }

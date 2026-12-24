@@ -12,7 +12,7 @@ pub struct Who {
     pub name: String,
     /// The machine, as the shell there says.
     pub host: Option<String>,
-    /// It is the very program that asks, not one that others talk through, or a shell.
+    /// It asks for itself, and nobody talks through it.
     pub known: bool,
 }
 
@@ -42,6 +42,8 @@ pub struct Grant {
     pub since: u64,
 }
 
+const LARGE: &str = "there is more on the clipboard than a program gets";
+
 impl Hand {
     /// Who gets what is typed now.
     pub(super) fn who(&self, term: &Term) -> Who {
@@ -49,8 +51,8 @@ impl Hand {
         match term.front() {
             Some(front) => Who {
                 pid: front.pid,
-                known: host.is_none() && !front.first && !through(&front.name),
-                name: front.name,
+                known: host.is_none() && !front.first && itself(&front.name),
+                name: unwrapped(&front.name).to_owned(),
                 host,
             },
             None => Who {
@@ -64,15 +66,14 @@ impl Hand {
 
     pub(super) fn ask(&mut self, term: &Term, about: About, who: Who, text: Clean) {
         let id = self.id();
-        let mut preview = Preview::new(text);
-        let (cols, room) = view::room(&term.frame());
-        preview.fit(cols, room);
-        self.asks.push_back(Ask {
+        let mut ask = Ask {
             id,
             about,
             who,
-            preview,
-        });
+            preview: Preview::new(text),
+        };
+        view::fit(&term.frame(), &mut ask);
+        self.asks.push_back(ask);
         if self.asks.len() == 1 {
             self.next();
         }
@@ -80,17 +81,22 @@ impl Hand {
 
     /// The question at the front is a new one.
     pub(super) fn next(&mut self) {
-        self.arm.ask();
+        match self.asks.front().map(|a| &a.about) {
+            Some(About::Read { .. } | About::Write { .. }) => self.arm.asked(),
+            _ => self.arm.ask(),
+        }
         self.menu = None;
         self.hover = None;
         self.drag = None;
     }
 
     /// The question is on the screen for the first time, or what it is about has only now been seen.
-    pub(super) fn shown(&mut self, id: u64) -> Task<Message> {
+    pub(super) fn shown(&mut self, id: u64, part: Part) -> Task<Message> {
         if self.mode == Mode::Links && self.links.as_ref().is_some_and(|l| l.id == id) {
-            self.arm.drawn();
-            return after(TICK, Own::Tick(id));
+            if self.links.as_ref().and_then(|l| l.picked) == Some(part.1) {
+                self.arm.drawn();
+            }
+            return self.tick(id);
         }
         let Some(ask) = self.asks.front_mut().filter(|a| a.id == id) else {
             return Task::none();
@@ -102,9 +108,24 @@ impl Hand {
                 move |offer| Own::Offered(id, Offered(offer)),
             );
         }
-        ask.preview.seen();
+        ask.preview.seen(part);
         self.arm.drawn();
+        self.tick(id)
+    }
+
+    /// Draws the wait for this question until it is over.
+    pub(super) fn tick(&mut self, id: u64) -> Task<Message> {
+        if self.ticks == Some(id) || self.arm.waited() {
+            return Task::none();
+        }
+        self.ticks = Some(id);
         after(TICK, Own::Tick(id))
+    }
+
+    /// A key went down that is no answer: somebody types, and doesn't look.
+    pub(super) fn no_answer(&mut self, id: u64) -> Task<Message> {
+        self.arm.again();
+        self.tick(id)
     }
 
     pub(super) fn got_offer(&mut self, term: &Term, id: u64, offer: Offer) -> Task<Message> {
@@ -115,21 +136,26 @@ impl Hand {
         let About::Read { offer: place, .. } = &mut ask.about else {
             return Task::none();
         };
+        let clean = match &offer {
+            Offer::Text(text) => Clean::new(text),
+            _ => Clean::default(),
+        };
         let why = match &offer {
-            Offer::Text(text) => {
-                ask.preview = Preview::new(Clean::new(text));
-                let (cols, room) = view::room(&term.frame());
-                ask.preview.fit(cols, room);
+            Offer::Text(_) if clean.too_much() => LARGE,
+            Offer::Text(_) if clean.text.is_empty() => "there is no text on the clipboard",
+            Offer::Text(_) => {
+                ask.preview = Preview::new(clean);
                 *place = Some(offer);
+                view::fit(&term.frame(), ask);
                 // Now there is something to read before the answer. An answer to what was there before isn't
                 // one to this.
                 ask.id = next;
-                self.arm.ask();
+                self.arm.asked();
                 return Task::none();
             }
             Offer::Secret => "what is on the clipboard is a password, and stays here",
             Offer::Empty => "there is no text on the clipboard",
-            Offer::Large => "there is more on the clipboard than a program gets",
+            Offer::Large => LARGE,
             Offer::Unknown => "can't tell what is on the clipboard, so it stays here",
         };
         let who = ask.who.name.clone();
@@ -155,13 +181,16 @@ impl Hand {
         let letter = key.text.as_deref().filter(|_| plain && fresh);
         let answer = match &key.key {
             Key::Named(Named::Escape) if fresh => Answered::Safe,
-            // what isn't read yet is shown first
-            Key::Named(Named::Enter) if fresh && plain && !ask.preview.read => {
-                ask.preview.page(true);
-                ask.preview.seen();
-                return Task::none();
+            Key::Named(Named::Enter) if fresh && plain => {
+                if ask.preview.read && self.arm.waited() {
+                    return self.answer(term, id, Answered::Yes);
+                }
+                // what isn't read yet is shown first
+                if !ask.preview.read {
+                    ask.preview.next();
+                }
+                return self.no_answer(id);
             }
-            Key::Named(Named::Enter) if fresh && plain => Answered::Yes,
             Key::Named(named) => {
                 match named {
                     Named::ArrowDown => ask.preview.scroll(1),
@@ -170,18 +199,17 @@ impl Hand {
                     Named::PageUp => ask.preview.page(false),
                     Named::Home => ask.preview.end(false),
                     Named::End => ask.preview.end(true),
-                    _ => return Task::none(),
+                    _ => {}
                 }
-                ask.preview.seen();
-                return Task::none();
+                return self.no_answer(id);
             }
             _ => match (letter, &ask.about) {
                 (Some("1"), About::Paste { .. }) | (Some("a"), About::Read { .. }) => Answered::Other(0),
-                _ => return Task::none(),
+                _ => return self.no_answer(id),
             },
         };
         if answer != Answered::Safe && !self.arm.waited() {
-            return Task::none();
+            return self.no_answer(id);
         }
         self.answer(term, id, answer)
     }
@@ -221,8 +249,9 @@ impl Hand {
                 self.send(term, text, true);
             }
             (About::Read { offer, .. }, answer) => {
+                // what was shown, without what was left out
                 let text = match offer {
-                    Some(Offer::Text(text)) => text.clone(),
+                    Some(Offer::Text(_)) => ask.preview.text().text.clone(),
                     _ => return Task::none(),
                 };
                 if answer != Answered::Yes {
@@ -274,8 +303,7 @@ impl Hand {
             return Task::none();
         };
         if button == Answered::Yes && !ask.preview.read {
-            ask.preview.page(true);
-            ask.preview.seen();
+            ask.preview.next();
             return Task::none();
         }
         let id = ask.id;
@@ -303,6 +331,9 @@ impl Hand {
         }
         let several = text.ended() > 0;
         if several && self.settings.lines == Lines::Ask {
+            if text.too_much() {
+                return self.too_much(&text);
+            }
             let who = self.who(term);
             self.ask(
                 term,
@@ -321,11 +352,22 @@ impl Hand {
         Task::none()
     }
 
+    /// Nobody can read that much, so nobody is asked either.
+    fn too_much(&mut self, text: &Clean) -> Task<Message> {
+        let what = count(text.lines(), "line");
+        self.say(
+            "PASTE",
+            format!("{what} would run as they land, more than can be shown, so nothing was pasted"),
+            true,
+        )
+    }
+
     pub(super) fn pasted(&mut self, term: &Term, id: u64, became: widget::Paste) -> Task<Message> {
         let Some((text, selection)) = self.pastes.remove(&id) else {
             return Task::none();
         };
         match became {
+            widget::Paste::WouldRun if text.too_much() => self.too_much(&text),
             widget::Paste::WouldRun => {
                 let who = self.who(term);
                 self.ask(
@@ -339,8 +381,8 @@ impl Hand {
                 );
                 Task::none()
             }
-            widget::Paste::Sent if !text.left_out.is_empty() => {
-                let what = count(text.left_out.len(), "control character");
+            widget::Paste::Sent if text.left_out > 0 => {
+                let what = count(text.left_out, "control character");
                 self.say("PASTE", format!("{what} left out of the paste"), false)
             }
             _ => Task::none(),
@@ -401,9 +443,19 @@ impl Hand {
                     return Task::none();
                 }
                 // One at a time: a second can't take the place of the one that is being read.
-                if !self.asks.iter().any(|a| matches!(a.about, About::Write { .. })) {
-                    self.ask(term, About::Write { primary: *primary }, who, Clean::new(text));
+                if self.asks.iter().any(|a| matches!(a.about, About::Write { .. })) {
+                    return Task::none();
                 }
+                let clean = Clean::new(text);
+                if clean.too_much() {
+                    let who = view::named(&who);
+                    return self.say(
+                        "CLIP",
+                        format!("{who} wanted to copy more than can be shown, and nothing was copied"),
+                        false,
+                    );
+                }
+                self.ask(term, About::Write { primary: *primary }, who, clean);
                 Task::none()
             }
             Clipboard::Read { primary } => {
@@ -440,10 +492,37 @@ impl Hand {
     }
 }
 
-/// Programs that others talk through, so the one that asks isn't known.
+/// The name of a program without what Nix puts around it: `.nvim-wrapped`. The kernel keeps 15 letters
+/// of a name, so the end can be missing.
+pub fn unwrapped(name: &str) -> &str {
+    let Some(inner) = name.strip_prefix('.') else {
+        return name;
+    };
+    const END: &str = "-wrapped";
+    let cut = if name.len() >= 15 { 1 } else { END.len() };
+    let end = (cut..=END.len())
+        .rev()
+        .find_map(|n| inner.strip_suffix(&END[..n]));
+    end.filter(|inner| !inner.is_empty()).unwrap_or(name)
+}
+
+/// Editors: when they ask for the clipboard, it is for a paste in them. Whatever else asks may only show
+/// what somebody else wrote, or run others inside.
+fn itself(name: &str) -> bool {
+    const EDITORS: [&str; 14] = [
+        "nvim", "vim", "vi", "view", "vimdiff", "hx", "helix", "kak", "micro", "emacs", "nano", "vis", "amp",
+        "zee",
+    ];
+    EDITORS.contains(&unwrapped(name))
+}
+
+/// Programs that others talk through, so the folder and the files here aren't theirs.
 pub fn through(name: &str) -> bool {
-    const THROUGH: [&str; 16] = [
+    const THROUGH: [&str; 34] = [
         "ssh",
+        "autossh",
+        "sshpass",
+        "sftp",
         "mosh-client",
         "mosh",
         "et",
@@ -452,15 +531,30 @@ pub fn through(name: &str) -> bool {
         "tmux",
         "screen",
         "zellij",
+        "abduco",
+        "dtach",
         "docker",
         "podman",
+        "distrobox",
+        "toolbox",
+        "kubectl",
+        "incus",
+        "lxc",
         "machinectl",
         "nsenter",
+        "bwrap",
         "script",
         "picocom",
+        "minicom",
+        "waypipe",
+        "su",
         "sudo",
+        "sudo-rs",
+        "doas",
+        "run0",
+        "pkexec",
     ];
-    THROUGH.contains(&name)
+    THROUGH.contains(&unwrapped(name))
 }
 
 /// When a program started, in the kernel's own count.
@@ -469,4 +563,29 @@ pub fn started(pid: i32) -> Option<u64> {
     // its name is in brackets and can have any of them in it
     let (_, rest) = stat.rsplit_once(')')?;
     rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nix_puts_a_name_around_the_name() {
+        for (name, is) in [
+            (".nvim-wrapped", "nvim"),
+            (".podman-wrapped", "podman"),
+            (".distrobox-wrap", "distrobox"),
+            (".toolbox-wrapp", ".toolbox-wrapp"),
+            (".machinectl-wra", "machinectl"),
+            (".-wrapped", ".-wrapped"),
+            (".hidden", ".hidden"),
+            ("nvim-wrapped", "nvim-wrapped"),
+        ] {
+            assert_eq!(unwrapped(name), is);
+        }
+        for name in [".podman-wrapped", "su", "kubectl", "bash", "nix", "less", "cat"] {
+            assert!(!itself(name), "{name}");
+        }
+        assert!(itself("nvim") && itself(".hx-wrapped") && through(".podman-wrapped"));
+    }
 }

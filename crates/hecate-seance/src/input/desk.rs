@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 /// The most of the clipboard a program gets.
-const MOST: u64 = 1 << 20;
+const MOST: u64 = super::preview::MOST as u64;
 /// An app that doesn't hand out what it copied is waited for this long.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// Password managers offer this type beside a password.

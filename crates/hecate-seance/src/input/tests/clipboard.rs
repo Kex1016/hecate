@@ -87,6 +87,7 @@ fn lines_that_would_run_are_asked_about() {
     t.event(named(Named::Enter));
     assert!(t.hand.asks());
     t.event(release(Named::Enter));
+    t.wait();
     t.press(Named::Enter);
     assert!(!t.hand.asks());
     t.shows("rm -r b\nls");
@@ -125,9 +126,146 @@ fn a_long_paste_has_to_be_read_to_the_end() {
     t.hear(Message::Own(Own::Answer(id, Answered::Yes)));
     let _ = t.hand.pad(&t.term, Answered::Other(0));
     assert!(t.hand.asks(), "neither a button nor a pad gets around that");
+    // it waits for the keys to rest, and for each page to be on the screen
+    let below = t.hand.asks[0].preview.below();
+    t.step();
+    for _ in 0..30 {
+        for event in [named(Named::Enter), release(Named::Enter)] {
+            let Heard::Keyboard(event) = event else {
+                unreachable!()
+            };
+            let key = KeyPress::from_iced(&event).unwrap();
+            t.hear(Message::Input(Input::Key(key)));
+        }
+    }
+    let ask = &t.hand.asks[0];
+    assert!(!ask.preview.read && ask.preview.below() > 0);
+    assert!(ask.preview.below() < below, "one page further");
     t.press(Named::End);
     t.press(Named::Enter);
+    assert!(t.hand.asks(), "keys go down one after the other");
+    t.wait();
+    t.press(Named::Enter);
     t.shows("evil");
+}
+
+#[test]
+fn typing_on_answers_nothing() {
+    for gap in [60, 240] {
+        let mut t = tab(&format!(
+            "stty raw -echo; echo ready; dd bs=1 count=3 of=/dev/null 2>/dev/null; printf '{}'; {}",
+            read(false),
+            RAW.replace("stty raw -echo; echo ready; ", "")
+        ));
+        t.hand.offered = Arc::new(|_| Offer::Text("hi".into()));
+        t.shows("ready");
+        let rest = |t: &mut Tab| {
+            let end = Instant::now() + Duration::from_millis(gap);
+            while Instant::now() < end {
+                t.step();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        for c in "git status -a1".chars() {
+            t.typed(&c.to_string());
+            rest(&mut t);
+        }
+        // a longer pause, as before a line is sent off
+        for _ in 0..600 / gap {
+            rest(&mut t);
+        }
+        assert!(t.hand.asks());
+        t.press(Named::Enter);
+        assert!(t.hand.asks(), "{gap} ms a key");
+        t.press(Named::Escape);
+        assert!(!t.hand.asks(), "a no doesn't wait");
+    }
+}
+
+#[test]
+fn a_program_gets_what_was_shown() {
+    let mut t = tab(&asks());
+    t.hand.offered = Arc::new(|_| Offer::Text("a\x1b[201~b".into()));
+    t.until("with what it would get", |t| {
+        matches!(&t.hand.asks.front()?.about, About::Read { offer: Some(_), .. }).then_some(())
+    });
+    assert_eq!(t.hand.asks[0].preview.text().left_out, 1);
+    t.wait();
+    t.press(Named::Enter);
+    // ESC ] 52 ; c ; YWI= ST
+    t.shows("Y   W   I   =");
+}
+
+#[test]
+fn a_heavy_clipboard_is_no_question() {
+    let mut t = tab("cat");
+    for heavy in ["\x01", "\n", "\u{200b}"] {
+        t.clipboard = Some(heavy.repeat((8 << 20) / heavy.len()) + "x\n\n");
+        t.hand.said = None;
+        let start = Instant::now();
+        t.run("paste");
+        let said = t.until("why not", |t| t.hand.said.clone());
+        assert!(said.text.contains("more than can be shown"), "{}", said.text);
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+    }
+    assert!(!t.hand.asks());
+    assert_eq!(t.text().trim(), "");
+}
+
+#[test]
+fn a_question_fits_in_a_small_window() {
+    use haiiro_iced::iced::advanced::renderer::Headless;
+    use haiiro_iced::iced::advanced::{layout, widget::Tree};
+    use haiiro_iced::iced::{Pixels, Renderer};
+    let new = Renderer::new(haiiro_iced::fonts::MONO, Pixels(16.), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    for (cols, rows) in [
+        (110, 20),
+        (80, 24),
+        (60, 14),
+        (40, 10),
+        (30, 9),
+        (30, 8),
+        (110, 8),
+        (24, 6),
+    ] {
+        let mut t = tab("cat");
+        let zoom = Zoom::One;
+        t.area = Area::new(24. + f32::from(cols) * 8., 16. + f32::from(rows) * 16.);
+        t.until("its size", |t| {
+            (t.term.frame().size == widget::Size { cols, rows, zoom }).then_some(())
+        });
+        t.clipboard = Some("echo a rather long line \x01\n".repeat(30));
+        t.run("paste");
+        t.until("a question", |t| t.hand.asks().then_some(()));
+        for read in [false, true] {
+            if read && cols <= 30 && rows < 9 {
+                t.press(Named::End);
+                std::thread::sleep(Duration::from_secs(1));
+                t.step();
+                t.press(Named::Enter);
+                assert!(t.hand.asks(), "what can't be shown can't be let");
+            } else if read {
+                t.press(Named::End);
+                t.wait();
+                t.step();
+                assert!(t.hand.asks[0].preview.read);
+            }
+            let mut foot = t.hand.foot_of_question(&t.term, Look::default());
+            let mut tree = Tree::new(&foot);
+            let limits = layout::Limits::new(Area::ZERO, Area::new(t.area.width, 9999.));
+            let high = foot
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits)
+                .size()
+                .height;
+            assert!(
+                high <= t.area.height,
+                "{cols} by {rows}, {read}: {high} of {}",
+                t.area.height
+            );
+        }
+    }
 }
 
 #[test]
@@ -241,15 +379,24 @@ fn never_means_never() {
 
 #[test]
 fn a_program_can_be_let_while_it_runs() {
-    // `bash -c` leads a group of its own, as a shell's program does
+    // An editor leads a group of its own, as a shell's program does. Only the name counts here.
+    let folder = tempfile::tempdir().unwrap();
+    let find = std::process::Command::new("sh")
+        .args(["-c", "command -v bash"])
+        .output();
+    let bash = String::from_utf8(find.unwrap().stdout).unwrap();
+    let nvim = folder.path().join(".nvim-wrapped");
+    std::os::unix::fs::symlink(bash.trim(), &nvim).unwrap();
     let mut t = tab(&format!(
-        "set -m; bash -c 'stty raw -echo; printf \"{0}\"; dd bs=1 count=13 of=/dev/null 2>/dev/null; echo once; \
+        "set -m; {1} -c 'stty raw -echo; printf \"{0}\"; dd bs=1 count=13 of=/dev/null 2>/dev/null; echo once; \
          printf \"{0}\"; dd bs=1 count=13 2>/dev/null | od -c; read a'; echo over; cat",
-        read(false).replace('\\', "\\\\")
+        read(false).replace('\\', "\\\\"),
+        nvim.display()
     ));
     t.hand.offered = Arc::new(|_| Offer::Text("hi".into()));
     t.until("a question", |t| t.hand.asks().then_some(()));
     assert!(t.hand.asks[0].who.known, "{:?}", t.hand.asks[0].who);
+    assert_eq!(t.hand.asks[0].who.name, "nvim");
     t.wait();
     t.until("with what it would get", |t| {
         matches!(&t.hand.asks[0].about, About::Read { offer: Some(_), .. }).then_some(())
@@ -347,7 +494,7 @@ fn a_program_that_got_a_no_asks_in_vain() {
     t.hand.offered = Arc::new(|_| Offer::Text("hi".into()));
     t.until("a question", |t| t.hand.asks().then_some(()));
     // the window's own shortcuts are free meanwhile
-    let mut chord = crate::widget::KeyPress::from_iced(&match typed('t') {
+    let mut chord = KeyPress::from_iced(&match typed('t') {
         Heard::Keyboard(event) => event,
         _ => unreachable!(),
     })
