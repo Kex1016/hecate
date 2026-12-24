@@ -645,6 +645,10 @@ fn pixels_become_rgba() {
         store::to_rgba(1, 1, 4, true, 8, 3, &data).is_none(),
         "alpha/channels mismatch"
     );
+    assert!(
+        store::to_rgba(4, 2, -1, false, 8, 3, &data).is_none(),
+        "rows that run backwards"
+    );
 }
 
 #[test]
