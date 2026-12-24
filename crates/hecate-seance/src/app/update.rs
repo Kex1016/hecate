@@ -359,6 +359,9 @@ impl App {
         if !(matches!(event, Event::Bell) && bell == Bell::Nothing) {
             tab.hear(&event, sees);
         }
+        if matches!(event, Event::Bell) && bell == Bell::Sound {
+            super::bell::ring();
+        }
         if let Some((term, hand)) = tab.open() {
             tasks.push(hand.event(term, &event, sees).map(move |m| Message::Hand(id, m)));
             if hand.asks() && !sees {

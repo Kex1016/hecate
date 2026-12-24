@@ -5,6 +5,7 @@
 //! what is around it: the windows and their tabs (`crate::tabs`), the keymap (`keys`), what is drawn
 //! around the grid (`view`, `help`), and the gamepad (`pad`).
 
+mod bell;
 pub mod cli;
 mod help;
 mod keys;

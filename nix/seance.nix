@@ -13,6 +13,9 @@
   # links open with xdg-open.
   wl-clipboard,
   xdg-utils,
+  # The bell's sound, for those who want one.
+  pulseaudio,
+  sound-theme-freedesktop,
   # The faces it draws in (flake.nix passes packages.haiiro-fonts).
   haiiro-fonts,
 }:
@@ -37,7 +40,9 @@ craneLib.buildPackage (
     HECATE_SEANCE_TOOLS = lib.makeBinPath [
       wl-clipboard
       xdg-utils
+      pulseaudio
     ];
+    HECATE_SEANCE_SOUNDS = "${sound-theme-freedesktop}/share/sounds/freedesktop/stereo";
     # Tests run in the separate `checks.test` derivation.
     doCheck = false;
     # The fixup phase shrinks RPATHs to what's linked; the dlopen libraries must stay.
