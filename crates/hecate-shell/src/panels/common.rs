@@ -10,12 +10,14 @@ use haiiro_iced::deco::deco;
 use haiiro_iced::draw::{self, Renderer};
 use haiiro_iced::{Ink, iced};
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::overlay;
 use iced::advanced::renderer;
-use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
+use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{Id, Row, Space, column, container, mouse_area, sensor};
-use iced::{Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Task, mouse};
+use iced::widget::{Id, Row, Space, column, container, mouse_area, row, sensor};
+use iced::{Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Task, Vector, mouse};
 use serde_json::Value;
 
 use crate::core::surfaces::{Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin};
@@ -37,7 +39,7 @@ pub fn fullscreen(layer: Layer, keyboard: KeyboardInteractivity, top: i32) -> La
 }
 
 /// The checker veil over what is behind (`H.Veil`), sending `on_click` when clicked.
-pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, M> {
+pub fn veil<'a, M: haiiro_iced::Message + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, M> {
     let checker = container(haiiro_iced::veil(heavy))
         .width(Length::Fill)
         .height(Length::Fill);
@@ -53,7 +55,7 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
 /// button says yes to what was not shown; `key` is new for each question. Put it in a frame
 /// without padding.
 #[allow(clippy::too_many_arguments)]
-pub fn asking<'a, M: Clone + 'a>(
+pub fn asking<'a, M: haiiro_iced::Message + 'a>(
     body: impl Into<Element<'a, M>>,
     answers: impl Into<Element<'a, M>>,
     hints: Vec<(String, String)>,
@@ -111,12 +113,17 @@ pub fn asking<'a, M: Clone + 'a>(
     Element::new(Pinned {
         parts: [body.into(), tail.into()],
         gap: 12.,
+        key,
     })
 }
 
 /// Sends `message` when `content` is first drawn, and again for a new `key`: a question's
 /// [`Arm`](crate::core::arm::Arm) counts from then.
-pub fn drawn<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, key: u64, message: M) -> Element<'a, M> {
+pub fn drawn<'a, M: haiiro_iced::Message + 'a>(
+    content: impl Into<Element<'a, M>>,
+    key: u64,
+    message: M,
+) -> Element<'a, M> {
     sensor(content).key(key).on_show(move |_| message.clone()).into()
 }
 
@@ -125,14 +132,32 @@ pub fn more<M: 'static>(id: &'static str) -> Task<M> {
     operation::scroll_by(Id::new(id), AbsoluteOffset { x: 0., y: 96. })
 }
 
-/// A tail under a body in the height there is: the tail is laid out first and kept whole, the
-/// body gets what is left. (A column does it the other way round and squeezes what is last.)
-struct Pinned<'a, M> {
-    parts: [Element<'a, M>; 2],
-    gap: f32,
+/// The narrowest a column of a page is beside another one.
+pub const SIDE: f32 = 360.;
+
+/// Whether `n` columns `spacing` apart stack in `width`.
+pub fn stacks(width: f32, n: usize, spacing: f32) -> bool {
+    width < n as f32 * SIDE + n.saturating_sub(1) as f32 * spacing
 }
 
-impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
+/// A page's columns, each with its share of the width: side by side where each gets [`SIDE`],
+/// else one under the other (larger text, a narrow screen).
+pub fn sides<'a, M: 'a>(columns: Vec<(Element<'a, M>, u16)>, spacing: f32) -> Element<'a, M> {
+    let (parts, portions) = columns.into_iter().unzip();
+    Element::new(Sides {
+        parts,
+        portions,
+        spacing,
+    })
+}
+
+struct Sides<'a, M> {
+    parts: Vec<Element<'a, M>>,
+    portions: Vec<u16>,
+    spacing: f32,
+}
+
+impl<M> Widget<M, iced::Theme, Renderer> for Sides<'_, M> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Shrink)
     }
@@ -146,24 +171,32 @@ impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
-        let max = limits.max();
-        let [body, tail] = &mut self.parts;
-        let loose = layout::Limits::new(Size::ZERO, max);
-        let tail = tail
-            .as_widget_mut()
-            .layout(&mut tree.children[1], renderer, &loose);
-        let under = tail.size().height;
-        let left = Size::new(max.width, (max.height - under - self.gap).max(0.));
-        let body = body.as_widget_mut().layout(
-            &mut tree.children[0],
-            renderer,
-            &layout::Limits::new(Size::ZERO, left),
-        );
-        let y = body.size().height + self.gap;
-        layout::Node::with_children(
-            Size::new(max.width, y + under),
-            vec![body, tail.move_to(Point::new(0., y))],
-        )
+        let width = limits.max().width;
+        let n = self.parts.len();
+        let stacked = stacks(width, n, self.spacing);
+        let total: f32 = self.portions.iter().map(|p| f32::from(*p)).sum();
+        let free = width - n.saturating_sub(1) as f32 * self.spacing;
+        let (mut x, mut y, mut height) = (0., 0., 0_f32);
+        let mut nodes = Vec::with_capacity(n);
+        for ((part, tree), portion) in self.parts.iter_mut().zip(&mut tree.children).zip(&self.portions) {
+            let w = if stacked {
+                width
+            } else {
+                free * f32::from(*portion) / total
+            };
+            let within = layout::Limits::new(Size::ZERO, Size::new(w, limits.max().height));
+            let node = part.as_widget_mut().layout(tree, renderer, &within);
+            let h = node.size().height;
+            nodes.push(node.move_to(Point::new(x, y)));
+            if stacked {
+                y += h + self.spacing / 2.;
+                height = y - self.spacing / 2.;
+            } else {
+                x += w + self.spacing;
+                height = height.max(h);
+            }
+        }
+        layout::Node::with_children(Size::new(width, height), nodes)
     }
 
     fn operate(
@@ -173,17 +206,7 @@ impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.container(None, layout.bounds());
-        operation.traverse(&mut |operation| {
-            for ((part, tree), layout) in self
-                .parts
-                .iter_mut()
-                .zip(&mut tree.children)
-                .zip(layout.children())
-            {
-                part.as_widget_mut().operate(tree, layout, renderer, operation);
-            }
-        });
+        operate_all(&mut self.parts, tree, layout, renderer, operation);
     }
 
     fn update(
@@ -216,16 +239,7 @@ impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.parts
-            .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-            .map(|((part, tree), layout)| {
-                part.as_widget()
-                    .mouse_interaction(tree, layout, cursor, viewport, renderer)
-            })
-            .max()
-            .unwrap_or_default()
+        interaction_of(&self.parts, tree, layout, cursor, viewport, renderer)
     }
 
     fn draw(
@@ -242,6 +256,428 @@ impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
             part.as_widget()
                 .draw(tree, renderer, theme, style, layout, cursor, viewport);
         }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, Renderer>> {
+        overlay::from_children(&mut self.parts, tree, layout, renderer, viewport, translation)
+    }
+}
+
+/// With larger text, the narrowest the words of a row go on being laid beside its control when
+/// that makes them taller, and the narrowest they are beside it at all.
+const WORDS: f32 = 200.;
+const WORD: f32 = 80.;
+
+/// A row's words and its control, `gap` apart and centred on each other. With larger text a
+/// control that would squeeze the words (see [`WORDS`]) goes under them, at the right.
+pub fn label_row<'a, M: 'a>(
+    words: impl Into<Element<'a, M>>,
+    control: impl Into<Element<'a, M>>,
+    gap: f32,
+) -> Element<'a, M> {
+    if haiiro_iced::access::scale() > 1. {
+        Element::new(Beside {
+            parts: [words.into(), control.into()],
+            gap,
+        })
+    } else {
+        row![words.into(), control.into()]
+            .spacing(gap)
+            .align_y(Alignment::Center)
+            .into()
+    }
+}
+
+struct Beside<'a, M> {
+    parts: [Element<'a, M>; 2],
+    gap: f32,
+}
+
+impl<M> Widget<M, iced::Theme, Renderer> for Beside<'_, M> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.parts.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.parts);
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let width = limits.max().width;
+        let height = limits.max().height;
+        let [words, control] = &mut self.parts;
+        let (first, second) = tree.children.split_at_mut(1);
+        let within = |w: f32| layout::Limits::new(Size::ZERO, Size::new(w, height));
+        let control = control
+            .as_widget_mut()
+            .layout(&mut second[0], renderer, &within(width));
+        let c = control.size();
+        let beside = width - c.width - self.gap;
+        let mut lay = |w: f32| words.as_widget_mut().layout(&mut first[0], renderer, &within(w));
+        let under = beside < WORDS && {
+            beside < WORD || {
+                let full = lay(width).size().height;
+                lay(beside).size().height > full
+            }
+        };
+        // the last layout is the one the words keep
+        let words = lay(if under { width } else { beside });
+        let h = words.size().height;
+        let (all, wy, cy) = if under {
+            (h + 6. + c.height, 0., h + 6.)
+        } else {
+            let all = h.max(c.height);
+            (all, (all - h) / 2., (all - c.height) / 2.)
+        };
+        layout::Node::with_children(
+            Size::new(width, all),
+            vec![
+                words.move_to(Point::new(0., wy)),
+                control.move_to(Point::new((width - c.width).max(0.), cy)),
+            ],
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operate_all(&mut self.parts, tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        for ((part, tree), layout) in self
+            .parts
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            part.as_widget_mut()
+                .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        interaction_of(&self.parts, tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for ((part, tree), layout) in self.parts.iter().zip(&tree.children).zip(layout.children()) {
+            part.as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, Renderer>> {
+        overlay::from_children(&mut self.parts, tree, layout, renderer, viewport, translation)
+    }
+}
+
+/// Scrolls `scroll` until the row in the container `cursor` is in view. It measures the rows
+/// as they are laid out, so it holds where they wrap or stack.
+pub fn reveal<M: Send + 'static>(scroll: &'static str, cursor: &'static str) -> Task<M> {
+    iced::advanced::widget::operate(Reveal {
+        scroll,
+        cursor,
+        ..Reveal::default()
+    })
+    .discard()
+}
+
+/// [`reveal`] with the row at the top, so that what opens under it shows too.
+pub fn reveal_top<M: Send + 'static>(scroll: &'static str, cursor: &'static str) -> Task<M> {
+    let find = Reveal {
+        top: true,
+        scroll,
+        cursor,
+        ..Reveal::default()
+    };
+    iced::advanced::widget::operate(find).discard()
+}
+
+#[derive(Default)]
+struct Reveal {
+    /// The row goes to the top of the page, shown already or not.
+    top: bool,
+    /// The ids of the scrolling page and of the row to show.
+    scroll: &'static str,
+    cursor: &'static str,
+    /// The page's window and how far it is scrolled.
+    window: Option<(Rectangle, Vector)>,
+    row: Option<Rectangle>,
+    /// Second pass: where to scroll to.
+    to: Option<f32>,
+}
+
+/// The offset that shows `row` in `window`, scrolled by `now`; `None` when it shows already.
+/// `row` is where it would be unscrolled.
+fn offset(window: Rectangle, row: Rectangle, now: f32) -> Option<f32> {
+    let top = row.y - window.y;
+    let bottom = top + row.height;
+    if top < now || row.height > window.height {
+        Some(top.max(0.)).filter(|t| (t - now).abs() > 0.5)
+    } else if bottom > now + window.height {
+        Some(bottom - window.height)
+    } else {
+        None
+    }
+}
+
+impl Operation for Reveal {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&Id::new(self.cursor)) {
+            self.row = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _: Rectangle,
+        by: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        if id != Some(&Id::new(self.scroll)) {
+            return;
+        }
+        self.window = Some((bounds, by));
+        if let Some(y) = self.to {
+            state.scroll_to(AbsoluteOffset { x: None, y: Some(y) });
+        }
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        match (self.to, self.window, self.row) {
+            (None, Some((window, by)), Some(row)) => match if self.top {
+                Some((row.y - window.y).max(0.)).filter(|t| (t - by.y).abs() > 0.5)
+            } else {
+                offset(window, row, by.y)
+            } {
+                Some(y) => Outcome::Chain(Box::new(Reveal {
+                    to: Some(y),
+                    scroll: self.scroll,
+                    cursor: self.cursor,
+                    ..Reveal::default()
+                })),
+                None => Outcome::None,
+            },
+            _ => Outcome::None,
+        }
+    }
+}
+
+fn operate_all<M>(
+    parts: &mut [Element<'_, M>],
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    operation: &mut dyn Operation,
+) {
+    operation.container(None, layout.bounds());
+    operation.traverse(&mut |operation| {
+        for ((part, tree), layout) in parts.iter_mut().zip(&mut tree.children).zip(layout.children()) {
+            part.as_widget_mut().operate(tree, layout, renderer, operation);
+        }
+    });
+}
+
+fn interaction_of<M>(
+    parts: &[Element<'_, M>],
+    tree: &Tree,
+    layout: Layout<'_>,
+    cursor: mouse::Cursor,
+    viewport: &Rectangle,
+    renderer: &Renderer,
+) -> mouse::Interaction {
+    parts
+        .iter()
+        .zip(&tree.children)
+        .zip(layout.children())
+        .map(|((part, tree), layout)| {
+            part.as_widget()
+                .mouse_interaction(tree, layout, cursor, viewport, renderer)
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+/// A tail under a body in the height there is: the tail is laid out first and kept whole, the
+/// body gets what is left. (A column does it the other way round and squeezes what is last.)
+struct Pinned<'a, M> {
+    parts: [Element<'a, M>; 2],
+    gap: f32,
+    key: u64,
+}
+
+impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<u64>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(self.key)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.parts.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.parts);
+        // another question: its body starts at the top, wherever the last was left. The tail
+        // stays, and with it the focus of a field in it.
+        let shown = tree.state.downcast_mut::<u64>();
+        if *shown != self.key {
+            *shown = self.key;
+            tree.children[0] = Tree::new(&self.parts[0]);
+        }
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let max = limits.max();
+        let [body, tail] = &mut self.parts;
+        let loose = layout::Limits::new(Size::ZERO, max);
+        let tail = tail
+            .as_widget_mut()
+            .layout(&mut tree.children[1], renderer, &loose);
+        let under = tail.size().height;
+        let left = Size::new(max.width, (max.height - under - self.gap).max(0.));
+        let body = body.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &layout::Limits::new(Size::ZERO, left),
+        );
+        let y = body.size().height + self.gap;
+        layout::Node::with_children(
+            Size::new(max.width, y + under),
+            vec![body, tail.move_to(Point::new(0., y))],
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operate_all(&mut self.parts, tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        for ((part, tree), layout) in self
+            .parts
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            part.as_widget_mut()
+                .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        interaction_of(&self.parts, tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for ((part, tree), layout) in self.parts.iter().zip(&tree.children).zip(layout.children()) {
+            part.as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, Renderer>> {
+        overlay::from_children(&mut self.parts, tree, layout, renderer, viewport, translation)
     }
 }
 
@@ -415,6 +851,23 @@ pub static GAME_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 mod tests {
     use super::*;
 
+    #[test]
+    fn scrolls_only_as_far_as_needed() {
+        let at = |y: f32, height: f32| Rectangle {
+            x: 0.,
+            y,
+            width: 10.,
+            height,
+        };
+        let window = at(100., 200.);
+        assert_eq!(offset(window, at(120., 50.), 0.), None);
+        assert_eq!(offset(window, at(280., 50.), 0.), Some(30.));
+        assert_eq!(offset(window, at(100., 50.), 30.), Some(0.));
+        // taller than the page: its top
+        assert_eq!(offset(window, at(150., 500.), 0.), Some(50.));
+        assert_eq!(offset(window, at(150., 500.), 50.), None);
+    }
+
     /// R5 #6: a focus stops when another starts, or when its panel has no surface left.
     #[test]
     fn a_focus_stops_when_superseded_or_its_panel_closes() {
@@ -447,5 +900,61 @@ mod tests {
         });
         assert!(inner);
         assert_eq!(PANEL.with(Cell::get), None);
+    }
+
+    /// The next question takes the last one's place in the window, not its scroll: its end
+    /// would be on screen at once, and its start never shown.
+    #[test]
+    fn a_new_question_starts_at_its_top() {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::operation::scrollable::scroll_by;
+
+        /// How far down the body is.
+        struct Read(f32);
+        impl Operation for Read {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _: Option<&Id>,
+                _: Rectangle,
+                _: Rectangle,
+                translation: Vector,
+                _: &mut dyn Scrollable,
+            ) {
+                self.0 = translation.y;
+            }
+        }
+        let renderer = futures::executor::block_on(<Renderer as Headless>::new(
+            iced::Font::MONOSPACE,
+            16.into(),
+            Some("tiny-skia"),
+        ))
+        .unwrap();
+        fn question<'a>(key: u64) -> Element<'a, ()> {
+            let lines = (0..40).map(|i| iced::widget::text(format!("line {i}")).into());
+            let body = iced::widget::Column::with_children(lines);
+            asking(body, Space::new(), Vec::new(), "body", key, false, |_| ())
+        }
+        let limits = layout::Limits::new(Size::ZERO, Size::new(600., 300.));
+        // shows `key` in the same tree, as the next frame would, and says where its body is
+        let show = |tree: &mut Tree, key, down: f32| {
+            let mut shown = question(key);
+            tree.diff(&shown);
+            let node = shown.as_widget_mut().layout(tree, &renderer, &limits);
+            let layout = Layout::new(&node);
+            let mut scroll = scroll_by::<()>(Id::new("body"), AbsoluteOffset { x: 0., y: down });
+            shown
+                .as_widget_mut()
+                .operate(tree, layout, &renderer, &mut scroll);
+            let mut read = Read(f32::NAN);
+            shown.as_widget_mut().operate(tree, layout, &renderer, &mut read);
+            read.0
+        };
+        let mut tree = Tree::new(question(1));
+        assert_eq!(show(&mut tree, 1, 96.), 96.);
+        assert_eq!(show(&mut tree, 1, 0.), 96., "the same question stays put");
+        assert_eq!(show(&mut tree, 2, 0.), 0.);
     }
 }

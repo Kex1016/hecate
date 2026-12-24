@@ -524,7 +524,7 @@ fn todo_free<'a>(v: &V<'a>, clearing: bool) -> El<'a> {
                 .ink(Ink::HighlightHigh)
                 .width(num_w)
                 .right(),
-            pixel::pixel_check(t.done, Message::TodoToggle(i)),
+            pixel::pixel_check(t.done, Message::TodoToggle(i, t.content.clone())),
             words,
         ]
         .spacing(10)
@@ -532,8 +532,8 @@ fn todo_free<'a>(v: &V<'a>, clearing: bool) -> El<'a> {
         .align_y(Alignment::Center);
         lines = lines.push(
             mouse_area(r)
-                .on_press(Message::TodoToggle(i))
-                .on_right_press(Message::TodoDelete(i))
+                .on_press(Message::TodoToggle(i, t.content.clone()))
+                .on_right_press(Message::TodoDelete(i, t.content.clone()))
                 .interaction(iced::mouse::Interaction::Pointer),
         );
     }
@@ -563,8 +563,8 @@ fn todo_window<'a>(v: &V<'a>) -> El<'a> {
     let list = &v.w.data.todo;
     let chips = list.iter().enumerate().map(|(i, t)| {
         mouse_area(chip(t.content.clone(), t.done))
-            .on_press(Message::TodoToggle(i))
-            .on_right_press(Message::TodoDelete(i))
+            .on_press(Message::TodoToggle(i, t.content.clone()))
+            .on_right_press(Message::TodoDelete(i, t.content.clone()))
             .interaction(iced::mouse::Interaction::Pointer)
             .into()
     });

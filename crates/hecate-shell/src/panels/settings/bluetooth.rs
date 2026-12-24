@@ -355,6 +355,8 @@ impl Ley {
         }
         let sel = self.row(LeyPage::Bluetooth);
         let mut last: Option<Group> = None;
+        // by device: while it looks for more, they come in between the ones that are there
+        let mut lines: Vec<(&str, Element<'a, LeyMsg>)> = Vec::new();
         for (i, (g, d)) in self.bt_rows().into_iter().enumerate() {
             if last != Some(g) {
                 let (words, aside) = match g {
@@ -362,18 +364,21 @@ impl Ley {
                     Group::Paired => ("paired", ""),
                     Group::Nearby => ("nearby", if a.discovering { "looking…" } else { "" }),
                 };
-                col = col.push(
+                lines.push((
+                    words,
                     row![
                         text(Role::Body, words).ink(Ink::Foam),
                         caption(aside).ink(Ink::InkMuted)
                     ]
                     .spacing(CH * 2.)
-                    .padding([10., 0.]),
-                );
+                    .padding([10., 0.])
+                    .into(),
+                ));
                 last = Some(g);
             }
-            col = col.push(self.bt_line(i == sel, i, g, d));
+            lines.push((&d.path, self.bt_line(i == sel, i, g, d)));
         }
+        col = col.push(haiiro_iced::by_id(lines).spacing(4.).width(Length::Fill));
         if self.bt_rows().iter().all(|(g, _)| *g != Group::Nearby) {
             col = col.push(
                 row![
@@ -444,7 +449,7 @@ impl Ley {
                 draw::rect(rd, b, Ink::Overlay);
             }
         });
-        iced::widget::mouse_area(band).on_press(LeyMsg::Click(i)).into()
+        haiiro_iced::card(&d.path, band).on_press(LeyMsg::Click(i)).into()
     }
 }
 

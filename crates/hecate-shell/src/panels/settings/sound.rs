@@ -145,8 +145,8 @@ pub enum Msg {
     /// The row's own button, as Enter.
     Act(Row),
     Test(Row),
-    /// A line of the open list.
-    Pick(usize),
+    /// A line of the open list, by its [`Pick::id`]: devices come and go.
+    Pick(String),
 }
 
 impl State {
@@ -541,14 +541,14 @@ impl State {
         }
     }
 
-    fn pick(&mut self, at: usize) {
+    fn pick(&mut self, id: &str) {
         let Some((picker, _)) = self.picker.take() else {
             return;
         };
         let Some(p) = self
             .picks(&picker)
             .into_iter()
-            .nth(at)
+            .find(|p| p.id == id)
             // an app can be told to stay where it is
             .filter(|p| !p.away && !(p.now && matches!(picker, Picker::Profile(_))))
         else {
@@ -582,7 +582,7 @@ impl State {
             Some(i) => can[(i as i32 + by).rem_euclid(can.len() as i32) as usize],
             None => can[0],
         };
-        self.pick(next);
+        self.pick(&picks[next].id);
     }
 
     fn walk(&mut self, by: i32, settings: &Settings) {
@@ -666,7 +666,9 @@ impl State {
             Key::Named(Named::ArrowDown) | Key::Character("j") => 1,
             Key::Named(Named::ArrowUp) | Key::Character("k") => -1,
             Key::Named(Named::Enter | Named::Space) => {
-                self.pick(at);
+                if let Some(p) = picks.get(at) {
+                    self.pick(&p.id);
+                }
                 return;
             }
             Key::Named(Named::Escape) | Key::Character("p" | "o" | "q") => {
@@ -902,7 +904,7 @@ impl Slot for State {
                 self.point(row.clone());
                 self.test(&row, settings);
             }
-            Msg::Pick(at) => self.pick(at),
+            Msg::Pick(id) => self.pick(&id),
         }
         if pointer {
             // a clicked control would keep the arrows for itself

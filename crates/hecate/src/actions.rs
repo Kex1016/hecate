@@ -13,6 +13,7 @@ impl State {
         let window = target.or_else(|| self.focused_window());
         match action {
             Action::Exit => {
+                self.note_logout();
                 tracing::info!("exit requested");
                 self.hecate.stop_signal.stop();
             }
@@ -291,6 +292,7 @@ impl State {
                 self.hecate.queue_redraw_all();
             }
             Action::SnapPicker => self.toggle_snap_picker(window),
+            Action::WindowMenu => self.toggle_window_menu(window),
             Action::ToggleOverview => self.toggle_overview(),
             Action::AltTabNext => self.alt_tab(1),
             Action::AltTabPrev => self.alt_tab(-1),

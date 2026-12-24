@@ -1,5 +1,7 @@
 use super::*;
 use crate::config::Config;
+use haiiro_iced::iced::Size;
+use haiiro_iced::testing::held;
 
 fn ctx() -> Ctx {
     Ctx::new(Arc::new(Config::default()))
@@ -84,6 +86,96 @@ fn arrows_move_and_clamp() {
         &ctx(),
     );
     assert!(!l.open);
+}
+
+/// A key the field left alone.
+fn press_key(l: &mut Launcher, key: Named) {
+    let _ = l.update(Message::Key(Key::Named(key), Modifiers::empty(), false), &ctx());
+}
+
+/// Two apps with actions that a query finds, one without.
+fn with_apps(query: &str) -> Launcher {
+    let mut l = launcher();
+    let app = |name: &str, actions: &[&str]| App {
+        id: format!("{name}.desktop"),
+        name: name.into(),
+        exec: name.into(),
+        actions: actions
+            .iter()
+            .map(|a| apps::Action {
+                id: (*a).into(),
+                name: (*a).into(),
+                exec: "true".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let list = vec![
+        app("zen", &["window", "private"]),
+        app("zenity", &[]),
+        app("zenscribe", &["draft"]),
+    ];
+    let _ = l.toggle();
+    let _ = l.update(Message::Apps(Arc::new(list)), &ctx());
+    let _ = l.update(Message::Input(query.into()), &ctx());
+    l
+}
+
+fn rows(l: &Launcher) -> Vec<String> {
+    let groups = l.groups();
+    let flat = sources::flatten(&groups);
+    flat.iter().map(|(_, r)| r.text.clone()).collect()
+}
+
+/// Press the keycap of the row at `index`.
+fn unfold(l: &mut Launcher, index: usize) {
+    let key = sources::flatten(&l.groups())[index].1.key.clone();
+    let _ = l.update(Message::Unfold(key), &ctx());
+}
+
+/// The field took the arrow for its caret, in the middle of a word.
+#[test]
+fn an_arrow_that_moves_the_caret_leaves_the_actions_alone() {
+    let mut l = with_apps("zen");
+    let folded = rows(&l);
+    let right = Message::Key(Key::Named(Named::ArrowRight), Modifiers::empty(), true);
+    let _ = l.update(right, &ctx());
+    assert_eq!((l.selected, rows(&l)), (0, folded));
+}
+
+#[test]
+fn right_lists_an_apps_actions_and_left_goes_back() {
+    let mut l = with_apps("zen");
+    let folded = rows(&l);
+    assert_eq!(folded[..3], ["zen", "zenity", "zenscribe"]);
+    // nothing to go back from
+    press_key(&mut l, Named::ArrowLeft);
+    assert_eq!((l.selected, rows(&l)), (0, folded.clone()));
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!(rows(&l)[..4], ["zen", "window", "private", "zenity"]);
+    assert_eq!(l.selected, 1);
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!(l.selected, 1, "an action has none of its own");
+    l.selected = 2;
+    press_key(&mut l, Named::ArrowLeft);
+    assert_eq!((l.selected, rows(&l)), (0, folded.clone()));
+    // no actions: nothing happens
+    l.selected = 1;
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!((l.selected, rows(&l)), (1, folded.clone()));
+    // another app's take their place, by the keycap too
+    unfold(&mut l, 0);
+    assert_eq!(l.selected, 1);
+    unfold(&mut l, 4);
+    assert_eq!(rows(&l)[..4], ["zen", "zenity", "zenscribe", "draft"]);
+    assert_eq!(l.selected, 3);
+    unfold(&mut l, 2);
+    assert_eq!((l.selected, rows(&l)), (2, folded));
+    // typing on starts over
+    press_key(&mut l, Named::ArrowRight);
+    let _ = l.update(Message::Input("zenb".into()), &ctx());
+    assert_eq!(l.inputs.unfolded, None);
 }
 
 #[test]
@@ -186,4 +278,46 @@ fn pad_b_leaves_the_field_then_closes() {
     assert!(pad::typing(&l));
     let _ = l.update(Message::PadBack(false), &ctx());
     assert!(!l.open);
+}
+
+/// The list changes while a row is held: the row that came to its place does nothing.
+#[test]
+fn a_held_row_stays_itself_when_the_list_moves() {
+    let clips = |clips: &[&str]| {
+        let mut l = launcher();
+        let _ = l.show("v ".into());
+        l.inputs.clips = clips.iter().map(|c| (*c).to_owned()).collect();
+        l
+    };
+    let search = |files: bool, math: bool| {
+        let mut l = launcher();
+        let _ = l.show("2+2".into());
+        let hit = sources::FileHit {
+            path: "2+2.txt".into(),
+            age: "1d".into(),
+        };
+        l.inputs.files = files.then(|| ("2+2".to_owned(), vec![hit]));
+        l.inputs.math = math.then(|| ("2+2".to_owned(), "4".to_owned()));
+        l
+    };
+    for (before, after) in [
+        (clips(&["2\tb", "1\ta"]), clips(&["3\tc", "2\tb", "1\ta"])),
+        (search(false, false), search(true, false)),
+        (search(false, false), search(false, true)),
+    ] {
+        let said = held(
+            Size::new(740., 420.),
+            || view::window(&before, 400., 720.),
+            || view::window(&after, 400., 720.),
+        );
+        assert!(
+            said.iter()
+                .any(|(was, _)| matches!(was[..], [Message::Activate(..)]))
+        );
+        for (was, got) in said {
+            // the pointer may choose another row, only a press does something
+            let did = got.iter().any(|m| !matches!(m, Message::Hover(_)));
+            assert!(!did, "pressed {was:?}, did {got:?}");
+        }
+    }
 }

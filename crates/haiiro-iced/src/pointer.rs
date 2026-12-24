@@ -5,6 +5,7 @@
 //! finger too. It stays there after the finger is gone, which is why [`hovers`] exists.
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use iced::{Event, Point, Rectangle, mouse, touch};
 
@@ -52,6 +53,37 @@ pub fn act(event: &Event) -> Option<Act> {
     Some(act)
 }
 
+/// How soon after one another two presses are a double one (the toolkit's own time).
+const DOUBLE: Duration = Duration::from_millis(300);
+
+/// Counts presses made one after the other in the same place. Fingers land further apart than a
+/// mouse clicks.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Taps(Option<(By, Point, Instant, u8)>);
+
+impl Taps {
+    /// A press `by` at `at`: 1, 2 for the second in a row, 3, then 1 again.
+    pub fn count(&mut self, by: By, at: Point) -> u8 {
+        let reach = match by {
+            By::Mouse => 6.,
+            By::Finger(_) => 24.,
+        };
+        let count = match self.0 {
+            Some((b, p, then, n))
+                if n < 3
+                    && matches!(b, By::Mouse) == matches!(by, By::Mouse)
+                    && p.distance(at) < reach
+                    && then.elapsed() <= DOUBLE =>
+            {
+                n + 1
+            }
+            _ => 1,
+        };
+        self.0 = Some((by, at, Instant::now(), count));
+        count
+    }
+}
+
 /// Is the pointer over `bounds`? A finger only is while it is down on the part (`pressed`).
 pub fn hovers(cursor: mouse::Cursor, bounds: Rectangle, pressed: bool) -> bool {
     cursor.is_over(bounds) && (pressed || !TOUCH.get())
@@ -59,12 +91,12 @@ pub fn hovers(cursor: mouse::Cursor, bounds: Rectangle, pressed: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use iced::Element;
     use iced::widget::{column, mouse_area};
-    use iced::{Element, touch::Finger};
 
     use super::*;
-    use crate::testing::Ui;
-    use crate::{InkButton, ListRow, Select, Slider, TextInput, Toggle, scroll};
+    use crate::testing::{Ui, finger};
+    use crate::{InkButton, ListRow, Select, Slider, TextInput, Toggle, card, scroll};
 
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {
@@ -82,24 +114,8 @@ mod tests {
         (mouse::Cursor::Available(p), p)
     }
 
-    fn event(finger: u64, kind: char, position: Point) -> Event {
-        let id = Finger(finger);
-        Event::Touch(match kind {
-            'd' => touch::Event::FingerPressed { id, position },
-            'm' => touch::Event::FingerMoved { id, position },
-            'u' => touch::Event::FingerLifted { id, position },
-            _ => touch::Event::FingerLost { id, position },
-        })
-    }
-
-    /// `d`own, `m`ove, `u`p or `l`ost at a place, one after the other.
     fn touches(ui: &mut Ui<'_, Msg>, steps: &[(char, f32, f32)]) -> Vec<Msg> {
-        let mut out = vec![];
-        for (kind, x, y) in steps {
-            let (cursor, p) = at(*x, *y);
-            out.extend(ui.send_at(cursor, &[event(0, *kind, p)]));
-        }
-        out
+        ui.touches(0, steps)
     }
 
     #[test]
@@ -139,10 +155,13 @@ mod tests {
     fn a_finger_lifts_only_what_it_holds() {
         let mut ui = Ui::new(InkButton::new("save").on_press(Msg::A));
         let (cursor, p) = at(6., 6.);
-        assert_eq!(ui.send_at(cursor, &[event(1, 'd', p), event(2, 'u', p)]), vec![]);
+        assert_eq!(
+            ui.send_at(cursor, &[finger(1, 'd', p), finger(2, 'u', p)]),
+            vec![]
+        );
         let released = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
         assert_eq!(ui.send_at(cursor, &[released]), vec![]);
-        assert_eq!(ui.send_at(cursor, &[event(1, 'u', p)]), vec![Msg::A]);
+        assert_eq!(ui.send_at(cursor, &[finger(1, 'u', p)]), vec![Msg::A]);
     }
 
     /// A card that opens on a tap, with a button on it: the button's tap is the button's.
@@ -158,7 +177,7 @@ mod tests {
         let bounds = Rectangle::with_size(iced::Size::new(20., 20.));
         act(&Event::Mouse(mouse::Event::CursorMoved { position: p }));
         assert!(hovers(cursor, bounds, false));
-        act(&event(0, 'd', p));
+        act(&finger(0, 'd', p));
         assert!(hovers(cursor, bounds, true));
         assert!(!hovers(cursor, bounds, false));
     }
@@ -327,7 +346,7 @@ mod tests {
             let mut out = vec![];
             for (kind, x, y) in steps {
                 let (cursor, p) = at(*x, *y);
-                out.extend(ui.send_overlay_at(cursor, &[event(0, *kind, p)]));
+                out.extend(ui.send_overlay_at(cursor, &[finger(0, *kind, p)]));
             }
             out
         };
@@ -356,5 +375,219 @@ mod tests {
             ui.send(&[crate::testing::typed('d')]),
             vec![Msg::Typed("abcd".into())]
         );
+    }
+    fn rows_of_text<'a>() -> Element<'a, Msg> {
+        column((0..40).map(|i| crate::body(format!("line {i}")).into()))
+            .width(iced::Length::Fill)
+            .into()
+    }
+
+    /// A card in a list: another click or tap on it soon after is a double one.
+    #[test]
+    fn a_card_tells_a_double_press_and_leaves_a_swipe_to_the_list() {
+        let mut ui = Ui::new(
+            scroll(mouse_area(card(0, rows_of_text()).on_press(Msg::A)).on_right_press(Msg::B)).height(200),
+        );
+        let swipe = [('d', 20., 180.), ('m', 20., 100.), ('u', 20., 100.)];
+        assert_eq!(ui.touches(0, &swipe), vec![]);
+        assert_eq!(
+            ui.touches(0, &[('d', 390., 50.), ('u', 390., 50.)]),
+            vec![Msg::A],
+            "all of its width"
+        );
+        let right = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        assert_eq!(
+            ui.send_at(at(20., 50.).0, &[right]),
+            vec![Msg::B],
+            "what is around it still hears"
+        );
+
+        let mut ui = Ui::new(card(0, crate::body("card")).on_press(Msg::A).on_double(Msg::B));
+        // fingers don't land twice on the same spot
+        let tap = |x, y| [('d', x, y), ('u', x, y)];
+        assert_eq!(ui.touches(0, &tap(4., 4.)), vec![Msg::A]);
+        assert_eq!(ui.touches(0, &tap(16., 10.)), vec![Msg::A, Msg::B]);
+        assert_eq!(ui.touches(0, &tap(4., 4.)), vec![Msg::A], "a third is a new one");
+        let click = |x| {
+            let (cursor, _) = at(x, 4.);
+            let button = mouse::Button::Left;
+            (
+                cursor,
+                [
+                    Event::Mouse(mouse::Event::ButtonPressed(button)),
+                    Event::Mouse(mouse::Event::ButtonReleased(button)),
+                ],
+            )
+        };
+        let mut ui = Ui::new(card(0, crate::body("card")).on_press(Msg::A).on_double(Msg::B));
+        let mut clicks = |x| {
+            let (cursor, events) = click(x);
+            ui.send_at(cursor, &events)
+        };
+        assert_eq!(clicks(2.), vec![Msg::A]);
+        assert_eq!(clicks(20.), vec![Msg::A], "a mouse does");
+        assert_eq!(clicks(20.), vec![Msg::A, Msg::B]);
+    }
+    fn left(down: bool) -> Event {
+        Event::Mouse(if down {
+            mouse::Event::ButtonPressed(mouse::Button::Left)
+        } else {
+            mouse::Event::ButtonReleased(mouse::Button::Left)
+        })
+    }
+
+    /// Something comes in over the card or the button while it is held down.
+    #[test]
+    fn a_press_stays_with_what_it_was_made_on() {
+        let (cursor, p) = at(6., 6.);
+        let cards = |ids: &[usize]| -> Element<'_, Msg> {
+            column(ids.iter().map(|i| {
+                card(i, crate::body(format!("card {i}")))
+                    .on_press(Msg::Row(*i))
+                    .into()
+            }))
+            .into()
+        };
+        let mut ui = Ui::new(cards(&[1]));
+        assert_eq!(ui.send_at(cursor, &[finger(0, 'd', p)]), vec![]);
+        ui.view(cards(&[2, 1]));
+        assert_eq!(
+            ui.send_at(cursor, &[finger(0, 'u', p)]),
+            vec![],
+            "it isn't there any more"
+        );
+        // a mouse presses a card at once
+        let mut ui = Ui::new(cards(&[1]));
+        assert_eq!(ui.send_at(cursor, &[left(true)]), vec![Msg::Row(1)]);
+        ui.view(cards(&[2, 1]));
+        assert_eq!(ui.send_at(cursor, &[left(false)]), vec![]);
+
+        let toasts = |ids: &[usize]| {
+            crate::toast_stack(
+                ids.iter()
+                    .map(|i| (*i, InkButton::new("allow").on_press(Msg::Row(*i)).into())),
+            )
+        };
+        let (cursor, p) = at(6., 10.);
+        for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
+            let mut ui = Ui::new(toasts(&[1]));
+            assert_eq!(ui.send_at(cursor, std::slice::from_ref(&down)), vec![]);
+            ui.view(toasts(&[2, 1]));
+            assert_eq!(ui.send_at(cursor, std::slice::from_ref(&up)), vec![]);
+            let mut ui = Ui::new(toasts(&[1, 2]));
+            assert_eq!(ui.send_at(cursor, &[down]), vec![]);
+            ui.view(toasts(&[1]));
+            assert_eq!(ui.send_at(cursor, &[up]), vec![Msg::Row(1)], "it is still there");
+        }
+    }
+
+    /// A plain column gives a held button's state to whatever comes to its place.
+    #[test]
+    fn a_press_in_a_plain_column_answers_only_for_itself() {
+        let rows = |ids: &'static [usize]| -> Element<'static, Msg> {
+            column(ids.iter().map(|i| {
+                iced::widget::row![
+                    crate::ListRow::new(format!("row {i}")).on_press(Msg::Row(*i)),
+                    InkButton::new("stop").on_press(Msg::Row(10 + i)),
+                ]
+                .into()
+            }))
+            .into()
+        };
+        for next in [&[2, 1][..], &[2], &[1, 2], &[3, 1, 2], &[1, 3]] {
+            crate::testing::press_stays(|| rows(&[1, 2]), || rows(next), |_| true);
+        }
+        // the same part under the pointer still answers, whatever happens around it
+        let (cursor, p) = at(6., 6.);
+        for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
+            let mut ui = Ui::new(rows(&[1, 2]));
+            ui.send_at(cursor, &[down]);
+            ui.view(rows(&[1, 3, 4]));
+            assert_eq!(ui.send_at(cursor, &[up]), vec![Msg::Row(1)]);
+        }
+    }
+
+    /// The same for a slider that is being dragged.
+    #[test]
+    fn a_drag_moves_only_the_slider_it_began_on() {
+        let sliders = |ids: &'static [usize]| -> Element<'static, Msg> {
+            column(ids.iter().map(|i| {
+                Slider::new(0f32..=100., 0., |_| Msg::Row(*i))
+                    .on_release(Msg::B)
+                    .into()
+            }))
+            .into()
+        };
+        let moved = |x| {
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(x, 6.),
+            })
+        };
+        let drag = |next| {
+            let mut ui = Ui::new(sliders(&[1, 2]));
+            let mut said = ui.send_at(at(40., 6.).0, &[left(true)]);
+            ui.view(sliders(next));
+            said.extend(ui.send_at(at(80., 6.).0, &[moved(80.)]));
+            said.extend(ui.send_at(at(80., 6.).0, &[left(false)]));
+            said
+        };
+        assert_eq!(drag(&[1, 2]), vec![Msg::Row(1), Msg::Row(1), Msg::B]);
+        assert_eq!(
+            drag(&[3, 1, 2]),
+            vec![Msg::Row(1), Msg::B],
+            "it ends where it was"
+        );
+        // a finger that has not begun to drag
+        let (cursor, p) = at(40., 6.);
+        let mut ui = Ui::new(sliders(&[1, 2]));
+        assert_eq!(ui.send_at(cursor, &[finger(0, 'd', p)]), vec![]);
+        ui.view(sliders(&[2, 1]));
+        assert_eq!(ui.send_at(cursor, &[finger(0, 'u', p)]), vec![]);
+    }
+
+    /// A new order, one out and one in between two frames, a list cut to three.
+    #[test]
+    fn a_press_never_answers_for_another_part() {
+        let toasts = |ids: &[usize]| {
+            crate::toast_stack(
+                ids.iter()
+                    .map(|i| (*i, InkButton::new("allow").on_press(Msg::Row(*i)).into())),
+            )
+        };
+        let mut wrong = vec![];
+        for y in (0..200).step_by(4) {
+            let (cursor, p) = at(6., y as f32);
+            for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
+                let click = [down.clone(), up.clone()];
+                let on = |ids: &[usize]| Ui::new(toasts(ids)).send_at(cursor, &click);
+                let was = on(&[1, 2, 3]);
+                for next in [
+                    &[2, 1, 3][..],
+                    &[3, 1, 2],
+                    &[1, 3, 2],
+                    &[4, 1, 2],
+                    &[2, 3, 4],
+                    &[4, 2, 3],
+                    &[1, 4, 3],
+                    &[4, 5, 1],
+                    &[1, 4, 2, 5, 3],
+                    &[2, 3],
+                    &[4, 2],
+                    &[3],
+                    &[],
+                ] {
+                    let mut ui = Ui::new(toasts(&[1, 2, 3]));
+                    ui.send_at(cursor, std::slice::from_ref(&down));
+                    ui.view(toasts(next));
+                    let got = ui.send_at(cursor, std::slice::from_ref(&up));
+                    // what is still under the pointer is pressed, anything else isn't
+                    let due = if on(next) == was { was.clone() } else { vec![] };
+                    if got != due {
+                        wrong.push(format!("{next:?} at {y}: pressed {was:?}, answered {got:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
     }
 }

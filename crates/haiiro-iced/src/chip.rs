@@ -5,6 +5,7 @@ use iced::{Element, Padding};
 
 use crate::deco::deco;
 use crate::draw;
+use crate::press::Message;
 use crate::press::{Status as PressStatus, press};
 use crate::text::text;
 use crate::tokens::{Ink, Role};
@@ -56,7 +57,7 @@ pub struct Toggle<'a, M> {
     show_focus: bool,
 }
 
-impl<'a, M: Clone + 'a> Toggle<'a, M> {
+impl<'a, M: Message + 'a> Toggle<'a, M> {
     /// A toggle showing `checked`, with the words on and off.
     pub fn new(checked: bool) -> Self {
         Self {
@@ -93,7 +94,7 @@ impl<'a, M: Clone + 'a> Toggle<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<Toggle<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<Toggle<'a, M>> for Element<'a, M> {
     fn from(t: Toggle<'a, M>) -> Self {
         let checked = t.checked;
         let word = if checked { &t.words.0 } else { &t.words.1 };

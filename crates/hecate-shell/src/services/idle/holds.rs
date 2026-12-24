@@ -21,6 +21,8 @@ pub enum Hold {
     GameMode,
     /// The screen or a window is being captured (a cast, a recording, a share).
     Capture,
+    /// An alarm rings, or will again when its snooze is over.
+    Alarm,
 }
 
 /// Holds the shell's panels report (the service finds the D-Bus ones itself).
@@ -29,16 +31,18 @@ pub enum Source {
     PadGame,
     GameMode,
     Capture,
+    Alarm,
 }
 
 impl Source {
-    pub const ALL: [Source; 3] = [Source::PadGame, Source::GameMode, Source::Capture];
+    pub const ALL: [Source; 4] = [Source::PadGame, Source::GameMode, Source::Capture, Source::Alarm];
 
     pub fn hold(self) -> Hold {
         match self {
             Source::PadGame => Hold::PadGame,
             Source::GameMode => Hold::GameMode,
             Source::Capture => Hold::Capture,
+            Source::Alarm => Hold::Alarm,
         }
     }
 
@@ -47,6 +51,7 @@ impl Source {
             Source::PadGame => 1,
             Source::GameMode => 2,
             Source::Capture => 4,
+            Source::Alarm => 8,
         }
     }
 }
@@ -86,6 +91,11 @@ impl Hold {
                 screen_off: true,
                 suspend: false,
                 locked_screen_off: true,
+            },
+            // only the sleep: a snoozed alarm has to come back, a dark or locked screen is fine
+            Hold::Alarm => Slots {
+                suspend: true,
+                ..Slots::default()
             },
         }
     }
@@ -248,6 +258,14 @@ mod tests {
         assert!(
             capture.locked_screen_off,
             "a shared locked screen doesn't go black"
+        );
+        assert_eq!(
+            Hold::Alarm.slots(),
+            Slots {
+                suspend: true,
+                ..Slots::default()
+            },
+            "an alarm due again: awake, but it may lock and go black"
         );
         assert_eq!(held(&[]), Slots::default());
         assert_eq!(

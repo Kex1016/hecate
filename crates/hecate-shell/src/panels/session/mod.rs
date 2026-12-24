@@ -9,7 +9,7 @@
 use haiiro_iced::held;
 use haiiro_iced::iced;
 use haiiro_iced::text::seg;
-use haiiro_iced::tokens::LINE;
+use haiiro_iced::tokens::{LINE, Role};
 use haiiro_iced::{Frame, Ink, InkButton, ListRow, Pixelate, PromptLine, TextInput, hint, hr, keycap};
 use iced::keyboard::{self, Key, key::Named, key::Physical};
 use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
@@ -27,6 +27,7 @@ use haiiro_iced::pad as kit;
 use std::time::Instant;
 
 pub mod blockers;
+mod me;
 pub mod pad;
 
 use blockers::Blocker;
@@ -35,6 +36,7 @@ pub const PASSWORD: &str = "session-boot-password";
 /// The scrolling words of the warning, and of the boot dialog.
 pub(crate) const MIDDLE: &str = "session-middle";
 const BOOT_MIDDLE: &str = "session-boot-middle";
+pub(crate) const HUM: &str = "The computer hums. It seems to be giving you a choice.";
 
 /// One choice of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +133,8 @@ pub enum Message {
     BootSeen(bool),
     /// The hidden copy of the warning says nothing.
     Spacer,
+    /// Whose session it is.
+    Me(me::Me),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -170,6 +174,8 @@ pub struct Session {
     pub boot: Boot,
     boot_mapped: bool,
     pub pad: kit::Pad,
+    /// Kept from the last time the menu was open, until it is read again.
+    pub(crate) me: me::Me,
 }
 
 impl Session {
@@ -200,6 +206,7 @@ impl Session {
         Task::batch([
             Task::perform(warnings(), |(p, d)| Message::Warnings(p, d)),
             Task::perform(blockers::inhibitors(), Message::Blockers),
+            Task::perform(me::read(), Message::Me),
         ])
     }
 
@@ -630,6 +637,10 @@ impl Panel for Session {
                 Task::none()
             }
             Message::Spacer => Task::none(),
+            Message::Me(me) => {
+                self.me = me;
+                Task::none()
+            }
             Message::Drawn => {
                 self.arm.drawn();
                 Task::none()
@@ -761,14 +772,14 @@ impl Panel for Session {
 }
 
 /// The height the menu and a one-line warning under it need, what each further line of the
-/// warning adds, and the menu with its words alone.
-const ROOM: f32 = 760.;
+/// warning adds, and the menu alone with who you are and its words.
+const ROOM: f32 = 790.;
 const MORE: f32 = 80.;
 const WORDS: f32 = 500.;
 
 /// What a screen with `room` units under the bar takes away: whether the warning of `lines`
-/// lines takes the menu's place (at any text size), and whether the menu goes without its
-/// words (larger text).
+/// lines takes the menu's place (at any text size), and whether the menu goes without who you
+/// are and its words (larger text).
 fn fit(room: f32, scale: f32, lines: usize) -> (bool, bool) {
     let need = ROOM + MORE * lines.saturating_sub(1) as f32;
     (room < need, scale > 1. && room < WORDS)
@@ -785,7 +796,7 @@ pub(crate) fn screen(ctx: &Ctx) -> (f32, f32) {
         .map_or((1920., 1080.), |g| (px(g.width as f32), px(g.height as f32)))
 }
 
-fn menu<'a>(s: &'a Session, short: bool) -> Element<'a, Message> {
+fn menu<'a>(s: &'a Session, ctx: &'a Ctx, short: bool) -> Element<'a, Message> {
     let mut rows = Column::new().width(Length::Fill);
     for (i, it) in ITEMS.iter().enumerate() {
         if it.rule {
@@ -801,17 +812,13 @@ fn menu<'a>(s: &'a Session, short: bool) -> Element<'a, Message> {
     }
     let mut frame = Frame::new().label("hecate: ~/session").width(560.).gap(10.);
     if !short {
+        let words = haiiro_iced::body(HUM).ink(Ink::Rose).wrap().width(Length::Fill);
         frame = frame
             .push(haiiro_iced::rich(
                 PromptLine::shell("~", "./session.sh").segments(),
             ))
             .push(Space::new().height(LINE))
-            .push(
-                haiiro_iced::body("The computer hums. It seems to be giving you a choice.")
-                    .ink(Ink::Rose)
-                    .wrap()
-                    .width(Length::Fill),
-            )
+            .push(s.me.beside(ctx, Role::Body, words))
             .push(Space::new().height(LINE));
     }
     frame
@@ -964,7 +971,7 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
             .into()
     } else if tight {
         haiiro_iced::scroll(
-            Pixelate::new(menu(s, short), s.open)
+            Pixelate::new(menu(s, ctx, short), s.open)
                 .reduced_motion(reduced)
                 .on_closed(Message::Closed),
         )
@@ -977,7 +984,7 @@ fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
         column![
             spacer,
             Space::new().height(30.),
-            Pixelate::new(menu(s, false), s.open)
+            Pixelate::new(menu(s, ctx, false), s.open)
                 .reduced_motion(reduced)
                 .on_closed(Message::Closed),
             Space::new().height(30.),
@@ -1124,6 +1131,20 @@ mod tests {
         assert!(!s.seen);
         let _ = s.update(tap(Key::Character("n".into())), &ctx);
         assert_eq!(s.pending, None, "no always works");
+    }
+
+    /// It is read again each time the menu opens; until then the last picture stays.
+    #[test]
+    fn says_whose_session_it_is() {
+        let mut s = Session::default();
+        let _ = s.update(Message::Me(me::Me::of("lamp")), &ctx());
+        let _ = s.set_open(true);
+        let mut config = Config::default();
+        config.profile.display_name = "Mina".into();
+        let named = Ctx::new(Arc::new(config));
+        assert_eq!(s.me.who(&named), "Mina@lamp");
+        assert_eq!(s.me.who(&ctx()), format!("{}@lamp", common::user()));
+        assert_eq!(me::Me::default().who(&named), "Mina", "a machine without a name");
     }
 
     #[test]

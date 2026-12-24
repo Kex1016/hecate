@@ -18,6 +18,7 @@ use haiiro_iced::iced::advanced::renderer::{self, Renderer as _};
 use haiiro_iced::iced::advanced::widget::{Tree, Widget, tree};
 use haiiro_iced::iced::advanced::{Clipboard, Layout, Shell};
 use haiiro_iced::iced::{Color, Element, Event, Length, Point, Rectangle, Size, keyboard, mouse, window};
+use haiiro_iced::swipe::{Swipe, Swiped};
 use haiiro_iced::tokens::{self, Ink, hex, palette};
 
 use super::editor::{Editor, Input, MarkKind, Mode, Row};
@@ -154,6 +155,7 @@ struct State {
     last_click: Option<Click>,
     modifiers: keyboard::Modifiers,
     last_drag: Option<(usize, usize)>,
+    swipe: Swipe,
 }
 
 impl<'a, M> Widget<M, haiiro_iced::iced::Theme, Renderer> for Scribe<'a, M> {
@@ -189,6 +191,24 @@ impl<'a, M> Widget<M, haiiro_iced::iced::Theme, Renderer> for Scribe<'a, M> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let b = layout.bounds();
+        if let Some(finger) = state.swipe.on(event, cursor.is_over(b), Size::new(CELL, ROW)) {
+            match finger {
+                Swiped::Tap { at, count } => {
+                    if let Some((line, ch)) = self.hit(b, at) {
+                        shell.publish((self.on_input)(Input::Click {
+                            line,
+                            ch,
+                            count,
+                            extend: state.modifiers.shift(),
+                        }));
+                    }
+                }
+                Swiped::By { rows, cols } => shell.publish((self.on_input)(Input::Scroll { rows, cols })),
+                Swiped::Held => {}
+            }
+            shell.capture_event();
+            return;
+        }
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {

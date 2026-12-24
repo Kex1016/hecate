@@ -17,7 +17,8 @@ use crate::config::{BorderOverride, Color, DecorationMode};
 
 static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Maximized {
     #[default]
     No,

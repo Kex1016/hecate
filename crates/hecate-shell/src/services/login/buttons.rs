@@ -323,22 +323,41 @@ async fn hold(
 
 /// Runs while the idle service does.
 pub async fn run(config: watch::Receiver<Arc<Config>>) {
-    struct Gone;
-    impl Drop for Gone {
-        fn drop(&mut self) {
-            shared().news.send_replace(None);
-            shared().held.send_replace(Held::default());
-        }
-    }
-    let _gone = Gone;
     let mut backoff = Backoff::default();
     loop {
         backoff.started();
         if let Err(e) = serve(config.clone(), DEST, bound, shared()).await {
             tracing::debug!("login: buttons: {e}");
         }
-        shared().held.send_replace(Held::default());
         backoff.wait().await;
+    }
+}
+
+/// A watch's place in [`Shared`], left when the watch ends.
+struct Place {
+    shared: &'static Shared,
+    news: mpsc::UnboundedSender<News>,
+}
+
+impl Place {
+    fn take(shared: &'static Shared, news: mpsc::UnboundedSender<News>) -> Self {
+        shared.news.send_replace(Some(news.clone()));
+        Self { shared, news }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.shared.news.send_if_modified(|news| {
+            // an aborted watch ends a moment later, and the next one may have the place by then
+            let mine = news.as_ref().is_some_and(|n| n.same_channel(&self.news));
+            if mine {
+                // in here, so that a next one can't come between
+                self.shared.held.send_replace(Held::default());
+                *news = None;
+            }
+            mine
+        });
     }
 }
 
@@ -351,7 +370,7 @@ async fn serve(
 ) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let (tx, mut events) = mpsc::unbounded_channel();
-    shared.news.send_replace(Some(tx));
+    let _place = Place::take(shared, tx);
     let mut owner = dbus::owner_changes(&conn, logind).await?;
     let mut sleeps = dbus::signals(&conn, PATH, MANAGER, "PrepareForSleep").await?;
     let upower = Handle::<UPower>::get();

@@ -53,6 +53,7 @@ client really sees, so adding or dropping a global means editing them.
 | ext-data-control-v1 | `ext_data_control_manager_v1` | no | smithay | clipboard managers |
 | xdg-foreign-v2 | `zxdg_exporter_v2`, `zxdg_importer_v2` | yes | smithay | portal dialogs on the app's window |
 | xdg-toplevel-icon-v1 | `xdg_toplevel_icon_manager_v1` | yes | smithay | the window's icon in Alt+Tab |
+| xdg-session-management-v1 | `xdg_session_manager_v1` | yes | own | an app's windows come back where they were |
 | xdg-toplevel-tag-v1 | `xdg_toplevel_tag_manager_v1` | yes | smithay | `tag` in window rules |
 | xdg-dialog-v1 | `xdg_wm_dialog_v1` | yes | smithay | modal dialogs |
 | xdg-system-bell-v1 | `xdg_system_bell_v1` | yes | smithay | the bell marks the window urgent |

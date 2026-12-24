@@ -7,7 +7,10 @@
 //! The rules, from `LockContext.qml`:
 //! - Enter starts a conversation with what was typed; the first secret prompt is answered with
 //!   it at once. A later prompt (a one-time code, a new password) waits for a new answer.
-//! - While a conversation runs, typing and Enter do nothing.
+//! - An expired password makes such prompts too ([`Ask`]): the old password, a new one, the new one
+//!   again. Esc at any of them ends the conversation, and nothing was changed.
+//! - While a conversation runs, typing and Enter do nothing, but for the new password's second line:
+//!   it is on screen with the first, so what is typed while that one is checked is kept for it.
 //! - A failure clears the field and says so until the next keystroke.
 //! - Ten seconds after the last keystroke the field and the armed power action clear.
 //! - Only the authenticator's success for the conversation in flight unlocks. Nothing else in
@@ -72,6 +75,46 @@ pub enum Phase {
     Asked { text: String, secret: bool },
 }
 
+/// What a question that is not the first password is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ask {
+    /// The password that expired, again.
+    Old,
+    New,
+    /// The new one a second time.
+    Again,
+    /// Anything else: a one-time code.
+    Other,
+}
+
+impl Ask {
+    /// From PAM's words, `pam_unix`'s and `pam_pwquality`'s among them ("New password: ",
+    /// "Retype new password: ", "Current password: ").
+    fn of(prompt: &str) -> Ask {
+        let prompt = prompt.to_lowercase();
+        // whose it is comes after "for", and any word can be a name
+        let what = prompt.split(" for ").next().unwrap_or_default();
+        let words: Vec<_> = what.split(|c: char| !c.is_alphanumeric() && c != '-').collect();
+        let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+        if !has(&["password"]) {
+            Ask::Other
+        } else if has(&["retype", "again", "repeat", "re-enter", "reenter", "confirm"]) {
+            Ask::Again
+        } else if has(&["current", "old"]) {
+            Ask::Old
+        } else if has(&["new"]) {
+            Ask::New
+        } else {
+            Ask::Other
+        }
+    }
+
+    /// Part of changing the password.
+    pub fn changes(self) -> bool {
+        self != Ask::Other
+    }
+}
+
 /// What to do after a step.
 #[derive(Debug)]
 pub enum Effect {
@@ -107,11 +150,20 @@ pub struct Auth {
     pub failure: Option<String>,
     /// The last info or error line of the conversation in flight.
     pub info: Option<String>,
+    /// That line is an error (PAM's error message).
+    pub info_is_error: bool,
+    /// What the conversation asked last beyond the first password; it stays while the answer is
+    /// checked.
+    pub ask: Option<Ask>,
+    /// The login that just passed changed the password on the way.
+    pub renewed: bool,
     /// Failed attempts since the lock came up.
     pub failures: u32,
     serial: u64,
     /// What Enter sent, until the first secret prompt takes it.
     pending: Option<Secret>,
+    /// Enter was pressed on the new password's second line before it was asked for.
+    sent_ahead: bool,
     /// The answer that went out, until the outcome; kept only with [`Auth::keep_password`].
     held: Option<Secret>,
     /// Hand the password over on success (`lock.security.unlockKeyring`).
@@ -128,9 +180,13 @@ impl Default for Auth {
             failed: false,
             failure: None,
             info: None,
+            info_is_error: false,
+            ask: None,
+            renewed: false,
             failures: 0,
             serial: 0,
             pending: None,
+            sent_ahead: false,
             held: None,
             keep_password: false,
         }
@@ -143,9 +199,29 @@ impl Auth {
         self.serial
     }
 
-    /// Typing goes nowhere while the authenticator works.
+    /// Typing goes nowhere while the authenticator works, but for [`Auth::goes_on`].
     pub fn busy(&self) -> bool {
         self.phase == Phase::Checking
+    }
+
+    /// The new password is on its way and its second line, on screen with the first, will be
+    /// asked for next: what is typed meanwhile is that line's.
+    fn goes_on(&self) -> bool {
+        self.busy() && self.ask == Some(Ask::New)
+    }
+
+    /// What is typed belongs to the second line, though it hasn't been asked for.
+    pub fn ahead(&self) -> bool {
+        self.goes_on() && !self.typed.is_empty()
+    }
+
+    fn takes_keys(&self) -> bool {
+        !self.busy() || self.goes_on() && !self.sent_ahead
+    }
+
+    fn forget_typed(&mut self) {
+        self.typed.clear();
+        self.sent_ahead = false;
     }
 
     /// The prompt the field shows: the authenticator's question when it asked one, else
@@ -158,7 +234,7 @@ impl Auth {
     }
 
     pub fn type_text(&mut self, text: &str) {
-        if self.busy() || text.chars().any(char::is_control) {
+        if !self.takes_keys() || text.chars().any(char::is_control) {
             return;
         }
         if self.typed.push_str(text) {
@@ -167,22 +243,22 @@ impl Auth {
     }
 
     pub fn backspace(&mut self) {
-        if !self.busy() {
+        if self.takes_keys() {
             self.typed.pop();
         }
     }
 
     /// Esc: clear the field (`LockSurface`'s Esc).
     pub fn clear(&mut self) {
-        if !self.busy() {
-            self.typed.clear();
+        if !self.busy() || self.goes_on() {
+            self.forget_typed();
         }
     }
 
     /// The ten-second timer: forget what was typed and the armed action.
     pub fn expire(&mut self) {
-        if !self.busy() {
-            self.typed.clear();
+        if !self.busy() || self.goes_on() {
+            self.forget_typed();
             self.target = Target::Unlock;
         }
     }
@@ -199,19 +275,29 @@ impl Auth {
     /// Enter. `ctrl`: keep the screen awake after unlocking.
     pub fn submit(&mut self, ctrl: bool) -> Effect {
         match &self.phase {
-            Phase::Checking => Effect::None,
+            Phase::Checking => {
+                self.sent_ahead |= self.ahead();
+                Effect::None
+            }
             Phase::Idle => {
                 self.serial += 1;
                 self.keep_awake = ctrl;
                 self.failed = false;
                 self.failure = None;
                 self.info = None;
+                self.info_is_error = false;
+                self.renewed = false;
                 self.pending = Some(self.typed.take());
                 self.phase = Phase::Checking;
                 Effect::Start(self.serial)
             }
             Phase::Asked { .. } => {
                 self.phase = Phase::Checking;
+                if self.info_is_error {
+                    // answered: it was about the last answer
+                    self.info = None;
+                    self.info_is_error = false;
+                }
                 let typed = self.typed.take();
                 self.answer(typed)
             }
@@ -241,24 +327,43 @@ impl Auth {
                 // A visible prompt first (a user name, a code): ask, keep nothing typed.
                 Some(mut typed) => {
                     typed.clear();
+                    self.ask = Some(Ask::of(&text));
                     self.phase = Phase::Asked { text, secret };
                     Effect::None
                 }
                 None => {
-                    self.typed.clear();
+                    let ask = Ask::of(&text);
+                    let ahead = self.ahead() && ask == Ask::Again && secret;
+                    let sent = std::mem::take(&mut self.sent_ahead);
+                    if !ahead {
+                        self.typed.clear();
+                    }
+                    self.ask = Some(ask);
                     self.phase = Phase::Asked { text, secret };
-                    Effect::None
+                    if ahead && sent {
+                        self.submit(false)
+                    } else {
+                        Effect::None
+                    }
                 }
             },
-            Event::Info(text) | Event::Error(text) => {
+            Event::Info(text) => {
                 self.info = Some(text);
+                self.info_is_error = false;
+                Effect::None
+            }
+            Event::Error(text) => {
+                self.info = Some(text);
+                self.info_is_error = true;
                 Effect::None
             }
             Event::Done(Outcome::Success) => {
                 let password = self.held.take();
                 let target = self.target;
                 let keep_awake = self.keep_awake;
+                let renewed = self.ask.is_some_and(Ask::changes);
                 self.reset();
+                self.renewed = renewed;
                 Effect::Unlocked {
                     target,
                     keep_awake,
@@ -287,10 +392,13 @@ impl Auth {
     /// Back to an empty field with no conversation; the failure note stays.
     pub fn reset(&mut self) {
         self.phase = Phase::Idle;
-        self.typed.clear();
+        self.forget_typed();
         self.pending = None;
         self.held = None;
         self.info = None;
+        self.info_is_error = false;
+        self.ask = None;
+        self.renewed = false;
         self.keep_awake = false;
         self.target = Target::Unlock;
         // A late event of the old conversation must not count.

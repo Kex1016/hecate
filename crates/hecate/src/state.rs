@@ -256,9 +256,8 @@ pub struct Hecate {
     pub window_layouts: crate::input::keyboard::WindowLayouts,
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
-    /// The calls to the empty slots, for the tests of when they come.
-    #[cfg(test)]
-    pub slot_calls: std::cell::RefCell<Vec<String>>,
+    pub window_memory: crate::wm::placement::WindowMemory,
+    pub window_menu: crate::input::menu::WindowMenu,
     pub zoom: crate::render::zoom::Zoom,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -346,6 +345,7 @@ impl State {
         self.refresh_overview();
         self.refresh_alt_tab();
         self.refresh_snap_layouts();
+        self.refresh_window_menu();
         self.update_keyboard_focus_if_needed();
         self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
@@ -578,6 +578,7 @@ impl Hecate {
                 |_, _, state| {
                     state.hecate.send_fallback_frame_callbacks();
                     state.sync_fallback();
+                    state.note_windows();
                     smithay::reexports::calloop::timer::TimeoutAction::ToDuration(Duration::from_secs(1))
                 },
             )
@@ -712,10 +713,10 @@ impl Hecate {
             carets: Default::default(),
             idle_pointer: Default::default(),
             window_layouts: Default::default(),
-            #[cfg(test)]
-            slot_calls: Default::default(),
+            window_memory: Default::default(),
             corners: Default::default(),
             snap_layouts: Default::default(),
+            window_menu: Default::default(),
             zoom,
             pending_mod_tap: None,
             reload_pending: false,
@@ -926,6 +927,7 @@ pub fn advertised_globals() -> Vec<String> {
         "wl_output",
         "wl_data_device_manager",
         "xdg_wm_base",
+        "xdg_session_manager_v1",
         "zxdg_output_manager_v1",
         "zxdg_decoration_manager_v1",
         "org_kde_kwin_server_decoration_manager",

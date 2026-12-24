@@ -74,15 +74,13 @@ pub const PANELS: &[PanelName] = &[
         "the pad's on-screen keyboard for other programs (View+Menu+X)",
     ),
     p("keys", "the keybind cheat sheet (Mod+F1)"),
-    p("windowList", "the windows in the bar (not built yet)"),
-    p("windowMenu", "a window's menu (not built yet)"),
     p("privacy", "who uses the microphone and the camera, a service"),
-    p("schedule", "reminders and alarms, a service (not built yet)"),
     p(
-        "health",
-        "disk, drive, crash and sign-in notices, a service (not built yet)",
+        "schedule",
+        "calendar reminders and alarms: the scheduler and the ringing window",
     ),
-    p("sunset", "night light by sunset, a service (not built yet)"),
+    p("health", "disk, drive, crash and sign-in notices, a service"),
+    p("sunset", "night light by sunset, a service"),
 ];
 
 /// Parts with no place in a normal run, or no surface.
@@ -104,6 +102,10 @@ pub const OTHER: &[PanelName] = &[
     p(
         "apple",
         "the `airpods`, `icloudDrive` and `cider` IPC targets, a service",
+    ),
+    p(
+        "reopen",
+        "opens the apps of the last session again, at start, a service",
     ),
     p(
         "greeterSync",

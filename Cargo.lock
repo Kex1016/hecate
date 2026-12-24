@@ -3910,6 +3910,7 @@ dependencies = [
 name = "hecate-scry"
 version = "1.0.0"
 dependencies = [
+ "cosmic-text",
  "haiiro-iced",
  "hecate-keys",
  "hecate-mpv",
@@ -3919,10 +3920,12 @@ dependencies = [
  "libc",
  "lofty",
  "serde",
+ "serde_json",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "ttf-parser",
  "zbus",
 ]
 

@@ -131,6 +131,7 @@ steal = "smart"                # "never" | "smart" (needs xdg-activation token) 
 
 [placement]
 policy = "center"              # "center" | "cursor" | "cascade" | "automatic"
+remember = true                # an app's window opens where it was last time; see "Window places"
 
 [sizing]
 width_presets = [0.3333, 0.5, 0.6667]
@@ -270,6 +271,22 @@ match = { app_id = "kitty" }
 border = { radius = { top_left = 15, top_right = 15, bottom_right = 4, bottom_left = 4 } }
 ```
 
+## Window places
+
+An app's window opens where it was last time and at the size it had, on the output in use. What
+counts is where you left it: a window you never moved or resized opens by `policy`, like one that
+hecate hasn't seen. An app's second window opens there too, one step (`cascade_offset`) aside; if
+its title when it opened was another one, it has a place of its own. Dialogs open over their
+window. On a smaller screen a window keeps its spot, and shrinks if it must. Window rules win.
+
+`remember = false` opens every window by `policy`. Apps that ask for their windows back by name
+(xdg-session-management) still get them.
+
+This is kept in `$XDG_STATE_HOME/hecate/windows.json`, readable by you alone, with the windows that
+were open last (Settings › startup can open those apps again at login). Window titles are not in
+it, only a hash that tells an app's windows apart. Delete the file while logged out to forget it
+all.
+
 ## Snap layouts
 
 Drag a window to the top edge and the picker comes out under the bar: each
@@ -280,12 +297,23 @@ corners that quarter (`snapping.edges`). `Mod+S` (`snap_picker`) brings the
 same picker out for the focused window, with keys
 ([keybinds.md](keybinds.md#snap-picker)). On a screen 21:9 or wider the
 layouts are cut for its shape. Other windows stay as they are; dragging a
-snapped window off gives it back the size it had.
+snapped window off gives it back the size it had. The picker is as large as the
+shell's text size says; where that leaves no room for every layout's name or
+key hint, it shows the picked layout's name and the hints that fit.
 
 Drag an edge that snapped windows share and all of them follow
 (`snapping.resize_together`). It stops where one of them would get smaller
 than its app allows. `general.gaps` is the space between snapped windows, and
 to the screen's edges and the bar.
+
+## Window menu
+
+A right click on a window's frame, or `Alt+Space` (`window_menu`), lists what
+can be done with it: maximise, fullscreen, the snap layouts, moving it to
+another workspace or screen, on top, on every workspace, close. Its keys are in
+[keybinds.md](keybinds.md#window-menu). A `mouse_binds` entry for the right
+button on the frame wins over the menu. It is as large as the shell's text size
+says.
 
 ## Gestures and hot corners
 
@@ -437,7 +465,8 @@ binds) open a switcher drawn by the compositor on the focused output: a
 output, minimized ones too, most recently used first, each with a live
 preview. The first `alt_tab_next` selects the window used before the
 focused one, `alt_tab_prev` the least recently used one; pressing either
-again moves on, and so do `Tab`, `Shift+Tab` and the arrow keys.
+again moves on, and so do `Tab`, `Shift+Tab` and the arrow keys. The switcher
+is as large as the shell's text size says.
 
 - Releasing the modifiers held when it opened switches to the selected
   window (it is shown, unminimized and raised, its workspace too); so do

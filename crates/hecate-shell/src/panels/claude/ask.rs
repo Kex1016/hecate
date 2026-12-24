@@ -620,7 +620,7 @@ impl ClaudeAsk {
                         let code = container(code_block(lines)).width(Length::Fill);
                         let el: Element<'a, Message> = match c.command {
                             // a click chooses the command the gold button runs
-                            Some(i) => mouse_area(code).on_press(Message::Choose(i)).into(),
+                            Some(i) => haiiro_iced::card(i, code).on_press(Message::Choose(i)).into(),
                             None => code.into(),
                         };
                         col = col.push(block_row.push(el));

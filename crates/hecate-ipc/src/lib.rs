@@ -120,6 +120,11 @@ pub enum Request {
     /// Remote control for the RemoteDesktop and InputCapture portals (Crossroads): see
     /// [`Remote`].
     Remote(Remote),
+    /// The windows that were open when the last session ended, for the shell to open their apps
+    /// again (`Payload::LastSession`). hecate then puts those windows back where they were, for
+    /// two minutes from its start. It answers once, and only within that time: later, or when
+    /// the last session didn't live through it, the list is empty.
+    LastSession,
 }
 
 /// A request about remote control: someone else's keyboard and pointer driving this desktop
@@ -458,7 +463,15 @@ pub enum Payload {
     Frames(Vec<FrameStats>),
     CaptureSessions(Vec<CaptureSession>),
     BindLayers(BindLayers),
-    Chord { chord: Chord },
+    Chord {
+        chord: Chord,
+    },
+    LastSession {
+        last_session: Vec<LastWindow>,
+        /// The commands of `autostart` in hecate's config, which start these apps anyway.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        autostart: Vec<Vec<String>>,
+    },
     ShortcutResults(Vec<ShortcutResult>),
     Shortcuts(Vec<ClientShortcut>),
     OutputProfiles(OutputProfilesStatus),
@@ -638,6 +651,9 @@ pub struct Window {
     /// has in `border.tint`, else `#rrggbb`. None when its border has its usual colours.
     #[serde(default)]
     pub border_tint: Option<String>,
+    /// Its window rule `skip_taskbar`: lists of windows leave it out.
+    #[serde(default)]
+    pub skip_taskbar: bool,
 }
 
 /// The `border_tint` action's argument: `{"border_tint": "gold"}`, or
@@ -832,6 +848,15 @@ pub struct ClientInfo {
     pub executable: Option<String>,
     pub sandboxed: bool,
     pub sandbox_engine: Option<String>,
+}
+
+/// A window that was open when the last session ended (`last_session`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastWindow {
+    pub app_id: String,
+    /// The Flatpak app it belonged to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_app_id: Option<String>,
 }
 
 /// A live screen or window capture (`capture_sessions`), for the bar's capture dot and Lens.
@@ -1053,6 +1078,11 @@ pub enum Event {
     /// session locked.
     LockChanged {
         locked: bool,
+    },
+    /// Caps Lock went on or off. Part of the full state a stream starts with. Only the state:
+    /// no key is reported.
+    CapsLockChanged {
+        on: bool,
     },
     /// The screen zoom or the modifiers sticky keys hold down changed. Part of the full state a
     /// stream starts with. While what is typed is private (the lock, a password prompt) no
@@ -1391,6 +1421,7 @@ mod tests {
             is_x11: false,
             focus_serial: 0,
             border_tint: Some("gold".into()),
+            skip_taskbar: false,
         })
         .unwrap();
         assert_eq!(v["border_tint"], "gold");

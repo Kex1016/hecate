@@ -3,10 +3,13 @@
 
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::desktop::Window;
+use smithay::utils::{Point, Rectangle};
 
 use super::client::ClientId;
 use super::fixture::Fixture;
+use crate::alttab::layout::Geometry;
 use crate::config::action::Action;
+use crate::render::look::{Look, SET};
 use crate::wm::WindowExt;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -559,4 +562,86 @@ fn changing_titles_do_not_pile_up_text_buffers() {
     }
     let after = f.hecate().hecate.alt_tab.cache.len();
     assert!(after <= before + 2, "{before} buffers became {after}");
+}
+
+/// Larger text makes the switcher larger. It stays on every screen, and a click finds the card it
+/// is on.
+#[test]
+fn it_follows_the_text_size() {
+    for (name, size) in [
+        ("wide", (1920, 1080)),
+        ("small", (1366, 768)),
+        ("tall", (1080, 1920)),
+        ("tiny", (800, 600)),
+    ] {
+        let mut f = Fixture::new();
+        f.add_output("headless-1", size);
+        f.manual_clock();
+        let id = f.add_client();
+        for app in ["a", "b", "c"] {
+            f.map_window(id, (300, 200), RED, Some(app));
+        }
+        let mut open = |scale: f64| {
+            SET.set(Look { scale, strong: false });
+            f.hecate().do_action(Action::AltTabNext, None);
+            let g = f.hecate().hecate.alt_tab.geometry.clone().unwrap();
+            f.hecate().do_action(Action::AltTabCancel, None);
+            g
+        };
+        let (usual, larger) = (open(1.), open(2.));
+        let screen = Rectangle::from_size(size.into());
+        assert!(screen.contains_rect(larger.panel), "{name}: {:?}", larger.panel);
+        assert!(
+            larger.cards.iter().all(|c| larger.panel.contains_rect(c.rect)),
+            "{name}"
+        );
+        assert!(larger.panel.contains_rect(larger.footer), "{name}");
+        let line = |g: &Geometry| g.cards[0].caption.size.h;
+        assert_eq!(line(&larger), 2 * line(&usual), "{name}");
+        if name == "wide" || name == "small" {
+            assert_eq!(larger.cards.len(), 3, "{name}: narrower cards rather than fewer");
+        }
+        f.hecate().do_action(Action::AltTabNext, None);
+        wait_shown(&mut f);
+        let card = f.hecate().hecate.alt_tab.geometry.as_ref().unwrap().cards[0];
+        let corner = card.rect.loc + card.rect.size - Point::from((3, 3));
+        let button = crate::config::keys::BTN_LEFT;
+        assert!(f.hecate().alt_tab_button(corner.to_f64(), button, true));
+        assert_eq!(
+            focused(&mut f),
+            "c",
+            "{name}: the first card is the window in front"
+        );
+        SET.set(Look::default());
+    }
+}
+
+/// Every pixel of the text becomes four at twice the size.
+#[test]
+fn its_text_is_drawn_larger() {
+    let toml = "[border.tint]\ngold = \"#ffee00\"\n[animations]\nenable = false\n";
+    let marks = |scale: f64| {
+        let mut f = Fixture::with_toml(toml);
+        if !f.enable_rendering() {
+            return None;
+        }
+        f.add_output("headless-1", (1920, 1080));
+        f.manual_clock();
+        let id = f.add_client();
+        f.map_window(id, (300, 200), RED, Some("a"));
+        SET.set(Look { scale, strong: false });
+        f.hecate().do_action(Action::AltTabNext, None);
+        SET.set(Look::default());
+        wait_shown(&mut f);
+        let frame = f.render("headless-1");
+        let c = f.hecate().hecate.alt_tab.geometry.as_ref().unwrap().cards[0].caption;
+        let gold = |x, y| frame.pixel(x, y)[..3] == [0xff, 0xee, 0];
+        let row = |y| (c.loc.x..c.loc.x + c.size.w).filter(|x| gold(*x, y)).count();
+        Some((c.loc.y..c.loc.y + c.size.h).map(row).sum::<usize>())
+    };
+    let (Some(usual), Some(larger)) = (marks(1.), marks(2.)) else {
+        return;
+    };
+    assert!(usual > 0);
+    assert_eq!(larger, 4 * usual);
 }

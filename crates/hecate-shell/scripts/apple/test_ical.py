@@ -52,6 +52,48 @@ class Recurrence(unittest.TestCase):
         self.assertEqual(starts("UID:a\nDTSTART;VALUE=DATE:20201126\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH"), ["2026-11-26T00:00:00"])
 
 
+class Alarms(unittest.TestCase):
+    def alarms(self, event: str, *valarms: str) -> list:
+        body = event + "".join(f"\nBEGIN:VALARM\n{a}\nEND:VALARM" for a in valarms)
+        text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" + body.replace("\n", "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        return [e["alarms"] for e in ical.events_from_ics(text, *WIN)]
+
+    TIMED = "UID:a\nDTSTART:20261124T100000Z\nDTEND:20261124T110000Z"
+
+    def test_relative_to_start_and_end(self):
+        self.assertEqual(self.alarms(self.TIMED, "ACTION:DISPLAY\nTRIGGER:-PT15M", "ACTION:AUDIO\nTRIGGER:-P1D",
+                                     "ACTION:DISPLAY\nTRIGGER;RELATED=END:-PT5M", "ACTION:DISPLAY\nTRIGGER:PT0S"),
+                         [[-55, 0, 15, 1440]])
+
+    def test_a_fixed_time_counts_once(self):
+        fixed = "ACTION:DISPLAY\nTRIGGER;VALUE=DATE-TIME:20261124T093000Z"
+        self.assertEqual(self.alarms(self.TIMED, fixed), [[30]])
+        self.assertEqual(self.alarms(self.TIMED + "\nRRULE:FREQ=DAILY;COUNT=2", fixed), [[], []])
+
+    def test_apples_none_and_email_alarms_are_left_out(self):
+        self.assertEqual(self.alarms(self.TIMED, "ACTION:NONE\nTRIGGER;VALUE=DATE-TIME:19760401T005545Z",
+                                     "ACTION:EMAIL\nTRIGGER:-PT10M", "ACTION:DISPLAY\nTRIGGER:garbage"), [[]])
+
+    def test_every_instance_of_a_series_has_them(self):
+        self.assertEqual(self.alarms(self.TIMED + "\nRRULE:FREQ=WEEKLY;COUNT=3", "ACTION:DISPLAY\nTRIGGER:-PT10M"),
+                         [[10], [10], [10]])
+
+    def test_all_day_alarm_is_counted_from_midnight(self):
+        self.assertEqual(self.alarms("UID:a\nDTSTART;VALUE=DATE:20261124", "ACTION:DISPLAY\nTRIGGER:-PT15H"), [[900]])
+
+    def test_an_alarm_that_cannot_be_read_fails_alone(self):
+        absurd = ["TRIGGER:-P9999999999999D", "TRIGGER:-P999999999D", f"TRIGGER:-PT{'9' * 5000}M",
+                  "TRIGGER;VALUE=DATE-TIME:99999999T999999Z"]
+        for trigger in absurd:
+            with self.subTest(trigger=trigger[:40]):
+                self.assertEqual(self.alarms(self.TIMED, f"ACTION:DISPLAY\n{trigger}", "ACTION:DISPLAY\nTRIGGER:-PT5M"),
+                                 [[5]])
+
+    def test_no_more_than_a_handful(self):
+        many = [f"ACTION:DISPLAY\nTRIGGER:-PT{n}M" for n in range(1, 20)]
+        self.assertEqual(len(self.alarms(self.TIMED, *many)[0]), ical.MAX_ALARMS)
+
+
 class Text(unittest.TestCase):
     def test_new_event_round_trip(self):
         uid, text = ical.new_event("lunch, with Anna; " + "x" * 80, dt.datetime(2026, 11, 24, 11, tzinfo=Z),

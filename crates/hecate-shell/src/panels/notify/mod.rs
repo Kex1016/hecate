@@ -27,7 +27,7 @@ use std::time::Duration;
 use haiiro_iced::slider::{Job, progress};
 use haiiro_iced::{Ink, Role};
 use haiiro_iced::{InkButton, Pixelate, TextInput, Toast, Urgency, caption, text};
-use iced::widget::{Column, Space, column, container, image, keyed, mouse_area, row};
+use iced::widget::{Column, Space, column, container, image, mouse_area, row};
 use iced::{Element, Length, Subscription, Task};
 
 use crate::core::panel::{Ctx, Event, Panel};
@@ -38,6 +38,7 @@ use crate::panels::pad as pp;
 use crate::services::casts::{self, Casts};
 use crate::services::notifications::{self, Notification};
 use crate::services::recorder::{self, Recorder};
+use crate::services::schedule::face;
 use crate::services::{self, Handle};
 use haiiro_iced::pad as kit;
 use std::time::Instant;
@@ -63,6 +64,8 @@ const LASTS: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub enum Message {
     Notes(Arc<notifications::State>),
+    /// A ringing alarm's window came or went: the toasts move.
+    AlarmRoom,
     Tick,
     Image(String, Option<image::Handle>),
     /// Left click on the card.
@@ -226,13 +229,18 @@ pub fn wanted(notes: &notifications::State, answering: Option<u32>) -> Vec<&Noti
     list
 }
 
-/// What is above the toasts in their corner, in pixels.
-fn above() -> i32 {
-    0
+/// What is above the toasts in their corner, in pixels: a ringing alarm's window, which is
+/// always at the top right.
+fn above(corner: &str, ringing: u32) -> i32 {
+    if corner.starts_with("bottom") || corner.ends_with("left") {
+        0
+    } else {
+        ringing as i32
+    }
 }
 
 /// The corner's anchor and margins for a stack at `corner`, under a bar of `bar` pixels.
-fn place(corner: &str, bar: i32) -> (Anchor, Margin) {
+fn place(corner: &str, bar: i32, ringing: u32) -> (Anchor, Margin) {
     let pad = PAD as i32;
     let (bottom, left) = (corner.starts_with("bottom"), corner.ends_with("left"));
     let mut margin = Margin {
@@ -245,7 +253,7 @@ fn place(corner: &str, bar: i32) -> (Anchor, Margin) {
         margin.bottom = 24 - pad;
         Anchor::Bottom
     } else {
-        margin.top = bar + 32 + above() - pad;
+        margin.top = bar + 32 + above(corner, ringing) - pad;
         Anchor::Top
     };
     let side = if left {
@@ -586,10 +594,9 @@ impl Notify {
         if critical || permission {
             t = t.action(InkButton::new("dismiss").muted().on_press(Message::Discard(n.id)));
         }
-        mouse_area(t)
+        mouse_area(haiiro_iced::card(n.id, t).on_press(Message::Click(n.id)))
             .on_enter(Message::Hover(n.id, true))
             .on_exit(Message::Hover(n.id, false))
-            .on_press(Message::Click(n.id))
             .on_right_press(Message::Discard(n.id))
             .into()
     }
@@ -704,9 +711,7 @@ async fn load_art(path: String) -> Option<image::Handle> {
     services::hub::runtime()
         .spawn_blocking(move || {
             let img = ::image::open(&path).ok()?;
-            let img = img
-                .resize_to_fill(48, 48, ::image::imageops::FilterType::Nearest)
-                .to_rgba8();
+            let img = services::images::fill(&img, 48, 48, ::image::imageops::FilterType::Nearest).to_rgba8();
             Some(image::Handle::from_rgba(
                 img.width(),
                 img.height(),
@@ -748,7 +753,11 @@ impl Panel for Notify {
         if self.entries.is_empty() {
             return out;
         }
-        let (anchor, margin) = place(&ctx.config.notifications.corner, pp::bar_height(ctx) as i32);
+        let (anchor, margin) = place(
+            &ctx.config.notifications.corner,
+            pp::bar_height(ctx) as i32,
+            face::ringing_height(),
+        );
         let keyboard = if self.reply.is_some() && !ctx.locking {
             KeyboardInteractivity::Exclusive
         } else {
@@ -777,18 +786,13 @@ impl Panel for Notify {
         }
         let reduced = ctx.config.motion.reduced;
         // by id: a toast keeps its field and its frames when another comes in over it
-        let mut stack = keyed::Column::new()
-            .spacing(haiiro_iced::tokens::TOAST_GAP)
-            .padding(iced::Padding::ZERO.top(4));
-        for (i, e) in self.entries.iter().enumerate() {
-            stack = stack.push(
-                e.n.id,
-                Pixelate::new(self.toast(e), e.shown)
-                    .index(i)
-                    .reduced_motion(reduced)
-                    .on_closed(Message::Closed(e.n.id)),
-            );
-        }
+        let stack = haiiro_iced::toast_stack(self.entries.iter().enumerate().map(|(i, e)| {
+            let toast = Pixelate::new(self.toast(e), e.shown)
+                .index(i)
+                .reduced_motion(reduced)
+                .on_closed(Message::Closed(e.n.id));
+            (e.n.id, toast.into())
+        }));
         let mut col = Column::new().push(stack).width(WIDTH);
         if self.more > 0 {
             col = col.push(Space::new().height(6)).push(
@@ -880,6 +884,7 @@ impl Panel for Notify {
                 return self.look(ctx);
             }
             Message::CaptureLasted => return self.look(ctx),
+            Message::AlarmRoom => {}
             Message::OpenList(open) => return self.set_list(open, ctx),
             Message::CloseList => return self.set_list(false, ctx),
             Message::ListClosed => {
@@ -999,6 +1004,7 @@ impl Panel for Notify {
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
         let mut subs = vec![
             services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
+            face::watch().map(|_| Message::AlarmRoom),
             Subscription::batch([
                 pp::watch(ctx).map(Message::Gamepad),
                 pp::input(ctx, self.list_open).map(Message::Pad),

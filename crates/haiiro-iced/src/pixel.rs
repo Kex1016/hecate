@@ -8,6 +8,7 @@ use iced::{Color, Element, Length, Point, Rectangle, Size};
 use crate::deco::deco;
 use crate::dither;
 use crate::draw::{self, Renderer};
+use crate::press::Message;
 use crate::press::{Ring, press};
 use crate::text::{free, text};
 use crate::tokens::{Ink, PIXEL_CELL, PIXEL_GAP, Role, SHADOW_FREE};
@@ -666,7 +667,7 @@ pub fn block_cursor<'a, M: 'a>() -> Element<'a, M> {
 
 /// PixelCheck: the vim todo's 12px square, a pine dot ringed in base when checked; a click,
 /// Enter or Space sends `on_toggle`.
-pub fn pixel_check<'a, M: Clone + 'a>(checked: bool, on_toggle: M) -> Element<'a, M> {
+pub fn pixel_check<'a, M: Message + 'a>(checked: bool, on_toggle: M) -> Element<'a, M> {
     press(Space::new().width(12).height(12))
         .on_press(on_toggle)
         .ring(Ring::Outside)
@@ -683,7 +684,7 @@ pub fn pixel_check<'a, M: Clone + 'a>(checked: bool, on_toggle: M) -> Element<'a
 }
 
 /// A todo line: the check, the words (subtle when done), 10px apart.
-pub fn todo<'a, M: Clone + 'a>(words: impl Into<String>, done: bool, on_toggle: M) -> Element<'a, M> {
+pub fn todo<'a, M: Message + 'a>(words: impl Into<String>, done: bool, on_toggle: M) -> Element<'a, M> {
     row![
         pixel_check(done, on_toggle),
         text(Role::Body, words).ink(if done { Ink::Subtle } else { Ink::Text }),

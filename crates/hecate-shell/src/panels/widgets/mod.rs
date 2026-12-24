@@ -114,8 +114,9 @@ pub enum Message {
     Wallpaper(String, (u32, u32), Option<Handle>),
     Dithered(String, (u32, u32), Result<String, String>),
     // widgets
-    TodoToggle(usize),
-    TodoDelete(usize),
+    /// The line `.0`, whose words are `.1`: the file may have changed.
+    TodoToggle(usize, String),
+    TodoDelete(usize, String),
     TodoInput(String),
     TodoSubmit,
     PomodoroToggle,
@@ -463,7 +464,13 @@ impl Widgets {
             let exact = dither && source != path;
             let output = name.clone();
             tasks.push(Task::perform(
-                art::load(source, size.0, size.1, exact),
+                async move {
+                    if exact {
+                        art::load(source, size.0, size.1, true).await
+                    } else {
+                        art::picture(source, size.0, size.1).await
+                    }
+                },
                 move |h| Message::Wallpaper(output.clone(), size, h),
             ));
         }
@@ -815,6 +822,10 @@ impl Panel for Widgets {
                 }
                 Task::none()
             }
+            Message::Claude(claude::Msg::Write(which)) => {
+                let task = self.written_from(which);
+                self.update(Message::Claude(task), ctx)
+            }
             Message::Claude(m) => {
                 if matches!(m, claude::Msg::Prompt(_)) {
                     self.editing = Some(Field::Prompt);
@@ -885,15 +896,15 @@ impl Panel for Widgets {
                 self.dithered.insert((path, size), r);
                 self.sync_walls(ctx)
             }
-            Message::TodoToggle(i) => {
-                if let Some(t) = self.data.todo.get_mut(i) {
+            Message::TodoToggle(i, words) => {
+                if let Some(t) = self.data.todo.get_mut(i).filter(|t| t.content == words) {
                     t.done = !t.done;
                     self.write_todo();
                 }
                 Task::none()
             }
-            Message::TodoDelete(i) => {
-                if i < self.data.todo.len() {
+            Message::TodoDelete(i, words) => {
+                if self.data.todo.get(i).is_some_and(|t| t.content == words) {
                     self.data.todo.remove(i);
                     self.write_todo();
                 }
@@ -1193,6 +1204,37 @@ impl Widgets {
         )
     }
 
+    /// What the updates widget sends: the commits that wait.
+    pub fn notes_lines(&self) -> Vec<String> {
+        self.commits()
+            .iter()
+            .map(|c| format!("{} {}", c.sha.chars().take(7).collect::<String>(), c.subject))
+            .collect()
+    }
+
+    /// The commits the updates widget lists.
+    pub fn commits(&self) -> &[sources::Commit] {
+        match &self.data.updates {
+            Some(sources::Updates::CakeOs { commits, .. }) => &commits[..commits.len().min(30)],
+            _ => &[],
+        }
+    }
+
+    /// The notifications that came in while the screen was locked.
+    pub fn missed(&self) -> Vec<&crate::services::notifications::Notification> {
+        let all = self.data.notifications.as_ref();
+        self.claude.missed(all.map_or(&[], |n| n.list.as_slice()))
+    }
+
+    /// The task a button asks for, with what there is to send now.
+    fn written_from(&self, task: claude::Source) -> claude::Msg {
+        match task {
+            claude::Source::Brief => claude::Msg::Generate(self.brief_lines()),
+            claude::Source::Notes => claude::Msg::Notes(self.notes_lines().join("\n")),
+            claude::Source::Digest => claude::Msg::Digest(claude::digest_input(&self.missed())),
+        }
+    }
+
     /// A minute passed: write the brief again when it is due and nobody is away.
     fn claude_tick(&mut self, ctx: &Ctx) -> Task<Message> {
         let b = &self.claude.brief;
@@ -1291,3 +1333,6 @@ mod lock_tests {
         assert_eq!(shown, ["clock"]);
     }
 }
+
+#[cfg(test)]
+mod tests;

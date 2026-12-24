@@ -27,6 +27,8 @@ pub enum Context {
     /// A video or audio file.
     Media,
     Grid,
+    /// A font file.
+    Font,
 }
 
 /// The pad's state beyond the kit's: the right stick (pan) and when input last came.
@@ -140,6 +142,15 @@ pub fn command(ctx: Context, cmd: &Cmd) -> Vec<Command> {
         (Context::Picture, Cmd::Move(Dir::Up)) => vec![C::Rotate(-1)],
         (Context::Picture, Cmd::Move(Dir::Down)) => vec![C::Rotate(1)],
 
+        (Context::Font, Cmd::A) => vec![C::Glyphs],
+        (Context::Font, Cmd::Step(s)) => vec![C::Zoom(*s as i32)],
+        (Context::Font, Cmd::Move(d)) => vec![C::Arrow(match d {
+            Dir::Left => Arrow::By(-1),
+            Dir::Right => Arrow::By(1),
+            Dir::Up => Arrow::Up,
+            Dir::Down => Arrow::Down,
+        })],
+
         (Context::Media, Cmd::A) => vec![C::Pause],
         (Context::Media, Cmd::Step(s)) => vec![C::Seek {
             seconds: 10. * *s as f64,
@@ -173,6 +184,14 @@ pub fn actions(ctx: Context, a_word: &str) -> pad::Actions {
             .tabs("previous, next")
             .triggers("zoom")
             .a(a_word)
+            .x("about it")
+            .y("gallery")
+            .b("close"),
+        Context::Font => pad::Actions::new()
+            .tabs("previous, next")
+            .triggers("size")
+            .moves("previous, next, page")
+            .a("every glyph")
             .x("about it")
             .y("gallery")
             .b("close"),
@@ -212,6 +231,21 @@ mod tests {
         assert_eq!(command(Context::Picture, &Cmd::B), [Command::Quit]);
         assert_eq!(command(Context::Grid, &Cmd::B), [Command::Gallery]);
         assert_eq!(command(Context::Grid, &Cmd::A), [Command::Open]);
+    }
+
+    #[test]
+    fn a_font_is_sized_paged_and_shown_whole() {
+        assert_eq!(command(Context::Font, &Cmd::Step(1)), [Command::Zoom(1)]);
+        assert_eq!(command(Context::Font, &Cmd::A), [Command::Glyphs]);
+        assert_eq!(
+            command(Context::Font, &Cmd::Move(Dir::Down)),
+            [Command::Arrow(Arrow::Down)]
+        );
+        assert_eq!(
+            command(Context::Font, &Cmd::Move(Dir::Left)),
+            [Command::Arrow(Arrow::By(-1))]
+        );
+        assert_eq!(command(Context::Font, &Cmd::B), [Command::Quit]);
     }
 
     #[test]

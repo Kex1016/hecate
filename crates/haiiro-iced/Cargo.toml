@@ -8,6 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# `testing::Ui`: widgets driven without a window, for the apps' own tests.
+testing = []
+
 [dependencies]
 # Apps take iced from this crate (`haiiro_iced::iced`), so the version lives in one place.
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "crisp", "tokio", "advanced", "canvas", "image-without-codecs"] }

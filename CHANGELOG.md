@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Notices for a nearly full disk, a drive that reports a fault, a crashed program and a network
+  that wants a sign-in first (click the notice to open its page). Each can be switched off
+  (`health.disk`, `.drives`, `.crashes`, `.portal`; Settings › general).
+- The night light can go from sunset to sunrise where the weather city is (`sunset.follow`, off
+  by default; needs the weather on).
+- An app's window opens where it was last time, at the size it had. `placement.remember = false`
+  turns that off. Window rules win over it.
+- Apps that support xdg-session-management get their windows back where they were, after a crash
+  also on their workspace.
+- Settings › startup apps can open the last session's apps again at login. Off by default
+  (`startupApps.reopen`).
+- The session menu shows your picture and name.
+- The updater lists Flatpak apps and device firmware beside the system, each with its own update.
+  An app whose new version asks for more, or that another app has replaced, waits for its own yes,
+  and so does firmware, which can't be taken back. The question shows everything that is asked for,
+  and its yes wakes only once all of it has been on screen. It says when a firmware install can
+  lock an encrypted disk, and shows what a device asks you to do while it is written. The bar
+  counts all three.
+- Scry shows font files (ttf, otf and collections): sample sizes drawn by the file itself, every
+  glyph, your own line, three backgrounds and what the font covers. Satchel's preview shows them
+  too. Font files are read and drawn in a separate process with limited memory and time, so a
+  broken or hostile one can't take Scry or Satchel with it.
+- Login screen: a name that isn't on the list can be typed ("other…"), an expired password can be
+  changed, the screens turn off after a while, an accessibility list sits in the corner, and the
+  users have their pictures. Settings › login screen has the list of users and the time for the
+  screens.
+- Login and lock screen: a caps lock warning, the on-screen keyboard for a touchscreen or a pad,
+  and your picture and name. On small screens and with larger text the clock makes room for the
+  password.
+- IPC event `CapsLockChanged`.
 - Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
   each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
   location and the rest), with forget, which takes it out of the portal's permission store so the
@@ -18,6 +48,13 @@
   `.edges` and `.resize_together` turn each part off.
 - A window dropped at a screen's edge lands on the screen the pointer is on, not the one that
   holds most of the window.
+- Window menu: a right click on a window's frame, or `Alt+Space` (`window_menu`), lists what can be
+  done with the window and the key for each. Apps that ask for the menu get it too.
+- Alt+Tab, the snap picker and the window menu follow the shell's larger text and stronger contrast.
+- Window list in the bar (Settings › bar, off by default): an icon for each app with a line for each
+  window, pinned apps, unread counts, and a menu with the app's own actions.
+- The launcher runs an app's own actions (a new private window, say): `→` lists them under the app,
+  and typing an action's name finds it. Terminal apps keep arguments with spaces whole.
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.

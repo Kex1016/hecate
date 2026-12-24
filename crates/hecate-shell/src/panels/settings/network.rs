@@ -322,8 +322,9 @@ pub fn bars<'a, M: 'a>(strength: u8) -> Element<'a, M> {
         .into()
 }
 
-/// A list row: the rose `»` and the overlay band when selected, a click selects it.
-fn line<'a>(selected: bool, index: usize, cells: Row<'a, LeyMsg>) -> Element<'a, LeyMsg> {
+/// A list row: the rose `»` and the overlay band when selected, a click selects it. `id` is what the
+/// row stands for: the lists change while a finger is down.
+fn line<'a>(selected: bool, index: usize, id: &str, cells: Row<'a, LeyMsg>) -> Element<'a, LeyMsg> {
     let marker = text(Role::Body, if selected { "»" } else { "" })
         .ink(Ink::Rose)
         .width(CH * 2.);
@@ -335,7 +336,7 @@ fn line<'a>(selected: bool, index: usize, cells: Row<'a, LeyMsg>) -> Element<'a,
             draw::rect(rd, b, Ink::Overlay);
         }
     });
-    mouse_area(band).on_press(LeyMsg::Click(index)).into()
+    haiiro_iced::card(id, band).on_press(LeyMsg::Click(index)).into()
 }
 
 fn cell<'a>(e: impl Into<Element<'a, LeyMsg>>, w: f32) -> Element<'a, LeyMsg> {
@@ -1800,12 +1801,13 @@ impl Ley {
                     170.
                 ),
             ];
-            col = col.push(line(i == sel, i, cells));
+            col = col.push(line(i == sel, i, &ap.ssid, cells));
         }
         let hidden = n.access_points.len();
         col = col.push(line(
             sel == hidden,
             hidden,
+            "",
             row![
                 cell(bars(0), 32.),
                 container(text(Role::Body, "a hidden network…").ink(Ink::Subtle)).width(Length::Fill),
@@ -1833,19 +1835,22 @@ impl Ley {
             card(
                 text(Role::Body, "no cable").ink(Ink::Subtle).into(),
                 String::new(),
-                caption("Plug a cable in and the first profile that fits comes up by itself.").into(),
+                caption("Plug a cable in and the first profile that fits comes up by itself.")
+                    .wrap()
+                    .into(),
             )
         };
         col = col.push(status);
         col = col.push(heading("profiles", "n makes a new one"));
         let sel = self.row(LeyPage::Ethernet);
         for (i, p) in self.ethernets().into_iter().enumerate() {
-            col = col.push(line(i == sel, i, profile_cells(p)));
+            col = col.push(line(i == sel, i, &p.uuid, profile_cells(p)));
         }
         if self.ethernets().is_empty() {
             col = col.push(
                 caption("No wired profiles saved. NetworkManager makes one when a cable comes in.")
-                    .ink(Ink::InkMuted),
+                    .ink(Ink::InkMuted)
+                    .wrap(),
             );
         }
         col.into()
@@ -1859,7 +1864,7 @@ impl Ley {
         ));
         let sel = self.row(LeyPage::Saved);
         for (i, p) in self.saved().into_iter().enumerate() {
-            col = col.push(line(i == sel, i, profile_cells(p)));
+            col = col.push(line(i == sel, i, &p.uuid, profile_cells(p)));
         }
         col.into()
     }
@@ -1951,7 +1956,7 @@ impl Ley {
                         100.
                     ),
                 ];
-                lines = lines.push(line(index == sel, index, cells));
+                lines = lines.push(line(index == sel, index, &p.id, cells));
                 index += 1;
             }
             let state = match &t.backend {
@@ -2023,24 +2028,30 @@ impl Ley {
                 container(text(Role::Body, detail).ink(Ink::Subtle).truncate()).width(Length::FillPortion(4)),
                 onoff(p.active, '\n'),
             ];
-            lines = lines.push(line(index == sel, index, cells));
+            lines = lines.push(line(index == sel, index, &p.uuid, cells));
             index += 1;
         }
         if vpns.is_empty() {
             lines =
                 lines.push(caption("None yet: import a file or make a WireGuard tunnel.").ink(Ink::InkMuted));
         }
-        lines = lines.push(
-            row![
-                btn("import a .conf or .ovpn i".into(), Ink::Pine, 'i'),
-                btn("new wireguard tunnel a".into(), Ink::HighlightHigh, 'a'),
-                Space::new().width(Length::Fill),
-                caption("a new tunnel makes its keys here and shows the public one to copy")
-                    .ink(Ink::InkMuted),
-            ]
-            .spacing(8.)
-            .align_y(Alignment::Center),
-        );
+        let buttons = row![
+            btn("import a .conf or .ovpn i".into(), Ink::Pine, 'i'),
+            btn("new wireguard tunnel a".into(), Ink::HighlightHigh, 'a'),
+        ]
+        .spacing(8.);
+        let about =
+            caption("a new tunnel makes its keys here and shows the public one to copy").ink(Ink::InkMuted);
+        // larger text: the buttons wrap and the words go under them
+        lines = if haiiro_iced::access::scale() > 1. {
+            lines.push(column![buttons.wrap(), about.wrap()].spacing(8.))
+        } else {
+            lines.push(
+                row![buttons, Space::new().width(Length::Fill), about]
+                    .spacing(8.)
+                    .align_y(Alignment::Center),
+            )
+        };
         if !self.net.vpn_plugins.is_empty() {
             let names: Vec<String> = self.net.vpn_plugins.iter().map(|p| p.name.clone()).collect();
             lines = lines.push(caption(format!("plugins: {}", names.join(", "))).ink(Ink::InkMuted));
@@ -3014,7 +3025,13 @@ impl Editor {
         .spacing(8.)
         .align_y(Alignment::Center);
         column![
-            row![column_of(0, left, sign_in), column_of(1, right, "connection")].spacing(40.),
+            crate::panels::common::sides(
+                vec![
+                    (column_of(0, left, sign_in), 1),
+                    (column_of(1, right, "connection"), 1),
+                ],
+                40.,
+            ),
             container(foot).padding([16., 0.]),
         ]
         .into()
@@ -3071,7 +3088,9 @@ impl Editor {
             }
             draw::hline(rd, b.x, b.y, b.width, Ink::InkHairline);
         });
-        mouse_area(band).on_press(LeyMsg::EdFocus(c, i)).into()
+        haiiro_iced::card((c, i), band)
+            .on_press(LeyMsg::EdFocus(c, i))
+            .into()
     }
 }
 

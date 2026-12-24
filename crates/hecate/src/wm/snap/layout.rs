@@ -5,6 +5,7 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::alttab::layout::{FOOTER_H, FRAME, LINE_H};
 use crate::config::action::Edge;
+use crate::render::look::Look;
 
 /// A screen's whole width or height. Halves, thirds and quarters of it are whole numbers, and a
 /// pixel of any screen turned into a share of it and back is the same pixel.
@@ -222,18 +223,21 @@ pub struct Geometry {
 
 impl Geometry {
     /// The picker on a `screen` with this usable `area`, for a key press or for a drag. No
-    /// narrower than `footer_w`.
+    /// narrower than `footer_w`, if there is room.
     pub fn new(
         screen: Rectangle<i32, Logical>,
         area: Rectangle<i32, Logical>,
         key: bool,
         count: usize,
         footer_w: i32,
+        look: Look,
     ) -> Geometry {
+        let px = |length| look.px(length);
+        let (pad, tile_gap, row_gap, line_h) = (px(PAD), px(TILE_GAP), px(ROW_GAP), px(LINE_H));
         let n = count.max(1) as i32;
-        let chrome = 2 * (FRAME + PAD + OUTLINE) + (n - 1) * TILE_GAP;
+        let chrome = 2 * (FRAME + pad + OUTLINE) + (n - 1) * tile_gap;
         // The tiles have the screen's shape: this long, or as long as fits.
-        let long = if key { 192 } else { 120 };
+        let long = px(if key { 192 } else { 120 });
         let long = long.min((area.size.w - chrome) / n).max(16);
         let (w, h) = (screen.size.w.max(1), screen.size.h.max(1));
         let tile = if w >= h {
@@ -241,41 +245,42 @@ impl Geometry {
         } else {
             Size::from((long * w / h, long))
         };
-        let row_w = n * tile.w + (n - 1) * TILE_GAP;
-        let panel_w = (row_w + 2 * OUTLINE).max(footer_w) + 2 * (FRAME + PAD);
+        let row_w = n * tile.w + (n - 1) * tile_gap;
+        let sides = 2 * (FRAME + pad);
+        let panel_w = footer_w.min(area.size.w - sides).max(row_w + 2 * OUTLINE) + sides;
         // Rows, from the panel's top.
-        let prompt_y = FRAME + PAD;
+        let prompt_y = FRAME + pad;
         let tiles_y = OUTLINE
             + if key {
-                prompt_y + LINE_H + ROW_GAP
+                prompt_y + line_h + row_gap
             } else {
-                FRAME + PAD
+                FRAME + pad
             };
         let below = tiles_y + tile.h + OUTLINE;
         let (footer_y, footer_h) = if key {
             // The names, then the hints on their line.
-            (below + ROW_GAP / 2 + LINE_H + ROW_GAP, FOOTER_H)
+            (below + row_gap / 2 + line_h + row_gap, px(FOOTER_H))
         } else {
-            (below + ROW_GAP, LINE_H)
+            (below + row_gap, line_h)
         };
-        let panel_h = footer_y + footer_h + if key { 5 } else { ROW_GAP } + FRAME;
+        let panel_h = footer_y + footer_h + if key { px(5) } else { row_gap } + FRAME;
         let x = area.loc.x + (area.size.w - panel_w) / 2;
         let y = area.loc.y
             + if key {
                 (area.size.h as f64 * KEY_TOP).round() as i32
             } else {
-                DRAG_TOP
+                px(DRAG_TOP)
             };
         // Too tall for a tiny screen: keep it on.
         let y = y.min(area.loc.y + (area.size.h - panel_h).max(0));
         let first = x + (panel_w - row_w) / 2;
-        let side = if key { FRAME + 5 } else { FRAME + PAD };
+        let side = FRAME + if key { px(5) } else { pad };
         Geometry {
             panel: Rectangle::new((x, y).into(), (panel_w, panel_h).into()),
             tiles: (0..count as i32)
-                .map(|i| Rectangle::new((first + i * (tile.w + TILE_GAP), y + tiles_y).into(), tile))
+                .map(|i| Rectangle::new((first + i * (tile.w + tile_gap), y + tiles_y).into(), tile))
                 .collect(),
-            prompt: (x + FRAME + PAD, y + prompt_y).into(),
+            prompt: (x + FRAME + pad, y + prompt_y).into(),
             footer: Rectangle::new(
                 (x + side, y + footer_y).into(),
                 (panel_w - 2 * side, footer_h).into(),
@@ -392,7 +397,7 @@ mod tests {
                 let screen = r(100, 0, w, h);
                 let area = r(100, 40, w, h - 40);
                 let layouts = layouts_for(screen.size);
-                let g = Geometry::new(screen, area, key, layouts.len(), 0);
+                let g = Geometry::new(screen, area, key, layouts.len(), 0, Look::default());
                 assert!(area.contains_rect(g.panel), "{w}x{h} {key}: {:?}", g.panel);
                 for (i, l) in layouts.iter().enumerate() {
                     for (j, (z, _)) in l.zones.iter().enumerate() {

@@ -56,9 +56,9 @@ pub enum Message {
     Key(Key, Modifiers, bool),
     Hover(usize),
     /// Put the row's entry back on the clipboard.
-    Activate(usize),
-    Pin(usize),
-    Forget(usize),
+    Activate(u64),
+    Pin(u64),
+    Forget(u64),
     Clear,
     Close,
     /// The close frames have played.
@@ -257,8 +257,8 @@ impl Reliquary {
                 .filter(|d| *d > 0)
         {
             let rows = self.rows();
-            return match rows.iter().position(|r| r.number == want as usize) {
-                Some(i) => Task::done(Message::Activate(i)),
+            return match rows.iter().find(|r| r.number == want as usize) {
+                Some(r) => Task::done(Message::Activate(r.entry.id)),
                 None => Task::none(),
             };
         }
@@ -275,28 +275,29 @@ impl Reliquary {
         ])
     }
 
-    fn activate(&mut self, index: usize, ctx: &Ctx) -> Task<Message> {
-        let Some(entry) = self.rows().get(index).map(|r| r.entry.id) else {
+    fn entry(&self, id: u64) -> Option<&EntryInfo> {
+        self.state.entries.iter().find(|e| e.id == id)
+    }
+
+    fn activate(&mut self, id: u64, ctx: &Ctx) -> Task<Message> {
+        if self.entry(id).is_none() {
             return Task::none();
-        };
-        Lease::<Clipboard>::get().send(Command::Select(entry));
+        }
+        Lease::<Clipboard>::get().send(Command::Select(id));
         if ctx.config.clipboard.paste {
             crate::panels::launcher::type_into_focused(None);
         }
         self.close()
     }
 
-    fn pin(&mut self, index: usize) {
-        if let Some(r) = self.rows().get(index) {
-            let (id, pinned) = (r.entry.id, r.entry.pinned);
+    fn pin(&mut self, id: u64) {
+        if let Some(pinned) = self.entry(id).map(|e| e.pinned) {
             Lease::<Clipboard>::get().send(Command::Pin(id, !pinned));
         }
     }
 
-    fn forget(&mut self, index: usize) -> Task<Message> {
-        if let Some(id) = self.rows().get(index).map(|r| r.entry.id) {
-            Lease::<Clipboard>::get().send(Command::Delete(id));
-        }
+    fn forget(&mut self, id: u64) -> Task<Message> {
+        Lease::<Clipboard>::get().send(Command::Delete(id));
         Task::none()
     }
 
@@ -308,10 +309,10 @@ impl Reliquary {
         if pp::on(ctx) && matches!(key, Key::Named(Named::Escape)) && pad::typing(self) {
             return self.leave_field();
         }
-        let sel = self.selected;
+        let current = self.current().map(|e| e.id);
         match key.as_ref() {
             Key::Named(Named::Delete) if mods.control() => Task::done(Message::Clear),
-            Key::Named(Named::Delete) => self.forget(sel),
+            Key::Named(Named::Delete) => current.map_or_else(Task::none, |id| self.forget(id)),
             _ if captured => Task::none(),
             // The field missed its focus (its surface came up after the last try): it takes
             // the key that slipped past it, and the focus.
@@ -336,7 +337,7 @@ impl Reliquary {
             Key::Named(Named::ArrowUp) => self.step(-1),
             Key::Named(Named::PageDown) => self.step(8),
             Key::Named(Named::PageUp) => self.step(-8),
-            Key::Named(Named::Enter) => self.activate(sel, ctx),
+            Key::Named(Named::Enter) => current.map_or_else(Task::none, |id| self.activate(id, ctx)),
             Key::Named(Named::Tab) => {
                 self.detail = !self.detail;
                 self.load_detail()
@@ -346,7 +347,9 @@ impl Reliquary {
                 Task::none()
             }
             Key::Character("p") if mods.control() => {
-                self.pin(sel);
+                if let Some(id) = current {
+                    self.pin(id);
+                }
                 Task::none()
             }
             _ => Task::none(),
@@ -356,12 +359,12 @@ impl Reliquary {
     /// B leaves the field, then closes; Y forgets; X pins; Menu puts the caret back.
     fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
         let typing = pad::typing(self);
-        let sel = self.selected;
+        let current = self.current().map(|e| e.id);
         pp::handle(&self.pad, cmds, Message::PadEvent, move |cmd| match cmd {
             kit::Cmd::B if typing => Some(Message::PadLeaveField),
             kit::Cmd::B => Some(Message::Close),
-            kit::Cmd::X if !typing => Some(Message::Pin(sel)),
-            kit::Cmd::Y if !typing => Some(Message::Forget(sel)),
+            kit::Cmd::X if !typing => current.map(Message::Pin),
+            kit::Cmd::Y if !typing => current.map(Message::Forget),
             kit::Cmd::Menu | kit::Cmd::Y => Some(Message::PadField),
             _ => None,
         })
@@ -452,12 +455,12 @@ impl Panel for Reliquary {
                 self.selected = i;
                 self.load_detail()
             }
-            Message::Activate(i) => self.activate(i, ctx),
-            Message::Pin(i) => {
-                self.pin(i);
+            Message::Activate(id) => self.activate(id, ctx),
+            Message::Pin(id) => {
+                self.pin(id);
                 Task::none()
             }
-            Message::Forget(i) => self.forget(i),
+            Message::Forget(id) => self.forget(id),
             Message::Clear => {
                 Lease::<Clipboard>::get().send(Command::Clear {
                     include_pinned: false,

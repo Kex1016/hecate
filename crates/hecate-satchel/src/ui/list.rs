@@ -18,6 +18,7 @@ use haiiro_iced::iced::advanced::renderer;
 use haiiro_iced::iced::advanced::widget::{Tree, Widget, tree};
 use haiiro_iced::iced::advanced::{Clipboard, Layout, Shell};
 use haiiro_iced::iced::{Color, Element, Event, Length, Point, Rectangle, Size, keyboard, mouse};
+use haiiro_iced::swipe::{Swipe, Swiped};
 use haiiro_iced::tokens::{Ink, alpha};
 
 use hecate_satchel::core::config::Linemode;
@@ -82,6 +83,10 @@ pub enum ListMsg {
     },
     /// The wheel, in rows.
     Wheel {
+        rows: i32,
+    },
+    /// A finger moved the list by whole rows.
+    Swipe {
         rows: i32,
     },
     /// `Ctrl`+wheel: bigger or smaller rows.
@@ -215,6 +220,7 @@ struct State {
     band: Option<Point>,
     hover: Option<usize>,
     inside: bool,
+    swipe: Swipe,
 }
 
 impl<'a, M> Widget<M, haiiro_iced::iced::Theme, Renderer> for List<'a, M> {
@@ -247,6 +253,23 @@ impl<'a, M> Widget<M, haiiro_iced::iced::Theme, Renderer> for List<'a, M> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let b = layout.bounds();
+        let row = Size::new(b.width, self.row_h);
+        if let Some(finger) = state.swipe.on(event, cursor.is_over(b), row) {
+            match finger {
+                Swiped::Tap { at, count } => shell.publish((self.on_msg)(ListMsg::Press {
+                    index: self.hit(b, at),
+                    count,
+                    mods: state.modifiers,
+                    marker: false,
+                })),
+                Swiped::By { rows, .. } if rows != 0 => {
+                    shell.publish((self.on_msg)(ListMsg::Swipe { rows }));
+                }
+                _ => {}
+            }
+            shell.capture_event();
+            return;
+        }
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
@@ -684,10 +707,120 @@ pub fn follow(offset: usize, cursor: usize, len: usize, rows: usize, scrolloff: 
     off.min(max)
 }
 
-/// The rows of a set of locations, for the marks closure.
+/// Where a finger that moved the list by `by` rows leaves the offset and the cursor: the cursor
+/// stays on its row until the edge takes it along, where [`follow`] would.
+pub fn scrolled(
+    offset: usize,
+    cursor: usize,
+    len: usize,
+    rows: usize,
+    scrolloff: usize,
+    by: i32,
+) -> (usize, usize) {
+    if rows == 0 || len <= rows {
+        return (offset, cursor);
+    }
+    let so = scrolloff.min(rows.saturating_sub(1) / 2);
+    let max = len - rows;
+    let off = offset.min(max).saturating_add_signed(by as isize).min(max);
+    let first = if off == 0 { 0 } else { off + so };
+    let last = if off == max { len - 1 } else { off + rows - 1 - so };
+    (off, cursor.clamp(first, last))
+}
+
 #[cfg(test)]
 mod tests {
+    use haiiro_iced::testing::Ui;
+
     use super::*;
+    use crate::ui::model::tests::files;
+
+    /// Presses as (row, count), scrolling as rows.
+    fn said(all: Vec<ListMsg>) -> Vec<(char, i32, u8)> {
+        all.into_iter()
+            .map(|m| match m {
+                ListMsg::Press {
+                    index,
+                    count,
+                    marker: false,
+                    ..
+                } => ('p', index.map_or(-1, |i| i as i32), count),
+                ListMsg::Swipe { rows } => ('s', rows, 0),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tap_is_a_click_on_the_row() {
+        let folder = files(3);
+        let mut ui = Ui::new(list(Some(&folder), Col::Current, |m| m).markers(true));
+        assert!(ui.touches(0, &[('d', 30., 30.)]).is_empty(), "not yet");
+        assert_eq!(said(ui.touches(0, &[('u', 32., 30.)])), [('p', 1, 1)]);
+        assert_eq!(
+            said(ui.touches(0, &[('d', 45., 40.), ('u', 45., 40.)])),
+            [('p', 1, 2)],
+            "again: it opens"
+        );
+        assert_eq!(
+            said(ui.touches(0, &[('d', 45., 150.), ('u', 45., 150.)])),
+            [('p', -1, 1)],
+            "under the rows"
+        );
+        assert!(
+            ui.touches(0, &[('d', 30., 30.), ('l', 30., 30.), ('u', 30., 30.)])
+                .is_empty()
+        );
+        assert!(
+            ui.touches(0, &[('u', 30., 30.)]).is_empty(),
+            "never put down here"
+        );
+    }
+
+    #[test]
+    fn a_swipe_scrolls_by_what_the_finger_moved() {
+        let folder = files(30);
+        let mut ui = Ui::new(list(Some(&folder), Col::Current, |m| m));
+        let steps = [
+            ('d', 30., 180.),
+            ('m', 30., 174.),
+            ('m', 30., 130.),
+            ('m', 30., 60.),
+            ('u', 30., 60.),
+        ];
+        // 50px are two rows, 120px are five
+        assert_eq!(said(ui.touches(0, &steps)), [('s', 2, 0), ('s', 3, 0)]);
+        let back = [('d', 30., 60.), ('m', 30., 109.), ('u', 30., 109.)];
+        assert_eq!(said(ui.touches(0, &back)), [('s', -2, 0)]);
+        // sideways is neither
+        assert!(
+            ui.touches(0, &[('d', 30., 60.), ('m', 90., 66.), ('u', 90., 66.)])
+                .is_empty()
+        );
+        // the lift went missing, the next finger has the same number
+        assert!(ui.touches(0, &[('d', 30., 60.)]).is_empty());
+        assert_eq!(
+            said(ui.touches(0, &[('d', 30., 100.), ('u', 30., 100.)])),
+            [('p', 4, 1)]
+        );
+    }
+
+    #[test]
+    fn a_swipe_takes_the_cursor_along_only_at_the_edge() {
+        // (offset, cursor), 100 rows, 20 on screen, 5 around the cursor
+        let by = |offset, cursor, n| scrolled(offset, cursor, 100, 20, 5, n);
+        assert_eq!(by(10, 20, 3), (13, 20));
+        assert_eq!(by(10, 16, 3), (13, 18));
+        assert_eq!(by(10, 20, -8), (2, 16));
+        assert_eq!(by(3, 4, -9), (0, 4), "the first rows need nothing above them");
+        assert_eq!(by(78, 90, 9), (80, 90));
+        assert_eq!(scrolled(0, 3, 10, 20, 5, 4), (0, 3), "all of it shows");
+        assert_eq!(scrolled(0, 0, 0, 20, 5, 4), (0, 0));
+        for n in -30..30 {
+            let (o, c) = by(40, 50, n);
+            assert_eq!(follow(o, c, 100, 20, 5), o, "it stays there");
+        }
+    }
 
     #[test]
     fn the_offset_follows_the_cursor_with_scrolloff() {

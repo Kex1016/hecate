@@ -274,3 +274,26 @@ fn nothing_shares_before_the_end_was_shown() {
     assert!(!s.open());
     assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 0);
 }
+
+/// A program takes its question back while "share" is held, and another one's comes up.
+#[test]
+fn a_held_share_does_not_share_with_the_next_program() {
+    for multiple in [false, true] {
+        let one = share(multiple);
+        let (fresh, mut two) = (share(multiple), share(multiple));
+        two.begin(ask(multiple), &ctx());
+        (two.screens, two.windows) = (fresh.screens, fresh.windows);
+        (two.selected, two.chosen) = (fresh.selected, fresh.chosen);
+        two.seen = true;
+        let said = haiiro_iced::testing::held(iced::Size::new(1080., 800.), || one.dialog(), || two.dialog());
+        assert!(said.iter().any(|(was, _)| {
+            matches!(
+                was[..],
+                [Message::Share(_)] | [Message::Key(Key::Named(Named::Enter))]
+            )
+        }));
+        for (was, got) in said {
+            assert!(got.is_empty(), "pressed {was:?}, said {got:?}");
+        }
+    }
+}

@@ -20,7 +20,7 @@ the protocol. The socket covers the rest: scripting, shell integration
   `layout.window_size`) wherever the concept exists in hecate, so a shell
   that already reads niri's payloads needs little to read hecate's.
   hecate-only fields are added alongside (`geometry`, `stacking`,
-  `always_on_top`, `omnipresent`, `is_x11`). This is shape compatibility,
+  `always_on_top`, `omnipresent`, `is_x11`, `skip_taskbar`). This is shape compatibility,
   not niri IPC emulation: different socket, different binary, no niri
   actions.
 - Only the session user can connect (socket mode `0600`, peer cred check).
@@ -36,7 +36,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"outputs"`               | name, make/model, mode, scale, transform, position, VRR, focused; a mirror has `"mirror": {"source", "scaling"}` and no `logical` (see [Mirroring](#mirroring)) |
 | `"focused_output"`        | output or null                               |
 | `"workspaces"`            | id, name, output (per_output mode), active, urgent, window ids |
-| `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `border_tint` (see below) |
+| `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `skip_taskbar` (its rule: a list of windows leaves it out), `border_tint` (see below) |
 | `{"blobs": "status"}` / `{"blobs": {"enable": true}}` | the blob background: whether it is drawn, per output its cell size and blob count. `hecate msg blobs on\|off` sets the override (see [config.md](config.md#haiiro-look)) |
 | `{"output_virtual": {"add": {"name": "stream", "width": 2560, "height": 1440, "refresh_mhz": 119880}}}` | add a virtual output (an output with no monitor, drawn on a clock at that rate, for streaming), or change the mode of an existing one: the new output, with a `virtual` object (`refresh_mhz`, `took_over`, `captured_ms_ago`, `age_ms`). Names are `[A-Za-z0-9_-]{1,64}` and not a name a monitor could get (`DP-3`, `HDMI-A-1`, `Virtual-1`: a DRM connector type, a dash and a number), sizes 320x200 to 7680x4320, 1 to 480 Hz. Refused when nested (winit), when `outputs.<name>.enable = false`, or when the name belongs to a connected output. A plain wlr-screencopy `copy` on a virtual output waits for the next tick and is answered then even if nothing changed (up to one frame of latency, even pacing); `copy_with_damage` and ext-image-copy-capture still wait for damage. `captured_ms_ago` counts from the last copy request or image-copy frame. Added while every monitor is powered off, it takes over all their windows (`took_over`), and the pointer stays on it; an absolute pointer from a uinput device (Sunshine's `… (Absolute)` mouse) moves on the virtual output that took over, else on the one captured last. Removing it puts every window back on its monitor, relative to where that monitor is now; windows whose monitor is gone wait on another one and go home when it is back, and with no output left at all they wait for the first one added. A monitor added while it holds the windows stays powered off, and virtual outputs move right to make room for it |
 | `{"output_virtual": {"remove": {"name": "stream", "if_exists": true}}}` | remove it; an error `no virtual output NAME` unless `if_exists` |
@@ -70,6 +70,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"event_stream"`          | switches the connection to an event stream (below) |
 | `"input_activity_stream"` | switches the connection to a stream of `InputActivity` events (below) |
 | `"hide_pointer"`          | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands (the shell sends it on entering gamepad mode) |
+| `"last_session"`          | the windows open when the last session ended, once (below) |
 | `"capture_sessions"`      | who is capturing the screen or a window now (below) |
 | `{"stop_capture": {"id": 7}}` | ends that capture: an ext-image-copy-capture session gets `stopped`, a wlr-screencopy client gets no more frames on that manager; an error for an unknown id |
 | `{"shortcuts": {"register": {"owner": ..., "shortcuts": [{"id": ..., "key": ..., "description": ...}]}}}` | binds shortcuts for this connection (the GlobalShortcuts portal); a result per shortcut, bound or why not. See [Client shortcuts](#client-shortcuts) |
@@ -334,6 +335,10 @@ While what is typed is private (the lock, a password prompt), both lists are emp
 `slow_key_ms` is how long a key is held before it counts, 0 without slow keys: a dialog that ignores
 keys for a moment after it opened waits that much longer.
 
+`CapsLockChanged` says whether Caps Lock is on: `{"CapsLockChanged": {"on": true}}`. A stream starts
+with it, and it is told while the session is locked too: the lock and login screens warn with it.
+Only the state is sent, never the key.
+
 `ChordChanged` says a `chord` request started or stopped reading the keyboard,
 and for whom: `{"ChordChanged": {"waiting": true, "pid": 4242}}`. It is part of
 the full state.
@@ -356,6 +361,20 @@ them by `client.pid`. `"capture_sessions"` answers with the same list once.
 
 While the session is locked, window captures get no new frames and output
 captures show the lock screen, as the output does.
+
+### The last session
+
+`"last_session"` answers `{"last_session": [{"app_id": "org.gnome.Loupe", "sandbox_app_id":
+"org.gnome.Loupe"}, …]}`: one entry per window that was open when the last session ended
+(`sandbox_app_id` only for Flatpaks), and with them in `"autostart"` the commands of `autostart` in
+hecate's config, if there are any: those start by themselves. It is for the shell, which opens those apps again when
+Settings › startup says so. hecate opens nothing itself. From the answer until two minutes after
+its start, a new window of a listed app goes back to its output, workspace and place, maximized,
+snapped or minimized as it was.
+
+It answers once, and only in those two minutes, so a shell that starts anew doesn't open the apps
+twice. If a session ends within 30 s of the answer without a logout, the next one gets an empty
+list: one of the apps may have brought it down.
 
 ### Input activity
 

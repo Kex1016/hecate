@@ -9,6 +9,7 @@
   runCommand,
   python3,
   dbus,
+  imagemagick,
 }:
 {
   clippy = craneLib.cargoClippy (
@@ -26,8 +27,12 @@
     common.workspaceArgs
     // {
       src = common.lintSrc;
-      # The D-Bus services' tests start a private bus; without the daemon they return early.
-      nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [ dbus ];
+      # The D-Bus services' tests start a private bus, and the wallpaper tests run `magick`;
+      # without them they return early.
+      nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [
+        dbus
+        imagemagick
+      ];
       cargoArtifacts = common.workspaceArtifacts;
       # Software EGL for the headless render tests.
       __EGL_VENDOR_LIBRARY_FILENAMES = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";

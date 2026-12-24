@@ -30,6 +30,8 @@ const HELP_HEIGHT: f32 = 130.;
 const GROUP_GAP: f32 = 10.;
 const ROW: f32 = 28.;
 const IMAGE_ROW: f32 = 100.;
+/// How far an app's own actions stand in from the app.
+const NESTED: f32 = 16.;
 const GRID_GAP: f32 = 4.;
 
 /// `hecate: ~/launch` and the prompt's path and command, by mode.
@@ -164,7 +166,11 @@ fn prompt<'a>(l: &'a Launcher) -> Element<'a, Message> {
     }
     row![
         haiiro_iced::rich_role(Role::Nav, segs),
-        TextInput::new(l.text()).id(FIELD).big().on_input(Message::Input),
+        TextInput::new(l.text())
+            .id(FIELD)
+            .big()
+            .share_arrows(l.inputs.unfolded.is_some())
+            .on_input(Message::Input),
     ]
     .align_y(Alignment::Center)
     .into()
@@ -184,12 +190,24 @@ fn hints<'a>(l: &Launcher, current: Option<&sources::Row>) -> Vec<Element<'a, Me
             ("enter".into(), "type it".into()),
             ("shift enter".into(), "copy".into()),
         ],
-        Mode::Search => vec![
-            ("↑↓".into(), "move".into()),
-            ("enter".into(), "open".into()),
-            ("tab".into(), "next group".into()),
-            ("esc".into(), "close".into()),
-        ],
+        Mode::Search => {
+            let mut v = vec![("↑↓".into(), "move".into())];
+            match current {
+                Some(r) if r.nested => {
+                    v.push(("enter".into(), r.hint.into()));
+                    v.push(("←".into(), "back to the app".into()));
+                }
+                _ => {
+                    v.push(("enter".into(), "open".into()));
+                    if current.is_some_and(|r| r.actions > 0) {
+                        v.push(("→".into(), "its actions".into()));
+                    }
+                    v.push(("tab".into(), "next group".into()));
+                }
+            }
+            v.push(("esc".into(), "close".into()));
+            v
+        }
         _ => {
             let mut v = vec![];
             if let Some(r) = current.filter(|r| !r.placeholder) {
@@ -225,7 +243,7 @@ fn empty_words(l: &Launcher) -> &'static str {
     }
 }
 
-fn window<'a>(l: &'a Launcher, list_max: f32, width: f32) -> Element<'a, Message> {
+pub(super) fn window<'a>(l: &'a Launcher, list_max: f32, width: f32) -> Element<'a, Message> {
     let mode = l.mode();
     let groups = l.groups();
     let flat = sources::flatten(&groups);
@@ -335,20 +353,24 @@ fn one_line<'a>(segs: Vec<Seg>) -> Element<'a, Message> {
 }
 
 /// One row: the kit's ListRow, with the match in foam, the clipboard number or pin star, the
-/// image placeholder of a copied picture, the gold verb of an action and the Enter keycap on
-/// the selected row.
+/// image placeholder of a copied picture, the gold verb of an action, how many actions an app has,
+/// and the Enter keycap on the selected row.
 fn launcher_row<'a>(
     r: &sources::Row,
     index: usize,
     selected: bool,
     number: Option<usize>,
 ) -> Element<'a, Message> {
-    let mut items: Vec<Element<'a, Message>> = vec![
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    if r.nested {
+        items.push(Space::new().width(NESTED).into());
+    }
+    items.push(
         haiiro_iced::body(if selected { "»" } else { "" })
             .ink(Ink::Rose)
             .width(CH)
             .into(),
-    ];
+    );
     if let Some(n) = number {
         let (glyph, ink) = if r.pinned {
             ("★".to_owned(), Ink::Gold)
@@ -379,16 +401,33 @@ fn launcher_row<'a>(
     } else {
         items.push(Space::new().width(Length::Fill).into());
     }
-    if !r.meta.is_empty() {
-        items.push(haiiro_iced::caption(r.meta.clone()).ink(Ink::InkMuted).into());
-    }
-    if selected && !r.placeholder {
-        items.push(keycap("enter"));
+    if r.actions > 0 {
+        if !r.unfolded {
+            let s = if r.actions == 1 { "" } else { "s" };
+            items.push(
+                haiiro_iced::caption(format!("{} action{s}", r.actions))
+                    .ink(Ink::InkMuted)
+                    .into(),
+            );
+        }
+        items.push(
+            press(keycap(if r.unfolded { "←" } else { "→" }))
+                .on_press(Message::Unfold(r.key.clone()))
+                .focusable(false)
+                .into(),
+        );
+    } else {
+        if !r.meta.is_empty() {
+            items.push(haiiro_iced::caption(r.meta.clone()).ink(Ink::InkMuted).into());
+        }
+        if selected && !r.placeholder {
+            items.push(keycap("enter"));
+        }
     }
     let body = press(Row::with_children(items).spacing(12.).align_y(Alignment::Center))
         .width(Length::Fill)
         .padding(Padding::from([5., 8.]))
-        .on_press(Message::Activate(index, false))
+        .on_press(r.activate())
         .focusable(false)
         .paint(move |rd, b, s| {
             if selected {
@@ -420,7 +459,7 @@ fn grid<'a>(l: &'a Launcher, g: &Group, start: usize, width: f32) -> Element<'a,
             let cell = press(container(glyph).center(Length::Fill))
                 .width(cell_w)
                 .height(cell_h)
-                .on_press(Message::Activate(index, false))
+                .on_press(r.activate())
                 .focusable(false)
                 .paint(move |rd, b, _| {
                     if on {

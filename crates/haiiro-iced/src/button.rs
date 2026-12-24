@@ -4,6 +4,7 @@ use iced::Element;
 use iced::widget::row;
 
 use crate::draw;
+use crate::press::Message;
 use crate::press::{Status, press};
 use crate::text::{body, text};
 use crate::tokens::{CH, Ink, Role};
@@ -26,7 +27,7 @@ pub struct InkButton<'a, M> {
     _life: std::marker::PhantomData<&'a ()>,
 }
 
-impl<'a, M: Clone + 'a> InkButton<'a, M> {
+impl<'a, M: Message + 'a> InkButton<'a, M> {
     /// A text-coloured button.
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -110,7 +111,7 @@ impl<'a, M: Clone + 'a> InkButton<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<InkButton<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<InkButton<'a, M>> for Element<'a, M> {
     fn from(b: InkButton<'a, M>) -> Self {
         let (ink, flat, on) = (b.ink, b.flat, b.on);
         let mut p = press(body(b.label))

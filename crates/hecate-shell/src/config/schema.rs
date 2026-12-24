@@ -139,8 +139,6 @@ section! {
             Default::default(),
         window_list: crate::panels::windows::Config =
             Default::default(),
-        window_menu: crate::panels::window_menu::Config =
-            Default::default(),
         capture_dots: crate::services::privacy::Config =
             Default::default(),
         schedule: crate::services::schedule::Config =
@@ -670,6 +668,10 @@ section! {
         share: bool = true,
         displays: bool = true,
         input: bool = true,
+        /// Seconds without input before the login screen turns the monitors off; 0 never.
+        screen_off: i64 = 300,
+        /// Off, a login starts at a typed name and nobody is shown.
+        list_users: bool = true,
     }
 }
 
