@@ -362,7 +362,8 @@ captures show the lock screen, as the output does.
 
 `"last_session"` answers `{"last_session": [{"app_id": "org.gnome.Loupe", "sandbox_app_id":
 "org.gnome.Loupe"}, …]}`: one entry per window that was open when the last session ended
-(`sandbox_app_id` only for Flatpaks). It is for the shell, which opens those apps again when
+(`sandbox_app_id` only for Flatpaks), and with them in `"autostart"` the commands of `autostart` in
+hecate's config, if there are any: those start by themselves. It is for the shell, which opens those apps again when
 Settings › startup says so. hecate opens nothing itself. From the answer until two minutes after
 its start, a new window of a listed app goes back to its output, workspace and place, maximized,
 snapped or minimized as it was.

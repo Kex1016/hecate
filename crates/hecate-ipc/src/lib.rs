@@ -463,8 +463,15 @@ pub enum Payload {
     Frames(Vec<FrameStats>),
     CaptureSessions(Vec<CaptureSession>),
     BindLayers(BindLayers),
-    Chord { chord: Chord },
-    LastSession { last_session: Vec<LastWindow> },
+    Chord {
+        chord: Chord,
+    },
+    LastSession {
+        last_session: Vec<LastWindow>,
+        /// The commands of `autostart` in hecate's config, which start these apps anyway.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        autostart: Vec<Vec<String>>,
+    },
     ShortcutResults(Vec<ShortcutResult>),
     Shortcuts(Vec<ClientShortcut>),
     OutputProfiles(OutputProfilesStatus),

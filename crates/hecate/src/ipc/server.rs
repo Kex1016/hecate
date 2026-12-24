@@ -584,6 +584,7 @@ impl State {
             } => self.ipc_mirror(output, source, scaling),
             Request::LastSession => Reply::ok(Payload::LastSession {
                 last_session: self.last_session(),
+                autostart: self.hecate.config.autostart.clone(),
             }),
         })
     }

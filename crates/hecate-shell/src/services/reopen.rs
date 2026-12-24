@@ -3,7 +3,8 @@
 //!
 //! hecate knows which windows were open and puts them back where they were; it hands the list out
 //! once per session (`last_session`), so a shell that restarts opens nothing twice. Left out are
-//! apps that start at login anyway, those that have a window already, and games.
+//! apps that start at login anyway (XDG autostart entries and hecate's own `autostart` list), those
+//! that have a window already, and games.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -67,8 +68,11 @@ impl Target {
 }
 
 async fn reopen(terminal: String) {
-    let last = match compositor::request(Request::LastSession).await {
-        Ok(Payload::LastSession { last_session }) => last_session,
+    let (last, commands) = match compositor::request(Request::LastSession).await {
+        Ok(Payload::LastSession {
+            last_session,
+            autostart,
+        }) => (last_session, autostart),
         Ok(other) => {
             tracing::warn!("reopening apps: hecate said {other:?}");
             return;
@@ -89,9 +93,11 @@ async fn reopen(terminal: String) {
         let all = apps::load_all(&apps::data_dirs());
         (all, startup::at_login(&Env::real()))
     };
-    let Ok((all, at_login)) = tokio::task::spawn_blocking(read).await else {
+    let Ok((all, mut at_login)) = tokio::task::spawn_blocking(read).await else {
         return;
     };
+    // these have no entry
+    at_login.extend(commands.into_iter().map(|c| (String::new(), c)));
     for app in choose(&last, &open, all, &at_login) {
         tracing::info!("reopening {}", stem(&app));
         app.start(None, &terminal);
@@ -135,7 +141,7 @@ fn choose(
             tracing::info!("reopening apps: no app is known for {}", w.app_id);
             continue;
         };
-        if starts_anyway(app) || !seen.insert(app.id.clone()) {
+        if is_game(app) || starts_anyway(app) || !seen.insert(app.id.clone()) {
             continue;
         }
         out.push(App::clone(app));
@@ -143,30 +149,66 @@ fn choose(
     out
 }
 
-/// Whether a command starts this app. A terminal is started for what it runs, so it isn't what
-/// the command is about.
-fn same_program(app: &App, command: &[String]) -> bool {
-    let terminal = app.categories.iter().any(|c| c == "TerminalEmulator");
-    !terminal && program(command).is_some_and(|p| Some(p) == program(&app.argv()))
+/// Steam's own window is no game, though its entry says so too.
+fn is_game(app: &App) -> bool {
+    let steam = ["steam", "com.valvesoftware.Steam"].contains(&stem(app));
+    !steam && app.categories.iter().any(|c| c == "Game")
 }
 
-/// What a command runs: its program, or the app a runner is given.
-fn program(argv: &[String]) -> Option<&str> {
-    let mut words = argv.iter().map(String::as_str);
-    let first = words.next()?;
-    let name = first.rsplit('/').next().unwrap_or(first);
-    match name {
+/// Whether a command starts this app. A terminal that is given something to run is started for
+/// that, so it isn't the terminal that was open.
+fn same_program(app: &App, command: &[String]) -> bool {
+    let argv = app.argv();
+    let Some((wanted, _)) = program(&argv) else {
+        return false;
+    };
+    let terminal = app.categories.iter().any(|c| c == "TerminalEmulator");
+    if let Some(script) = script(command) {
+        return script.split([';', '&', '|', '(', ')', '\n']).any(|part| {
+            let words = part.split_whitespace().skip_while(|w| *w == "exec");
+            same_program(app, &words.map(str::to_owned).collect::<Vec<_>>())
+        });
+    }
+    program(command)
+        .is_some_and(|(name, args)| name == wanted && (!terminal || args.iter().all(|a| a.starts_with("--"))))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// What a command runs, with its arguments: its program, or the app a runner is given.
+fn program(argv: &[String]) -> Option<(&str, &[String])> {
+    let (first, args) = argv.split_first()?;
+    let after = |i: usize| Some((file_name(args.get(i)?), &args[i + 1..]));
+    match file_name(first) {
         // `flatpak run [options] <app>`
-        "flatpak" => words.filter(|w| !w.starts_with('-')).nth(1),
-        // `env A=b program`
-        "env" => {
-            let program = words.find(|w| !w.contains('=') && !w.starts_with('-'))?;
-            program.rsplit('/').next()
+        "flatpak" => {
+            let run = args.iter().position(|a| a == "run")? + 1;
+            after(run + args[run..].iter().position(|a| !a.starts_with('-'))?)
         }
+        // `env A=b program`
+        "env" => after(
+            args.iter()
+                .position(|a| !a.contains('=') && !a.starts_with('-'))?,
+        ),
         // what these run is not known by their name
         "sh" | "bash" | "python3" | "systemd-run" | "gtk-launch" | "dex" => None,
-        _ => Some(name),
+        name => Some((name, args)),
     }
+}
+
+/// What a shell is given to run (`sh -c "sleep 5; discord"`).
+fn script(command: &[String]) -> Option<&str> {
+    let (shell, args) = command.split_first()?;
+    if !["sh", "bash"].contains(&file_name(shell)) {
+        return None;
+    }
+    // `-c`, or together with others: `-lc`
+    let i = args
+        .iter()
+        .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))?;
+    args.get(i + 1).map(String::as_str)
 }
 
 #[cfg(test)]
@@ -292,10 +334,18 @@ mod tests {
                 "spotify-login.desktop".to_owned(),
                 argv("flatpak run --command=spotify com.spotify.Client --minimized"),
             ),
-            ("script.desktop".to_owned(), argv("sh -c dolphin")),
+            // with a wait before it, as many have
+            (
+                "files.desktop".to_owned(),
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "sleep 5; /usr/bin/dolphin --daemon".into(),
+                ],
+            ),
         ];
         let got = choose(&last, &[], installed(), &at_login);
-        assert_eq!(ids(got), ["org.example.Other", "org.kde.dolphin"]);
+        assert_eq!(ids(got), ["org.example.Other"]);
     }
 
     /// The same program under two entries: each is its own app. A terminal that starts for
@@ -309,7 +359,44 @@ mod tests {
         let at_login = [
             ("chat.desktop".to_owned(), argv("webapp --app=chat")),
             ("monitor.desktop".to_owned(), argv("kitty -e btop")),
+            (
+                String::new(),
+                vec!["sh".into(), "-c".into(), "sleep 2; kitty -e btop".into()],
+            ),
         ];
         assert_eq!(ids(choose(&last, &[], all, &at_login)), ["mail", "kitty"]);
+    }
+
+    /// hecate's own list has commands and no entries.
+    #[test]
+    fn hecates_own_list_counts() {
+        let last = windows(&["kitty", "dolphin", "steam"]);
+        let at_login = [
+            (
+                String::new(),
+                vec![
+                    "sh".into(),
+                    "-lc".into(),
+                    "sleep 2 && exec kitty --single-instance".into(),
+                ],
+            ),
+            (String::new(), argv("dolphin")),
+        ];
+        assert_eq!(ids(choose(&last, &[], installed(), &at_login)), ["steam"]);
+    }
+
+    #[test]
+    fn a_game_with_an_entry_stays_closed() {
+        let mut all = installed();
+        let mut game = app("supertux2", "supertux2");
+        game.categories = vec!["Game".into(), "ArcadeGame".into()];
+        all.push(game);
+        for app in &mut all {
+            if app.id == "steam.desktop" {
+                app.categories = vec!["Network".into(), "FileTransfer".into(), "Game".into()];
+            }
+        }
+        let last = windows(&["supertux2", "steam", "dolphin"]);
+        assert_eq!(ids(choose(&last, &[], all, &[])), ["steam", "org.kde.dolphin"]);
     }
 }

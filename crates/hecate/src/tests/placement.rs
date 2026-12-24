@@ -122,6 +122,26 @@ fn a_window_nobody_moved_leaves_nothing() {
     assert!(!format!("{place:?}").contains("app"), "{place:?}");
 }
 
+/// Any app can say it is another one.
+#[test]
+fn a_sandboxed_app_has_its_own_places() {
+    let (mut f, id) = setup("");
+    let (surface, w) = open(&mut f, id, "browser", "one");
+    put(&mut f, id, &surface, &w, rect(100, 50, 900, 700));
+    close(&mut f, id, &surface);
+
+    let inside = f.add_flatpak_client("org.example.App");
+    let (surface, w) = open(&mut f, inside, "browser", "one");
+    assert_eq!(at(&mut f, &w).size, (640, 480).into(), "not the browser's");
+    put(&mut f, inside, &surface, &w, rect(300, 200, 500, 400));
+    close(&mut f, inside, &surface);
+
+    let (_, w) = open(&mut f, id, "browser", "one");
+    assert_eq!(at(&mut f, &w), rect(100, 50, 900, 700));
+    let (_, w) = open(&mut f, inside, "browser", "one");
+    assert_eq!(at(&mut f, &w), rect(300, 200, 500, 400));
+}
+
 #[test]
 fn more_windows_of_an_app_dont_cover_each_other() {
     let (mut f, id) = setup("");
@@ -410,6 +430,7 @@ fn the_shell_is_told_over_ipc() {
     let (mut f, id) = setup("");
     open(&mut f, id, "a", "a");
     let (mut f, _) = relogin(&mut f, "");
+    f.hecate().hecate.config.autostart = vec![vec!["foot".into(), "htop".into()]];
     let reply = f.hecate().ipc_request(Request::LastSession).unwrap();
     let Reply::Ok(payload) = &reply else {
         panic!("{reply:?}");
@@ -420,6 +441,7 @@ fn the_shell_is_told_over_ipc() {
     };
     let told = Payload::LastSession {
         last_session: vec![window],
+        autostart: vec![vec!["foot".into(), "htop".into()]],
     };
     assert_eq!(*payload, told);
     let line = serde_json::to_string(payload).unwrap();
