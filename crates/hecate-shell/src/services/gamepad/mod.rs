@@ -496,6 +496,18 @@ impl Run {
         }
     }
 
+    /// A pad of `before` that is gone, or not listened to from now on, holds nothing down: what
+    /// lets go of it.
+    fn let_go_of_unheard(&mut self, before: &[Pad]) -> Vec<PadEvent> {
+        let mut out = Vec::new();
+        for p in before {
+            if !self.pads.iter().any(|n| n.id == p.id && self.heard(n)) {
+                out.extend(self.filter.forget(p.id, Instant::now()));
+            }
+        }
+        out
+    }
+
     fn pads_changed(&mut self, raw: Vec<pads::RawPad>) {
         self.raw = raw;
         let nodes = nodes::scan(&self.paths.roots);
@@ -505,13 +517,8 @@ impl Run {
         if let Ok(mut held) = HELD.lock() {
             held.retain(|(pad, _)| self.pads.iter().any(|p| p.id == *pad && self.heard(p)));
         }
-        // a pad that is gone, or not listened to from now on, holds nothing down
-        for p in &before {
-            if !self.pads.iter().any(|n| n.id == p.id && self.heard(n)) {
-                let gone = self.filter.forget(p.id, Instant::now());
-                self.deliver(gone);
-            }
-        }
+        let gone = self.let_go_of_unheard(&before);
+        self.deliver(gone);
         self.remap();
         for p in &self.pads {
             let new = before.iter().all(|b| b.id != p.id);

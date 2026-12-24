@@ -1292,7 +1292,6 @@ async fn a_real_pad_lets_go_of_what_steams_held() {
     use super::Run;
     use crate::config::Config;
     use crate::services::hub::{Io, Publisher};
-    use haiiro_iced::pad as kit;
     use tokio::sync::{mpsc, watch};
 
     let config = Arc::new(Config::default());
@@ -1305,48 +1304,34 @@ async fn a_real_pad_lets_go_of_what_steams_held() {
         config: config_rx,
     };
     let mut r = Run::new(io, config, Machine::new().paths());
-    let mut heard = super::bus().subscribe();
-    let steam = raw(7001, "Steam", 0x28de, 0x11ff);
-    let press = |r: &mut Run, id: usize, name: Button, pressed: bool| {
-        r.input(pads::RawEvent {
-            pad: PadId(id),
-            input: pads::RawInput::Button {
-                code: None,
-                name: Some(name),
-                pressed,
-            },
-            at: Instant::now(),
-        })
+    let steam = raw(1, "Steam", 0x28de, 0x11ff);
+    let real = raw(2, "Pad", 0x7777, 1);
+    // `pads_changed`, without the shell-wide bus and block the other tests use
+    let change = |r: &mut Run, raw: &[RawPad]| {
+        let before = std::mem::take(&mut r.pads);
+        r.pads = pads::assemble(raw, &[], &before);
+        let gone = r.let_go_of_unheard(&before);
+        gone.iter().map(|ev| (ev.pad, ev.input)).collect::<Vec<_>>()
     };
-    // the bus is the whole test program's
-    let mut got = || {
-        let mut v = Vec::new();
-        while let Ok(ev) = heard.try_recv() {
-            if ev.pad.0 / 1000 == 7 {
-                v.push((ev.pad.0, crate::panels::pad::kit_input(ev.input)));
-            }
-        }
-        v
+    let press = |r: &mut Run, id| {
+        r.filter.button(
+            PadId(id),
+            super::filter::menu_button(Button::A),
+            true,
+            Instant::now(),
+        )
     };
-    let (down, up) = (
-        kit::Input::Pressed(kit::Button::A),
-        kit::Input::Released(kit::Button::A),
-    );
-    r.pads_changed(vec![steam.clone()]);
-    press(&mut r, 7001, Button::A, true);
-    assert_eq!(got(), [(7001, down)]);
-    r.pads_changed(vec![steam.clone(), raw(7002, "Pad", 0x7777, 1)]);
-    assert_eq!(got(), [(7001, up)]);
-    assert!(super::held().iter().all(|(pad, _)| *pad != PadId(7001)));
-    // only the real one is heard now, and Steam's again when that is gone
-    press(&mut r, 7001, Button::A, false);
-    press(&mut r, 7001, Button::A, true);
-    press(&mut r, 7002, Button::A, true);
-    assert_eq!(got(), [(7002, down)]);
-    r.pads_changed(vec![steam]);
-    assert_eq!(got(), [(7002, up)]);
-    press(&mut r, 7001, Button::A, true);
-    assert_eq!(got(), [(7001, down)]);
+    let up = |id| (PadId(id), super::Input::Released(Button::A));
+    change(&mut r, std::slice::from_ref(&steam));
+    press(&mut r, 1);
+    let both = [steam.clone(), real];
+    assert_eq!(change(&mut r, &both), [up(1)]);
+    assert!(!r.heard(&r.pads[0]) && r.heard(&r.pads[1]));
+    // Steam's is heard again when the real one is gone, and that one lets go too
+    press(&mut r, 2);
+    assert_eq!(change(&mut r, &both), [], "nothing changed");
+    assert_eq!(change(&mut r, &[steam]), [up(2)]);
+    assert!(r.heard(&r.pads[0]));
 }
 
 #[test]
