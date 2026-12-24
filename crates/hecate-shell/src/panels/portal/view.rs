@@ -423,14 +423,15 @@ fn wallpaper<'a>(q: &'a Question, w: &'a Wallpaper, ctx: &'a Ctx, busy: bool) ->
             .content_fit(iced::ContentFit::Cover)
             .filter_method(filter)
             .into(),
-        None => {
-            let failed = w.plain.is_some() && (w.dithered.is_some() || !w.dither);
-            container(note(if failed { "can't show this picture" } else { "" }))
-                .width(PREVIEW.0)
-                .height(PREVIEW.1)
-                .padding(8.)
-                .into()
-        }
+        None => container(note(if w.unreadable() {
+            "can't show this picture"
+        } else {
+            ""
+        }))
+        .width(PREVIEW.0)
+        .height(PREVIEW.1)
+        .padding(8.)
+        .into(),
     };
     let picture = haiiro_iced::deco(container(picture).padding(1.))
         .under(|r, b| haiiro_iced::draw::outline(r, b, 1., Ink::InkHairline.color()));

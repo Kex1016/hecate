@@ -157,9 +157,9 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    /// Neither preview could be read: the desktop couldn't show the picture either.
+    /// The picture couldn't be read as it would be shown, so the desktop couldn't show it either.
     pub fn unreadable(&self) -> bool {
-        self.plain == Some(None) && self.dithered == Some(None)
+        self.plain == Some(None) && (!self.dither || self.dithered == Some(None))
     }
 }
 

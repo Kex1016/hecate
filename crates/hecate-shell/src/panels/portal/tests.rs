@@ -326,6 +326,12 @@ fn a_wallpaper_that_cant_be_shown_cant_be_set() {
     }
     let _ = press(&mut p, ch("y"), &c);
     assert!(!p.busy && p.active);
+    // with dithering off the plain one decides, whatever became of the dithered one
+    let h = Handle::from_rgba(1, 1, vec![0; 4]);
+    let _ = p.update(Message::Dither(false), &c);
+    let _ = p.update(Message::Preview("/p/a.png".into(), true, Some(h)), &c);
+    let _ = press(&mut p, ch("y"), &c);
+    assert!(!p.busy && p.active);
     let _ = press(&mut p, ch("n"), &c);
     assert_eq!(take(&mut p, "/w/1"), vec![json!({"response": 1})]);
 }
