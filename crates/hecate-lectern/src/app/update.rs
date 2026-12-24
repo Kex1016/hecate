@@ -514,6 +514,12 @@ impl App {
                 Task::none()
             }
             Event::Field(page, id) => self.press_field(page, id),
+            // not from under someone who walks the list
+            Event::Found if self.mode == Mode::Rail => Task::none(),
+            Event::Found => {
+                follow_hit(&mut self.docs[at]);
+                self.reveal_row()
+            }
             Event::Filled => {
                 let doc = &mut self.docs[at];
                 (doc.unsaved, doc.warned) = (true, false);
@@ -1350,18 +1356,10 @@ impl App {
             return self.tell("nothing is looked for: / finds", Ink::Gold);
         }
         let go = self.with_viewer(|v| v.next_hit(way > 0));
-        self.follow_hit();
-        Task::batch([go, self.reveal_row()])
-    }
-
-    /// The list's cursor goes to the match the page is on.
-    fn follow_hit(&mut self) {
-        if let Some(doc) = self.doc_mut()
-            && let Some(find) = doc.viewer.as_ref().and_then(Viewer::find)
-            && let Some(row) = find.at().and_then(|hit| find.row_of(hit))
-        {
-            doc.rail.found = row;
+        if let Some(doc) = self.doc_mut() {
+            follow_hit(doc);
         }
+        Task::batch([go, self.reveal_row()])
     }
 
     // ---- marking text ----
@@ -2051,4 +2049,13 @@ fn look(path: &std::path::Path) -> Result<(watch::Stamp, String), String> {
     let stamp = watch::stamp(path).map_err(|e| e.to_string())?;
     let (fingerprint, _) = super::state::fingerprint(path).map_err(|e| e.to_string())?;
     Ok((stamp, fingerprint))
+}
+
+/// The list's cursor goes to the match the page is on.
+fn follow_hit(doc: &mut Doc) {
+    if let Some(find) = doc.viewer.as_ref().and_then(Viewer::find)
+        && let Some(row) = find.at().and_then(|hit| find.row_of(hit))
+    {
+        doc.rail.found = row;
+    }
 }

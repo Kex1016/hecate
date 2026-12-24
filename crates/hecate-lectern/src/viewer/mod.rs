@@ -132,6 +132,8 @@ pub enum Event {
     Mark(u64),
     /// A field of the form was clicked: its page and number, for [`Viewer::go_to_field`].
     Field(u32, u32),
+    /// More pages were searched: the match that is shown may have another place among all.
+    Found,
     /// Something was filled in, or it couldn't be.
     Filled,
     NotFilled(Error),
@@ -1345,6 +1347,7 @@ impl Viewer {
         if find.is_done() {
             self.finding = None;
         }
+        self.events.push(Event::Found);
         // the first one is shown as soon as it is there
         let first = find.at().is_none().then(|| find.first()).flatten();
         self.lay_hits();

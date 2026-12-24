@@ -313,6 +313,17 @@ fn words_are_found_and_the_list_goes_away_again() {
     assert!(desk.program.viewer().unwrap().find().is_none());
     assert_eq!(desk.program.doc().unwrap().rail.tab, Tab::Contents);
 
+    // from the middle on: the list has the matches before it too
+    keys(&mut desk, "1 5 G /");
+    write(&mut desk, "page 2");
+    desk.say(Message::Submit);
+    desk.until("the matches", |a| {
+        a.viewer().unwrap().find().is_some_and(|f| f.is_done())
+    });
+    assert_eq!(page(&desk), 19);
+    assert_eq!(desk.program.doc().unwrap().rail.found, 1);
+    press(&mut desk, "<Esc>");
+
     press(&mut desk, "/");
     write(&mut desk, "dragon");
     desk.say(Message::Submit);
