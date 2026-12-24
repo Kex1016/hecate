@@ -412,11 +412,6 @@ const INDIRECT: &[(&str, &str, &str)] = &[
         "cfg.reminder_sound",
     ),
     (
-        "schedule.reminders",
-        "services/schedule/engine.rs",
-        "cfg.reminders",
-    ),
-    (
         "schedule.ringMinutes",
         "services/schedule/engine.rs",
         "cfg.ring_minutes",
