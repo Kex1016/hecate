@@ -31,8 +31,19 @@ impl Fields {
 }
 
 impl Viewer {
-    /// Whether the document has a form that can be filled in here.
+    /// Whether there is something to fill in, or may be: the fields are still being read. Files
+    /// can have a form without a single field.
     pub fn has_form(&self) -> bool {
+        let reading = self.fields.reading.is_some() || !self.fields.left.is_empty();
+        self.brings_form() && (reading || self.is_fillable())
+    }
+
+    /// Whether a field to fill in was found.
+    pub fn is_fillable(&self) -> bool {
+        self.fields().any(|(_, f)| f.is_open())
+    }
+
+    fn brings_form(&self) -> bool {
         self.info().is_some_and(|i| i.form == Form::Fields)
     }
 
@@ -209,7 +220,7 @@ impl Viewer {
     /// A new document: its fields are read page by page, those on screen first.
     pub(super) fn find_fields(&mut self) -> Task<Message> {
         self.fields = Fields::default();
-        if self.preview || !self.has_form() {
+        if self.preview || !self.brings_form() {
             return Task::none();
         }
         let first = self.page;

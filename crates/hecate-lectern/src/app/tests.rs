@@ -562,6 +562,22 @@ fn every_key_is_listed_and_facts_are_shown() {
 }
 
 #[test]
+fn letters_typed_before_the_field_has_the_keys_are_kept() {
+    let home = Home::new();
+    let book = home.file("book.pdf", &novel(6));
+    let mut desk = home.open(&[&book]);
+    keys(&mut desk, "/ w o x");
+    let words = |desk: &Desk| match &desk.program.prompt {
+        Some(Prompt::Find(words)) => words.clone(),
+        _ => panic!("not finding"),
+    };
+    assert_eq!(words(&desk), "wox");
+    // what the keymap has for the prompt still does its thing
+    press(&mut desk, "<Esc>");
+    assert!(desk.program.prompt.is_none());
+}
+
+#[test]
 fn a_finger_uses_the_list_and_the_line() {
     let home = Home::new();
     let book = home.file("walks.pdf", &novel(30));

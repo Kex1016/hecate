@@ -1756,7 +1756,7 @@ fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 fn viewer_has_form(doc: &Doc) -> bool {
-    doc.open().is_some_and(Viewer::has_form)
+    doc.open().is_some_and(Viewer::is_fillable)
 }
 
 /// "148/312", or both pages of a pair.

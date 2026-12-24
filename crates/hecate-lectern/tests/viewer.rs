@@ -4,6 +4,7 @@
 mod rig;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use haiiro_iced::iced::{Element, Size, Task, keyboard::Modifiers};
 use hecate_lectern::engine::{Error, SearchOptions, Target};
@@ -429,4 +430,55 @@ fn a_locked_file_asks_and_a_broken_one_says_so() {
     let rig = open(&path, Options::default());
     assert_eq!(rig.program.viewer.error(), Some(&Error::NotPdf));
     assert_eq!(rig.program.events, [Event::Failed(Error::NotPdf)]);
+}
+
+/// How long a reader waits, on real files: `LECTERN_BOOKS=folder cargo test --release -p
+/// hecate-lectern --test viewer -- --ignored --nocapture waits`.
+#[test]
+#[ignore = "times real files"]
+fn waits() {
+    let folder = std::env::var_os("LECTERN_BOOKS").expect("$LECTERN_BOOKS names a folder of PDF files");
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    for path in files {
+        // once to have the file and the helper in memory
+        for warm in [false, true] {
+            let began = Instant::now();
+            rig::helper();
+            let (viewer, task) = Viewer::open(&path, Options::default());
+            let reader = Reader {
+                viewer,
+                events: vec![],
+            };
+            let mut rig = Rig::new(reader, task, Size::new(1100., 900.), 1.);
+            rig.until("it is open, or not", |r| !r.viewer.is_opening());
+            if rig.program.viewer.document().is_none() {
+                break;
+            }
+            sharp(&mut rig);
+            let first = began.elapsed();
+            if !warm {
+                continue;
+            }
+            let (mut key, mut still) = (Duration::ZERO, vec![]);
+            for n in 0..40 {
+                let pressed = Instant::now();
+                act(&mut rig, |v| v.scroll_screens(if n % 8 == 7 { 20. } else { 0.5 }));
+                key = key.max(pressed.elapsed());
+                sharp(&mut rig);
+                still.push(pressed.elapsed());
+            }
+            still.sort();
+            println!(
+                "{:>40} {:5} pages: first {first:4.0?}, key at most {key:.1?}, sharp {:.0?} (median), {:.0?} (most)",
+                path.file_name().unwrap().to_string_lossy(),
+                rig.program.viewer.page_count(),
+                still[still.len() / 2],
+                still[still.len() - 1],
+            );
+        }
+    }
 }

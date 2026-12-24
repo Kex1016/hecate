@@ -970,7 +970,7 @@ impl App {
                 KeyCode::Tab if fresh && self.docs.len() > 1 => {
                     self.run(Command::File(if key.mods.shift { -1 } else { 1 }))
                 }
-                _ => self.focus_field(),
+                _ => self.type_on(key),
             });
         }
         match self.prompt.as_mut()? {
@@ -980,7 +980,7 @@ impl App {
                 if bound {
                     return None;
                 }
-                Some(self.focus_field())
+                Some(self.type_on(key))
             }
             Prompt::Address(address) => {
                 let address = address.clone();
@@ -1044,14 +1044,14 @@ impl App {
                         Task::batch([filled, next, open])
                     }
                     _ if esc => self.cancel(),
-                    _ => self.focus_field(),
+                    _ => self.type_on(key),
                 })
             }
             Prompt::Save { .. } | Prompt::Note { .. } => Some(match key.code {
                 _ if esc && fresh => self.cancel(),
                 _ if enter && fresh => self.submit(),
                 _ if esc || enter => Task::none(),
-                _ => self.focus_field(),
+                _ => self.type_on(key),
             }),
         }
     }
@@ -1064,6 +1064,31 @@ impl App {
     /// Puts the keys into the field at the bottom.
     fn focus_field(&self) -> Task<Message> {
         Task::batch([operation::focus(FIELD), self.keyboard(true)])
+    }
+
+    /// A letter that came while the field didn't have the keys yet: it takes them only with the
+    /// next frame, and who types fast is ahead of that.
+    fn type_on(&mut self, key: &Key) -> Task<Message> {
+        let KeyCode::Char(letter) = key.code else {
+            return self.focus_field();
+        };
+        let has = match &self.prompt {
+            None => self.doc().map(|d| d.password.as_str()),
+            Some(Prompt::Find(words) | Prompt::Note { words, .. }) => Some(words.as_str()),
+            Some(Prompt::Save { name, .. }) => Some(name.as_str()),
+            Some(Prompt::Field { value, longest, .. }) => {
+                let room = longest.is_none_or(|most| value.chars().count() < most);
+                room.then_some(value.as_str())
+            }
+            Some(Prompt::Pick { .. } | Prompt::Address(_)) => None,
+        };
+        let Some(has) = has.filter(|_| !key.mods.ctrl && !key.mods.alt) else {
+            return self.focus_field();
+        };
+        let mut text = Zeroizing::new(String::with_capacity(has.len() + letter.len_utf8()));
+        text.push_str(has);
+        text.push(letter);
+        Task::batch([self.typed(text), self.focus_field()])
     }
 
     /// The on-screen keyboard, for the pad.
