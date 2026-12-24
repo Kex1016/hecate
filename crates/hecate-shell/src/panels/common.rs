@@ -11,7 +11,7 @@ use haiiro_iced::draw::{self, Renderer};
 use haiiro_iced::{Ink, iced};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
-use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{Id, Row, Space, column, container, mouse_area, sensor};
@@ -111,6 +111,7 @@ pub fn asking<'a, M: Clone + 'a>(
     Element::new(Pinned {
         parts: [body.into(), tail.into()],
         gap: 12.,
+        key,
     })
 }
 
@@ -130,11 +131,20 @@ pub fn more<M: 'static>(id: &'static str) -> Task<M> {
 struct Pinned<'a, M> {
     parts: [Element<'a, M>; 2],
     gap: f32,
+    key: u64,
 }
 
 impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<u64>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(self.key)
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -143,6 +153,13 @@ impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(&self.parts);
+        // another question: its body starts at the top, wherever the last was left. The tail
+        // stays, and with it the focus of a field in it.
+        let shown = tree.state.downcast_mut::<u64>();
+        if *shown != self.key {
+            *shown = self.key;
+            tree.children[0] = Tree::new(&self.parts[0]);
+        }
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
@@ -447,5 +464,61 @@ mod tests {
         });
         assert!(inner);
         assert_eq!(PANEL.with(Cell::get), None);
+    }
+
+    /// The next question takes the last one's place in the window, not its scroll: its end
+    /// would be on screen at once, and its start never shown.
+    #[test]
+    fn a_new_question_starts_at_its_top() {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::operation::scrollable::{Scrollable, scroll_by};
+
+        /// How far down the body is.
+        struct Read(f32);
+        impl Operation for Read {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _: Option<&Id>,
+                _: Rectangle,
+                _: Rectangle,
+                translation: iced::Vector,
+                _: &mut dyn Scrollable,
+            ) {
+                self.0 = translation.y;
+            }
+        }
+        let renderer = futures::executor::block_on(<Renderer as Headless>::new(
+            iced::Font::MONOSPACE,
+            16.into(),
+            Some("tiny-skia"),
+        ))
+        .unwrap();
+        fn question<'a>(key: u64) -> Element<'a, ()> {
+            let lines = (0..40).map(|i| iced::widget::text(format!("line {i}")).into());
+            let body = iced::widget::Column::with_children(lines);
+            asking(body, Space::new(), Vec::new(), "body", key, false, |_| ())
+        }
+        let limits = layout::Limits::new(Size::ZERO, Size::new(600., 300.));
+        // shows `key` in the same tree, as the next frame would, and says where its body is
+        let show = |tree: &mut Tree, key, down: f32| {
+            let mut shown = question(key);
+            tree.diff(&shown);
+            let node = shown.as_widget_mut().layout(tree, &renderer, &limits);
+            let layout = Layout::new(&node);
+            let mut scroll = scroll_by::<()>(Id::new("body"), AbsoluteOffset { x: 0., y: down });
+            shown
+                .as_widget_mut()
+                .operate(tree, layout, &renderer, &mut scroll);
+            let mut read = Read(f32::NAN);
+            shown.as_widget_mut().operate(tree, layout, &renderer, &mut read);
+            read.0
+        };
+        let mut tree = Tree::new(question(1));
+        assert_eq!(show(&mut tree, 1, 96.), 96.);
+        assert_eq!(show(&mut tree, 1, 0.), 96., "the same question stays put");
+        assert_eq!(show(&mut tree, 2, 0.), 0.);
     }
 }
