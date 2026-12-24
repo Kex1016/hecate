@@ -1,8 +1,6 @@
 //! The part in the window: it draws the last frame and says what was typed and pointed at. What that
 //! means is the host's to decide, so everything goes to its `update` first.
 
-use std::ops::Range;
-
 use haiiro_iced::draw::{self, Renderer};
 use haiiro_iced::iced::advanced::image::{FilterMethod, Image, Renderer as _};
 use haiiro_iced::iced::advanced::input_method::{self, InputMethod, Purpose};
@@ -24,9 +22,9 @@ use haiiro_iced::{access, fonts};
 use super::frame::{Cursor, CursorShape, Frame, Grid, Picture, PictureLayer, Size, Zoom};
 use super::keys::KeyPress;
 use super::marks::CommandState;
+use super::painter::Unsent;
 use super::pictures;
 use super::term::Term;
-use crate::vt;
 use crate::vt::mouse::Shape;
 
 /// Rows a notch of the wheel is.
@@ -201,8 +199,8 @@ struct State {
     at: Option<(u16, u16)>,
     wheel: (f32, f32),
     swipe: Swipe,
-    /// What the input method has so far, and the part of it that is being changed.
-    preedit: Option<(String, Option<Range<usize>>)>,
+    /// What the input method has so far.
+    preedit: Option<Unsent>,
 }
 
 impl<M> Widget<M, Theme, Renderer> for View<'_, M> {
@@ -319,7 +317,11 @@ impl<M> Widget<M, Theme, Renderer> for View<'_, M> {
             Event::InputMethod(event) if self.focused => {
                 match event {
                     input_method::Event::Preedit(text, part) => {
-                        state.preedit = (!text.is_empty()).then(|| (super::plain(text, 200), part.clone()));
+                        let text = super::plain(text, 200);
+                        state.preedit = (!text.is_empty()).then(|| {
+                            let factor = self.zoom.times() * self.sampling().0;
+                            Unsent::new(&text, part.as_ref(), palette::TEXT, factor)
+                        });
                     }
                     input_method::Event::Commit(text) => {
                         state.preedit = None;
@@ -533,8 +535,8 @@ impl<M> View<'_, M> {
                 draw::rect(r, bar, hex(color));
             }
             let Some(cursor) = &frame.cursor else { return };
-            if let Some((text, part)) = &state.preedit {
-                self.preedit(r, frame, cursor, text, part.as_ref(), bounds);
+            if let Some(unsent) = &state.preedit {
+                self.unsent(r, frame, cursor, unsent, bounds, filter);
             } else if !cursor.hidden {
                 self.cursor(r, cursor, bounds, filter);
             }
@@ -568,46 +570,33 @@ impl<M> View<'_, M> {
 
     /// What the input method has so far, on the grid where it will go. It isn't the program's yet, so it
     /// is only laid over it.
-    fn preedit(
+    fn unsent(
         &self,
         r: &mut Renderer,
         frame: &Frame,
         cursor: &Cursor,
-        text: &str,
-        part: Option<&Range<usize>>,
+        unsent: &Unsent,
         bounds: Rectangle,
+        filter: FilterMethod,
     ) {
         let grid = self.grid(bounds);
-        let cols = |text: &str| -> u16 {
-            text.chars()
-                .map(|c| u16::from(vt::unicode::codepoint_width(c)))
-                .sum()
-        };
-        let long = cols(text).max(1);
         // It moves to the left where the row ends, and where even that is too short the end is seen.
         let room = frame.size.cols;
-        let from = cursor.col.min(room.saturating_sub(long));
-        let mut at = grid.cells(cursor.row, from..from + long);
-        at.x -= f32::from(long.saturating_sub(room)) * grid.cell.width;
+        let from = cursor.col.min(room.saturating_sub(unsent.cols));
+        let mut at = grid.cells(cursor.row, from..from + unsent.cols);
+        at.x -= f32::from(unsent.cols.saturating_sub(room)) * grid.cell.width;
         draw::rect(r, at, hex(frame.background));
-        if let Some(part) = part.filter(|p| p.start < p.end)
-            && let (Some(before), Some(inside)) = (text.get(..part.start), text.get(part.clone()))
-        {
-            let marked = Rectangle {
-                x: at.x + f32::from(cols(before)) * grid.cell.width,
-                width: f32::from(cols(inside)) * grid.cell.width,
+        if !unsent.part.is_empty() {
+            let part = Rectangle {
+                x: at.x + f32::from(unsent.part.start) * grid.cell.width,
+                width: f32::from(unsent.part.len() as u16) * grid.cell.width,
                 ..at
             };
-            draw::rect(r, marked, hex(palette::HIGHLIGHT_MED));
+            draw::rect(r, part, hex(palette::HIGHLIGHT_MED));
         }
-        words(r, text, at, f32::from(self.zoom.text()), palette::TEXT, false);
-        let zoom = f32::from(self.zoom.times());
-        let line = Rectangle {
-            y: at.y + 14. * zoom,
-            height: zoom,
-            ..at
-        };
-        draw::rect(r, line, hex(palette::TEXT));
+        if let Some(ink) = &unsent.ink {
+            picture(r, ink, at, bounds, filter);
+        }
     }
 }
 

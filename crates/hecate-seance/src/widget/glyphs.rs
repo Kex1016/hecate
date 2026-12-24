@@ -166,19 +166,19 @@ impl Glyphs {
         if c <= ' ' || c == '\u{a0}' {
             return [0; 16];
         }
-        for face in faces() {
-            if let Some(mask) = self.face(face, c, room) {
-                return mask;
-            }
-            // The VGA face has the lines it is known for; the others' don't meet them.
-            if let Some(bits) = sprites::draw(c) {
-                return bits.map(|b| u16::from(b) << 8);
-            }
-        }
         if let Some(bits) = sprites::draw(c) {
             return bits.map(|b| u16::from(b) << 8);
         }
-        missing(room)
+        faces()
+            .iter()
+            .find_map(|face| self.face(face, c, room))
+            .unwrap_or_else(|| missing(room))
+    }
+
+    /// A letter as the VGA face has it, if it does.
+    #[cfg(test)]
+    pub fn vga(&mut self, c: char) -> Option<Mask> {
+        self.face(faces().first()?, c, Room::One)
     }
 
     fn face(&mut self, face: &Face, c: char, room: Room) -> Option<Mask> {

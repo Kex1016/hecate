@@ -15,7 +15,7 @@ use futures::Stream;
 use rustix::event::{EventfdFlags, eventfd};
 
 use super::engine::{self, Core, Guest};
-use super::frame::{Colors, Frame, Size};
+use super::frame::{Colors, CursorShape, Frame, Size};
 use super::keys::KeyPress;
 use super::marks::Command;
 use super::pty::{self, Front, Pty};
@@ -39,7 +39,7 @@ pub struct Limits {
     pub scrollback: usize,
     /// Bytes they may take, whatever is in them.
     pub scrollback_bytes: usize,
-    /// Bytes of pictures kept, unpacked. One that says it is larger than this is refused outright, and
+    /// Bytes of pictures kept, unpacked; none at 0. One that says it is larger than this is refused outright, and
     /// one that only has too many pixels a side leaves a box.
     pub pictures: u64,
     /// Bytes of one text a program may copy.
@@ -51,7 +51,7 @@ impl Default for Limits {
         Limits {
             scrollback: 10_000,
             scrollback_bytes: 256 << 20,
-            pictures: 256 << 20,
+            pictures: 320 << 20,
             copy: 8 << 20,
         }
     }
@@ -64,11 +64,16 @@ pub struct Options {
     pub folder: Option<PathBuf>,
     /// Set for the program on top of what Seance was started with.
     pub env: Vec<(OsString, OsString)>,
+    /// `env` is all the program gets, and the terminal's own variables: for a window that was asked for
+    /// from elsewhere, where Seance's own environment has no place.
+    pub clean: bool,
     /// `$TERM`. The entry has to be on the machine, and on every one that is reached from it.
     pub term: String,
     /// Until the widget is laid out and knows better.
     pub size: Size,
     pub colors: Colors,
+    /// The cursor while no program asks for another.
+    pub cursor: CursorShape,
     pub limits: Limits,
     /// Made on the terminal's thread and kept there beside it.
     pub guest: Option<Box<dyn FnOnce() -> Box<dyn Guest> + Send>>,
@@ -80,9 +85,11 @@ impl Default for Options {
             program: Program::Shell,
             folder: None,
             env: Vec::new(),
+            clean: false,
             term: "xterm-256color".into(),
             size: Size::default(),
             colors: Colors::default(),
+            cursor: CursorShape::Block,
             limits: Limits::default(),
             guest: None,
         }

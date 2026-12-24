@@ -8,17 +8,17 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use super::frame::{Colors, Size, vt_rgb};
+use super::frame::{Colors, CursorShape, Size, vt_rgb};
 use super::heard::{self, Heard, MOST_ANSWERS};
 use super::keys::{Action, KeyPress};
 use super::marks::{Command, Marks};
 use super::painter::{Paint, Painter};
 use super::pictures;
 use super::pty::{self, Pty};
-use super::term::{Clipboard, Event, Exit, Folder, Letter, Options, Shared};
+use super::term::{Clipboard, Event, Exit, Folder, Letter, Limits, Options, Shared};
 use crate::vt::{
     self, Terminal, color, focus, key, mode::Mode, point::Point, screen::Screen, sys, terminal::Boundary,
-    terminal::ScrollViewport,
+    terminal::CursorStyle, terminal::ScrollViewport,
 };
 
 /// Output is drawn once the program is quiet for this long, so half a screen is rarely shown...
@@ -111,14 +111,7 @@ impl Core {
         });
         let size = options.size;
         let mut term = Terminal::new(size.cols, size.rows)?;
-        let limits = options.limits;
-        term.set_scrollback_max_lines(Some(limits.scrollback))?
-            .set_scrollback_max_bytes(Some(limits.scrollback_bytes))?
-            .set_kitty_image_storage_limit(Some(limits.pictures))?
-            // pictures come in pieces, so one piece needn't be large
-            .set_apc_max_bytes_kitty(Some(limits.pictures as usize))?
-            .set_clipboard_write_max_bytes(Some(limits.copy))?
-            .set_terminfo_name(options.term.as_bytes())?;
+        term.set_terminfo_name(options.term.as_bytes())?;
         heard::register(&mut term, size)?;
         let mut core = Core {
             marks: Marks::default(),
@@ -138,7 +131,9 @@ impl Core {
             calm: Calm::default(),
             calm_at: None,
         };
+        core.set_limits(options.limits)?;
         core.set_colors(options.colors)?;
+        core.set_cursor(options.cursor)?;
         let (w, h) = size.cell();
         core.term.resize(size.cols, size.rows, w.into(), h.into())?;
         Ok(core)
@@ -175,6 +170,32 @@ impl Core {
             .set_default_cursor_color(colors.cursor.map(vt_rgb))?
             .set_default_color_palette(Some(palette))?;
         self.colors = colors;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// How the cursor looks while no program asks for another shape. The hollow one is the widget's, for
+    /// a window without the keys, and counts as a block.
+    pub fn set_cursor(&mut self, shape: CursorShape) -> super::VtResult<()> {
+        let style = match shape {
+            CursorShape::Block | CursorShape::Hollow => CursorStyle::Block,
+            CursorShape::Bar => CursorStyle::Bar,
+            CursorShape::Underline => CursorStyle::Underline,
+        };
+        self.term.set_default_cursor_style(Some(style))?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// What is over a lower limit goes at once: the oldest lines, and pictures.
+    pub fn set_limits(&mut self, limits: Limits) -> super::VtResult<()> {
+        self.term
+            .set_scrollback_max_lines(Some(limits.scrollback))?
+            .set_scrollback_max_bytes(Some(limits.scrollback_bytes))?
+            .set_kitty_image_storage_limit(Some(limits.pictures))?
+            // pictures come in pieces, so one piece needn't be large
+            .set_apc_max_bytes_kitty(Some(limits.pictures as usize))?
+            .set_clipboard_write_max_bytes(Some(limits.copy))?;
         self.dirty = true;
         Ok(())
     }

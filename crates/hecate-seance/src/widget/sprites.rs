@@ -1,5 +1,6 @@
 //! Lines, blocks and dots that have to meet between cells. The VGA face has the oldest of them; these
-//! are drawn to match it, bit for bit where it has them too.
+//! are drawn to match it, bit for bit where it has them too. Only its upper and lower half aren't halves,
+//! which pictures are made of, and its low blocks don't reach the bottom.
 
 /// The rows of a cell; the topmost bit is the leftmost pixel.
 pub(super) type Bits = [u8; 16];
@@ -101,10 +102,12 @@ fn lines(n: u32) -> Bits {
         0..8,
         pick(double_h, 5, 7)..16,
     );
+    // It stops at a single line it ends on, and runs on where it goes through.
+    let (through_h, through_v) = (left == 3 && right == 3, up == 3 && down == 3);
     let channel = (
-        (0, pick(double_v, 5, 3)),
-        (pick(double_v, 4, 5), 8),
-        0..7,
+        (0, pick(double_v || through_h, 5, 3)),
+        (pick(double_v || through_h, 4, 5), 8),
+        0..pick(through_v, 8, 7),
         pick(double_h, 6, 8)..16,
     );
     for (on, (to_left, to_right, above, below)) in [(true, band), (false, channel)] {

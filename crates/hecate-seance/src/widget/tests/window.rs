@@ -221,3 +221,91 @@ fn modifiers_go_with_the_mouse() {
     };
     assert_eq!(mouse.mods, ctrl);
 }
+
+/// The widget as the software renderer draws it, one byte a pixel: 1 where it isn't the background.
+fn drawn(t: &Tried, events: &[Heard], area: Area) -> Vec<u8> {
+    use haiiro_iced::iced::advanced::widget::Tree;
+    use haiiro_iced::iced::advanced::{Layout, Renderer as _, Shell, clipboard, layout, renderer};
+    use haiiro_iced::iced::{Color, Element, Pixels, Rectangle, Renderer, Theme};
+    use renderer::Headless;
+
+    let new = Renderer::new(haiiro_iced::fonts::MONO, Pixels(16.), Some("tiny-skia"));
+    let mut r = futures::executor::block_on(new).unwrap();
+    let mut root: Element<'_, Input> = view(&t.term, |i| i).into();
+    let mut tree = Tree::new(&root);
+    let node = root
+        .as_widget_mut()
+        .layout(&mut tree, &r, &layout::Limits::new(Area::ZERO, area));
+    let whole = Rectangle::with_size(area);
+    for event in events {
+        root.as_widget_mut().update(
+            &mut tree,
+            event,
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &r,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut Vec::new()),
+            &whole,
+        );
+    }
+    let style = renderer::Style::default();
+    r.start_layer(whole);
+    root.as_widget().draw(
+        &tree,
+        &mut r,
+        &Theme::Dark,
+        &style,
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &whole,
+    );
+    r.end_layer();
+    let rgba = r.screenshot(Area::new(area.width as u32, area.height as u32), 1., Color::BLACK);
+    let back = &rgba[..4];
+    rgba.chunks(4).map(|p| u8::from(p != back)).collect()
+}
+
+/// Whether anything is drawn in the cells of a row.
+fn inked(pixels: &[u8], row: usize, cols: std::ops::Range<usize>) -> usize {
+    let wide = AREA.width as usize;
+    (0..16)
+        .flat_map(|y| {
+            cols.clone()
+                .flat_map(move |c| (0..8).map(move |x| (y, c * 8 + x)))
+        })
+        .filter(|(y, x)| pixels[(8 + row * 16 + y) * wide + 12 + x] == 1)
+        .count()
+}
+
+/// Pixel for pixel, without a graphics card: the letters are where the cells are, and what an input
+/// method has so far is drawn at the cursor, underlined, and gone again when it ends.
+#[test]
+fn the_grid_is_drawn_and_unsent_text_on_it() {
+    let mut t = open(options("printf 'echo '; sleep 100"));
+    t.frame("the text", |f| {
+        f.lines.first().is_some_and(|l| l.ink.is_some()) && f.cursor.as_ref().is_some_and(|c| c.col == 5)
+    });
+    let still = drawn(&t, &[], AREA);
+    assert!((0..4).all(|c| inked(&still, 0, c..c + 1) > 10));
+    assert_eq!(inked(&still, 0, 4..5), 0);
+    assert_eq!(
+        inked(&still, 0, 5..6),
+        44,
+        "the cursor is hollow, without the keys"
+    );
+    assert_eq!(inked(&still, 0, 6..40), 0);
+
+    let has = |text: &str| Heard::InputMethod(input_method::Event::Preedit(text.into(), None));
+    let unsent = drawn(&t, &[has("にほんご")], AREA);
+    for c in [5, 7, 9, 11] {
+        let ink = inked(&unsent, 0, c..c + 2);
+        assert!(
+            (30..100).contains(&ink),
+            "a letter over two cells, and its line: {ink}"
+        );
+    }
+    assert_eq!(inked(&unsent, 0, 13..40), 0);
+    let ended = [has("にほんご"), Heard::InputMethod(input_method::Event::Closed)];
+    assert!(drawn(&t, &ended, AREA) == still);
+}

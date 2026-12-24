@@ -105,5 +105,6 @@ impl Tried {
     }
 }
 
+mod letters;
 mod programs;
 mod window;

@@ -47,7 +47,7 @@ pub(super) struct Pty {
 impl Pty {
     pub fn start(options: &Options) -> Result<Pty, StartError> {
         let (program, args) = match &options.program {
-            Program::Shell => (shell(), &[][..]),
+            Program::Shell => (shell(options), &[][..]),
             Program::Command { program, args } => (program.clone(), &args[..]),
         };
         let failed = |error: io::Error| StartError {
@@ -62,6 +62,10 @@ impl Pty {
 
         let mut command = Command::new(&program);
         command.args(args);
+        let env = options.env.iter().map(|(k, v)| (k, v));
+        if options.clean {
+            command.env_clear().envs(env.clone());
+        }
         for name in NOT_OURS {
             command.env_remove(name);
         }
@@ -69,8 +73,10 @@ impl Pty {
             .env("TERM", &options.term)
             .env("COLORTERM", "truecolor")
             .env("TERM_PROGRAM", "seance")
-            .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
-            .envs(options.env.iter().map(|(k, v)| (k, v)));
+            .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if !options.clean {
+            command.envs(env);
+        }
         // A folder that has gone isn't the program's fault, and its error would read "no such file".
         if let Some(folder) = options.folder.as_ref().filter(|f| f.is_dir()) {
             command.current_dir(folder).env("PWD", folder);
@@ -127,8 +133,11 @@ impl Pty {
 }
 
 /// The shell of the user, as the login gave it.
-fn shell() -> std::ffi::OsString {
-    std::env::var_os("SHELL")
+fn shell(options: &Options) -> std::ffi::OsString {
+    let given = options.env.iter().rev().find(|(name, _)| name == "SHELL");
+    given
+        .map(|(_, shell)| shell.clone())
+        .or_else(|| std::env::var_os("SHELL"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/bin/sh".into())
 }

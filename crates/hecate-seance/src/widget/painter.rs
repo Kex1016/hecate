@@ -21,6 +21,7 @@ use crate::vt::render::{
 use crate::vt::screen::{CellContentTag, CellWide, RowSemanticPrompt};
 use crate::vt::style::{Id as StyleId, Style, StyleColor, Underline};
 use crate::vt::terminal::CursorStyle;
+use crate::vt::unicode::codepoint_width;
 
 /// The part of iris over what is selected, from the boards.
 const SELECTED: f32 = 0.32;
@@ -548,6 +549,54 @@ fn wear(look: &mut Look, style: &Style, ink: Option<Rgb>, back: Option<Rgb>, ton
         }
     }
     look.deco.bits = bits;
+}
+
+/// Text that isn't the program's yet: what an input method has so far.
+pub(super) struct Unsent {
+    pub cols: u16,
+    /// The cells of the part that is being changed.
+    pub part: Range<u16>,
+    pub ink: Option<Handle>,
+}
+
+impl Unsent {
+    pub fn new(text: &str, part: Option<&Range<usize>>, ink_color: Rgb, factor: u16) -> Unsent {
+        let mut glyphs = Glyphs::new();
+        let mut looks: Vec<Look> = Vec::new();
+        let mut inside = 0..0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((from, c)) = chars.next() {
+            let mut to = from + c.len_utf8();
+            while let Some((at, mark)) = chars.next_if(|(_, c)| codepoint_width(*c) == 0) {
+                to = at + mark.len_utf8();
+            }
+            let cells = usize::from(codepoint_width(c)).clamp(1, 2);
+            let look = Look {
+                ink: ink_color,
+                line: ink_color,
+                deco: Deco {
+                    bits: Deco::UNDER,
+                    wide: cells == 2,
+                },
+                ..Look::default()
+            };
+            let room = if cells == 2 { Room::Two } else { Room::One };
+            let at = looks.len();
+            looks.resize(at + cells, look);
+            looks[at].glyph = glyphs.cluster(&text[from..to], room);
+            if part.is_some_and(|part| part.contains(&from)) {
+                if inside.is_empty() {
+                    inside.start = at as u16;
+                }
+                inside.end = looks.len() as u16;
+            }
+        }
+        Unsent {
+            cols: looks.len() as u16,
+            part: inside,
+            ink: ink(&looks, &glyphs, factor),
+        }
+    }
 }
 
 /// The coloured stretches of a row.

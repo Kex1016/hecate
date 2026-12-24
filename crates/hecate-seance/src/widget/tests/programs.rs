@@ -500,3 +500,70 @@ fn a_paste_that_would_run_waits_for_a_yes() {
     assert_eq!(t.ask(|core| core.paste("ls\nrm x\n", true)), Paste::Sent);
     t.shows("rm x");
 }
+
+#[test]
+fn a_window_from_elsewhere_has_only_its_own_environment() {
+    let set = |k: &str, v: &str| (k.into(), v.into());
+    let mut t = open(Options {
+        env: vec![
+            set("PATH", &std::env::var("PATH").unwrap()),
+            set("THEIRS", "yes"),
+            set("TERM", "dumb"),
+            set("KITTY_PID", "1"),
+        ],
+        clean: true,
+        ..options("env | cut -d= -f1 | sort | tr '\\n' ' '; echo $TERM $THEIRS; echo done")
+    });
+    let text = t.shows("done").replace('\n', "");
+    assert!(text.contains("xterm-256color yes"), "{text}");
+    assert!(!text.contains("KITTY_PID") && !text.contains("HOME"), "{text}");
+}
+
+#[test]
+fn the_cursor_is_the_settings_until_a_program_asks() {
+    let shape = |f: &Frame| f.cursor.as_ref().map(|c| c.shape);
+    let mut t = open(Options {
+        cursor: CursorShape::Bar,
+        ..options(r"read a; printf '\033[4 q'; read a; printf '\033[0 q'; sleep 100")
+    });
+    t.term.focus(true);
+    t.frame("a bar", |f| shape(f) == Some(CursorShape::Bar));
+    t.ask(|core| core.set_cursor(CursorShape::Block).unwrap());
+    t.frame("a block at once", |f| shape(f) == Some(CursorShape::Block));
+    t.term.send("\n");
+    t.frame("the program's", |f| shape(f) == Some(CursorShape::Underline));
+    t.ask(|core| core.set_cursor(CursorShape::Bar).unwrap());
+    t.term.send("\n");
+    t.frame("ours again", |f| shape(f) == Some(CursorShape::Bar));
+    t.term.reset();
+    t.ask(|core| core.set_cursor(CursorShape::Bar).unwrap());
+    t.frame("after a reset", |f| {
+        f.lines.iter().all(|l| l.ink.is_none()) && shape(f) == Some(CursorShape::Bar)
+    });
+}
+
+#[test]
+fn limits_can_change_while_it_runs() {
+    let mut t = open(options(
+        "seq 1 5000; read a; printf '\\033_Ga=T,f=24,s=1,v=1;////\\033\\\\'; echo end; sleep 100",
+    ));
+    t.shows("5000");
+    let lines = |t: &Tried| t.ask(|core| core.vt().scrollback_rows().unwrap());
+    let before = lines(&t);
+    assert!(before > 4900);
+    t.ask(|core| {
+        core.set_limits(Limits {
+            scrollback: 100,
+            pictures: 0,
+            ..Limits::default()
+        })
+        .unwrap();
+    });
+    let after = lines(&t);
+    // the library lets go of whole pages
+    assert!(after < 1000, "{after} of {before}");
+    t.term.send("\n");
+    t.shows("end");
+    let frame = t.frame("end", |f| f.lines.iter().any(|l| l.ink.is_some()));
+    assert!(frame.pictures.is_empty());
+}
