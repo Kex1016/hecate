@@ -174,6 +174,38 @@ fn the_frame_of_a_window_over_another_is_its_own() {
 }
 
 #[test]
+fn clicks_go_through_a_window_that_lets_them() {
+    let (mut f, id) = setup("");
+    let (_, below) = window(&mut f, id, "below");
+    let (surface, above) = window(&mut f, id, "above");
+    below.data().place((300, 200).into());
+    above.data().place((500, 300).into());
+    // An overlay takes no clicks at all: its region for them is empty.
+    let state = &mut f.client(id).state;
+    let region = state.compositor.as_ref().unwrap().create_region(&state.qh, ());
+    surface.set_input_region(Some(&region));
+    surface.commit();
+    f.double_roundtrip(id);
+
+    let over = Point::from((600., 400.));
+    for w in [&below, &above] {
+        assert!(f.hecate().hecate.wm.window_rect(w).to_f64().contains(over));
+    }
+    go(&mut f, over);
+    click(&mut f, BTN_LEFT);
+    assert_eq!(f.focused(), Some(below), "the click went to the window below");
+    click(&mut f, BTN_RIGHT);
+    assert!(!is_out(&mut f), "and the right one opened no menu");
+
+    // Its frame is still there to be taken.
+    f.hecate().hecate.wm.raise(&above);
+    let at = on_frame(&mut f, &above);
+    go(&mut f, at);
+    click(&mut f, BTN_LEFT);
+    assert_eq!(f.focused(), Some(above));
+}
+
+#[test]
 fn a_right_click_bound_to_something_else_stays_that() {
     let (mut f, id) =
         setup("[mouse_binds]\n\"BTN_RIGHT\" = { action = \"toggle_overview\", context = \"border\" }\n");
