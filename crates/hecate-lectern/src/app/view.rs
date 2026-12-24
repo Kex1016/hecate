@@ -727,7 +727,7 @@ impl App {
             s(pages as usize),
             s(all)
         );
-        let label = |f: &Field| f.label.clone().unwrap_or_else(|| f.name.clone());
+        let label = |f: &Field| f.title().to_owned();
         let mut rows: Vec<((u32, u32), El<'a>)> = vec![];
         let mut groups = std::collections::HashSet::new();
         let mut not_here = vec![];
@@ -991,7 +991,7 @@ impl App {
                 let name = self
                     .viewer()
                     .and_then(Viewer::field)
-                    .map(|(_, f)| f.label.clone().unwrap_or_else(|| f.name.clone()));
+                    .map(|(_, f)| f.title().to_owned());
                 let name = engine::one_line(&name.unwrap_or_default(), 40);
                 let wide = Length::Fixed((self.size.width * 0.5).clamp(200., 640.));
                 let mut input = if *lines {
@@ -1247,7 +1247,7 @@ impl App {
                 let Some((_, field)) = viewer.field() else {
                     return vec![];
                 };
-                let name = engine::one_line(field.label.as_ref().unwrap_or(&field.name), 40);
+                let name = engine::one_line(field.title(), 40);
                 let (filled, all) = viewer.filled();
                 return vec![
                     seg(name, Ink::Text),

@@ -111,6 +111,17 @@ pub enum Fill {
 }
 
 impl Field {
+    /// What to call it: what the file does for people, or else its own name without the names of
+    /// what it is in (`form[0].page1[0].town[0]`).
+    pub fn title(&self) -> &str {
+        if let Some(label) = self.label.as_deref().filter(|l| !l.trim().is_empty()) {
+            return label;
+        }
+        let name = self.name.rsplit('.').next().unwrap_or_default();
+        let name = name.strip_suffix("[0]").unwrap_or(name);
+        if name.is_empty() { &self.name } else { name }
+    }
+
     /// Whether it is something to fill in here.
     pub fn is_open(&self) -> bool {
         !self.read_only && !matches!(self.kind, FieldKind::Button | FieldKind::Signature)
@@ -228,6 +239,24 @@ impl Highlight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_is_called_what_people_can_read() {
+        let mut field = Field {
+            id: 0,
+            rect: Rect::new(0., 0., 1., 1.),
+            name: "form[0].page1[0].town[0]".into(),
+            label: None,
+            kind: FieldKind::Button,
+            read_only: false,
+            required: false,
+        };
+        assert_eq!(field.title(), "town");
+        field.name = "town.".into();
+        assert_eq!(field.title(), "town.");
+        field.label = Some("Where you live".into());
+        assert_eq!(field.title(), "Where you live");
+    }
 
     #[test]
     fn texts_from_the_file_keep_only_what_can_be_shown() {
