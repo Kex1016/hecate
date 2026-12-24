@@ -329,6 +329,7 @@ fn heading<'a>(words: &'static str, key: Option<&String>) -> Element<'a, Message
 fn line<'a>(on: bool, left: String, right: String, msg: Message) -> Element<'a, Message> {
     let mark = if on { "» " } else { "" };
     card(
+        left.clone(),
         Row::new()
             .push(
                 container(text(Role::Body, format!("{mark}{left}")).ink(if on {
@@ -473,7 +474,7 @@ pub fn playlist<'a>(entries: Vec<Entry>, m: &Media) -> Element<'a, Message> {
                 background: on.then(|| Background::Color(Ink::Overlay.color())),
                 ..container::Style::default()
             });
-        col = col.push(card(row).on_press(Message::PlaylistPick(e.index)));
+        col = col.push(card(e.index, row).on_press(Message::PlaylistPick(e.index)));
     }
     let mut state = vec![seg(m.repeat.words(), Ink::Subtle)];
     if m.shuffle {

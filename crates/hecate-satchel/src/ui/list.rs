@@ -707,7 +707,6 @@ pub fn follow(offset: usize, cursor: usize, len: usize, rows: usize, scrolloff: 
     off.min(max)
 }
 
-/// The rows of a set of locations, for the marks closure.
 /// Where a finger that moved the list by `by` rows leaves the offset and the cursor: the cursor
 /// stays on its row until the edge takes it along, where [`follow`] would.
 pub fn scrolled(

@@ -527,7 +527,7 @@ impl App {
                 if on { Ink::Overlay } else { Ink::Base },
             )
             .width(Length::Fill);
-            list = list.push(card(el).on_press(Message::Click(i)));
+            list = list.push(card(line.sel(&self.snap.processes), el).on_press(Message::Click(i)));
         }
         if self.lines.is_empty() {
             list = list.push(

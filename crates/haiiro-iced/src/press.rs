@@ -6,11 +6,14 @@
 //! room. Text inside without a colour of its own takes the colour [`Press::fg`] picks for the
 //! state, which is how a flat button turns from subtle to text on hover.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use iced::advanced::layout;
 use iced::advanced::renderer;
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::widget::keyed;
 use iced::{Color, Element, Event, Length, Padding, Rectangle, Size, mouse, window};
 
 use crate::draw::{self, Renderer};
@@ -62,6 +65,8 @@ pub struct Press<'a, M> {
     forced_focus: bool,
     disabled: bool,
     focusable: bool,
+    /// A card: what it is, and the mouse presses it at once.
+    card: Option<u64>,
 }
 
 /// A [`Press`] around `content`.
@@ -81,16 +86,34 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
         forced_focus: false,
         disabled: false,
         focusable: true,
+        card: None,
     }
 }
 
 /// A [`Press`] around something that is not a button (a card, a picture in a grid): as large as it
-/// asks to be, and Tab goes past it. Under a finger it answers when the finger is lifted, so a
-/// swipe that starts on it only scrolls. The toolkit's `mouse_area` answers when it is put down.
-pub fn card<'a, M: Clone>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
+/// asks to be, and Tab goes past it. The mouse presses it at once. A finger does when it is lifted,
+/// so a swipe that starts on it only scrolls (the toolkit's `mouse_area` answers when it is put
+/// down), and only if the same `id` is still there: lists change while a finger is down.
+pub fn card<'a, M: Clone>(id: impl Hash, content: impl Into<Element<'a, M>>) -> Press<'a, M> {
     let content = content.into();
     let Size { width, height } = content.as_widget().size();
-    press(content).width(width).height(height).focusable(false)
+    let mut card = press(content).width(width).height(height).focusable(false);
+    card.card = Some(hash(id));
+    card
+}
+
+fn hash(id: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}
+
+/// A column that keeps each part's state with the part, by its id: a button that is held down stays
+/// that button when something comes in over it. For lists that change by themselves.
+pub fn by_id<'a, M>(
+    parts: impl IntoIterator<Item = (impl Hash, Element<'a, M>)>,
+) -> keyed::Column<'a, u64, M, iced::Theme, Renderer> {
+    keyed::Column::with_children(parts.into_iter().map(|(id, part)| (hash(id), part)))
 }
 
 impl<'a, M: Clone> Press<'a, M> {
@@ -179,11 +202,24 @@ impl<'a, M: Clone> Press<'a, M> {
     }
 }
 
+impl<M: Clone> Press<'_, M> {
+    fn double(&self, state: &mut State, by: By, cursor: mouse::Cursor, shell: &mut Shell<'_, M>) {
+        if let Some(double) = &self.on_double
+            && let Some(at) = cursor.position()
+            && state.taps.count(by, at) == 2
+        {
+            shell.publish(double.clone());
+        }
+    }
+}
+
 /// The focus a [`Press`] keeps between frames.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct State {
     focused: bool,
     pressed: Option<By>,
+    /// The card that was pressed.
+    card: Option<u64>,
     hovered: bool,
     taps: Taps,
 }
@@ -300,9 +336,15 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     // its release never came
                     state.pressed = None;
                 }
-                if over && self.on_press.is_some() {
-                    state.pressed = Some(by);
-                    shell.request_redraw();
+                if over && let Some(message) = &self.on_press {
+                    if self.card.is_some() && by == By::Mouse {
+                        shell.publish(message.clone());
+                        self.double(state, by, cursor, shell);
+                    } else {
+                        state.pressed = Some(by);
+                        state.card = self.card;
+                        shell.request_redraw();
+                    }
                     shell.capture_event();
                 }
                 return;
@@ -312,15 +354,11 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     state.pressed = None;
                     shell.request_redraw();
                     if cursor.is_over(bounds)
+                        && state.card == self.card
                         && let Some(message) = &self.on_press
                     {
                         shell.publish(message.clone());
-                        if let Some(double) = &self.on_double
-                            && let Some(at) = cursor.position()
-                            && state.taps.count(by, at) == 2
-                        {
-                            shell.publish(double.clone());
-                        }
+                        self.double(state, by, cursor, shell);
                         shell.capture_event();
                     }
                 }

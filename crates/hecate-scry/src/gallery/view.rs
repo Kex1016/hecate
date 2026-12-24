@@ -193,7 +193,7 @@ fn tile<'a>(
                 .align_left(Length::Fill),
         );
     }
-    haiiro_iced::card(layers)
+    haiiro_iced::card(&it.path, layers)
         .on_press(Message::Pick(i))
         .on_double(Message::GridOpen(i))
         .into()

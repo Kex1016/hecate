@@ -424,7 +424,7 @@ impl Wallpapers {
             .width(Length::Fill)
             .push(frame)
             .push(caption(name).ink(Ink::Subtle));
-        card(col).on_press(Message::Pick(i)).into()
+        card(&it.path, col).on_press(Message::Pick(i)).into()
     }
 }
 

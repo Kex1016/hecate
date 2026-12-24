@@ -798,7 +798,7 @@ fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32) -> Element<'a, M
             },
             ..container::Style::default()
         });
-    card(body)
+    card(&c.key, body)
         .on_press(Message::Select(c.key.clone()))
         .on_double(Message::Share(c.key.clone()))
         .into()

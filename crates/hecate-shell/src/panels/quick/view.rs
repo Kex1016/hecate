@@ -6,8 +6,8 @@ use haiiro_iced::iced;
 use haiiro_iced::press::{Status as PressStatus, press};
 use haiiro_iced::tokens::Role;
 use haiiro_iced::{
-    Frame, Ink, InkButton, Pixelate, Slider, TextInput, badge, body, caption, deco, dith, hr, label, rich,
-    scroll, seg, segmented, text,
+    Frame, Ink, InkButton, Pixelate, Slider, TextInput, badge, body, by_id, caption, deco, dith, hr, label,
+    rich, scroll, seg, segmented, text,
 };
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack};
@@ -340,7 +340,7 @@ fn notification_list<'a>(q: &'a Quick) -> Element<'a, Message> {
         .into()
     } else {
         scroll(
-            Column::with_children(items.into_iter().map(|n| card(q, n)))
+            by_id(items.into_iter().map(|n| (n.id, card(q, n))))
                 .spacing(10)
                 .width(Length::Fill)
                 .padding(Padding {
@@ -422,7 +422,7 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
             draw::outline(r, b, 1., Ink::InkHairline);
         }
     });
-    mouse_area(haiiro_iced::card(boxed).on_press(Message::NoteClick(n.id)))
+    mouse_area(haiiro_iced::card(n.id, boxed).on_press(Message::NoteClick(n.id)))
         .on_right_press(Message::NoteDiscard(n.id))
         .on_middle_press(Message::NoteDiscard(n.id))
         .into()
@@ -640,4 +640,75 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     .spacing(12)
     .height(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use haiiro_iced::testing::{Ui, finger};
+    use iced::{Event, Point, mouse};
+
+    use super::*;
+
+    fn quick(ids: &[u32]) -> Quick {
+        let list = ids
+            .iter()
+            .map(|id| notifications::Notification {
+                id: *id,
+                app_name: format!("app{id}"),
+                summary: format!("note {id}"),
+                time: i64::from(*id) * 1000,
+                actions: vec![notifications::Action {
+                    identifier: "open".into(),
+                    text: "open".into(),
+                }],
+                ..Default::default()
+            })
+            .collect();
+        Quick {
+            notes: std::sync::Arc::new(notifications::State {
+                list,
+                ..Default::default()
+            }),
+            ..Quick::default()
+        }
+    }
+
+    /// The newest is on top: one that comes in pushes the others down.
+    #[test]
+    fn a_press_stays_with_its_note_when_another_comes_in() {
+        let (one, two) = (quick(&[1]), quick(&[1, 2]));
+        let left = mouse::Button::Left;
+        let ways = |p| {
+            [
+                (
+                    Event::Mouse(mouse::Event::ButtonPressed(left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(left)),
+                ),
+                (finger(0, 'd', p), finger(0, 'u', p)),
+            ]
+        };
+        // the card, then its button
+        let mut said = vec![];
+        for p in [Point::new(60., 60.), Point::new(30., 90.)] {
+            for (down, up) in ways(p) {
+                let cursor = mouse::Cursor::Available(p);
+                let mut ui = Ui::new(notification_list(&one));
+                let alone = ui.send_at(cursor, &[down.clone(), up.clone()]);
+                let mut ui = Ui::new(notification_list(&one));
+                let mut pushed = ui.send_at(cursor, &[down]);
+                ui.view(notification_list(&two));
+                pushed.extend(ui.send_at(cursor, &[up]));
+                said.push(format!("{alone:?} {pushed:?}"));
+            }
+        }
+        assert_eq!(
+            said,
+            [
+                "[NoteClick(1)] [NoteClick(1)]",
+                "[NoteClick(1)] []",
+                "[NoteInvoke(1, \"open\")] []",
+                "[NoteInvoke(1, \"open\")] []",
+            ]
+        );
+    }
 }

@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn a_card_tells_a_double_press_and_leaves_a_swipe_to_the_list() {
         let mut ui = Ui::new(
-            scroll(mouse_area(card(rows_of_text()).on_press(Msg::A)).on_right_press(Msg::B)).height(200),
+            scroll(mouse_area(card(0, rows_of_text()).on_press(Msg::A)).on_right_press(Msg::B)).height(200),
         );
         let swipe = [('d', 20., 180.), ('m', 20., 100.), ('u', 20., 100.)];
         assert_eq!(ui.touches(0, &swipe), vec![]);
@@ -402,7 +402,7 @@ mod tests {
             "what is around it still hears"
         );
 
-        let mut ui = Ui::new(card(crate::body("card")).on_press(Msg::A).on_double(Msg::B));
+        let mut ui = Ui::new(card(0, crate::body("card")).on_press(Msg::A).on_double(Msg::B));
         // fingers don't land twice on the same spot
         let tap = |x, y| [('d', x, y), ('u', x, y)];
         assert_eq!(ui.touches(0, &tap(4., 4.)), vec![Msg::A]);
@@ -419,7 +419,7 @@ mod tests {
                 ],
             )
         };
-        let mut ui = Ui::new(card(crate::body("card")).on_press(Msg::A).on_double(Msg::B));
+        let mut ui = Ui::new(card(0, crate::body("card")).on_press(Msg::A).on_double(Msg::B));
         let mut clicks = |x| {
             let (cursor, events) = click(x);
             ui.send_at(cursor, &events)
@@ -427,5 +427,57 @@ mod tests {
         assert_eq!(clicks(2.), vec![Msg::A]);
         assert_eq!(clicks(20.), vec![Msg::A], "a mouse does");
         assert_eq!(clicks(20.), vec![Msg::A, Msg::B]);
+    }
+    fn left(down: bool) -> Event {
+        Event::Mouse(if down {
+            mouse::Event::ButtonPressed(mouse::Button::Left)
+        } else {
+            mouse::Event::ButtonReleased(mouse::Button::Left)
+        })
+    }
+
+    /// Something comes in over the card or the button while it is held down.
+    #[test]
+    fn a_press_stays_with_what_it_was_made_on() {
+        let (cursor, p) = at(6., 6.);
+        let cards = |ids: &[usize]| -> Element<'_, Msg> {
+            column(ids.iter().map(|i| {
+                card(i, crate::body(format!("card {i}")))
+                    .on_press(Msg::Row(*i))
+                    .into()
+            }))
+            .into()
+        };
+        let mut ui = Ui::new(cards(&[1]));
+        assert_eq!(ui.send_at(cursor, &[finger(0, 'd', p)]), vec![]);
+        ui.view(cards(&[2, 1]));
+        assert_eq!(
+            ui.send_at(cursor, &[finger(0, 'u', p)]),
+            vec![],
+            "it isn't there any more"
+        );
+        // a mouse presses a card at once
+        let mut ui = Ui::new(cards(&[1]));
+        assert_eq!(ui.send_at(cursor, &[left(true)]), vec![Msg::Row(1)]);
+        ui.view(cards(&[2, 1]));
+        assert_eq!(ui.send_at(cursor, &[left(false)]), vec![]);
+
+        let toasts = |ids: &[usize]| {
+            crate::toast_stack(
+                ids.iter()
+                    .map(|i| (*i, InkButton::new("allow").on_press(Msg::Row(*i)).into())),
+            )
+        };
+        let (cursor, p) = at(6., 10.);
+        for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
+            let mut ui = Ui::new(toasts(&[1]));
+            assert_eq!(ui.send_at(cursor, &[down.clone()]), vec![]);
+            ui.view(toasts(&[2, 1]));
+            assert_eq!(ui.send_at(cursor, &[up.clone()]), vec![]);
+            let mut ui = Ui::new(toasts(&[1, 2]));
+            assert_eq!(ui.send_at(cursor, &[down]), vec![]);
+            ui.view(toasts(&[1]));
+            assert_eq!(ui.send_at(cursor, &[up]), vec![Msg::Row(1)], "it is still there");
+        }
     }
 }

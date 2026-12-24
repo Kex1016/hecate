@@ -6,8 +6,8 @@ use haiiro_iced::iced;
 use haiiro_iced::text::{Seg, seg};
 use haiiro_iced::tokens::BAR_HEIGHT;
 use haiiro_iced::{
-    Dith, Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, badge, card, dith, hint, hr, keycap, press,
-    segmented,
+    Dith, Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, badge, by_id, card, dith, hint, hr, keycap,
+    press, segmented,
 };
 use iced::widget::{Column, Row, Space, column, container, image, row, stack};
 use iced::{Alignment, Border, Element, Length, Padding};
@@ -174,7 +174,7 @@ fn source_tile<'a>(
             background: on.then(|| Ink::Overlay.into()),
             ..container::Style::default()
         });
-    card(body)
+    card(index, body)
         .on_press(Message::Source(index))
         .on_double(Message::Record)
         .into()
@@ -471,7 +471,9 @@ fn looker_row<'a>(l: &'a Lens, index: usize, who: &Looker) -> Element<'a, Messag
             background: on.then(|| Ink::Overlay.into()),
             ..container::Style::default()
         });
-    card(body).on_press(Message::Looker(index)).into()
+    card((&who.name, &who.what), body)
+        .on_press(Message::Looker(index))
+        .into()
 }
 
 fn who<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32, max_height: f32) -> Element<'a, Message> {
@@ -484,8 +486,12 @@ fn who<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32, max_height: f32) -> Element<'a
     if all.is_empty() {
         frame = frame.push(haiiro_iced::body("nothing is capturing the screen").ink(Ink::Muted));
     } else {
-        let rows = Column::with_children(all.iter().enumerate().map(|(i, w)| looker_row(l, i, w)))
-            .width(Length::Fill);
+        let rows = by_id(
+            all.iter()
+                .enumerate()
+                .map(|(i, w)| ((&w.name, &w.what), looker_row(l, i, w))),
+        )
+        .width(Length::Fill);
         let height = (all.len() as f32 * WHO_ROW).min(max_height);
         frame = frame.push(
             haiiro_iced::list::scroll(rows)
@@ -550,7 +556,7 @@ fn tile<'a>(l: &'a Lens, index: usize, item: &'a model::Item, now: u64, width: f
         background: on.then(|| Ink::Overlay.into()),
         ..container::Style::default()
     });
-    card(body)
+    card(&item.path, body)
         .on_press(Message::Tile(index))
         .on_double(Message::OpenTile(index))
         .into()

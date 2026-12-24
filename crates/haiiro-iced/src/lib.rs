@@ -55,7 +55,7 @@ pub use overlay::{
 };
 pub use pixel::{Glyph, PixelArt, cells, pixel_art};
 pub use pixelate::{Phase, Pixelate};
-pub use press::{Press, Ring, card, press};
+pub use press::{Press, Ring, by_id, card, press};
 pub use prompt::PromptLine;
 pub use shell::{Day, Osd, SettingRow, Ws, bar, osd, transport};
 pub use slider::{Job, Slider, level, progress, progress_stack, slider_row};

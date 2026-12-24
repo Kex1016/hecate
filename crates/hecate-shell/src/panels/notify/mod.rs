@@ -586,7 +586,7 @@ impl Notify {
         if critical || permission {
             t = t.action(InkButton::new("dismiss").muted().on_press(Message::Discard(n.id)));
         }
-        mouse_area(haiiro_iced::card(t).on_press(Message::Click(n.id)))
+        mouse_area(haiiro_iced::card(n.id, t).on_press(Message::Click(n.id)))
             .on_enter(Message::Hover(n.id, true))
             .on_exit(Message::Hover(n.id, false))
             .on_right_press(Message::Discard(n.id))

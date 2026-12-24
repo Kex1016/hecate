@@ -430,6 +430,7 @@ pub fn toast<'a>(r: &'a Region, ctx: &'a Ctx) -> Element<'a, Message> {
         .width(Length::Fill)
         .push(body);
     haiiro_iced::card(
+        t.serial,
         Pixelate::new(window, t.shown)
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::ToastClosed),

@@ -287,7 +287,7 @@ mod tests {
     fn a_swipe_over_rows_moves_them_and_presses_none() {
         let rows = || {
             iced::widget::column((0..10).map(|_| {
-                card(iced::widget::Space::new().width(200).height(20))
+                card(0, iced::widget::Space::new().width(200).height(20))
                     .on_press(Msg::Press)
                     .into()
             }))
