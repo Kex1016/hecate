@@ -29,7 +29,7 @@ mod nav;
 mod ops;
 mod pad_route;
 #[cfg(test)]
-mod rig;
+pub(crate) mod rig;
 mod update;
 mod view;
 
@@ -176,6 +176,10 @@ pub enum Message {
     Opened(Option<window::Id>),
     Handles(Option<RawHandles>),
     Scry(hecate_scry::Message),
+    /// The PDF in the preview.
+    Pages(hecate_lectern::Message),
+    /// The window's pixels in a logical one, without the text size.
+    Scale(f32),
     Scribe(hecate_scribe::Input),
     /// The bulk rename editor.
     Bulk(hecate_scribe::Input),
@@ -330,6 +334,7 @@ pub struct App {
     pub notice: Option<Notice>,
     pub preview: Preview,
     pub scry: Scry,
+    pub scale: f32,
     pub wl: Option<Wl>,
     pub drag_in: Option<DragIn>,
     pub pending_drop: Option<PendingDrop>,
@@ -537,6 +542,7 @@ impl App {
             notice: None,
             preview: Preview::new(),
             scry: Scry::new(ScryOptions::preview()),
+            scale: 1.,
             wl: None,
             drag_in: None,
             pending_drop: None,
@@ -662,6 +668,7 @@ impl App {
                 }
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
                 iced::Event::Window(window::Event::Resized(s)) => Some(Message::Resized(s)),
+                iced::Event::Window(window::Event::Rescaled(s)) => Some(Message::Scale(s)),
                 iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
                 _ => None,
             }),

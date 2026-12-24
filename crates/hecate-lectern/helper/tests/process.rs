@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use common::{Pdf, open, options};
 use hecate_lectern_engine::proto::{Answer, Fault, Request, Response, split};
 use hecate_lectern_engine::{
-    Dest, Document, Error, Info, Link, MAX_PAGES, Options, OutlineItem, PageInfo, PageItems, Priority,
-    RawChar, RawText, Rect, RenderRequest, Stop, Target,
+    Dest, Document, Error, Field, FieldKind, Fill, Info, Link, MAX_PAGES, Options, OutlineItem, PageInfo,
+    PageItems, Priority, RawChar, RawText, Rect, RenderRequest, Stop, Target,
 };
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 
@@ -160,6 +160,21 @@ fn lies() {
     assert_eq!(items.links[0].target, Target::Nowhere);
     let place = doc.locate(Dest::from_file(0, None, None, None)).wait().unwrap();
     assert_eq!((place.x, place.y), (None, Some(14_400.0)));
+    // the one that is nowhere is left out
+    let fields = doc.fields(0, Priority::Now).wait().unwrap();
+    let there: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.rect)).collect();
+    assert_eq!(there, [("a b", Rect::new(1.0, 2.0, 3.0, 4.0))]);
+    // never says that it filled it in: that is given up, and what comes after is still answered
+    assert_eq!(doc.fill(0, 0, Fill::On(true)).wait().unwrap_err(), crashed);
+    assert!(!doc.is_filled());
+    assert_eq!(doc.fields(0, Priority::Now).wait().unwrap().len(), 1);
+    // a copy of more than there is, and a copy that doesn't open as the document does
+    let to = tempfile::tempfile().unwrap();
+    assert_eq!(
+        doc.save(vec![], to.try_clone().unwrap()).wait().unwrap_err(),
+        crashed
+    );
+    assert_eq!(to.metadata().unwrap().len(), 0);
     // says it drew, and drew nothing
     let image = doc
         .render(RenderRequest::new(0, (5, 5)), Priority::Now)
@@ -192,16 +207,20 @@ fn lies() {
     done(doc);
 
     // short in the frame, endless in memory
-    for lie in ["many-lines", "many-links", "many-fonts", "many-rects"] {
+    for lie in [
+        "many-lines",
+        "many-links",
+        "many-fonts",
+        "many-rects",
+        "many-fields",
+    ] {
         let doc = with(lie).unwrap();
         let before = memory();
         let outline = doc.outline().wait().map(|o| o.len());
         let items = doc.items(0, Priority::Now).wait().map(|i| i.links.len());
-        assert_eq!(
-            (outline, items),
-            (Err(crashed.clone()), Err(crashed.clone())),
-            "{lie}"
-        );
+        let fields = doc.fields(0, Priority::Now).wait().map(|f| f.len());
+        let fault = || Err(crashed.clone());
+        assert_eq!((outline, items, fields), (fault(), fault(), fault()), "{lie}");
         let more = memory().saturating_sub(before);
         assert!(more < 100, "{lie}: {more} MiB");
         done(doc);
@@ -313,7 +332,7 @@ fn tell(lie: &str) {
                     }
                 }
             }
-            "many-lines" | "many-links" | "many-fonts" | "many-rects" => match ask.request {
+            "many-lines" | "many-links" | "many-fonts" | "many-rects" | "many-fields" => match ask.request {
                 Request::Open { .. } => say(
                     ask.id,
                     Response::Opened(Info {
@@ -327,6 +346,8 @@ fn tell(lie: &str) {
                         "many-lines" => (&[3], &[0, 0, 0, 3]),
                         "many-links" => (&[4], &[0, 3]),
                         "many-fonts" => (&[4, 0, 0], &[0]),
+                        // no name, no label, a tick box
+                        "many-fields" => (&[8], &[0; 26]),
                         _ => (&[4, 1], &[0; 16]),
                     };
                     let count = (31 << 20) / entry.len();
@@ -486,6 +507,22 @@ fn wild(request: &Request) -> Response {
         Request::Locate(_) => Response::Located {
             x: Some(f32::NAN),
             y: Some(1e30),
+        },
+        Request::Fields { .. } => {
+            let field = |rect| Field {
+                id: u32::MAX,
+                rect,
+                name: "a\n\u{202e}b".into(),
+                label: None,
+                kind: FieldKind::Button,
+                read_only: false,
+                required: false,
+            };
+            Response::Fields(vec![field(nowhere), field(Rect::new(3.0, 2.0, 1.0, 4.0))])
+        }
+        Request::Save { .. } => Response::Saved {
+            same: u64::MAX,
+            more: u64::MAX,
         },
         _ => Response::Rendered,
     }
