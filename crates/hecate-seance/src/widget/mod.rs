@@ -70,7 +70,7 @@ pub use frame::{
 pub use keys::{Action, KeyPress};
 pub use marks::{Command, CommandState};
 pub use painter::{Over, Paint};
-pub use pty::Front;
+pub use pty::{Front, fresh_start};
 pub use term::{
     Clipboard, Event, Events, Exit, Folder, Limits, Notice, Options, Program, Progress, StartError, Term,
 };
