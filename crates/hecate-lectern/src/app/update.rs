@@ -1094,7 +1094,9 @@ impl App {
         let mut text = Zeroizing::new(String::with_capacity(has.len() + letter.len_utf8()));
         text.push_str(has);
         text.push(letter);
-        Task::batch([self.typed(text), self.focus_field()])
+        // the field may have the keys by now, with its cursor where the text ended before
+        let end = operation::move_cursor_to_end(FIELD);
+        Task::batch([self.typed(text), self.focus_field(), end])
     }
 
     /// The on-screen keyboard, for the pad.

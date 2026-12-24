@@ -95,6 +95,20 @@ fn hold(desk: &mut Desk, key: &str, repeat: bool) {
     desk.turn();
 }
 
+/// A key as the window gets it, for the field that has the keys.
+fn letter(c: &str) -> iced::Event {
+    let key = keyboard::Key::Character(c.into());
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: PHYSICAL,
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(c.into()),
+        repeat: false,
+    })
+}
+
 fn keys(desk: &mut Desk, keys: &str) {
     for key in keys.split(' ') {
         press(desk, key);
@@ -583,6 +597,9 @@ fn letters_typed_before_the_field_has_the_keys_are_kept() {
         _ => panic!("not finding"),
     };
     assert_eq!(words(&desk), "wox");
+    // the field has them now, and goes on where the letters ended
+    desk.events(&[letter("d")]);
+    assert_eq!(words(&desk), "woxd");
     // what the keymap has for the prompt still does its thing
     press(&mut desk, "<Esc>");
     assert!(desk.program.prompt.is_none());
