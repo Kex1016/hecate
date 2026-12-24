@@ -168,6 +168,7 @@ pub enum Message {
     NoteClick(u32),
     NoteDiscard(u32),
     NoteInvoke(u32, String),
+    NoteDismiss(u32, String),
     ClearAll,
     // lists
     Rescan,
@@ -805,6 +806,11 @@ impl Panel for Quick {
                 action,
                 activation_token: None,
             }),
+            Message::NoteDismiss(id, action) => {
+                for command in dismissal(id, action) {
+                    self.send_note(command);
+                }
+            }
             Message::ClearAll => self.send_note(notifications::Command::DiscardAll),
             Message::Rescan => Handle::<network::Network>::get().send(network::Command::Rescan),
             Message::Settings(which) => {
@@ -1155,6 +1161,19 @@ impl Quick {
     fn send_note(&mut self, c: notifications::Command) {
         self.notes_handle.get_or_insert_with(Handle::get).send(c);
     }
+}
+
+/// What a press of a note's own "dismiss" sends.
+fn dismissal(id: u32, action: String) -> [notifications::Command; 2] {
+    [
+        notifications::Command::Invoke {
+            id,
+            action,
+            activation_token: None,
+        },
+        // a resident note would stay after its action
+        notifications::Command::Discard(vec![id]),
+    ]
 }
 
 async fn lock() {
