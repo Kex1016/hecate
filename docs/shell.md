@@ -227,7 +227,9 @@ Switch name in brackets where it differs from the panel's module.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
   focused window through `zwp_virtual_keyboard_v1` (its own keymap, so the layout doesn't
   matter). The pad chord `keyboard` (View+Menu+X) or `osk toggle` opens it; View closes it,
-  Menu sends Enter and closes it. It never takes the keyboard focus.
+  Menu sends Enter and closes it. It never takes the keyboard focus. `osk terminal` opens the one
+  for a terminal: a fourth layer, `ctl`, with esc, tab, ctrl and a letter and the arrows, and Menu
+  leaves it open.
 - **quick** (`quickPanel`, `sidebarRight`): the quick panel (Mod+N): toggles, sliders,
   notifications, calendar, to-do and timer.
 - **media** (`mediaControls`): the media panel (Mod+M). Its visualiser (and the bar's media
