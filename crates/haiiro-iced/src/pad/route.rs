@@ -30,7 +30,8 @@
 //!
 //! The wire is one line per message, shell to app only (connecting is the ask):
 //! `hecate-pad 1` first, then `on one|360`, `off`, and `cmd <command>` with the command as
-//! [`encode`] writes it (`move up`, `a`, `tab -1`, `step 1`, `scroll 12.5`), and `stick <x> <y>`, `view`.
+//! [`encode`] writes it (`move up`, `a`, `tab -1`, `step 1`, `scroll 12.5`), and `stick <x> <y>`, `view`,
+//! `a up`.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -64,6 +65,13 @@ pub enum Routed {
     /// View pressed and let go alone (not the View + Menu chord, which is the shell's). The
     /// kit's pad layer gives panels no command for it; an app may use it (Satchel's find).
     View,
+    /// The A of the last [`Cmd::A`] is up again, for an app that wants A held for a moment before a
+    /// risky yes. It comes too, within a few [`TICK`](super::TICK)s, when the shell stops passing the
+    /// pad on with A down (a panel of its own opened). [`Routed::Off`] ends a hold as well.
+    ///
+    /// It comes once right after the [`Routed::On`] that follows an `Off`: a shell that doesn't is older
+    /// than this message, and never says that A came up.
+    LetGo,
 }
 
 /// The shell's socket: `$HECATE_PAD_SOCKET`, else `$XDG_RUNTIME_DIR/hecate-shell/pad.sock`.
@@ -100,6 +108,7 @@ pub fn encode(r: &Routed) -> Option<String> {
         Routed::Stick(x, y) if x.is_finite() && y.is_finite() => format!("stick {x} {y}"),
         Routed::Stick(..) => return None,
         Routed::View => "view".into(),
+        Routed::LetGo => "a up".into(),
         Routed::Cmd(c) => format!(
             "cmd {}",
             match c {
@@ -129,6 +138,7 @@ pub fn decode(line: &str) -> Option<Routed> {
         })),
         "off" => Some(Routed::Off),
         "view" => Some(Routed::View),
+        "a" => (w.next()? == "up").then_some(Routed::LetGo),
         "stick" => {
             let x: f32 = w.next()?.parse().ok()?;
             let y: f32 = w.next()?.parse().ok()?;
@@ -247,6 +257,7 @@ mod tests {
             Routed::Stick(0.5, -1.),
             Routed::Stick(0., 0.),
             Routed::View,
+            Routed::LetGo,
         ];
         for r in all {
             let line = encode(&r).unwrap();
@@ -266,6 +277,8 @@ mod tests {
         assert_eq!(decode("cmd guide"), None);
         assert_eq!(decode("cmd move sideways"), None);
         assert_eq!(decode("later 1"), None);
+        assert_eq!(decode("a"), None);
+        assert_eq!(decode("a down"), None);
         assert_eq!(decode(""), None);
         assert_eq!(decode("stick 1"), None);
         assert_eq!(decode("stick NaN 0"), None);

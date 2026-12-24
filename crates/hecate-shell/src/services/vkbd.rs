@@ -3,8 +3,9 @@
 //! the windows of everything else.
 //!
 //! The keyboard gets a keymap of its own, in the way `wtype` does it: one keycode per character
-//! the on-screen keyboard can type (printable ASCII, `€`, `£`) plus BackSpace, Return and the
-//! arrows, each on its own key with no modifier. hecate (Smithay) hands that keymap to the
+//! the on-screen keyboard can type (printable ASCII, `€`, `£`) plus BackSpace, Return, the
+//! arrows and a terminal's named keys, each on its own key with no modifier. Only ctrl and a letter
+//! holds a modifier, around that letter's key. hecate (Smithay) hands that keymap to the
 //! focused program with the keys, so the user's layout doesn't change what arrives.
 //!
 //! One thread does the Wayland side; [`send`] queues presses to it. It connects on the first
@@ -35,16 +36,38 @@ pub enum Press {
     Right,
     Up,
     Down,
+    Escape,
+    Tab,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    /// Ctrl held around this character's key.
+    Control(char),
 }
 
+/// Ctrl in the protocol's modifier mask. It is one of the modifiers every XKB keymap has, in this
+/// place.
+const CONTROL: u32 = 1 << 2;
+
 /// The keys with names of their own, first in the keymap.
-const NAMED: [(Press, &str); 6] = [
+const NAMED: [(Press, &str); 14] = [
     (Press::Backspace, "BackSpace"),
     (Press::Enter, "Return"),
     (Press::Left, "Left"),
     (Press::Right, "Right"),
     (Press::Up, "Up"),
     (Press::Down, "Down"),
+    (Press::Escape, "Escape"),
+    (Press::Tab, "Tab"),
+    (Press::Home, "Home"),
+    (Press::End, "End"),
+    (Press::PageUp, "Prior"),
+    (Press::PageDown, "Next"),
+    (Press::Insert, "Insert"),
+    (Press::Delete, "Delete"),
 ];
 
 /// Every character the keymap has a key for.
@@ -55,7 +78,7 @@ pub fn chars() -> impl Iterator<Item = char> {
 /// The key of a press: its evdev code (the keymap's keycode less 8).
 pub fn code(p: Press) -> Option<u32> {
     let i = match p {
-        Press::Char(c) => NAMED.len() + chars().position(|x| x == c)?,
+        Press::Char(c) | Press::Control(c) => NAMED.len() + chars().position(|x| x == c)?,
         named => NAMED.iter().position(|(n, _)| *n == named)?,
     };
     Some(i as u32 + 1)
@@ -181,8 +204,15 @@ fn serve(rx: Receiver<Vec<Press>>) {
         for p in presses {
             let Some(code) = code(p) else { continue };
             let t = l.start.elapsed().as_millis() as u32;
+            let held = matches!(p, Press::Control(_));
+            if held {
+                l.keyboard.modifiers(CONTROL, 0, 0, 0);
+            }
             l.keyboard.key(t, code, 1);
             l.keyboard.key(t + 1, code, 0);
+            if held {
+                l.keyboard.modifiers(0, 0, 0, 0);
+            }
         }
         if let Err(e) = l.conn.flush() {
             tracing::warn!("vkbd: {e}");
@@ -199,22 +229,30 @@ mod tests {
     fn every_key_of_the_osk_has_a_code() {
         assert_eq!(code(Press::Backspace), Some(1));
         assert_eq!(code(Press::Down), Some(6));
-        assert_eq!(code(Press::Char(' ')), Some(7));
-        assert_eq!(code(Press::Char('a')), Some(7 + ('a' as u32 - ' ' as u32)));
+        assert_eq!(code(Press::Char(' ')), Some(15));
+        assert_eq!(code(Press::Char('a')), Some(15 + ('a' as u32 - ' ' as u32)));
+        assert_eq!(code(Press::Control('c')), code(Press::Char('c')));
         assert!(code(Press::Char('€')).is_some() && code(Press::Char('£')).is_some());
         assert_eq!(code(Press::Char('ß')), None);
         // every key and every layer of the kit's keyboard
-        use haiiro_iced::pad::keyboard::{Half, Model};
-        let mut m = Model::new();
-        for _ in 0..3 {
+        use crate::panels::osk::presses;
+        use haiiro_iced::pad::keyboard::{Half, KEYS, Keyboard, Layer, Tap};
+        let mut k = Keyboard::for_terminal();
+        k.open();
+        for layer in Layer::TERMINAL {
             for half in [Half::Left, Half::Right] {
-                for k in m.keys(half) {
-                    for c in k.chars() {
-                        assert!(code(Press::Char(c)).is_some(), "{c:?} has no key");
+                for i in 0..KEYS {
+                    k.tap(Tap::Layer(layer));
+                    let Some(key) = k.tap(Tap::Key(half, i)) else {
+                        continue;
+                    };
+                    let sent = presses(&key);
+                    assert!(!sent.is_empty(), "{key:?} sends nothing");
+                    for p in sent {
+                        assert!(code(p).is_some(), "{key:?} has no key");
                     }
                 }
             }
-            m.cycle_layer();
         }
     }
 
@@ -242,6 +280,9 @@ mod live {
     fn types_into_the_focused_window() {
         let mut p = presses("hi, Ley! €£");
         p.extend([Press::Left, Press::Backspace, Press::Enter]);
+        // esc, tab … delete, each once, then ctrl and c with a plain c after it
+        p.extend(NAMED[6..].iter().map(|(named, _)| *named));
+        p.extend([Press::Control('c'), Press::Char('c')]);
         send(p);
         std::thread::sleep(std::time::Duration::from_secs(2));
     }

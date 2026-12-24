@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::mode::{Activity, Mode, Switch};
 use super::nodes::{self, Roots};
 use super::owner::{Focus, Owner, Rules, default_ignore};
-use super::pads::{self, Battery, Connection, Kind, PadId, RawPad};
+use super::pads::{self, Battery, Button, Connection, Kind, PadId, RawPad};
 use super::{Paths, activity, check, testpad};
 
 /// A fake machine.
@@ -1283,6 +1284,54 @@ fn service_runs_without_pads() {
     assert_eq!(super::mode(), Mode::Desktop);
     assert_eq!(h.state().owner, Owner::Free);
     assert!(h.state().enabled);
+}
+
+/// Steam's pad is not listened to once a real one is there, so a button's release would never come.
+#[tokio::test]
+async fn a_real_pad_lets_go_of_what_steams_held() {
+    use super::Run;
+    use crate::config::Config;
+    use crate::services::hub::{Io, Publisher};
+    use tokio::sync::{mpsc, watch};
+
+    let config = Arc::new(Config::default());
+    let (state, _state) = watch::channel(Arc::new(super::State::default()));
+    let (_commands, commands) = mpsc::unbounded_channel();
+    let (_config, config_rx) = watch::channel(config.clone());
+    let io = Io {
+        state: Publisher::new(state),
+        commands,
+        config: config_rx,
+    };
+    let mut r = Run::new(io, config, Machine::new().paths());
+    let steam = raw(1, "Steam", 0x28de, 0x11ff);
+    let real = raw(2, "Pad", 0x7777, 1);
+    // `pads_changed`, without the shell-wide bus and block the other tests use
+    let change = |r: &mut Run, raw: &[RawPad]| {
+        let before = std::mem::take(&mut r.pads);
+        r.pads = pads::assemble(raw, &[], &before);
+        let gone = r.let_go_of_unheard(&before);
+        gone.iter().map(|ev| (ev.pad, ev.input)).collect::<Vec<_>>()
+    };
+    let press = |r: &mut Run, id| {
+        r.filter.button(
+            PadId(id),
+            super::filter::menu_button(Button::A),
+            true,
+            Instant::now(),
+        )
+    };
+    let up = |id| (PadId(id), super::Input::Released(Button::A));
+    change(&mut r, std::slice::from_ref(&steam));
+    press(&mut r, 1);
+    let both = [steam.clone(), real];
+    assert_eq!(change(&mut r, &both), [up(1)]);
+    assert!(!r.heard(&r.pads[0]) && r.heard(&r.pads[1]));
+    // Steam's is heard again when the real one is gone, and that one lets go too
+    press(&mut r, 2);
+    assert_eq!(change(&mut r, &both), [], "nothing changed");
+    assert_eq!(change(&mut r, &[steam]), [up(2)]);
+    assert!(r.heard(&r.pads[0]));
 }
 
 #[test]
