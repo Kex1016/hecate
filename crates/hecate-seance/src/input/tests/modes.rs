@@ -525,11 +525,18 @@ fn no_message_covers_where_a_link_goes() {
     t.shows("pull request");
     t.settle();
     let same = |t: &mut Tab, what: &str| {
-        t.hand.said = None;
-        let without = t.picture();
-        let _ = t.hand.say("COPY", "sh copied 300,000 characters", false);
-        assert!(t.picture() == without, "{what}");
-        without
+        // what the terminal itself still had to draw isn't meant
+        t.until("a picture that stays", |t| {
+            t.hand.said = None;
+            let without = t.picture();
+            let _ = t.hand.say("COPY", "sh copied 300,000 characters", false);
+            let with = t.picture();
+            t.hand.said = None;
+            (t.picture() == without).then(|| {
+                assert!(with == without, "{what}");
+                without
+            })
+        })
     };
     t.act(MouseAct::Move, 4, 0, Modifiers::CTRL);
     t.hovers();
