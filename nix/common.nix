@@ -32,8 +32,12 @@
   gst_all_1,
   # Lectern's PDF reader (crates/hecate-lectern/helper) links it; its bindings come from its headers.
   pdfium,
+  callPackage,
 }:
 let
+  # Seance's terminal core (crates/hecate-seance) links its static library, found with pkg-config.
+  # Called here, because an argument named libghostty-vt would be nixpkgs' older one.
+  libghosttyVt = callPackage ./libghostty-vt.nix { };
   # nixpkgs builds libarchive without liblz4, which leaves .tar.lz4 to an external `lz4`
   # program; Satchel runs no archive programs. Its own test suite already ran in nixpkgs.
   libarchiveLz4 = libarchive.overrideAttrs (old: {
@@ -63,6 +67,9 @@ in
 rec {
   # For the dev shell.
   inherit libarchiveLz4;
+
+  # For the flake's package and Seance's.
+  inherit libghosttyVt;
 
   # The scripts the shell runs (crates/hecate-shell/scripts): the Claude hook and bridge, the
   # keyring unlock, the equalizer backend. A store path of their own, baked into
@@ -284,6 +291,7 @@ rec {
         gst_all_1.gstreamer
         gst_all_1.gst-plugins-base
         pdfium
+        libghosttyVt
       ];
       cargoExtraArgs = "--locked --workspace";
     };
