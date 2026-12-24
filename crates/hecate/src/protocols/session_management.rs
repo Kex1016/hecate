@@ -114,7 +114,7 @@ impl SessionManagementState {
 }
 
 /// Who may use a session: anyone outside a sandbox, or one sandboxed app.
-fn owner_of(client: &Client) -> Option<String> {
+pub(crate) fn owner_of(client: &Client) -> Option<String> {
     let context = client.get_data::<ClientState>()?.security_context.as_ref()?;
     let part = |s: &Option<String>| s.clone().unwrap_or_default();
     Some(format!(

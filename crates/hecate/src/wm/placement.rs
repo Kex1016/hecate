@@ -22,6 +22,7 @@ use super::snap::layout::Zone;
 use super::takeover::{is_fitted, move_rect, room};
 use super::window::{Maximized, clamp_size};
 use super::{WindowExt, Wm};
+use crate::protocols::session_management::owner_of;
 use crate::state::{ClientState, State};
 use crate::virtual_output::{Home, is_virtual};
 
@@ -64,6 +65,7 @@ impl WindowMemory {
 /// How a window opens, looked up once, before its first configure.
 #[derive(Debug, Clone, Default)]
 struct Opening {
+    /// Whose places it uses ([`places_of`]).
     app: String,
     title: String,
     /// The only window of its app.
@@ -105,6 +107,15 @@ fn sandbox_app_id(window: &Window) -> Option<String> {
     context.app_id.clone()
 }
 
+/// The app whose places a window uses. Any app can give its windows another app's id, so what runs
+/// in a sandbox goes by the sandbox's own name for it.
+fn places_of(window: &Window) -> String {
+    let client = window.toplevel().and_then(|t| t.wl_surface().client());
+    client
+        .and_then(|c| owner_of(&c))
+        .unwrap_or_else(|| window.app_id())
+}
+
 impl State {
     /// Look up how a new window opens, before its first configure.
     pub(crate) fn recall_window(&mut self, window: &Window) {
@@ -112,7 +123,7 @@ impl State {
         if window.toplevel_surface().parent().is_some() {
             return;
         }
-        let app = window.app_id();
+        let app = places_of(window);
         let title = title_hash(&format!(
             "{}\n{}",
             window.title(),
@@ -121,17 +132,17 @@ impl State {
         let first = !is_fixed_size(window)
             && !self.hecate.wm.all_windows().any(|w| {
                 w != window
-                    && w.app_id() == app
+                    && places_of(w) == app
                     && w.toplevel_surface().parent().is_none()
                     && !is_fixed_size(w)
             });
 
         let session = self.restore_session_window(window);
-        let last = self
-            .hecate
-            .window_memory
-            .returning
-            .claim(&app, sandbox_app_id(window), &title);
+        let last =
+            self.hecate
+                .window_memory
+                .returning
+                .claim(&window.app_id(), sandbox_app_id(window), &title);
         let back = last.is_some() || session.as_ref().is_some_and(|(_, back)| *back);
         let state = session.map(|(state, _)| state).or(last).unwrap_or_default();
         let place = state.place.or_else(|| {
