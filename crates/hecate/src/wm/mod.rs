@@ -964,21 +964,11 @@ impl Wm {
         }
     }
 
-    /// Topmost window and surface under a point on visible workspaces.
-    pub fn surface_under(
-        &self,
-        point: Point<f64, Logical>,
-    ) -> Option<(Window, WlSurface, Point<f64, Logical>)> {
-        let output = self.output_at(point)?;
-        let windows = self.windows_on_output(output);
-        for w in windows.iter().rev() {
-            let render_loc = Self::render_location(w).to_f64();
-            if let Some((surface, surface_loc)) = w.surface_under(point - render_loc, WindowSurfaceType::ALL)
-            {
-                return Some((w.clone(), surface, surface_loc.to_f64() + render_loc));
-            }
-        }
-        None
+    /// The surface of `w`, popups included, at `point`, with where that surface is.
+    pub fn surface_of(w: &Window, point: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let render_loc = Self::render_location(w).to_f64();
+        let (surface, loc) = w.surface_under(point - render_loc, WindowSurfaceType::ALL)?;
+        Some((surface, loc.to_f64() + render_loc))
     }
 
     /// Topmost window whose outer rect (including `extra` border) contains the point.

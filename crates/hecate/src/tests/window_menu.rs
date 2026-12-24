@@ -145,6 +145,35 @@ fn a_right_click_on_the_frame_opens_it_at_the_pointer() {
 }
 
 #[test]
+fn the_frame_of_a_window_over_another_is_its_own() {
+    let (mut f, id) = setup("");
+    let (_, below) = window(&mut f, id, "below");
+    let (_, above) = window(&mut f, id, "above");
+    below.data().place((300, 200).into());
+    above.data().place((500, 300).into());
+    let at = on_frame(&mut f, &above);
+    let inside = f.hecate().hecate.wm.window_rect(&below).to_f64().contains(at);
+    assert!(inside, "the frame lies over the contents of the other window");
+    go(&mut f, at);
+    click(&mut f, BTN_LEFT);
+    assert_eq!(
+        f.focused(),
+        Some(above.clone()),
+        "the click stayed on the upper window"
+    );
+    click(&mut f, BTN_RIGHT);
+    assert!(is_out(&mut f), "and a right click opens its menu");
+
+    // The lower window's frame under the contents of the upper one is not there to be clicked.
+    tap(&mut f, ESC);
+    below.data().place((600, 350).into());
+    let at = on_frame(&mut f, &below);
+    go(&mut f, at);
+    click(&mut f, BTN_LEFT);
+    assert_eq!(f.focused(), Some(above));
+}
+
+#[test]
 fn a_right_click_bound_to_something_else_stays_that() {
     let (mut f, id) =
         setup("[mouse_binds]\n\"BTN_RIGHT\" = { action = \"toggle_overview\", context = \"border\" }\n");

@@ -222,3 +222,12 @@ fn progress_adds_a_bar() {
     );
     assert!(matches!(progress_words(100), ("done", haiiro_iced::Job::Done)));
 }
+
+/// Scaling all of it before cutting asked for more memory than there is, and ended the shell.
+#[tokio::test]
+async fn a_very_thin_picture_is_cut_before_it_is_scaled() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("thin.png");
+    ::image::GrayImage::new(1, 10_000_000).save(&p).unwrap();
+    assert!(load_art(p.to_string_lossy().into_owned()).await.is_some());
+}

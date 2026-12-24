@@ -889,27 +889,25 @@ impl State {
             out.surface = Some(hit);
             return out;
         }
-        if let Some((w, s, loc)) = self.hecate.wm.surface_under(point) {
-            out.surface = Some((s, loc));
-            out.window = Some(w);
-            return out;
-        }
-        // The frame of a window: its border, and the label's band above it.
-        let framed = self
-            .hecate
-            .wm
-            .windows_on_output(&output)
-            .into_iter()
-            .rev()
-            .find(|w| {
-                let ext = crate::render::border::extents_for(&self.hecate.config, w);
-                ext != Default::default()
-                    && ext.around(self.hecate.wm.window_rect(w)).to_f64().contains(point)
-            });
-        if let Some(w) = framed {
-            out.window = Some(w);
-            out.on_border = true;
-            return out;
+        // The topmost window there, by its contents or by its frame: its border, and the label's
+        // band above it.
+        for w in self.hecate.wm.windows_on_output(&output).into_iter().rev() {
+            if let Some(hit) = Wm::surface_of(&w, point) {
+                out.surface = Some(hit);
+                out.window = Some(w);
+                return out;
+            }
+            let ext = crate::render::border::extents_for(&self.hecate.config, &w);
+            if ext != Default::default()
+                && ext
+                    .around(self.hecate.wm.window_rect(&w))
+                    .to_f64()
+                    .contains(point)
+            {
+                out.window = Some(w);
+                out.on_border = true;
+                return out;
+            }
         }
         if fullscreen && let Some(hit) = layer_hit(Layer::Top) {
             out.surface = Some(hit);

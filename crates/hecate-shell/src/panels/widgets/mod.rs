@@ -464,7 +464,13 @@ impl Widgets {
             let exact = dither && source != path;
             let output = name.clone();
             tasks.push(Task::perform(
-                art::load(source, size.0, size.1, exact),
+                async move {
+                    if exact {
+                        art::load(source, size.0, size.1, true).await
+                    } else {
+                        art::picture(source, size.0, size.1).await
+                    }
+                },
                 move |h| Message::Wallpaper(output.clone(), size, h),
             ));
         }
