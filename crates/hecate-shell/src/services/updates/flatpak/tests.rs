@@ -580,6 +580,36 @@ fn a_permission_taken_back_is_not_credited() {
     );
 }
 
+/// `!x` takes back the plain `x` only. A condition given before it stays, in whatever order.
+#[test]
+fn a_permission_taken_back_keeps_its_conditions() {
+    const X: &str = "session-bus";
+    const NOT: &str = "!session-bus";
+    const IF: &str = "if:session-bus:true";
+    // what flatpak 1.18.4 makes of each: allowed outright, on a condition, or not at all
+    for (items, plain, on_condition) in [
+        ([X, NOT, IF], false, true),
+        ([X, IF, NOT], false, true),
+        ([NOT, X, IF], false, true),
+        ([NOT, IF, X], true, false),
+        ([IF, X, NOT], false, false),
+        ([IF, NOT, X], true, false),
+    ] {
+        let perms = parse_perms(&format!("[Context]\nsockets={};\n", items.join(";")));
+        let key = ("sockets".to_owned(), "session-bus".to_owned());
+        assert_eq!(perms.flags.contains(&key), plain, "{items:?}");
+        assert_eq!(
+            perms.when.contains(&(key.0, key.1, "true".to_owned())),
+            on_condition,
+            "{items:?}"
+        );
+    }
+    assert_eq!(
+        words("", "[Context]\ndevices=if:all:true;!all;\n"),
+        ["use every device, camera and microphone included (if true)"]
+    );
+}
+
 /// flatpak reads its permissions from `[Context]` only.
 #[test]
 fn a_permission_in_another_section_is_not_credited() {

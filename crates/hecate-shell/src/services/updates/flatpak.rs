@@ -555,9 +555,8 @@ fn grants(items: Vec<String>) -> (BTreeMap<String, Grant>, Vec<String>) {
             }
             [name] if name != "if" => match name.strip_prefix('!') {
                 Some(name) => {
-                    let grant = grants.entry(name.to_owned()).or_default();
-                    grant.plain = false;
-                    grant.when.clear();
+                    // the plain grant only: flatpak keeps the conditions given before this
+                    grants.entry(name.to_owned()).or_default().plain = false;
                 }
                 None => {
                     let grant = grants.entry(name.to_owned()).or_default();
