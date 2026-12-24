@@ -1036,6 +1036,7 @@ pub enum Event {
     KeyboardLayoutSwitched {
         idx: u8,
     },
+    /// The config was read again, or a runtime override (`set`, `unset`) changed what is in force.
     ConfigReloaded {
         failed: bool,
     },

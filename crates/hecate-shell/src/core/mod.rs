@@ -85,7 +85,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         );
     }
     wayland_reachable()?;
-    let fonts = haiiro_iced::fonts::files();
+    let fonts = haiiro_iced::fonts::load();
     if !fonts.missing.is_empty() {
         tracing::warn!("haiiro fonts missing: {}", fonts.missing.join(", "));
     }
@@ -119,11 +119,8 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         shell_broadcast: broadcast,
         ..Default::default()
     });
-    if !fonts.fonts.is_empty() {
+    if !fonts.files.is_empty() {
         app = app.default_font(haiiro_iced::fonts::MONO);
-    }
-    for font in fonts.fonts {
-        app = app.font(font);
     }
     app.run().map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -370,6 +367,8 @@ impl Shell {
                 Task::none()
             }
             Message::Ipc(ServerEvent::Request(incoming)) => self.ipc(incoming),
+            // Its question ends in `pump_portal`.
+            Message::Ipc(ServerEvent::HungUp) => Task::none(),
             Message::Panel(i, m) => match self.panels.get_mut(i) {
                 Some(p) if self.enabled[i] => {
                     self.touched.panel(i);
@@ -400,24 +399,33 @@ impl Shell {
             // The layer-shell actions never come back here.
             _ => Task::none(),
         };
-        let reconcile = self.reconcile();
-        let lock = self.reconcile_lock();
-        let locking = locking_now(self.lock, &self.ctx.compositor);
-        if locking != self.ctx.locking {
-            self.ctx.locking = locking;
-            self.touched = Touched::All;
-        }
+        let settled = self.settle();
+        let locking = self.ctx.locking;
         // The pad drives nothing under the lock (N18 #2); idempotent, so it also covers a
         // shell that starts locked.
         crate::services::gamepad::block("lock", locking);
-        let portal = self.pump_portal();
         // Clipboard history and auto-mounting pause under the lock (X1 #3). Set on every update
         // and before either service has a handle: a panel takes one only once
         // [`services_may_start`] says the lock state is known.
         crate::services::clipboard::set_locked(locking);
         crate::services::udisks::set_locked(locking);
         let redraw = self.redraw();
-        Task::batch([task, reconcile, lock, portal, redraw])
+        Task::batch([task, settled, redraw])
+    }
+
+    /// What follows from a message: the lock, then the question shown, then the surfaces, which
+    /// both of those change. In this order, because an idle shell gets no further message soon
+    /// that would make up for a surface left out here.
+    fn settle(&mut self) -> Task<Message> {
+        let lock = self.reconcile_lock();
+        let locking = locking_now(self.lock, &self.ctx.compositor);
+        if locking != self.ctx.locking {
+            self.ctx.locking = locking;
+            self.touched = Touched::All;
+        }
+        let portal = self.pump_portal();
+        let surfaces = self.reconcile();
+        Task::batch([lock, portal, surfaces])
     }
 
     /// A session-lock surface came (or Wayland named its output): it is the lock owner's.
@@ -673,11 +681,13 @@ impl Shell {
                 Task::none()
             }
             Answer::Done(result, task) => {
-                responder.send(match result {
-                    Ok(v) => Response::Ok(v),
-                    Err(e) => Response::Error(e),
-                });
+                responder.send(response(result));
                 task.map(move |m| Message::Panel(i, m))
+            }
+            Answer::Later(answer) => {
+                // Off the UI's loop: nothing is drawn for it, and it may take hours.
+                crate::services::hub::runtime().spawn(async move { responder.send(response(answer.await)) });
+                Task::none()
             }
         }
     }
@@ -718,13 +728,21 @@ impl Shell {
     }
 
     /// Pass the panels' answers on and show the next question when nothing is shown and the
-    /// session isn't locked. After every message.
+    /// session isn't locked. After every message, and until nothing is left to do: a panel can
+    /// refuse a question right away, and the program and the next question shouldn't wait for
+    /// another message.
     fn pump_portal(&mut self) -> Task<Message> {
         let enabled = self.enabled.clone();
-        let steps = self
-            .portal
-            .pump(self.ctx.locking, |i| enabled.get(i).copied().unwrap_or(false));
-        Task::batch(steps.into_iter().map(|s| self.portal_step(s)))
+        let mut tasks = Vec::new();
+        loop {
+            let steps = self
+                .portal
+                .pump(self.ctx.locking, |i| enabled.get(i).copied().unwrap_or(false));
+            if steps.is_empty() {
+                return Task::batch(tasks);
+            }
+            tasks.extend(steps.into_iter().map(|s| self.portal_step(s)));
+        }
     }
 
     fn portal_step(&mut self, step: portal::Step) -> Task<Message> {
@@ -1117,6 +1135,14 @@ impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
             })
             .boxed();
         self.recipe.stream(input)
+    }
+}
+
+/// A panel's answer as the socket says it.
+fn response(result: Result<Option<String>, String>) -> Response {
+    match result {
+        Ok(v) => Response::Ok(v),
+        Err(e) => Response::Error(e),
     }
 }
 
