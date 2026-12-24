@@ -589,6 +589,24 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
             }
             r.into()
         }
+        Control::Apps(ids) if ids.is_empty() => body("none").ink(Ink::Subtle).into(),
+        Control::Apps(ids) => {
+            let icon = |(i, app): (usize, &String)| {
+                let on = selected && s.sub == i;
+                let icon = deco(s.pins.pin_icon(app, set.enabled))
+                    .padding(4.)
+                    .over(move |r, b| {
+                        if on {
+                            draw::outline(r, b, 2., Ink::Foam);
+                        }
+                    });
+                mouse_area(icon).on_press(Message::Press(id.clone(), i)).into()
+            };
+            Row::with_children(ids.iter().enumerate().map(icon))
+                .spacing(4.)
+                .wrap()
+                .into()
+        }
         Control::Info { text: t } => body(if t.is_empty() { "…".to_owned() } else { t.clone() })
             .ink(Ink::Subtle)
             .truncate()

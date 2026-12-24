@@ -703,7 +703,7 @@ impl State {
                 .map(|a| Choice {
                     name: a.name.to_lowercase(),
                     meta: String::new(),
-                    to: To::App(a.clone()),
+                    to: To::App(Box::new(a.clone())),
                 })
                 .collect(),
         }
@@ -798,7 +798,7 @@ struct Choice {
 #[derive(Debug, Clone)]
 enum To {
     Bind(Value),
-    App(App),
+    App(Box<App>),
     More(Pick),
 }
 

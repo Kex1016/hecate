@@ -45,6 +45,7 @@ mod splash;
 mod sync;
 mod unplug;
 mod virtual_output;
+mod window_menu;
 mod window_rules;
 mod windows;
 mod workspaces;

@@ -257,6 +257,7 @@ pub struct Hecate {
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
     pub window_memory: crate::wm::placement::WindowMemory,
+    pub window_menu: crate::input::menu::WindowMenu,
     pub zoom: crate::render::zoom::Zoom,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -344,6 +345,7 @@ impl State {
         self.refresh_overview();
         self.refresh_alt_tab();
         self.refresh_snap_layouts();
+        self.refresh_window_menu();
         self.update_keyboard_focus_if_needed();
         self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
@@ -714,6 +716,7 @@ impl Hecate {
             window_memory: Default::default(),
             corners: Default::default(),
             snap_layouts: Default::default(),
+            window_menu: Default::default(),
             zoom,
             pending_mod_tap: None,
             reload_pending: false,

@@ -118,6 +118,8 @@ pub enum Control {
         on: bool,
         text: String,
     },
+    /// Apps by their icons, in an order ← → and Shift change.
+    Apps(Vec<String>),
 }
 
 /// The most letters of [`Setting::says`].
@@ -191,6 +193,7 @@ impl Setting {
             Control::Pair { a, b } => format!("{a} {b}"),
             Control::Text { secret: true, .. } | Control::Buttons { .. } => String::new(),
             Control::Text { value, .. } => value.clone(),
+            Control::Apps(ids) => ids.join(" "),
         };
         // as wide as a text field: the name and the option need the rest
         if all.chars().count() > SAYS {
@@ -399,6 +402,11 @@ impl Settings {
                 },
                 Op::None,
             ),
+            Kind::Pinned => {
+                let ids = current.as_array().into_iter().flatten();
+                let ids = ids.filter_map(Value::as_str).map(str::to_owned).collect();
+                Setting::new(id, row.name, Control::Apps(ids), op)
+            }
             // the page expands these itself
             Kind::Aliases | Kind::NewAlias | Kind::Profile { .. } | Kind::WidgetsMonitor => {
                 Setting::new(id, row.name, Control::Info { text: String::new() }, Op::None)

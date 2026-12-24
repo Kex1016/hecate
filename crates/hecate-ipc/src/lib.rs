@@ -644,6 +644,9 @@ pub struct Window {
     /// has in `border.tint`, else `#rrggbb`. None when its border has its usual colours.
     #[serde(default)]
     pub border_tint: Option<String>,
+    /// Its window rule `skip_taskbar`: lists of windows leave it out.
+    #[serde(default)]
+    pub skip_taskbar: bool,
 }
 
 /// The `border_tint` action's argument: `{"border_tint": "gold"}`, or
@@ -1406,6 +1409,7 @@ mod tests {
             is_x11: false,
             focus_serial: 0,
             border_tint: Some("gold".into()),
+            skip_taskbar: false,
         })
         .unwrap();
         assert_eq!(v["border_tint"], "gold");

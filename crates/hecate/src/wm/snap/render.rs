@@ -12,6 +12,7 @@ use super::seam::{Seam, Together};
 use super::{By, Landing, Picker, short_name};
 use crate::alttab::layout::{HINT_GAP, LINE_H};
 use crate::config::{AnimStyle, Color};
+use crate::render::look::Look;
 use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_width, text_width};
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
@@ -230,13 +231,14 @@ impl Hecate {
         if picker.is_none() && landing.is_none() && together.is_none() {
             return;
         }
-        let inks = Inks::new(&self.config);
+        let inks = Inks::new(&self.config, Look::default());
         let pen = Pen {
             cache: &s.cache.pen,
             output: output.name(),
             origin: Wm::output_geometry(output).loc,
             scale: Scale::from(output.current_scale().fractional_scale()),
             alpha: 1.0,
+            look: Look::default(),
         };
         if let Some(p) = picker {
             self.push_picker(renderer, out, p, &pen, &inks);
@@ -281,6 +283,7 @@ impl Hecate {
                 origin: panel.loc,
                 scale: pen.scale,
                 alpha: 1.0,
+                look: Look::default(),
             };
             self.picker_elements(renderer, &mut body, p, &own, inks);
             let loc: Point<i32, Physical> = (panel.loc - pen.origin).to_physical_precise_round(pen.scale);
@@ -298,6 +301,7 @@ impl Hecate {
             origin: pen.origin,
             scale: pen.scale,
             alpha: anim.map_or(1.0, |a| a.scale_alpha(now, p.closing).1),
+            look: Look::default(),
         };
         self.picker_elements(renderer, out, p, &faded, inks);
     }
@@ -463,7 +467,7 @@ impl Hecate {
             Some(buffer(&pixels, size, zoom as i32))
         };
         self.snap_layouts.cache.dashes.with(key, new, |b| {
-            pen.memory(out, renderer, b, at, "a dashed line");
+            pen.memory(out, renderer, b, at, None, "a dashed line");
         });
     }
 
@@ -487,7 +491,7 @@ impl Hecate {
         };
         let key = ((size.w, size.h), zoom, inks.base.to_hex());
         self.snap_layouts.cache.veil.with(key, new, |b| {
-            pen.memory(out, renderer, b, p.area.loc, "the snap picker's veil");
+            pen.memory(out, renderer, b, p.area.loc, None, "the snap picker's veil");
         });
     }
 

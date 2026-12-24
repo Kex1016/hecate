@@ -123,6 +123,20 @@ Switch name in brackets where it differs from the panel's module.
   volume, AirPods, network, battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
   shows while updates wait (`updates.enableCheck`), Claude while `claude.enable` and
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
+  - **The window list** (`panels/windows/`, off by default: `windowList.enable`, Settings › bar) takes
+    the place of the focused window's title: an icon for each app, a line under it for each of its
+    windows (four at most, hollow while minimised, red when the app wants attention), and the title
+    beside the app in use (`windowList.title`). Pinned apps (`windowList.pinned`, desktop entry ids)
+    stay in the list, dimmed, while they are not open. `windowList.from` is `all` or `workspace`.
+    Windows with the rule `skip_taskbar` are left out.
+  - Click: the app's last window, again for the next one; on a pinned app that is not open, start it.
+    Middle click closes a window, scrolling goes through them, a right click has the app's own
+    actions (scrolled when the screen has no room for all), its pin and "close all". Resting on it lists its windows with their workspaces.
+  - When there is no room the title is cut first, then pins that are not open go, then apps, into
+    `+N` before the clock.
+  - hecate doesn't send icons. A window's app id finds its desktop entry (its id, `StartupWMClass`,
+    the last part of the id, the program), and the icon comes from `hicolor` or `pixmaps`, pressed
+    into the shell's colours unless `tray.monochromeIcons` is off.
 - **osd** (`osdVolume`): volume, mic, brightness and layout changes, bottom centre of the
   focused output.
 - **notify** (`notify`): notification popups, top right unless `notifications.corner` says
@@ -132,7 +146,8 @@ Switch name in brackets where it differs from the panel's module.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
   calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
   the clipboard service keeps; Enter copies the entry back, and pastes it too only with
-  `clipboard.paste`.
+  `clipboard.paste`. An app whose desktop entry has actions says how many: `→` lists them under
+  it, `←` goes back, and typing an action's name finds it.
 - **reliquary** (`reliquary`, IPC `clipboard`): the clipboard history (Mod+V): search, pinned
   entries first, thumbnails of pictures, the whole entry on Tab, "what it never keeps" on F1.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.

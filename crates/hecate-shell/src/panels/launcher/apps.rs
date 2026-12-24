@@ -24,6 +24,22 @@ pub struct App {
     pub icon: String,
     pub terminal: bool,
     pub path: PathBuf,
+    /// `StartupWMClass`: the app id its windows have, where that isn't the entry's own.
+    pub wm_class: String,
+    /// Left out of menus (`NoDisplay`, or another desktop's): only its windows need it.
+    pub hidden: bool,
+    /// What it offers besides opening it, in the entry's order.
+    pub actions: Vec<Action>,
+}
+
+/// One of an app's own actions (`[Desktop Action new-window]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Action {
+    pub id: String,
+    pub name: String,
+    pub exec: String,
+    /// Empty: the app's.
+    pub icon: String,
 }
 
 impl App {
@@ -33,6 +49,7 @@ impl App {
             name: self.name.clone(),
             generic_name: self.generic_name.clone(),
             keywords: self.keywords.clone(),
+            actions: self.actions.iter().map(|a| a.name.clone()).collect(),
         }
     }
 
@@ -66,6 +83,34 @@ impl App {
     pub fn argv(&self) -> Vec<String> {
         exec_argv(&self.exec, &self.name, &self.icon, &self.path)
     }
+
+    /// The command line of the action at `index`.
+    pub fn action_argv(&self, index: usize) -> Option<Vec<String>> {
+        let a = self.actions.get(index)?;
+        let icon = if a.icon.is_empty() { &self.icon } else { &a.icon };
+        Some(exec_argv(&a.exec, &self.name, icon, &self.path))
+    }
+
+    /// Starts the app, or runs one of its actions; in `terminal` when it is a terminal program.
+    pub fn start(&self, action: Option<usize>, terminal: &str) {
+        let argv = match action {
+            None => self.argv(),
+            Some(i) => match self.action_argv(i) {
+                Some(argv) => argv,
+                None => return,
+            },
+        };
+        if self.terminal {
+            in_terminal(terminal, &command_line(&argv));
+        } else {
+            spawn_named(&argv, &self.id);
+        }
+    }
+}
+
+/// `argv` as a line for bash, its words whole.
+fn command_line(argv: &[String]) -> String {
+    argv.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ")
 }
 
 /// Where desktop entries live, most important first.
@@ -84,8 +129,16 @@ pub fn data_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every application in `dirs` (each searched in `applications/`), sorted by name.
+/// Every application in `dirs` that menus show, sorted by name.
 pub fn load(dirs: &[PathBuf]) -> Vec<App> {
+    let mut apps = load_all(dirs);
+    apps.retain(|a| !a.hidden);
+    apps
+}
+
+/// Every application in `dirs` (each searched in `applications/`), the hidden ones too, sorted by
+/// name.
+pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
     let lang = locale();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -142,37 +195,43 @@ fn locale() -> (String, String) {
     (full, short)
 }
 
-/// One entry's `[Desktop Entry]` group, or `None` when it isn't a shown application.
+/// The keys of one group.
+type Keys = BTreeMap<String, String>;
+
+/// `key` in the user's language, else as it is without one.
+fn localised(keys: &Keys, key: &str, lang: &(String, String)) -> String {
+    [&lang.0, &lang.1]
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .find_map(|l| keys.get(&format!("{key}[{l}]")))
+        .or_else(|| keys.get(key))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One entry, or `None` when it isn't an application that can be started.
 pub fn parse(id: &str, text: &str, lang: &(String, String), path: &Path) -> Option<App> {
-    let mut keys: BTreeMap<String, String> = BTreeMap::new();
-    let mut in_group = false;
+    let mut groups: BTreeMap<String, Keys> = BTreeMap::new();
+    let mut group = String::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.starts_with('[') {
-            in_group = line == "[Desktop Entry]";
+        if let Some(name) = line.strip_prefix('[') {
+            group = name.trim_end_matches(']').to_owned();
             continue;
         }
-        if !in_group || line.starts_with('#') {
+        if line.starts_with('#') {
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
+            let keys = groups.entry(group.clone()).or_default();
             keys.entry(k.trim().to_owned())
                 .or_insert_with(|| unescape(v.trim()));
         }
     }
-    let get = |k: &str| -> String {
-        for l in [&lang.0, &lang.1] {
-            if !l.is_empty()
-                && let Some(v) = keys.get(&format!("{k}[{l}]"))
-            {
-                return v.clone();
-            }
-        }
-        keys.get(k).cloned().unwrap_or_default()
-    };
+    let keys = groups.get("Desktop Entry")?;
+    let get = |k: &str| localised(keys, k, lang);
     let truthy = |k: &str| keys.get(k).is_some_and(|v| v == "true");
     if keys.get("Type").map(String::as_str) != Some("Application")
-        || truthy("NoDisplay")
         || truthy("Hidden")
         || keys.get("Exec").is_none_or(|e| e.is_empty())
     {
@@ -189,12 +248,20 @@ pub fn parse(id: &str, text: &str, lang: &(String, String), path: &Path) -> Opti
             .collect()
     };
     let only = list("OnlyShowIn");
-    if !only.is_empty() && !only.iter().any(|d| ours.contains(&d.as_str())) {
-        return None;
-    }
-    if list("NotShowIn").iter().any(|d| ours.contains(&d.as_str())) {
-        return None;
-    }
+    let elsewhere = (!only.is_empty() && !only.iter().any(|d| ours.contains(&d.as_str())))
+        || list("NotShowIn").iter().any(|d| ours.contains(&d.as_str()));
+    // one with no command of its own is started over D-Bus only, which the shell doesn't do
+    let action = |id: String| {
+        let keys = groups.get(&format!("Desktop Action {id}"))?;
+        let name = localised(keys, "Name", lang);
+        let exec = keys.get("Exec").cloned().unwrap_or_default();
+        (!name.is_empty() && !exec.is_empty()).then(|| Action {
+            id,
+            name,
+            exec,
+            icon: localised(keys, "Icon", lang),
+        })
+    };
     Some(App {
         id: id.to_owned(),
         name: get("Name"),
@@ -205,6 +272,9 @@ pub fn parse(id: &str, text: &str, lang: &(String, String), path: &Path) -> Opti
         icon: get("Icon"),
         terminal: truthy("Terminal"),
         path: path.to_owned(),
+        wm_class: get("StartupWMClass"),
+        hidden: elsewhere || truthy("NoDisplay"),
+        actions: list("Actions").into_iter().filter_map(action).collect(),
     })
 }
 
@@ -468,20 +538,47 @@ mod tests {
         assert_eq!(app.keywords, ["files", "fm"]);
         assert_eq!(app.argv(), ["nautilus", "--new-window"]);
         assert_eq!(app.meta(), "file manager");
+        assert!(app.actions.is_empty(), "a group the entry doesn't list");
+    }
+
+    #[test]
+    fn an_apps_own_actions() {
+        let text = "[Desktop Entry]\nType=Application\nName=Zen\nExec=zen %u\nIcon=zen\n\
+            Actions=private;gone;bus;window;\nStartupWMClass=zen-beta\n\
+            [Desktop Action window]\nName=New Window\nExec=zen --new-window %u\n\
+            [Desktop Action private]\nName=New Private Window\nName[de]=Privates Fenster\n\
+            Icon=zen-private\nExec=zen %i --private-window \"%c\"\n\
+            [Desktop Action bus]\nName=Over D-Bus\n";
+        let app = parse("zen.desktop", text, &lang(), Path::new("/x")).unwrap();
+        let names: Vec<_> = app.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Privates Fenster", "New Window"]);
+        assert_eq!(
+            app.action_argv(0).unwrap(),
+            ["zen", "--icon", "zen-private", "--private-window", "Zen"]
+        );
+        assert_eq!(app.action_argv(1).unwrap(), ["zen", "--new-window"]);
+        assert_eq!(app.action_argv(2), None);
+        assert_eq!((app.exec.as_str(), app.wm_class.as_str()), ("zen %u", "zen-beta"));
+    }
+
+    #[test]
+    fn a_terminal_programs_words_stay_whole() {
+        let argv = ["nvim", "+set list", "it's"].map(str::to_owned);
+        assert_eq!(command_line(&argv), r"'nvim' '+set list' 'it'\''s'");
     }
 
     #[test]
     fn hidden_entries_and_other_types_drop_out() {
         let p = Path::new("/x");
-        assert!(
-            parse(
-                "a",
-                "[Desktop Entry]\nType=Application\nName=A\nExec=a\nNoDisplay=true",
-                &lang(),
-                p
-            )
-            .is_none()
-        );
+        let entry = |more: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName=A\nExec=a\n{more}");
+            parse("a", &text, &lang(), p)
+        };
+        assert!(!entry("").unwrap().hidden);
+        // its windows still have a name and an icon
+        assert!(entry("NoDisplay=true").unwrap().hidden);
+        assert!(entry("OnlyShowIn=Elsewhere;").unwrap().hidden);
+        assert!(entry("Hidden=true").is_none());
         assert!(parse("a", "[Desktop Entry]\nType=Link\nName=A\nURL=x", &lang(), p).is_none());
         assert!(parse("a", "[Desktop Entry]\nType=Application\nName=A", &lang(), p).is_none());
     }
@@ -530,9 +627,16 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Y\nExec=y",
         )
         .unwrap();
+        std::fs::write(
+            b.join("z.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Z\nExec=z\nNoDisplay=true",
+        )
+        .unwrap();
         let apps = load(&[tmp.path().join("a"), tmp.path().join("b")]);
         let names: Vec<_> = apps.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
         assert_eq!(names, [("sub-x.desktop", "First"), ("y.desktop", "Y")]);
+        let all = load_all(&[tmp.path().join("a"), tmp.path().join("b")]);
+        assert_eq!(all.last().map(|a| a.id.as_str()), Some("z.desktop"));
     }
 
     #[test]
