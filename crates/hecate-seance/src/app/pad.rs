@@ -368,7 +368,10 @@ impl App {
     fn answer(&mut self, id: window::Id, answered: hand::Answered) -> Task<Message> {
         if self.asks_close(id) {
             // only the held A comes this way
-            return self.close_answered(id);
+            if self.close_holds(id) {
+                return self.close_answered(id);
+            }
+            return Task::none();
         }
         let Some(tab) = self.windows.get_mut(&id).and_then(Win::tab_mut) else {
             return Task::none();

@@ -685,3 +685,33 @@ fn by_pad_the_yes_is_held_and_b_keeps_the_window() {
     rig.cmd(Cmd::A);
     assert!(rig.app.windows.is_empty());
 }
+
+#[test]
+fn a_hold_begun_on_the_question_ends_with_it() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    rig.asked_to_close(id);
+    rig.cmd(Cmd::A);
+    let holding = Some(Duration::from_millis(50));
+    assert_eq!(rig.app.pad.ticking(), holding);
+    // or it would be a yes to whatever is asked next
+    rig.esc(id);
+    assert_ne!(rig.app.pad.ticking(), holding);
+}
+
+#[test]
+fn a_tabs_question_goes_away_when_another_tab_comes_to_the_front() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    rig.chord(id, Code::KeyT, "t");
+    let (tabs, _) = rig.tabs(id);
+    let _ = rig.app.close_tab(tabs[0]);
+    assert_eq!(rig.asking(id), Some(What::Tab(tabs[0])));
+    let _ = rig.app.update(Message::Show(id, tabs[1]));
+    assert_eq!(rig.asking(id), None);
+    // the window's question stands in any of them
+    rig.asked_to_close(id);
+    let _ = rig.app.update(Message::Show(id, tabs[0]));
+    assert_eq!(rig.asking(id), Some(What::Window));
+}

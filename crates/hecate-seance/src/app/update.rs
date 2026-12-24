@@ -273,6 +273,15 @@ impl App {
         win.at = at.min(win.tabs.len().saturating_sub(1));
         win.pending.clear();
         win.help = false;
+        // a tab's question only stands in its own tab
+        let front = win.tabs.get(win.at).map(|t| What::Tab(t.id));
+        let other = win
+            .closing
+            .as_ref()
+            .is_some_and(|c| c.what != What::Window && Some(c.what) != front);
+        if other {
+            self.unask(id);
+        }
         self.seen(id)
     }
 
@@ -338,7 +347,7 @@ impl App {
         }
         // its question goes with it
         if win.closing.as_ref().is_some_and(|c| c.what == What::Tab(tab)) {
-            win.closing = None;
+            self.unask(id);
         }
         self.recheck(id);
         self.seen(id)

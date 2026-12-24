@@ -166,7 +166,19 @@ impl App {
             closing.serial = serial;
             closing.ticking = false;
             win.arm.ask();
+            if self.front == Some(id) {
+                self.pad.let_go();
+            }
         }
+    }
+
+    /// Takes the question down. What was held for its yes is for nothing else.
+    pub(super) fn unask(&mut self, id: window::Id) -> Option<Closing> {
+        let closing = self.windows.get_mut(&id)?.closing.take()?;
+        if self.front == Some(id) {
+            self.pad.let_go();
+        }
+        Some(closing)
     }
 
     pub(super) fn closing(&mut self, id: window::Id, msg: Msg) -> Task<Message> {
@@ -179,7 +191,9 @@ impl App {
             return Task::none();
         };
         match msg {
-            Msg::Keep => win.closing = None,
+            Msg::Keep => {
+                self.unask(id);
+            }
             Msg::Yes if ready && yes => return self.close_answered(id),
             Msg::Yes => {}
             Msg::Go(tab) => return self.go_to(id, tab),
@@ -218,9 +232,7 @@ impl App {
     fn go_to(&mut self, id: window::Id, tab: u64) -> Task<Message> {
         match self.find(tab) {
             Some((window, at)) if window == id => {
-                if let Some(win) = self.windows.get_mut(&id) {
-                    win.closing = None;
-                }
+                self.unask(id);
                 self.show(id, at)
             }
             _ => Task::none(),
@@ -229,7 +241,7 @@ impl App {
 
     /// The yes was given: what was asked about closes.
     pub(super) fn close_answered(&mut self, id: window::Id) -> Task<Message> {
-        let Some(closing) = self.windows.get_mut(&id).and_then(|w| w.closing.take()) else {
+        let Some(closing) = self.unask(id) else {
             return Task::none();
         };
         match closing.what {
@@ -264,7 +276,7 @@ impl App {
                     return Task::batch([run, self.close_tick(id)]);
                 }
                 Some(command) if first && fresh => {
-                    win.closing = None;
+                    self.unask(id);
                     return self.run(id, command);
                 }
                 Some(_) => {}
@@ -272,7 +284,7 @@ impl App {
         } else if fresh {
             match key.key {
                 Key::Named(Named::Escape) => {
-                    win.closing = None;
+                    self.unask(id);
                     return Task::none();
                 }
                 Key::Named(Named::Enter) if !key.mods.shift() && yes && win.arm.waited() => {
@@ -516,9 +528,9 @@ fn listed<'a>(busy: &[Busy], rows: usize) -> El<'a> {
             container(text(Role::Body, one.number.to_string()).ink(Ink::Muted))
                 .width(2. * CELL)
                 .align_right(2. * CELL),
-            container(name).width(Length::FillPortion(3)).clip(true),
+            container(name).width(30. * CELL).clip(true),
             container(text(Role::Body, one.doing.clone()).ink(Ink::Subtle))
-                .width(Length::FillPortion(2))
+                .width(Length::Fill)
                 .clip(true),
         ]
         .spacing(2. * CELL)
