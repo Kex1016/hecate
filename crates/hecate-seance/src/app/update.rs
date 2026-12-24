@@ -11,6 +11,7 @@ use haiiro_iced::{Ink, access};
 use hecate_keys::{Key as Chord, Outcome};
 use hecate_seance::widget::{self, Action, Event, Input, KeyPress, Size, Zoom};
 
+use super::close::What;
 use super::keys::Command;
 use super::single::{Client, Request, var};
 use super::{
@@ -64,8 +65,11 @@ impl App {
                 Task::none()
             }
             Message::Look(tab) => {
-                if let Some(tab) = self.tab_mut(tab) {
-                    tab.look();
+                if let Some((window, _)) = self.find(tab) {
+                    if let Some(tab) = self.tab_mut(tab) {
+                        tab.look();
+                    }
+                    self.recheck(window);
                 }
                 Task::none()
             }
@@ -92,6 +96,16 @@ impl App {
             Message::Pad(routed) => self.routed(routed),
             Message::PadTick => self.pad_tick(),
             Message::PadAct(at) => self.pad_act(at),
+            Message::Toasted(tab) => self.show_tab(tab),
+            Message::Raised(window, mark) => {
+                if let Some(win) = self.windows.get_mut(&window)
+                    && win.raising == Some(mark)
+                {
+                    win.raising = None;
+                }
+                Task::none()
+            }
+            Message::Closing(id, msg) => self.closing(id, msg),
             Message::Idle => Task::none(),
         }
     }
@@ -136,6 +150,8 @@ impl App {
                 pending: vec![],
                 ours: vec![],
                 notice: None,
+                raising: None,
+                closing: None,
                 arm: hand::Arm::default(),
                 over: None,
             },
@@ -157,6 +173,12 @@ impl App {
             }
             window::Event::Resized(size) => {
                 let before = std::mem::replace(&mut win.size, size);
+                if before != size && win.closing.is_some() {
+                    self.rearm(id);
+                }
+                let Some(win) = self.windows.get_mut(&id) else {
+                    return Task::none();
+                };
                 // the first sizes are the window finding its place, not the user changing it
                 let settled = win.tab().and_then(Tab::term).is_some_and(|t| t.frame().seq > 0);
                 if before == size || !settled {
@@ -193,7 +215,7 @@ impl App {
                 }
                 Task::none()
             }
-            window::Event::CloseRequested => self.close_window(id),
+            window::Event::CloseRequested => self.close_asked(id),
             window::Event::Closed => self.gone(id),
             _ => Task::none(),
         }
@@ -243,7 +265,7 @@ impl App {
         }
     }
 
-    fn close_window(&mut self, id: window::Id) -> Task<Message> {
+    pub(super) fn close_window(&mut self, id: window::Id) -> Task<Message> {
         self.gone(id).chain(window::close(id))
     }
 
@@ -277,13 +299,22 @@ impl App {
     // ---- tabs ----
 
     /// Shows a tab, which counts as looking at it.
-    fn show(&mut self, id: window::Id, at: usize) -> Task<Message> {
+    pub(super) fn show(&mut self, id: window::Id, at: usize) -> Task<Message> {
         let Some(win) = self.windows.get_mut(&id) else {
             return Task::none();
         };
         win.at = at.min(win.tabs.len().saturating_sub(1));
         win.pending.clear();
         win.help = false;
+        // a tab's question only stands in its own tab
+        let front = win.tabs.get(win.at).map(|t| What::Tab(t.id));
+        let other = win
+            .closing
+            .as_ref()
+            .is_some_and(|c| c.what != What::Window && Some(c.what) != front);
+        if other {
+            self.unask(id);
+        }
         self.seen(id)
     }
 
@@ -332,7 +363,8 @@ impl App {
         tab.and_then(Tab::folder).or_else(|| Some(self.dirs.home.clone()))
     }
 
-    pub(super) fn close_tab(&mut self, tab: u64) -> Task<Message> {
+    /// Takes a tab away, whatever runs in it.
+    pub(super) fn drop_tab(&mut self, tab: u64) -> Task<Message> {
         let Some((id, at)) = self.find(tab) else {
             return Task::none();
         };
@@ -346,6 +378,11 @@ impl App {
         if win.at > at || win.at == win.tabs.len() {
             win.at -= 1;
         }
+        // its question goes with it
+        if win.closing.as_ref().is_some_and(|c| c.what == What::Tab(tab)) {
+            self.unask(id);
+        }
+        self.recheck(id);
         self.seen(id)
     }
 
@@ -388,6 +425,11 @@ impl App {
         if !(matches!(event, Event::Bell) && bell == Bell::Nothing) {
             tab.hear(&event, sees);
         }
+        self.notify(id, &event);
+        self.recheck(window);
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
         if matches!(event, Event::Bell) && bell == Bell::Sound {
             super::bell::ring();
         }
@@ -406,7 +448,7 @@ impl App {
             Event::Exit(_) => {
                 let (command, hold) = (tab.is_command(), tab.start.hold);
                 if tab.ended.is_some_and(|e| e.closes(command, hold)) {
-                    tasks.push(self.close_tab(id));
+                    tasks.push(self.drop_tab(id));
                     return Task::batch(tasks);
                 }
             }
@@ -427,6 +469,8 @@ impl App {
         match message {
             // a key is looked at here first: it may be one of the app's
             hand::Message::Input(Input::Key(key)) => return self.key(window, key),
+            // nothing typed reaches a program from behind a question
+            hand::Message::Input(Input::Text(_)) if self.asks_close(window) => return Task::none(),
             hand::Message::Host(hand::Host::Edit { path, line, column }) => {
                 return self.edit(window, &path, line, column);
             }
@@ -526,10 +570,14 @@ impl App {
             }
             return self.input(id, Input::Key(key));
         }
-        let first = win.arm.press(&key.physical, key.action == Action::Repeat) && key.action == Action::Press;
+        let fresh = win.arm.press(&key.physical, key.action == Action::Repeat);
+        let first = fresh && key.action == Action::Press;
         if first {
             // its release never came
             win.ours.retain(|k| *k != key.physical);
+        }
+        if win.closing.is_some() {
+            return self.close_key(id, key, fresh);
         }
         let plain = !key.is_modifier();
         // The sheet has the keys: the one that opened it, or esc, closes it, and a command it shows runs.

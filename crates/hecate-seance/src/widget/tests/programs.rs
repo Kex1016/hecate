@@ -227,6 +227,38 @@ fn a_shell_that_marks_its_commands() {
     t.frame("cleared", |f| f.marks.is_empty());
 }
 
+/// nushell marks where the output starts, and Seance's setup says it first, with the command's words. A
+/// program that goes on marking changes neither.
+#[test]
+fn an_output_marked_twice_is_one_command() {
+    let script = r#"
+        mark() { printf '\033]133;%s\033\\' "$1"; }
+        mark A; printf '> '; mark B; echo ls; mark 'C;cmdline_url=ls%20-l'; mark C
+        echo out; mark C; mark 'C;cmdline_url=something%20else'; i=0
+        while [ $i -lt 2000 ]; do mark C; i=$((i+1)); done
+        mark 'D;0'; mark A; printf '> '; sleep 100
+    "#;
+    let mut t = open(options(script));
+    let frame = t.frame("it ended", |f| {
+        f.marks
+            .first()
+            .is_some_and(|(_, s)| *s == CommandState::Ended(Some(0)))
+    });
+    assert_eq!(frame.marks, [(0, CommandState::Ended(Some(0)))]);
+    let told: Vec<(u64, String)> = t
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Command(c) => Some((c.id, c.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        told.iter().all(|(id, text)| *id == 1 && text == "ls -l"),
+        "{told:?}"
+    );
+}
+
 #[test]
 fn what_a_program_says_is_cleaned_and_told() {
     let mut t = open(options(
@@ -740,4 +772,54 @@ fn a_program_starts_without_what_seance_was_started_with() {
     assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["0", "1", "2", "3"]);
     // SAFETY: it was made above and is closed once.
     unsafe { libc::close(left) };
+}
+
+/// A shell's command that runs until Enter, and then ends with 3.
+fn marked_command(prints: &str) -> Options {
+    options(&format!(
+        r#"mark() {{ printf '\033]133;%s\033\\' "$1"; }}
+        mark A; printf '> '; mark B; echo run; mark 'C;cmdline_url=build'
+        {prints}; echo waiting; read a; mark 'D;3'; mark A; printf '> '; sleep 100"#
+    ))
+}
+
+/// Lets the command end, and waits for that to be told.
+fn ends_with_3(mut t: Tried) {
+    t.shows("waiting");
+    let enter = Key::Named(Named::Enter);
+    t.term.key(press(enter, Code::Enter, Modifiers::empty(), None));
+    t.until("told that it ended", |t| {
+        let ended = |e: &Event| {
+            matches!(e, Event::Command(c) if c.id == 1 && c.state == CommandState::Ended(Some(3)))
+        };
+        t.seen.iter().any(ended).then_some(())
+    });
+}
+
+#[test]
+fn a_command_that_resets_the_terminal_still_ends() {
+    ends_with_3(open(marked_command(r#"printf '\033c'"#)));
+}
+
+#[test]
+fn a_command_that_prints_past_the_scrollback_still_ends() {
+    let mut options = marked_command("seq 1 60000");
+    options.limits.scrollback = 100;
+    ends_with_3(open(options));
+}
+
+#[test]
+fn a_prompt_after_a_cleared_screen_still_ends_the_command_before_it() {
+    // a shell that marks its prompts and outputs, not its ends, and `clear` typed at it
+    let script = r#"
+        mark() { printf '\033]133;%s\033\\' "$1"; }
+        printf '\n\n'; mark A; printf '> '; mark B; echo clear; mark 'C;cmdline_url=clear'
+        printf '\033[H\033[2J\033[3J'; mark A; printf '> '; sleep 100
+    "#;
+    let mut t = open(options(script));
+    t.until("told that it ended", |t| {
+        let ended =
+            |e: &Event| matches!(e, Event::Command(c) if c.id == 1 && c.state == CommandState::Ended(None));
+        t.seen.iter().any(ended).then_some(())
+    });
 }

@@ -29,7 +29,8 @@ hecate-ipc = { path = "../hecate-ipc" }
 notify = { version = "8", default-features = false }
 regex = "1"
 rustc-hash = "2"
-rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
+serde_json.workspace = true
+rustix = { version = "1", features = ["event", "fs", "net", "param", "process", "pty", "termios"] }
 # the glyphs, one cell at a time (what iced draws text with, too)
 swash = "0.2"
 thiserror.workspace = true
@@ -38,6 +39,8 @@ toml = "0.9"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+# the notices: what the desktop's notification server is told
+zbus = "5"
 
 [dev-dependencies]
 haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
@@ -46,3 +49,5 @@ iced_runtime = "0.14"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# the tests' own notification server, over a socket pair: the Nix sandbox has no bus
+zbus = { version = "5", features = ["p2p"] }

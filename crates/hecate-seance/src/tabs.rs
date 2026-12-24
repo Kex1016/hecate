@@ -16,6 +16,7 @@ use hecate_seance::widget::{
 
 use crate::app::single::Client;
 use crate::config::Config;
+use crate::shell;
 use hecate_seance::input::{self, Hand};
 
 /// The longest name a program can give its tab.
@@ -317,7 +318,7 @@ impl Tab {
             return None;
         }
         let options = Options {
-            program: self.start.program(),
+            program: shell::set_up(self.start.program(), &self.start.env, config.command_marks),
             folder: self.start.folder.clone(),
             env: self.start.env.to_vec(),
             clean: true,

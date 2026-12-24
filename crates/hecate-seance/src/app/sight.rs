@@ -37,11 +37,14 @@ impl App {
             }
             keys |= front && win.tab().is_some_and(Tab::is_over);
         }
+        // the question about closing stays up: it was asked for, and has the keys and the pad
+        keys |= self.front.is_some_and(|id| self.asks_close(id));
         if keys {
             self.put_keys_away();
         }
+        self.close_sight();
         for (id, win) in &mut self.windows {
-            let covered = win.help || self.front == Some(*id) && self.pad.covers();
+            let covered = win.help || win.closing.is_some() || self.front == Some(*id) && self.pad.covers();
             let typed = win.arm.last();
             for (at, tab) in win.tabs.iter_mut().enumerate() {
                 let seen = win.focused && !covered && at == win.at;
@@ -73,6 +76,9 @@ impl App {
 
     /// What a yes by gamepad would be for now.
     pub(super) fn held_for(&self, id: window::Id) -> Option<Held> {
+        if self.asks_close(id) {
+            return self.close_held(id);
+        }
         let tab = self.windows.get(&id).and_then(Win::tab).filter(|t| t.in_sight)?;
         Some((tab.id, tab.hand()?.holds_for()?))
     }

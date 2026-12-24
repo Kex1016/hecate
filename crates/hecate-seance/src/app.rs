@@ -7,8 +7,10 @@
 
 mod bell;
 pub mod cli;
+mod close;
 mod help;
 mod keys;
+mod notices;
 mod pad;
 mod sight;
 pub mod single;
@@ -35,6 +37,7 @@ use hecate_seance::input as hand;
 use hecate_seance::widget::{Event, KeyPress, Zoom};
 
 use crate::config::{Config, Dirs};
+use crate::shell::notify::{self, Post};
 use crate::tabs::Tab;
 use cli::{Ask, Open};
 use single::{Client, Request};
@@ -55,6 +58,8 @@ pub struct Win {
     pub at: usize,
     /// Its title when it was given one.
     title: Option<String>,
+    /// What its title starts with while hecate is asked to give it the keys.
+    raising: Option<String>,
     size: Size,
     zoom: Zoom,
     /// The window's pixels in a logical one, without the text size.
@@ -72,7 +77,9 @@ pub struct Win {
     ours: Vec<Physical>,
     /// Said at the foot for a while.
     notice: Option<(String, Ink)>,
-    /// All its keys, and when those of a tab that is over count.
+    /// Asked before something that runs is ended.
+    closing: Option<close::Closing>,
+    /// All its keys, and when a yes counts: to the question about closing, and on a tab that is over.
     arm: hand::Arm,
     /// The tab in sight that is over, with a new number each time it comes into sight.
     over: Option<(u64, u64)>,
@@ -106,6 +113,8 @@ pub struct App {
     pad: pad::PadState,
     /// The window that had the keys last: the gamepad's.
     front: Option<window::Id>,
+    /// Where notices go. None where there is no desktop to take them.
+    post: Option<Post>,
 }
 
 /// What a tab that is over is asked for.
@@ -147,6 +156,11 @@ pub enum Message {
     Pad(Routed),
     PadTick,
     PadAct(usize),
+    /// A notice's "show" was chosen.
+    Toasted(u64),
+    /// Hecate has been asked for the window with this mark.
+    Raised(window::Id, String),
+    Closing(window::Id, close::Msg),
 }
 
 /// The status to end with, when nobody waits for one at the socket.
@@ -163,6 +177,7 @@ impl App {
             place,
             pad: pad::PadState::default(),
             front: None,
+            post: None,
         };
         app.read_settings();
         app
@@ -208,12 +223,14 @@ impl App {
         let Some(win) = self.windows.get(&id) else {
             return "seance".into();
         };
-        if let Some(title) = &win.title {
-            return title.clone();
-        }
-        match win.tab() {
-            Some(tab) => format!("seance: {}", tab.name(&self.dirs.home).long),
-            None => "seance".into(),
+        let words = match (&win.title, win.tab()) {
+            (Some(title), _) => title.clone(),
+            (None, Some(tab)) => format!("seance: {}", tab.name(&self.dirs.home).long),
+            (None, None) => "seance".into(),
+        };
+        match &win.raising {
+            Some(mark) => format!("{mark}{words}"),
+            None => words,
         }
     }
 
@@ -282,6 +299,9 @@ pub fn run(begin: Begin) -> Result<i32, iced::Error> {
             _ => None,
         };
         let mut app = App::new(Dirs::from_env(), place);
+        let (post, toasts) = Post::new();
+        app.post = Some(post);
+        let shows = Task::run(notify::serve(toasts), Message::Toasted);
         let asked = |request, client| Message::Asked(Arc::new((request, Mutex::new(client))));
         let task = match begin {
             Some(Begin::Serve(listener, _)) => Task::batch([
@@ -294,7 +314,7 @@ pub fn run(begin: Begin) -> Result<i32, iced::Error> {
             Some(Begin::Alone(request)) => app.update(asked(request, None)),
             None => Task::none(),
         };
-        (app, task)
+        (app, Task::batch([task, shows]))
     };
     iced::daemon(boot, App::update, App::view)
         .title(App::title)

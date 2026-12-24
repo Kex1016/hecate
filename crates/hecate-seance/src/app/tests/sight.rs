@@ -320,3 +320,34 @@ fn a_command_runs_in_its_folder_or_not_at_all() {
     let id = rig.open(&["-d", "/no/such/folder"]);
     assert!(rig.win(id).tabs[0].is_live());
 }
+
+#[test]
+fn a_programs_question_under_the_one_about_closing_waits_until_that_is_gone() {
+    let mut live = Live::new(&format!("sleep 0.5; {COPY}; cat"));
+    live.for_ms(100);
+    live.say(Message::Window(live.id, window::Event::CloseRequested));
+    assert!(live.rig.app.asks_close(live.id));
+    live.until("the question", Live::asks);
+    live.for_ms(1500);
+    assert!(
+        live.rig.app.asks_close(live.id),
+        "a program's question takes nothing away"
+    );
+    live.press(named(Named::Escape, Modifiers::empty()));
+    assert!(!live.rig.app.asks_close(live.id));
+    live.only_later();
+}
+
+#[test]
+fn the_view_says_when_the_question_about_closing_was_drawn() {
+    let mut live = Live::new("cat");
+    live.for_ms(100);
+    live.say(Message::Window(live.id, window::Event::CloseRequested));
+    live.enter();
+    live.for_ms(100);
+    assert!(live.rig.app.asks_close(live.id), "it was only just seen");
+    // somebody typed: the wait is the longer one
+    live.for_ms(1100);
+    live.enter();
+    live.until("the window is closed", |l| l.rig.app.windows.is_empty());
+}

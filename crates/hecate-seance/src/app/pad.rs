@@ -14,6 +14,7 @@ use haiiro_iced::{Ink, Role, card, pixel_art, text, veil};
 use hecate_keys::Action as Named_;
 use hecate_seance::widget::{Action, Input, KeyPress, Mouse, MouseAct, Spot, Zoom};
 
+use super::close::Msg;
 use super::keys::Command;
 use super::sight::Held;
 use super::update::next_zoom;
@@ -218,8 +219,14 @@ impl App {
     pub fn routed(&mut self, routed: Routed) -> Task<Message> {
         match routed {
             Routed::On(kind) => {
-                self.pad.on = Some(kind);
+                let was = self.pad.on.replace(kind);
                 self.pad.hints = Some(Instant::now());
+                // the question moves between the foot and a window of its own
+                if was.is_none()
+                    && let Some(id) = self.front
+                {
+                    self.rearm(id);
+                }
             }
             Routed::Off => {
                 self.put_keys_away();
@@ -229,6 +236,9 @@ impl App {
                     leaving: self.pad.leaving,
                     ..PadState::default()
                 };
+                if let Some(id) = self.front {
+                    self.rearm(id);
+                }
             }
             Routed::Cmd(cmd) => {
                 let Some(id) = self.front.filter(|_| self.pad.on.is_some()) else {
@@ -273,6 +283,9 @@ impl App {
     }
 
     fn pad_command(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        if self.asks_close(id) {
+            return self.close_cmd(id, cmd);
+        }
         // the menu has the buttons while it is there, and a question closes it
         if self.pad.menu.is_some() {
             return self.menu(id, cmd);
@@ -379,7 +392,33 @@ impl App {
         self.answer(id, answered)
     }
 
+    /// A button while the question about closing is up. The yes is held for.
+    fn close_cmd(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        let msg = match cmd {
+            Cmd::B => Some(Msg::Keep),
+            Cmd::X => self.close_goes(id, 0),
+            Cmd::Y => self.close_goes(id, 1),
+            Cmd::A => {
+                return match self.held_for(id) {
+                    Some(of) if self.pad.press(of) => self.answer(id, hand::Answered::Yes),
+                    _ => Task::none(),
+                };
+            }
+            _ => None,
+        };
+        let Some(msg) = msg else { return Task::none() };
+        self.pad.let_go();
+        self.closing(id, msg)
+    }
+
     fn answer(&mut self, id: window::Id, answered: hand::Answered) -> Task<Message> {
+        if self.asks_close(id) {
+            // only the held A comes this way
+            if self.close_holds(id) {
+                return self.close_answered(id);
+            }
+            return Task::none();
+        }
         let Some(tab) = self.windows.get_mut(&id).and_then(Win::tab_mut) else {
             return Task::none();
         };
@@ -498,7 +537,7 @@ impl App {
         let (Some(kind), Some(tab)) = (self.pad.on, win.tab()) else {
             return space().into();
         };
-        let asks = self.asks(id);
+        let asks = self.asks(id) || win.closing.is_some();
         let strip = self.pad.hints.is_some() || self.pad.menu.is_some() || asks || !tab.is_live();
         // a question stands in the middle of the window, whatever the grid does
         let covered = if asks {
@@ -523,7 +562,9 @@ impl App {
             .height(Length::Fill)
             .clip(true);
         let mut layers = stack![grid];
-        if let Some(at) = self.pad.menu {
+        if let Some(question) = self.close_pad(id, win, kind) {
+            layers = layers.push(opaque(veil(true))).push(question);
+        } else if let Some(at) = self.pad.menu {
             layers = layers.push(veil(true)).push(self.menu_view(win, tab, at));
         } else if let Body::Failed(error) = &tab.body {
             let failed = failed(tab, error).by_pad(kind);
