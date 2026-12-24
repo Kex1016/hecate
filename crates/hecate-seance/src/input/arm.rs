@@ -81,6 +81,11 @@ impl Arm {
         }
     }
 
+    /// It was on the screen, however short.
+    pub fn was_drawn(&self) -> bool {
+        self.since.is_some()
+    }
+
     /// How much of the wait is over, from 0 to 1.
     pub fn part(&self) -> f32 {
         self.since.map_or(0., |since| {

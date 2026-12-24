@@ -274,6 +274,8 @@ struct Links_ {
     ready: bool,
     typed: String,
     picked: Option<usize>,
+    /// How often one was picked. The same one can be picked again, and is drawn again then.
+    picks: usize,
     /// Came from scroll mode.
     scroll: bool,
 }
@@ -344,6 +346,8 @@ pub struct Hand {
     under: Option<(u64, Why)>,
     /// Where the link went that was shown as the button went down on it.
     aim: Option<Target>,
+    /// The number of what the pointer is on, and whether it was on the screen that it goes there.
+    aimed: (u64, bool),
     said: Option<Said>,
     folder: Option<Folder>,
     grant: Option<Grant>,
@@ -415,6 +419,7 @@ impl Hand {
             hover: None,
             under: None,
             aim: None,
+            aimed: (0, false),
             said: None,
             folder: None,
             grant: None,

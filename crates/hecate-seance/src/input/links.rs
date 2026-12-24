@@ -130,12 +130,12 @@ impl Target {
             }
             Target::File { path, .. } => {
                 let whole = path.to_string_lossy();
-                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                let folder = whole.strip_suffix(&*name).unwrap_or_default();
+                let (folder, name) =
+                    whole.split_at(whole.trim_end_matches('/').rfind('/').map_or(0, |at| at + 1));
                 Parts {
                     before: part(folder),
                     host: String::new(),
-                    core: part(&name),
+                    core: part(name),
                     after: self.address()[whole.len()..].to_owned(),
                 }
             }
@@ -442,7 +442,11 @@ pub fn tricks(words: &str, target: &Target) -> bool {
     }
     let Some(claim) = claimed(words) else { return false };
     let host = |url: &Url| {
-        let host = url.host_str().unwrap_or_default().to_owned();
+        let host = url
+            .host_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_owned();
         host.strip_prefix("www.").map(ToOwned::to_owned).unwrap_or(host)
     };
     if host(&claim) != host(&target)
@@ -465,7 +469,7 @@ fn claimed(words: &str) -> Option<Url> {
     // what nobody sees is left out, and a sign that looks like a dot or a slash is one
     let words: String = words
         .chars()
-        .filter(|c| !super::preview::unseen(*c) && !matches!(c, '\u{fe00}'..='\u{fe0f}'))
+        .filter(|c| c.is_whitespace() || !crate::widget::is_unseen(*c))
         .map(|c| match c {
             '\u{2024}' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}' | '\u{a4f8}' => '.',
             '\\' | '\u{2044}' | '\u{2215}' | '\u{29f8}' | '\u{ff0f}' | '\u{ff3c}' => '/',
@@ -477,7 +481,9 @@ fn claimed(words: &str) -> Option<Url> {
         if word.contains("://") {
             return Url::parse(word).ok();
         }
+        // a dot at the end of a host says that it is a whole one
         let host = word.split('/').next()?;
+        let host = host.strip_suffix('.').unwrap_or(host);
         let ending = host.rsplit('.').next()?;
         if !named_host(host) || !word.contains('/') && FILES.contains(&ending) {
             return None;
@@ -675,12 +681,41 @@ mod tests {
             "github.com\u{2044}login",
             "github\u{2024}com/login",
             "github.com\\login",
+            "github.com./login",
+            "github.com\u{2024}/login",
             "git\u{ad}hub.com/login",
             "git\u{34f}hub.com/login",
             "git\u{fe0f}hub.com/login",
             "git\u{e0041}hub.com/login",
         ] {
             assert!(tricks(words, &evil), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_dot_at_the_end_is_the_same_host() {
+        assert!(!tricks("haiiro.moe./a", &web("https://haiiro.moe/a")));
+        assert!(!tricks("haiiro.moe/a", &web("https://haiiro.moe./a")));
+    }
+
+    #[test]
+    fn the_parts_of_a_file_are_all_of_it() {
+        for (path, core) in [
+            ("/home/you/evil/", "evil/"),
+            ("/home/you/evil", "evil"),
+            ("/etc/ssh/..", ".."),
+            ("/etc/.", "."),
+            ("/etc//", "etc//"),
+            ("/", "/"),
+        ] {
+            let target = Target::File {
+                path: path.into(),
+                line: None,
+                column: None,
+            };
+            let p = target.parts();
+            assert_eq!(p.core, core);
+            assert_eq!([p.before, p.host, p.core, p.after].concat(), target.address());
         }
     }
 

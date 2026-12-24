@@ -42,7 +42,7 @@ impl Hand {
                     self.drag = Some(Drag::Done);
                     return Task::none();
                 }
-                self.aim = self.hover.take().map(|l| l.target);
+                self.aim = self.hover.take().filter(|_| self.aimed.1).map(|l| l.target);
                 if program {
                     self.drag = Some(Drag::Program);
                     self.tell(term, move |r, core| r.pointing.tell(core, mouse));

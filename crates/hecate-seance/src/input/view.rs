@@ -121,6 +121,9 @@ pub fn on_rows(frame: &Frame, target: &Target, core: Ink, beside: usize) -> Opti
     (long(&whole) + beside > cols).then(|| broken(&whole, cols.saturating_sub(4)))
 }
 
+/// Said instead of an address that can't be shown.
+const SMALL: &str = "the window is too small to show where this goes";
+
 /// Whether all of the host, or of the name, can be shown.
 pub fn fits(frame: &Frame, link: &Link) -> bool {
     let rows = on_rows(frame, &link.target, Ink::Text, BESIDE).map_or(0, |rows| rows.len());
@@ -627,6 +630,10 @@ impl Hand {
         {
             Some((link, label)) => {
                 let mut line = line.left(label, Ink::Gold);
+                if !fits(frame, link) {
+                    let line = line.left(SMALL, Ink::Love).key("esc", "back");
+                    return vec![line.key("y", "copy the address").view()];
+                }
                 // the question over it has the address, too
                 if !link.tricks {
                     match on_rows(frame, &link.target, Ink::Text, BESIDE) {
@@ -744,7 +751,7 @@ impl Hand {
             "y",
             Message::Own(Own::Follow(id, false)),
         ));
-        if link.target.opens() {
+        if link.target.opens() && fits(frame, link) {
             let yes = Answer::yes("open it anyway", "enter", Message::Own(Own::Follow(id, true)));
             ask = ask.answer(yes.awake(self.arm.part()));
         }
@@ -904,12 +911,16 @@ impl Hand {
             let line = Status::new("LINK").ink(Ink::Foam);
             let ink = if link.tricks { Ink::Gold } else { Ink::Text };
             let how = "ctrl click";
+            if !fits(&frame, link) {
+                return line.left(SMALL, Ink::Love).view();
+            }
             match on_rows(&frame, &link.target, ink, BESIDE) {
                 Some(rows) => under([over(rows), line.left(how, Ink::Subtle).view()]),
                 None => whole(line, &link.target, ink).left(how, Ink::Subtle).view(),
             }
         });
-        let short = said.or(hovered);
+        // A program can have something said all the time, by copying: that never takes the place of an address.
+        let short = hovered.or(said);
         let bare = look.pad.is_some();
         let (foot, must) = match self.mode {
             Mode::Prompt => (short.map(|line| under([line])), cursor),
@@ -932,7 +943,7 @@ impl Hand {
             Mode::Links => {
                 let mut lines: Vec<Element<'_, Message>> = Vec::new();
                 lines.extend(self.ask_link(&frame));
-                match short {
+                match short.filter(|_| self.picked().is_none()) {
                     Some(line) => lines.push(line),
                     None => lines.extend(self.link_line(&frame)),
                 }
@@ -948,8 +959,11 @@ impl Hand {
             marks: seen.found_at.clone(),
         });
         let new = (seen.new > 0 && reading).then(|| new_lines(seen.new));
-        let picked = self.links.as_ref().and_then(|l| Some((l.id, (0, l.picked?))));
-        let shown = picked.map(|(id, link)| ((id, link), Message::Own(Own::Shown(id, link))));
+        let picked = self.links.as_ref().and_then(|l| Some((l.id, l.part()?)));
+        let aimed = self.hover.as_ref().map(|_| (self.aimed.0, (0, 0)));
+        let shown = picked
+            .or(aimed)
+            .map(|(id, link)| ((id, link), Message::Own(Own::Shown(id, link))));
         Stage::new(grid, look.zoom)
             .free(look.foot)
             .foot(foot)

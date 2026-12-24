@@ -4,8 +4,12 @@ use haiiro_iced::iced::Task;
 
 use super::*;
 
-/// Nothing is opened that can't be seen whole first.
-const SMALL: &str = "the window is too small to show where this goes, so it wasn't opened";
+impl Links_ {
+    /// Which link is asked about, as [`Own::Shown`] says it.
+    pub(super) fn part(&self) -> Option<Part> {
+        Some((self.picks, self.picked?))
+    }
+}
 
 impl Hand {
     pub(super) fn find_links(&mut self, term: &Term) -> Task<Message> {
@@ -29,6 +33,7 @@ impl Hand {
             ready: false,
             typed: String::new(),
             picked: None,
+            picks: 0,
             scroll,
         });
         self.arm.ask();
@@ -113,6 +118,7 @@ impl Hand {
         if state.picked.is_none() && !state.labels.iter().any(|l| l.starts_with(&state.typed)) {
             state.typed.clear();
         }
+        state.picks += usize::from(state.picked.is_some());
         let (typed, picked) = (state.typed.clone(), state.picked);
         if picked.is_some() {
             self.arm.ask();
@@ -184,11 +190,10 @@ impl Hand {
                 self.say("COPY", "the address is on the clipboard", false),
             ]);
         }
-        if !link.target.opens() || link.tricks && !self.arm.waited() {
+        // nothing is opened that wasn't seen whole first
+        let seen = self.arm.was_drawn() && view::fits(&term.frame(), &link);
+        if !seen || !link.target.opens() || link.tricks && !self.arm.waited() {
             return Task::none();
-        }
-        if !view::fits(&term.frame(), &link) {
-            return self.say("LINK", SMALL, true);
         }
         self.end_links(term);
         self.open(link.target)
@@ -237,7 +242,10 @@ impl Hand {
             Some(links.swap_remove(0))
         };
         match why {
-            Why::Hover => self.hover = link.filter(|_| self.ctrl),
+            Why::Hover => {
+                self.hover = link.filter(|_| self.ctrl);
+                self.aimed = (id, false);
+            }
             Why::Menu => {
                 if let Some(menu) = self.menu.as_mut().filter(|m| m.id == id) {
                     menu.link = link.filter(|l| l.target.opens() && !l.tricks);
