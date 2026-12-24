@@ -236,6 +236,12 @@ rec {
     pname = "hecate-scry";
     cargoExtraArgs = "--locked -p hecate-scry --bin hecate-scry";
   };
+  # Lectern, the PDF viewer (crates/hecate-lectern): Satchel's inputs and dependency build too, since
+  # Satchel embeds its pages (nix/lectern.nix).
+  lecternArgs = satchelArgs // {
+    pname = "hecate-lectern";
+    cargoExtraArgs = "--locked -p hecate-lectern --bin hecate-lectern";
+  };
   # Wisp, the process monitor (crates/hecate-wisp): iced and wgpu like Satchel, and nothing else
   # (its D-Bus is zbus). The privileged helper (crates/hecate-wisp/helper) is its own package.
   wispArgs = withoutRev commonArgs // {

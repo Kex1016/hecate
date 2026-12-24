@@ -97,7 +97,7 @@
         hecate-satchel = pkgs.callPackage ./nix/satchel.nix {
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
-          inherit haiiro-fonts;
+          inherit haiiro-fonts hecate-lectern-helper;
         };
         hecate-satchel-deps = hecate-satchel.cargoArtifacts;
         # Scribe, the text editor, and its save-as-root helper (crates/hecate-scribe).
@@ -126,6 +126,12 @@
           common = common pkgs;
         };
         hecate-wisp-helper-deps = hecate-wisp-helper.cargoArtifacts;
+        # Lectern, the PDF viewer (crates/hecate-lectern).
+        hecate-lectern = pkgs.callPackage ./nix/lectern.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts hecate-lectern-helper;
+        };
         # The process that reads PDF files for Lectern (crates/hecate-lectern/helper).
         hecate-lectern-helper = pkgs.callPackage ./nix/lectern-helper.nix {
           craneLib = crane.mkLib pkgs;
@@ -214,6 +220,7 @@
           hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
+          hecate-lectern = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern;
           hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
           # The session wiring: portal backends and the power daemon, by evaluation only.

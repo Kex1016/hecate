@@ -66,25 +66,29 @@ impl Library {
 
 /// An open document.
 pub struct Pdf<'a> {
-    doc: FPDF_DOCUMENT,
-    form: FPDF_FORMHANDLE,
+    pub(crate) doc: FPDF_DOCUMENT,
+    pub(crate) form: FPDF_FORMHANDLE,
     count: u32,
-    pages: VecDeque<Page>,
+    /// Whether something was filled in.
+    pub(crate) filled: bool,
+    /// The pages that highlights were added to.
+    pub(crate) marked: BTreeSet<u32>,
+    pub(crate) pages: VecDeque<Page>,
     /// PDFium reads through these until the document is closed.
     _source: (Box<FPDF_FILEACCESS>, Box<File>, Box<FPDF_FORMFILLINFO>),
     _library: PhantomData<&'a Library>,
 }
 
-struct Page {
+pub(crate) struct Page {
     index: u32,
-    page: FPDF_PAGE,
+    pub page: FPDF_PAGE,
     form: FPDF_FORMHANDLE,
-    view: View,
+    pub view: View,
 }
 
 /// Turns the page's own coordinates into points from its top left corner as it is shown.
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     area: FS_RECTF,
     turns: c_int,
 }
@@ -100,9 +104,36 @@ impl View {
         }
     }
 
-    fn rect(&self, left: f32, top: f32, right: f32, bottom: f32) -> Rect {
+    pub fn rect(&self, left: f32, top: f32, right: f32, bottom: f32) -> Rect {
         let (a, b) = (self.point(left, top), self.point(right, bottom));
         Rect::new(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+    }
+
+    /// Whether a part of the page can be seen: it isn't next to the page, and not without a size.
+    pub fn shows(&self, rect: &Rect) -> bool {
+        let a = &self.area;
+        let page = self.rect(a.left, a.top, a.right, a.bottom);
+        let across = rect.right.min(page.right) - rect.left.max(page.left);
+        let down = rect.bottom.min(page.bottom) - rect.top.max(page.top);
+        across >= 1.0 && down >= 1.0
+    }
+
+    /// The way back from [`View::rect`].
+    pub fn back(&self, rect: &Rect) -> FS_RECTF {
+        let a = &self.area;
+        let point = |x: f32, y: f32| match self.turns.rem_euclid(4) {
+            0 => (x + a.left, a.top - y),
+            1 => (y + a.left, x + a.bottom),
+            2 => (a.right - x, y + a.bottom),
+            _ => (a.right - y, a.top - x),
+        };
+        let (p, q) = (point(rect.left, rect.top), point(rect.right, rect.bottom));
+        FS_RECTF {
+            left: p.0.min(q.0),
+            top: p.1.max(q.1),
+            right: p.0.max(q.0),
+            bottom: p.1.min(q.1),
+        }
     }
 }
 
@@ -191,6 +222,8 @@ impl<'a> Pdf<'a> {
             doc,
             form,
             count,
+            filled: false,
+            marked: BTreeSet::new(),
             pages: VecDeque::new(),
             _source: (access, file, forms),
             _library: PhantomData,
@@ -365,7 +398,15 @@ impl<'a> Pdf<'a> {
         }
     }
 
-    fn page(&mut self, index: u32) -> Result<&Page, Fault> {
+    pub(crate) fn length(&self) -> u64 {
+        self._source.0.m_FileLen
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self._source.1
+    }
+
+    pub(crate) fn page(&mut self, index: u32) -> Result<&Page, Fault> {
         if index >= self.count {
             return Err(Fault::NoSuchPage);
         }
@@ -725,6 +766,13 @@ impl Canvas {
             height,
         })
     }
+
+    /// Copies as much of `data` to the start as there is room for.
+    pub fn put(&mut self, data: &[u8]) {
+        let length = data.len().min(self.size);
+        // SAFETY: the mapping has `size` bytes, and `data` isn't in it.
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.memory.cast(), length) };
+    }
 }
 
 impl Drop for Canvas {
@@ -762,7 +810,7 @@ impl Drop for Bitmap<'_> {
 }
 
 /// A text PDFium writes as UTF-16 with a closing zero; the call gives its size in bytes.
-fn utf16(read: impl Fn(*mut c_void, c_ulong) -> c_ulong) -> Option<String> {
+pub(crate) fn utf16(read: impl Fn(*mut c_void, c_ulong) -> c_ulong) -> Option<String> {
     let size = read(null_mut(), 0);
     if !(2..=MAX_STRING).contains(&size) {
         return None;

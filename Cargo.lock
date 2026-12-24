@@ -3682,6 +3682,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-lectern"
+version = "1.0.0"
+dependencies = [
+ "haiiro-iced",
+ "hecate-keys",
+ "hecate-lectern-engine",
+ "hecate-trash",
+ "iced_runtime",
+ "libc",
+ "notify",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "hecate-lectern-engine"
 version = "1.0.0"
 dependencies = [
@@ -3835,6 +3859,7 @@ dependencies = [
  "haiiro-iced",
  "hecate-ipc",
  "hecate-keys",
+ "hecate-lectern",
  "hecate-mimeapps",
  "hecate-mpv",
  "hecate-preview",
@@ -3842,11 +3867,13 @@ dependencies = [
  "hecate-scribe",
  "hecate-scry",
  "hecate-trash",
+ "iced_runtime",
  "ignore",
  "libc",
  "md-5",
  "notify",
  "percent-encoding",
+ "png 0.18.1",
  "regex",
  "rustix 1.1.5",
  "serde",
@@ -3856,6 +3883,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
