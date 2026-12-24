@@ -510,7 +510,7 @@ fn a_window_from_elsewhere_has_only_its_own_environment() {
             set("KITTY_PID", "1"),
         ],
         clean: true,
-        ..options("env | cut -d= -f1 | sort | tr '\\n' ' '; echo $TERM $THEIRS; echo done")
+        ..options("env | cut -d= -f1 | sort | tr '\\n' ' '; echo; echo $TERM $THEIRS; echo done")
     });
     let text = t.shows("done").replace('\n', "");
     assert!(text.contains("xterm-256color yes"), "{text}");
