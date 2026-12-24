@@ -56,7 +56,8 @@ if [ -s "$out" ]; then touch "$out"; echo "ok $out"; exit 0; fi
 mkdir -p "$dir" || { echo "error mkdir"; exit 1; }
 sw=$(( (w + cell - 1) / cell )); sh=$(( (h + cell - 1) / cell ))
 tmp="$dir/.$key.$$.png"
-if magick "$src[0]" -auto-orient -gravity center -crop "${sw}:${sh}" +repage \
+if magick -limit memory 2GiB -limit map 2GiB -limit disk 0 \
+    "$src[0]" -auto-orient +repage -gravity center -crop "${sw}:${sh}" +repage \
     -resize "${sw}x${sh}^" -extent "${sw}x${sh}" \
     -colorspace Gray -auto-level -ordered-dither o4x4 -clamp \
     +level-colors "$dark,$light" -scale "$((cell * 100))%" -extent "${w}x${h}" \
@@ -178,5 +179,63 @@ mod tests {
                 .unwrap_or_else(|| panic!("{w}x{h}: {said}"));
             assert_eq!(image::image_dimensions(file).unwrap(), (480, 300));
         }
+    }
+
+    /// Runs `magick`; false when it isn't there.
+    fn magick(args: &[&str]) -> bool {
+        std::process::Command::new("magick")
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    async fn dithered(path: &Path, dir: &Path) -> Option<image::RgbaImage> {
+        let out = script(path.to_str().unwrap(), 480, 300, dir)
+            .output()
+            .await
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        Some(
+            image::open(said.trim().strip_prefix("ok ")?)
+                .unwrap()
+                .into_rgba8(),
+        )
+    }
+
+    /// A picture cut out of a larger one can remember where it was. It is dithered as it is.
+    #[tokio::test]
+    async fn a_picture_with_an_offset_is_dithered_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |n: &str| dir.path().join(n).to_str().unwrap().to_owned();
+        let (plain, moved) = (file("plain.png"), file("moved.png"));
+        if !magick(&["-size", "800x500", "gradient:", &plain]) {
+            return;
+        }
+        assert!(magick(&[&plain, "-repage", "2000x1250+1100+700", &moved]));
+        let out = dir.path().join("out");
+        let want = dithered(Path::new(&plain), &out).await.unwrap();
+        assert!(want.pixels().any(|p| p != want.get_pixel(0, 0)));
+        assert!(dithered(Path::new(&moved), &out).await.unwrap() == want);
+    }
+
+    /// 200 million points: refused at once, not held in memory.
+    #[tokio::test]
+    async fn a_picture_too_large_to_convert_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.pgm");
+        if !magick(&["-version"]) {
+            return;
+        }
+        let head = "P5 1 200000000 255\n";
+        std::fs::write(&p, head).unwrap();
+        let file = std::fs::File::options().write(true).open(&p).unwrap();
+        file.set_len(head.len() as u64 + 200_000_000).unwrap();
+        let began = std::time::Instant::now();
+        assert!(dithered(&p, &dir.path().join("out")).await.is_none());
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
     }
 }

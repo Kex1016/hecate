@@ -68,7 +68,7 @@ pub async fn picture(path: String, w: u32, h: u32) -> Option<Handle> {
         Ok(picture) => picture,
         // AVIF: the shell doesn't link libheif, ImageMagick (which dithers) does
         Err(Error::Unsupported) => {
-            let png = avif(&path).await?;
+            let png = avif(&path, w, h).await?;
             tokio::task::spawn_blocking(move || cover(&png, w, h, false))
                 .await
                 .ok()??
@@ -99,16 +99,17 @@ fn still(path: &Path, w: u32, h: u32) -> Result<(u32, u32, Vec<u8>), Error> {
     Ok((img.width(), img.height(), img.into_rgba8().into_raw()))
 }
 
-async fn avif(path: &str) -> Option<Vec<u8>> {
+/// Cut and scaled in `magick`, so what comes back is no larger than the box, within the limits the
+/// dithering script has.
+async fn avif(path: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     let file = std::fs::File::open(path).ok()?;
     let out = Command::new("magick")
         .args([
-            "avif:-[0]",
-            "-auto-orient",
-            "-define",
-            "png:compression-level=1",
-            "png:-",
+            "-limit", "memory", "2GiB", "-limit", "map", "2GiB", "-limit", "disk", "0",
         ])
+        .args(["avif:-[0]", "-auto-orient", "+repage", "-gravity", "center"])
+        .args(["-crop", &format!("{w}:{h}"), "+repage"])
+        .args(["-resize", &format!("{w}x{h}^"), "png:-"])
         .stdin(file)
         .output()
         .await
