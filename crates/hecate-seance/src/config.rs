@@ -19,6 +19,9 @@
 //! one_process = true           # all windows in one process; or each in its own
 //! ```
 //!
+//! What `programs.hecate.seance.settings` sets is in `defaults.toml` beside it, with the same keys, and
+//! this file wins over it.
+//!
 //! A file that doesn't parse, or a key with a bad value, leaves the default and a warning. Open tabs
 //! follow the file while they are open, `one_process` aside.
 
@@ -54,8 +57,9 @@ pub struct Config {
     pub same_folder: bool,
     pub command_marks: bool,
     pub scrollback: usize,
-    /// Seconds a command has to run before its end is worth a toast.
-    pub toast: Option<u64>,
+    /// The end of a command that ran for longer than `toast_after` seconds is worth a toast.
+    pub toast: bool,
+    pub toast_after: u64,
     pub read: Read,
     pub write: Write,
     pub notifications: bool,
@@ -76,7 +80,8 @@ impl Default for Config {
             same_folder: true,
             command_marks: true,
             scrollback: 10_000,
-            toast: Some(10),
+            toast: true,
+            toast_after: 10,
             read: Read::Ask,
             write: Write::Yes,
             notifications: true,
@@ -105,8 +110,9 @@ impl Dirs {
         Dirs { home, config }
     }
 
-    pub fn file(&self) -> PathBuf {
-        self.config.join("hecate-seance/config.toml")
+    /// The settings, what they are read on top of first.
+    fn files(&self) -> [PathBuf; 2] {
+        ["defaults.toml", "config.toml"].map(|f| self.config.join("hecate-seance").join(f))
     }
 }
 
@@ -153,19 +159,27 @@ impl File<'_> {
 impl Config {
     /// The settings, and what was wrong with the file.
     pub fn load(dirs: &Dirs) -> (Config, Vec<String>) {
-        let path = dirs.file();
-        let (config, wrong) = match std::fs::read_to_string(&path) {
-            Ok(text) => Config::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), vec![]),
-            Err(e) => (Config::default(), vec![e.to_string()]),
-        };
-        let named = |w: String| format!("{}: {w}", path.display());
-        (config, wrong.into_iter().map(named).collect())
+        let mut config = Config::default();
+        let mut wrong = vec![];
+        for path in dirs.files() {
+            let said = match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let said;
+                    (config, said) = config.with(&text);
+                    said
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => vec![e.to_string()],
+            };
+            wrong.extend(said.into_iter().map(|w| format!("{}: {w}", path.display())));
+        }
+        (config, wrong)
     }
 
-    pub fn parse(text: &str) -> (Config, Vec<String>) {
+    /// These settings with what a file says on top, and what was wrong with the file.
+    pub fn with(self, text: &str) -> (Config, Vec<String>) {
         let mut wrong = vec![];
-        let mut c = Config::default();
+        let mut c = self;
         let table = match text.parse::<toml::Table>() {
             Ok(table) => table,
             Err(e) => return (c, vec![e.message().to_owned()]),
@@ -203,8 +217,10 @@ impl Config {
         c.scrollback = f
             .number("scrollback", 0, MOST_LINES)
             .map_or(c.scrollback, |n| n as usize);
-        let after = f.number("toast_after", 0, 86_400).map(|n| n as u64);
-        c.toast = f.yes("toast").unwrap_or(true).then(|| after.unwrap_or(10));
+        c.toast = f.yes("toast").unwrap_or(c.toast);
+        c.toast_after = f
+            .number("toast_after", 0, 86_400)
+            .map_or(c.toast_after, |n| n as u64);
         c.read = f
             .one("read_clipboard", &[("ask", Read::Ask), ("never", Read::Never)])
             .unwrap_or(c.read);
@@ -261,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_wrong_value_costs_only_itself() {
-        let (config, wrong) = Config::parse(
+        let (config, wrong) = Config::default().with(
             "text_size = 20\ncursor = \"bar\"\nscrollback = -1\npictures = \"no\"\nbell = \"sound\"\nfont = \"x\"",
         );
         let expected = Config {
@@ -274,7 +290,7 @@ mod tests {
         for key in ["text_size", "scrollback", "pictures", "font"] {
             assert!(wrong.iter().any(|w| w.contains(key)), "{key}: {wrong:?}");
         }
-        let (config, wrong) = Config::parse("cursor = [");
+        let (config, wrong) = Config::default().with("cursor = [");
         assert_eq!((config, wrong.len()), (Config::default(), 1));
     }
 
@@ -289,18 +305,39 @@ mod tests {
             .map(|l| format!("{}\n", l.trim_start_matches("//! ")))
             .collect();
         assert!(file.contains("text_size"));
-        assert_eq!(Config::parse(&file), (Config::default(), vec![]));
+        assert_eq!(Config::default().with(&file), (Config::default(), vec![]));
     }
 
     #[test]
     fn a_toast_can_be_turned_off_and_keeps_its_time() {
-        assert_eq!(Config::parse("toast = false\ntoast_after = 30").0.toast, None);
-        assert_eq!(Config::parse("toast_after = 30").0.toast, Some(30));
+        let toast = |text| {
+            let (config, _) = Config::default().with(text);
+            (config.toast, config.toast_after)
+        };
+        assert_eq!(toast("toast = false\ntoast_after = 30"), (false, 30));
+        assert_eq!(toast("toast_after = 30"), (true, 30));
+    }
+
+    #[test]
+    fn your_file_wins_over_the_nix_config_key_by_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            home: dir.path().to_owned(),
+            config: dir.path().to_owned(),
+        };
+        std::fs::create_dir(dir.path().join("hecate-seance")).unwrap();
+        let [nix, own] = dirs.files();
+        std::fs::write(nix, "text_size = 32\ncursor = \"bar\"\nbell = \"nothing\"").unwrap();
+        std::fs::write(own, "text_size = 48\nbell = \"loud\"").unwrap();
+        let (config, wrong) = Config::load(&dirs);
+        assert_eq!((config.zoom, config.cursor), (Zoom::Three, CursorShape::Bar));
+        // a wrong value leaves the one below it
+        assert_eq!((config.bell, wrong.len()), (Bell::Nothing, 1), "{wrong:?}");
     }
 
     #[test]
     fn no_pictures_means_no_room_for_them() {
-        let (config, _) = Config::parse("pictures = false\nscrollback = 500");
+        let (config, _) = Config::default().with("pictures = false\nscrollback = 500");
         assert_eq!((config.limits().pictures, config.limits().scrollback), (0, 500));
     }
 }
