@@ -3682,6 +3682,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hecate-lectern"
+version = "1.0.0"
+dependencies = [
+ "haiiro-iced",
+ "hecate-keys",
+ "hecate-lectern-engine",
+ "iced_runtime",
+ "png 0.18.1",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "hecate-lectern-engine"
 version = "1.0.0"
 dependencies = [
