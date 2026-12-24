@@ -43,6 +43,7 @@ Shell steps, each on when its source is in the tree (`gamepad.nix` checks the pa
 | pad-threads | G1 | `hecate-pads` and `gilrs` sleep for 10 s with two pads lying still and with none (fewer than 20 wakeups each), pads plugged in after that are listed within 20 s, and `hecate-testpad rumble` (the shell's own rumble) plays on the 360 pad |
 | enter-pad-mode | G1 (G5) | A pad press with nothing focused: mode `pad`, and the home opens (`hecate-shell:padHome`) |
 | home-moves | G5 | D-pad moves, RB to the games page, B closes, `padHomeOpen` reopens; a screenshot per move |
+| chord-over-home | G5, G7 | View+Menu+RB over the home takes a screenshot and leaves the page alone (RB alone turns it) |
 | dpad-release | G1 | The D-pad (a hat) tapped and held past the repeat delay: afterwards `gamepad state` has nothing in `held` |
 | launcher-b | N7, G6 | `searchToggle` in pad mode with nothing searched: B, B closes. Again, typing `steam`: D-pad down then up (the caret comes back), B, B closes |
 | square-menu | G5, G7 | Hold View+Menu: `hecate-shell:padSquare`; stick up, back to the centre, release: cancelled, still pad mode |
@@ -55,6 +56,7 @@ Shell steps, each on when its source is in the tree (`gamepad.nix` checks the pa
 | shell-menu-unplug | G7 | Every pad unplugged with the menu open: the menu closes, the replugged pad is the game's |
 | games-exit | G1 | The games stopped: owner `free`; the next pad press enters pad mode |
 | leave-pad-mode | G1, G2 | A key press leaves pad mode (G2's input activity; off until G2 is in the tree) |
+| terminal-server | G1 | A game started from a window of `foot --server` (one process for all its windows): with a terminal window focused the owner is `free`, with the game's own window it is `game` |
 
 Not yet: G6's pad layouts of the panels (a screenshot step per panel once G6 merges), press to
 frame through a real evdev read (budgets below), Big Picture.
