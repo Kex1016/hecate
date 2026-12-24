@@ -107,7 +107,7 @@ fn list_task<T: Send + 'static>(
 
 /// A preview at the cell's size: the dithered copy (exact pixels), else the freedesktop
 /// thumbnail (or the picture itself when there is none), cut to cover.
-async fn preview(path: String, dither: bool, w: u32, h: u32) -> Option<Handle> {
+pub async fn preview(path: String, dither: bool, w: u32, h: u32) -> Option<Handle> {
     if dither {
         let file = wallpaper::dither(path, w, h).await.ok()?;
         return art::load(file, w, h, true).await;
