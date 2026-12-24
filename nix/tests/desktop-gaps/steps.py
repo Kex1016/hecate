@@ -800,10 +800,11 @@ def sleep():
     # an alarm less than a minute late still rings, so sleep well past that
     nap = due - now + 90
     print(f"asleep for {nap} s")
-    machine.succeed(f"rtcwake -m no -s {nap}")
+    # The kernel's own test of a suspend: all of it is real up to the frozen programs, and it wakes
+    # by itself. QEMU can sleep for real, but its shared folders refuse to and it doesn't wake again.
+    machine.succeed(f"echo {nap} > /sys/module/suspend/parameters/pm_test_delay; echo freezer > /sys/power/pm_test")
     machine.succeed("systemctl suspend --no-block")
-    time.sleep(nap)
-    wait("the machine to wake up", lambda: "System returned from sleep" in machine.succeed("journalctl -b --no-pager -u systemd-suspend"), 60)
+    wait("the machine to wake up", lambda: "System returned from sleep" in machine.succeed("journalctl -b --no-pager -u systemd-suspend"), nap + 60)
     assert int(machine.succeed("date +%s")) >= due + 60, "it woke up early"
     assert locked(), "it wasn't locked after sleeping"
     shot("woke-up")
