@@ -45,6 +45,7 @@ pub struct Stage<'a, M> {
     words: Option<usize>,
     menu: Option<(usize, (u16, u16))>,
     zoom: Zoom,
+    free: f32,
     must: Option<u16>,
     block: Option<Range<u16>>,
     bar: Option<Bar>,
@@ -60,6 +61,7 @@ impl<'a, M> Stage<'a, M> {
             words: None,
             menu: None,
             zoom,
+            free: 0.,
             must: None,
             block: None,
             bar: None,
@@ -88,6 +90,12 @@ impl<'a, M> Stage<'a, M> {
     /// Opens at a cell, its column and row.
     pub fn menu(mut self, menu: Option<((u16, u16), Element<'a, M>)>) -> Self {
         self.menu = menu.map(|(at, menu)| (self.part(menu), at));
+        self
+    }
+
+    /// The grid ends this far above the bottom. The foot covers that first.
+    pub fn free(mut self, free: f32) -> Self {
+        self.free = free.max(0.);
         self
     }
 
@@ -223,11 +231,17 @@ impl<M> Widget<M, Theme, Renderer> for Stage<'_, M> {
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let area = limits.max();
         let loose = layout::Limits::new(Area::ZERO, area);
+        let above = Area::new(area.width, (area.height - self.free).max(0.));
+        let above = layout::Limits::new(Area::ZERO, above);
         let mut nodes: Vec<layout::Node> = self
             .parts
             .iter_mut()
             .zip(&mut tree.children)
-            .map(|(part, tree)| part.as_widget_mut().layout(tree, renderer, &loose))
+            .enumerate()
+            .map(|(at, (part, tree))| {
+                let limits = if at == 0 { &above } else { &loose };
+                part.as_widget_mut().layout(tree, renderer, limits)
+            })
             .collect();
         let mut foot = 0.;
         if let Some(at) = self.foot {
@@ -338,7 +352,11 @@ impl<M> Widget<M, Theme, Renderer> for Stage<'_, M> {
             Event::Mouse(mouse::Event::ButtonPressed(_)) | Event::Touch(touch::Event::FingerPressed { .. })
         );
         let wheel = matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }));
-        let outside = at.is_some_and(|at| !bounds.contains(at));
+        let grid = Rectangle {
+            height: (bounds.height - self.free).max(0.),
+            ..bounds
+        };
+        let outside = at.is_some_and(|at| !grid.contains(at));
         if down && (over || outside) {
             return;
         }

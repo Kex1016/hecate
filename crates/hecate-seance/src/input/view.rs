@@ -7,11 +7,12 @@ use haiiro_iced::iced::{Alignment, Background, Element, Length};
 use haiiro_iced::text::cells;
 use haiiro_iced::{Ink, Role, Seg, deco, draw, hr, keycap, press, rich, seg, text};
 
+use super::ask::{About, Ask, Who, through};
 use super::links::{Link, Opens, Target, opens};
 use super::preview::Preview;
 use super::reader::{Current, Found, Seen, Step};
 use super::stage::{Bar, Stage};
-use super::{About, Answered, Ask, Chip, Command, Hand, Look, Message, Mode, Offer, Own, Who, count};
+use super::{Answered, Chip, Command, Hand, Look, Message, Mode, Offer, Own, count};
 use crate::foot::{self, Answer, Question, Status};
 use crate::widget::{self, CommandState, Frame, Grid, Pointer, Term, Zoom, plain};
 
@@ -41,7 +42,8 @@ pub fn room(frame: &Frame) -> (usize, usize) {
     let high = f32::from(frame.size.rows) * f32::from(height);
     // the margins of the window by pad, of the box in it, and the numbers
     let cols = ((wide - 48. - 56. - 20.) / 8.) as usize;
-    let rows = ((high * 0.6 - 130.) / ROW).max(1.) as usize;
+    // the words, the answers and the status line
+    let rows = ((high - 160.) / ROW).max(1.) as usize;
     (cols.saturating_sub(5).clamp(4, COLS), rows.min(12))
 }
 
@@ -253,7 +255,7 @@ impl Hand {
             );
         }
         if let Some(found) = seen.found.as_ref().filter(|f| f.count > 0) {
-            line = line.left(nth(found), Ink::Gold).key("n N", "newer, older");
+            line = line.left(nth(found), Ink::Gold).key("n N", "older, newer");
         }
         line.key("[ ]", "commands")
             .key("o", "its output")
@@ -316,12 +318,12 @@ impl Hand {
                     .left(label, Ink::Gold)
                     .left(plain(&link.target.address(), 300), Ink::Text)
                     .left(where_to(&link.target), Ink::Subtle);
-                let line = if link.target.opens() {
-                    line.key("enter", "open")
-                } else {
-                    line
-                };
-                line.key("y", "copy the address")
+                match (link.tricks, link.target.opens()) {
+                    // the question over it has the keys
+                    (true, _) => line,
+                    (_, true) => line.key("enter", "open").key("y", "copy the address"),
+                    _ => line.key("y", "copy the address"),
+                }
             }
             None => {
                 let line = if state.typed.is_empty() {
@@ -525,6 +527,8 @@ impl Hand {
                 let question = Question::new("clipboard", words)
                     .note(if ask.who.host.is_some() {
                         "a program on another machine would get what is on it now"
+                    } else if through(&ask.who.name) {
+                        "whatever runs behind it would get what is on it now"
                     } else {
                         "it would get what is on it now"
                     })
@@ -628,10 +632,11 @@ impl Hand {
             let shown = Some((ask.id, Message::Own(Own::Shown(ask.id))));
             let question = self.question(ask, look);
             if let Some(kind) = look.pad {
-                let grid = Stage::new(grid, look.zoom).shown(shown);
+                let grid = Stage::new(grid, look.zoom).free(look.foot).shown(shown);
                 return haiiro_iced::iced::widget::stack![grid, question.by_pad(kind)].into();
             }
             return Stage::new(grid, look.zoom)
+                .free(look.foot)
                 .foot(Some(under([question.view(), Self::question_line(ask).view()])))
                 .must(cursor)
                 .shown(shown)
@@ -690,11 +695,13 @@ impl Hand {
             .filter(|l| l.picked.is_some())
             .map(|l| (l.id, Message::Own(Own::Shown(l.id))));
         Stage::new(grid, look.zoom)
+            .free(look.foot)
             .foot(foot)
             .words(new)
             .menu(
                 self.menu
                     .as_ref()
+                    .filter(|m| m.waits == 0)
                     .map(|m| ((m.spot.col, m.spot.row), menu(m, &seen))),
             )
             .must(must)

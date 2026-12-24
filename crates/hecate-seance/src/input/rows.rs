@@ -5,7 +5,7 @@ use std::ops::Range;
 use crate::vt::fmt::{Format, Formatter};
 use crate::vt::grid_ref::{GridRef, TrackedGridRef};
 use crate::vt::point::{Coordinate, Point, Space};
-use crate::vt::screen::{CellWide, Screen};
+use crate::vt::screen::{CellSemanticContent, CellWide, Screen};
 use crate::vt::selection::Selection;
 use crate::vt::{self, Terminal};
 
@@ -60,6 +60,24 @@ pub fn line_around(vt: &Terminal<'static>, row: u64) -> Range<u64> {
         to += 1;
     }
     from..to
+}
+
+/// What was typed at a prompt in these rows, as far as the shell marked it, and no more than a line.
+pub fn typed(vt: &Terminal<'static>, rows: Range<u64>) -> String {
+    let mut out = String::new();
+    for row in rows.take(4) {
+        for col in 0..cols(vt) {
+            let Ok(cell) = vt.grid_ref(screen(col, row)).and_then(|at| at.cell()) else {
+                continue;
+            };
+            if matches!(cell.semantic_content(), Ok(CellSemanticContent::Input))
+                && !matches!(cell.wide(), Ok(CellWide::SpacerTail | CellWide::SpacerHead))
+            {
+                out.push(cell.codepoint().ok().filter(|c| *c != '\0').unwrap_or(' '));
+            }
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// A line of text and where on the grid each letter of it is.

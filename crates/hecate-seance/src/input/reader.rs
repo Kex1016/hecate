@@ -31,7 +31,7 @@ pub struct Seen {
     pub heard: u64,
     /// The row in view that scroll mode is on.
     pub place: Option<u16>,
-    /// The rows in view of the command that row is part of.
+    /// The rows in view that the command printed which that row is part of.
     pub block: Option<Range<u16>>,
     pub command: Option<Current>,
     /// The place is gone: another program took the screen, or the text was thrown away.
@@ -831,8 +831,9 @@ impl Reader {
             }
         }
         let current = place.and_then(|(_, row)| Self::command_at(core, row).filter(|(.., o)| row < o.end));
-        let block = current.as_ref().and_then(|(at, _, output)| {
-            let from = (*at).max(top);
+        // its first row has the command's own mark
+        let block = current.as_ref().and_then(|(_, _, output)| {
+            let from = output.start.max(top);
             let to = output.end.min(top + rows);
             (from < to).then(|| (from - top) as u16..(to - top) as u16)
         });
@@ -869,8 +870,13 @@ impl Reader {
             heard: self.heard,
             place: place.and_then(|(_, row)| row_in_view(row)),
             block,
-            command: current.map(|(_, command, output)| Current {
-                text: widget::plain(&command.text, 200),
+            command: current.map(|(at, command, output)| Current {
+                // most shells don't tell what was typed, but they mark where
+                text: if command.text.is_empty() {
+                    widget::plain(&rows::typed(core.vt(), at..output.start), 200)
+                } else {
+                    widget::plain(&command.text, 200)
+                },
                 state: command.state,
                 took: command.took,
                 lines: output.end - output.start,
