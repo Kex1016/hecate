@@ -211,7 +211,11 @@ jobs:
             echo "| Derivation | Seconds |"
             echo "| --- | ---: |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for attr in hecate-deps hecate-shell-deps hecate hecate-shell-native hecate-shell haiiro-fonts; do
+          # Every package the flake has, the dependency builds first so their time is their own.
+          mapfile -t attrs < <(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames |
+            jq -r '[.[] | select(. != "default")] | sort_by(endswith("-deps") | not) | .[]')
+          [ "${#attrs[@]}" -gt 0 ]
+          for attr in "${attrs[@]}"; do
             start=$(date +%s)
             nix build -L --no-link --no-write-lock-file \
               --override-input nixpkgs '${{ steps.nixpkgs.outputs.ref }}' \
