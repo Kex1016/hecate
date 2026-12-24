@@ -96,6 +96,8 @@ pub struct Name {
 pub struct Said {
     pub title: String,
     pub folder: Option<Folder>,
+    /// Where the program in front is, for a shell that doesn't tell.
+    pub place: Option<PathBuf>,
     pub front: Option<Front>,
     /// The command that runs, when the shell tells.
     pub running: Option<String>,
@@ -165,8 +167,8 @@ impl Said {
             let title = Some(self.title.as_str()).filter(|t| !t.is_empty());
             return same(title.unwrap_or(&front.name));
         }
-        if let Some(folder) = &self.folder {
-            let long = widget::plain(&under(home, &folder.path), LONGEST);
+        if let Some(folder) = self.folder.as_ref().map(|f| &f.path).or(self.place.as_ref()) {
+            let long = widget::plain(&under(home, folder), LONGEST);
             let short = match long.rsplit('/').next() {
                 Some(last) if !last.is_empty() => last.to_owned(),
                 _ => long.clone(),
@@ -374,6 +376,8 @@ impl Tab {
         self.looking = false;
         if let Some(term) = self.term() {
             self.said.front = term.front();
+            let pid = self.said.front.as_ref().map(|f| f.pid);
+            self.said.place = pid.and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok());
         }
     }
 

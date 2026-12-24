@@ -146,7 +146,7 @@ fn block<'a>(head: &str, lines: Vec<(String, String, String)>, columns: usize) -
 fn part<'a>((keys, does, note): (String, String, String)) -> El<'a> {
     // a key that isn't on ctrl shift says so in full, and a chord is never cut
     let line = row![
-        text(Role::Body, keys).ink(Ink::Gold),
+        text(Role::Body, format!("{keys:<3}")).ink(Ink::Gold),
         container(text(Role::Body, does)).width(Length::Fill).clip(true),
         text(Role::Body, note).ink(Ink::Subtle),
     ]

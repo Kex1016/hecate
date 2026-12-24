@@ -14,7 +14,7 @@ use config::{Config, Dirs};
 
 fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("warn,wgpu_hal=error,wgpu_core=error,naga=error")
+        tracing_subscriber::EnvFilter::new("warn,cosmic_text=error,wgpu_hal=error,wgpu_core=error,naga=error")
     });
     tracing_subscriber::fmt()
         .with_env_filter(filter)

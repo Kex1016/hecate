@@ -196,7 +196,10 @@ impl App {
         let look = hand::Look {
             zoom,
             scale: win.scale,
-            focused: win.focused && !win.help && self.pad.menu.is_none(),
+            focused: win.focused
+                && !win.help
+                && self.pad.menu.is_none()
+                && (tab.is_live() || hand.section().is_some()),
             pad: self.pad.on.filter(|_| win.focused),
             held: self.pad.held(),
         };
