@@ -346,6 +346,38 @@ fn the_note_comes_up_once_ten_minutes_before() {
 }
 
 #[test]
+fn the_note_leaves_an_event_to_its_reminder_unless_the_invite_has_text() {
+    let in_five = |title: &str, notes: &str| calendars::Event {
+        title: title.into(),
+        start: calendars::iso_local(now_ms() + 5 * 60_000),
+        end: calendars::iso_local(now_ms() + 65 * 60_000),
+        notes: notes.into(),
+        ..calendars::Event::default()
+    };
+    let comes = |notes: &str, reminders: bool, scheduler: bool| {
+        let mut c = crate::config::Config::default();
+        c.schedule.reminders = reminders;
+        let ctx = Ctx::new(Arc::new(c));
+        let state = calendars::State {
+            ready: true,
+            events: Arc::new(vec![in_five("standup", notes)]),
+            ..calendars::State::default()
+        };
+        let mut p = AppleCards {
+            cal: Arc::new(state),
+            ..AppleCards::default()
+        };
+        let _ = p.note_upcoming(&ctx, scheduler);
+        p.open()
+    };
+    assert!(!comes("", true, true), "the reminder is the notice");
+    assert!(!comes("  \n ", true, true), "blank text is nothing to read");
+    assert!(comes("bring the numbers", true, true), "the invite can be read");
+    assert!(comes("", false, true), "reminders are off");
+    assert!(comes("", true, false), "the scheduler is switched off");
+}
+
+#[test]
 fn route_takes_only_card_words_and_only_when_on() {
     let _switch = switch();
     ON.store(false, Ordering::Relaxed);
