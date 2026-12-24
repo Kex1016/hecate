@@ -612,14 +612,14 @@ impl Engine {
             }
             self.core.tell_calmly(now);
             self.finish(now, goodbye);
-            if self.core.dirty && self.began.is_none() {
-                self.began = Some(now);
-            }
+            self.note(now);
             if self.due().is_some_and(|at| at <= now) {
                 self.draw(now);
             }
             if self.wants_step {
                 self.wants_step = self.with_guest(|g, core| g.step(core)).unwrap_or(false);
+                // what the step changed is drawn, though nothing else may ever happen
+                self.note(Instant::now());
             }
             if !self.wait() {
                 break;
@@ -630,6 +630,13 @@ impl Engine {
             pty.close();
         }
         goodbye.said = true;
+    }
+
+    /// Something changed that no frame shows, so one is due.
+    fn note(&mut self, now: Instant) {
+        if self.core.dirty {
+            self.began.get_or_insert(now);
+        }
     }
 
     fn with_guest<T>(&mut self, f: impl FnOnce(&mut dyn Guest, &mut Core) -> T) -> Option<T> {

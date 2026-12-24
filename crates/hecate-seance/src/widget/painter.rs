@@ -622,12 +622,19 @@ fn ink(looks: &[Look], glyphs: &Glyphs, factor: u16) -> Option<Handle> {
     }
     let factor = usize::from(factor.max(1));
     let width = looks.len() * cw;
-    let mut pixels = vec![0u8; width * factor * ch * factor * 4];
     let across = width * factor * 4;
-    let mut small = vec![0u32; width];
-    let solid = |c: Rgb| c | 0xff00_0000;
-    for y in 0..ch {
-        small.fill(0);
+    let mut pixels = vec![0u8; across * ch * factor];
+    for (y, rows) in pixels.chunks_exact_mut(across * factor).enumerate() {
+        let (first, rest) = rows.split_at_mut(across);
+        let mut dot = |x: usize, ink: Rgb| {
+            let [b, g, r, _] = ink.to_le_bytes();
+            let at = x * factor * 4;
+            // a glyph of two cells can reach past the last one
+            let pixels = first.get_mut(at..at + factor * 4).unwrap_or_default();
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                *pixel = [r, g, b, 0xff];
+            }
+        };
         for (n, look) in looks.iter().enumerate() {
             let x = n * cw;
             if look.glyph != 0 {
@@ -638,29 +645,17 @@ fn ink(looks: &[Look], glyphs: &Glyphs, factor: u16) -> Option<Handle> {
                 while bits != 0 {
                     let at = bits.leading_zeros();
                     bits &= !(0x8000_0000 >> at);
-                    if let Some(pixel) = small.get_mut(x + at as usize) {
-                        *pixel = solid(look.ink);
-                    }
+                    dot(x + at as usize, look.ink);
                 }
             }
             if look.deco.bits & LINES != 0 {
-                for (i, pixel) in small[x..x + cw].iter_mut().enumerate() {
-                    if look.deco.at(i, y) {
-                        *pixel = solid(look.line);
-                    }
+                for i in (0..cw).filter(|i| look.deco.at(*i, y)) {
+                    dot(x + i, look.line);
                 }
             }
         }
-        let first = y * factor * across;
-        for (x, pixel) in small.iter().enumerate().filter(|(_, p)| **p != 0) {
-            let [b, g, r, a] = pixel.to_le_bytes();
-            for n in 0..factor {
-                let at = first + (x * factor + n) * 4;
-                pixels[at..at + 4].copy_from_slice(&[r, g, b, a]);
-            }
-        }
-        for n in 1..factor {
-            pixels.copy_within(first..first + across, first + n * across);
+        for row in rest.chunks_exact_mut(across) {
+            row.copy_from_slice(first);
         }
     }
     Some(Handle::from_rgba(

@@ -136,8 +136,8 @@ fn frames_wait_for_the_window() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(t.term.frame().seq <= 1);
-    let frame = t.frame("the newest", |f| f.seq > 1);
-    assert!(frame.scroll.at_bottom() && frame.scroll.total > 9_000);
+    // on a slow machine the first can already be the last
+    t.frame("the newest", |f| f.scroll.at_bottom() && f.scroll.total > 9_000);
     let limit = t.ask(|core| core.vt().total_rows().unwrap());
     assert!(limit <= 10_000 + 6 + 1_000, "{limit} rows kept");
 }
@@ -146,11 +146,7 @@ fn frames_wait_for_the_window() {
 fn nothing_happens_while_nothing_happens() {
     let mut t = open(options("echo still; sleep 100"));
     t.shows("still");
-    t.frame("drawn", |f| {
-        f.lines
-            .first()
-            .is_some_and(|l| l.looks[0].glyph != 0 || l.ink.is_some())
-    });
+    t.frame("drawn", |f| f.lines[0].ink.is_some());
     std::thread::sleep(Duration::from_millis(50));
     while t.step() {}
     let seq = t.term.frame().seq;
@@ -397,11 +393,13 @@ fn a_guest_lives_beside_the_terminal() {
         }
         fn step(&mut self, core: &mut Core) -> bool {
             self.steps += 1;
-            if self.steps == 5 {
-                core.say("five");
+            // when it is done the output is long drawn, and nothing else will happen
+            std::thread::sleep(Duration::from_millis(20));
+            if self.steps == 8 {
+                core.say("done");
                 core.redraw();
             }
-            self.steps < 5
+            self.steps < 8
         }
     }
     let mut options = options("printf hello; sleep 100");
@@ -411,10 +409,10 @@ fn a_guest_lives_beside_the_terminal() {
     t.until("a word from it", |t| {
         t.seen
             .iter()
-            .any(|e| matches!(e, Event::Guest(what) if what.downcast_ref::<&str>() == Some(&"five")))
+            .any(|e| matches!(e, Event::Guest(what) if what.downcast_ref::<&str>() == Some(&"done")))
             .then_some(())
     });
-    let frame = t.frame("its marks", |f| f.guest::<usize>().is_some_and(|n| *n >= 5));
+    let frame = t.frame("its marks", |f| f.guest::<usize>().is_some_and(|n| *n >= 8));
     assert_eq!(frame.lines[0].backs, [(0, 2, 0x123456), (2, 4, 1)]);
     let (tell, told) = mpsc::channel();
     t.term
