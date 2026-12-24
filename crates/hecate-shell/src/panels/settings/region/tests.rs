@@ -82,9 +82,9 @@ fn j_and_k_walk_every_row_and_stop_at_the_ends() {
     for _ in 0..30 {
         press(&mut p, &mut s, c("j"), &ctx);
     }
-    assert_eq!(p.row, Row::Size);
+    assert_eq!(p.row, Row::Typing);
     press(&mut p, &mut s, Key::Named(Named::ArrowUp), &ctx);
-    assert_eq!(p.row, Row::Theme);
+    assert_eq!(p.row, Row::Size);
 }
 
 #[test]
@@ -208,4 +208,57 @@ fn a_row_of_the_nix_configs_copies_its_option() {
     s.hecate.nix = crate::panels::settings::source::Nix::after("[cursor]\nsize = 48\n");
     press(&mut p, &mut s, c("y"), &ctx);
     assert_eq!(s.options.did[1], ["copy", "extraConfigFiles"]);
+}
+
+#[test]
+fn hiding_while_typing_is_kept_in_hecates_file_and_goes_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, ctx) = settings(d.path());
+    let mut p = State {
+        row: Row::Typing,
+        ..State::default()
+    };
+    let file = || std::fs::read_to_string(d.path().join("shell.toml")).unwrap();
+    assert!(!hides(&s), "hecate's default");
+    press(&mut p, &mut s, RIGHT, &ctx);
+    assert!(hides(&s));
+    assert!(
+        file().contains("[cursor]\nhide_while_typing = true"),
+        "{}",
+        file()
+    );
+    press(&mut p, &mut s, LEFT, &ctx);
+    assert!(!hides(&s));
+    for key in [Key::Named(Named::Space), Key::Named(Named::Enter)] {
+        let was = hides(&s);
+        press(&mut p, &mut s, key, &ctx);
+        assert_ne!(hides(&s), was);
+    }
+    let _ = p.update(&mut s, Msg::Typing(true), &ctx);
+    assert!(hides(&s));
+    press(&mut p, &mut s, c("x"), &ctx);
+    assert!(!hides(&s));
+    assert!(!file().contains("hide_while_typing"), "{}", file());
+}
+
+#[test]
+fn hiding_that_only_nix_can_change_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, ctx) = settings(d.path());
+    let mut p = State {
+        row: Row::Typing,
+        ..State::default()
+    };
+    // a change from before Nix set it
+    s.hecate.set("cursor.hide_while_typing", json!(false));
+    s.hecate.nix = crate::panels::settings::source::Nix::after("[cursor]\nhide_while_typing = true\n");
+    assert!(hides(&s), "Nix's is read last");
+    let before = s.hecate.edits.clone();
+    for key in [LEFT, Key::Named(Named::Space)] {
+        press(&mut p, &mut s, key, &ctx);
+    }
+    let _ = p.update(&mut s, Msg::Typing(false), &ctx);
+    assert_eq!(s.hecate.edits, before);
+    press(&mut p, &mut s, c("y"), &ctx);
+    assert_eq!(s.options.did, [["copy", "extraConfigFiles"]]);
 }

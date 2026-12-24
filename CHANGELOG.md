@@ -11,6 +11,16 @@
   glyph, your own line, three backgrounds and what the font covers. Satchel's preview shows them
   too. Font files are read and drawn in a separate process with limited memory and time, so a
   broken or hostile one can't take Scry or Satchel with it.
+- Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
+  each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
+  location and the rest), with forget, which takes it out of the portal's permission store so the
+  app has to ask again; and the clipboard history and the list of recent files, with how long
+  they are kept and a button to forget them.
+- The clipboard history can be told to keep nothing (`clipboard.keep`), to keep what apps mark as
+  secret too (`clipboard.skipSecrets` off) and to forget what isn't pinned when the screen locks
+  (`clipboard.forgetOnLock`). The defaults are what it did before.
+- The shell package no longer brings `pavucontrol`; Settings › sound does its work. A config with
+  `apps.volumeMixer = "pavucontrol"` still tries to run it: install it yourself or drop the line.
 - Snap layouts: drag a window to the top edge, or press `Mod+S` (`snap_picker`), and pick a zone of
   a layout. A dashed frame shows where a dragged window will land, also at the edges and corners.
   Snapped neighbours resize together when you drag the edge they share. `snapping.layouts`,
@@ -20,6 +30,10 @@
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.
+- Settings › default apps picks what opens links, mail, folders, archives, text, documents,
+  pictures, video and music. Settings › startup apps turns login programs on or off and adds
+  installed apps. Satchel and Crossroads now share one `mimeapps.list` reader and writer with
+  them.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
