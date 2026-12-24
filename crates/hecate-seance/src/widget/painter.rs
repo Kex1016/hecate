@@ -10,9 +10,12 @@ use haiiro_iced::iced::advanced::image::Handle;
 use rustc_hash::{FxHashMap, FxHasher};
 
 use super::engine::{Core, Guest};
-use super::frame::{CELL, Cursor, CursorShape, Deco, Frame, Line, Look, Rgb, Scroll, Size, mix, rgb};
+use super::frame::{
+    CELL, Cursor, CursorShape, Deco, Frame, Line, Look, Picture, Rgb, Scroll, Size, mix, rgb,
+};
 use super::glyphs::{Glyphs, Room};
 use super::pictures::Pictures;
+use super::term::Limits;
 use crate::vt::mode::Mode;
 use crate::vt::mouse;
 use crate::vt::render::{
@@ -197,14 +200,12 @@ impl Painter {
             self.letter = None;
         }
         self.factor = factor;
-        let mut tones = Tones {
+        // a reversed screen has its two colours swapped here already
+        let tones = Tones {
             back: rgb(shades.background),
             ink: rgb(shades.foreground),
             link: core.colors.link,
         };
-        if core.term.mode(Mode::REVERSE_COLORS).unwrap_or(false) {
-            std::mem::swap(&mut tones.back, &mut tones.ink);
-        }
         self.shades = Some(shades);
 
         let mut lines = Vec::with_capacity(size.rows.into());
@@ -272,14 +273,19 @@ impl Painter {
             let mut images = self.images.update(&snap)?;
             while let Some(image) = images.next() {
                 match self.pictures.place(&core.term, image, size) {
-                    Ok(Some(picture)) => pictures.push((image.z().unwrap_or(0), picture)),
+                    Ok(Some(picture)) => {
+                        pictures.push((image.z().unwrap_or(0), picture));
+                        if pictures.len() >= 4 * Limits::PLACEMENTS {
+                            front(&mut pictures);
+                        }
+                    }
                     Ok(None) => {}
                     Err(error) => tracing::debug!("a picture isn't drawn: {error}"),
                 }
             }
         }
         self.pictures.end();
-        pictures.sort_by_key(|(z, picture)| (picture.layer, *z));
+        front(&mut pictures);
 
         let at = snap.cursor()?;
         let cursor = at.viewport.map(|place| {
@@ -361,6 +367,12 @@ impl Painter {
         let next = moves.map(|at| self.began + std::time::Duration::from_millis(at.max(ticked + 10)));
         Ok((frame, next))
     }
+}
+
+/// Puts pictures in order from the back, and keeps those in front if there are too many.
+fn front(pictures: &mut Vec<(i32, Picture)>) {
+    pictures.sort_by_key(|(z, picture)| (picture.layer, *z));
+    pictures.drain(..pictures.len().saturating_sub(Limits::PLACEMENTS));
 }
 
 fn at_color(shades: Option<&Shades>, ink: Rgb) -> Rgb {

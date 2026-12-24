@@ -12,7 +12,8 @@ use swash::zeno::Format;
 
 use super::sprites;
 
-/// Glyphs kept at most. A screen has a few hundred; a program that prints all of Unicode starts over.
+/// How much is kept at most: a glyph and a letter that is known count as one, and so do every sixteen bytes of
+/// a letter with marks. A screen has a few hundred; a program that prints all of Unicode starts over.
 const MOST: usize = 20_000;
 
 /// Sixteen rows; the topmost bit is the leftmost pixel, and one cell is the upper half of them.
@@ -72,6 +73,9 @@ pub(super) struct Glyphs {
     broad: FxHashMap<char, bool>,
     many: FxHashMap<(Box<str>, Room), u32>,
     masks: Vec<Mask>,
+    /// Everything that was put into the four above. A program chooses what that is, and much of it may draw
+    /// nothing, so the masks alone don't say how much there is.
+    weight: usize,
 }
 
 impl Glyphs {
@@ -82,16 +86,22 @@ impl Glyphs {
             broad: FxHashMap::default(),
             many: FxHashMap::default(),
             masks: vec![[0; 16]],
+            weight: 0,
         }
     }
 
     /// Starts over when there are too many. Numbers given before are void then.
     pub fn tidy(&mut self) -> bool {
-        let full = self.masks.len() > MOST;
+        let full = self.weight > MOST;
         if full {
             *self = Glyphs::new();
         }
         full
+    }
+
+    #[cfg(test)]
+    pub fn weight(&self) -> usize {
+        self.weight
     }
 
     pub fn mask(&self, n: u32) -> &Mask {
@@ -106,6 +116,7 @@ impl Glyphs {
         let mask = self.draw(c, room);
         let n = self.keep(mask);
         self.single.insert((c, room), n);
+        self.weight += 1;
         n
     }
 
@@ -119,6 +130,7 @@ impl Glyphs {
         }
         let broad = self.draw(c, Room::Two).iter().any(|row| row & 0xff != 0);
         self.broad.insert(c, broad);
+        self.weight += 1;
         broad
     }
 
@@ -151,6 +163,7 @@ impl Glyphs {
         }
         let n = self.keep(mask);
         self.many.insert((text.into(), room), n);
+        self.weight += 1 + text.len() / 16;
         n
     }
 
@@ -159,6 +172,7 @@ impl Glyphs {
             return 0;
         }
         self.masks.push(mask);
+        self.weight += 1;
         (self.masks.len() - 1) as u32
     }
 

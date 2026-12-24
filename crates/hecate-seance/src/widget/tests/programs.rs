@@ -510,7 +510,7 @@ fn a_window_from_elsewhere_has_only_its_own_environment() {
             set("KITTY_PID", "1"),
         ],
         clean: true,
-        ..options("env | cut -d= -f1 | sort | tr '\\n' ' '; echo $TERM $THEIRS; echo done")
+        ..options("env | cut -d= -f1 | sort | tr '\\n' ' '; echo; echo $TERM $THEIRS; echo done")
     });
     let text = t.shows("done").replace('\n', "");
     assert!(text.contains("xterm-256color yes"), "{text}");
@@ -611,4 +611,68 @@ fn letters_of_a_virtual_keyboard_arrive_from_any_place() {
     let text = t.shows("!");
     let squeezed: String = text.replace("ready", "").split_whitespace().collect();
     assert_eq!(squeezed, ";h303251xyz4003003003003033003037!");
+}
+
+/// The library swaps the colours itself.
+#[test]
+fn a_reversed_screen_is_reversed() {
+    let colors = Colors::default();
+    let mut t = open(options(
+        r"printf 'a\033[?5h'; read a; printf '\033[?5l'; sleep 100",
+    ));
+    let frame = t.frame("light", |f| f.background == colors.foreground);
+    assert_eq!(frame.foreground, colors.background);
+    assert_eq!(frame.lines[0].looks[0].ink, colors.background);
+    t.term.send("\n");
+    t.frame("dark", |f| f.background == colors.background);
+}
+
+/// One small picture can be placed as often as a program likes; the window draws the front ones.
+#[test]
+fn a_picture_placed_without_end_doesnt_hold_the_window_up() {
+    let script = "printf '\\033_Ga=t,f=24,s=1,v=1,i=1,q=2;////\\033\\\\'
+        seq 1 10000 | sed 's/.*/\x1b_Ga=p,i=1,p=&,z=&,q=2,C=1\x1b\\\\/' | tr -d '\\n'; printf ready; sleep 100";
+    let mut t = open(options(script));
+    t.shows("ready");
+    let frame = t.frame("the front ones", |f| {
+        f.pictures.len() == Limits::PLACEMENTS && f.cursor.as_ref().is_some_and(|c| c.col == 5)
+    });
+    assert!(frame.pictures.iter().all(|p| p.image.is_some()));
+    // and it is made in reasonable time
+    let again = t.ask(|core| {
+        let began = Instant::now();
+        let mut painter = painter::Painter::new().unwrap();
+        let (frame, _) = painter.frame(core, None, 0, began).unwrap();
+        (frame.pictures.len(), began.elapsed())
+    });
+    assert_eq!(again.0, Limits::PLACEMENTS);
+    assert!(again.1 < Duration::from_secs(2), "{again:?}");
+}
+
+/// What the window asked for is told however much a program says meanwhile.
+#[test]
+fn answers_arrive_while_a_program_floods() {
+    let mut t = open(options(
+        r"i=0; while [ $i -lt 3000 ]; do printf '\033]133;A\007$ \033]133;C\007\033]133;D\007\n'; i=$((i+1)); done; echo end; sleep 100",
+    ));
+    // the window is busy and takes no events
+    for n in 0..400u32 {
+        t.term.with(move |core| core.say(n));
+    }
+    let end = Instant::now() + PATIENCE;
+    while !t.text().contains("end") {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while t.step() {}
+    let told: Vec<u32> = t
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Guest(n) => n.downcast_ref().copied(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, (0..400).collect::<Vec<_>>());
+    assert!(t.seen.len() < 400 + 300, "{} events", t.seen.len());
 }
