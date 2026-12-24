@@ -1,6 +1,7 @@
 //! Seance's everyday parts around the shell: the marks it sets up, and the word it sends when a
 //! command or a program has something to say and nobody is looking.
 
+pub mod notify;
 #[cfg(test)]
 mod tests;
 
