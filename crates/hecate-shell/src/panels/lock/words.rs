@@ -12,7 +12,11 @@ const STATUS: &str = "It wants a new word.";
 /// The parts of the screen the conversation decides. The rest is the screen's own.
 pub fn of(auth: &Auth) -> Shown {
     let (mut prompt, secret) = auth.prompt();
-    let changes = auth.ask.filter(|a| a.changes());
+    let changes = if auth.ahead() {
+        Some(Ask::Again)
+    } else {
+        auth.ask.filter(|a| a.changes())
+    };
     if let Some(ask) = changes {
         // also while the answer is checked
         prompt = match ask {

@@ -192,6 +192,85 @@ fn an_expired_password_is_asked_for_anew() {
     assert!(a.renewed && a.ask.is_none());
 }
 
+/// Both lines for the new password are on screen, so people type on while the first one is on its
+/// way to PAM.
+#[test]
+fn the_new_password_again_can_be_typed_before_it_is_asked_for() {
+    use auth::Ask;
+    let ask = |text: &str| Event::Prompt {
+        text: text.into(),
+        secret: true,
+    };
+    let at_the_new_one = || {
+        let mut a = Auth::default();
+        typed(&mut a, "old");
+        let Effect::Start(serial) = a.submit(false) else {
+            panic!()
+        };
+        let _ = a.event(serial, secret_prompt());
+        let _ = a.event(serial, ask("New password: "));
+        typed(&mut a, "fresh");
+        assert_eq!(answer_of(a.submit(false)), "fresh");
+        (a, serial)
+    };
+
+    // half of it before the question, half after
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "frx");
+    a.backspace();
+    let now = words::of(&a);
+    assert_eq!((now.prompt.as_str(), now.typed.as_str()), ("again", "**"));
+    assert!(matches!(
+        a.event(serial, ask("Retype new password: ")),
+        Effect::None
+    ));
+    typed(&mut a, "esh");
+    assert_eq!(answer_of(a.submit(false)), "fresh");
+
+    // all of it and Enter; what comes after Enter is not part of it
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "fresh");
+    assert!(matches!(a.submit(false), Effect::None), "not asked for yet");
+    typed(&mut a, "more");
+    a.backspace();
+    assert_eq!(answer_of(a.event(serial, ask("Retype new password: "))), "fresh");
+    assert!(a.busy() && a.ask == Some(Ask::Again) && a.typed.is_empty());
+
+    // a second Enter alone doesn't answer with nothing
+    let (mut a, serial) = at_the_new_one();
+    let _ = a.submit(false);
+    assert!(matches!(
+        a.event(serial, ask("Retype new password: ")),
+        Effect::None
+    ));
+
+    // any other question gets none of it, nor does the next try
+    for next in ["New password: ", "Verification code: "] {
+        let (mut a, serial) = at_the_new_one();
+        typed(&mut a, "fresh");
+        let _ = a.submit(false);
+        assert!(matches!(a.event(serial, ask(next)), Effect::None), "{next}");
+        assert!(a.typed.is_empty() && !a.busy(), "{next}");
+        typed(&mut a, "x");
+        let _ = a.submit(false);
+        assert!(
+            matches!(a.event(serial, ask("Retype new password: ")), Effect::None),
+            "the Enter from before is forgotten"
+        );
+    }
+
+    // forgotten after ten seconds, like anything typed
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "fresh");
+    let _ = a.submit(false);
+    a.expire();
+    assert!(a.typed.is_empty());
+    assert!(matches!(
+        a.event(serial, ask("Retype new password: ")),
+        Effect::None
+    ));
+}
+
 /// Leaving at a question ends the conversation: what comes after it unlocks nothing.
 #[test]
 fn a_password_change_left_half_way_unlocks_nothing() {
