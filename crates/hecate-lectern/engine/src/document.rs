@@ -853,7 +853,7 @@ impl Shared {
             return Err(Error::NotPdf);
         }
         // Adobe's programs would show the form in XML, where nothing is filled in
-        if !filled.is_empty() && info.form != Form::Fields {
+        if !filled.is_empty() && info.form == Form::Xfa {
             return Err(Error::NotInCopy("the form".into()));
         }
         for wanted in filled.chunk_by(|a, b| a.0 == b.0) {

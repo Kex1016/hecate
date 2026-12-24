@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use haiiro_iced::iced::advanced::renderer::{Headless, Style};
 use haiiro_iced::iced::advanced::widget::{Operation, operation::Outcome};
-use haiiro_iced::iced::futures::StreamExt;
 use haiiro_iced::iced::futures::channel::mpsc;
+use haiiro_iced::iced::futures::{FutureExt, StreamExt};
 use haiiro_iced::iced::{
     Color, Element, Event, Point, Renderer, Size, Task, Theme, advanced::clipboard, keyboard, mouse, touch,
     window,
@@ -94,6 +94,14 @@ impl<P: Program> Rig<P> {
     pub fn run(&mut self, task: Task<P::Message>) {
         if let Some(mut stream) = into_stream(task) {
             let tx = self.tx.clone();
+            // what waits for nothing (the focus, the cursor) is there by the next turn, however busy
+            // the machine is
+            let _guard = self.runtime.enter();
+            while let Some(next) = stream.next().now_or_never() {
+                let Some(action) = next else { return };
+                let _ = tx.unbounded_send(action);
+            }
+            drop(_guard);
             self.runtime.spawn(async move {
                 while let Some(action) = stream.next().await {
                     if tx.unbounded_send(action).is_err() {
