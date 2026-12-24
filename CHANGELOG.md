@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- An app's window opens where it was last time, at the size it had. `placement.remember = false`
+  turns that off. Window rules win over it.
+- Apps that support xdg-session-management get their windows back where they were, after a crash
+  also on their workspace.
+- Settings › startup apps can open the last session's apps again at login. Off by default
+  (`startupApps.reopen`).
+- The session menu shows your picture and name.
 - Login screen: a name that isn't on the list can be typed ("other…"), an expired password can be
   changed, the screens turn off after a while, an accessibility list sits in the corner, and the
   users have their pictures. Settings › login screen has the list of users and the time for the

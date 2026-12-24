@@ -68,6 +68,9 @@ use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::clien
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1};
 use crate::protocols::focus_grab::client::hyprland_focus_grab_manager_v1::HyprlandFocusGrabManagerV1;
 use crate::protocols::focus_grab::client::hyprland_focus_grab_v1::{self, HyprlandFocusGrabV1};
+use crate::protocols::session_management::client::xdg_session_manager_v1::XdgSessionManagerV1;
+use crate::protocols::session_management::client::xdg_session_v1::{self, XdgSessionV1};
+use crate::protocols::session_management::client::xdg_toplevel_session_v1::{self, XdgToplevelSessionV1};
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
@@ -187,6 +190,9 @@ pub struct State {
     pub locked_pointers: Vec<(ZwpLockedPointerV1, Vec<bool>)>,
     /// Grabs that received `cleared`, once per event.
     pub focus_grabs_cleared: Vec<HyprlandFocusGrabV1>,
+    pub session_events: Vec<(XdgSessionV1, xdg_session_v1::Event)>,
+    /// Restored windows, and how many configures there were in all before that.
+    pub toplevels_restored: Vec<(XdgToplevelSessionV1, usize)>,
     pub output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
     pub toplevel_source_manager: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
     pub copy_capture_manager: Option<ExtImageCopyCaptureManagerV1>,
@@ -712,6 +718,8 @@ impl Client {
             pointer_constraints: None,
             locked_pointers: Vec::new(),
             focus_grabs_cleared: Vec::new(),
+            session_events: Vec::new(),
+            toplevels_restored: Vec::new(),
             output_source_manager: None,
             toplevel_source_manager: None,
             copy_capture_manager: None,
@@ -2822,6 +2830,36 @@ impl Dispatch<HyprlandFocusGrabV1, ()> for State {
         match event {
             hyprland_focus_grab_v1::Event::Cleared => state.focus_grabs_cleared.push(proxy.clone()),
         }
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore XdgSessionManagerV1);
+
+impl Dispatch<XdgSessionV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &XdgSessionV1,
+        event: xdg_session_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        state.session_events.push((proxy.clone(), event));
+    }
+}
+
+impl Dispatch<XdgToplevelSessionV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &XdgToplevelSessionV1,
+        _event: xdg_toplevel_session_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // With how many configures were there by then.
+        let configures = state.windows.iter().map(|w| w.configures_received.len()).sum();
+        state.toplevels_restored.push((proxy.clone(), configures));
     }
 }
 
