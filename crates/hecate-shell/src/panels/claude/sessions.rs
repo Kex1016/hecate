@@ -39,6 +39,8 @@ use crate::services::{self, Handle};
 const LEFT: f32 = 60.;
 const TOP: f32 = 30.;
 const WIDTH: f32 = 620.;
+/// Between the parts of the window, the cards among them.
+const CARD_GAP: f32 = 12.;
 /// How tall the Claude toast stack is now, for the failed-command toast to sit under.
 pub static TOASTS_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Room around each toast for the pixelate margin.
@@ -622,7 +624,9 @@ fn session_card<'a>(
         .width(Length::Fill)
         .padding([8., 10.])
         .over(move |r, b| haiiro_iced::draw::outline(r, b, 1., border));
-    mouse_area(card).on_press(Message::Select(sid)).into()
+    haiiro_iced::card(&s.id, card)
+        .on_press(Message::Select(sid))
+        .into()
 }
 
 impl ClaudeSessions {
@@ -632,7 +636,7 @@ impl ClaudeSessions {
         let mut frame = Frame::new()
             .label("claude: ~/sessions")
             .width(WIDTH)
-            .gap(12.)
+            .gap(CARD_GAP)
             .push(Space::new().height(0));
         if self.usage.shown() {
             let percent = (self.usage.fraction() * 100.).round() as i64;
@@ -668,10 +672,15 @@ impl ClaudeSessions {
                     .width(Length::Fill),
                 );
         }
-        for c in cards {
-            let place = self.place_of(c.session, ctx);
-            let on = selected.as_deref() == Some(c.session.id.as_str());
-            frame = frame.push(session_card(c, on, self.now_ms, self.tick, place));
+        if !cards.is_empty() {
+            // by session and request, so a button held down never answers another one
+            let cards = cards.into_iter().map(|c| {
+                let place = self.place_of(c.session, ctx);
+                let on = selected.as_deref() == Some(c.session.id.as_str());
+                let id = (c.session.id.clone(), c.request.map(|r| r.id.clone()));
+                (id, session_card(c, on, self.now_ms, self.tick, place))
+            });
+            frame = frame.push(haiiro_iced::by_id(cards).spacing(CARD_GAP).width(Length::Fill));
         }
         frame
             .foot(hint("enter", "go to session"))
@@ -765,7 +774,9 @@ impl ClaudeSessions {
                     };
                     t = t.push(text(Role::Code, words).ink(ink).wrap().width(Length::Fill));
                 }
-                mouse_area(t).on_press(Message::ToastDismiss(key)).into()
+                haiiro_iced::card(&e.key, t)
+                    .on_press(Message::ToastDismiss(key))
+                    .into()
             }
         }
     }
@@ -774,11 +785,11 @@ impl ClaudeSessions {
         let reduced = common::reduced_motion(ctx);
         let list = self.toasts.visible();
         let items = list.iter().enumerate().map(|(i, e)| {
-            Pixelate::new(self.toast(e), e.shown)
+            let toast = Pixelate::new(self.toast(e), e.shown)
                 .index(i)
                 .reduced_motion(reduced)
-                .on_closed(Message::ToastClosed(e.key.clone()))
-                .into()
+                .on_closed(Message::ToastClosed(e.key.clone()));
+            (&e.key, toast.into())
         });
         container(Column::new().push(toast_stack(items)).width(TOAST_WIDTH))
             .padding(PAD)
