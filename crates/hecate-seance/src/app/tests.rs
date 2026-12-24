@@ -8,7 +8,7 @@ use haiiro_iced::iced::Size;
 use haiiro_iced::iced::keyboard::Modifiers;
 use haiiro_iced::iced::keyboard::key::{Code, Named};
 use haiiro_iced::pad::{Cmd, Dir, Kind};
-use hecate_seance::widget::{Action, CommandState, Exit, Notice};
+use hecate_seance::widget::{Action, CommandState, Exit, Front, Notice};
 
 use super::close::{Msg, What};
 use super::keys::Command;
@@ -678,6 +678,74 @@ fn a_question_that_says_something_else_waits_anew() {
     assert_eq!(rig.tabs(id).0, [tabs[0]]);
     assert_ne!(rig.win(id).closing.as_ref().unwrap().serial, before);
     assert!(!rig.win(id).arm.waited());
+    rig.enter(id);
+    assert!(rig.asking(id).is_some());
+}
+
+impl Rig {
+    /// The system says this program is in front of the tab, and the window looks again.
+    fn fronts(&mut self, id: window::Id, tab: u64, name: &str) {
+        let front = Front {
+            pid: 1,
+            name: name.into(),
+            uid: 1000,
+            first: false,
+        };
+        self.app.tab_mut(tab).unwrap().said.front = Some(front);
+        self.app.recheck(id);
+    }
+
+    fn serial(&self, id: window::Id) -> u64 {
+        self.win(id).closing.as_ref().unwrap().serial
+    }
+}
+
+#[test]
+fn a_question_that_names_another_program_waits_anew() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    rig.asked_to_close(id);
+    // `sleep 3; tail -f x` in a shell that marks nothing
+    rig.fronts(id, tab, "sleep");
+    rig.read_it(id);
+    let before = rig.serial(id);
+    rig.fronts(id, tab, "tail");
+    assert_ne!(rig.serial(id), before);
+    rig.enter(id);
+    assert!(rig.asking(id).is_some(), "nobody has read \"tail\" yet");
+    // a loop goes back and forth between programs it has named, and can still be answered
+    let before = rig.serial(id);
+    for name in ["sleep", "tail", "sleep"] {
+        rig.fronts(id, tab, name);
+    }
+    // and a title can spin for as long as it likes
+    for title in ["| building", "/ building"] {
+        rig.hears(tab, Event::Title(title.into()));
+    }
+    assert_eq!(rig.serial(id), before);
+}
+
+#[test]
+fn a_question_about_another_command_line_waits_anew() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    let runs = |text: &str| {
+        Event::Command(hecate_seance::widget::Command {
+            id: 1,
+            text: text.into(),
+            state: CommandState::Running,
+            took: Duration::ZERO,
+        })
+    };
+    rig.hears(tab, runs("make"));
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    let before = rig.serial(id);
+    // ended and the next begun between two looks
+    rig.hears(tab, runs("git push"));
+    assert_ne!(rig.serial(id), before);
     rig.enter(id);
     assert!(rig.asking(id).is_some());
 }

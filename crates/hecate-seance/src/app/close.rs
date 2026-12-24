@@ -42,10 +42,21 @@ pub struct Closing {
     pub serial: u64,
     /// The tabs that had something running when it was last looked.
     busy: Vec<u64>,
+    /// Everything it has said was running, in any of them.
+    named: Vec<Runs>,
     /// The line under the yes is being drawn.
     ticking: bool,
     /// The window had the keys, with the question in it, when it was last looked.
     seen: bool,
+}
+
+/// What a tab runs, as far as the question says it: its id, the line its shell was given, and
+/// the program in front. A title isn't part of it: one that spins would never let a yes count.
+type Runs = (u64, Option<String>, Option<String>);
+
+fn runs(tab: &Tab) -> Runs {
+    let front = tab.said.front.as_ref().filter(|f| !f.first);
+    (tab.id, tab.said.running.clone(), front.map(|f| f.name.clone()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +127,7 @@ impl App {
     /// Puts the question up. The same one asked again stays as it is, with its wait.
     fn ask_close(&mut self, id: window::Id, what: What) {
         let busy = self.busy_tabs(id, what);
+        let named = self.run_in(id, &busy);
         let serial = self.id();
         let Some(win) = self.windows.get_mut(&id) else {
             return;
@@ -130,6 +142,7 @@ impl App {
             what,
             serial,
             busy,
+            named,
             ticking: false,
             seen: win.focused,
         });
@@ -153,17 +166,33 @@ impl App {
             .collect()
     }
 
+    fn run_in(&self, id: window::Id, busy: &[u64]) -> Vec<Runs> {
+        let Some(win) = self.windows.get(&id) else {
+            return vec![];
+        };
+        win.tabs
+            .iter()
+            .filter(|t| busy.contains(&t.id))
+            .map(runs)
+            .collect()
+    }
+
     /// Something may have started or ended: a question that says something else waits anew.
+    /// What it has named before is nothing else, so that a loop of programs can still be answered.
     pub(super) fn recheck(&mut self, id: window::Id) {
         let Some(what) = self.windows.get(&id).and_then(|w| Some(w.closing.as_ref()?.what)) else {
             return;
         };
         let busy = self.busy_tabs(id, what);
+        let mut new = self.run_in(id, &busy);
         let closing = self.windows.get_mut(&id).and_then(|w| w.closing.as_mut());
-        if let Some(closing) = closing
-            && closing.busy != busy
-        {
+        let Some(closing) = closing else {
+            return;
+        };
+        new.retain(|runs| !closing.named.contains(runs));
+        if closing.busy != busy || !new.is_empty() {
             closing.busy = busy;
+            closing.named.append(&mut new);
             self.rearm(id);
         }
     }
