@@ -17,11 +17,31 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
 use haiiro_iced::iced::widget::image::Handle;
-use hecate_preview::gallery::{self, Kind};
+use hecate_preview::gallery;
 use hecate_preview::mime::MimeDb;
 use hecate_preview::thumbs;
+use hecate_scry::font;
 
 use crate::app::config::{Sort, SortBy};
+
+/// What a file of the gallery is: hecate-preview's media, or a font, which is Scry's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Image,
+    Video,
+    Audio,
+    Font,
+}
+
+impl From<gallery::Kind> for Kind {
+    fn from(k: gallery::Kind) -> Kind {
+        match k {
+            gallery::Kind::Image => Kind::Image,
+            gallery::Kind::Video => Kind::Video,
+            gallery::Kind::Audio => Kind::Audio,
+        }
+    }
+}
 
 /// One file of the folder.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +112,11 @@ impl Gallery {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Whether this is a gallery of fonts.
+    pub fn fonts_only(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|i| i.kind == Kind::Font)
     }
 
     /// How many files are shown.
@@ -345,7 +370,7 @@ pub fn list(dir: &Path, db: &MimeDb, s: Sort) -> std::io::Result<Vec<Item>> {
     };
     let mut items: Vec<Item> = gallery::list(dir, db, &opts)?
         .into_iter()
-        .map(|e| item_of(e.path, e.kind, e.mime.as_str().to_owned()))
+        .map(|e| item_of(e.path, e.kind.into(), e.mime.as_str().to_owned()))
         .collect();
     sort(&mut items, s);
     Ok(items)
@@ -363,14 +388,40 @@ fn item_of(path: PathBuf, kind: Kind, mime: String) -> Item {
     }
 }
 
+/// The font files of `dir`, sorted as `sort` says: what a font's folder strip shows. Blocks.
+pub fn list_fonts(dir: &Path, db: &MimeDb, s: Sort) -> std::io::Result<Vec<Item>> {
+    let mut items: Vec<Item> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter(|e| s.hidden || !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .map(|e| e.path())
+        .filter(|p| font::is_font(p, "") && p.is_file())
+        .map(|p| {
+            let mime = font_mime(&p, db);
+            item_of(p, Kind::Font, mime)
+        })
+        .collect();
+    sort(&mut items, s);
+    Ok(items)
+}
+
+fn font_mime(path: &Path, db: &MimeDb) -> String {
+    path.file_name().and_then(|n| db.by_name(n)).map_or_else(
+        || "font/ttf".to_owned(),
+        |g| db.unalias(&g.mime).as_str().to_owned(),
+    )
+}
+
 /// Files named on the command line, in that order (the ones Scry can't show are left out).
 pub fn of_files(files: &[PathBuf], db: &MimeDb) -> Vec<Item> {
     files
         .iter()
         .filter_map(|p| {
-            let guess = db.by_name(p.file_name()?)?;
-            let mime = db.unalias(&guess.mime);
-            let kind = Kind::of(&mime, db)?;
+            let mime = db.by_name(p.file_name()?).map(|g| db.unalias(&g.mime));
+            if font::is_font(p, mime.as_ref().map_or("", |m| m.as_str())) {
+                return Some(item_of(p.clone(), Kind::Font, font_mime(p, db)));
+            }
+            let mime = mime?;
+            let kind = gallery::Kind::of(&mime, db)?.into();
             Some(item_of(p.clone(), kind, mime.as_str().to_owned()))
         })
         .collect()
@@ -549,6 +600,11 @@ pub fn make(root: &Path, path: &Path, kind: Kind, poster: Option<&hecate_scry::P
         Kind::Video => {
             let s = hecate_scry::media::poster(root, size, path, poster)?;
             Some(handle_of(s.rgba, s.width, s.height, None))
+        }
+        Kind::Font => {
+            let (w, h) = (size.pixels(), size.pixels() * 9 / 16);
+            let b = font::thumbnail(path, w, h)?;
+            Some(handle_of(b.rgba, b.width, b.height, None))
         }
         Kind::Audio => {
             let meta = hecate_scry::media::audio_meta(path);
@@ -735,5 +791,43 @@ mod tests {
         assert!(thumbs::lookup(&root, thumbs::Size::Large, &pic).is_some());
         // Without a poster maker a video has none.
         assert!(make(&root, &d.path().join("v.mkv"), Kind::Video, None).is_none());
+    }
+
+    #[test]
+    fn a_folders_fonts_are_their_own_gallery() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["b10.ttf", "b2.otf", ".hidden.ttf", "pic.png", "notes.txt"] {
+            std::fs::write(d.path().join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(d.path().join("folder.ttf")).unwrap();
+        let db = MimeDb::from_dirs::<PathBuf>(&[]);
+        let items = list_fonts(d.path(), &db, Sort::default()).unwrap();
+        let names: Vec<String> = items.iter().map(Item::name).collect();
+        assert_eq!(names, ["b2.otf", "b10.ttf"]);
+        assert!(items.iter().all(|i| i.kind == Kind::Font));
+        // A font named on the command line is in the list too.
+        let one = of_files(&[d.path().join("b2.otf")], &db);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].kind, Kind::Font);
+    }
+
+    #[test]
+    #[ignore = "the font helper of the other tests"]
+    fn serve_fonts() {
+        hecate_scry::widget::font_helper::serve_as_a_test();
+    }
+
+    #[test]
+    fn a_fonts_thumbnail_is_two_letters_it_draws_itself() {
+        hecate_scry::widget::font_helper::use_test_helper(&["gallery::tests::serve_fonts"]);
+        let font = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/fonts/haiiro/Jacquard24-Regular.ttf"
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let t = make(d.path(), font, Kind::Font, None).unwrap();
+        assert_eq!((t.width, t.height), (256, 144));
+        std::fs::write(d.path().join("broken.ttf"), b"no").unwrap();
+        assert!(make(d.path(), &d.path().join("broken.ttf"), Kind::Font, None).is_none());
     }
 }
