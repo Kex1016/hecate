@@ -11,6 +11,7 @@ use iced::{Alignment, Element, Length, Rectangle};
 
 use super::super::region::facts::Os;
 use super::super::source::Mark;
+use super::super::view::PAGE_CURSOR;
 use super::super::{PAGE_SCROLL, Settings, Zone};
 use super::fingers::{self, Reader};
 use super::parts::{Line, heading, value};
@@ -122,7 +123,14 @@ fn head<'a>(p: &'a State, s: &'a Settings, on: bool) -> Element<'a, Msg> {
                 draw::rect(r, b, Ink::Overlay);
             }
         });
-    let mut col = Column::new().push(mouse_area(row![marker, line]).on_press(Msg::Row(Row::Picture)));
+    let picture_row = mouse_area(row![marker, line]).on_press(Msg::Row(Row::Picture));
+    // the id the page scrolls to when the keys are on this row
+    let picture_row: Element<'a, Msg> = if selected {
+        container(picture_row).id(PAGE_CURSOR).into()
+    } else {
+        picture_row.into()
+    };
+    let mut col = Column::new().push(picture_row);
     match &p.form {
         Form::Crop(f) => col = col.push(open(crop(f))),
         Form::Remove { busy } => {
