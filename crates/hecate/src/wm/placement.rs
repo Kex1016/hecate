@@ -383,6 +383,7 @@ impl State {
     pub(crate) fn window_state_ends(&mut self, window: &Window) {
         self.remember_place(window);
         self.note_session_window(window);
+        self.note_open_windows();
         *opening(window) = None;
     }
 }

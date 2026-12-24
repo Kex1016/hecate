@@ -335,6 +335,7 @@ fn what_a_shutdown_closes_was_still_open() {
     let (mut f, id) = setup("");
     let (a, _) = open(&mut f, id, "a", "a");
     let (b, _) = open(&mut f, id, "b", "b");
+    let (c, _) = open(&mut f, id, "c", "c");
     f.hecate().note_windows();
     let last = |f: &mut Fixture| -> Vec<String> {
         f.hecate().note_windows();
@@ -342,12 +343,15 @@ fn what_a_shutdown_closes_was_still_open() {
         last.windows.iter().map(|w| w.app_id.clone()).collect()
     };
     close(&mut f, id, &a);
-    assert_eq!(last(&mut f), ["b", "a"], "it may be the shutdown");
-    f.hecate().pass_time(Duration::from_secs(11));
-    assert_eq!(last(&mut f), ["b"], "it wasn't");
+    assert_eq!(last(&mut f), ["b", "c", "a"], "it may be the shutdown");
+    f.hecate().pass_time(Duration::from_secs(16));
+    assert_eq!(last(&mut f), ["b", "c"], "it wasn't");
     close(&mut f, id, &b);
+    f.hecate().pass_time(Duration::from_secs(5));
+    // The session menu closes every window, then ends the session.
+    close(&mut f, id, &c);
     f.hecate().note_logout();
-    assert!(last(&mut f).is_empty(), "closed before the logout");
+    assert_eq!(last(&mut f), ["c"], "not what was closed before the logout");
 }
 
 #[test]

@@ -18,7 +18,9 @@ use crate::wm::{WindowExt, Wm, Workspace};
 const RETURN: Duration = Duration::from_secs(120);
 /// At a shutdown every app is told to quit before hecate is, or with it. Windows that closed this
 /// shortly before the end were still open.
-const LEAVING: Duration = Duration::from_secs(10);
+const LEAVING: Duration = Duration::from_secs(15);
+/// The shell closes the windows itself before it logs out.
+const LOGOUT: Duration = Duration::from_secs(2);
 /// A session that lasts this long isn't brought down by the apps it opened.
 const SETTLED: Duration = Duration::from_secs(30);
 
@@ -30,8 +32,8 @@ pub struct Returning {
     asked: Option<Instant>,
     /// Open now, by `WindowData::id`.
     open: Vec<(u64, OpenWindow)>,
-    closed: Vec<OpenWindow>,
-    closed_at: Option<Instant>,
+    /// Closed lately, and when.
+    closed: Vec<(Instant, OpenWindow)>,
     /// `auto` workspaces come and go, so each one from last time gets one here: the output's name,
     /// its index then, and its id now.
     workspaces: Vec<(String, usize, u64)>,
@@ -59,7 +61,6 @@ impl Returning {
             asked: None,
             open: Vec::new(),
             closed: Vec::new(),
-            closed_at: None,
             workspaces: Vec::new(),
         }
     }
@@ -129,10 +130,10 @@ impl State {
         windows
     }
 
-    /// The user ends the session: what closed before that stays closed.
+    /// The user logs out: what they closed before that stays closed.
     pub(crate) fn note_logout(&mut self) {
-        self.note_open_windows();
-        self.hecate.window_memory.returning.closed.clear();
+        let returning = &mut self.hecate.window_memory.returning;
+        returning.closed.retain(|(at, _)| at.elapsed() < LOGOUT);
     }
 
     pub(super) fn note_open_windows(&mut self) {
@@ -144,11 +145,15 @@ impl State {
         let now = Instant::now();
         for (id, window) in before {
             if !returning.open.iter().any(|(i, _)| *i == id) {
-                returning.closed.push(window);
-                returning.closed_at = Some(now);
+                returning.closed.push((now, window));
             }
         }
-        if returning.closed_at.is_none_or(|at| at.elapsed() > LEAVING) {
+        // While more of them go, it may be the shutdown.
+        if returning
+            .closed
+            .last()
+            .is_none_or(|(at, _)| at.elapsed() > LEAVING)
+        {
             returning.closed.clear();
         }
         if returning.started.elapsed() > RETURN {
@@ -158,7 +163,9 @@ impl State {
             memory.memory.last.reopening = false;
         }
         let open = returning.open.iter().map(|(_, w)| w);
-        let all = open.chain(&returning.closed).chain(&returning.waiting);
+        let all = open
+            .chain(returning.closed.iter().map(|(_, w)| w))
+            .chain(&returning.waiting);
         memory.memory.set_last(all.cloned().collect());
     }
 
@@ -188,6 +195,6 @@ impl State {
         let r = &mut self.hecate.window_memory.returning;
         r.started -= time;
         r.asked = r.asked.map(|t| t - time);
-        r.closed_at = r.closed_at.map(|t| t - time);
+        r.closed.iter_mut().for_each(|(at, _)| *at -= time);
     }
 }
