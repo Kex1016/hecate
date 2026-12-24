@@ -18,6 +18,9 @@ use crate::panels::pad as pp;
 use crate::services::notifications::Notification;
 
 pub const WIDTH: f32 = 860.;
+/// How many cells of a card's text fit a line: the window less its frame and padding, the 44px of
+/// the » and the card's own padding, at the pad's 24px.
+const BODY_COLS: usize = ((WIDTH - 20. - 48. - 44. - 36.) / (pp::MD / 2.)) as usize;
 
 pub fn card_id(id: u32) -> pad::Id {
     pad::Id::new(format!("note-{id}"))
@@ -75,9 +78,13 @@ fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
         .spacing(12.),
     );
     let line = match (note.summary.is_empty(), body.is_empty()) {
-        (false, false) => format!("{}: {}", plain(&note.summary), clip_body(&body)),
+        (false, false) => {
+            let sender = format!("{}: ", plain(&note.summary));
+            let taken = haiiro_iced::text::cells(&sender);
+            sender + &clip_body(&body, BODY_COLS, taken)
+        }
         (false, true) => plain(&note.summary),
-        (true, false) => clip_body(&body),
+        (true, false) => clip_body(&body, BODY_COLS, 0),
         (true, true) => String::new(),
     };
     if !line.is_empty() {
@@ -190,6 +197,7 @@ mod tests {
             expires: None,
             live: true,
             progress: None,
+            ..Default::default()
         }
     }
 

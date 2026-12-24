@@ -19,8 +19,15 @@ name: CI
 
 on:
   push:
-    branches: [master, feat/native-shell]
+    branches: [master, feat/desktop-gaps]
   pull_request:
+
+# A newer push to a branch or pull request replaces its running checks. Not on master, where every
+# run finishes, nor on feat/desktop-gaps, where pushes come faster than a run takes: the running one
+# finishes and only the newest of those waiting runs next.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/feat/desktop-gaps' }}
 
 env:
   ATTIC_ENDPOINT: https://attic.haiiro.moe
@@ -56,7 +63,9 @@ jobs:
             # has cut downloads with.
             fallback = true
             http2 = false
-            connect-timeout = 15
+            # This also counts the time a request waits for one of the 25 connections, and Nix asks
+            # for thousands of narinfos at once: 15 s ran out and switched both caches off.
+            connect-timeout = 300
             # Collect garbage mid-build when the disk runs low.
             min-free = 2147483648
             max-free = 8589934592
@@ -79,6 +88,9 @@ jobs:
           nix build -L --keep-going --no-link "${checks[@]/#/.#checks.x86_64-linux.}"
       - name: Push to the cache
         # Also after a failed build: whatever did build is still worth keeping.
+        # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
+        continue-on-error: true
+        timeout-minutes: 90
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
@@ -122,7 +134,9 @@ jobs:
             # has cut downloads with.
             fallback = true
             http2 = false
-            connect-timeout = 15
+            # This also counts the time a request waits for one of the 25 connections, and Nix asks
+            # for thousands of narinfos at once: 15 s ran out and switched both caches off.
+            connect-timeout = 300
             # Collect garbage mid-build when the disk runs low.
             min-free = 2147483648
             max-free = 8589934592
@@ -147,6 +161,9 @@ jobs:
           retention-days: 14
       - name: Push to the cache
         # Also after a failed build: whatever did build is still worth keeping.
+        # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
+        continue-on-error: true
+        timeout-minutes: 90
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
@@ -171,7 +188,9 @@ jobs:
             extra-trusted-public-keys = ${{ env.ATTIC_PUBLIC_KEY }}
             fallback = true
             http2 = false
-            connect-timeout = 15
+            # This also counts the time a request waits for one of the 25 connections, and Nix asks
+            # for thousands of narinfos at once: 15 s ran out and switched both caches off.
+            connect-timeout = 300
       # cakeos's root nixpkgs input, from main's flake.lock (the repository is public).
       - name: Find CakeOS's nixpkgs
         id: nixpkgs
@@ -200,6 +219,9 @@ jobs:
             echo "| $attr | $(( $(date +%s) - start )) |" >> "$GITHUB_STEP_SUMMARY"
           done
       - name: Push to the cache
+        # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
+        continue-on-error: true
+        timeout-minutes: 120
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}

@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
+  other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
+  single devices, and a tablet and touchscreen page (screen mapping and calibration).
+- Settings › notifications: popups, sound, lock screen and mute per app, do not disturb by the
+  clock, the corner popups come up in. Popups can take a reply (`Mod+Y`), and the bar says how
+  many the quiet holds back.
+- The lock screen names the apps that sent something instead of only counting. A config file that
+  already has `lock.notifications` keeps it.
+- Urgent notifications pop up over a fullscreen window too.
+- A notification that updates its progress no longer counts as unread again, and pictures of
+  notifications that are gone are deleted.
+- Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
+  and region pickers use it, so the share picker's previews no longer show the picker.
+- The lock is confirmed once every monitor shows it, or after a second, and `LockChanged` waits
+  for the same, so the shell doesn't sleep the computer with the desktop still up. Nothing being
+  dragged crosses it, and no drag starts under it.
+- An input method's popup sits below the text cursor, above it near the bottom edge, and stays on
+  the screen; in the launcher and other layers too.
+- The click that gives a game its pointer lock back no longer reaches the game.
+- A menu opened with an old press shows without a grab, one opened by touch gets its grab, and a
+  tap or a pen outside closes it. An app you switched away from can't take the keyboard back with
+  a menu, and a menu that is refused no longer closes another app's.
+- `keyboard.layout_scope = "window"` and an input device's `scroll_factor` do what they say; both
+  were read and ignored. `click_method = "none"` no longer means button areas.
+- A reload applies a changed `numlock`, keeps the current layout, caps lock and num lock through any
+  other keyboard change, and gives a device its default back when a setting is removed.
+- Alt+Tab no longer redraws the screens while it waits to appear, and forgets old titles.
+
+- Window rules: `tag` and `is_x11` match the windows they name. Until now a rule with either one
+  alone matched every window. `sandbox_engine` takes a glob, as the docs said, and `border.style`
+  and `border.label` in a rule do something. `hecate msg pick` shows a window's tag.
+- New protocols: pointer-warp, alpha-modifier, xdg-toplevel-icon (drawn in Alt+Tab),
+  xdg-toplevel-tag, xdg-dialog (the hint is only stored), xdg-system-bell (the bell marks the
+  window urgent), wl_fixes, and wlr-virtual-pointer, which sandboxed clients don't get and which
+  does nothing while the session is locked.
+- `docs/protocols.md` lists every global by name, with what a sandboxed client sees, and a test
+  compares it with the registry. `hecate msg protocols` no longer names dmabuf where it isn't
+  offered, and names explicit sync and DRM leases where they are.
 - `Mod+T` opens the shell's settings on Ley's VPN page (Tailscale), and closes it there; `s` on a
   tailnet machine's row opens `ssh <its MagicDNS name>` in the terminal.
 - A virtual output is no monitor for output profiles: adding one for a stream no longer puts

@@ -150,7 +150,8 @@ impl Default for KeysConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionMode {
-    /// Run the command once per selected file (`%f`).
+    /// Run the command once per selected file (`%f`). A shell takes it after its script:
+    /// `sh -c 'sort "$1" > sorted' sh %f`.
     Each,
     /// Run it once with every selected file (`%F`).
     All,

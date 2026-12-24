@@ -20,23 +20,23 @@ fn nothing_but_the_text_reaches_claude() {
 
 #[test]
 fn a_run_feeds_stdin_and_reads_stdout_and_errors() {
+    use crate::services::testing::write_script;
+    // a run works in `ask_dir()`, which reads the environment other tests change
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("hecate-runner-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ok = dir.join("ok");
-    std::fs::write(&ok, "#!/bin/sh\nread line\nprintf 'got: %s\\n' \"$line\"\n").unwrap();
+    write_script(&ok, "#!/bin/sh\nread line\nprintf 'got: %s\\n' \"$line\"\n");
     let bad = dir.join("bad");
-    std::fs::write(
+    write_script(
         &bad,
         "#!/bin/sh\ncat >/dev/null\necho 'Rate Limited' >&2\nexit 3\n",
-    )
-    .unwrap();
+    );
     let silent = dir.join("silent");
-    std::fs::write(&silent, "#!/bin/sh\nexit 4\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    for p in [&ok, &bad, &silent] {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_script(&silent, "#!/bin/sh\nexit 4\n");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

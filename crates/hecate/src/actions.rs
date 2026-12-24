@@ -484,13 +484,14 @@ impl State {
 
     pub fn apply_config(&mut self, config: crate::config::Config) {
         let old = std::mem::replace(&mut self.hecate.config, config);
-        self.hecate.binds = crate::config::load::resolved_binds(&self.hecate.config);
-        self.hecate.mouse_binds = crate::config::load::resolved_mouse_binds(&self.hecate.config);
+        self.hecate.binds = crate::config::load::resolved_binds(&self.hecate.config, self.hecate.mod_key);
+        self.hecate.mouse_binds =
+            crate::config::load::resolved_mouse_binds(&self.hecate.config, self.hecate.mod_key);
         for (k, v) in &self.hecate.config.environment {
             crate::utils::set_child_env(k, Some(v));
         }
         if old.keyboard != self.hecate.config.keyboard {
-            self.apply_keyboard_config();
+            self.apply_keyboard_config(&old.keyboard);
         }
         if old.cursor.theme != self.hecate.config.cursor.theme
             || old.cursor.size != self.hecate.config.cursor.size

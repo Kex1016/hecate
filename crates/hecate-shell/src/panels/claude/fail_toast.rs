@@ -6,10 +6,12 @@
 //! Nothing goes to Claude before the "ask claude" press, and "sent" lists exactly what that
 //! press sends.
 
-use std::path::PathBuf;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use futures::{SinkExt, Stream};
 use haiiro_iced::iced;
 use haiiro_iced::shell::code_block;
 use haiiro_iced::text::seg;
@@ -17,6 +19,8 @@ use haiiro_iced::tokens::{BAR_HEIGHT, TOAST_WIDTH};
 use haiiro_iced::{Ink, InkButton, Pixelate, Role, Toast, Urgency, text, toast_stack};
 use iced::widget::{Column, container};
 use iced::{Element, Length, Subscription, Task};
+use notify::event::ModifyKind;
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde_json::Value;
 
 use super::format;
@@ -32,7 +36,7 @@ const PAD: f32 = 12.;
 pub const SYSTEM: &str = "A shell command failed. Explain in at most three plain sentences the most likely cause and the one thing to try next. No markdown. If you cannot tell from what is given, say so.";
 
 /// What the hook wrote.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Hash)]
 pub struct Record {
     pub command: String,
     pub status: String,
@@ -102,9 +106,76 @@ pub fn sent_text(r: &Record, home: &str) -> String {
     lines.join("\n")
 }
 
+/// How long the hook gets to finish writing (it truncates the file first).
+const SETTLE: Duration = Duration::from_millis(50);
+
+/// Says so each time `path` is written, replaced or removed. The directory is watched, not the
+/// file, which may not exist yet.
+fn changes(path: PathBuf) -> impl Stream<Item = ()> {
+    iced::stream::channel(1, async move |mut out: futures::channel::mpsc::Sender<()>| {
+        let Some(dir) = path.parent().map(Path::to_owned) else {
+            return;
+        };
+        loop {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Seen>();
+            let (file, folder) = (path.clone(), dir.clone());
+            let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                let Ok(event) = res else { return };
+                if event.kind.is_access() {
+                    return;
+                }
+                if event.paths.contains(&folder)
+                    && (event.kind.is_remove()
+                        || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
+                {
+                    let _ = tx.send(Seen::Gone);
+                } else if event.paths.iter().any(|p| p.file_name() == file.file_name()) {
+                    let _ = tx.send(Seen::Written);
+                }
+            });
+            let _ = std::fs::create_dir_all(&dir);
+            let _watcher =
+                match watcher.and_then(|mut w| w.watch(&dir, RecursiveMode::NonRecursive).map(|()| w)) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        tracing::warn!("failed-command toast: can't watch {}: {e}", dir.display());
+                        return;
+                    }
+                };
+            // What was written before the watch began.
+            if out.send(()).await.is_err() {
+                return;
+            }
+            // The watch goes with the directory: a removed one is made and watched again.
+            while let Some(Seen::Written) = rx.recv().await {
+                tokio::time::sleep(SETTLE).await;
+                let mut gone = false;
+                while let Ok(seen) = rx.try_recv() {
+                    gone |= seen == Seen::Gone;
+                }
+                if out.send(()).await.is_err() {
+                    return;
+                }
+                if gone {
+                    break;
+                }
+            }
+            tokio::time::sleep(SETTLE).await;
+        }
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Written,
+    /// The directory itself was removed or moved away.
+    Gone,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
-    Poll,
+    /// The hook's file changed.
+    Changed,
     Ask,
     Answered(Result<String, String>),
     Dismiss,
@@ -115,7 +186,6 @@ pub enum Message {
 #[derive(Debug, Default)]
 pub struct ClaudeFailToast {
     rec: Option<Record>,
-    modified: Option<SystemTime>,
     running: bool,
     answer: String,
     error: String,
@@ -138,12 +208,7 @@ impl ClaudeFailToast {
         self.reload_from(&path());
     }
 
-    fn reload_from(&mut self, file: &std::path::Path) {
-        let meta = std::fs::metadata(file).and_then(|m| m.modified()).ok();
-        if meta == self.modified {
-            return;
-        }
-        self.modified = meta;
+    fn reload_from(&mut self, file: &Path) {
         let rec = std::fs::read_to_string(file).ok().and_then(|t| parse(&t));
         // a new failure starts over; the same file saved again does not
         if rec != self.rec {
@@ -172,13 +237,11 @@ impl ClaudeFailToast {
     fn toast<'a>(&'a self, rec: &'a Record) -> Element<'a, Message> {
         let cwd = short_cwd(&rec.cwd, &Self::home());
         let (command, _) = format::clip(&rec.command, 160);
-        let mut t = Toast::new("notify: nushell")
-            .urgency(Urgency::Critical)
-            .title_segs([
-                seg(command, Ink::Gold),
-                seg(format!(" failed after {} in ", took(rec.duration_ms)), Ink::Text),
-                seg(cwd, Ink::Foam),
-            ]);
+        let mut t = Toast::new("nushell").urgency(Urgency::Critical).title_segs([
+            seg(command, Ink::Gold),
+            seg(format!(" failed after {} in ", took(rec.duration_ms)), Ink::Text),
+            seg(cwd, Ink::Foam),
+        ]);
         if !self.answer.is_empty() {
             t = t.push(text(Role::Code, self.answer.clone()).wrap().width(Length::Fill));
         }
@@ -266,9 +329,16 @@ impl Panel for ClaudeFailToast {
             .into()
     }
 
+    fn stamp(&self, _: &SurfaceKey, ctx: &Ctx) -> Option<u64> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&self.rec, self.running, &self.answer, &self.error, self.context).hash(&mut h);
+        common::reduced_motion(ctx).hash(&mut h);
+        Some(h.finish())
+    }
+
     fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
         match message {
-            Message::Poll => self.reload(),
+            Message::Changed => self.reload(),
             Message::Ask => {
                 if self.rec.is_some() && !self.running {
                     self.running = true;
@@ -291,7 +361,6 @@ impl Panel for ClaudeFailToast {
                 self.context = false;
                 // the hook's file is the record: clearing it is what dismisses
                 let _ = std::fs::write(path(), "");
-                self.modified = std::fs::metadata(path()).and_then(|m| m.modified()).ok();
             }
             Message::Context => self.context = !self.context,
             Message::Closed => {}
@@ -309,7 +378,7 @@ impl Panel for ClaudeFailToast {
     }
 
     fn subscription(&self, _: &Ctx) -> Subscription<Message> {
-        iced::time::every(Duration::from_secs(3)).map(|_| Message::Poll)
+        Subscription::run_with(path(), |p| changes(p.clone())).map(|()| Message::Changed)
     }
 }
 

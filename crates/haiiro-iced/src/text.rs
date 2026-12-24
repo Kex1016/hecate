@@ -68,9 +68,62 @@ pub fn cells(text: &str) -> usize {
         .sum()
 }
 
+/// `text` broken at its spaces into lines of at most `cols` cells, for a place that must know its
+/// lines before they are laid out (a surface's height, a text cut after so many lines). A word
+/// longer than a line is broken where the line ends. The first line starts after `taken` cells of
+/// something else. Stops after `max` lines, so a long text costs no more than what is shown of it.
+pub fn wrapped(text: &str, cols: usize, taken: usize, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut used = taken;
+    for para in text.lines() {
+        let mut line = String::new();
+        let mut first = true;
+        for word in para.split(' ') {
+            // a word's width matters up to a line's
+            let mut w = 0;
+            for g in word.graphemes(true) {
+                w += cells(g);
+                if w > cols {
+                    break;
+                }
+            }
+            if !first && used + 1 + w <= cols {
+                line.push(' ');
+                used += 1;
+            } else if !first && word.is_empty() {
+                // a space at the end of a full line
+                continue;
+            } else if !first || used > 0 && used + w > cols {
+                out.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            first = false;
+            for g in word.graphemes(true) {
+                if out.len() >= max {
+                    return out;
+                }
+                let w = cells(g);
+                if used > 0 && used + w > cols {
+                    out.push(std::mem::take(&mut line));
+                    used = 0;
+                }
+                line.push_str(g);
+                used += w;
+            }
+        }
+        if out.len() >= max {
+            return out;
+        }
+        out.push(line);
+        used = 0;
+    }
+    out
+}
+
 /// The width of `n` cells at a role's size, tracking included.
 pub fn width(role: Role, n: usize) -> f32 {
-    (role.ch() + role.tracking()) * n as f32
+    let ch = if role.caps() { role.ch().round() } else { role.ch() };
+    (ch + role.tracking()) * n as f32
 }
 
 /// One line (or paragraph) of text in a type role. Build it with [`text`], [`label`],
@@ -463,9 +516,35 @@ mod tests {
     }
 
     #[test]
+    fn text_is_broken_at_its_spaces() {
+        assert_eq!(
+            wrapped("Mod+N the quick panel", 10, 0, 9),
+            ["Mod+N the", "quick", "panel"]
+        );
+        assert_eq!(wrapped("exactly ten", 7, 0, 9), ["exactly", "ten"]);
+        // after the 8 cells of a `sender: `
+        assert_eq!(wrapped("hi there", 11, 8, 9), ["hi", "there"]);
+        assert_eq!(wrapped("hello", 11, 8, 9), ["", "hello"]);
+        // a word longer than a line, wide glyphs, and the text's own breaks
+        assert_eq!(wrapped("a /nix/store/x", 5, 0, 9), ["a", "/nix/", "store", "/x"]);
+        assert_eq!(wrapped("灰色の猫", 5, 0, 9), ["灰色", "の猫"]);
+        assert_eq!(wrapped("one\n\ntwo", 9, 0, 9), ["one", "", "two"]);
+        assert!(wrapped("", 9, 0, 9).is_empty());
+        // spaces at the end of a full line
+        assert_eq!(wrapped("exactly ", 7, 0, 9), ["exactly"]);
+        assert_eq!(wrapped("exactly  ten", 7, 0, 9), ["exactly", "ten"]);
+        // no more than asked for
+        assert_eq!(wrapped("a b c d", 1, 0, 2), ["a", "b"]);
+        assert_eq!(wrapped("abcdef", 2, 0, 2), ["ab", "cd"]);
+        assert_eq!(wrapped("a\nb\nc", 9, 0, 2), ["a", "b"]);
+    }
+
+    #[test]
     fn widths_follow_the_grid() {
         assert_eq!(width(Role::Body, 10), 80.);
         assert_eq!(width(Role::Label, 4), 28.);
+        // the boards' badge: 11px with 0.06em, 6.16px a glyph
+        assert_eq!(width(Role::Badge, 4), 24.);
     }
 
     #[test]

@@ -595,18 +595,13 @@ async fn follows_network_manager() {
     .unwrap();
     let nmcli = dir.path().join("nmcli");
     let nmcli_log = dir.path().join("nmcli.log");
-    std::fs::write(
+    crate::services::testing::write_script(
         &nmcli,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$*\" >> '{}'\necho \"Connection 'office' (5a1d2c3b-0000-4000-8000-0123456789ab) successfully added.\"\n",
             nmcli_log.display()
         ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&nmcli, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     vpn::set_test_paths(dir.path().to_owned(), nmcli.clone());
     conn.request_name(DEST).await.unwrap();
 
@@ -808,10 +803,7 @@ async fn follows_network_manager() {
     bad.id = "Bad".into();
     h.send(Command::SaveProfile {
         profile: Box::new(bad),
-        secrets: Box::new(Secrets {
-            psk: Some("short".into()),
-            ..Secrets::default()
-        }),
+        secrets: Box::new(Secrets::with(|s| s.psk = Some("short".into()))),
         activate: false,
     });
     let s = h
@@ -914,10 +906,7 @@ async fn follows_network_manager() {
             autoconnect: true,
             ..Profile::default()
         }),
-        secrets: Box::new(Secrets {
-            eap_password: Some("hunter2".into()),
-            ..Secrets::default()
-        }),
+        secrets: Box::new(Secrets::with(|s| s.eap_password = Some("hunter2".into()))),
         activate: false,
     });
     assert!(

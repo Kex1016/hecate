@@ -38,6 +38,17 @@ use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::e
 use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use smithay::reexports::wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_manager_v1::WpTearingControlManagerV1;
 use smithay::reexports::wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_v1::WpTearingControlV1;
+use smithay::reexports::wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
+use smithay::reexports::wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+use smithay::reexports::wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1};
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_v1::XdgToplevelIconV1;
+use smithay::reexports::wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1;
+use smithay::reexports::wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
+use smithay::reexports::wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1;
+use smithay::reexports::wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
+use smithay::reexports::wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+use smithay::reexports::wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
@@ -87,7 +98,12 @@ use wayland_client::globals::Global;
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
+use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use wayland_client::protocol::wl_data_offer::WlDataOffer;
+use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_display::WlDisplay;
+use wayland_client::protocol::wl_fixes::WlFixes;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
@@ -95,9 +111,14 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2;
 
 pub struct Client {
     pub id: ClientId,
@@ -112,6 +133,18 @@ pub struct State {
     pub qh: QueueHandle<State>,
 
     pub globals: Vec<Global>,
+    pub registry: Option<WlRegistry>,
+    /// Every wl_pointer event of the seat's pointer, in order.
+    pub pointer_events: Vec<wl_pointer::Event>,
+    /// The serial of the last key event and of the last wl_touch.down.
+    pub key_serial: Option<u32>,
+    pub touch_serial: Option<u32>,
+    /// The viewports `fill_surface` made.
+    pub bare_viewports: Vec<(WlSurface, WpViewport)>,
+    /// Drags of ours the compositor cancelled.
+    pub drags_cancelled: usize,
+    /// Sizes the toplevel icon manager asked for.
+    pub icon_sizes: Vec<i32>,
     pub outputs: HashMap<WlOutput, String>,
     pub surfaces: HashMap<WlSurface, Surface>,
     pub seats: HashMap<WlSeat, Seat>,
@@ -637,6 +670,13 @@ impl Client {
         let state = State {
             qh: qh.clone(),
             globals: Vec::new(),
+            registry: None,
+            pointer_events: Vec::new(),
+            key_serial: None,
+            touch_serial: None,
+            bare_viewports: Vec::new(),
+            drags_cancelled: 0,
+            icon_sizes: Vec::new(),
             outputs: HashMap::new(),
             surfaces: HashMap::new(),
             seats: HashMap::new(),
@@ -772,6 +812,17 @@ impl State {
         }
     }
 
+    /// Swap the wl_pointer for a new one with a higher object id than `surface`.
+    pub fn renew_pointer_after(&mut self, surface: &WlSurface) {
+        self.use_ids_below(surface);
+        for (seat, data) in &mut self.seats {
+            if let Some(old) = data.pointer.take() {
+                old.release();
+            }
+            data.pointer = Some(seat.get_pointer(&self.qh, ()));
+        }
+    }
+
     pub fn create_surface(&mut self) -> WlSurface {
         let compositor = self.compositor.as_ref().unwrap();
         let surface = compositor.create_surface(&self.qh, ());
@@ -824,17 +875,22 @@ impl State {
         self.windows.iter_mut().find(|w| w.surface == *surface).unwrap()
     }
 
-    /// A 100x100 xdg_popup on the window `parent`, asking for a grab with `serial` when
+    /// A 100x100 xdg_popup on the window or layer surface `parent`, asking for a grab with `serial` when
     /// `grab` is set, and committed once (no buffer) so the compositor configures it.
     pub fn create_popup(&mut self, parent: &WlSurface, grab: Option<u32>) -> WlSurface {
-        let parent = self.window(parent).xdg_surface.clone();
+        let layer = self.layers.iter().find(|l| l.surface == *parent);
+        let layer = layer.map(|l| l.layer_surface.clone());
+        let parent = layer.is_none().then(|| self.window(parent).xdg_surface.clone());
         let surface = self.create_surface();
         let xdg_wm_base = self.xdg_wm_base.as_ref().unwrap();
         let positioner = xdg_wm_base.create_positioner(&self.qh, ());
         positioner.set_size(100, 100);
         positioner.set_anchor_rect(0, 0, 10, 10);
         let xdg_surface = xdg_wm_base.get_xdg_surface(&surface, &self.qh, ());
-        let xdg_popup = xdg_surface.get_popup(Some(&parent), &positioner, &self.qh, ());
+        let xdg_popup = xdg_surface.get_popup(parent.as_ref(), &positioner, &self.qh, ());
+        if let Some(layer) = layer {
+            layer.get_popup(&xdg_popup);
+        }
         positioner.destroy();
         if let Some(serial) = grab {
             let seat = self.seats.keys().next().unwrap();
@@ -899,13 +955,98 @@ impl State {
         surface.recent_keyboard_events()
     }
 
-    /// A persistent pointer lock on `surface` (mouse-look in a game).
-    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
-        let pointer = self
-            .seats
+    /// Bind a global most tests don't use.
+    pub fn bind<I>(&self) -> I
+    where
+        I: wayland_client::Proxy + 'static,
+        State: Dispatch<I, ()>,
+    {
+        let global = self
+            .globals
+            .iter()
+            .find(|g| g.interface == I::interface().name)
+            .unwrap_or_else(|| panic!("no {}", I::interface().name));
+        let version = min(global.version, I::interface().version);
+        self.registry
+            .as_ref()
+            .unwrap()
+            .bind(global.name, version, &self.qh, ())
+    }
+
+    pub fn pointer(&self) -> WlPointer {
+        self.seats
             .values()
             .find_map(|s| s.pointer.clone())
-            .expect("a wl_pointer");
+            .expect("a wl_pointer")
+    }
+
+    /// The serial of the last `wl_pointer.enter`.
+    pub fn enter_serial(&self) -> u32 {
+        self.pointer_events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                wl_pointer::Event::Enter { serial, .. } => Some(*serial),
+                _ => None,
+            })
+            .expect("the pointer entered")
+    }
+
+    /// The serial of the last button press.
+    pub fn press_serial(&self) -> u32 {
+        self.pointer_events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                wl_pointer::Event::Button {
+                    serial,
+                    state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
+                    ..
+                } => Some(*serial),
+                _ => None,
+            })
+            .expect("a button press")
+    }
+
+    /// Start a drag of one text/plain item from `origin`, with a `w`×`h` icon.
+    pub fn start_drag(
+        &mut self,
+        origin: &WlSurface,
+        serial: u32,
+        (w, h): (i32, i32),
+        rgba: [u8; 4],
+    ) -> WlSurface {
+        let manager: WlDataDeviceManager = self.bind();
+        let seat = self.seats.keys().next().unwrap().clone();
+        let device = manager.get_data_device(&seat, &self.qh, ());
+        let source = manager.create_data_source(&self.qh, ());
+        source.offer("text/plain".into());
+        source.set_actions(wayland_client::protocol::wl_data_device_manager::DndAction::Copy);
+        let icon = self.create_surface();
+        device.start_drag(Some(&source), origin, Some(&icon), serial);
+        self.fill_surface(&icon, (w, h), rgba);
+        icon
+    }
+
+    /// Give a bare surface a solid `w`×`h` buffer. Its viewport is kept in `bare_viewports`.
+    pub fn fill_surface(&mut self, surface: &WlSurface, (w, h): (i32, i32), rgba: [u8; 4]) {
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .unwrap()
+            .get_viewport(surface, &self.qh, ());
+        viewport.set_destination(w, h);
+        self.bare_viewports.push((surface.clone(), viewport));
+        let [r, g, b, a] = spb_channels(rgba);
+        let spbm = self.spbm.as_ref().unwrap();
+        let buffer = spbm.create_u32_rgba_buffer(r, g, b, a, &self.qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+    }
+
+    /// A persistent pointer lock on `surface` (mouse-look in a game).
+    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
+        let pointer = self.pointer();
         let lock = self.pointer_constraints.as_ref().unwrap().lock_pointer(
             surface,
             &pointer,
@@ -1253,6 +1394,7 @@ impl Dispatch<WlRegistry, ()> for State {
                     version,
                 };
                 state.globals.push(global);
+                state.registry = Some(registry.clone());
             }
             wl_registry::Event::GlobalRemove { .. } => (),
             _ => unreachable!(),
@@ -1342,6 +1484,9 @@ impl Dispatch<WlTouch, WlSeat> for State {
         _conn: &Connection,
         _qhandle: &QueueHandle<Self>,
     ) {
+        if let wl_touch::Event::Down { serial, .. } = event {
+            state.touch_serial = Some(serial);
+        }
         let seat = state.seats.get_mut(seat).unwrap();
         let e = match event {
             wl_touch::Event::Down {
@@ -1388,8 +1533,10 @@ impl Dispatch<WlKeyboard, WlSeat> for State {
             wl_keyboard::Event::Key {
                 key,
                 state: key_state,
+                serial,
                 ..
             } => {
+                state.key_serial = Some(serial);
                 let key_state = key_state.into_result().unwrap();
                 let surface = keyboard.surface.clone().unwrap();
 
@@ -1470,6 +1617,32 @@ impl Dispatch<ZwlrLayerShellV1, ()> for State {
 
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerV1);
+wayland_client::delegate_noop!(State: WpPointerWarpV1);
+wayland_client::delegate_noop!(State: WpAlphaModifierV1);
+wayland_client::delegate_noop!(State: WpAlphaModifierSurfaceV1);
+wayland_client::delegate_noop!(State: XdgToplevelIconV1);
+wayland_client::delegate_noop!(State: XdgToplevelTagManagerV1);
+wayland_client::delegate_noop!(State: XdgWmDialogV1);
+wayland_client::delegate_noop!(State: XdgDialogV1);
+wayland_client::delegate_noop!(State: XdgSystemBellV1);
+wayland_client::delegate_noop!(State: WlFixes);
+wayland_client::delegate_noop!(State: WlSubcompositor);
+wayland_client::delegate_noop!(State: WlSubsurface);
+
+impl Dispatch<XdgToplevelIconManagerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &XdgToplevelIconManagerV1,
+        event: xdg_toplevel_icon_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel_icon_manager_v1::Event::IconSize { size } = event {
+            state.icon_sizes.push(size);
+        }
+    }
+}
 
 impl Dispatch<WlSurface, ()> for State {
     fn event(
@@ -1782,13 +1955,53 @@ impl Dispatch<ZwpLockedPointerV1, ()> for State {
 
 impl Dispatch<WlPointer, ()> for State {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &WlPointer,
-        _event: wl_pointer::Event,
+        event: wl_pointer::Event,
         _data: &(),
         _conn: &Connection,
         _qhandle: &QueueHandle<Self>,
     ) {
+        state.pointer_events.push(event);
+    }
+}
+
+wayland_client::delegate_noop!(State: WlDataDeviceManager);
+wayland_client::delegate_noop!(State: ignore WlDataOffer);
+wayland_client::delegate_noop!(State: ZwpTextInputManagerV3);
+wayland_client::delegate_noop!(State: ignore ZwpTextInputV3);
+wayland_client::delegate_noop!(State: ZwpInputMethodManagerV2);
+wayland_client::delegate_noop!(State: ignore ZwpInputMethodV2);
+wayland_client::delegate_noop!(State: ignore ZwpInputPopupSurfaceV2);
+
+impl Dispatch<WlDataDevice, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlDataDevice,
+        _event: wl_data_device::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(State, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataSource, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlDataSource,
+        event: wl_data_source::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let wl_data_source::Event::Cancelled = event {
+            state.drags_cancelled += 1;
+        }
     }
 }
 

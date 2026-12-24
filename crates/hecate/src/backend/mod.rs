@@ -124,6 +124,17 @@ pub fn mode_string(width: i32, height: i32, refresh_mhz: i32) -> String {
     format!("{width}x{height}@{:.3}", refresh_mhz as f64 / 1000.0)
 }
 
+/// What came of drawing an output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    /// A new frame is on its way to the screen.
+    Submitted,
+    /// What is on the screen is already right, or the screen is off or not ours.
+    Unchanged,
+    /// The frame is lost: the screen still shows the one before.
+    Failed,
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum Backend {
     Tty(Tty),
@@ -132,6 +143,22 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// Interface names of the globals only some hardware has.
+    pub fn hardware_globals(&self) -> impl Iterator<Item = &'static str> {
+        let (dmabuf, syncobj, lease) = match self {
+            Backend::Tty(t) => t.hardware_globals(),
+            Backend::Winit(_) => (true, false, false),
+            Backend::Headless(_) => (false, false, false),
+        };
+        [
+            (dmabuf, "zwp_linux_dmabuf_v1"),
+            (syncobj, "wp_linux_drm_syncobj_manager_v1"),
+            (lease, "wp_drm_lease_device_v1"),
+        ]
+        .into_iter()
+        .filter_map(|(offered, name)| offered.then_some(name))
+    }
+
     pub fn init(&mut self, hecate: &mut Hecate) {
         match self {
             Backend::Tty(b) => b.init(hecate),
@@ -157,18 +184,18 @@ impl Backend {
     }
 
     /// Render an output. Returns whether a frame was submitted.
-    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> bool {
+    pub fn render(&mut self, hecate: &mut Hecate, output: &Output) -> Frame {
         if crate::virtual_output::is_virtual(output) {
             // Same rule as a real output: nothing is drawn while another session owns the GPU.
             if let Backend::Tty(b) = self
                 && !b.session_active()
             {
-                return false;
+                return Frame::Unchanged;
             }
             // Without a renderer (headless tests) the clock still paces it.
             return self
                 .with_renderer(|r| crate::virtual_output::render(hecate, r, output))
-                .unwrap_or(true);
+                .unwrap_or(Frame::Submitted);
         }
         match self {
             Backend::Tty(b) => b.render(hecate, output),

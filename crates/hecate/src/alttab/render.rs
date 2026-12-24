@@ -23,31 +23,82 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform
 
 use super::layout::{self, Card, Geometry};
 use crate::config::{AnimStyle, Color, Config};
+use crate::handlers::toplevel_icon::{self, Icon};
 use crate::overview::render::Again;
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
 use crate::wm::{WindowExt, Wm};
 
+/// Things kept from one drawing to the next, and whether this drawing used them.
+struct Kept<K, V>(RefCell<HashMap<K, (V, bool)>>);
+
+impl<K, V> Default for Kept<K, V> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> Kept<K, V> {
+    /// Run `f` on the value of `key`, made by `new` if there is none yet; None if `new` fails.
+    fn with<R>(&self, key: K, new: impl FnOnce() -> Option<V>, f: impl FnOnce(&mut V) -> R) -> Option<R> {
+        use std::collections::hash_map::Entry;
+        let mut map = self.0.borrow_mut();
+        let (value, used) = match map.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert((new()?, true)),
+        };
+        *used = true;
+        Some(f(value))
+    }
+
+    /// Drop what wasn't used since the last call.
+    fn end_drawing(&self) {
+        self.0
+            .borrow_mut()
+            .retain(|_, (_, used)| std::mem::replace(used, false));
+    }
+}
+
 /// What drawing keeps between frames.
 #[derive(Default)]
 pub struct Cache {
     /// Fills and lines, per output and part.
-    solids: RefCell<HashMap<(String, Part), SolidColorBuffer>>,
+    solids: Kept<(String, Part), SolidColorBuffer>,
     /// Text buffers by what they were drawn from.
-    texts: RefCell<HashMap<TextKey, (MemoryRenderBuffer, i32)>>,
+    texts: Kept<TextKey, (MemoryRenderBuffer, i32)>,
+    /// Window icons by the icon's id and the size they were scaled to, in pixels.
+    icons: Kept<(u64, i32), MemoryRenderBuffer>,
     /// Ids for the previews' surfaces: the desktop draws the same surfaces in the same
     /// frame, and two elements with one id confuse damage tracking.
-    ids: RefCell<HashMap<Id, Id>>,
+    ids: Kept<Id, Id>,
     /// The picture the open and close transitions pixelate.
     pixel: pixelate::PixelCache,
 }
 
 impl Cache {
     pub fn clear(&mut self) {
-        self.solids.get_mut().clear();
-        self.texts.get_mut().clear();
-        self.ids.get_mut().clear();
+        self.solids.0.get_mut().clear();
+        self.texts.0.get_mut().clear();
+        self.icons.0.get_mut().clear();
+        self.ids.0.get_mut().clear();
         self.pixel.clear();
+    }
+
+    /// A drawing is over: what it didn't use (an old title, a window that closed) goes.
+    fn end_drawing(&self) {
+        self.solids.end_drawing();
+        self.texts.end_drawing();
+        self.icons.end_drawing();
+        self.ids.end_drawing();
+    }
+
+    /// Buffers and ids kept, all kinds together.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.solids.0.borrow().len()
+            + self.texts.0.borrow().len()
+            + self.icons.0.borrow().len()
+            + self.ids.0.borrow().len()
     }
 }
 
@@ -194,18 +245,21 @@ impl Pen<'_> {
         if rect.size.w <= 0 || rect.size.h <= 0 {
             return;
         }
-        let mut solids = self.cache.solids.borrow_mut();
-        let buffer = solids
-            .entry((self.output.clone(), part))
-            .or_insert_with(|| SolidColorBuffer::new(rect.size, color.premultiplied()));
-        buffer.update(rect.size, color.premultiplied());
-        out.push(HecateElement::Solid(SolidColorRenderElement::from_buffer(
-            buffer,
-            (rect.loc - self.origin).to_physical_precise_round(self.scale),
-            self.scale,
-            self.alpha,
-            Kind::Unspecified,
-        )));
+        let element = self.cache.solids.with(
+            (self.output.clone(), part),
+            || Some(SolidColorBuffer::new(rect.size, color.premultiplied())),
+            |buffer| {
+                buffer.update(rect.size, color.premultiplied());
+                SolidColorRenderElement::from_buffer(
+                    buffer,
+                    (rect.loc - self.origin).to_physical_precise_round(self.scale),
+                    self.scale,
+                    self.alpha,
+                    Kind::Unspecified,
+                )
+            },
+        );
+        out.extend(element.map(HecateElement::Solid));
     }
 
     /// A `width` wide line around the inside of `rect`.
@@ -256,27 +310,41 @@ impl Pen<'_> {
             bg: bg.unwrap_or(clear).to_hex(),
             zoom: self.zoom(),
         };
-        let mut texts = self.cache.texts.borrow_mut();
-        if !texts.contains_key(&key) {
+        let zoom = key.zoom;
+        let rasterize = || {
             let line = label::layout(text, max_width.max(0) as usize).or_else(|| {
                 let ascii: String = text.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect();
                 label::layout(&ascii, max_width.max(0) as usize)
-            });
-            let Some(line) = line else {
-                return 0;
-            };
-            let (pixels, w, h) = label::rasterize_line(&line, fg, bg.unwrap_or(clear), key.zoom);
+            })?;
+            let (pixels, w, h) = label::rasterize_line(&line, fg, bg.unwrap_or(clear), zoom);
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Argb8888,
                 (w as i32, h as i32),
-                key.zoom as i32,
+                zoom as i32,
                 Transform::Normal,
                 None,
             );
-            texts.insert(key.clone(), (buffer, line.width as i32));
-        }
-        let (buffer, width) = &texts[&key];
+            Some((buffer, line.width as i32))
+        };
+        self.cache
+            .texts
+            .with(key, rasterize, |(buffer, width)| {
+                self.memory(out, renderer, buffer, loc, "an Alt+Tab label");
+                *width
+            })
+            .unwrap_or(0)
+    }
+
+    /// A buffer drawn at `loc`; `what` it is, for the log.
+    fn memory(
+        &self,
+        out: &mut Vec<HecateElement>,
+        renderer: &mut GlesRenderer,
+        buffer: &MemoryRenderBuffer,
+        loc: Point<i32, Logical>,
+        what: &str,
+    ) {
         match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             (loc - self.origin).to_physical_precise_round(self.scale),
@@ -287,9 +355,35 @@ impl Pen<'_> {
             Kind::Unspecified,
         ) {
             Ok(e) => out.push(HecateElement::Memory(e)),
-            Err(err) => tracing::warn!("error importing an Alt+Tab label: {err:?}"),
+            Err(err) => tracing::warn!("error importing {what}: {err:?}"),
         }
-        *width
+    }
+}
+
+impl Pen<'_> {
+    /// A window's icon, `ICON` wide, at `loc`.
+    fn icon(
+        &self,
+        out: &mut Vec<HecateElement>,
+        renderer: &mut GlesRenderer,
+        icon: &Icon,
+        loc: Point<i32, Logical>,
+    ) {
+        let zoom = self.zoom() as i32;
+        let px = layout::ICON * zoom;
+        let scaled = || {
+            Some(MemoryRenderBuffer::from_slice(
+                &icon.scaled(px),
+                Fourcc::Argb8888,
+                (px, px),
+                zoom,
+                Transform::Normal,
+                None,
+            ))
+        };
+        self.cache.icons.with((icon.id, px), scaled, |buffer| {
+            self.memory(out, renderer, buffer, loc, "a window icon");
+        });
     }
 }
 
@@ -332,6 +426,7 @@ impl Hecate {
             };
             let mut body = Vec::new();
             self.alt_tab_elements(renderer, &mut body, g, &pen);
+            t.cache.end_drawing();
             let loc: Point<i32, Physical> = (g.panel.loc - output_loc).to_physical_precise_round(scale);
             let e = t
                 .cache
@@ -354,6 +449,7 @@ impl Hecate {
             alpha,
         };
         self.alt_tab_elements(renderer, out, g, &pen);
+        t.cache.end_drawing();
     }
 
     fn alt_tab_elements(
@@ -466,7 +562,8 @@ impl Hecate {
         window: &Window,
         selected: bool,
     ) {
-        // Caption: "» app: title" (the card's number instead of » when not selected).
+        // Caption: "» app: title" (the card's number instead of » when not selected), with the
+        // window's icon before the app when it has set one.
         let c = card.caption;
         let pad = label::NOTCH_PAD_X as i32;
         let marker = if selected {
@@ -486,6 +583,13 @@ impl Hecate {
             marker_ink,
             None,
         );
+        if let Some(icon) = toplevel_icon::icon_of(window.toplevel_surface().wl_surface())
+            && x + layout::ICON <= end
+        {
+            let y = c.loc.y + (c.size.h - layout::ICON) / 2;
+            pen.icon(out, renderer, &icon, (x, y).into());
+            x += layout::ICON + layout::ICON_GAP;
+        }
         let app_id = window.app_id();
         let app = label::app_name(&app_id);
         let title = window.title();
@@ -604,9 +708,12 @@ impl Hecate {
             Kind::Unspecified,
         );
         let anchor = anchor.to_physical_precise_round(scale);
-        let mut ids = pen.cache.ids.borrow_mut();
         for e in elems {
-            let id = ids.entry(e.id().clone()).or_insert_with(Id::new).clone();
+            let id = pen
+                .cache
+                .ids
+                .with(e.id().clone(), || Some(Id::new()), |id| id.clone());
+            let Some(id) = id else { continue };
             let e = WindowElement::Again(Again::new(e, id));
             out.push(HecateElement::Scaled(RescaleRenderElement::from_element(
                 e, anchor, zoom,

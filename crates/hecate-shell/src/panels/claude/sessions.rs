@@ -59,7 +59,6 @@ pub enum Message {
     Bridge(Arc<bridge::State>),
     Usage(Arc<usage::State>),
     Key(Key, Modifiers, bool),
-    Focus(haiiro_iced::focus::Step),
     Select(String),
     /// A press on a button: the session, the request on screen when it happened, the answer.
     Answer(String, String, Decision),
@@ -268,7 +267,7 @@ impl ClaudeSessions {
 
     fn silent(&self) -> bool {
         // Do-not-disturb lives in the notification server: known while the native one runs.
-        Handle::<Notifications>::is_running() && Handle::<Notifications>::get().state().silent
+        Handle::<Notifications>::is_running() && Handle::<Notifications>::get().state().keeps_quiet()
     }
 
     fn sync_toasts(&mut self) {
@@ -900,7 +899,7 @@ impl Panel for ClaudeSessions {
         if surface.key == "toasts" {
             self.toasts_view(ctx)
         } else {
-            self.panel_view(ctx)
+            haiiro_iced::focus::walk(self.panel_view(ctx))
         }
     }
 
@@ -909,7 +908,6 @@ impl Panel for ClaudeSessions {
             Message::Bridge(s) => return self.on_bridge(s, ctx),
             Message::Usage(u) => self.usage = u,
             Message::Key(key, mods, captured) => return self.key(key, mods, captured, ctx),
-            Message::Focus(step) => return haiiro_iced::focus::apply(step),
             Message::Select(id) => {
                 self.selected = id;
                 return self.refresh_arm();
@@ -982,10 +980,7 @@ impl Panel for ClaudeSessions {
 
     fn keys(&self, _: &Ctx) -> Subscription<Message> {
         if self.open {
-            Subscription::batch([
-                event::listen_with(keys),
-                haiiro_iced::focus::listen().map(Message::Focus),
-            ])
+            event::listen_with(keys)
         } else {
             Subscription::none()
         }

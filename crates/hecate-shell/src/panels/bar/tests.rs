@@ -294,3 +294,141 @@ fn the_media_hover_runs_cava_only_while_playing() {
     let _ = bar.update(Message::OpenAfter(bar.hover_gen), &ctx);
     assert!(!bar.cava_on(&ctx));
 }
+
+/// A hover window stays on the screen at both ends of the bar, and under the pointer elsewhere.
+#[test]
+fn hover_windows_keep_their_gap_at_both_ends() {
+    let edge = GAP - NOTCH;
+    let screen = Some(1920.);
+    assert_eq!(popup_x(960., 324., screen), 798);
+    assert_eq!(popup_x(20., 324., screen), edge as i32);
+    assert_eq!(popup_x(1900., 324., screen), (1920. - 324. - edge) as i32);
+    // a screen narrower than the window: its left end shows
+    assert_eq!(popup_x(100., 324., Some(300.)), edge as i32);
+}
+
+fn listens(app: &str) -> privacy::Use {
+    privacy::Use {
+        sense: privacy::Sense::Microphone,
+        app: app.into(),
+        device: "Mic".into(),
+        muted: false,
+        since: 1,
+        sources: vec!["mic".into()],
+        silenced: vec![],
+        streams: vec![1],
+        holders: vec![],
+    }
+}
+
+fn senses(uses: Vec<privacy::Use>) -> Message {
+    Message::Senses(Arc::new(privacy::State {
+        uses,
+        ..Default::default()
+    }))
+}
+
+/// Hidden or covered, the bar leaves the marks in the corner, in both of its shapes.
+#[test]
+fn the_marks_take_the_corner_when_the_bar_is_out_of_sight() {
+    let corners = |bar: &Bar, ctx: &Ctx| -> Vec<On> {
+        bar.surfaces(ctx)
+            .into_iter()
+            .filter(|s| s.key == CORNER)
+            .map(|s| s.on)
+            .collect()
+    };
+    let mut bar = Bar::default();
+    let mut ctx = Ctx::new(Default::default());
+    let mut c = state();
+    c.windows[0].is_fullscreen = true;
+    for o in ["DP-1", "HDMI-A-1"] {
+        let out = json!({
+            "name": o, "make": "", "model": "", "serial": null, "physical_size": null, "modes": [],
+            "current_mode": null, "is_custom_mode": false, "vrr_supported": false,
+            "vrr_enabled": false, "logical": null, "is_focused": false, "usable_area": null,
+        });
+        c.outputs.insert(o.into(), serde_json::from_value(out).unwrap());
+    }
+    ctx.compositor = c;
+    assert!(corners(&bar, &ctx).is_empty(), "nothing senses you");
+    let _ = bar.update(senses(vec![listens("discord")]), &ctx);
+    assert_eq!(corners(&bar, &ctx), [On::Named("DP-1".into())]);
+    bar.open = false;
+    assert_eq!(corners(&bar, &ctx), [On::Each]);
+    let s = &bar.surfaces(&ctx)[0];
+    assert_eq!(
+        s.namespace.as_deref(),
+        Some("senses"),
+        "nix/shell-layer-rules.nix"
+    );
+    let crate::core::surfaces::Kind::Layer(spec) = &s.kind else {
+        panic!()
+    };
+    assert!(
+        spec.events_transparent,
+        "the game below keeps its corner's clicks"
+    );
+}
+
+#[test]
+fn quitting_a_program_takes_two_presses() {
+    let mut bar = Bar::default();
+    let ctx = Ctx::new(Default::default());
+    let out = Some("DP-1".to_owned());
+    let mut u = listens("arecord");
+    // no process of ours: nothing is ever signalled here
+    u.holders = vec![privacy::Process { pid: 0, started: 0 }];
+    let _ = bar.update(senses(vec![u.clone()]), &ctx);
+    let _ = bar.update(Message::Enter(out.clone(), Seg::Senses), &ctx);
+    let _ = bar.update(Message::Click(Seg::Senses, mouse::Button::Left), &ctx);
+    assert_eq!(
+        bar.popup.as_ref().map(|p| p.seg.clone()),
+        Some(Seg::Senses),
+        "a click opens it at once"
+    );
+    let act = senses::Act::Privacy(u.end().unwrap());
+    let _ = bar.update(Message::Sense(act.clone()), &ctx);
+    let asked = bar.quitting.clone();
+    assert_eq!(asked.as_ref().map(|(p, _)| p), Some(&u.holders));
+    // the second half of a double click is no answer
+    let _ = bar.update(Message::Sense(act), &ctx);
+    assert_eq!(bar.quitting, asked);
+    // another look later starts over
+    bar.close_popup();
+    assert!(bar.quitting.is_none());
+    // the last use gone, the window goes
+    let _ = bar.update(Message::Click(Seg::Senses, mouse::Button::Left), &ctx);
+    let _ = bar.update(self::senses(vec![]), &ctx);
+    assert!(bar.popup.is_none());
+}
+
+/// A line more makes the senses window a new surface under a pointer that rests: it waits for the
+/// next move. A line less leaves its size alone.
+#[test]
+fn the_senses_window_stays_while_its_lines_change() {
+    let mut bar = Bar::default();
+    let ctx = Ctx::new(Default::default());
+    let main = SurfaceKey {
+        panel: "bar",
+        key: "main".into(),
+        output: Some("DP-1".into()),
+    };
+    let one = vec![listens("discord")];
+    let two = vec![listens("discord"), listens("zen")];
+    let _ = bar.update(senses(one.clone()), &ctx);
+    let _ = bar.update(Message::Click(Seg::Senses, mouse::Button::Left), &ctx);
+    let _ = bar.update(Message::PopupEnter, &ctx);
+    let small = bar.sense_height.get();
+    assert_eq!(bar.linger(), 200);
+    let _ = bar.update(senses(two), &ctx);
+    let tall = bar.sense_height.get();
+    assert!(tall > small);
+    assert_eq!(bar.linger(), 5000);
+    let _ = bar.update(senses(one), &ctx);
+    let _ = bar.view(&main, &ctx);
+    assert_eq!(bar.sense_height.get(), tall);
+    bar.close_popup();
+    let _ = bar.view(&main, &ctx);
+    assert_eq!(bar.sense_height.get(), small);
+}

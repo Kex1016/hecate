@@ -327,6 +327,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
         shell: &mut Shell<'_, M>,
         _: &Rectangle,
     ) {
+        crate::held::watch(event);
         if self.disabled {
             return;
         }
@@ -344,12 +345,19 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
                     shell.request_redraw();
                 }
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) if state.focused && !state.open => {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                repeat,
+                ..
+            }) if state.focused && !state.open => {
                 let next = match key {
                     Key::Named(Named::ArrowLeft) => Some(self.step(self.selected, -1)),
                     Key::Named(Named::ArrowRight) => Some(self.step(self.selected, 1)),
                     Key::Named(Named::Enter | Named::Space | Named::ArrowDown) => {
-                        open(state, self);
+                        if crate::held::fresh(physical_key, *repeat) {
+                            open(state, self);
+                        }
                         shell.capture_event();
                         shell.request_redraw();
                         None
@@ -536,6 +544,7 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
         _: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
     ) {
+        crate::held::watch(event);
         let rows = self.rows_bounds(layout);
         let row_at = |p: Point, scroll: usize| -> Option<usize> {
             if !rows.contains(p) {
@@ -586,7 +595,13 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
                 }
                 shell.capture_event();
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, text, .. }) => {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                text,
+                physical_key,
+                repeat,
+                ..
+            }) => {
                 let target = match key {
                     Key::Named(Named::ArrowUp) => self.select.step(Some(self.state.active), -1),
                     Key::Named(Named::ArrowDown) => self.select.step(Some(self.state.active), 1),
@@ -599,6 +614,10 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
                         return;
                     }
                     Key::Named(Named::Enter | Named::Space) => {
+                        if !crate::held::fresh(physical_key, *repeat) {
+                            shell.capture_event();
+                            return;
+                        }
                         self.state.open = false;
                         let a = self.state.active;
                         if choices.get(a).is_some_and(|c| !c.disabled) {

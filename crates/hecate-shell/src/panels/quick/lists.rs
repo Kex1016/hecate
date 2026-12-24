@@ -145,7 +145,7 @@ fn wifi<'a>(q: &'a Quick) -> Element<'a, Message> {
                         .id(WIFI_FIELD)
                         .secret()
                         .prompt("password", "")
-                        .on_input(Message::WifiPassword)
+                        .on_input(|text| Message::WifiPassword(text.into()))
                         .on_submit(Message::WifiSubmit),
                 ]
                 .into(),

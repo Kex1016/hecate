@@ -95,6 +95,8 @@ ones:
 | `hecate msg output-profiles [status\|save\|reset [--monitor M]...\|reload]` | the output state file: the monitors connected now and every profile; `save` keeps the outputs as they are for this set of monitors, `reset` goes back to the config's values ([ipc.md](ipc.md#output-profiles)) |
 | `hecate msg action notify-activity` | counts as user activity (idle timers start over, outputs turned off by idle come back on); the shell's pad service sends it |
 | `hecate msg binds [--conflicts]` | resolved binds after base/shell/personal layering; `--conflicts` shows what overrode what |
+| `hecate msg binds --layers` | every bind of every layer, overridden ones too |
+| `hecate msg chord` | press a key combination, get it spelled as a bind (`Esc` cancels) |
 | `hecate msg gaming` | per output: refresh, VRR on/off, tearing active, direct scanout active (and why not if not: overlapping surface, rounded clip, animation, unsupported format), explicit sync in use; per window: content type, tearing request, pointer lock/confine. The first thing to check when a game feels off |
 | `hecate msg frames [--output DP-1]` | frame timing: render time (split into scene, draw and queue), presentation latency, missed frames |
 | `hecate msg debug damage\|opaque\|clip\|scanout on\|off` | visual overlays: damage regions, opaque regions, clip shapes, which planes are scanned out |
@@ -106,7 +108,7 @@ ones:
 | `hecate msg clients` | connected Wayland clients: pid, executable, security context (sandboxed or not), bound globals. Helps when an app misbehaves |
 | `hecate msg capture-sessions` | who is capturing the screen or a window now: id, protocol, what (output, region or window id), pid and executable; `(cursor)` marks a cursor session |
 | `hecate msg stop-capture <id>` | end that capture (the client gets `stopped`, or no more wlr-screencopy frames) |
-| `hecate msg protocols` | globals hecate advertises, with versions |
+| `hecate msg protocols` | globals hecate advertises, by interface name |
 
 ## Session
 

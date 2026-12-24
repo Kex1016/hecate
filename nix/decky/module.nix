@@ -67,9 +67,11 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Create `~/.local/share/Steam/.cef-enable-remote-debugging` for every user at login
-        (a user tmpfiles rule), so Steam opens the debugging port Decky talks to. Steam reads
-        it when it starts. Off: create the file yourself, or turn on "Allow remote CEF
+        Create `~/.local/share/Steam/.cef-enable-remote-debugging` at login (a user tmpfiles
+        rule), so Steam opens the debugging port Decky talks to. Only for `allowedUsers`: another
+        account's Steam would open the same port, and its Decky menu runs plugins as `user`. For
+        every user while `allowedUsers` is `null`. Steam reads the file when it starts, and an
+        account that got it before keeps it until it is deleted. Off: create the file yourself, or turn on "Allow remote CEF
         debugging" in Steam's developer settings.
       '';
     };
@@ -103,9 +105,19 @@ in
       {
         environment.systemPackages = [ package ];
 
-        systemd.user.tmpfiles.rules = lib.mkIf cfg.cefDebugging [
-          "f %h/.local/share/Steam/.cef-enable-remote-debugging 0644 - - -"
-        ];
+        systemd.user.tmpfiles = lib.mkIf cfg.cefDebugging (
+          let
+            rules = [ "f %h/.local/share/Steam/.cef-enable-remote-debugging 0644 - - -" ];
+          in
+          if cfg.allowedUsers == null then
+            { inherit rules; }
+          else
+            {
+              users = lib.genAttrs cfg.allowedUsers (_: {
+                inherit rules;
+              });
+            }
+        );
 
         systemd.services.decky-loader = {
           description = "Decky Loader (Steam UI plugin loader)";

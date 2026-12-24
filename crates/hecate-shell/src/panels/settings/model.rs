@@ -8,6 +8,7 @@
 use haiiro_iced::Ink;
 
 use super::network::LeyPage;
+use super::slot::SlotId;
 use serde_json::{Value, json};
 
 /// Where a row's value lives.
@@ -376,6 +377,8 @@ pub enum Body {
     Shortcuts,
     /// Ley: Settings › network's pages and Settings › bluetooth (their own module).
     Ley(super::network::LeyPage),
+    /// A page whose own module builds it ([`super::slot`]).
+    Slot(SlotId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -386,8 +389,12 @@ pub struct Page {
     /// What the window's footer says is saved where.
     pub note: &'static str,
     pub body: Body,
+    /// Not built yet: left out of the rail, the search and `settings page`.
+    pub hidden: bool,
 }
 
+/// Whose page it is: `Hecate` pages are the compositor's and only there on hecate. Where a page
+/// sits in the rail is [`RAIL`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Shell,
@@ -403,8 +410,6 @@ const MINUTES: Num = Num::new(0.0, 240.0).div(60.0).unit("m").zero("never");
 
 const GENERAL: [&[Item]; 2] = [
     &[
-        section("you"),
-        text("name", "profile.displayName", "", 24).desc("What the dashboard and the narrator call you."),
         section("night light"),
         toggle("automatic", "light.night.automatic").desc("Warm the screens between the two times below."),
         text("from", "light.night.from", "", 6).when(&[When::On("light.night.automatic")]),
@@ -420,28 +425,11 @@ const GENERAL: [&[Item]; 2] = [
         number("low", "battery.low", Num::new(5.0, 50.0).unit("%")).desc("A warning at this charge."),
         number("critical", "battery.critical", Num::new(1.0, 25.0).unit("%")),
         toggle("suspend when critical", "battery.automaticSuspend"),
-        toggle("battery sounds", "sounds.battery"),
-        section("audio"),
-        toggle("volume protection", "audio.protection.enable").desc("Holds back sudden jumps in volume."),
-        number(
-            "loudest",
-            "audio.protection.maxAllowed",
-            Num::new(10.0, 100.0).step(5.0).unit("%"),
-        )
-        .when(&[When::On("audio.protection.enable")]),
     ],
 ];
 
 const BAR: [&[Item]; 2] = [
     &[
-        section("visibility"),
-        toggle("hide when not in use", "bar.autoHide.enable")
-            .desc("The bar slides away and comes back at the top edge. Mod+J hides and shows it either way."),
-        toggle(
-            "show while holding super",
-            "bar.autoHide.showWhenPressingSuper.enable",
-        )
-        .when(&[When::On("bar.autoHide.enable")]),
         section("workspaces"),
         number("shown", "bar.workspaces.shown", Num::new(1.0, 20.0)),
         number(
@@ -454,18 +442,18 @@ const BAR: [&[Item]; 2] = [
     &[
         section("warnings"),
         number("cpu", "bar.resources.cpuWarningThreshold", PCT)
-            .desc("The bar's meters turn love above these."),
+            .desc("The meters under the bar's ☼ turn love above these."),
         number("memory", "bar.resources.memoryWarningThreshold", PCT),
         number("swap", "bar.resources.swapWarningThreshold", PCT),
         section("tray"),
-        toggle("monochrome icons", "tray.monochromeIcons"),
+        toggle("monochrome icons", "tray.monochromeIcons")
+            .desc("Dithered into the bar's two inks. Off: icons keep their own colours."),
         toggle("hide passive items", "tray.filterPassive")
             .desc("Apps that only sit there idle stay out of the tray."),
     ],
 ];
 
 const WALLPAPER: &[When] = &[When::Is("background.mode", "wallpaper")];
-const CLOCK_ON: &[When] = &[When::Not("background.clock.style", "none")];
 
 const DESKTOP: [&[Item]; 2] = [
     &[
@@ -483,32 +471,13 @@ const DESKTOP: [&[Item]; 2] = [
             .desc("Wallpaper only. Also Mod+Ctrl+T.")
             .when(WALLPAPER),
         section("desktop clock"),
-        choice("style", "background.clock.style", &["display", "vga", "none"])
-            .desc("display: Jacquard 24 at 150px. vga: the bitmap face at 32px."),
         toggle("narration line", "background.clock.narration")
-            .desc("The rose sentence under the clock (weather, battery, what's next).")
-            .when(CLOCK_ON),
-        choice_l(
-            "corner",
-            "background.clock.corner",
-            &["bottomLeft", "bottomRight", "centre"],
-            &["bottom left", "bottom right", "centre"],
-        )
-        .when(CLOCK_ON),
+            .desc("The rose sentence under the clock (weather, battery, what's next)."),
     ],
     &[
         section("lock screen"),
         toggle("lock on startup", "lock.launchOnStartup"),
         toggle("media controls", "lock.showMedia"),
-        choice("show notifications", "lock.notifications", &["none", "count", "all"]),
-        section("notifications"),
-        number(
-            "toast timeout",
-            "notifications.timeout",
-            Num::new(1.0, 30.0).div(1000.0).unit("s"),
-        ),
-        toggle("silent in fullscreen", "notifications.silentInFullscreen"),
-        toggle("sounds", "notifications.sounds"),
         section("time"),
         choice_l("clock", "time.format", &["hh:mm", "h:mm ap"], &["24h", "12h"]),
         toggle("seconds in the bar", "time.secondPrecision"),
@@ -550,8 +519,6 @@ const PANELS: [&[Item]; 2] = [
         row("new alias", Src::Own, Kind::NewAlias).desc("alias = app, then enter: files = yazi"),
         section("search"),
         text("web search", "search.engineBaseUrl", "", 30).desc("The query goes after this address."),
-        toggle("sloppy matching", "search.sloppy")
-            .desc("Scores by edit distance instead of fuzzy order. Finds typos, and odd things."),
         text("translate to", "language.translator.targetLanguage", "", 10)
             .desc("The tr prefix and Mod+Shift+T. auto follows your locale."),
     ],
@@ -672,10 +639,9 @@ const SERVICES: [&[Item]; 2] = [
         section("weather"),
         toggle("weather", "bar.weather.enable")
             .desc("The clock's hover, the dashboard and the weather widget."),
-        toggle("use my location", "bar.weather.enableGPS").when(&[When::On("bar.weather.enable")]),
         text("city", "bar.weather.city", "", 20)
-            .desc("When the location is off.")
-            .when(&[When::On("bar.weather.enable"), When::Off("bar.weather.enableGPS")]),
+            .desc("Where the weather is for.")
+            .when(&[When::On("bar.weather.enable")]),
         row(
             "units",
             Src::Config("bar.weather.useUSCS"),
@@ -701,13 +667,6 @@ const SERVICES: [&[Item]; 2] = [
             Num::new(30.0, 1440.0).step(30.0).unit("m"),
         )
         .when(&[When::On("updates.enableCheck")]),
-        section("other daemons"),
-        toggle(
-            "stop other notification daemons",
-            "conflictKiller.autoKillNotificationDaemons",
-        )
-        .desc("So toasts only come from the shell."),
-        toggle("stop other trays", "conflictKiller.autoKillTrays"),
     ],
 ];
 
@@ -798,30 +757,6 @@ const EFFECTS: [&[Item]; 2] = [
     ],
 ];
 
-const MOUSE: [&[Item]; 2] = [
-    &[
-        section("pointer"),
-        hchoice(
-            "acceleration",
-            "input.type:pointer.accel_profile",
-            "adaptive",
-            &["flat", "adaptive"],
-        ),
-        hnumber(
-            "speed",
-            "input.type:pointer.pointer_speed",
-            Fb::Int(0),
-            Num::new(-1.0, 1.0).step(0.1),
-        )
-        .desc("-1 is slowest, 1 fastest."),
-    ],
-    &[
-        section("scrolling"),
-        htoggle("natural scrolling", "input.type:pointer.natural_scroll", false)
-            .desc("Content follows your fingers, as on a phone."),
-    ],
-];
-
 const IDLE: [&[Item]; 2] = [
     &[
         section("idle"),
@@ -852,13 +787,7 @@ const LOGIN: [&[Item]; 2] = [
         toggle("monitor layout", "greeter.displays").when(&[When::On("greeter.share")]),
         toggle("keyboard and mouse", "greeter.input").when(&[When::On("greeter.share")]),
     ],
-    &[
-        section("status line"),
-        toggle("status line", "greeter.showStatusText").desc("The line under the clock."),
-        text("status text", "greeter.statusText", "Locked", 24)
-            .desc("Empty: Locked, like the lock screen.")
-            .when(&[When::On("greeter.showStatusText")]),
-    ],
+    &[],
 ];
 
 /// Settings › about's CakeOS section (branch, revision, updates): hidden off CakeOS.
@@ -898,6 +827,7 @@ const fn page(id: &'static str, group: Group, keywords: &'static str, body: Body
             _ => CONFIG_NOTE,
         },
         body,
+        hidden: false,
     }
 }
 
@@ -909,6 +839,7 @@ pub const PAGES: &[Page] = &[
         "name night light battery volume",
         Body::Columns(GENERAL),
     ),
+    super::user::PAGE,
     page("bar", Group::Shell, "", Body::Columns(BAR)),
     page(
         "desktop",
@@ -922,6 +853,13 @@ pub const PAGES: &[Page] = &[
         "launcher alias search translate osd screenshot",
         Body::Columns(PANELS),
     ),
+    super::notifications::PAGE,
+    super::sound::PAGE,
+    super::power::PAGE,
+    super::defaults::PAGE,
+    super::startup::PAGE,
+    super::region::PAGE,
+    super::privacy::PAGE,
     Page {
         note: "accounts in ~/.config/hecate/calendars.toml · secrets in the keyring",
         ..page(
@@ -1006,6 +944,7 @@ pub const PAGES: &[Page] = &[
             Body::Shortcuts,
         )
     },
+    super::keybinds::PAGE,
     page(
         "windows",
         Group::Hecate,
@@ -1031,12 +970,10 @@ pub const PAGES: &[Page] = &[
             Body::Displays,
         )
     },
-    page(
-        "mouse",
-        Group::Hecate,
-        "pointer touchpad acceleration scroll",
-        Body::Columns(MOUSE),
-    ),
+    super::keyboard_page::PAGE,
+    super::pointer::PAGE,
+    super::pointer::TABLET,
+    super::accessibility::PAGE,
     Page {
         note: CONFIG_NOTE,
         ..page(
@@ -1063,21 +1000,171 @@ pub const PAGES: &[Page] = &[
     ),
 ];
 
-/// The pages the rail shows: hecate's only when the compositor is hecate.
-pub fn pages(hecate: bool) -> Vec<&'static Page> {
-    PAGES
-        .iter()
-        .filter(|p| hecate || p.group != Group::Hecate)
-        .collect()
+/// The rail: its groups in order and each group's pages in order. Only the group of the current
+/// page is open. `about` sits under them by itself.
+pub const RAIL: [(&str, &[&str]); 4] = [
+    (
+        "shell",
+        &[
+            "general",
+            "bar",
+            "desktop",
+            "panels",
+            "notifications",
+            "calendars",
+            "recording",
+            "services",
+        ],
+    ),
+    (
+        "system",
+        &[
+            "you",
+            "sound",
+            "displays",
+            "wi-fi",
+            "ethernet",
+            "vpn",
+            "saved",
+            "bluetooth",
+            "power",
+            "default apps",
+            "startup apps",
+            "privacy",
+            "region and look",
+            "accessibility",
+        ],
+    ),
+    (
+        "input",
+        &["keyboard", "mouse", "tablet", "gamepad", "keybinds", "shortcuts"],
+    ),
+    ("hecate", &["windows", "focus", "effects", "idle", "login screen"]),
+];
+
+/// Pages the rail draws under one line, which opens while one of them is current.
+const FOLDS: [(&str, &[&str]); 2] = [
+    ("network", &["wi-fi", "ethernet", "vpn", "saved"]),
+    ("apps", &["default apps", "startup apps"]),
+];
+
+/// What the rail calls a page, where that is more than its name (which links and search use).
+pub fn label(id: &'static str) -> &'static str {
+    match id {
+        "mouse" => "mouse and touchpad",
+        _ => id,
+    }
 }
 
-/// The pages under Settings › network (the rail draws "network" over them).
-pub fn is_network(page: &Page) -> bool {
-    matches!(page.body, Body::Ley(l) if l != LeyPage::Bluetooth)
+/// One line of the rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// A group's line, with how many lines it holds and the page pressing it goes to.
+    Group {
+        name: &'static str,
+        open: bool,
+        pages: usize,
+        first: &'static str,
+    },
+    /// The line over a fold's pages.
+    Fold {
+        name: &'static str,
+        open: bool,
+        first: &'static str,
+    },
+    /// A page: `depth` 1 in a group, 2 under a fold, 0 on its own (`about`).
+    Page {
+        id: &'static str,
+        depth: u8,
+    },
+    Rule,
+}
+
+/// The rail's lines while `current` is the page shown.
+pub fn rail(hecate: bool, current: &str) -> Vec<Line> {
+    let shown: Vec<&'static str> = pages(hecate).iter().map(|p| p.id).collect();
+    let mut lines = Vec::new();
+    for (name, ids) in RAIL {
+        let ids: Vec<&'static str> = ids.iter().copied().filter(|id| shown.contains(id)).collect();
+        let Some(&first) = ids.first() else {
+            continue;
+        };
+        // a group never holds one page: it stands where the group would
+        if ids.len() == 1 {
+            lines.push(Line::Page { id: first, depth: 0 });
+            continue;
+        }
+        let open = ids.contains(&current);
+        let mut inside = Vec::new();
+        let mut entries = 0;
+        let mut folded: Vec<&str> = Vec::new();
+        for &id in &ids {
+            let fold = FOLDS
+                .iter()
+                .find(|(_, of)| of.contains(&id))
+                .map(|(name, of)| {
+                    let of: Vec<&'static str> = of.iter().copied().filter(|p| ids.contains(p)).collect();
+                    (*name, of)
+                })
+                // one page needs no line over it
+                .filter(|(_, of)| of.len() > 1);
+            let Some((fold, of)) = fold else {
+                entries += 1;
+                inside.push(Line::Page { id, depth: 1 });
+                continue;
+            };
+            if folded.contains(&fold) {
+                continue;
+            }
+            folded.push(fold);
+            entries += 1;
+            let unfolded = of.contains(&current);
+            inside.push(Line::Fold {
+                name: fold,
+                open: unfolded,
+                first: of[0],
+            });
+            if unfolded {
+                inside.extend(of.into_iter().map(|id| Line::Page { id, depth: 2 }));
+            }
+        }
+        lines.push(Line::Group {
+            name,
+            open,
+            pages: entries,
+            first,
+        });
+        if open {
+            lines.extend(inside);
+        }
+    }
+    lines.push(Line::Rule);
+    lines.extend(
+        PAGES
+            .iter()
+            .filter(|p| p.group == Group::End)
+            .map(|p| Line::Page { id: p.id, depth: 0 }),
+    );
+    lines
+}
+
+/// The pages there are, in the rail's order.
+pub fn pages(hecate: bool) -> Vec<&'static Page> {
+    let mut pages: Vec<&'static Page> = PAGES
+        .iter()
+        .filter(|p| !p.hidden && (hecate || p.group != Group::Hecate))
+        .collect();
+    pages.sort_by_key(|p| {
+        RAIL.iter()
+            .flat_map(|(_, ids)| ids.iter())
+            .position(|id| *id == p.id)
+            .unwrap_or(usize::MAX)
+    });
+    pages
 }
 
 pub fn page_by_id(id: &str) -> Option<&'static Page> {
-    PAGES.iter().find(|p| p.id == id)
+    PAGES.iter().find(|p| p.id == id && !p.hidden)
 }
 
 /// Every settable row of a page's fixed columns, with the section it sits under.

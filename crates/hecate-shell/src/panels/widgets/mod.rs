@@ -11,8 +11,7 @@
 //!
 //! Not ported here: the Claude widgets (N11, which builds their services; they stay off while
 //! `background` is listed), the Apple widgets (AirPods, iCloud Drive, Lyrics, Up next), the
-//! weather's GPS (`enableGPS`: the city is used, else the sun's times fall back to 06:00 and
-//! 18:00) and the wallpaper picker's live preview.
+//! weather by position (the city is used, else the sun's times fall back to 06:00 and 18:00) and the wallpaper picker's live preview.
 //!
 //! While the session is locked ([`Ctx::locking`]) only the clock shows, as in QML
 //! (`WidgetsLoader.qml`): this layer is drawn under the translucent lock screen, and a todo, the
@@ -106,7 +105,6 @@ pub enum Message {
     Apple(apple::Msg),
     Photos(photos::Msg),
     AppleTick,
-    ClaudeTick,
     Notifs(Arc<crate::services::notifications::State>),
     /// Reliquary's history changed (or the clipboard card just came in).
     ClipState(Arc<crate::services::clipboard::State>),
@@ -820,7 +818,6 @@ impl Panel for Widgets {
                 .apple
                 .update(apple::Msg::Tick, time::now_ms())
                 .map(Message::Apple),
-            Message::ClaudeTick => self.claude_tick(ctx),
             Message::Notifs(n) => {
                 self.data.notifications = Some(n);
                 Task::none()
@@ -1078,9 +1075,6 @@ impl Panel for Widgets {
                 services::watch::<crate::services::notifications::Notifications>(ctx).map(Message::Notifs),
             );
         }
-        if self.shown("claudeBrief") {
-            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClaudeTick));
-        }
         // The clipboard card follows Reliquary's history. The service is only joined once it
         // runs (Reliquary starts it after the lock state is known), never started here.
         if self.shown("claudeClipboard")
@@ -1227,16 +1221,12 @@ impl Widgets {
                 if let Some(words) = next.advance(laps, now) {
                     self.data.pomodoro = next;
                     self.write_pomodoro();
-                    let sound = ctx.config.sounds.pomodoro;
+                    if ctx.config.sounds.pomodoro {
+                        services::sounds::play("alarm-clock-elapsed", &ctx.config);
+                    }
                     tasks.push(Task::perform(
                         async move {
                             let _ = services::notify::send("Shell", "Pomodoro", &words, false, false).await;
-                            if sound {
-                                let _ = tokio::process::Command::new("canberra-gtk-play")
-                                    .args(["-i", "alarm-clock-elapsed"])
-                                    .output()
-                                    .await;
-                            }
                         },
                         |_| Message::Nothing,
                     ));
@@ -1247,6 +1237,10 @@ impl Widgets {
         }
         if before.hour != self.now.hour {
             tasks.push(Task::perform(sources::machine(), Message::Machine));
+        }
+        // on the desk's own tick: a timer of its own would redraw the desk a second time a minute
+        if self.shown("claudeBrief") && before.minute != self.now.minute {
+            tasks.push(self.claude_tick(ctx));
         }
         if self.shown("nowPlaying") && self.playing() && self.now.second.is_multiple_of(5) {
             services::hub::Handle::<mpris::Mpris>::get().send(mpris::Command::RefreshPositions);

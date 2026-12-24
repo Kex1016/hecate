@@ -174,7 +174,7 @@ impl App {
         let hints: Vec<Element<'_, Message>> = match self.page {
             Page::Overview => vec![
                 hint("b", "hide a box"),
-                hint("g", "game overlay"),
+                hint("v", "game overlay"),
                 hint("~", "keys"),
             ],
             Page::Processes => vec![

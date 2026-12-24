@@ -24,7 +24,12 @@ in the config.
 - `include = ["binds.toml", "rules.toml"]` merges other files (relative to
   the including file), later wins. Tables merge, arrays replace. Missing
   included files are skipped with a warning, so `shell.toml` can be listed
-  before the shell has ever written it.
+  before the shell has ever written it. A bind is replaced whole, and by its
+  keys: `"mod+q"` and `"Mod+Q"` in two files are the same bind. `Super+Q` and
+  `Mod+Q` are not, so write `Mod`.
+- An included file with an error in it is left out when hecate starts, with
+  the error in the journal, and the rest of the config still loads: one bad
+  bind doesn't cost you the others.
 - `hecate validate <file>` validates without starting. The Nix modules run
   it at build time.
 - `hecate schema` prints a JSON Schema (via `schemars`). Point taplo / Even
@@ -39,7 +44,7 @@ This is roughly your niri setup translated, with the bundled shell instead of No
 
 ```toml
 # top-level keys must come before the first [table]
-include = ["shell.toml"]   # optional; written by the bundled shell's settings UI, so the Nix-made file stays read-only
+include = ["shell.toml", "keybinds.toml"]   # optional; written by the bundled shell's settings UI, so the Nix-made file stays read-only
 autostart = [            # the bundled shell starts as a user service, not from here
   ["sh", "-c", "QT_STYLE_OVERRIDE=Fusion QT_QPA_PLATFORM=xcb synology-drive autostart"],
 ]
@@ -153,13 +158,16 @@ dim = 0.35                     # opacity of windows the typed filter leaves out
 strip = true                   # the workspace strip above the grid
 
 [keyboard]
-layout = "us"
+layout = "us"                  # "us,de" for two; switch_keyboard_layout goes through them
+layout_scope = "global"        # "window": each window keeps its own layout. A new one starts on
+                               # the first; the launcher and the lock screen share one of theirs
 repeat_rate = 25
 repeat_delay = 600
-numlock = true
+numlock = true                 # set at login and when this line changes, not on every reload
 
-[input."*"]
+[input."*"]                    # what no section sets is the device's own default
 accel_profile = "flat"
+scroll_factor = 1.0            # 2.0 scrolls twice as far
 
 [input."type:touchpad"]
 tap = true
@@ -182,6 +190,7 @@ QT_QPA_PLATFORM = "wayland"
 # inline table for actions with arguments.
 [binds]
 "Mod+Q" = "close"
+"Mod+M" = "none"          # takes the key away from the layer below (base or shell)
 "Mod+Return" = { spawn = ["kitty"] }
 "Mod+B" = { spawn = ["zen-beta"] }
 "Mod+Backspace" = { spawn = ["loginctl", "lock-session"] }
@@ -218,6 +227,12 @@ show_when_locked = true        # keep drawing it under the lock screen (no input
                                # the shell's lock is its wallpaper layer seen through the lock.
                                # Drawn only where the lock screen has drawn: before that, and
                                # with no lock screen, the lock shows the blobs or black
+
+[[layer_rules]]
+match = { namespace = "^hecate-shell:share$" }
+no_capture = true              # leave it out of screenshots and shared screens (its own live
+                               # previews would show the picker). Still in the picture of a
+                               # virtual output, whose capture is its only screen
 
 [[layer_rules]]
 match = { namespace = "^hecate-shell:bar$" }
@@ -423,6 +438,10 @@ works unchanged once action names are mapped, because binds have the same
 
 ## Notes
 
+- **`"none"`** as a bind's value means the key does nothing in hecate and goes
+  to the focused window. Use it to switch off a bind of the base or shell
+  layer, spelled with `Mod` as they are: `"Super+Q" = "none"` doesn't switch
+  off `Mod+Q`. `[mouse_binds]` has no `"none"`, and hecate refuses it there.
 - **Binds**: value is either an action string, a single-key table
   (`{ workspace = 3 }`), or a table with `action` plus flags. Instead of
   `action`, a table can give `on_press` and/or `on_release` (separate
@@ -434,7 +453,9 @@ works unchanged once action names are mapped, because binds have the same
   `allow_when_inhibited` for the escape bind and `repeat` (default true for
   non-spawn actions).
 - `spawn` takes an argv list (no shell); `spawn_sh` runs through `sh -c`,
-  like niri's `spawn-sh`.
+  like niri's `spawn-sh`. A command started while the session is locked has
+  `HECATE_LOCKED=1` in its environment, so a bind with `allow_when_locked` can do less there:
+  `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${HECATE_LOCKED:-toggle}` only mutes under the lock.
 - `signal = "name"` posts `{"Signal":{"name":"name"}}` on the IPC event stream, for a shell
   that listens there: cheaper than spawning a process per key press (the bundled shell's
   Alt+Tab switcher uses it).

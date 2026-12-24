@@ -20,7 +20,7 @@ pub mod surfaces;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use iced::window::Id;
 use iced::{Element, Subscription, Task};
@@ -220,6 +220,8 @@ pub struct Shell {
     /// What is on screen.
     open: BTreeMap<SurfaceKey, Open>,
     by_id: HashMap<Id, SurfaceKey>,
+    /// What each panel's keyboard listeners may hear, by panel index.
+    key_windows: Vec<KeyWindows>,
     /// Closed by the core before iced had them: closed for real when their `Opened` comes.
     closing: HashSet<Id>,
     /// Popups asked to close whose `Closed` hasn't come: no popup opens until they are gone
@@ -244,18 +246,14 @@ impl Shell {
     fn new(options: Options, shell_events: ShellReceiver) -> (Shell, Task<Message>) {
         // The config arrives from the watch's first load; until then, the defaults.
         let store = Store::defaults(options.config.clone());
-        let panels_override = options.panels.clone().or_else(|| {
-            std::env::var(PANELS_ENV).ok().map(|v| {
-                v.split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-        });
+        let panels_override = options
+            .panels
+            .clone()
+            .or_else(|| std::env::var(PANELS_ENV).ok().map(|v| panels::listed(&v)));
         let ctx = Ctx::new(store.config().clone());
         let panels = crate::panels::all();
         let enabled = vec![false; panels.len()];
+        let key_windows = panels.iter().map(|_| KeyWindows::default()).collect();
         let mut shell = Shell {
             options,
             store,
@@ -264,6 +262,7 @@ impl Shell {
             enabled,
             open: BTreeMap::new(),
             by_id: HashMap::new(),
+            key_windows,
             closing: HashSet::new(),
             popups_going: HashMap::new(),
             touched: Touched::None,
@@ -969,14 +968,20 @@ impl Shell {
     }
 
     fn key_subscriptions(&self) -> Vec<Subscription<Message>> {
-        let windows: Vec<Vec<Id>> = (0..self.panels.len()).map(|i| self.windows_of(i)).collect();
+        for (i, windows) in self.key_windows.iter().enumerate() {
+            windows.set(if hears_keys(self.lock, self.lock_owner, i) {
+                self.windows_of(i)
+            } else {
+                Vec::new()
+            });
+        }
         key_subscriptions(
             &self.panels,
             &self.enabled,
             &self.ctx,
             self.lock,
             self.lock_owner,
-            &windows,
+            &self.key_windows,
         )
     }
 
@@ -1008,7 +1013,7 @@ fn key_subscriptions(
     ctx: &Ctx,
     lock: LockPhase,
     owner: Option<usize>,
-    windows: &[Vec<Id>],
+    windows: &[KeyWindows],
 ) -> Vec<Subscription<Message>> {
     (0..panels.len())
         .filter(|&i| enabled[i] && hears_keys(lock, owner, i))
@@ -1024,8 +1029,7 @@ fn key_subscriptions(
 /// keyboard listener, with the id of the window they arrived on; a panel must act only on
 /// keys typed into its own surfaces, or a polkit password typed before its field has focus
 /// lands in the Claude ask or the launcher, and an Enter in settings presses a card (R5 #1).
-fn own_windows<T: 'static>(subscription: Subscription<T>, windows: &[Id]) -> Subscription<T> {
-    let windows: Arc<[Id]> = windows.into();
+fn own_windows<T: 'static>(subscription: Subscription<T>, windows: &KeyWindows) -> Subscription<T> {
     Subscription::batch(
         iced::advanced::subscription::into_recipes(subscription)
             .into_iter()
@@ -1038,11 +1042,32 @@ fn own_windows<T: 'static>(subscription: Subscription<T>, windows: &[Id]) -> Sub
     )
 }
 
-/// A recipe whose interaction events are only those of `windows` (sorted). Events that are
-/// not tied to a window pass.
+/// The windows one panel owns now (sorted), shared with its running keyboard listeners so that
+/// a window opening or closing doesn't restart them.
+#[derive(Debug, Clone, Default)]
+struct KeyWindows(Arc<RwLock<Vec<Id>>>);
+
+impl KeyWindows {
+    fn set(&self, windows: Vec<Id>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = windows;
+    }
+
+    fn contains(&self, window: Id) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .binary_search(&window)
+            .is_ok()
+    }
+}
+
+/// A recipe whose interaction events are only those of `windows`. Events that are not tied to
+/// a window pass. The windows are left out of the hash: iced restarts a stream whose hash
+/// changed and drops the keys on their way through it, such as the first ones of a password
+/// typed while the lock's surfaces are still opening.
 struct OwnWindows<T> {
     recipe: Box<dyn iced::advanced::subscription::Recipe<Output = T>>,
-    windows: Arc<[Id]>,
+    windows: KeyWindows,
 }
 
 impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
@@ -1052,7 +1077,6 @@ impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
         use std::hash::Hash;
         std::any::TypeId::of::<OwnWindows<()>>().hash(state);
         self.recipe.hash(state);
-        self.windows.hash(state);
     }
 
     fn stream(
@@ -1065,7 +1089,7 @@ impl<T: 'static> iced::advanced::subscription::Recipe for OwnWindows<T> {
         let input = input
             .filter(move |event| {
                 std::future::ready(match event {
-                    Event::Interaction { window, .. } => windows.binary_search(window).is_ok(),
+                    Event::Interaction { window, .. } => windows.contains(*window),
                     _ => true,
                 })
             })

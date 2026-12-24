@@ -65,7 +65,7 @@ fn start() -> Option<Bus> {
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("bus.conf");
     std::fs::write(&config, CONFIG.replace("@DIR@", &dir.path().to_string_lossy())).ok()?;
-    let mut child = Command::new(daemon)
+    let mut child = tied(&mut Command::new(daemon))
         .arg(format!("--config-file={}", config.display()))
         .args(["--nofork", "--print-address=1"])
         .stdout(Stdio::piped())
@@ -91,8 +91,13 @@ fn start() -> Option<Bus> {
         Some((c, w)) => (Some(c), Some(w)),
         None => (None, None),
     };
+    // Other tests set and read variables under this lock, so whoever holds it must have called
+    // `bus()` before taking it.
+    let env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // SAFETY: set once, before any service or bus connection exists (the first call of
-    // `bus()` in the test binary, under the OnceLock); nothing else in the tests sets them.
+    // `bus()` in the test binary, under the OnceLock), and under ENV_LOCK.
     unsafe {
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address);
         std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &address);
@@ -105,6 +110,8 @@ fn start() -> Option<Bus> {
         std::env::set_var("HECATE_SHELL_POLKIT_HELPER", &polkit_helper);
         if let Some(pulse) = &pulse {
             std::env::set_var("PULSE_SERVER", pulse);
+            // PipeWire's own clients (Lens, the privacy service) find it without XDG_RUNTIME_DIR
+            std::env::set_var("PIPEWIRE_REMOTE", home.join("run/pipewire-0"));
             std::env::set_var("PATH", path);
         }
         match &wayland {
@@ -112,6 +119,7 @@ fn start() -> Option<Bus> {
             None => std::env::remove_var("WAYLAND_DISPLAY"),
         }
     }
+    drop(env);
     Some(Bus {
         address,
         pipewire: pulse.is_some(),
@@ -123,10 +131,37 @@ fn start() -> Option<Bus> {
     })
 }
 
+/// Have the kernel end a process with the test binary, however that ends: the [`Bus`] is in a
+/// static, so nothing drops it. The signal comes when the thread that spawned the process ends,
+/// so these are only spawned by [`bus`]'s own thread, which never does.
+fn tied(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: prctl is async-signal-safe and touches nothing of this process.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
 /// The test bus, or `None` without a `dbus-daemon`.
 pub fn bus() -> Option<&'static Bus> {
     static BUS: OnceLock<Option<Bus>> = OnceLock::new();
-    let bus = BUS.get_or_init(start).as_ref();
+    let bus = BUS
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(start());
+                loop {
+                    std::thread::park();
+                }
+            });
+            rx.recv().ok().flatten()
+        })
+        .as_ref();
     if bus.is_none() {
         eprintln!("no dbus-daemon: skipping a D-Bus test");
     }
@@ -171,9 +206,11 @@ fn pipewire(run: &Path, bus: &str) -> Option<(Vec<Child>, Option<String>, String
     std::fs::set_permissions(run, std::fs::Permissions::from_mode(0o700)).ok()?;
     let mut children = Vec::new();
     for program in ["pipewire", "wireplumber", "pipewire-pulse"] {
-        let child = Command::new(program)
+        let child = tied(&mut Command::new(program))
             .env("PATH", &path)
             .env("XDG_RUNTIME_DIR", run)
+            // WirePlumber remembers volumes and outputs: not into the next run, or the home
+            .env("XDG_STATE_HOME", run.with_file_name("state"))
             .env("DBUS_SESSION_BUS_ADDRESS", bus)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -199,13 +236,35 @@ pub fn polkit_log() -> PathBuf {
     PathBuf::from(helper).with_file_name("polkit-helper.log")
 }
 
+/// Write an executable script without this process ever holding it open for writing.
+///
+/// Tests run on parallel threads that spawn processes. Had this process written the file, a
+/// child forked on another thread meanwhile would inherit the write handle until its own exec,
+/// and running the script in that window fails with ETXTBSY ("Text file busy"). A separate
+/// `sh` writes it instead, and has exited by the time this returns.
+pub fn write_script(path: &Path, contents: &str) {
+    use std::io::Write;
+    let mut sh = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("sh");
+    sh.stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes())
+        .expect("write");
+    assert!(sh.wait().expect("sh").success(), "writing {}", path.display());
+}
+
 /// A `polkit-agent-helper-1` that says hello, asks for a password and takes `hunter2`.
 fn fake_polkit_helper(home: &Path) -> std::io::Result<PathBuf> {
     let script = home.join("polkit-agent-helper-1");
     let log = home.join("polkit-helper.log");
-    std::fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             r#"#!/bin/sh
 read cookie
 if [ "$cookie" = broken ]; then exit 1; fi
@@ -219,9 +278,7 @@ echo FAILURE
 "#,
             log = log.display()
         ),
-    )?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    );
     Ok(script)
 }
 
@@ -232,7 +289,7 @@ fn hecate(home: &Path) -> Option<(Child, PathBuf)> {
     std::fs::create_dir_all(&run).ok()?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).ok()?;
-    let child = Command::new(program)
+    let child = tied(&mut Command::new(program))
         .args(["--backend", "headless"])
         .env("XDG_RUNTIME_DIR", &run)
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -273,9 +330,9 @@ fn fake_brightness(home: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     let ddc_value = home.join("ddc-value");
     std::fs::write(&ddc_value, "30")?;
     let script = home.join("ddcutil");
-    std::fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             r#"#!/bin/sh
 case "$*" in
   "detect --brief") printf 'Display 1\n   I2C bus:  /dev/i2c-7\n   DRM connector:  card1-DP-2\n   Monitor:  FAKE\n\n' ;;
@@ -286,8 +343,6 @@ esac
 "#,
             v = ddc_value.display()
         ),
-    )?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    );
     Ok((class, script))
 }

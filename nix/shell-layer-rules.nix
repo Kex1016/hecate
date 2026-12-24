@@ -16,4 +16,10 @@ in
   # The lock screen is the wallpaper layer (with the clock) showing through the transparent lock
   # surface.
   (rule "background" { show_when_locked = true; })
+  # The share picker previews live screens and the region picker is up while one is chosen:
+  # neither belongs in the picture.
+  (rule "share" { no_capture = true; })
+  (rule "region" { no_capture = true; })
+  # The marks over a fullscreen window are for who sits here, not for a recording of it.
+  (rule "senses" { no_capture = true; })
 ]

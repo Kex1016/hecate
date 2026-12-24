@@ -98,10 +98,15 @@ let
       tearing = true;
     }
     ++ (cfg.settings.window_rules or [ ]);
-  # Included in this order, later wins: what the shell's settings page writes (shell.toml),
-  # then yours. The colours are haiiro's and fixed, so nothing is generated from the wallpaper.
+  # Included in this order, later wins: what the shell's settings page writes (shell.toml, and
+  # keybinds.toml for the binds), then yours. The binds have a file of their own so that an
+  # older hecate, which doesn't know "none", never reads it after a rollback. The colours are
+  # haiiro's and fixed, so nothing is generated from the wallpaper.
   includes =
-    lib.optional shellCfg.enable "${config.xdg.configHome}/hecate/shell.toml"
+    lib.optionals shellCfg.enable [
+      "${config.xdg.configHome}/hecate/shell.toml"
+      "${config.xdg.configHome}/hecate/keybinds.toml"
+    ]
     ++ map toString cfg.extraConfigFiles;
   configFile = toml.generate "hecate-config.toml" (
     lib.recursiveUpdate (
@@ -197,7 +202,11 @@ in
       enable = lib.mkEnableOption ''
         `hecate-steam`: Steam's big-screen UI fullscreen in gamescope on the output you are on,
         started from the launcher ("Steam (gamescope)") or `hecate-steam --run <appid>`. It
-        needs `programs.hecate.gaming.enable` and Steam (`programs.steam.enable`) on the system
+        needs `programs.hecate.gaming.enable` and Steam (`programs.steam.enable`) on the system.
+
+        It adds a window rule for every gamescope window, since gamescope can't be given another
+        app id: a game you start in gamescope yourself opens fullscreen without a frame too. A
+        rule of your own for `gamescope` in `settings.window_rules` overrides it
       '';
 
       package = lib.mkOption {
@@ -347,7 +356,13 @@ in
           Unit = {
             Description = "hecate compositor session";
             BindsTo = [ "graphical-session.target" ];
-            Wants = [ "graphical-session-pre.target" ];
+            # XDG autostart: systemd turns the entries into units, and the autostart target
+            # is what starts them.
+            Wants = [
+              "graphical-session-pre.target"
+              "xdg-desktop-autostart.target"
+            ];
+            Before = [ "xdg-desktop-autostart.target" ];
             After = [ "graphical-session-pre.target" ];
           };
         };
@@ -377,13 +392,22 @@ in
         ];
         fonts.fontconfig.enable = true;
 
-        xdg.configFile = lib.genAttrs' shellCfg.dotfiles (
-          name:
-          lib.nameValuePair name {
-            source = "${dots}/${name}";
-            recursive = true;
-          }
-        );
+        xdg.configFile =
+          lib.genAttrs' shellCfg.dotfiles (
+            name:
+            lib.nameValuePair name {
+              source = "${dots}/${name}";
+              recursive = true;
+            }
+          )
+          // {
+            # Ordering only, for every app-*.service: the autostart units are those, and have
+            # no other name in common (see hecate-tray-wait below).
+            "systemd/user/app-.service.d/10-hecate-tray.conf".text = ''
+              [Unit]
+              After=hecate-tray-wait.service
+            '';
+          };
 
         # The shell: one process draws every panel and answers `hecate-shell msg`. It reads
         # ~/.config/illogical-impulse/config.json.
@@ -399,6 +423,23 @@ in
             Environment = lib.optional (!shellCfg.portalServices.enable) "HECATE_SHELL_PANELS_OFF=portal,pairing,devices,osk,wisp";
             Restart = "on-failure";
             RestartSec = 1;
+          };
+          Install.WantedBy = [ "hecate-session.target" ];
+        };
+
+        # Autostarted apps that have a tray icon look for the tray as they start, so they wait
+        # until the shell owns it (15 s at most: with the tray switched off, nothing will).
+        systemd.user.services.hecate-tray-wait = {
+          Unit = {
+            Description = "Wait for the tray before autostarted apps";
+            PartOf = [ "graphical-session.target" ];
+            After = [ "hecate-shell.service" ];
+          };
+          Service = {
+            # No RemainAfterExit: it has to wait again at every start of the session, also
+            # after a crash that left the session's targets up.
+            Type = "oneshot";
+            ExecStart = "-${lib.getExe' pkgs.glib "gdbus"} wait --session --timeout 15 org.kde.StatusNotifierWatcher";
           };
           Install.WantedBy = [ "hecate-session.target" ];
         };

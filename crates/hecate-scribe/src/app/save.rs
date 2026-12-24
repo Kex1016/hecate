@@ -10,7 +10,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::helper::write::{Expect, FileId};
+use crate::helper::write::{Expect, FileId, Seen};
 
 /// What a file was on disk when it was read or saved: enough to notice another program
 /// changing it.
@@ -99,9 +99,36 @@ impl OnDisk {
     /// What the helper should expect there.
     pub fn expect(this: Option<OnDisk>) -> Expect {
         match this {
-            Some(d) => Expect::Existing(d.id),
+            Some(d) => Expect::Existing(Seen {
+                id: d.id,
+                size: d.size,
+                mtime: d.mtime,
+            }),
             None => Expect::New,
         }
+    }
+
+    /// What a save as root should expect at `path`, for text read when the file was `was`: the
+    /// file as it is now, if that is still what was read. The helper compares it again before
+    /// it writes, so a change after this is caught there.
+    pub fn expect_root(was: Option<OnDisk>, path: &Path) -> Result<Expect, SaveError> {
+        match (was, std::fs::metadata(path)) {
+            (Some(w), Ok(now)) if w.still(&now, path) => Ok(OnDisk::expect(Some(OnDisk::of(&now)))),
+            (Some(_), Ok(_)) => Err(SaveError::Changed),
+            // New, gone or out of reach: the helper looks.
+            _ => Ok(OnDisk::expect(was)),
+        }
+    }
+
+    /// The file at `path` after the helper wrote it as `new`: its own numbers, so a change since
+    /// then still shows.
+    pub fn after_root(path: &Path, new: Seen) -> Option<OnDisk> {
+        OnDisk::read(path).map(|d| OnDisk {
+            id: new.id,
+            size: new.size,
+            mtime: new.mtime,
+            ..d
+        })
     }
 }
 
@@ -312,6 +339,27 @@ mod tests {
         std::fs::write(&f, "two\n").unwrap();
         let bare = OnDisk { hash: None, ..again };
         assert_eq!(save(&f, b"3\n", Some(bare), false), Err(SaveError::Changed));
+    }
+
+    #[test]
+    fn a_save_as_root_expects_the_file_that_was_read() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.conf");
+        std::fs::write(&f, "one\n").unwrap();
+        let was = OnDisk::read(&f).map(|d| d.with_text(b"one\n"));
+        assert_eq!(OnDisk::expect_root(was, &f), Ok(OnDisk::expect(was)));
+        // Only the time moved: the same text, so no question, and the helper gets the new time.
+        let t = std::fs::File::options().write(true).open(&f).unwrap();
+        t.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        assert_eq!(OnDisk::expect_root(was, &f), Ok(OnDisk::expect(OnDisk::read(&f))));
+        // Another program added a line in place.
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        assert_eq!(OnDisk::expect_root(was, &f), Err(SaveError::Changed));
+        // A new file, and one that went away, are the helper's to judge.
+        assert_eq!(OnDisk::expect_root(None, &f), Ok(Expect::New));
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(OnDisk::expect_root(was, &f), Ok(OnDisk::expect(was)));
     }
 
     #[test]

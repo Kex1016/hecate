@@ -122,19 +122,22 @@ impl Panel for IdlePanel {
                 idle::hold(Source::Capture, false);
                 idle::hold(Source::PadGame, false);
             }
-            Event::Compositor(e) => match &**e {
-                hecate_ipc::Event::LockChanged { .. } => {
-                    idle::set_locked(ctx.compositor.session_locked);
+            Event::Compositor(e) => {
+                crate::services::login::buttons::event(e);
+                match &**e {
+                    hecate_ipc::Event::LockChanged { .. } => {
+                        idle::set_locked(ctx.compositor.session_locked);
+                    }
+                    hecate_ipc::Event::CaptureSessionsChanged { sessions } => {
+                        let replay: Vec<i32> = crate::services::recorder::replay_pid().into_iter().collect();
+                        idle::hold(
+                            Source::Capture,
+                            capturing(sessions, std::process::id() as i32, &replay),
+                        );
+                    }
+                    _ => {}
                 }
-                hecate_ipc::Event::CaptureSessionsChanged { sessions } => {
-                    let replay: Vec<i32> = crate::services::recorder::replay_pid().into_iter().collect();
-                    idle::hold(
-                        Source::Capture,
-                        capturing(sessions, std::process::id() as i32, &replay),
-                    );
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
         Task::none()

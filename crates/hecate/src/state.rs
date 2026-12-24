@@ -18,9 +18,11 @@ use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle};
 use smithay::utils::{ClockSource, Logical, Monotonic, Point};
+use smithay::wayland::alpha_modifier::AlphaModifierState;
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::DmabufState;
+use smithay::wayland::fixes::FixesState;
 use smithay::wayland::fractional_scale::FractionalScaleManagerState;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
@@ -29,6 +31,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
+use smithay::wayland::pointer_warp::PointerWarpManager;
 use smithay::wayland::presentation::PresentationState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::security_context::{SecurityContext, SecurityContextState};
@@ -41,6 +44,7 @@ use smithay::wayland::shell::kde::decoration::KdeDecorationState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::socket::ListeningSocketSource;
@@ -50,8 +54,11 @@ use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_foreign::XdgForeignState;
+use smithay::wayland::xdg_system_bell::XdgSystemBellState;
+use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Frame};
 use crate::config::keys::{KeyCombo, Modifiers};
 use crate::config::{Bind, Config, MouseBind};
 use crate::cursor::CursorManager;
@@ -159,11 +166,20 @@ pub struct Hecate {
     pub pointer_constraints_state: PointerConstraintsState,
     pub relative_pointer_state: RelativePointerManagerState,
     pub pointer_gestures_state: PointerGesturesState,
+    pub session_management_state: crate::protocols::session_management::SessionManagementState,
     pub security_context_state: SecurityContextState,
     pub text_input_state: TextInputManagerState,
     pub input_method_state: InputMethodManagerState,
     pub virtual_keyboard_state: VirtualKeyboardManagerState,
     pub tablet_state: TabletManagerState,
+    pub pointer_warp_state: PointerWarpManager,
+    pub alpha_modifier_state: AlphaModifierState,
+    pub toplevel_icon_state: XdgToplevelIconManager,
+    pub toplevel_tag_state: XdgToplevelTagManager,
+    pub dialog_state: XdgDialogState,
+    pub system_bell_state: XdgSystemBellState,
+    pub fixes_state: FixesState,
+    pub virtual_pointers: crate::protocols::virtual_pointer::VirtualPointers,
 
     pub seat: Seat<State>,
     pub popups: PopupManager,
@@ -180,6 +196,7 @@ pub struct Hecate {
     /// Outputs that show another output's picture (`outputs.<name>.mirror`).
     pub mirrors: crate::backend::mirror::Mirrors,
     pub satellite: Option<crate::xwayland::Satellite>,
+    pub satellite_pids: crate::xwayland::SatellitePids,
     /// Outputs were powered off by the action; the next input powers them on.
     pub wake_outputs_on_input: bool,
     /// Which input devices are virtual (uinput) and how far each pointer moved lately.
@@ -208,6 +225,8 @@ pub struct Hecate {
     /// Root surface whose pointer lock was released (`release_pointer_lock`): its constraints
     /// stay off until the next click in it.
     pub pointer_lock_released: Option<WlSurface>,
+    /// The last pointer warp a client asked for and got: its window, and when.
+    pub last_warp: Option<(WlSurface, std::time::Instant)>,
     /// Keys whose press triggered a bind; their release is swallowed.
     /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
     pub remote: crate::eis::Remote,
@@ -223,7 +242,22 @@ pub struct Hecate {
     pub private_keys: Vec<u32>,
     /// Touch points down at a client, where they are now: the lock cancels them.
     pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
+    /// Buttons whose press no client was told of (the click that takes a pointer lock back):
+    /// their release isn't told either.
+    pub swallowed_buttons: Vec<u32>,
+    /// The client that got the last key, button, tap or pen press, and its serial.
+    pub last_press: Option<crate::input::LastPress>,
+    /// The session is locked, and its client isn't told yet.
+    pub pending_lock: Option<crate::handlers::lock_confirm::PendingLock>,
     pub gestures: crate::input::gestures::GestureState,
+    pub a11y_keys: crate::input::a11y::A11yKeys,
+    pub window_layouts: crate::input::keyboard::WindowLayouts,
+    pub corners: crate::input::corners::Corners,
+    pub snap_layouts: crate::wm::snap::SnapLayouts,
+    /// The calls to the empty slots, for the tests of when they come.
+    #[cfg(test)]
+    pub slot_calls: std::cell::RefCell<Vec<String>>,
+    pub zoom: crate::render::zoom::Zoom,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
     /// A config reload is scheduled (debounce).
@@ -309,11 +343,13 @@ impl State {
         self.refresh_overview();
         self.refresh_alt_tab();
         self.update_keyboard_focus_if_needed();
+        self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
             self.hecate.identify_until = None;
             self.hecate.queue_redraw_all();
         }
         self.refresh_mirrors();
+        self.hecate.confirm_lock();
         self.redraw_queued_outputs();
         crate::protocols::foreign_toplevel::refresh(self);
         crate::protocols::ext_workspace::refresh(self);
@@ -451,12 +487,23 @@ impl Hecate {
         let pointer_constraints_state = PointerConstraintsState::new::<State>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<State>(&dh);
         let pointer_gestures_state = PointerGesturesState::new::<State>(&dh);
+        let session_management_state = crate::protocols::session_management::SessionManagementState::new(&dh);
         let security_context_state = SecurityContextState::new::<State, _>(&dh, client_is_unrestricted);
         let text_input_state = TextInputManagerState::new::<State>(&dh);
         let input_method_state = InputMethodManagerState::new::<State, _>(&dh, client_is_unrestricted);
         let virtual_keyboard_state =
             VirtualKeyboardManagerState::new::<State, _>(&dh, client_is_unrestricted);
         let tablet_state = TabletManagerState::new::<State>(&dh);
+        let pointer_warp_state = PointerWarpManager::new::<State>(&dh);
+        let alpha_modifier_state = AlphaModifierState::new::<State>(&dh);
+        let mut toplevel_icon_state = XdgToplevelIconManager::new::<State>(&dh);
+        toplevel_icon_state.replace_icon_sizes(crate::handlers::toplevel_icon::SIZES);
+        let toplevel_tag_state = XdgToplevelTagManager::new::<State>(&dh);
+        let dialog_state = XdgDialogState::new::<State>(&dh);
+        let system_bell_state = XdgSystemBellState::new::<State>(&dh);
+        let fixes_state = FixesState::new::<State>(&dh);
+        let virtual_pointers =
+            crate::protocols::virtual_pointer::VirtualPointers::new(&dh, client_is_unrestricted);
 
         let mut seat: Seat<State> = seat_state.new_wl_seat(&dh, backend.seat_name());
         let kb = &config.keyboard;
@@ -531,8 +578,8 @@ impl Hecate {
             .map_err(|e| anyhow::anyhow!("inserting timer: {e}"))?;
 
         let mod_key = backend.mod_key();
-        let binds = crate::config::load::resolved_binds(&config);
-        let mouse_binds = crate::config::load::resolved_mouse_binds(&config);
+        let binds = crate::config::load::resolved_binds(&config, mod_key);
+        let mouse_binds = crate::config::load::resolved_mouse_binds(&config, mod_key);
         let cursor_manager = CursorManager::new(&config.cursor.theme, config.cursor.size);
 
         Ok(Hecate {
@@ -602,11 +649,20 @@ impl Hecate {
             pointer_constraints_state,
             relative_pointer_state,
             pointer_gestures_state,
+            session_management_state,
             security_context_state,
             text_input_state,
             input_method_state,
             virtual_keyboard_state,
             tablet_state,
+            pointer_warp_state,
+            alpha_modifier_state,
+            toplevel_icon_state,
+            toplevel_tag_state,
+            dialog_state,
+            system_bell_state,
+            fixes_state,
+            virtual_pointers,
             seat,
             popups: PopupManager::default(),
             popup_grab: None,
@@ -614,6 +670,7 @@ impl Hecate {
             virtual_outputs: Default::default(),
             output_heads_dirty: true,
             satellite: None,
+            satellite_pids: Default::default(),
             wake_outputs_on_input: false,
             input_devices: Default::default(),
             output_profiles: Default::default(),
@@ -631,6 +688,7 @@ impl Hecate {
             idle_inhibitors: Vec::new(),
             shortcut_inhibitors: Vec::new(),
             pointer_lock_released: None,
+            last_warp: None,
             remote: Default::default(),
             suppressed_keys: Vec::new(),
             transparent_holds: Vec::new(),
@@ -638,7 +696,17 @@ impl Hecate {
             suppressed_buttons: Vec::new(),
             private_keys: Vec::new(),
             touch_points: Vec::new(),
+            swallowed_buttons: Vec::new(),
+            last_press: None,
+            pending_lock: None,
             gestures: Default::default(),
+            a11y_keys: Default::default(),
+            window_layouts: Default::default(),
+            #[cfg(test)]
+            slot_calls: Default::default(),
+            corners: Default::default(),
+            snap_layouts: Default::default(),
+            zoom: Default::default(),
             pending_mod_tap: None,
             reload_pending: false,
             config_watcher: None,
@@ -676,7 +744,11 @@ impl Hecate {
             state.redraw_queued = false;
         }
         let started = crate::utils::monotonic_time();
-        let submitted = backend.render(self, output);
+        let frame = backend.render(self, output);
+        let submitted = frame == Frame::Submitted;
+        if frame != Frame::Failed {
+            self.lock_frame_drawn(output, submitted && backend.waits_for_vblank(output));
+        }
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();
@@ -728,6 +800,7 @@ impl Hecate {
             state.waiting_for_vblank = false;
             state.frame_stats.presented(presented, refresh);
         }
+        self.lock_frame_presented(output);
     }
 
     pub fn send_frame_callbacks(&self, output: &Output) {
@@ -807,13 +880,31 @@ impl Hecate {
         self.wm.window_for_surface(surface)
     }
 
-    /// Run a command with the compositor's environment.
+    /// The window `surface` belongs to: its own, a subsurface's or a popup's.
+    pub fn window_with_popups(&self, surface: &WlSurface) -> Option<Window> {
+        let mut root = crate::utils::root_surface(surface);
+        if let Some(popup) = self.popups.find_popup(&root)
+            && let Ok(parent) = smithay::desktop::find_popup_root_surface(&popup)
+        {
+            root = parent;
+        }
+        self.window_for_surface(&root)
+    }
+
+    /// Run a command with the compositor's environment. Under the lock it has `HECATE_LOCKED=1` too,
+    /// so that a bind can do less there.
     pub fn spawn(&self, argv: &[String]) {
-        crate::utils::spawn(argv, self.socket_name.as_deref(), &self.config.environment);
+        let mut env = self.config.environment.clone();
+        env.remove("HECATE_LOCKED");
+        if self.wm.is_locked() {
+            env.insert("HECATE_LOCKED".into(), "1".into());
+        }
+        crate::utils::spawn(argv, self.socket_name.as_deref(), &env);
     }
 }
 
-/// Interface names of the globals hecate advertises (for `hecate msg protocols`).
+/// Interface names of the globals hecate always advertises (for `hecate msg protocols`), next to
+/// `Backend::hardware_globals`. A test holds them and docs/protocols.md to the registry.
 pub fn advertised_globals() -> Vec<String> {
     [
         "wl_compositor",
@@ -828,7 +919,6 @@ pub fn advertised_globals() -> Vec<String> {
         "org_kde_kwin_server_decoration_manager",
         "zwlr_layer_shell_v1",
         "ext_session_lock_manager_v1",
-        "zwp_linux_dmabuf_v1",
         "wp_viewporter",
         "wp_fractional_scale_manager_v1",
         "wp_presentation",
@@ -867,6 +957,14 @@ pub fn advertised_globals() -> Vec<String> {
         "wp_content_type_manager_v1",
         "wp_fifo_manager_v1",
         "wp_commit_timing_manager_v1",
+        "wp_pointer_warp_v1",
+        "wp_alpha_modifier_v1",
+        "xdg_toplevel_icon_manager_v1",
+        "xdg_toplevel_tag_manager_v1",
+        "xdg_wm_dialog_v1",
+        "xdg_system_bell_v1",
+        "wl_fixes",
+        "zwlr_virtual_pointer_manager_v1",
     ]
     .iter()
     .map(|s| s.to_string())

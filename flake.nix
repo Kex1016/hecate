@@ -153,45 +153,46 @@
         hecate-steam = self.packages.${final.stdenv.hostPlatform.system}.hecate-steam;
       };
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.hecate ];
-          packages = with pkgs; [
-            cargo
-            rustc
-            clippy
-            rustfmt
-            rust-analyzer
-            wayland-utils
-            foot
-            xwayland-satellite
-          ];
-          # The shell's lock links libpam; Lens (in Crossroads and the shell) links PipeWire and
-          # GBM, and pipewire-sys runs bindgen; Satchel's archive explorer links libarchive;
-          # Memento links GStreamer.
-          buildInputs = with pkgs; [
-            linux-pam
-            pipewire
-            libgbm
-            (common pkgs).libarchiveLz4
-            gst_all_1.gstreamer
-            gst_all_1.gst-plugins-base
-          ];
-          nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
-          LD_LIBRARY_PATH = lib.makeLibraryPath (
-            with pkgs;
-            [
-              libGL
-              libxkbcommon
-              wayland
-            ]
+      devShells = forAllSystems (
+        pkgs:
+        let
+          inherit (common pkgs) workspaceArgs ortEnv;
+        in
+        {
+          default = pkgs.mkShell (
+            ortEnv
+            // {
+              packages = with pkgs; [
+                cargo
+                rustc
+                clippy
+                rustfmt
+                rust-analyzer
+                wayland-utils
+                foot
+                xwayland-satellite
+              ];
+              # What clippy and the tests build against, so a crate that adds a system library
+              # adds it here too (nix/common.nix).
+              inherit (workspaceArgs) buildInputs;
+              # bindgenHook is in there for pipewire-sys and libspa-sys.
+              inherit (workspaceArgs) nativeBuildInputs;
+              LD_LIBRARY_PATH = lib.makeLibraryPath (
+                with pkgs;
+                [
+                  libGL
+                  libxkbcommon
+                  wayland
+                ]
+              );
+              # Software EGL for the headless render tests.
+              __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+              LIBGL_ALWAYS_SOFTWARE = "1";
+              GALLIUM_DRIVER = "llvmpipe";
+            }
           );
-          # Software EGL for the headless render tests.
-          __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
-          LIBGL_ALWAYS_SOFTWARE = "1";
-          GALLIUM_DRIVER = "llvmpipe";
-        };
-      });
+        }
+      );
 
       checks = forAllSystems (
         pkgs:
@@ -208,6 +209,8 @@
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
+          # The session wiring: portal backends and the power daemon, by evaluation only.
+          session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
           # table is checked by a Rust test).
           keybind-docs =
@@ -221,6 +224,8 @@
                 python3 ${./nix/tests/keybind-docs.py} ${./docs/keybinds.md} "$bindsPath"
                 touch $out
               '';
+          # The volume keys work with and without a running shell.
+          volume-keys = import ./nix/tests/volume-keys.nix { inherit pkgs; };
           # The Home Manager module with the shell: builds the home and validates the generated
           # config (shell binds included) with `hecate validate`.
           hm =
@@ -261,8 +266,12 @@
           # Pads, Steam stand-ins and the owner rules without a person holding a pad (G8).
           vm-gamepad = import ./nix/tests/gamepad.nix { inherit self pkgs; };
           vm-steam = import ./nix/tests/vm-steam.nix { inherit self pkgs; };
+          # XDG autostart in the session, after the tray.
+          vm-session = import ./nix/tests/vm-session.nix { inherit self pkgs; };
           # programs.hecate.gaming.decky: the service, its user, state dir and CEF file.
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
+          # A password change from the settings also changes the login keyring's.
+          vm-passwd = import ./nix/tests/vm-passwd.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
           vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
           # programs.hecate.wisp: the privileged helper through D-Bus and polkit.

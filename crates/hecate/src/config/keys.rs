@@ -76,6 +76,13 @@ pub struct KeyCombo {
     pub trigger: Trigger,
 }
 
+impl KeyCombo {
+    /// Whether a press can be both, with `Mod` standing for `mod_key`.
+    pub fn same_keys(&self, other: &KeyCombo, mod_key: Modifiers) -> bool {
+        self.trigger == other.trigger && self.modifiers.resolve(mod_key) == other.modifiers.resolve(mod_key)
+    }
+}
+
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 pub const BTN_MIDDLE: u32 = 0x112;

@@ -33,7 +33,7 @@ pub fn send(ev: Event) {
     let _ = bus().tx.unbounded_send(ev);
 }
 
-fn stream() -> UnboundedReceiver<Event> {
+pub(super) fn stream() -> UnboundedReceiver<Event> {
     bus().rx.lock().unwrap().take().unwrap_or_else(|| unbounded().1)
 }
 

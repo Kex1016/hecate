@@ -4,12 +4,14 @@
 //! Everything is done to child processes of the test (`sleep`), so it also runs as a normal user.
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use hecate_wisp_helper::client::{HelperProxy, Status, is_not_authorized, status};
 use hecate_wisp_helper::names::*;
+use hecate_wisp_helper::service::KEPT;
 use hecate_wisp_helper::target::start_time_of;
 use hecate_wisp_helper::{Idle, serve};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
@@ -19,6 +21,13 @@ struct Bus {
     address: String,
     _daemon: Child,
     _dir: tempfile::TempDir,
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self._daemon.kill();
+        let _ = self._daemon.wait();
+    }
 }
 
 const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
@@ -55,13 +64,22 @@ fn bus() -> Option<Bus> {
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("bus.conf");
     std::fs::write(&config, CONFIG.replace("@DIR@", &dir.path().to_string_lossy())).ok()?;
-    let mut child = Command::new(daemon)
+    let mut command = Command::new(daemon);
+    command
         .arg(format!("--config-file={}", config.display()))
         .args(["--nofork", "--print-address=1"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // A test run that is killed never drops the bus.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    };
+    let mut child = command.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -84,11 +102,15 @@ async fn connect(bus: &Bus) -> Connection {
         .unwrap()
 }
 
+/// The words of each prompt (`polkit.message`), in order.
+type Said = Arc<Mutex<Vec<String>>>;
+
 /// What polkit was asked: `(who, action, flags)`.
 type Asked = Arc<Mutex<Vec<(String, String, u32)>>>;
 
 struct FakePolkit {
     asked: Asked,
+    said: Said,
     deny: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -98,7 +120,7 @@ impl FakePolkit {
         &self,
         subject: (String, HashMap<String, OwnedValue>),
         action_id: String,
-        _details: HashMap<String, String>,
+        details: HashMap<String, String>,
         flags: u32,
         _cancellation_id: String,
     ) -> (bool, bool, HashMap<String, String>) {
@@ -106,6 +128,8 @@ impl FakePolkit {
         let who: String = subject.1["name"].clone().try_into().unwrap();
         let ok = !self.deny.lock().unwrap().contains(&action_id);
         self.asked.lock().unwrap().push((who, action_id, flags));
+        let said = details.get("polkit.message").cloned().unwrap_or_default();
+        self.said.lock().unwrap().push(said);
         (ok, false, HashMap::new())
     }
 }
@@ -150,6 +174,7 @@ struct Rig {
     _systemd: Connection,
     client: Connection,
     asked: Asked,
+    said: Said,
     deny: Arc<Mutex<HashSet<String>>>,
     calls: Calls,
 }
@@ -157,6 +182,7 @@ struct Rig {
 async fn rig(with_polkit: bool) -> Option<Rig> {
     let bus = bus()?;
     let asked = Asked::default();
+    let said = Said::default();
     let deny = Arc::new(Mutex::new(HashSet::new()));
     let calls = Calls::default();
     let polkit = if with_polkit {
@@ -169,6 +195,7 @@ async fn rig(with_polkit: bool) -> Option<Rig> {
                     "/org/freedesktop/PolicyKit1/Authority",
                     FakePolkit {
                         asked: asked.clone(),
+                        said: said.clone(),
                         deny: deny.clone(),
                     },
                 )
@@ -203,6 +230,7 @@ async fn rig(with_polkit: bool) -> Option<Rig> {
         _systemd: systemd,
         client,
         asked,
+        said,
         deny,
         calls,
     })
@@ -261,6 +289,49 @@ fn a_reused_pid_is_stale_and_nothing_is_signalled() {
             matches!(status(&out[0].1), Status::Gone | Status::Stale),
             "{out:?}"
         );
+    });
+}
+
+#[test]
+fn the_prompt_says_which_process_or_service() {
+    run(async {
+        let Some(rig) = rig(true).await else { return };
+        let proxy = HelperProxy::new(&rig.client).await.unwrap();
+        let (mut a, ta) = sleeper();
+        let (mut b, tb) = sleeper();
+        // Not before both are `sleep`: until the exec they carry this test's name.
+        for t in [ta, tb] {
+            let comm = format!("/proc/{}/comm", t.0);
+            while std::fs::read_to_string(&comm).unwrap().trim() != "sleep" {
+                std::thread::yield_now();
+            }
+        }
+        proxy.renice(&[ta], 5).await.unwrap();
+        proxy.set_io_priority(&[ta, tb], 2, 5).await.unwrap();
+        proxy.signal(&[ta, tb], libc::SIGKILL).await.unwrap();
+        a.wait().unwrap();
+        b.wait().unwrap();
+        proxy.stop_unit("foo.service").await.unwrap();
+        proxy.kill_unit("foo.service", libc::SIGHUP).await.unwrap();
+        proxy.set_unit_weights("foo.service", 50, 0).await.unwrap();
+        let one = |t: (u32, u64)| format!("\u{201c}sleep\u{201d} (process {})", t.0);
+        let both = format!("{} and {}", one(ta), one(tb));
+        assert_eq!(
+            *rig.said.lock().unwrap(),
+            [
+                format!("Authentication is required to set the priority of {} to 5{KEPT}", one(ta)),
+                format!("Authentication is required to change the disk priority of {both}{KEPT}"),
+                format!("Authentication is required to send SIGKILL to {both}"),
+                "Authentication is required to stop the system service foo.service".to_owned(),
+                "Authentication is required to send SIGHUP to every process of the system service foo.service".to_owned(),
+                format!("Authentication is required to change the CPU or disk weight of the system service foo.service{KEPT}"),
+            ]
+        );
+
+        // Both are gone: nothing to ask a password for.
+        let out = proxy.signal(&[ta, tb], libc::SIGKILL).await.unwrap();
+        assert!(out.iter().all(|o| status(&o.1) != Status::Ok), "{out:?}");
+        assert_eq!(rig.said.lock().unwrap().len(), 6);
     });
 }
 

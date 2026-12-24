@@ -22,6 +22,7 @@ fn note(id: u32, time: i64) -> Notification {
         progress: None,
         expires: None,
         live: true,
+        ..Default::default()
     }
 }
 
@@ -49,10 +50,11 @@ fn ages() {
 #[test]
 fn body_is_cut_at_four_lines() {
     let long = "x".repeat(200);
-    let cut = clip_body(&long);
+    let cut = clip_body(&long, 47, 0);
     assert_eq!(cut.lines().count(), 4);
     assert!(cut.ends_with('…'));
-    assert_eq!(clip_body("short\ntwo"), "short\ntwo");
+    assert!(cut.lines().all(|l| l.chars().count() <= 47));
+    assert_eq!(clip_body("short\ntwo", 47, 0), "short\ntwo");
 }
 
 #[test]
@@ -67,9 +69,10 @@ fn urgent_first_then_newest() {
         list: vec![crit, perm, note(3, 50), note(4, 40), gone],
         ..Default::default()
     };
-    let ids: Vec<u32> = wanted(&s, false).iter().map(|n| n.id).collect();
+    let ids: Vec<u32> = wanted(&s, None).iter().map(|n| n.id).collect();
     assert_eq!(ids, vec![1, 2, 3, 4]);
-    assert!(wanted(&s, true).is_empty());
+    let ids: Vec<u32> = wanted(&s, Some(4)).iter().map(|n| n.id).collect();
+    assert_eq!(ids, vec![4, 1, 2, 3], "the one being answered stays in sight");
 }
 
 #[test]
@@ -95,18 +98,97 @@ fn three_at_most_and_close_frames_keep_the_tail() {
     assert!(p.entries.iter().any(|e| e.n.id == 4));
 }
 
+fn message(id: u32, time: i64) -> Notification {
+    Notification {
+        reply: Some(notifications::ReplyLine::default()),
+        ..note(id, time)
+    }
+}
+
+fn shown(p: &Notify) -> Vec<u32> {
+    p.entries.iter().filter(|e| e.shown).map(|e| e.n.id).collect()
+}
+
 #[test]
-fn do_not_disturb_holds_them_back() {
-    let ctx = Ctx::new(Default::default());
+fn the_reply_line_holds_the_keyboard_only_while_it_is_open() {
+    let mut ctx = Ctx::new(Default::default());
     let mut p = Notify::default();
-    let s = notifications::State {
-        list: vec![note(1, 1)],
-        silent: true,
-        ..Default::default()
+    let list = vec![message(1, 1), message(2, 2), note(3, 3)];
+    let _ = p.update(Message::Notes(notes(list.clone())), &ctx);
+    let keyboard = |p: &Notify, ctx: &Ctx| match &p.surfaces(ctx)[0].kind {
+        crate::core::surfaces::Kind::Layer(l) => l.keyboard,
+        _ => panic!("not a layer"),
     };
-    let _ = p.update(Message::Notes(Arc::new(s)), &ctx);
-    assert!(p.entries.is_empty());
-    assert!(p.surfaces(&ctx).is_empty());
+    assert_eq!(keyboard(&p, &ctx), KeyboardInteractivity::None);
+    let _ = p.shortcut("notificationReply", true, &ctx);
+    assert_eq!(p.answering(), Some(2), "the newest that takes one");
+    assert_eq!(keyboard(&p, &ctx), KeyboardInteractivity::Exclusive);
+    // three newer ones come: the one being answered stays, on top
+    let _ = p.update(Message::ReplyText("on my way".into()), &ctx);
+    let mut more = list.clone();
+    more.extend([note(4, 4), note(5, 5), note(6, 6)]);
+    let _ = p.update(Message::Notes(notes(more)), &ctx);
+    assert_eq!(shown(&p), vec![2, 6, 5]);
+    assert_eq!(p.reply.as_ref().unwrap().text, "on my way");
+    let _ = p.update(Message::ReplyBack, &ctx);
+    assert_eq!(
+        (p.answering(), keyboard(&p, &ctx)),
+        (None, KeyboardInteractivity::None)
+    );
+    // the pointer chooses
+    let _ = p.update(Message::Notes(notes(list.clone())), &ctx);
+    let _ = p.update(Message::Hover(1, true), &ctx);
+    let _ = p.shortcut("notificationReply", true, &ctx);
+    assert_eq!(p.answering(), Some(1));
+    // the app closes it while you type: the line keeps the keyboard and the text until Escape
+    let _ = p.update(Message::ReplyText("half a sent".into()), &ctx);
+    let _ = p.update(Message::Notes(notes(vec![note(3, 3)])), &ctx);
+    assert_eq!((p.answering(), shown(&p)), (Some(1), vec![1, 3]));
+    assert_eq!(keyboard(&p, &ctx), KeyboardInteractivity::Exclusive);
+    let _ = p.update(Message::ReplySend, &ctx);
+    assert_eq!(p.reply.as_ref().unwrap().text, "half a sent");
+    let _ = p.update(Message::ReplyBack, &ctx);
+    assert_eq!((p.answering(), shown(&p)), (None, vec![3]));
+    // one that was sent closes by itself
+    let _ = p.update(Message::Notes(notes(list.clone())), &ctx);
+    let _ = p.update(Message::Reply(1), &ctx);
+    let sent = notifications::State {
+        replied: (1, 1),
+        ..(*notes(vec![note(3, 3)])).clone()
+    };
+    let _ = p.update(Message::Notes(Arc::new(sent)), &ctx);
+    assert_eq!((p.answering(), shown(&p)), (None, vec![3]));
+    // under the lock there is no line, and an open one closes
+    let _ = p.update(Message::Notes(notes(list)), &ctx);
+    let _ = p.update(Message::Reply(1), &ctx);
+    ctx.locking = true;
+    assert_eq!(keyboard(&p, &ctx), KeyboardInteractivity::None);
+    let _ = p.event(&Event::Config, &ctx);
+    assert_eq!(p.answering(), None);
+    let _ = p.update(Message::Reply(1), &ctx);
+    let _ = p.shortcut("notificationReply", true, &ctx);
+    assert_eq!(p.answering(), None);
+}
+
+#[test]
+fn a_corner_is_a_corner() {
+    for (name, anchor) in [
+        ("top-right", Anchor::Top | Anchor::Right),
+        ("top-left", Anchor::Top | Anchor::Left),
+        ("bottom-right", Anchor::Bottom | Anchor::Right),
+        ("bottom-left", Anchor::Bottom | Anchor::Left),
+        ("nonsense", Anchor::Top | Anchor::Right),
+    ] {
+        assert_eq!(place(name, 40).0, anchor, "{name}");
+    }
+    assert_eq!(place("bottom-left", 40).1.top, 0);
+}
+
+#[test]
+fn a_reminders_buttons_keep_their_inks() {
+    assert_eq!(reminder_ink("remind: dentist", "snooze"), Some(Ink::Gold));
+    assert_eq!(reminder_ink("remind: dentist", "other"), None);
+    assert_eq!(reminder_ink("discord", "snooze"), None);
 }
 
 #[test]

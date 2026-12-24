@@ -25,6 +25,10 @@ pub struct IpcServer {
     pub activity: super::activity::Activity,
     /// Shortcuts clients registered (`shortcuts register`), and which of them are down.
     pub shortcuts: crate::input::shortcuts::Shortcuts,
+    /// The `chord` request that is reading the keyboard.
+    pub chord: Option<crate::input::chord::Waiting>,
+    /// How many there were.
+    pub chord_serial: u64,
 }
 
 #[derive(Default, PartialEq)]
@@ -108,6 +112,8 @@ impl IpcServer {
             last: Snapshot::default(),
             activity: Default::default(),
             shortcuts: Default::default(),
+            chord: None,
+            chord_serial: 0,
         });
         Ok(())
     }
@@ -288,6 +294,7 @@ impl State {
         }
         for id in ids {
             self.remote_connection_closed(id);
+            self.chord_connection_closed(id);
         }
     }
 
@@ -465,6 +472,11 @@ impl State {
                 }))
             }
             Request::Binds => Reply::ok(Payload::Binds(self.ipc_binds())),
+            Request::BindLayers { without } => match self.ipc_bind_layers(without.as_deref()) {
+                Ok(layers) => Reply::ok(Payload::BindLayers(layers)),
+                Err(e) => Reply::error(e),
+            },
+            Request::Chord => return self.chord_start(id),
             Request::Config => match serde_json::to_value(&self.hecate.config) {
                 Ok(v) => Reply::ok(Payload::Value(v)),
                 Err(e) => Reply::error(e.to_string()),
@@ -500,7 +512,11 @@ impl State {
                 Reply::unit()
             }
             Request::Clients => Reply::ok(Payload::Clients(self.ipc_clients())),
-            Request::Protocols => Reply::ok(Payload::Strings(crate::state::advertised_globals())),
+            Request::Protocols => {
+                let mut globals = crate::state::advertised_globals();
+                globals.extend(self.backend.hardware_globals().map(String::from));
+                Reply::ok(Payload::Strings(globals))
+            }
             Request::Gaming => Reply::ok(Payload::Gaming(self.ipc_gaming())),
             Request::Frames { output } => {
                 let stats: Vec<_> = self
@@ -613,11 +629,12 @@ impl State {
                 keyboard_layouts: self.ipc_keyboard_layouts(),
             },
             Event::LockChanged {
-                locked: self.hecate.wm.is_locked(),
+                locked: self.hecate.lock_confirmed(),
             },
             Event::CaptureSessionsChanged {
                 sessions: self.capture_sessions(),
             },
+            self.chord_event(),
         ];
         for e in events {
             self.ipc_send(id, &e);
@@ -626,6 +643,7 @@ impl State {
 
     /// Diff the state against the last snapshot and notify event streams. Called each loop.
     pub fn ipc_refresh(&mut self) {
+        self.chord_check();
         let has_streams = self
             .hecate
             .ipc
@@ -646,7 +664,7 @@ impl State {
             focused_window: self.focused_window().map(|w| crate::wm::WindowExt::wid(&w)),
             focused_output: self.hecate.wm.focused_output.as_ref().map(|o| o.name()),
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
-            locked: self.hecate.wm.is_locked(),
+            locked: self.hecate.lock_confirmed(),
             captures: serde_json::to_string(&captures).unwrap_or_default(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();

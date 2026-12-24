@@ -79,7 +79,7 @@ impl Args<'_> {
 
 fn thumbgen(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let a = Args { args };
-    let dirs = a
+    let dir = a
         .value(&["-d", "--img_dirs"])?
         .ok_or("Missing option '-d' / '--img_dirs'")?;
     let size = a.value(&["-s", "--size"])?.unwrap_or_else(|| "normal".into());
@@ -93,39 +93,38 @@ fn thumbgen(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let root = thumbs::cache_root();
     let w = |e: std::io::Error| e.to_string();
 
-    for dir in dirs.split_whitespace().map(PathBuf::from) {
-        if !dir.is_dir() {
-            return Err(format!(
-                "{} doesn't exist or isn't a valid directory!",
-                dir.display()
-            ));
-        }
-        let mut files = thumbs::list_files(&dir, recursive).map_err(w)?;
-        writeln!(
-            out,
-            "Found {} files in the directory: {}",
-            files.len(),
+    // one path: a folder's name may have spaces
+    let dir = PathBuf::from(dir);
+    if !dir.is_dir() {
+        return Err(format!(
+            "{} doesn't exist or isn't a valid directory!",
             dir.display()
-        )
-        .map_err(w)?;
-        if only_images {
-            files = thumbs::only_images(files);
-            writeln!(out, "Found {} images", files.len()).map_err(w)?;
+        ));
+    }
+    let mut files = thumbs::list_files(&dir, recursive).map_err(w)?;
+    writeln!(
+        out,
+        "Found {} files in the directory: {}",
+        files.len(),
+        dir.display()
+    )
+    .map_err(w)?;
+    if only_images {
+        files = thumbs::only_images(files);
+        writeln!(out, "Found {} images", files.len()).map_err(w)?;
+    }
+    let mut write_err = None;
+    thumbs::thumbnail_files(&root, size, &files, workers, |done, total, file| {
+        if machine {
+            write_err = write_err
+                .take()
+                .or(writeln!(out, "PROGRESS {done}/{total} FILE {}", file.display())
+                    .and_then(|_| out.flush())
+                    .err());
         }
-        let mut write_err = None;
-        thumbs::thumbnail_files(&root, size, &files, workers, |done, total, file| {
-            if machine {
-                write_err =
-                    write_err
-                        .take()
-                        .or(writeln!(out, "PROGRESS {done}/{total} FILE {}", file.display())
-                            .and_then(|_| out.flush())
-                            .err());
-            }
-        });
-        if let Some(e) = write_err {
-            return Err(e.to_string());
-        }
+    });
+    if let Some(e) = write_err {
+        return Err(e.to_string());
     }
     writeln!(out, "Thumbnail Generation Completed!").map_err(w)
 }
@@ -289,6 +288,19 @@ mod tests {
         let (code, _, err) = run_tool("regions", &["--image", "/nonexistent.png"], b"");
         assert_eq!(code, 1);
         assert!(err.contains("Could not load image"));
+    }
+
+    #[test]
+    fn thumbgen_takes_a_folder_with_a_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("my walls");
+        std::fs::create_dir(&dir).unwrap();
+        let (code, out, err) = run_tool("thumbgen", &["-d", dir.to_str().unwrap()], b"");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(
+            out.contains(&format!("Found 0 files in the directory: {}", dir.display())),
+            "{out}"
+        );
     }
 
     #[test]

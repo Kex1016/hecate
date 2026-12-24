@@ -7,6 +7,11 @@
 //! the four cell sizes are averaged from that, and each step draws one nearest-neighbour image.
 //! Under reduced motion it cuts.
 //!
+//! A part that is coming in can be focused from its first frame, and a text field in it types
+//! from then on: a password or a search is not lost because the panel was still cells. Nothing
+//! else in it answers until it is sharp (no click, no Enter on a button nobody can read yet), and
+//! a part on its way out takes nothing.
+//!
 //! ```ignore
 //! Pixelate::new(toast, self.toast_open)
 //!     .index(i)
@@ -19,7 +24,8 @@ use std::time::Duration;
 use iced::advanced::image::{self, Renderer as _};
 use iced::advanced::layout;
 use iced::advanced::renderer::{self, Headless as _, Renderer as _};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::operation::{Focusable, TextInput};
+use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell};
 use iced::time::Instant;
 use iced::{Color, Element, Event, Length, Pixels, Rectangle, Size, Vector, mouse, window};
@@ -252,7 +258,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_ref::<State>();
-        if self.current(state) == Phase::Sharp {
+        if self.shown || self.current(state) == Phase::Sharp {
             self.content
                 .as_widget_mut()
                 .operate(&mut tree.children[0], layout, renderer, operation);
@@ -270,6 +276,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        crate::held::watch(event);
         let stagger = self.stagger();
         if self.frozen.is_none() {
             let state = tree.state.downcast_mut::<State>();
@@ -323,19 +330,38 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
             }
         }
         let state = tree.state.downcast_ref::<State>();
-        if self.current(state) != Phase::Sharp {
-            return;
+        let sharp = self.current(state) == Phase::Sharp;
+        if !sharp {
+            // the redraw is what asks the runtime for the input method
+            let typing = matches!(
+                event,
+                Event::Keyboard(_) | Event::InputMethod(_) | Event::Window(window::Event::RedrawRequested(_))
+            );
+            if !(self.shown && typing) {
+                return;
+            }
+            let mut field = FocusedField::default();
+            self.content
+                .as_widget_mut()
+                .operate(&mut tree.children[0], layout, renderer, &mut field);
+            if !field.focused {
+                return;
+            }
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
-            cursor,
+            if sharp { cursor } else { mouse::Cursor::Unavailable },
             renderer,
             clipboard,
             shell,
             viewport,
         );
+        if !sharp && shell.is_event_captured() {
+            // what was typed shows from the next step on
+            *state.capture.borrow_mut() = None;
+        }
     }
 
     fn mouse_interaction(
@@ -420,6 +446,28 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
     }
 }
 
+/// Whether the focus is on a text field: a field offers itself as a text input first, then as
+/// focusable, with the same bounds.
+#[derive(Default)]
+struct FocusedField {
+    field: Option<Rectangle>,
+    focused: bool,
+}
+
+impl Operation for FocusedField {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text_input(&mut self, _: Option<&widget::Id>, bounds: Rectangle, _: &mut dyn TextInput) {
+        self.field = Some(bounds);
+    }
+
+    fn focusable(&mut self, _: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        self.focused |= state.is_focused() && self.field == Some(bounds);
+    }
+}
+
 /// Draws `content` into an offscreen tiny-skia renderer and reads it back.
 fn capture<M>(
     content: &Element<'_, M>,
@@ -456,6 +504,67 @@ impl<'a, M: Clone + 'a> From<Pixelate<'a, M>> for Element<'a, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::InkButton;
+    use crate::input::TextInput;
+    use crate::testing::{Ui, named, redraw, typed};
+    use iced::keyboard::key::Named;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Input(String),
+        Pressed,
+    }
+
+    fn panel<'a>(shown: bool) -> Pixelate<'a, Msg> {
+        let field = TextInput::new("").id("field").on_input(Msg::Input);
+        let button = InkButton::new("allow").id("button").on_press(Msg::Pressed);
+        Pixelate::new(iced::widget::column![field, button], shown)
+    }
+
+    /// A field took no focus and no keys for the 500ms its panel came in.
+    #[test]
+    fn a_field_types_while_its_panel_comes_in() {
+        let mut ui = Ui::new(panel(true));
+        ui.send(&[redraw()]);
+        ui.send(&[redraw()]);
+        assert!(matches!(
+            ui.tree.state.downcast_ref::<State>().phase(Duration::ZERO),
+            Phase::Cells(_)
+        ));
+        ui.focus("field");
+        assert_eq!(ui.send(&[typed('a')]), [Msg::Input("a".into())]);
+        // and the input method opens with it
+        ui.send(&[redraw()]);
+        assert!(ui.ime.is_some());
+    }
+
+    /// Enter on a button nobody can read yet does nothing; once it is sharp it presses.
+    #[test]
+    fn a_button_waits_until_it_is_sharp() {
+        let mut ui = Ui::new(panel(true));
+        ui.send(&[redraw()]);
+        ui.send(&[redraw()]);
+        ui.focus("button");
+        assert_eq!(ui.send(&[named(Named::Enter)]), []);
+        let mut ui = Ui::new(panel(true).reduced_motion(true));
+        ui.send(&[redraw()]);
+        ui.focus("button");
+        assert_eq!(ui.send(&[named(Named::Enter)]), [Msg::Pressed]);
+    }
+
+    #[test]
+    fn a_part_on_its_way_out_takes_nothing() {
+        let mut ui = Ui::new(panel(true).reduced_motion(true));
+        ui.send(&[redraw()]);
+        ui.focus("field");
+        ui.view(panel(false));
+        ui.send(&[redraw()]);
+        ui.send(&[redraw()]);
+        assert_eq!(ui.send(&[typed('a')]), []);
+        ui.operate(iced::advanced::widget::operation::focusable::unfocus());
+        ui.focus("field");
+        assert_eq!(ui.send(&[typed('a')]), []);
+    }
 
     #[test]
     fn opening_steps_down_to_sharp() {

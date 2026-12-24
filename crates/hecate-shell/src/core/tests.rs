@@ -9,7 +9,7 @@ use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::window;
 
 use super::panel::{Ctx, Erased, Event, Panel};
-use super::{LockPhase, Message, hears_keys, key_subscriptions, locking_now, services_may_start};
+use super::{KeyWindows, LockPhase, Message, hears_keys, key_subscriptions, locking_now, services_may_start};
 use crate::config::Config;
 use crate::panels::{claude, devices, launcher, lock, polkit, reliquary, updater};
 use crate::services::polkit::{Prompt, Request, State, User};
@@ -149,13 +149,25 @@ fn windows_for(panels: &[Box<dyn Erased>]) -> Vec<Vec<window::Id>> {
     panels.iter().map(|_| vec![window::Id::unique()]).collect()
 }
 
+/// `windows` as the core shares them with the keyboard listeners.
+fn shared(windows: &[Vec<window::Id>]) -> Vec<KeyWindows> {
+    windows
+        .iter()
+        .map(|w| {
+            let shared = KeyWindows::default();
+            shared.set(w.clone());
+            shared
+        })
+        .collect()
+}
+
 #[test]
 fn unlocked_the_open_panels_hear_their_keys() {
     let ctx = Ctx::new(Arc::new(Config::default()));
     let panels = open_panels(&ctx);
     let enabled = vec![true; panels.len()];
     let windows = windows_for(&panels);
-    let subs = || key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows);
+    let subs = || key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &shared(&windows));
     let reached_by = |name: &str, panel: usize| {
         let (_, event) = keys().into_iter().find(|(n, _)| *n == name).unwrap();
         reached(subs(), windows[panel][0], &event)
@@ -175,7 +187,7 @@ fn a_key_reaches_only_the_panel_whose_window_it_was_typed_into() {
     let windows = windows_for(&panels);
     for (window, owned) in windows.iter().enumerate() {
         for (name, event) in keys() {
-            let subs = key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows);
+            let subs = key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &shared(&windows));
             let reached = reached(subs, owned[0], &event);
             assert!(
                 reached.iter().all(|&i| i == window),
@@ -185,7 +197,7 @@ fn a_key_reaches_only_the_panel_whose_window_it_was_typed_into() {
     }
     // A window nobody owns (closed meanwhile) gives its keys to nobody.
     for (name, event) in keys() {
-        let subs = key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows);
+        let subs = key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &shared(&windows));
         let reached = reached(subs, window::Id::unique(), &event);
         assert!(
             reached.is_empty(),
@@ -210,7 +222,7 @@ fn a_polkit_password_typed_before_its_field_has_focus_stays_in_polkit() {
     typed.push(press(Key::Named(key::Named::Enter), Modifiers::empty()));
     let reached_in = |panel: usize, event: &iced::Event| {
         let mut reached: Vec<usize> =
-            key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows)
+            key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &shared(&windows))
                 .into_iter()
                 .flat_map(|s| deliver_as(s, windows[panel][0], event, iced::event::Status::Ignored))
                 .filter_map(|m| match m {
@@ -239,6 +251,74 @@ fn a_polkit_password_typed_before_its_field_has_focus_stays_in_polkit() {
     );
 }
 
+/// R5 #17: a surface that opens (the lock on a second output) leaves the running listeners
+/// alone, so keys already on their way arrive, and its own keys are heard at once.
+#[test]
+fn a_window_opening_keeps_the_key_streams_running() {
+    let ctx = Ctx::new(Arc::new(Config::default()));
+    let panels = open_panels(&ctx);
+    let enabled = vec![true; panels.len()];
+    let (first, second) = (window::Id::unique(), window::Id::unique());
+    let windows = shared(&panels.iter().map(|_| vec![first]).collect::<Vec<_>>());
+    let recipes = || {
+        key_subscriptions(&panels, &enabled, &ctx, LockPhase::Idle, None, &windows)
+            .into_iter()
+            .flat_map(sub::into_recipes)
+            .collect::<Vec<_>>()
+    };
+    let hashes = || {
+        recipes()
+            .iter()
+            .map(|r| {
+                let mut hasher = sub::Hasher::default();
+                r.hash(&mut hasher);
+                std::hash::Hasher::finish(&hasher)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = hashes();
+    assert!(!before.is_empty());
+
+    let (_, event) = keys().remove(1);
+    let (typed, mut heard): (Vec<_>, Vec<_>) = recipes()
+        .into_iter()
+        .map(|r| {
+            let (tx, rx) = futures::channel::mpsc::unbounded();
+            (tx, r.stream(rx.boxed()))
+        })
+        .unzip();
+    let mut heard_from = |window| {
+        for tx in &typed {
+            tx.unbounded_send(SubEvent::Interaction {
+                window,
+                event: event.clone(),
+                status: iced::event::Status::Captured,
+            })
+            .unwrap();
+        }
+        heard
+            .iter_mut()
+            .filter_map(|s| futures::FutureExt::now_or_never(s.next()))
+            .count()
+    };
+    let on_first = heard_from(first);
+    assert!(on_first > 0, "no panel hears Esc");
+    assert_eq!(heard_from(second), 0, "nobody owns the second window yet");
+
+    for w in &windows {
+        let mut ids = vec![first, second];
+        ids.sort_unstable();
+        w.set(ids);
+    }
+    assert_eq!(hashes(), before, "iced would restart the streams");
+    assert_eq!(heard_from(second), on_first);
+
+    for w in &windows {
+        w.set(vec![second]);
+    }
+    assert_eq!(heard_from(first), 0, "the first window is gone");
+}
+
 /// R4 #3 and #5: keys typed on the lock screen, or into any other window while locked, reach
 /// no other panel.
 #[test]
@@ -251,7 +331,7 @@ fn while_locked_no_panel_but_the_lock_hears_the_keyboard() {
     for phase in [LockPhase::Requested, LockPhase::Locked, LockPhase::Refused] {
         for owned in &windows {
             for (name, event) in keys() {
-                let subs = key_subscriptions(&panels, &enabled, &ctx, phase, owner, &windows);
+                let subs = key_subscriptions(&panels, &enabled, &ctx, phase, owner, &shared(&windows));
                 let reached = reached(subs, owned[0], &event);
                 assert!(
                     reached.iter().all(|&i| Some(i) == owner),
@@ -312,4 +392,42 @@ fn clipboard_and_drives_wait_for_the_lock_state() {
             "no hecate, nothing to wait for"
         );
     }
+}
+
+#[test]
+fn a_panel_list_never_runs_the_greeter() {
+    assert_eq!(super::panels::listed("bar, greeter ,,lock"), ["bar", "lock"]);
+}
+
+/// `iced::exit` in a locked shell unlocks the session: `exwlshellev` answers it with
+/// `unlock_and_destroy`. A shell that has to go exits the process instead, which leaves the
+/// session locked for the next one.
+#[test]
+fn nothing_here_calls_iced_exit() {
+    fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("core/tests.rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or_default();
+                    let call = ["iced::", "runtime::"]
+                        .iter()
+                        .any(|m| code.contains(&format!("{m}exit")))
+                        || (code.contains("use iced") && code.contains("exit"));
+                    if call {
+                        found.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert!(found.is_empty(), "{found:?} would unlock a locked session");
 }

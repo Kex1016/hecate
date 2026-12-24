@@ -48,6 +48,8 @@ let
     ../docs/keybinds.md
     # The shell's alt_tab test reads the binds it must keep working.
     ../nix/shell-binds.nix
+    # The globals test compares its tables with the registry.
+    ../docs/protocols.md
   ];
   # Files only the test targets read (`include_str!`), so clippy's `--all-targets` needs them
   # too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.

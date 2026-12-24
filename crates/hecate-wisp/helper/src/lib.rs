@@ -8,6 +8,7 @@
 //! idle for half a minute, the bus starting it again at the next call.
 
 pub mod client;
+mod message;
 pub mod names;
 pub mod polkit;
 pub mod service;

@@ -3,12 +3,17 @@
 //! A program can ask the moment before a key the person was going to press anyway (Enter in a
 //! chat app), so a dialog that answers on its first key answers for them. Every portal dialog
 //! holds an [`Arm`]: answering keys and buttons do nothing for [`DELAY`] after the dialog is
-//! shown, and a key that was pressed before then (or is repeating) never answers until it has
-//! been released. Keys that only move or cancel stay live.
+//! shown, and a key that was pressed before then (or is held) never answers until it has been
+//! released. Keys that only move or cancel stay live.
 
-use std::collections::HashSet;
+//!
+//! The toolkit can't be asked whether a press is a repeat: `exwlshellev` sends the repeats of a
+//! held key as fresh presses. A key that is down and hasn't been released is a repeat, whatever
+//! the event says ([`Held`]).
+
 use std::time::{Duration, Instant};
 
+pub use haiiro_iced::held::Held;
 use haiiro_iced::iced::keyboard::key::Physical;
 
 /// How long a new dialog ignores answers.
@@ -17,42 +22,36 @@ pub const DELAY: Duration = Duration::from_millis(500);
 #[derive(Debug, Default)]
 pub struct Arm {
     since: Option<Instant>,
-    /// Keys seen down before the dialog was armed, until they are released.
-    held: HashSet<Physical>,
+    held: Held,
 }
 
 impl Arm {
-    /// The dialog is shown now (a new question, or one released on unlock).
+    /// The dialog is shown now (a new question, or one released on unlock). A key that is down
+    /// stays known: one that answered the question before doesn't answer this one too.
     pub fn start(&mut self) {
         self.since = Some(Instant::now());
-        self.held.clear();
     }
 
-    /// The delay has passed: buttons may answer.
+    /// The delay has passed.
     pub fn ready(&self) -> bool {
         self.since.is_some_and(|t| t.elapsed() >= DELAY)
     }
 
-    /// A key went down: may it answer?
+    /// May a button's press answer? A focused button also takes Enter and Space, so not while
+    /// one of them is held.
+    pub fn may_click(&self) -> bool {
+        self.ready() && !self.held.presses_buttons()
+    }
+
+    /// A key went down: may it answer? Every press goes through here, also those that don't
+    /// answer, or a key held from before isn't known.
     pub fn press(&mut self, key: &Physical, repeat: bool) -> bool {
-        if !self.ready() {
-            self.held.insert(*key);
-            return false;
-        }
-        if self.held.contains(key) {
-            return false;
-        }
-        // a repeat of a key we never saw go down was down before the dialog got the keyboard
-        if repeat {
-            self.held.insert(*key);
-            return false;
-        }
-        true
+        self.held.press(key, repeat) && self.ready()
     }
 
     /// A key went up.
     pub fn release(&mut self, key: &Physical) {
-        self.held.remove(key);
+        self.held.release(key);
     }
 
     /// Tests: pretend the dialog has been up for a while.
@@ -67,21 +66,40 @@ mod tests {
     use super::*;
     use haiiro_iced::iced::keyboard::key::Code;
 
+    const ENTER: Physical = Physical::Code(Code::Enter);
+
     #[test]
     fn waits_then_answers() {
-        let enter = Physical::Code(Code::Enter);
         let mut a = Arm::default();
         assert!(!a.ready(), "not shown yet");
         a.start();
-        assert!(!a.press(&enter, false), "at once");
+        assert!(!a.press(&ENTER, false), "at once");
         a.backdate();
-        assert!(!a.press(&enter, true), "still the key held from before");
-        a.release(&enter);
-        assert!(a.press(&enter, false), "a new press after the delay");
+        assert!(!a.press(&ENTER, true), "still the key held from before");
+        a.release(&ENTER);
+        assert!(a.press(&ENTER, false), "a new press after the delay");
         assert!(a.ready());
         let y = Physical::Code(Code::KeyY);
         assert!(!a.press(&y, true), "a repeat nobody saw go down");
         a.release(&y);
         assert!(a.press(&y, false));
+    }
+
+    /// The toolkit's own repeats say `repeat: false`.
+    #[test]
+    fn a_held_key_answers_one_question_only() {
+        let mut a = Arm::default();
+        a.start();
+        a.backdate();
+        assert!(a.press(&ENTER, false), "the first question");
+        // The next question comes up in the same window, with Enter still down.
+        a.start();
+        assert!(!a.press(&ENTER, false));
+        a.backdate();
+        assert!(!a.press(&ENTER, false), "past the delay, still the same press");
+        assert!(!a.may_click(), "nor through a focused button");
+        a.release(&ENTER);
+        assert!(a.may_click());
+        assert!(a.press(&ENTER, false));
     }
 }

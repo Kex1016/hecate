@@ -1,7 +1,8 @@
 //! PAM for the lock, in a helper process.
 //!
 //! The shell runs `hecate-shell pam-helper <service> <user> [<confdir>]` (itself) for each
-//! conversation and talks to it over its stdin and stdout ([`Frame`]). The helper calls
+//! conversation and talks to it over its stdin and stdout, which the helper moves to fds of
+//! its own before any PAM module runs ([`Pipe::take_stdio`]). The helper calls
 //! `pam_authenticate` and relays the conversation; the shell answers prompts with what was
 //! typed. Why a process and not a thread:
 //! - a conversation can be ended at once by killing it (the fingerprint conversation blocks in
@@ -16,7 +17,9 @@
 //! shell) and has no `pam_start_confdir`, which the fingerprint service needs off NixOS.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::fs::File;
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -294,27 +297,56 @@ const PAM_REFRESH_CRED: c_int = 0x0010;
 
 /// The helper's pipe to the shell.
 struct Pipe {
-    input: std::io::Stdin,
-    output: std::io::Stdout,
+    input: File,
+    output: File,
 }
 
 impl Pipe {
+    /// Move the pipe off fds 0 and 1. A PAM module that prints to stdout would write into the
+    /// frames, and one that reads stdin would take the password: they get stderr and
+    /// `/dev/null` instead, and nothing a module runs inherits the pipe.
+    fn take_stdio() -> std::io::Result<Pipe> {
+        fn private(fd: RawFd) -> std::io::Result<File> {
+            // SAFETY: fcntl on an fd number; the new fd is ours alone.
+            let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+            if new < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: just made, owned by nothing else.
+            Ok(File::from(unsafe { OwnedFd::from_raw_fd(new) }))
+        }
+        fn point(fd: RawFd, at: RawFd) -> std::io::Result<()> {
+            // SAFETY: dup2 on fd numbers.
+            if unsafe { libc::dup2(at, fd) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        let pipe = Pipe {
+            input: private(0)?,
+            output: private(1)?,
+        };
+        let null = File::options().read(true).write(true).open("/dev/null")?;
+        point(0, null.as_raw_fd())?;
+        // Without a stderr, nowhere: never back into the pipe.
+        point(1, 2).or_else(|_| point(1, null.as_raw_fd()))?;
+        Ok(pipe)
+    }
+
     fn send(&mut self, tag: Tag, payload: &[u8]) -> bool {
-        let mut out = self.output.lock();
-        out.write_all(&encode(tag, payload)).is_ok() && out.flush().is_ok()
+        self.output.write_all(&encode(tag, payload)).is_ok()
     }
 
     /// The shell's answer: `Some` bytes, or `None` for no answer or a broken pipe.
     fn answer(&mut self) -> Option<Vec<u8>> {
         let mut head = [0u8; 5];
-        let mut input = self.input.lock();
-        input.read_exact(&mut head).ok()?;
+        self.input.read_exact(&mut head).ok()?;
         let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
         if len > MAX_FRAME {
             return None;
         }
         let mut payload = vec![0u8; len];
-        input.read_exact(&mut payload).ok()?;
+        self.input.read_exact(&mut payload).ok()?;
         match Tag::from(head[0]) {
             Some(Tag::Answer) => Some(payload),
             _ => None,
@@ -430,9 +462,12 @@ pub fn helper_main(args: &[&str]) -> std::process::ExitCode {
         Some(Err(_)) => return ExitCode::from(2),
         None => None,
     };
-    let mut pipe = Pipe {
-        input: std::io::stdin(),
-        output: std::io::stdout(),
+    let mut pipe = match Pipe::take_stdio() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{HELPER_ARG}: {e}");
+            return ExitCode::from(2);
+        }
     };
     let conv = PamConv {
         conv: Some(conversation),
@@ -511,6 +546,50 @@ mod tests {
         let mut huge = vec![b'P'];
         huge.extend(u32::MAX.to_le_bytes());
         assert_eq!(read_frame(&mut &huge[..]).await, None, "too long");
+    }
+
+    /// A module that prints, or reads stdin, stays out of the frames.
+    #[test]
+    fn a_module_that_prints_does_not_reach_the_frames() {
+        let (to_child_r, mut to_child_w) = std::io::pipe().unwrap();
+        let (mut from_child_r, from_child_w) = std::io::pipe().unwrap();
+        // The takeover changes this process's fds 0 and 1, so it runs in a fork.
+        // SAFETY: the child touches only its own fds and leaves with _exit.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            // SAFETY: as above.
+            unsafe {
+                libc::dup2(to_child_r.as_raw_fd(), 0);
+                libc::dup2(from_child_w.as_raw_fd(), 1);
+                libc::close(to_child_w.as_raw_fd());
+                libc::close(from_child_w.as_raw_fd());
+                let Ok(mut p) = Pipe::take_stdio() else {
+                    libc::_exit(3)
+                };
+                let noise = b"pam_noise: hello\n";
+                libc::write(1, noise.as_ptr().cast(), noise.len());
+                let mut stolen = [0u8; 16];
+                if libc::read(0, stolen.as_mut_ptr().cast(), stolen.len()) != 0 {
+                    libc::_exit(4);
+                }
+                let ok = p.send(Tag::Secret, b"Password: ")
+                    && p.answer().as_deref() == Some(&b"hunter2"[..])
+                    && p.send(Tag::Success, &[]);
+                libc::_exit(if ok { 0 } else { 5 });
+            }
+        }
+        drop((to_child_r, from_child_w));
+        to_child_w.write_all(&encode(Tag::Answer, b"hunter2")).unwrap();
+        let mut got = Vec::new();
+        from_child_r.read_to_end(&mut got).unwrap();
+        let mut status = 0;
+        // SAFETY: our own child.
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert_eq!(status, 0, "the child's exit status");
+        let mut want = encode(Tag::Secret, b"Password: ");
+        want.extend(encode(Tag::Success, &[]));
+        assert_eq!(got, want);
     }
 
     #[test]

@@ -12,17 +12,33 @@
 //! rail, Tab swaps home and settings, typing anywhere searches.
 
 pub(crate) mod about;
+pub mod accessibility;
 mod bluetooth;
 pub(crate) mod calendars;
+pub mod defaults;
 mod gamepad;
 mod hecate;
 mod home;
 mod items;
+pub mod keybinds;
+// `keyboard` in this module is iced's
+#[path = "keyboard.rs"]
+pub mod keyboard_page;
 pub mod model;
 pub mod network;
+pub mod notifications;
 pub(crate) mod orrery;
+pub mod pointer;
+pub mod power;
+pub mod privacy;
+pub mod region;
 mod search;
 mod shortcuts;
+pub mod slot;
+pub mod sound;
+pub(crate) mod source;
+pub mod startup;
+pub mod user;
 mod view;
 
 #[cfg(test)]
@@ -38,6 +54,7 @@ use iced::{Element, Subscription, Task, event};
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -48,13 +65,17 @@ use crate::panels::pad as pp;
 use items::{Control, Field, Op, Setting};
 use model::{Act, Body, Page};
 use network::{LeyMsg, LeyPage, Outcome};
+use slot::{Keyed, SlotId, SlotMsg, Slots, Use};
 
 pub use items::fmt_num;
 
 /// The one text field of the page being edited, and the grep prompt.
 pub const EDIT_ID: &str = "settings-edit";
 pub const GREP_ID: &str = "settings-grep";
+/// No widget has this id, so focusing it takes the focus from whatever has it.
+const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
+pub const RAIL_SCROLL: &str = "settings-rail";
 
 /// Where the keys go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,6 +110,9 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(Key, keyboard::Modifiers, bool),
+    /// A key went down: a [`Message::Key`], unless it is a held D.
+    KeyDown(Key, keyboard::Modifiers, bool, keyboard::key::Physical, bool),
+    KeyUp(keyboard::key::Physical),
     Close,
     Closed,
     Go(bool),
@@ -132,6 +156,8 @@ pub enum Message {
     Ley(LeyMsg),
     /// Settings › displays (Orrery).
     Orrery(orrery::Msg),
+    /// A page that lives in its own module.
+    Slot(SlotMsg),
     Nothing,
 }
 
@@ -166,6 +192,8 @@ pub struct Settings {
     pub klass: String,
     outputs: Vec<String>,
     pub is_hecate: bool,
+    /// The slot that was on screen when last looked (see [`Settings::slot_follow`]).
+    slot_up: Option<SlotId>,
     started: bool,
     scroll: (f32, f32),
     pub home_data: home::Data,
@@ -175,8 +203,14 @@ pub struct Settings {
     pub clients: shortcuts::Clients,
     /// Ley: Settings › network and bluetooth.
     pub ley: network::Ley,
+    /// The keys that are down, for D twice.
+    held: Held,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
+    /// The pages that live in their own modules.
+    pub slots: Slots,
+    /// Work a slot asked for where there was no task to add it to.
+    pending: Vec<Task<Message>>,
 }
 
 impl Default for Settings {
@@ -215,13 +249,17 @@ impl Settings {
             klass: "nix tinkerer".into(),
             outputs: Vec::new(),
             is_hecate: false,
+            slot_up: None,
             started: false,
             scroll: (0.0, 600.0),
             home_data: home::Data::default(),
             pads: gamepad::Pads::default(),
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
+            held: Held::default(),
             orrery: orrery::Orrery::default(),
+            slots: Slots::default(),
+            pending: Vec::new(),
         }
     }
 
@@ -330,6 +368,10 @@ impl Settings {
     }
 
     pub fn current_page(&self) -> &'static Page {
+        #[cfg(test)]
+        if self.page == tests::PROBE.id {
+            return &tests::PROBE;
+        }
         let pages = self.pages();
         pages
             .iter()
@@ -344,6 +386,11 @@ impl Settings {
 
     /// The rail's quiet text after a page: how many settings it has, or what is worth knowing.
     pub fn meta(&self, page: &Page) -> String {
+        if let Body::Slot(id) = page.body
+            && let Some(meta) = self.slots.meta(id, self)
+        {
+            return meta;
+        }
         match page.id {
             "calendars" => {
                 let mut kinds: Vec<&str> = Vec::new();
@@ -495,9 +542,15 @@ impl Settings {
         } else {
             Task::none()
         };
+        let slot = if self.home {
+            Task::none()
+        } else {
+            self.slot_came_up(ctx)
+        };
         Task::batch([
             start,
             home,
+            slot,
             self.fetch_hecate(),
             self.fetch_info(),
             shortcuts::fetch(),
@@ -506,15 +559,25 @@ impl Settings {
     }
 
     fn open_page(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
-        let t = self.set_open(true, ctx);
+        let was_open = self.open;
         self.home = false;
         // Settings › network is its first page
         let id = if id == "network" { LeyPage::Wifi.id() } else { id };
         if model::page_by_id(id).is_some() {
             self.page = id.to_owned();
         }
-        // Ley's pages take the keys straight away: what was asked for is on them
-        self.zone = if self.ley_page().is_some() {
+        // opening brings a slot's page up itself
+        let t = self.set_open(true, ctx);
+        let t = if was_open {
+            Task::batch([t, self.slot_came_up(ctx)])
+        } else {
+            t
+        };
+        let t = Task::batch([t, self.follow_rail()]);
+        self.query.clear();
+        // Ley's pages and the keybinds, which the cheat sheet leads to, take the keys straight
+        // away: what was asked for is on them
+        self.zone = if self.ley_page().is_some() || self.slot_page() == Some(SlotId::Keybinds) {
             Zone::Page
         } else {
             Zone::Rail
@@ -527,6 +590,30 @@ impl Settings {
         match self.current_page().body {
             Body::Ley(p) => Some(p),
             _ => None,
+        }
+    }
+
+    /// The slot of the page being shown, if it is one.
+    pub fn slot_page(&self) -> Option<SlotId> {
+        match self.current_page().body {
+            Body::Slot(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The slot on screen: open, on the settings side, not searching.
+    fn slot_shown_now(&self) -> Option<SlotId> {
+        if self.open && !self.home && self.zone != Zone::Search {
+            self.slot_page()
+        } else {
+            None
+        }
+    }
+
+    fn slot_came_up(&mut self, ctx: &Ctx) -> Task<Message> {
+        match self.slot_page() {
+            Some(id) => self.slot_shown(id, ctx).map(Message::Slot),
+            None => Task::none(),
         }
     }
 
@@ -558,6 +645,17 @@ impl Settings {
         pp::set_typing("settings", self.open && self.ley.typing.is_some());
         let shown = self.ley_shown();
         self.ley.shown(shown);
+        self.slot_follow(ctx);
+    }
+
+    /// Tells the slot that was on screen when it no longer is.
+    fn slot_follow(&mut self, ctx: &Ctx) {
+        let now = self.slot_shown_now();
+        if let Some(was) = std::mem::replace(&mut self.slot_up, now)
+            && Some(was) != now
+        {
+            self.slot_hidden(was, ctx);
+        }
     }
 
     fn ley(&mut self, msg: LeyMsg, ctx: &Ctx) -> Task<Message> {
@@ -627,7 +725,7 @@ impl Settings {
             self.home_data.refresh(&self.accounts);
             return self.fetch_weather(ctx);
         }
-        Task::none()
+        self.slot_came_up(ctx)
     }
 
     /// The home's weather, behind the widgets' switch (`bar.weather.enable` and a city), at
@@ -673,6 +771,7 @@ impl Settings {
             }
             _ => {}
         }
+        tasks.push(self.slot_came_up(ctx));
         Task::batch(tasks)
     }
 
@@ -681,11 +780,30 @@ impl Settings {
         let i = pages.iter().position(|p| p.id == self.page).unwrap_or(0) as i32;
         let next = (i + dir).clamp(0, pages.len() as i32 - 1) as usize;
         let id = pages[next].id;
-        self.select(id, ctx)
+        let select = self.select(id, ctx);
+        Task::batch([self.follow_rail(), select])
+    }
+
+    /// Scrolls the rail as far down its lines as the page is among them, which keeps it
+    /// in view.
+    fn follow_rail(&self) -> Task<Message> {
+        let current = self.current_page().id;
+        let lines = model::rail(self.is_hecate, current);
+        let at = lines
+            .iter()
+            .position(|l| matches!(l, model::Line::Page { id, .. } if *id == current))
+            .unwrap_or(0);
+        iced::widget::operation::snap_to(
+            iced::widget::Id::new(RAIL_SCROLL),
+            iced::widget::scrollable::RelativeOffset {
+                x: 0.,
+                y: at as f32 / (lines.len() - 1).max(1) as f32,
+            },
+        )
     }
 
     fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
-        if self.ley_page().is_some() {
+        if self.ley_page().is_some() || self.slot_page().is_some_and(|id| self.slots.draws(id)) {
             self.zone = Zone::Page;
             return Task::none();
         }
@@ -698,9 +816,21 @@ impl Settings {
     }
 
     fn back_to_rail(&mut self, ctx: &Ctx) -> Task<Message> {
+        let left = self.leave_field();
         self.finish_edit(ctx);
         self.zone = Zone::Rail;
-        Task::none()
+        left
+    }
+
+    /// Takes the keys back from the text field of the row the cursor is leaving: iced keeps a
+    /// field focused, and typing into it, until something else takes the focus.
+    fn leave_field(&self) -> Task<Message> {
+        match self.setting(&self.cursor) {
+            Some(s) if matches!(s.ctl, Control::Text { .. }) => {
+                iced::widget::operation::focus(iced::widget::Id::new(NO_FIELD))
+            }
+            _ => Task::none(),
+        }
     }
 
     fn start_search(&mut self, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -724,6 +854,7 @@ impl Settings {
         };
         self.query.clear();
         let mut tasks = vec![self.select(hit.page, ctx)];
+        tasks.push(self.follow_rail());
         self.zone = Zone::Page;
         let ids = self.walk_ids();
         let target = if hit.is_page {
@@ -738,7 +869,11 @@ impl Settings {
         };
         match target {
             Some(id) => tasks.push(self.focus_row(&id, ctx)),
-            None => self.zone = Zone::Rail,
+            // a page that draws itself has no rows and still takes the keys
+            None if !self.slot_page().is_some_and(|id| self.slots.draws(id)) => {
+                self.zone = Zone::Rail;
+            }
+            None => {}
         }
         Task::batch(tasks)
     }
@@ -746,12 +881,14 @@ impl Settings {
     /// Puts the cursor on a row, committing what the last one was typing, and brings it into
     /// view.
     fn focus_row(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        let mut tasks = Vec::new();
         if self.cursor != id {
+            tasks.push(self.leave_field());
             self.finish_edit(ctx);
             self.sub = 0;
         }
         self.cursor = id.to_owned();
-        let mut tasks = vec![self.ensure_visible(id)];
+        tasks.push(self.ensure_visible(id));
         if let Some(s) = self.setting(id)
             && let Control::Text { value, .. } = &s.ctl
         {
@@ -784,7 +921,25 @@ impl Settings {
         let Some((id, text)) = self.edit.take() else {
             return;
         };
-        let _ = self.commit_text(&id, &text, ctx);
+        let task = self.commit_text(&id, &text, ctx);
+        // most callers have no task of their own to add it to: `update` runs it
+        self.pending.push(task);
+    }
+
+    fn with_pending(&mut self, task: Task<Message>) -> Task<Message> {
+        if self.pending.is_empty() {
+            return task;
+        }
+        self.pending.push(task);
+        Task::batch(std::mem::take(&mut self.pending))
+    }
+
+    /// What was done to a row of the slot on screen.
+    fn use_slot_row(&mut self, key: &str, what: Use, ctx: &Ctx) -> Task<Message> {
+        match self.slot_page() {
+            Some(id) => self.slot_used(id, key, what, ctx).map(Message::Slot),
+            None => Task::none(),
+        }
     }
 
     fn commit_text(&mut self, id: &str, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -800,6 +955,7 @@ impl Settings {
         }
         let _ = clear;
         match &s.op {
+            Op::Slot(key) => return self.use_slot_row(key, Use::Text(text.to_owned()), ctx),
             Op::Cfg(key) => {
                 let key = key.clone();
                 self.write_cfg(&key, json!(text));
@@ -899,6 +1055,13 @@ impl Settings {
             self.orrery.toggle(f);
             return tail;
         }
+        if let Op::Slot(key) = &s.op {
+            let on = match s.ctl {
+                Control::Toggle { on, .. } | Control::Chip { on, .. } => on,
+                _ => return tail,
+            };
+            return Task::batch([tail, self.use_slot_row(key, Use::Toggle(!on), ctx)]);
+        }
         match &s.ctl {
             Control::Toggle { on, .. } => {
                 // the model's `inverted` flag flips both sides, so the written value is simply
@@ -936,6 +1099,9 @@ impl Settings {
             self.orrery.pick(f, index);
             return tail;
         }
+        if let Op::Slot(key) = &s.op {
+            return Task::batch([tail, self.use_slot_row(key, Use::Pick(index), ctx)]);
+        }
         match s.values.get(index).cloned() {
             Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
             None => tail,
@@ -943,7 +1109,7 @@ impl Settings {
     }
 
     /// ← → on a spin, or a click on its arrow.
-    fn step(&mut self, id: &str, _sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
+    fn step(&mut self, id: &str, sub: u8, dir: i32, ctx: &Ctx) -> Task<Message> {
         let Some(s) = self.setting(id) else {
             return Task::none();
         };
@@ -954,6 +1120,9 @@ impl Settings {
         if let Op::Orrery(f) = s.op {
             self.orrery.step(f, dir);
             return tail;
+        }
+        if let Op::Slot(key) = &s.op {
+            return Task::batch([tail, self.use_slot_row(key, Use::Step(dir, sub), ctx)]);
         }
         let Some((from, to, _)) = s.range else {
             return tail;
@@ -1010,6 +1179,7 @@ impl Settings {
         }
         let tail = self.focus_row(id, ctx);
         match s.op.clone() {
+            Op::Slot(key) => Task::batch([tail, self.use_slot_row(&key, Use::Press(button), ctx)]),
             Op::Act(act) => {
                 self.act(act, button, ctx);
                 if matches!(act, Act::Wallpapers | Act::Updater) {
@@ -1215,6 +1385,19 @@ impl Settings {
         }
     }
 
+    /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
+    /// it isn't pressing it twice.
+    fn new_press(
+        &mut self,
+        key: &Key,
+        captured: bool,
+        physical: &keyboard::key::Physical,
+        repeat: bool,
+    ) -> bool {
+        let new = self.held.press(physical, repeat);
+        new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+    }
+
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
         if !self.open {
             return Task::none();
@@ -1246,6 +1429,17 @@ impl Settings {
                 Outcome::Done(t) => return t.map(Message::Ley),
                 Outcome::Back => return self.back_to_rail(ctx),
                 Outcome::Pass => {}
+            }
+        }
+        if let Some(id) = self.slot_page()
+            && !self.home
+            && self.zone == Zone::Page
+            && self.slots.draws(id)
+        {
+            match self.slot_key(id, &key, mods, captured, ctx) {
+                Keyed::Done(t) => return t.map(Message::Slot),
+                Keyed::Back => return self.back_to_rail(ctx),
+                Keyed::Pass => {}
             }
         }
         if esc {
@@ -1378,6 +1572,13 @@ impl Settings {
                 _ => Task::none(),
             };
         };
+        // `x` takes a row's change back to what the Nix config says
+        if matches!(key.as_ref(), Key::Character("x"))
+            && !mods.control()
+            && let Some(op) = s.reset.clone()
+        {
+            return self.update(Message::Action(op), ctx);
+        }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
         match (&s.ctl, key.as_ref()) {
@@ -1473,8 +1674,21 @@ pub fn parse_alias(text: &str) -> Option<(String, String)> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::KeyDown(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -1538,15 +1752,19 @@ impl Panel for Settings {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         let task = self.route(message, ctx);
         self.ley_follow(ctx);
-        task
+        self.with_pending(task)
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        if ctx.locking {
+            self.pad_locked();
+        }
         match event {
             Event::Enabled(true) => self.start(ctx),
             Event::Enabled(false) => {
                 self.open = false;
                 self.mapped = false;
+                self.slot_follow(ctx);
                 Task::none()
             }
             Event::Config => {
@@ -1582,8 +1800,10 @@ impl Panel for Settings {
             return countdown;
         }
         let mut subs = vec![countdown];
-        if self.pad_page_open() {
+        if self.pad_listens(ctx) {
             subs.push(Subscription::run(gamepad::pads).map(Message::Pad));
+        }
+        if self.pad_page_open() {
             subs.push(
                 crate::services::watch::<crate::services::gamepad::Gamepad>(ctx).map(Message::PadService),
             );
@@ -1617,6 +1837,9 @@ impl Panel for Settings {
                 .subscription()
                 .map(|t| Message::Ley(LeyMsg::PadTick(t))),
         );
+        if let Some(id) = self.slot_shown_now() {
+            subs.push(self.slots.subscription(id, ctx).map(Message::Slot));
+        }
         if self.home {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(crate::services::watch::<crate::services::mpris::Mpris>(ctx).map(Message::Mpris));
@@ -1661,7 +1884,7 @@ impl Panel for Settings {
             _ => return Answer::Pass,
         };
         self.ley_follow(ctx);
-        Answer::ok(task)
+        Answer::ok(self.with_pending(task))
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
@@ -1673,7 +1896,7 @@ impl Panel for Settings {
             let open = !self.open;
             let t = self.set_open(open, ctx);
             self.ley_follow(ctx);
-            return t;
+            return self.with_pending(t);
         }
         // Mod+T: Ley's VPN page (Tailscale), or closed when it is the page on screen
         if pressed && name == "tailscaleToggle" {
@@ -1683,7 +1906,7 @@ impl Panel for Settings {
                 self.open_page(network::LeyPage::Vpn.id(), ctx)
             };
             self.ley_follow(ctx);
-            return t;
+            return self.with_pending(t);
         }
         Task::none()
     }
@@ -1694,8 +1917,21 @@ impl Settings {
         self.sync(ctx);
         // the tester's holders and a remap in progress follow the page being shown
         self.pad_holders();
+        if ctx.locking {
+            self.pad_locked();
+        }
         match message {
+            // The forget button, focused, with Enter held: one press, not two.
+            Message::Ley(LeyMsg::Act('D')) if self.held.presses_buttons() => Task::none(),
             Message::Ley(msg) => self.ley(msg, ctx),
+            Message::Slot(msg) => {
+                // the mouse on a page that draws itself: the page has the keys from now on
+                if msg.from_pointer() && self.slot_shown_now().is_some() {
+                    self.finish_edit(ctx);
+                    self.zone = Zone::Page;
+                }
+                self.slot_update(msg, ctx).map(Message::Slot)
+            }
             Message::Pad(input) => self.pad_input(input, ctx),
             Message::PadService(s) => {
                 self.pads.service = s;
@@ -1719,6 +1955,16 @@ impl Settings {
                 t
             }
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::KeyDown(key, mods, captured, physical, repeat) => {
+                if !self.new_press(&key, captured, &physical, repeat) {
+                    return Task::none();
+                }
+                self.key(key, mods, captured, ctx)
+            }
+            Message::KeyUp(physical) => {
+                self.held.release(&physical);
+                Task::none()
+            }
             Message::Close => self.set_open(false, ctx),
             Message::Closed => {
                 if !self.open {
@@ -1797,6 +2043,12 @@ impl Settings {
                         self.edit = Some((id, String::new()));
                         t
                     }
+                    // the page says what the field holds now; keeping the edit would send
+                    // the text again on leaving the row
+                    Op::Slot(_) => {
+                        self.edit = None;
+                        self.commit_text(&id, &text, ctx)
+                    }
                     _ => {
                         let t = self.commit_text(&id, &text, ctx);
                         self.edit = Some((id, text));
@@ -1813,6 +2065,7 @@ impl Settings {
                         Task::none()
                     }
                     Op::CalSubmit => self.submit_form(),
+                    Op::Slot(key) => self.use_slot_row(&key, Use::Press(0), ctx),
                     _ => Task::none(),
                 }
             }
@@ -1861,6 +2114,7 @@ impl Settings {
             }
             Message::Loaded(config, displays) => {
                 self.hecate.effective = config;
+                self.hecate.read_nix();
                 self.displays = displays;
                 Task::none()
             }

@@ -125,6 +125,11 @@ pub fn entries_of(page: &Page) -> Vec<Entry> {
                 .map(|(sec, label, desc)| e(sec, label, desc, false))
                 .collect()
         }
+        Body::Slot(id) => id
+            .entries()
+            .iter()
+            .map(|(sec, label, desc)| e(sec, label, desc, false))
+            .collect(),
         Body::Calendars => vec![
             e("sync", "every", "", false),
             e(
@@ -164,7 +169,7 @@ pub fn search(query: &str, hecate: bool, limit: usize) -> Vec<Hit> {
     }
     let mut results = Vec::new();
     for page in model::pages(hecate) {
-        let words = format!("{} {}", page.id, page.keywords);
+        let words = format!("{} {} {}", page.id, model::label(page.id), page.keywords);
         if tokens.iter().all(|t| words.contains(t.as_str())) {
             results.push(Hit {
                 is_page: true,
