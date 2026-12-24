@@ -152,7 +152,10 @@ impl Translator {
             .outputs
             .get(&output)
             .and_then(|o| o.logical.as_ref())
-            .map_or((0., 0.), |l| (l.width as f32, l.height as f32));
+            .map_or((0., 0.), |l| {
+                use haiiro_iced::access::px;
+                (px(l.width as f32), px(l.height as f32))
+            });
         self.run += 1;
         self.phase = Phase::Capturing;
         self.output = output.clone();

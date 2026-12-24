@@ -199,3 +199,42 @@ impl Rig {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod scaled_drag {
+    use super::*;
+    use crate::dnd::WlEvent;
+    use haiiro_iced::iced::Size;
+
+    /// The row lit by a drag resting on row 4 of a 1280x800 window whose text makes `scale`
+    /// of the window's units one of iced's.
+    fn lit(scale: f32) -> Option<usize> {
+        let mut rig = Rig::new(|d| {
+            for i in 0..30 {
+                std::fs::create_dir(d.join(format!("d{i:02}"))).unwrap();
+            }
+        });
+        let _ = rig
+            .app
+            .update(Message::Resized(Size::new(1280. / scale, 800. / scale)));
+        let (_, r) = *rig
+            .app
+            .columns()
+            .iter()
+            .find(|(c, _)| *c == super::super::list::Col::Current)
+            .unwrap();
+        // the middle of the row on the screen, as the compositor says it
+        let x = f64::from((r.x + r.width / 2.) * scale);
+        let y = f64::from((r.y + 4.5 * rig.app.row_h) * scale);
+        let _ = rig.app.on_wl_at(WlEvent::Enter { x, y, files: true }, scale);
+        let _ = rig.app.on_wl_at(WlEvent::Motion { x, y }, scale);
+        rig.app.drag_in.as_ref().unwrap().over.map(|(_, i, _)| i)
+    }
+
+    #[test]
+    fn a_drop_lands_under_the_pointer_at_every_text_size() {
+        for scale in [1., 1.5, 2.] {
+            assert_eq!(lit(scale), Some(4), "scale {scale}");
+        }
+    }
+}

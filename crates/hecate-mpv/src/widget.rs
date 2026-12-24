@@ -217,19 +217,30 @@ impl primitive::Primitive for HolePrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let c = self.crop;
-        let visible = Rectangle {
-            x: bounds.x + c.x,
-            y: bounds.y + c.y,
-            width: c.width,
-            height: c.height,
-        };
-        self.sub.place(*bounds, visible, viewport.scale_factor());
+        let (view, visible, scale) = in_window(
+            *bounds,
+            self.crop,
+            viewport.scale_factor(),
+            haiiro_iced::access::scale(),
+        );
+        self.sub.place(view, visible, scale);
     }
 
     fn draw(&self, _: &NoPipeline, _: &mut wgpu::RenderPass<'_>) -> bool {
         true
     }
+}
+
+/// Where the subsurface goes, in the window's units: iced's `bounds` and the visible part
+/// `crop` of them are in its own, `text` window units each, and `pixels` (which holds `text`
+/// too) is what iced draws one of them with. The third value is the window's pixels per unit.
+fn in_window(bounds: Rectangle, crop: Rectangle, pixels: f32, text: f32) -> (Rectangle, Rectangle, f32) {
+    let visible = Rectangle {
+        x: bounds.x + crop.x,
+        y: bounds.y + crop.y,
+        ..crop
+    };
+    (bounds * text, visible * text, pixels / text)
 }
 
 struct FramePrimitive {
@@ -253,5 +264,24 @@ impl primitive::Primitive for FramePrimitive {
 
     fn draw(&self, _: &NoPipeline, _: &mut wgpu::RenderPass<'_>) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_subsurface_covers_its_place_with_larger_text() {
+        let bounds = Rectangle::new(Point::new(10., 20.), Size::new(100., 50.));
+        let crop = Rectangle::new(Point::new(0., 5.), Size::new(100., 45.));
+        // a window at 1.5 with text at 2: iced draws 3 pixels to one of its units
+        let (view, visible, scale) = in_window(bounds, crop, 3., 2.);
+        assert_eq!(view, Rectangle::new(Point::new(20., 40.), Size::new(200., 100.)));
+        assert_eq!(
+            visible,
+            Rectangle::new(Point::new(20., 50.), Size::new(200., 90.))
+        );
+        assert_eq!(scale, 1.5);
     }
 }

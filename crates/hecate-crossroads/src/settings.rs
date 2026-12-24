@@ -4,8 +4,9 @@
 //! | --- | --- | --- | --- |
 //! | `org.freedesktop.appearance` | `color-scheme` | `u` 1 (prefer dark) | haiiro is dark only (decided 2026-12-12) |
 //! | | `accent-color` | `(ddd)` haiiro pine | the design system's accent (`theme/haiiro.nix`, GTK's `accent_bg_color`) |
-//! | | `contrast` | `u` 0 | the shell has no high-contrast setting yet |
+//! | | `contrast` | `u` 0/1 | the shell's `accessibility.strongerContrast` |
 //! | | `reduced-motion` | `u` 0/1 | the shell's `motion.reduced` |
+//! | `org.gnome.desktop.interface` | `text-scaling-factor` | `d` 1.5 or 2 | the shell's `accessibility.textSize`; not listed at normal size, so the toolkit's own value stands |
 //! | `moe.haiiro.hecate` | `game-mode` | `b` | on while hecate's `animations.enable` is off |
 //! | | `gamepad-mode` | `b` | the shell's gamepad service is in pad mode |
 //!
@@ -31,6 +32,27 @@ use crate::compositor;
 
 pub const APPEARANCE: &str = "org.freedesktop.appearance";
 pub const HECATE: &str = "moe.haiiro.hecate";
+pub const INTERFACE_NS: &str = "org.gnome.desktop.interface";
+pub const TEXT_SCALE: &str = "text-scaling-factor";
+
+/// The shell's `accessibility.textSize`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextSize {
+    #[default]
+    Normal,
+    Large,
+    Larger,
+}
+
+impl TextSize {
+    pub fn factor(self) -> f64 {
+        match self {
+            TextSize::Normal => 1.0,
+            TextSize::Large => 1.5,
+            TextSize::Larger => 2.0,
+        }
+    }
+}
 
 /// haiiro's accent, `color-pine` (`#31748f`), as the spec's sRGB doubles.
 pub const ACCENT: (f64, f64, f64) = (0x31 as f64 / 255.0, 0x74 as f64 / 255.0, 0x8f as f64 / 255.0);
@@ -42,6 +64,8 @@ pub const POLL: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Values {
     pub reduced_motion: bool,
+    pub stronger_contrast: bool,
+    pub text_size: TextSize,
     pub game_mode: bool,
     pub gamepad_mode: bool,
 }
@@ -49,10 +73,14 @@ pub struct Values {
 impl Values {
     /// Every key, as (namespace, key, value).
     pub fn entries(&self) -> Vec<(&'static str, &'static str, OwnedValue)> {
-        vec![
+        let mut entries = vec![
             (APPEARANCE, "color-scheme", OwnedValue::from(1u32)),
             (APPEARANCE, "accent-color", owned(Value::from(ACCENT))),
-            (APPEARANCE, "contrast", OwnedValue::from(0u32)),
+            (
+                APPEARANCE,
+                "contrast",
+                OwnedValue::from(u32::from(self.stronger_contrast)),
+            ),
             (
                 APPEARANCE,
                 "reduced-motion",
@@ -60,19 +88,31 @@ impl Values {
             ),
             (HECATE, "game-mode", OwnedValue::from(self.game_mode)),
             (HECATE, "gamepad-mode", OwnedValue::from(self.gamepad_mode)),
-        ]
+        ];
+        if self.text_size != TextSize::Normal {
+            entries.push(text_scale(self.text_size));
+        }
+        entries
     }
 
     /// The keys whose values differ between `self` and `new`.
     pub fn changed(&self, new: &Values) -> Vec<(&'static str, &'static str, OwnedValue)> {
         let old = self.entries();
-        new.entries()
+        let mut changed: Vec<_> = new
+            .entries()
             .into_iter()
-            .zip(old)
-            .filter(|(n, o)| n.2 != o.2)
-            .map(|(n, _)| n)
-            .collect()
+            .filter(|n| !old.iter().any(|o| o.0 == n.0 && o.1 == n.1 && o.2 == n.2))
+            .collect();
+        // Back to normal: the key is no longer listed, so whoever listens is told 1 once.
+        if self.text_size != TextSize::Normal && new.text_size == TextSize::Normal {
+            changed.push(text_scale(TextSize::Normal));
+        }
+        changed
     }
+}
+
+fn text_scale(size: TextSize) -> (&'static str, &'static str, OwnedValue) {
+    (INTERFACE_NS, TEXT_SCALE, owned(Value::from(size.factor())))
 }
 
 fn owned(v: Value<'_>) -> OwnedValue {
@@ -160,11 +200,13 @@ impl Settings {
             let mut tick = tokio::time::interval(POLL);
             let mut config_seen: Option<SystemTime> = None;
             let mut reduced = read_reduced(&config);
+            let mut access = read_accessibility(&config);
             loop {
                 let game_mode = read_game_mode().await;
                 let gamepad_mode = read_gamepad_mode().await;
                 self.update(&conn, |v| {
                     v.reduced_motion = reduced;
+                    (v.stronger_contrast, v.text_size) = access;
                     v.game_mode = game_mode;
                     v.gamepad_mode = gamepad_mode;
                 })
@@ -176,12 +218,14 @@ impl Settings {
                         if mtime != config_seen {
                             config_seen = mtime;
                             reduced = read_reduced(&config);
+                            access = read_accessibility(&config);
                         }
                     }
                     Some(()) = changed.recv() => {
                         while changed.try_recv().is_ok() {}
                         config_seen = std::fs::metadata(&config).and_then(|m| m.modified()).ok();
                         reduced = read_reduced(&config);
+                        access = read_accessibility(&config);
                     }
                     Ok(_) = events.recv() => {}
                 }
@@ -243,6 +287,34 @@ pub fn reduced_from_json(text: &str) -> bool {
         .ok()
         .and_then(|v| v.pointer("/motion/reduced").and_then(serde_json::Value::as_bool))
         .unwrap_or(false)
+}
+
+/// `accessibility.strongerContrast` and `accessibility.textSize` from the shell's config file;
+/// off and normal when it can't be read.
+pub fn read_accessibility(path: &std::path::Path) -> (bool, TextSize) {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|t| accessibility_from_json(&t))
+        .unwrap_or_default()
+}
+
+pub fn accessibility_from_json(text: &str) -> (bool, TextSize) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Default::default();
+    };
+    let strong = v
+        .pointer("/accessibility/strongerContrast")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let size = match v
+        .pointer("/accessibility/textSize")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("large") => TextSize::Large,
+        Some("larger") => TextSize::Larger,
+        _ => TextSize::Normal,
+    };
+    (strong, size)
 }
 
 /// Game Mode: hecate's `animations.enable` is off. Off when hecate can't be asked.
