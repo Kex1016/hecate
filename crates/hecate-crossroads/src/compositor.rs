@@ -68,7 +68,10 @@ pub async fn connect() -> Result<UnixStream, String> {
 
 /// One request on its own connection.
 pub async fn request(request: Request) -> Result<Payload, String> {
-    let stream = connect().await?;
+    request_on(connect().await?, request).await
+}
+
+async fn request_on(stream: UnixStream, request: Request) -> Result<Payload, String> {
     let (read, mut write) = stream.into_split();
     let mut line = serde_json::to_string(&request).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -88,9 +91,12 @@ pub async fn request(request: Request) -> Result<Payload, String> {
     }
 }
 
-/// A config value (`hecate msg get <path>`).
-pub async fn get(path: &str) -> Result<serde_json::Value, String> {
-    match request(Request::Get { path: path.into() }).await? {
+/// A config value (`hecate msg get <path>`) of the hecate behind `socket`.
+pub async fn get(socket: &Path, path: &str) -> Result<serde_json::Value, String> {
+    let stream = UnixStream::connect(socket)
+        .await
+        .map_err(|e| format!("{}: {e}", socket.display()))?;
+    match request_on(stream, Request::Get { path: path.into() }).await? {
         Payload::Value(v) => Ok(v),
         other => Err(format!("unexpected answer {other:?}")),
     }

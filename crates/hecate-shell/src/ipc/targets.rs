@@ -24,6 +24,9 @@ pub struct Function {
     pub returns: Option<Ty>,
     /// How many of the last `args` a call may leave out (`settings open [page]`).
     pub optional: usize,
+    /// The answer comes when something happens, however long that takes. `hecate-shell msg`
+    /// waits for it without a limit.
+    pub late: bool,
 }
 
 /// One target.
@@ -40,6 +43,7 @@ const fn f(name: &'static str) -> Function {
         args: &[],
         returns: None,
         optional: 0,
+        late: false,
     }
 }
 
@@ -49,6 +53,7 @@ const fn fa(name: &'static str, args: &'static [(&'static str, Ty)]) -> Function
         args,
         returns: None,
         optional: 0,
+        late: false,
     }
 }
 
@@ -59,6 +64,7 @@ const fn fo(name: &'static str, args: &'static [(&'static str, Ty)]) -> Function
         args,
         returns: None,
         optional: 1,
+        late: false,
     }
 }
 
@@ -68,6 +74,7 @@ const fn fr(name: &'static str, returns: Ty) -> Function {
         args: &[],
         returns: Some(returns),
         optional: 0,
+        late: false,
     }
 }
 
@@ -151,7 +158,16 @@ pub const TARGETS: &[Target] = &[
     Target {
         name: "gamepad",
         panel: Some("gamepad"),
-        functions: &[fr("state", Str), f("recheck")],
+        functions: &[
+            fr("state", Str),
+            f("recheck"),
+            // answered with the mode (`desktop`, `pad`, `game`) once it is another one than `not`
+            Function {
+                returns: Some(Str),
+                late: true,
+                ..fa("waitMode", &[("not", Str)])
+            },
+        ],
     },
     Target {
         name: "icloudDrive",
@@ -205,11 +221,11 @@ pub const TARGETS: &[Target] = &[
         name: "portal",
         panel: None,
         functions: &[
+            // waits for the person
             Function {
-                name: "ask",
-                args: &[("question", Str)],
                 returns: Some(Str),
-                optional: 0,
+                late: true,
+                ..fa("ask", &[("question", Str)])
             },
             fa("update", &[("id", Str), ("changes", Str)]),
             fa("close", &[("id", Str)]),
