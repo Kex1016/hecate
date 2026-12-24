@@ -7,9 +7,13 @@
 //! Window, workspace and output payloads use the same field names as niri's IPC where the
 //! concept exists, so shells with a niri backend need few changes.
 
+mod slow_keys;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+pub use slow_keys::slow_keys_delay;
 
 /// IPC protocol version. Additive changes keep the number.
 pub const VERSION: u32 = 1;
@@ -1052,6 +1056,10 @@ pub enum Event {
     LockChanged {
         locked: bool,
     },
+    /// The screen zoom or the modifiers sticky keys hold down changed. Part of the full state a
+    /// stream starts with. While what is typed is private (the lock, a password prompt) no
+    /// modifier is named.
+    AccessibilityChanged(Accessibility),
     /// Input reached hecate, on an `input_activity_stream` connection only. Carries the kind
     /// of device and nothing else: no key codes, symbols, positions or targets.
     InputActivity {
@@ -1082,6 +1090,28 @@ pub enum Event {
         session: u64,
         event: RemoteEvent,
     },
+}
+
+/// What the accessibility helpers are doing now, which the config alone doesn't say.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Accessibility {
+    /// The screen is zoomed.
+    pub zoomed: bool,
+    /// How far in, or how far `toggle_zoom` would go.
+    pub zoom_level: f64,
+    pub modifiers: StickyModifiers,
+    /// How long a key is held before it counts (slow keys). 0 when every press counts at once.
+    #[serde(default)]
+    pub slow_key_ms: u32,
+}
+
+/// Modifiers down with nobody holding them: `ctrl`, `shift`, `alt`, `super` or `altgr`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StickyModifiers {
+    /// Down for the next key.
+    pub latched: Vec<String>,
+    /// Down until pressed again.
+    pub locked: Vec<String>,
 }
 
 /// What kind of device an `InputActivity` event came from. Tablets and touchpad gestures

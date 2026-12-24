@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
+  each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
+  location and the rest), with forget, which takes it out of the portal's permission store so the
+  app has to ask again; and the clipboard history and the list of recent files, with how long
+  they are kept and a button to forget them.
+- The clipboard history can be told to keep nothing (`clipboard.keep`), to keep what apps mark as
+  secret too (`clipboard.skipSecrets` off) and to forget what isn't pinned when the screen locks
+  (`clipboard.forgetOnLock`). The defaults are what it did before.
+- The shell package no longer brings `pavucontrol`; Settings › sound does its work. A config with
+  `apps.volumeMixer = "pavucontrol"` still tries to run it: install it yourself or drop the line.
 - Snap layouts: drag a window to the top edge, or press `Mod+S` (`snap_picker`), and pick a zone of
   a layout. A dashed frame shows where a dragged window will land, also at the edges and corners.
   Snapped neighbours resize together when you drag the edge they share. `snapping.layouts`,
@@ -18,9 +28,21 @@
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.
+- Settings › default apps picks what opens links, mail, folders, archives, text, documents,
+  pictures, video and music. Settings › startup apps turns login programs on or off and adds
+  installed apps. Satchel and Crossroads now share one `mimeapps.list` reader and writer with
+  them.
 - Settings has a keyboard page (layouts and variants, a layout per window, Caps Lock, Compose,
   other xkb options, key repeat, num lock), a mouse page that also covers the touchpad, swipes and
   single devices, and a tablet and touchscreen page (screen mapping and calibration).
+- Accessibility, all off by default (`[accessibility]`, see `docs/config.md`): a screen zoom that
+  follows the pointer, the text cursor and the focus (`Mod+Alt+8`, `Mod+Alt+=`, `Mod+Alt+-`,
+  `Mod+Alt` and the wheel), colour filters for three kinds of colour blindness, grey and inverted,
+  and sticky, slow, bounce and mouse keys. All of it works on the lock screen. Actions
+  `toggle_zoom`, `zoom_in`, `zoom_out`, `zoom_to`; IPC event `AccessibilityChanged`. The shell has
+  Settings › accessibility for them, and the bar shows what sticky keys hold down.
+- `cursor.hide_after_ms` works; it was read and ignored. `cursor.hide_while_typing` is new.
+- `allow_when_locked` and `allow_when_inhibited` work on wheel binds too.
 - Settings › notifications: popups, sound, lock screen and mute per app, do not disturb by the
   clock, the corner popups come up in. Popups can take a reply (`Mod+Y`), and the bar says how
   many the quiet holds back.
