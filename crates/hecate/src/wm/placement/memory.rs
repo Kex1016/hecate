@@ -70,7 +70,10 @@ impl Place {
     fn is_sane(&self) -> bool {
         let [x, y, w, h] = self.rect;
         let len = |v: i32| (1..=EXTENT).contains(&v);
-        len(w) && len(h) && self.screen.into_iter().all(len) && x.abs() <= EXTENT && y.abs() <= EXTENT
+        len(w)
+            && len(h)
+            && self.screen.into_iter().all(len)
+            && [x, y].iter().all(|v| v.unsigned_abs() <= EXTENT as u32)
     }
 }
 
@@ -263,7 +266,7 @@ impl Memory {
     }
 
     /// Keep a session's window. Returns whether that changed anything. `live` are the ids in use
-    /// now, which stay whatever else there is.
+    /// now, which aren't dropped to make room.
     pub fn keep_window(
         &mut self,
         id: &str,
@@ -275,37 +278,39 @@ impl Memory {
         if name.len() > NAME || self.session_window(id, name) == Some(&state) {
             return false;
         }
-        let used = self.tick();
-        let session = self.sessions.entry(id.to_owned()).or_default();
-        if session.windows.len() >= SESSION_WINDOWS && !session.windows.contains_key(name) {
+        if let Some(session) = self.sessions.get(id) {
+            if session.windows.len() >= SESSION_WINDOWS && !session.windows.contains_key(name) {
+                return false;
+            }
+        } else if !self.make_room(owner, live) {
             return false;
         }
+        let used = self.tick();
+        let session = self.sessions.entry(id.to_owned()).or_default();
         session.used = used;
         session.owner = owner.map(str::to_owned);
         session.windows.insert(name.to_owned(), state);
-        self.trim_sessions(owner, live);
         true
     }
 
-    fn trim_sessions(&mut self, owner: Option<&str>, live: &[String]) {
-        let oldest = |sessions: &BTreeMap<String, Session>, of: Option<&str>| {
-            let idle = sessions
-                .iter()
-                .filter(|(id, s)| !live.contains(id) && of.is_none_or(|o| s.owner.as_deref() == Some(o)));
-            idle.min_by_key(|(_, s)| s.used).map(|(id, _)| id.clone())
-        };
-        let mine = |s: &&Session| s.owner.as_deref() == owner;
-        if owner.is_some()
-            && self.sessions.values().filter(mine).count() > SESSIONS_PER_SANDBOX
-            && let Some(id) = oldest(&self.sessions, owner)
-        {
-            self.sessions.remove(&id);
+    /// Whether one more session of `owner` can be kept, dropping what was used longest ago. When
+    /// all of them are in use the new one isn't kept: an app decides itself how many it uses, so
+    /// that must not cost another app its own.
+    fn make_room(&mut self, owner: Option<&str>, live: &[String]) -> bool {
+        let of_owner = |s: &Session| s.owner.as_deref() == owner;
+        if owner.is_some() && self.sessions.values().filter(|s| of_owner(s)).count() >= SESSIONS_PER_SANDBOX {
+            return self.drop_oldest(live, of_owner);
         }
-        if self.sessions.len() > SESSIONS
-            && let Some(id) = oldest(&self.sessions, None)
-        {
-            self.sessions.remove(&id);
-        }
+        self.sessions.len() < SESSIONS || self.drop_oldest(live, |_| true)
+    }
+
+    fn drop_oldest(&mut self, live: &[String], among: impl Fn(&Session) -> bool) -> bool {
+        let idle = self
+            .sessions
+            .iter()
+            .filter(|(id, s)| !live.contains(id) && among(s));
+        let oldest = idle.min_by_key(|(_, s)| s.used).map(|(id, _)| id.clone());
+        oldest.is_some_and(|id| self.sessions.remove(&id).is_some())
     }
 
     pub fn forget_session(&mut self, id: &str) -> bool {
@@ -490,6 +495,31 @@ mod tests {
         assert!(!m.has_session("mine", Some("flatpak/x")), "not its own");
     }
 
+    /// What is in use isn't dropped, so an app that holds on to everything gets no more than its
+    /// share either.
+    #[test]
+    fn sessions_in_use_count_too() {
+        let mut m = Memory::default();
+        m.keep_window("mine", None, "w", state(1), &[]);
+        let mut live = Vec::new();
+        for i in 0..SESSIONS + 50 {
+            live.push(format!("s{i}"));
+            m.keep_window(&live[i], Some("flatpak/x"), "w", state(1), &live);
+        }
+        assert!(m.has_session("mine", None));
+        assert_eq!(m.sessions.len(), SESSIONS_PER_SANDBOX + 1);
+        assert!(
+            m.keep_window("s0", Some("flatpak/x"), "w", state(2), &live),
+            "kept already"
+        );
+
+        for i in 0..SESSIONS + 50 {
+            live.push(format!("t{i}"));
+            m.keep_window(&format!("t{i}"), None, "w", state(1), &live);
+        }
+        assert_eq!(m.sessions.len(), SESSIONS);
+    }
+
     #[test]
     fn a_session_holds_so_many_windows() {
         let mut m = Memory::default();
@@ -517,6 +547,9 @@ mod tests {
         let mut huge = place(0);
         huge.rect[2] = i32::MAX;
         m.remember("app", "huge", false, huge);
+        let mut far = place(0);
+        far.rect[0] = i32::MIN;
+        m.remember("app", "far", false, far);
         m.keep_window(
             "s",
             None,
