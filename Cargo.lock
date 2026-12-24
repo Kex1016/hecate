@@ -3960,7 +3960,16 @@ dependencies = [
 name = "hecate-seance"
 version = "1.0.0"
 dependencies = [
+ "futures",
+ "haiiro-iced",
+ "libc",
  "libghostty-vt",
+ "rustc-hash 2.1.4",
+ "rustix 1.1.5",
+ "swash",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

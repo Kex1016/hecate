@@ -6,10 +6,25 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish = false
 
 [lib]
 name = "hecate_seance"
 
 [dependencies]
+haiiro-iced = { path = "../haiiro-iced" }
 # parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
 libghostty-vt.workspace = true
+futures = "0.3"
+# signals of a program that is started
+libc = "0.2"
+rustc-hash = "2"
+rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios"] }
+# the glyphs, one cell at a time (what iced draws text with, too)
+swash = "0.2"
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
