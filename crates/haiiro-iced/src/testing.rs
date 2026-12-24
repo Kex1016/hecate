@@ -25,40 +25,59 @@ impl clipboard::Clipboard for Holds {
 }
 
 /// Puts the mouse's button or a finger down on `before` and lets go on `after`, all over a window of
-/// `size`. For each spot that says something: what a press says on `before` alone, and what is said
-/// when `after` comes up between the press and the release.
-pub fn held<'a, M: 'a>(
+/// `size`. For each part that says something, at up to [`SPOTS`] spots spread over it: what a press says
+/// on `before` alone, and what is said when `after` comes up between the press and the release.
+pub fn held<'a, M: std::fmt::Debug + 'a>(
     size: Size,
     before: impl Fn() -> Element<'a, M>,
     after: impl Fn() -> Element<'a, M>,
 ) -> Vec<(Vec<M>, Vec<M>)> {
     let left = mouse::Button::Left;
+    let events = |finger_: bool, p: Point| {
+        if finger_ {
+            (finger(0, 'd', p), finger(0, 'u', p))
+        } else {
+            (
+                Event::Mouse(mouse::Event::ButtonPressed(left)),
+                Event::Mouse(mouse::Event::ButtonReleased(left)),
+            )
+        }
+    };
+    // fine enough for the smallest buttons, and not tens of thousands of spots on a large dialog
+    let step = |length: f32, least: f32| (length / 60.).max(least) as usize;
     let mut alone = Ui::sized(before(), size);
-    let mut said = Vec::new();
-    for y in (0..size.height as u16).step_by(6) {
-        for x in (0..size.width as u16).step_by(20) {
+    // the spots of each part: a part is what it says when it is pressed and when it is let go
+    let mut parts = std::collections::BTreeMap::<_, Vec<Point>>::new();
+    for y in (0..size.height as u16).step_by(step(size.height, 6.)) {
+        for x in (0..size.width as u16).step_by(step(size.width, 8.)) {
             let p = Point::new(f32::from(x), f32::from(y));
             let cursor = mouse::Cursor::Available(p);
-            for (down, up) in [
-                (
-                    Event::Mouse(mouse::Event::ButtonPressed(left)),
-                    Event::Mouse(mouse::Event::ButtonReleased(left)),
-                ),
-                (finger(0, 'd', p), finger(0, 'u', p)),
-            ] {
-                let was = alone.send_at(cursor, &[down.clone(), up.clone()]);
-                if was.is_empty() {
-                    continue;
+            for by_finger in [false, true] {
+                let (down, up) = events(by_finger, p);
+                let said = (alone.send_at(cursor, &[down]), alone.send_at(cursor, &[up]));
+                if !(said.0.is_empty() && said.1.is_empty()) {
+                    parts.entry((by_finger, format!("{said:?}"))).or_default().push(p);
                 }
-                let mut ui = Ui::sized(before(), size);
-                ui.send_at(cursor, &[down]);
-                ui.view(after());
-                said.push((was, ui.send_at(cursor, &[up])));
             }
+        }
+    }
+    let mut said = Vec::new();
+    for ((by_finger, _), spots) in parts {
+        for p in spots.iter().step_by(spots.len().div_ceil(SPOTS)) {
+            let cursor = mouse::Cursor::Available(*p);
+            let (down, up) = events(by_finger, *p);
+            let was = Ui::sized(before(), size).send_at(cursor, &[down.clone(), up.clone()]);
+            let mut ui = Ui::sized(before(), size);
+            ui.send_at(cursor, &[down]);
+            ui.view(after());
+            said.push((was, ui.send_at(cursor, &[up])));
         }
     }
     said
 }
+
+/// How many spots of one part [`held`] presses.
+const SPOTS: usize = 8;
 
 /// [`held`], for lists that change by themselves: what `counts` says matters is never said for another
 /// part than the one that was pressed. See [`crate::by_id`].
@@ -175,7 +194,7 @@ impl<'a, M: 'a> Ui<'a, M> {
                 &self.renderer,
                 &mut self.clipboard,
                 &mut shell,
-                &Rectangle::with_size(SIZE),
+                &Rectangle::with_size(self.size),
             );
             if let input_method::InputMethod::Enabled { cursor, .. } = shell.input_method() {
                 self.ime = Some(*cursor);
@@ -209,11 +228,11 @@ impl<'a, M: 'a> Ui<'a, M> {
                 &mut self.tree,
                 Layout::new(&self.node),
                 &self.renderer,
-                &Rectangle::with_size(SIZE),
+                &Rectangle::with_size(self.size),
                 iced::Vector::ZERO,
             )
             .expect("nothing is open");
-        let node = overlay.as_overlay_mut().layout(&self.renderer, SIZE);
+        let node = overlay.as_overlay_mut().layout(&self.renderer, self.size);
         for event in events {
             overlay.as_overlay_mut().update(
                 event,

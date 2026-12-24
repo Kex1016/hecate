@@ -107,11 +107,15 @@ impl Pairing {
         }
     }
 
-    /// Nothing is left to ask while nothing can be drawn: there is no window to pixelate out.
-    fn gone_under_the_lock(&mut self, ctx: &Ctx) {
-        if ctx.locking && !self.active() {
-            self.mapped = false;
-            self.shown = None;
+    /// Nothing is drawn under the lock: a question that was up waits again once it is back, and one
+    /// that is over has no window left to pixelate out.
+    fn under_the_lock(&mut self, ctx: &Ctx) {
+        if ctx.locking || ctx.compositor.session_locked {
+            self.arm.start();
+            if !self.active() {
+                self.mapped = false;
+                self.shown = None;
+            }
         }
     }
 
@@ -333,14 +337,14 @@ impl Panel for Pairing {
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         let task = self.handle(message);
-        self.gone_under_the_lock(ctx);
+        self.under_the_lock(ctx);
         // the pad drives nothing behind the dialog
         crate::services::gamepad::block("pairing", self.active());
         task
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
-        self.gone_under_the_lock(ctx);
+        self.under_the_lock(ctx);
         if let Event::Enabled(false) = event {
             self.mapped = false;
             self.shown = None;
@@ -769,8 +773,12 @@ mod tests {
         assert!(p.surfaces(&locked).is_empty());
         assert_eq!(p.surfaces(&ctx()).len(), 1, "unlocked");
 
-        // locked with the question already up
+        // locked with the question already up, and unlocked with Enter still on its way
         p.arm.backdate();
+        let _ = p.event(&Event::Outputs, &locked);
+        let _ = p.update(enter(), &ctx());
+        assert!(p.sent.is_empty(), "it isn't back on screen yet");
+        let _ = p.update(Message::KeyUp(ENTER), &ctx());
         let _ = p.update(Message::Drawn(1), &ctx());
         let _ = p.update(enter(), &ctx());
         assert!(p.sent.is_empty(), "it has only just come back");
