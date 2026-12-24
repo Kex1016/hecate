@@ -2,7 +2,12 @@
 //! the box they fill (`fillMode: PreserveAspectCrop`), so nothing large is kept or scaled each
 //! frame.
 
+use std::path::Path;
+
 use haiiro_iced::iced::advanced::image::Handle;
+use hecate_preview::decode::{Error, Format, Options, decode};
+use image::imageops::FilterType;
+use image::{DynamicImage, RgbaImage};
 use tokio::process::Command;
 
 /// The bytes of a `file://` URL, a path or an `http(s)://` URL.
@@ -35,9 +40,9 @@ pub fn cover(bytes: &[u8], w: u32, h: u32, exact: bool) -> Option<(u32, u32, Vec
     let img = if exact && img.width() == w && img.height() == h {
         img
     } else if exact {
-        img.resize_to_fill(w.max(1), h.max(1), image::imageops::FilterType::Nearest)
+        img.resize_to_fill(w.max(1), h.max(1), FilterType::Nearest)
     } else {
-        img.resize_to_fill(w.max(1), h.max(1), image::imageops::FilterType::Triangle)
+        img.resize_to_fill(w.max(1), h.max(1), FilterType::Triangle)
     };
     let rgba = img.into_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))
@@ -52,9 +57,138 @@ pub async fn load(url: String, w: u32, h: u32, exact: bool) -> Option<Handle> {
     Some(Handle::from_rgba(w, h, px))
 }
 
+/// A picture file as it is, turned the way it was taken and cut to `w` by `h`: every kind the
+/// wallpaper folder shows (`services::wallpapers::EXTENSIONS`).
+pub async fn picture(path: String, w: u32, h: u32) -> Option<Handle> {
+    let file = path.clone();
+    let read = tokio::task::spawn_blocking(move || still(Path::new(&file), w, h));
+    let (w, h, px) = match read.await.ok()? {
+        Ok(picture) => picture,
+        // AVIF: the shell doesn't link libheif, ImageMagick (which dithers) does
+        Err(Error::Unsupported) => {
+            let png = avif(&path, w, h).await?;
+            tokio::task::spawn_blocking(move || cover(&png, w, h, false))
+                .await
+                .ok()??
+        }
+        Err(e) => {
+            tracing::debug!("widgets: {path}: {e}");
+            return None;
+        }
+    };
+    Some(Handle::from_rgba(w, h, px))
+}
+
+fn still(path: &Path, w: u32, h: u32) -> Result<(u32, u32, Vec<u8>), Error> {
+    let mut options = Options::default();
+    if Format::from_name(path) == Some(Format::Svg) {
+        // drawn once small for its shape, then as large as it takes to cover the box
+        options.fit = Some((16, 16));
+        let (sw, sh) = decode(path, &options)?.source_size;
+        let scale = (w as f32 / sw.max(1) as f32).max(h as f32 / sh.max(1) as f32);
+        options.fit = Some((
+            (sw as f32 * scale).ceil() as u32,
+            (sh as f32 * scale).ceil() as u32,
+        ));
+    }
+    let s = decode(path, &options)?;
+    let img = RgbaImage::from_raw(s.width, s.height, s.rgba).ok_or(Error::Unsupported)?;
+    let img = DynamicImage::from(img).resize_to_fill(w.max(1), h.max(1), FilterType::Triangle);
+    Ok((img.width(), img.height(), img.into_rgba8().into_raw()))
+}
+
+async fn avif(path: &str, w: u32, h: u32) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let size = format!("{w}x{h}^");
+    let out = Command::new("magick")
+        .args(["avif:-[0]", "-auto-orient", "-resize", &size, "png:-"])
+        .stdin(file)
+        .output()
+        .await
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colours in the middle of the top and bottom rows of the picture at `path`.
+    async fn ends(path: &std::path::Path, w: u32, h: u32) -> Option<[[u8; 3]; 2]> {
+        let handle = picture(path.to_str().unwrap().into(), w, h).await?;
+        let Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = &handle
+        else {
+            panic!("not pixels")
+        };
+        assert_eq!((*width, *height), (w, h));
+        let at = |y: u32| {
+            let i = ((y * w + w / 2) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        Some([at(0), at(h - 1)])
+    }
+
+    /// Red over blue, within what JPEG and AVIF lose.
+    fn red_over_blue([top, bottom]: [[u8; 3]; 2]) -> bool {
+        top[0] > 200 && top[2] < 60 && bottom[2] > 200 && bottom[0] < 60
+    }
+
+    #[tokio::test]
+    async fn an_svg_wallpaper_covers_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.svg");
+        std::fs::write(
+            &p,
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='20'>\
+             <rect width='10' height='10' fill='#f00'/><rect y='10' width='10' height='10' fill='#00f'/></svg>",
+        )
+        .unwrap();
+        // the same shape, then wider: the middle is kept
+        for size in [(100, 200), (300, 200)] {
+            assert!(red_over_blue(ends(&p, size.0, size.1).await.expect("an SVG")));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_photo_taken_sideways_is_turned() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.jpg");
+        let img = image::RgbImage::from_fn(40, 20, |x, _| {
+            image::Rgb(if x < 20 { [255, 0, 0] } else { [0, 0, 255] })
+        });
+        let mut jpg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
+            .unwrap();
+        // an EXIF block that says "turn it a quarter to the right" (orientation 6)
+        let exif =
+            b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpg.splice(2..2, exif.iter().copied());
+        std::fs::write(&p, &jpg).unwrap();
+        assert!(red_over_blue(ends(&p, 20, 40).await.unwrap()));
+    }
+
+    /// Needs `magick`, which the shell's package brings.
+    #[tokio::test]
+    async fn an_avif_wallpaper_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.avif");
+        let made = std::process::Command::new("magick")
+            .args(["-size", "64x32", "xc:red", "-size", "64x32", "xc:blue", "-append"])
+            .arg(&p)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            return;
+        }
+        assert!(red_over_blue(ends(&p, 64, 64).await.expect("an AVIF")));
+        let broken = dir.path().join("b.avif");
+        std::fs::write(&broken, b"nope").unwrap();
+        assert!(ends(&broken, 64, 64).await.is_none());
+    }
 
     #[test]
     fn covers_the_box() {
