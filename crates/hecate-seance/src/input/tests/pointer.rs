@@ -145,12 +145,12 @@ fn ctrl_shows_a_link_and_a_click_opens_it() {
     let mut t = tab(&format!("echo {}/a.rs:7; cat", folder.path().display()));
     t.shows("a.rs");
     t.act(MouseAct::Move, 4, 0, Modifiers::CTRL);
-    t.until("it is shown", |t| t.hand.hover.clone());
+    t.hovers();
     t.act(MouseAct::Move, 4, 0, NONE);
     assert!(t.hand.hover.is_none());
     // ctrl alone shows it, too
     t.event(named(Named::Control));
-    t.until("it is shown", |t| t.hand.hover.clone());
+    t.hovers();
     let button = Button::Left;
     t.act(MouseAct::Down { button, count: 1 }, 4, 0, Modifiers::CTRL);
     t.act(MouseAct::Up { button }, 4, 0, Modifiers::CTRL);
@@ -169,7 +169,7 @@ fn a_link_that_changes_under_the_button_is_shown_first() {
     ));
     t.shows("a.rs");
     t.act(MouseAct::Move, 2, 0, Modifiers::CTRL);
-    t.until("it is shown", |t| t.hand.hover.clone());
+    t.hovers();
     let button = Button::Left;
     t.act(MouseAct::Down { button, count: 1 }, 2, 0, Modifiers::CTRL);
     t.press(Named::Enter);

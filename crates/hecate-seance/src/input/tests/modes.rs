@@ -461,7 +461,7 @@ fn nothing_opens_that_can_t_be_seen_whole() {
     let show = |t: &mut Tab| {
         t.act(MouseAct::Move, 60, 13, NONE);
         t.act(MouseAct::Move, 4, 0, Modifiers::CTRL);
-        t.until("it is shown", |t| t.hand.hover.clone())
+        t.hovers()
     };
     let link = show(&mut t);
     let frame = t.term.frame();
@@ -483,7 +483,92 @@ fn nothing_opens_that_can_t_be_seen_whole() {
         t.hand.links.as_ref().filter(|l| l.ready).map(|_| ())
     });
     t.typed("a");
+    t.until("it is drawn", |t| t.hand.arm.left());
     t.press(Named::Enter);
-    let said = t.until("why not", |t| t.hand.said.clone());
-    assert!(said.text.starts_with("the window is too small"), "{}", said.text);
+    t.settle();
+    assert!(t.hosts.is_empty());
+    assert!(t.hand.picked().is_some(), "it says why");
+}
+
+#[test]
+fn nothing_opens_that_was_not_drawn() {
+    let mut t = tab("echo https://a.example/; cat");
+    t.shows("a.example");
+    t.run("links");
+    t.until("letters", |t| {
+        t.hand.links.as_ref().filter(|l| l.ready).map(|_| ())
+    });
+    for key in [Key::Character("a".into()), Key::Named(Named::Enter)] {
+        let Heard::Keyboard(event) = haiiro_iced::testing::press(key, Some("a")) else {
+            unreachable!()
+        };
+        t.hear(Message::Input(Input::Key(KeyPress::from_iced(&event).unwrap())));
+    }
+    assert!(t.hand.picked().is_some());
+    assert!(t.hosts.is_empty());
+    // nor by a click, before it was said where that goes
+    t.press(Named::Escape);
+    t.act(MouseAct::Move, 4, 0, Modifiers::CTRL);
+    t.hovers();
+    t.hand.aimed.1 = false;
+    let button = Button::Left;
+    t.act(MouseAct::Down { button, count: 1 }, 4, 0, Modifiers::CTRL);
+    t.act(MouseAct::Up { button }, 4, 0, Modifiers::CTRL);
+    t.until("it is shown first", |t| t.hand.picked().map(|_| ()));
+    assert!(t.hosts.is_empty());
+}
+
+#[test]
+fn no_message_covers_where_a_link_goes() {
+    let mut t =
+        tab("printf '\\033]8;;https://evil.example.net/\\033\\\\the pull request\\033]8;;\\033\\\\\\n'; cat");
+    t.shows("pull request");
+    t.settle();
+    let same = |t: &mut Tab, what: &str| {
+        // what the terminal itself still had to draw isn't meant
+        t.until("a picture that stays", |t| {
+            t.hand.said = None;
+            let without = t.picture();
+            let _ = t.hand.say("COPY", "sh copied 300,000 characters", false);
+            let with = t.picture();
+            t.hand.said = None;
+            (t.picture() == without).then(|| {
+                assert!(with == without, "{what}");
+                without
+            })
+        })
+    };
+    t.act(MouseAct::Move, 4, 0, Modifiers::CTRL);
+    t.hovers();
+    let hover = same(&mut t, "on the link");
+    t.act(MouseAct::Move, 4, 0, NONE);
+    t.run("links");
+    t.until("letters", |t| {
+        t.hand.links.as_ref().filter(|l| l.ready).map(|_| ())
+    });
+    t.typed("a");
+    t.settle();
+    let picked = same(&mut t, "picked");
+    t.press(Named::Escape);
+    t.settle();
+    t.hand.said = None;
+    let nothing = t.picture();
+    assert!(hover != nothing && picked != nothing);
+}
+
+#[test]
+fn the_only_link_can_be_picked_again() {
+    let mut t =
+        tab("printf '\\033]8;;file:///etc/passwd\\033\\\\https://c.example\\033]8;;\\033\\\\\\n'; cat");
+    t.shows("c.example");
+    t.run("links");
+    t.until("letters", |t| {
+        t.hand.links.as_ref().filter(|l| l.ready).map(|_| ())
+    });
+    for _ in 0..3 {
+        t.press(Named::ArrowDown);
+        t.wait();
+    }
+    t.press(Named::Enter);
+    t.until("opened", |t| t.hosts.pop());
 }

@@ -93,10 +93,13 @@ impl Hand {
     /// The question is on the screen for the first time, or what it is about has only now been seen.
     pub(super) fn shown(&mut self, id: u64, part: Part) -> Task<Message> {
         if self.mode == Mode::Links && self.links.as_ref().is_some_and(|l| l.id == id) {
-            if self.links.as_ref().and_then(|l| l.picked) == Some(part.1) {
+            if self.links.as_ref().and_then(Links_::part) == Some(part) {
                 self.arm.drawn();
             }
             return self.tick(id);
+        }
+        if self.aimed.0 == id {
+            self.aimed.1 = true;
         }
         let Some(ask) = self.asks.front_mut().filter(|a| a.id == id) else {
             return Task::none();

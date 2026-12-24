@@ -166,17 +166,25 @@ fn typing_on_answers_nothing() {
                 std::thread::sleep(Duration::from_millis(2));
             }
         };
+        let mut last = Instant::now();
         for c in "git status -a1".chars() {
+            last = Instant::now();
             t.typed(&c.to_string());
             rest(&mut t);
         }
         // a longer pause, as before a line is sent off
-        for _ in 0..600 / gap {
-            rest(&mut t);
+        while last.elapsed() < Duration::from_millis(600) {
+            t.step();
+            std::thread::sleep(Duration::from_millis(2));
         }
         assert!(t.hand.asks());
         t.press(Named::Enter);
-        assert!(t.hand.asks(), "{gap} ms a key");
+        // on a busy machine the pause may have got long enough for a yes
+        let paused = last.elapsed();
+        if paused > arm::TYPING {
+            continue;
+        }
+        assert!(t.hand.asks(), "{gap} ms a key, then {paused:?}");
         t.press(Named::Escape);
         assert!(!t.hand.asks(), "a no doesn't wait");
     }

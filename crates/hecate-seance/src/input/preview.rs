@@ -168,12 +168,10 @@ impl Clean {
     }
 }
 
-/// Letters that draw nothing, or change how others are drawn.
-pub fn unseen(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}'
-        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}'
-        | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+/// What is marked, because nobody sees it. The two that choose how a letter or an emoji is drawn are common in
+/// plain text.
+fn unseen(c: char) -> bool {
+    crate::widget::is_unseen(c) && !matches!(c, '\u{fe0e}' | '\u{fe0f}')
 }
 
 /// One row of the box: the number of the line that begins in it, and what it says.

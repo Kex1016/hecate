@@ -254,6 +254,53 @@ impl Tab {
         self.hand.arm.backdate();
     }
 
+    /// What the window looks like.
+    fn picture(&self) -> Vec<u8> {
+        use haiiro_iced::iced::advanced::widget::Tree;
+        use haiiro_iced::iced::advanced::{Layout, Renderer as _, Shell, clipboard, layout, renderer};
+        use haiiro_iced::iced::{Color, Element, Pixels, Rectangle, Renderer, Theme};
+        use renderer::Headless;
+        let area = self.area;
+        let new = Renderer::new(haiiro_iced::fonts::MONO, Pixels(16.), Some("tiny-skia"));
+        let mut r = futures::executor::block_on(new).unwrap();
+        let mut root: Element<'_, Message> = self.hand.view(&self.term, Look::default());
+        let mut tree = Tree::new(&root);
+        let node = root
+            .as_widget_mut()
+            .layout(&mut tree, &r, &layout::Limits::new(Area::ZERO, area));
+        let whole = Rectangle::with_size(area);
+        root.as_widget_mut().update(
+            &mut tree,
+            &redraw(),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &r,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut Vec::new()),
+            &whole,
+        );
+        r.start_layer(whole);
+        root.as_widget().draw(
+            &tree,
+            &mut r,
+            &Theme::Dark,
+            &renderer::Style::default(),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &whole,
+        );
+        r.end_layer();
+        let (w, h) = (area.width as u32, area.height as u32);
+        r.screenshot(Area::new(w, h), 1., Color::BLACK)
+    }
+
+    /// Where the pointer is on says where it goes, and that was drawn.
+    fn hovers(&mut self) -> Link {
+        self.until("a link that is shown", |t| {
+            t.hand.hover.clone().filter(|_| t.hand.aimed.1)
+        })
+    }
+
     fn row(&self) -> u64 {
         let frame = self.term.frame();
         frame.scroll.top + u64::from(self.seen().place.expect("a place"))
