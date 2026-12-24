@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use haiiro_iced::iced::keyboard::Modifiers;
+use haiiro_iced::testing::press_stays;
 
 use super::grants::Entry;
 use super::*;
@@ -92,6 +93,10 @@ impl Rig {
             self.typed("j");
         }
         self.typed("x");
+    }
+
+    fn view(&self) -> Element<'_, Msg> {
+        view::page(&self.page, &self.settings, &self.ctx)
     }
 
     fn ready(&mut self) {
@@ -393,6 +398,26 @@ fn s_ends_only_what_the_cursor_is_on() {
     rig.page.cursor = Cursor::Use(0);
     rig.typed("s");
     assert_eq!(rig.page.ask.take().unwrap().title, "quit gamma?");
+}
+
+#[test]
+fn a_held_end_stays_with_its_line_when_another_program_starts() {
+    let shows = |apps: &[&str], error: Option<&str>| {
+        let mut rig = Rig::new();
+        Arc::make_mut(&mut rig.page.senses).uses = apps.iter().map(|a| holds_a_camera(a)).collect();
+        for (i, u) in Arc::make_mut(&mut rig.page.senses).uses.iter_mut().enumerate() {
+            u.holders[0].pid = apps[i].len() as i32;
+        }
+        rig.page.error = error.map(Into::into);
+        rig
+    };
+    let (one, two) = (shows(&["zen"], None), shows(&["gamma", "zen"], None));
+    let failed = shows(&["zen"], Some("no"));
+    let page = |r| -> Element<'_, Msg> { Rig::view(r) };
+    let ends = |m: &Msg| matches!(m, Msg::End(_));
+    press_stays(|| page(&one), || page(&two), ends);
+    press_stays(|| page(&two), || page(&one), ends);
+    press_stays(|| page(&two), || page(&failed), ends);
 }
 
 #[test]

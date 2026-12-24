@@ -410,7 +410,7 @@ pub fn tag<'a, M: 'a>(content: impl Into<Element<'a, M>>, s: Scale) -> Element<'
 }
 
 /// What a row's button does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Act {
     Privacy(End),
     Unmute(Vec<String>),
@@ -514,8 +514,18 @@ pub const LINE: f32 = 28.;
 pub const LINES: usize = 8;
 
 impl Line {
+    /// What tells it from the others in a [`haiiro_iced::by_id`]: the button is part of it, so a
+    /// "mute" that is held down never becomes an "unmute".
+    pub fn id(&self) -> (String, Option<Act>) {
+        (self.name.clone(), self.act.clone())
+    }
+
     /// `sure`: its "quit" was pressed once.
-    pub fn view<'a, M: Clone + 'a>(self, sure: bool, press: impl Fn(Act) -> M) -> Element<'a, M> {
+    pub fn view<'a, M: haiiro_iced::Message + 'a>(
+        self,
+        sure: bool,
+        press: impl Fn(Act) -> M,
+    ) -> Element<'a, M> {
         let cell = |t: text::Line| t.truncate();
         let button: Element<'a, M> = match self.act {
             Some(act) => {

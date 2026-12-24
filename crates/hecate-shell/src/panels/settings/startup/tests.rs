@@ -88,7 +88,7 @@ fn a_toggle_turns_a_system_entry_off_and_x_puts_it_back() {
 fn an_app_is_found_added_and_removed() {
     let t = tempfile::tempdir().unwrap();
     let mut state = page(system(t.path()));
-    assert_eq!(rows(&state).len(), 2);
+    let before = rows(&state).len();
     let find = row(&state, "find an app");
     use_row(&mut state, &find.op, Use::Text("not".into()));
     let found = row(&state, "Notes");
@@ -99,7 +99,7 @@ fn an_app_is_found_added_and_removed() {
     assert!(matches!(&added.ctl, Control::Buttons { buttons, .. } if buttons.len() == 2));
     assert_eq!(added.desc, "notes · added here");
     // it is listed now, so the search no longer offers it
-    assert_eq!(rows(&state).len(), 3);
+    assert_eq!(rows(&state).len(), before + 1);
     assert!(row(&state, "find an app").desc.starts_with("No app matches"));
 
     use_row(&mut state, &added.op, Use::Press(0));
@@ -137,4 +137,32 @@ fn leaving_the_page_forgets_the_search() {
     use_row(&mut state, &find.op, Use::Text("not".into()));
     state.hidden(&mut Settings::default(), &ctx());
     assert!(state.query.is_empty());
+}
+
+#[test]
+fn reopening_is_off_until_asked_for() {
+    let t = tempfile::tempdir().unwrap();
+    assert!(!Config::default().startup_apps.reopen);
+    let state = page(system(t.path()));
+    let s = row(&state, "reopen at login");
+    assert!(!on(&s));
+    assert!(matches!(&s.op, Op::Cfg(path) if path == REOPEN));
+}
+
+/// Reopening the last session's apps leaves these to the autostart.
+#[test]
+fn an_entry_turned_off_does_not_start_at_login() {
+    let t = tempfile::tempdir().unwrap();
+    let env = system(t.path());
+    let ids = |env: &Env| {
+        at_login(env)
+            .into_iter()
+            .map(|(id, argv)| (id, argv[0].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&env), [("nm.desktop".to_owned(), "nm-applet".to_owned())]);
+    let mut state = page(env.clone());
+    let op = row(&state, "Network").op;
+    use_row(&mut state, &op, Use::Toggle(false));
+    assert!(ids(&env).is_empty());
 }

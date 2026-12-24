@@ -39,7 +39,7 @@ pub fn fullscreen(layer: Layer, keyboard: KeyboardInteractivity, top: i32) -> La
 }
 
 /// The checker veil over what is behind (`H.Veil`), sending `on_click` when clicked.
-pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, M> {
+pub fn veil<'a, M: haiiro_iced::Message + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, M> {
     let checker = container(haiiro_iced::veil(heavy))
         .width(Length::Fill)
         .height(Length::Fill);
@@ -55,7 +55,7 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
 /// button says yes to what was not shown; `key` is new for each question. Put it in a frame
 /// without padding.
 #[allow(clippy::too_many_arguments)]
-pub fn asking<'a, M: Clone + 'a>(
+pub fn asking<'a, M: haiiro_iced::Message + 'a>(
     body: impl Into<Element<'a, M>>,
     answers: impl Into<Element<'a, M>>,
     hints: Vec<(String, String)>,
@@ -119,7 +119,11 @@ pub fn asking<'a, M: Clone + 'a>(
 
 /// Sends `message` when `content` is first drawn, and again for a new `key`: a question's
 /// [`Arm`](crate::core::arm::Arm) counts from then.
-pub fn drawn<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, key: u64, message: M) -> Element<'a, M> {
+pub fn drawn<'a, M: haiiro_iced::Message + 'a>(
+    content: impl Into<Element<'a, M>>,
+    key: u64,
+    message: M,
+) -> Element<'a, M> {
     sensor(content).key(key).on_show(move |_| message.clone()).into()
 }
 

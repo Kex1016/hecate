@@ -188,7 +188,8 @@ Switch name in brackets where it differs from the panel's module.
   auto-mount" (`mounts.never`, drive UUIDs); the passphrase dialog for an encrypted drive,
   with a "remember in the keyring" switch. Needs `services.udisks2`. Nothing mounts, and
   nothing is asked, while the screen is locked.
-- **session** (`session`): the session menu (log out, reboot, shut down, firmware settings).
+- **session** (`session`): the session menu (log out, reboot, shut down, firmware settings), under
+  your picture and name from Settings › you.
 - **polkit** (`polkit`): the polkit agent's dialog. While it is on, the native agent is the
   session's agent.
 - **share** (portal kind `screencast`): the screen sharing picker for Crossroads' ScreenCast
@@ -213,7 +214,11 @@ Switch name in brackets where it differs from the panel's module.
   where they differ from the `mimeapps.list` files under it (text is always written). Settings ›
   startup apps lists what starts at login as XDG autostart entries, each on or off, and adds
   installed apps as a link to their desktop file, so they follow updates; it writes only
-  `~/.config/autostart`, never over a Home Manager link, and a change applies at the next login. With the pad, every page walks with the
+  `~/.config/autostart`, never over a Home Manager link, and a change applies at the next login.
+  "reopen at login" on the same page (`startupApps.reopen`, off by default) starts the
+  apps that had a window when the last session ended, once, right after login; hecate puts their
+  windows back (see [ipc.md](ipc.md#the-last-session)). It leaves out apps that start at login
+  anyway, apps with a window already, games, and apps without a desktop entry. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
   Settings › power has the power profile, what the power button and the lid do, dimming before

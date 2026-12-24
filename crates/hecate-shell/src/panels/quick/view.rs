@@ -412,22 +412,36 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
     if let Some(line) = line {
         c = c.push(rich(line));
     }
-    // the buttons only when there are actions; "dismiss" comes with them
+    // the buttons only when there are actions; "dismiss" comes with them, unless one of them
+    // already says it (a calendar reminder's own)
     let actions: Vec<&notifications::Action> =
         n.actions.iter().filter(|a| a.identifier != "default").collect();
     if !actions.is_empty() {
         let mut buttons = Row::new().spacing(8);
+        let mut dismisses = false;
         for (i, a) in actions.iter().enumerate() {
-            let label = if a.text.is_empty() { &a.identifier } else { &a.text };
-            let b = InkButton::new(label.to_lowercase())
-                .on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
-            buttons = buttons.push(if i == 0 { b.gold() } else { b.flat() });
+            let label = if a.text.is_empty() { &a.identifier } else { &a.text }.to_lowercase();
+            let dismiss = label == "dismiss";
+            dismisses |= dismiss;
+            let press = if dismiss {
+                Message::NoteDismiss
+            } else {
+                Message::NoteInvoke
+            };
+            let b = InkButton::new(label).on_press(press(n.id, a.identifier.clone()));
+            buttons = buttons.push(match i {
+                _ if dismiss => b.ink(Ink::Muted),
+                0 => b.gold(),
+                _ => b.flat(),
+            });
         }
-        buttons = buttons.push(
-            InkButton::new("dismiss")
-                .ink(Ink::Muted)
-                .on_press(Message::NoteDiscard(n.id)),
-        );
+        if !dismisses {
+            buttons = buttons.push(
+                InkButton::new("dismiss")
+                    .ink(Ink::Muted)
+                    .on_press(Message::NoteDiscard(n.id)),
+            );
+        }
         c = c.push(buttons.wrap());
     }
     let boxed = deco(c).width(Length::Fill).padding(10.).under(move |r, b| {
@@ -682,7 +696,7 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use haiiro_iced::testing::{Ui, finger};
+    use haiiro_iced::testing::{Ui, finger, press_stays};
     use iced::{Event, Point, mouse};
 
     use super::*;
@@ -708,6 +722,44 @@ mod tests {
                 ..Default::default()
             }),
             ..Quick::default()
+        }
+    }
+
+    /// Devices, programs and profiles come and go while a button or a slider is held down.
+    #[test]
+    fn a_held_button_stays_with_its_line_in_the_lists() {
+        use crate::services::{audio, bluetooth};
+        let ctx = Ctx::new(Default::default());
+        let with = |ids: &[u32]| {
+            let mut q = quick(&[]);
+            let device = |i: &u32| bluetooth::Device {
+                path: format!("/d/{i}"),
+                name: format!("device {i}"),
+                paired: true,
+                ..Default::default()
+            };
+            q.bt = std::sync::Arc::new(bluetooth::State {
+                devices: ids.iter().map(device).collect(),
+                ..Default::default()
+            });
+            let stream = |i: &u32| audio::Stream {
+                index: *i,
+                app_name: format!("app {i}"),
+                ..Default::default()
+            };
+            q.audio = std::sync::Arc::new(audio::State {
+                sink_inputs: ids.iter().map(stream).collect(),
+                ..Default::default()
+            });
+            q
+        };
+        let (one, two) = (with(&[2]), with(&[1, 2]));
+        for kind in [ListKind::Bluetooth, ListKind::Sink] {
+            let list = |q| -> Element<'_, Message> { super::super::lists::view(q, kind, &ctx) };
+            // the end of a drag names no program
+            let line = |m: &Message| !matches!(m, Message::SlideEnd);
+            press_stays(|| list(&one), || list(&two), line);
+            press_stays(|| list(&two), || list(&one), line);
         }
     }
 
@@ -777,5 +829,54 @@ mod tests {
                 "[NoteInvoke(1, \"open\")] []",
             ]
         );
+    }
+
+    /// What the buttons of a list with one note send, clicked all over.
+    fn buttons(actions: &[&str]) -> Vec<String> {
+        let mut q = quick(&[1]);
+        let mut notes = (*q.notes).clone();
+        notes.list[0].actions = actions
+            .iter()
+            .map(|a| notifications::Action {
+                identifier: (*a).into(),
+                text: (*a).into(),
+            })
+            .collect();
+        q.notes = std::sync::Arc::new(notes);
+        let mut sent = std::collections::BTreeSet::new();
+        for y in (0..200).step_by(6) {
+            for x in (0..400).step_by(10) {
+                let p = Point::new(x as f32, y as f32);
+                let left = mouse::Button::Left;
+                let mut ui = Ui::new(notification_list(&q));
+                let said = ui.send_at(
+                    mouse::Cursor::Available(p),
+                    &[
+                        Event::Mouse(mouse::Event::ButtonPressed(left)),
+                        Event::Mouse(mouse::Event::ButtonReleased(left)),
+                    ],
+                );
+                sent.extend(
+                    said.iter()
+                        .filter(|m| {
+                            matches!(
+                                m,
+                                Message::NoteInvoke(..) | Message::NoteDismiss(..) | Message::NoteDiscard(_)
+                            )
+                        })
+                        .map(|m| format!("{m:?}")),
+                );
+            }
+        }
+        sent.into_iter().collect()
+    }
+
+    #[test]
+    fn a_note_with_a_dismiss_of_its_own_shows_no_second_one() {
+        assert_eq!(
+            buttons(&["snooze", "dismiss"]),
+            ["NoteDismiss(1, \"dismiss\")", "NoteInvoke(1, \"snooze\")"]
+        );
+        assert_eq!(buttons(&["open"]), ["NoteDiscard(1)", "NoteInvoke(1, \"open\")"]);
     }
 }

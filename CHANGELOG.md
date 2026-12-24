@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- An app's window opens where it was last time, at the size it had. `placement.remember = false`
+  turns that off. Window rules win over it.
+- Apps that support xdg-session-management get their windows back where they were, after a crash
+  also on their workspace.
+- Settings › startup apps can open the last session's apps again at login. Off by default
+  (`startupApps.reopen`).
+- The session menu shows your picture and name.
 - The updater lists Flatpak apps and device firmware beside the system, each with its own update.
   An app whose new version asks for more, or that another app has replaced, waits for its own yes,
   and so does firmware, which can't be taken back. The question shows everything that is asked for,

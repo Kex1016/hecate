@@ -1466,14 +1466,18 @@ impl Bar {
                 let mut c = Column::new();
                 if lines.is_empty() {
                     c = c.push(text(Role::Body, "nothing senses you now").ink(Ink::Muted));
-                }
-                for l in lines.into_iter().take(senses::LINES) {
-                    let sure = l
-                        .act
-                        .as_ref()
-                        .and_then(senses::Act::quits)
-                        .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
-                    c = c.push(l.view(sure, Message::Sense));
+                } else {
+                    // programs come and go while a button is held down
+                    c = c.push(haiiro_iced::by_id(lines.into_iter().take(senses::LINES).map(
+                        |l| {
+                            let sure = l
+                                .act
+                                .as_ref()
+                                .and_then(senses::Act::quits)
+                                .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
+                            (l.id(), l.view(sure, Message::Sense))
+                        },
+                    )));
                 }
                 if more > 0 {
                     c = c.push(text(Role::Caption, format!("and {more} more")).ink(Ink::Muted));
