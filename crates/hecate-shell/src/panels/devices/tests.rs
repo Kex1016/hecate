@@ -383,3 +383,19 @@ fn a_toast_that_shows_busy_holders_keeps_them_for_the_list() {
     ));
     assert!(d.holders.is_empty());
 }
+
+/// A drive that is plugged in goes in where another one was.
+#[test]
+fn a_held_eject_stays_with_its_drive_when_another_is_plugged_in() {
+    let ctx = ctx();
+    let with = |devices| Devices {
+        state: state(devices, vec![]),
+        ..Devices::default()
+    };
+    let one = with(vec![stick("/d/2", "zeta", true)]);
+    let two = with(vec![stick("/d/1", "alpha", true), stick("/d/2", "zeta", true)]);
+    let acts = |m: &Message| matches!(m, Message::Act(..));
+    let list = |d| -> Element<'_, Message> { view::list_window(d, &ctx) };
+    haiiro_iced::testing::press_stays(|| list(&one), || list(&two), acts);
+    haiiro_iced::testing::press_stays(|| list(&two), || list(&one), acts);
+}

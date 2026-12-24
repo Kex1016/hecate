@@ -53,6 +53,7 @@ use super::input::{Axis, Button, Dir, Input, Kind};
 use super::tap::{Face, tap_key};
 use crate::deco::deco;
 use crate::draw;
+use crate::press::Message;
 use crate::text::{body, caption, text};
 use crate::tokens::{Ink, Role};
 
@@ -921,7 +922,7 @@ fn touch_fit(width: f32) -> (f32, f32) {
 
 /// The keyboard by touch: the same halves and layers, every key a tap that lights while the finger
 /// is on it, and no sticks. Full width, [`TOUCH_HEIGHT`] tall. Nothing when closed.
-pub fn touch_view<'a, M: Clone + 'a>(
+pub fn touch_view<'a, M: Message + 'a>(
     kb: &Keyboard,
     on_tap: impl Fn(Tap) -> M + Clone + 'a,
 ) -> Element<'a, M> {
