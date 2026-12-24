@@ -13,7 +13,7 @@ use url::{Host, Url};
 use super::rows::{self, Text, screen};
 use crate::vt::Terminal;
 use crate::vt::screen::CellWide;
-use crate::widget::Core;
+use crate::widget::{Core, plain};
 
 /// Labels are letters, and more places than this aren't told apart with them.
 const MOST: usize = 200;
@@ -53,12 +53,15 @@ impl Target {
                     .fragment()
                     .and_then(|f| f.trim_start_matches(['L', 'l']).parse().ok());
                 match url.to_file_path() {
-                    Ok(path) => Some(Target::File {
-                        path,
-                        line,
-                        column: None,
-                    }),
-                    Err(()) => Some(Target::Other(address.to_owned())),
+                    // a name that can't be shown as it is stays an address, with its %0A
+                    Ok(path) if path.to_string_lossy() == plain(&path.to_string_lossy(), LONGEST) => {
+                        Some(Target::File {
+                            path,
+                            line,
+                            column: None,
+                        })
+                    }
+                    _ => Some(Target::Other(url.into())),
                 }
             }
             _ => Some(Target::Other(address.to_owned())),
@@ -82,6 +85,83 @@ impl Target {
                 out
             }
         }
+    }
+}
+
+/// An address in parts, to be shown: what counts is the end of the host, or the name of the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Parts {
+    /// `https://`, or the folder. May be cut at its beginning.
+    pub before: String,
+    /// The rest of the host, all of which has to be seen.
+    pub host: String,
+    /// Whose it is.
+    pub core: String,
+    /// May be cut at its end.
+    pub after: String,
+}
+
+impl Target {
+    pub fn parts(&self) -> Parts {
+        let part = |text: &str| plain(text, LONGEST);
+        match self {
+            Target::Web(address) => {
+                let Ok(url) = Url::parse(address) else {
+                    return Parts {
+                        core: part(address),
+                        ..Parts::default()
+                    };
+                };
+                // what is before the `@` isn't where it goes, and can look like it
+                let named = !url.username().is_empty() || url.password().is_some();
+                let host = url.host_str().unwrap_or_default();
+                let at = match url.host() {
+                    Some(Host::Domain(_)) => owner(host),
+                    _ => 0,
+                };
+                let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+                let after = &url[url::Position::BeforePath..];
+                Parts {
+                    before: format!("{}://{}", url.scheme(), if named { "…@" } else { "" }),
+                    host: host[..at].to_owned(),
+                    core: format!("{}{port}", &host[at..]),
+                    after: if after == "/" { String::new() } else { part(after) },
+                }
+            }
+            Target::File { path, .. } => {
+                let whole = path.to_string_lossy();
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                let folder = whole.strip_suffix(&*name).unwrap_or_default();
+                Parts {
+                    before: part(folder),
+                    host: String::new(),
+                    core: part(&name),
+                    after: self.address()[whole.len()..].to_owned(),
+                }
+            }
+            // only copied
+            Target::Other(address) => Parts {
+                after: part(address),
+                ..Parts::default()
+            },
+        }
+    }
+}
+
+/// Where the part of a host begins that somebody owns: `example.net`, or `example.co.uk`. Without a list of
+/// all endings that is a guess, so the whole host is always shown too.
+fn owner(host: &str) -> usize {
+    let dots: Vec<usize> = host
+        .trim_end_matches('.')
+        .rmatch_indices('.')
+        .map(|(at, _)| at)
+        .collect();
+    let [first, second, ..] = dots[..] else { return 0 };
+    let (last, middle) = (host.len() - first - 1, first - second - 1);
+    if last == 2 && middle <= 3 {
+        dots.get(2).map_or(0, |at| at + 1)
+    } else {
+        second + 1
     }
 }
 
@@ -382,6 +462,16 @@ fn claimed(words: &str) -> Option<Url> {
     const FILES: [&str; 12] = [
         "md", "rs", "py", "sh", "pl", "cc", "so", "ps", "mk", "tf", "zip", "mov",
     ];
+    // what nobody sees is left out, and a sign that looks like a dot or a slash is one
+    let words: String = words
+        .chars()
+        .filter(|c| !super::preview::unseen(*c) && !matches!(c, '\u{fe00}'..='\u{fe0f}'))
+        .map(|c| match c {
+            '\u{2024}' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}' | '\u{a4f8}' => '.',
+            '\\' | '\u{2044}' | '\u{2215}' | '\u{29f8}' | '\u{ff0f}' | '\u{ff3c}' => '/',
+            c => c,
+        })
+        .collect();
     words.split_whitespace().find_map(|word| {
         let word = trimmed(word.trim_start_matches(['(', '[', '<', '"', '\'']));
         if word.contains("://") {
@@ -580,6 +670,54 @@ mod tests {
             web("https://g\u{456}thub.com/").address(),
             "https://xn--gthub-n2e.com/"
         );
+        // signs that look like others
+        for words in [
+            "github.com\u{2044}login",
+            "github\u{2024}com/login",
+            "github.com\\login",
+            "git\u{ad}hub.com/login",
+            "git\u{34f}hub.com/login",
+            "git\u{fe0f}hub.com/login",
+            "git\u{e0041}hub.com/login",
+        ] {
+            assert!(tricks(words, &evil), "{words}");
+        }
+    }
+
+    #[test]
+    fn the_host_is_never_what_is_before_it() {
+        let parts = |address: &str| {
+            let p = web(address).parts();
+            [p.before, p.host, p.core, p.after]
+        };
+        for (address, is) in [
+            (
+                "https://docs.haiiro.moe/a?b#c",
+                ["https://", "docs.", "haiiro.moe", "/a?b#c"],
+            ),
+            ("http://haiiro.moe:81", ["http://", "", "haiiro.moe:81", ""]),
+            (
+                "https://github.com%2Fa@evil.example.net/",
+                ["https://…@", "evil.", "example.net", ""],
+            ),
+            (
+                "https://a.b.example.co.uk/",
+                ["https://", "a.b.", "example.co.uk", ""],
+            ),
+            ("https://10.0.0.1/x", ["https://", "", "10.0.0.1", "/x"]),
+            ("https://localhost/", ["https://", "", "localhost", ""]),
+            ("file:///etc/ssh/a.conf#L3", ["/etc/ssh/", "", "a.conf", ":3"]),
+            ("mailto:a@b.c", ["", "", "", "mailto:a@b.c"]),
+        ] {
+            assert_eq!(parts(address), is, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_name_that_hides_something_is_only_copied() {
+        for address in ["file:///tmp/a%0Arm%20-r%20x%0A", "file:///tmp/%E2%80%AEfdp.sh"] {
+            assert_eq!(web(address), Target::Other(address.to_owned()));
+        }
     }
 
     #[test]

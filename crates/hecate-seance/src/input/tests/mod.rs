@@ -14,7 +14,7 @@ use haiiro_iced::testing::{Ui, named, redraw, release, typed};
 use iced_runtime::{Action as Does, clipboard as clip, task::into_stream};
 
 use super::*;
-use crate::widget::{Events, Options, Program};
+use crate::widget::{Events, KeyPress, Options, Program};
 
 mod clipboard;
 mod modes;
@@ -42,8 +42,9 @@ struct Tab {
     /// What is on the clipboard, and what is selected somewhere.
     clipboard: Option<String>,
     primary: Option<String>,
-    shown: u64,
+    shown: Option<(u64, Part)>,
     exited: bool,
+    area: Area,
 }
 
 fn tab(script: &str) -> Tab {
@@ -83,8 +84,9 @@ fn with(script: &str, settings: Settings) -> Tab {
         hosts: Vec::new(),
         clipboard: None,
         primary: None,
-        shown: 0,
+        shown: None,
         exited: false,
+        area: AREA,
     }
 }
 
@@ -112,7 +114,7 @@ impl Tab {
                 self.hosts.push(host);
                 return;
             }
-            Message::Own(Own::Shown(n)) if std::mem::replace(&mut self.shown, n) == n => return,
+            Message::Own(Own::Shown(n, part)) if self.shown.replace((n, part)) == Some((n, part)) => return,
             message => hand.update(term, message),
         };
         self.start(task);
@@ -120,7 +122,7 @@ impl Tab {
 
     /// Hands events to what is on the screen.
     fn send(&mut self, cursor: mouse::Cursor, events: &[Heard]) {
-        let said = Ui::sized(self.hand.view(&self.term, Look::default()), AREA).send_at(cursor, events);
+        let said = Ui::sized(self.hand.view(&self.term, Look::default()), self.area).send_at(cursor, events);
         for message in said {
             self.hear(message);
         }

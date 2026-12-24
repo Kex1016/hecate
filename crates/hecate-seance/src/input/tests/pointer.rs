@@ -4,12 +4,12 @@ use super::*;
 use haiiro_iced::iced::mouse::{Button, Event as M};
 
 impl Tab {
-    fn down(&mut self, col: u16, row: u16) {
+    pub fn down(&mut self, col: u16, row: u16) {
         self.mouse(col, row, M::ButtonPressed(Button::Left));
     }
 
     /// The window is made anew for every event here, so what it keeps of a drag is said by hand.
-    fn act(&mut self, act: MouseAct, col: u16, row: u16, mods: Modifiers) {
+    pub fn act(&mut self, act: MouseAct, col: u16, row: u16, mods: Modifiers) {
         self.act_beyond(act, col, row, mods, 0);
     }
 
@@ -37,7 +37,7 @@ impl Tab {
     }
 }
 
-const NONE: Modifiers = Modifiers::empty();
+pub const NONE: Modifiers = Modifiers::empty();
 
 #[test]
 fn a_drag_selects_and_never_copies() {

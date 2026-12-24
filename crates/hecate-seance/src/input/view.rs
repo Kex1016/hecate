@@ -4,21 +4,21 @@ use std::time::Duration;
 
 use haiiro_iced::iced::widget::{Column, Row, container, row, space};
 use haiiro_iced::iced::{Alignment, Background, Element, Length};
-use haiiro_iced::text::cells;
+use haiiro_iced::text::{cells, wrapped};
 use haiiro_iced::{Ink, Role, Seg, deco, draw, hr, keycap, press, rich, seg, text};
 
 use super::ask::{About, Ask, Who, through};
-use super::links::{Link, Opens, Target, opens};
+use super::links::{self, Link, Opens, Target, opens};
 use super::preview::Preview;
 use super::reader::{Current, Found, Seen, Step};
 use super::stage::{Bar, Stage};
-use super::{Answered, Chip, Command, Hand, Look, Message, Mode, Offer, Own, count};
-use crate::foot::{self, Answer, Question, Status};
+use super::{Answered, Chip, Command, Hand, Look, Message, Mode, Own, count};
+use crate::foot::{self, Answer, Kinds, Question, Status};
 use crate::widget::{self, CommandState, Frame, Grid, Pointer, Term, Zoom, plain};
 
 /// The most columns a line of the box has, so that it fits the window a question is asked in by pad.
 const COLS: usize = 84;
-/// A row of the box.
+/// A row of text, in the box and beside it.
 const ROW: f32 = 18.;
 /// How much of a line that is typed in is seen.
 const FIELD: usize = 62;
@@ -35,16 +35,316 @@ pub fn cover(mode: Mode, zoom: Zoom) -> u16 {
     ((foot - grid.origin.y) / grid.cell.height).ceil().max(0.) as u16
 }
 
-/// The columns and rows there are for what a question is about.
-pub fn room(frame: &Frame) -> (usize, usize) {
-    let (width, height) = frame.size.cell();
-    let wide = f32::from(frame.size.cols) * f32::from(width);
-    let high = f32::from(frame.size.rows) * f32::from(height);
+/// How wide the foot is, in letters.
+fn wide(frame: &Frame) -> usize {
+    let (width, _) = frame.size.cell();
+    // the margins, of which the window has as much again beside the grid
+    (usize::from(frame.size.cols) * usize::from(width) / 8).saturating_sub(1)
+}
+
+fn high(frame: &Frame) -> f32 {
+    let (_, height) = frame.size.cell();
+    f32::from(frame.size.rows) * f32::from(height)
+}
+
+// --- addresses
+
+/// An address that is cut only where it doesn't matter: `most` letters of what is before and after the
+/// host or the name.
+fn address(target: &Target, most: usize, core: Ink) -> Vec<Seg> {
+    let links::Parts {
+        before,
+        host,
+        core: name,
+        after,
+    } = target.parts();
+    let (all, most) = (before.chars().count(), most.max(16));
+    let before = if all > most {
+        let end: String = before.chars().skip(all + 1 - most).collect();
+        format!("…{end}")
+    } else {
+        before
+    };
+    let mut out = vec![
+        seg(before, Ink::Subtle),
+        seg(host, Ink::Subtle),
+        seg(name, core),
+        seg(plain(&after, most), Ink::Subtle),
+    ];
+    out.retain(|s| !s.text.is_empty());
+    out
+}
+
+fn long(segs: &[Seg]) -> usize {
+    segs.iter().map(|s| cells(&s.text)).sum()
+}
+
+/// Broken wherever a line ends, so that nothing is ever past an edge.
+fn broken(segs: &[Seg], cols: usize) -> Vec<Vec<Seg>> {
+    let (mut out, mut line, mut used) = (Vec::new(), Vec::<Seg>::new(), 0);
+    for s in segs {
+        let mut part = String::new();
+        for c in s.text.chars() {
+            let wide = cells(c.encode_utf8(&mut [0; 4]));
+            if used + wide > cols.max(2) {
+                line.push(Seg {
+                    text: std::mem::take(&mut part),
+                    ..s.clone()
+                });
+                out.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            part.push(c);
+            used += wide;
+        }
+        line.push(Seg {
+            text: part,
+            ..s.clone()
+        });
+    }
+    out.push(line);
+    out
+}
+
+fn lines<'a>(rows: Vec<Vec<Seg>>) -> Element<'a, Message> {
+    Column::with_children(rows.into_iter().map(rich)).into()
+}
+
+/// What is said about where a link goes besides its address, in letters: the mode, the label, what opens
+/// it and the number of links.
+const BESIDE: usize = 50;
+
+/// The address on rows of its own, when there is no room for it beside the rest.
+pub fn on_rows(frame: &Frame, target: &Target, core: Ink, beside: usize) -> Option<Vec<Vec<Seg>>> {
+    let cols = wide(frame);
+    let whole = address(target, 2 * cols, core);
+    (long(&whole) + beside > cols).then(|| broken(&whole, cols.saturating_sub(4)))
+}
+
+/// Whether all of the host, or of the name, can be shown.
+pub fn fits(frame: &Frame, link: &Link) -> bool {
+    let rows = on_rows(frame, &link.target, Ink::Text, BESIDE).map_or(0, |rows| rows.len());
+    // the question about a trick: its words and its answers
+    let more = if link.tricks { 150. } else { foot::STATUS };
+    rows as f32 * ROW + more <= high(frame) + 8.
+}
+
+// --- the room for a question
+
+/// What a question says, before it is drawn.
+struct Asked {
+    about: &'static str,
+    words: Vec<Seg>,
+    note: String,
+    /// What is below, and what can't be seen.
+    more: Vec<Vec<Seg>>,
+    answers: Vec<(Kinds, String, &'static str, Answered)>,
+    aside: &'static str,
+}
+
+/// What is left out in a small window, the least important first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Trim {
+    Nothing,
+    Notes,
+    Status,
+    /// What can't be seen is still marked in the box.
+    More,
+    /// Not even the text and the answers fit: nothing can be asked but to make the window larger.
+    All,
+}
+
+impl Asked {
+    fn trim(&mut self, trim: Trim) {
+        if trim >= Trim::Notes {
+            self.note.clear();
+            self.aside = "";
+        }
+        if trim >= Trim::More {
+            self.more.clear();
+        }
+    }
+
+    /// How high it is without its box, as [`Question::view`] lays it out.
+    fn height(&self, cols: usize) -> f32 {
+        let text = |segs: &[Seg]| segs.iter().map(|s| s.text.as_str()).collect::<String>();
+        let rows = |text: &str, cols: usize| wrapped(text, cols.max(1), 0, 99).len().max(1);
+        let from = cells(self.about) + 1;
+        let inside = cols.saturating_sub(from);
+        let mut words = format!("{} {}", self.about, text(&self.words));
+        if !self.note.is_empty() {
+            words += &format!("  {}", self.note);
+        }
+        let mut high = 3. + 16. + rows(&words, cols) as f32 * ROW;
+        // the box: the space over it, and its margins
+        high += 6. + 8.;
+        if !self.more.is_empty() {
+            let all: usize = self.more.iter().map(|m| rows(&text(m), inside)).sum();
+            high += 6. + all as f32 * ROW + 4. * (self.more.len() - 1) as f32;
+        }
+        let answers = self
+            .answers
+            .iter()
+            .map(|(_, words, key, _)| cells(words) + cells(key) + 3)
+            .chain((!self.aside.is_empty()).then(|| cells(self.aside)));
+        let (mut lines, mut used) = (1, 0);
+        for wide in answers {
+            if used > 0 && used + 1 + wide > inside {
+                lines += 1;
+                used = 0;
+            }
+            used += wide + usize::from(used > 0);
+        }
+        high + 6. + lines as f32 * ROW + 8. * (lines - 1) as f32
+    }
+}
+
+/// The columns and rows there are for what a question is about, and what is left out for that.
+fn plan(frame: &Frame, ask: &Ask) -> (usize, usize, Trim) {
+    let (cols, high) = (wide(frame), high(frame));
+    let room = |trim: Trim| {
+        let height = |unread| {
+            let mut asked = asked(ask, unread);
+            asked.trim(trim);
+            asked.height(cols)
+        };
+        // the last resort also takes the margins of the grid, above and below it
+        let status = match trim {
+            Trim::Nothing | Trim::Notes => foot::STATUS,
+            Trim::Status => 0.,
+            Trim::More | Trim::All => -16.,
+        };
+        ((high - status - height(true).max(height(false))) / ROW).max(0.) as usize
+    };
+    let trims = [Trim::Nothing, Trim::Notes, Trim::Status];
+    let trim = trims.into_iter().find(|trim| room(*trim) >= 3);
+    let trim = trim.unwrap_or(if room(Trim::More) > 0 {
+        Trim::More
+    } else {
+        Trim::All
+    });
     // the margins of the window by pad, of the box in it, and the numbers
-    let cols = ((wide - 48. - 56. - 20.) / 8.) as usize;
-    // the words, the answers and the status line
-    let rows = ((high - 160.) / ROW).max(1.) as usize;
-    (cols.saturating_sub(5).clamp(4, COLS), rows.min(12))
+    let inside = cols.saturating_sub(15 + 5);
+    (inside.clamp(4, COLS), room(trim).clamp(1, 12), trim)
+}
+
+/// Makes the box as large as there is room for.
+pub fn fit(frame: &Frame, ask: &mut Ask) {
+    let (cols, rows, _) = plan(frame, ask);
+    ask.preview.fit(cols, rows);
+}
+
+fn asked(ask: &Ask, unread: bool) -> Asked {
+    let text = ask.preview.text();
+    let mut more = Vec::new();
+    if unread {
+        let below = ask.preview.below();
+        if below > 0 {
+            more.push(vec![
+                seg(format!("{} below: ", count(below, "more row")), Ink::Gold),
+                seg("read to the end before it can go on", Ink::Subtle),
+            ]);
+        }
+    }
+    if text.left_out > 0 {
+        let is = if text.left_out == 1 { "is" } else { "are" };
+        let what = count(text.left_out, "control character");
+        more.push(vec![
+            seg(format!("{what} {is} left out: "), Ink::Love),
+            seg(plain(&text.marks.join(" "), 40), Ink::Text),
+            seg("  a program could read more into it than you see", Ink::Subtle),
+        ]);
+    } else if text.hidden > 0 {
+        let words = format!("{} can't be seen: ", count(text.hidden, "character"));
+        more.push(vec![
+            seg(words, Ink::Love),
+            seg("they are marked above, and go along", Ink::Subtle),
+        ]);
+    }
+    let yes = |words: String| {
+        if unread {
+            (Kinds::Yes, "show the rest".to_owned(), "enter", Answered::Yes)
+        } else {
+            (Kinds::Yes, words, "enter", Answered::Yes)
+        }
+    };
+    let safe = |words: &str| (Kinds::Safe, words.to_owned(), "esc", Answered::Safe);
+    let mut out = Asked {
+        about: "clipboard",
+        words: who(&ask.who),
+        note: String::new(),
+        more,
+        answers: Vec::new(),
+        aside: "",
+    };
+    match &ask.about {
+        About::Paste { runs, .. } => {
+            let lines = text.lines();
+            out.about = "paste";
+            out.words
+                .insert(0, seg(format!("{} into ", count(lines, "line")), Ink::Text));
+            out.words.push(seg("?", Ink::Text));
+            if *runs {
+                out.note = match (lines, text.ended()) {
+                    (1, _) => "it takes it as if you typed it, so it runs as it lands".to_owned(),
+                    (all, ended) if all == ended => {
+                        "it takes each line as if you typed it, so all of them run as they land".to_owned()
+                    }
+                    (_, 1) => {
+                        "it takes each line as if you typed it, so one of them runs as it lands".to_owned()
+                    }
+                    (_, ended) => format!(
+                        "it takes each line as if you typed it, so {} of them run as they land",
+                        thousands(ended as u64)
+                    ),
+                };
+            }
+            out.answers = vec![
+                safe("don't paste"),
+                yes(format!("paste {}", count(lines, "line"))),
+            ];
+            if lines > 1 && !unread {
+                let first = "only the first line".to_owned();
+                out.answers.push((Kinds::Other, first, "1", Answered::Other(0)));
+            }
+        }
+        About::Read { primary, offer } => {
+            let what = if *primary {
+                "what is selected"
+            } else {
+                "your clipboard"
+            };
+            out.words.push(seg(format!(" asks to read {what}"), Ink::Text));
+            out.note = if ask.who.host.is_some() {
+                "a program on another machine would get what is on it now"
+            } else if through(&ask.who.name) {
+                "whatever runs behind it would get what is on it now"
+            } else {
+                "it would get what is on it now"
+            }
+            .to_owned();
+            out.answers.push(safe("no"));
+            if offer.is_some() {
+                out.answers.push(yes("hand it over".to_owned()));
+                if ask.who.known && !unread {
+                    let words = format!("while this {} runs", plain(&ask.who.name, 20));
+                    out.answers.push((Kinds::Other, words, "a", Answered::Other(0)));
+                }
+                out.aside = "there is no \"always\" · a password that its app marked is never handed over";
+            }
+        }
+        About::Write { primary } => {
+            let what = if *primary {
+                "what a middle click pastes"
+            } else {
+                "your clipboard"
+            };
+            out.words.push(seg(format!(" asks to change {what}"), Ink::Text));
+            out.note = "this would be on it".to_owned();
+            out.answers = vec![safe("no"), yes("let it copy".to_owned())];
+        }
+    }
+    out
 }
 
 pub fn thousands(n: u64) -> String {
@@ -150,11 +450,11 @@ pub fn items(menu: &super::Menu, seen: &Seen) -> Vec<Item> {
             Target::Web(url) => {
                 let host = url::Url::parse(url).ok();
                 let host = host.as_ref().and_then(|u| u.host_str()).unwrap_or(url);
-                (format!("open {}", plain(host, 40)), "in your browser")
+                (format!("open {}", ends(host)), "in your browser")
             }
             Target::File { path, line, .. } => {
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                let name = plain(&name, 40);
+                let name = ends(&name);
                 let words = match line {
                     Some(line) => format!("open {name} at line {line}"),
                     None => format!("open {name}"),
@@ -169,6 +469,15 @@ pub fn items(menu: &super::Menu, seen: &Seen) -> Vec<Item> {
         });
     }
     out
+}
+
+/// The end of a name, which says whose it is, or what kind of file.
+fn ends(name: &str) -> String {
+    let name = plain(name, usize::MAX);
+    match name.chars().count() {
+        all if all > 40 => format!("…{}", name.chars().skip(all - 39).collect::<String>()),
+        _ => name,
+    }
 }
 
 fn where_to(target: &Target) -> &'static str {
@@ -303,21 +612,29 @@ impl Hand {
         line.right(back(frame))
     }
 
-    fn link_line(&self) -> Status {
+    fn link_line<'a>(&self, frame: &Frame) -> Vec<Element<'a, Message>> {
         let line = Status::new("LINK").ink(Ink::Foam);
-        let Some(state) = &self.links else { return line };
+        let Some(state) = &self.links else {
+            return vec![line.view()];
+        };
         if !state.ready {
-            return line.left("looking for links", Ink::Subtle);
+            return vec![line.left("looking for links", Ink::Subtle).view()];
         }
+        let mut out = Vec::new();
         let line = match state
             .picked
             .and_then(|at| state.links.get(at).zip(state.labels.get(at)))
         {
             Some((link, label)) => {
-                let line = line
-                    .left(label, Ink::Gold)
-                    .left(plain(&link.target.address(), 300), Ink::Text)
-                    .left(where_to(&link.target), Ink::Subtle);
+                let mut line = line.left(label, Ink::Gold);
+                // the question over it has the address, too
+                if !link.tricks {
+                    match on_rows(frame, &link.target, Ink::Text, BESIDE) {
+                        Some(rows) => out.push(over(rows)),
+                        None => line = whole(line, &link.target, Ink::Text),
+                    }
+                }
+                let line = line.left(where_to(&link.target), Ink::Subtle);
                 match (link.tricks, link.target.opens()) {
                     // the question over it has the keys
                     (true, _) => line,
@@ -334,7 +651,9 @@ impl Hand {
                 line.key("a-z", "pick")
             }
         };
-        line.key("esc", "back").right(count(state.links.len(), "link"))
+        let line = line.key("esc", "back").right(count(state.links.len(), "link"));
+        out.push(line.view());
+        out
     }
 
     /// The line that asks what to find.
@@ -406,16 +725,19 @@ impl Hand {
     }
 
     /// The question about a link that says one place and goes to another.
-    fn ask_link<'a>(&self) -> Option<Element<'a, Message>> {
+    fn ask_link<'a>(&self, frame: &Frame) -> Option<Element<'a, Message>> {
         let state = self.links.as_ref()?;
         let link = self.picked().filter(|l| l.tricks)?;
-        let words = [
+        let mut words = vec![
             seg("the words say ", Ink::Text),
-            seg(plain(&link.words, 120), Ink::Foam),
+            seg(plain(&link.words, 60), Ink::Foam),
             seg(", the link goes to ", Ink::Text),
-            seg(plain(&link.target.address(), 300), Ink::Gold),
         ];
         let label = state.labels.get(state.picked?).cloned().unwrap_or_default();
+        let rows = on_rows(frame, &link.target, Ink::Gold, long(&words) + 4);
+        if rows.is_none() {
+            words.extend(address(&link.target, 2 * wide(frame), Ink::Gold));
+        }
         let id = state.id;
         let mut ask = Question::new(label, words).answer(Answer::other(
             "copy the address",
@@ -426,144 +748,51 @@ impl Hand {
             let yes = Answer::yes("open it anyway", "enter", Message::Own(Own::Follow(id, true)));
             ask = ask.answer(yes.awake(self.arm.part()));
         }
+        if let Some(rows) = rows {
+            ask = ask.body(lines(rows));
+        }
         Some(ask.view())
     }
 
     // --- questions
 
-    fn question<'a>(&self, ask: &Ask, look: Look) -> Question<'a, Message> {
+    fn question<'a>(&self, ask: &Ask, look: Look, trim: Trim) -> Question<'a, Message> {
         let id = ask.id;
-        let say = |answer| Message::Own(Own::Answer(id, answer));
-        let text = ask.preview.text();
         let awake = if look.pad.is_some() {
             look.held
         } else {
             self.arm.part()
         };
         let unread = !ask.preview.read;
-        let yes = |words: String| {
-            if unread {
-                Answer::yes("show the rest", "enter", Message::Own(Own::Page(id, 1)))
-            } else {
-                let by_pad = format!("hold to {words}");
-                Answer::yes(words, "enter", say(Answered::Yes))
-                    .awake(awake)
-                    .pad(by_pad)
-            }
+        let mut asked = asked(ask, unread);
+        asked.trim(trim);
+        let looking = matches!(ask.about, About::Read { offer: None, .. });
+        let box_ = if looking {
+            foot::sunken(text_line("looking at what is there"))
+        } else {
+            foot::sunken(shown(&ask.preview))
         };
-        let mut more = Vec::new();
-        if unread && ask.preview.below() > 0 {
-            more.push(seg(
-                format!("{} below: ", count(ask.preview.below(), "more row")),
-                Ink::Gold,
-            ));
-            more.push(seg("read to the end before it can go on", Ink::Subtle));
-        }
-        let mut odd = Vec::new();
-        if !text.left_out.is_empty() {
-            let n = text.left_out.len();
-            let is = if n == 1 { "is" } else { "are" };
-            odd.push(seg(
-                format!("{} {is} left out: ", count(n, "control character")),
-                Ink::Love,
-            ));
-            odd.push(seg(plain(&text.left_out.join(" "), 40), Ink::Text));
-            odd.push(seg(
-                "  a program could read more into it than you see",
-                Ink::Subtle,
-            ));
-        } else if text.hidden > 0 {
-            let words = format!("{} can't be seen: ", count(text.hidden, "character"));
-            odd.push(seg(words, Ink::Love));
-            odd.push(seg("they are marked above, and go along", Ink::Subtle));
-        }
-        let mut under = Column::new().spacing(4);
-        let has = !(more.is_empty() && odd.is_empty());
-        for line in [more, odd].into_iter().filter(|l| !l.is_empty()) {
-            under = under.push(rich(line));
-        }
-        let box_ = foot::sunken(shown(&ask.preview));
-        let question = match &ask.about {
-            About::Paste { runs, .. } => {
-                let lines = text.lines();
-                let mut words = vec![seg(format!("{} into ", count(lines, "line")), Ink::Text)];
-                words.extend(who(&ask.who));
-                words.push(seg("?", Ink::Text));
-                let mut question = Question::new("paste", words)
-                    .body(box_)
-                    .answer(Answer::safe("don't paste", "esc", say(Answered::Safe)))
-                    .answer(yes(format!("paste {}", count(lines, "line"))));
-                if *runs {
-                    question = question.note(match (lines, text.ended()) {
-                        (1, _) => "it takes it as if you typed it, so it runs as it lands".to_owned(),
-                        (all, ended) if all == ended => {
-                            "it takes each line as if you typed it, so all of them run as they land"
-                                .to_owned()
-                        }
-                        (_, 1) => "it takes each line as if you typed it, so one of them runs as it lands"
-                            .to_owned(),
-                        (_, ended) => format!(
-                            "it takes each line as if you typed it, so {} of them run as they land",
-                            thousands(ended as u64)
-                        ),
-                    });
+        let mut question = Question::new(asked.about, asked.words)
+            .note(asked.note)
+            .body(box_)
+            .aside(asked.aside);
+        for (kind, words, key, answer) in asked.answers {
+            let say = Message::Own(Own::Answer(id, answer));
+            question = question.answer(match kind {
+                Kinds::Safe => Answer::safe(words, key, say),
+                Kinds::Yes if unread => Answer::yes(words, key, Message::Own(Own::Page(id, 1))),
+                Kinds::Yes => {
+                    let by_pad = format!("hold to {words}");
+                    Answer::yes(words, key, say).awake(awake).pad(by_pad)
                 }
-                if lines > 1 && !unread {
-                    question = question.answer(
-                        Answer::other("only the first line", "1", say(Answered::Other(0)))
-                            .awake(self.arm.part()),
-                    );
-                }
-                question
-            }
-            About::Read { primary, offer } => {
-                let mut words = who(&ask.who);
-                let what = if *primary {
-                    "what is selected"
-                } else {
-                    "your clipboard"
-                };
-                words.push(seg(format!(" asks to read {what}"), Ink::Text));
-                let question = Question::new("clipboard", words)
-                    .note(if ask.who.host.is_some() {
-                        "a program on another machine would get what is on it now"
-                    } else if through(&ask.who.name) {
-                        "whatever runs behind it would get what is on it now"
-                    } else {
-                        "it would get what is on it now"
-                    })
-                    .answer(Answer::safe("no", "esc", say(Answered::Safe)));
-                if !matches!(offer, Some(Offer::Text(_))) {
-                    let looking = text_line("looking at what is there");
-                    question.body(foot::sunken(looking))
-                } else {
-                    let mut question = question.body(box_).answer(yes("hand it over".to_owned()));
-                    if ask.who.known && !unread {
-                        let words = format!("while this {} runs", plain(&ask.who.name, 20));
-                        question = question.answer(
-                            Answer::other(words, "a", say(Answered::Other(0))).awake(self.arm.part()),
-                        );
-                    }
-                    question
-                        .aside("there is no \"always\" · a password that its app marked is never handed over")
-                }
-            }
-            About::Write { primary } => {
-                let mut words = who(&ask.who);
-                let what = if *primary {
-                    "what a middle click pastes"
-                } else {
-                    "your clipboard"
-                };
-                words.push(seg(format!(" asks to change {what}"), Ink::Text));
-                Question::new("clipboard", words)
-                    .note("this would be on it")
-                    .body(box_)
-                    .answer(Answer::safe("no", "esc", say(Answered::Safe)))
-                    .answer(yes("let it copy".to_owned()))
-            }
-        };
-        if has { question.more(under) } else { question }
+                Kinds::Other => Answer::other(words, key, say).awake(self.arm.part()),
+            });
+        }
+        if asked.more.is_empty() {
+            return question;
+        }
+        let more = asked.more.into_iter().map(rich);
+        question.more(Column::with_children(more).spacing(4))
     }
 
     fn question_line(ask: &Ask) -> Status {
@@ -607,6 +836,27 @@ impl Hand {
         }
     }
 
+    fn question_foot<'a>(&self, frame: &Frame, ask: &Ask, look: Look) -> Element<'a, Message> {
+        let (.., trim) = plan(frame, ask);
+        if trim == Trim::All {
+            let say = Message::Own(Own::Answer(ask.id, Answered::Safe));
+            let small = seg("make the window larger", Ink::Text);
+            return under([Question::new("?", vec![small])
+                .answer(Answer::safe("no", "esc", say))
+                .view()]);
+        }
+        let mut parts = vec![self.question(ask, look, trim).view()];
+        if trim < Trim::Status {
+            parts.push(Self::question_line(ask).view());
+        }
+        under(parts)
+    }
+
+    #[cfg(test)]
+    pub fn foot_of_question<'a>(&self, term: &Term, look: Look) -> Element<'a, Message> {
+        self.question_foot(&term.frame(), &self.asks[0], look)
+    }
+
     // --- all of it
 
     /// The terminal with everything of Seance's over it. It fills the space there is.
@@ -629,15 +879,18 @@ impl Hand {
             .pointer(pointer);
         let cursor = frame.cursor.as_ref().map(|c| c.row);
         if let Some(ask) = self.asks.front() {
-            let shown = Some((ask.id, Message::Own(Own::Shown(ask.id))));
-            let question = self.question(ask, look);
+            let part = ask.preview.part();
+            let shown = Some(((ask.id, part), Message::Own(Own::Shown(ask.id, part))));
             if let Some(kind) = look.pad {
+                let question = self.question(ask, look, Trim::Nothing);
                 let grid = Stage::new(grid, look.zoom).free(look.foot).shown(shown);
                 return haiiro_iced::iced::widget::stack![grid, question.by_pad(kind)].into();
             }
+            // what doesn't fit isn't seen, so there is no yes to it
+            let shown = shown.filter(|_| plan(&frame, ask).2 != Trim::All);
             return Stage::new(grid, look.zoom)
                 .free(look.foot)
-                .foot(Some(under([question.view(), Self::question_line(ask).view()])))
+                .foot(Some(self.question_foot(&frame, ask, look)))
                 .must(cursor)
                 .shown(shown)
                 .into();
@@ -650,8 +903,11 @@ impl Hand {
         let hovered = self.hover.as_ref().map(|link| {
             let line = Status::new("LINK").ink(Ink::Foam);
             let ink = if link.tricks { Ink::Gold } else { Ink::Text };
-            let line = line.left(plain(&link.target.address(), 300), ink);
-            line.left("ctrl click", Ink::Subtle).view()
+            let how = "ctrl click";
+            match on_rows(&frame, &link.target, ink, BESIDE) {
+                Some(rows) => under([over(rows), line.left(how, Ink::Subtle).view()]),
+                None => whole(line, &link.target, ink).left(how, Ink::Subtle).view(),
+            }
         });
         let short = said.or(hovered);
         let bare = look.pad.is_some();
@@ -675,8 +931,11 @@ impl Hand {
             }
             Mode::Links => {
                 let mut lines: Vec<Element<'_, Message>> = Vec::new();
-                lines.extend(self.ask_link());
-                lines.push(short.unwrap_or_else(|| self.link_line().view()));
+                lines.extend(self.ask_link(&frame));
+                match short {
+                    Some(line) => lines.push(line),
+                    None => lines.extend(self.link_line(&frame)),
+                }
                 (Some(under(lines)), seen.lowest)
             }
         };
@@ -689,11 +948,8 @@ impl Hand {
             marks: seen.found_at.clone(),
         });
         let new = (seen.new > 0 && reading).then(|| new_lines(seen.new));
-        let shown = self
-            .links
-            .as_ref()
-            .filter(|l| l.picked.is_some())
-            .map(|l| (l.id, Message::Own(Own::Shown(l.id))));
+        let picked = self.links.as_ref().and_then(|l| Some((l.id, (0, l.picked?))));
+        let shown = picked.map(|(id, link)| ((id, link), Message::Own(Own::Shown(id, link))));
         Stage::new(grid, look.zoom)
             .free(look.foot)
             .foot(foot)
@@ -744,6 +1000,23 @@ fn new_lines<'a>(new: u64) -> Element<'a, Message> {
         .fg(|_| Ink::Surface.color())
         .paint(|r, at, _| draw::rect(r, at, Ink::Gold))
         .on_press(Message::Own(Own::Run(Command::Step(Step::Newest))))
+        .into()
+}
+
+/// An address on the status line, all in one.
+fn whole(line: Status, target: &Target, ink: Ink) -> Status {
+    let words: String = address(target, usize::MAX, ink)
+        .into_iter()
+        .map(|s| s.text)
+        .collect();
+    line.left(words, ink)
+}
+
+/// Rows over a status line.
+fn over<'a>(rows: Vec<Vec<Seg>>) -> Element<'a, Message> {
+    Column::new()
+        .push(hr())
+        .push(container(lines(rows)).padding([6, 10]))
         .into()
 }
 

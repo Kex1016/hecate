@@ -13,7 +13,6 @@ impl Hand {
         if self.asks() {
             if let (Some(ask), MouseAct::Wheel { rows, .. }) = (self.asks.front_mut(), act) {
                 ask.preview.scroll(rows as isize);
-                ask.preview.seen();
             }
             return Task::none();
         }

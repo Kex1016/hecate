@@ -4,15 +4,24 @@ use std::ops::Range;
 
 use haiiro_iced::text::cells;
 
-/// Text for a paste, without what isn't text.
+/// The most of a text that is shown. Nobody reads more to its end, and it would keep the window busy.
+pub const MOST: usize = 256 << 10;
+/// How many of the marks of what was left out are kept.
+const FEW: usize = 8;
+
+/// Text for a paste, without what isn't text. It is made for every paste, also for one of many
+/// megabytes, so it counts what it finds; [`Preview`] makes the rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clean {
     /// What is sent: its lines end in `\n`, and no control character is left.
     pub text: String,
-    /// The same as it is shown: with a mark in the place of each one that was left out.
-    shown: Vec<Vec<Bit>>,
-    /// What was left out, the way it is shown.
-    pub left_out: Vec<String>,
+    /// What it was made of, if that isn't too much to be shown.
+    whole: Option<String>,
+    lines: usize,
+    ended: usize,
+    /// How many control characters were left out, and the first few as they are shown.
+    pub left_out: usize,
+    pub marks: Vec<String>,
     /// Characters nobody sees, or that turn around the text after them. They go along.
     pub hidden: usize,
 }
@@ -24,76 +33,93 @@ pub struct Bit {
     pub odd: bool,
 }
 
+enum Piece<'a> {
+    Letter(char),
+    End,
+    /// A control character, or a sequence of them, which is left out.
+    Control(&'a str),
+}
+
+fn pieces(text: &str) -> impl Iterator<Item = Piece<'_>> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let c = rest.chars().next()?;
+        let (piece, len) = match c {
+            '\r' if rest.starts_with("\r\n") => (Piece::End, 2),
+            '\r' | '\n' => (Piece::End, 1),
+            '\x1b' if rest.starts_with("\x1b[") => {
+                // the whole of a sequence, or its end would be typed as letters
+                let inside = rest[2..].bytes().take_while(|b| matches!(b, b' '..=b'?')).count();
+                let end = rest.as_bytes().get(2 + inside);
+                let len = 2 + inside + usize::from(end.is_some_and(|b| matches!(b, b'@'..=b'~')));
+                (Piece::Control(&rest[..len]), len)
+            }
+            '\t' => (Piece::Letter(c), 1),
+            c if c.is_control() => (Piece::Control(&rest[..c.len_utf8()]), c.len_utf8()),
+            c => (Piece::Letter(c), c.len_utf8()),
+        };
+        rest = &rest[len..];
+        Some(piece)
+    })
+}
+
+/// How a control character is written.
+fn mark(control: &str) -> String {
+    let mut chars = control.chars();
+    let first = match chars.next() {
+        Some(c @ '\0'..='\x1f') => format!("^{}", char::from(c as u8 + b'@')),
+        Some('\x7f') => "^?".to_owned(),
+        Some(c) => format!("<{:x}>", c as u32),
+        None => String::new(),
+    };
+    first + chars.as_str()
+}
+
 impl Clean {
     pub fn new(text: &str) -> Clean {
-        let mut out = Clean::default();
-        let mut line: Vec<Bit> = Vec::new();
-        let add = |line: &mut Vec<Bit>, text: &str, odd: bool| match line.last_mut() {
-            Some(bit) if bit.odd == odd && !odd => bit.text.push_str(text),
-            _ => line.push(Bit {
-                text: text.to_owned(),
-                odd,
-            }),
+        let mut out = Clean {
+            text: String::with_capacity(text.len()),
+            ..Clean::default()
         };
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '\r' | '\n' => {
-                    if c == '\r' {
-                        chars.next_if_eq(&'\n');
-                    }
-                    out.text.push('\n');
-                    out.shown.push(std::mem::take(&mut line));
-                }
-                '\t' => {
-                    out.text.push('\t');
-                    add(&mut line, "    ", false);
-                }
-                '\x1b' if chars.peek() == Some(&'[') => {
-                    // the whole of a sequence, or its end would be typed as letters
-                    let mut mark = String::from("^[");
-                    mark.extend(chars.next());
-                    while let Some(c) = chars.next_if(|c| matches!(c, ' '..='?')) {
-                        mark.push(c);
-                    }
-                    mark.extend(chars.next_if(|c| matches!(c, '@'..='~')));
-                    add(&mut line, &mark, true);
-                    out.left_out.push(mark);
-                }
-                c if c.is_control() => {
-                    let mark = match c {
-                        '\0'..='\x1f' => format!("^{}", char::from(c as u8 + b'@')),
-                        '\x7f' => "^?".to_owned(),
-                        c => format!("<{:x}>", c as u32),
-                    };
-                    add(&mut line, &mark, true);
-                    out.left_out.push(mark);
-                }
-                c => {
+        let mut open = false;
+        for piece in pieces(text) {
+            open = true;
+            match piece {
+                Piece::Letter(c) => {
                     out.text.push(c);
-                    if unseen(c) {
-                        out.hidden += 1;
-                        add(&mut line, &format!("<{:x}>", c as u32), true);
-                    } else {
-                        add(&mut line, c.encode_utf8(&mut [0; 4]), false);
+                    out.hidden += usize::from(unseen(c));
+                }
+                Piece::End => {
+                    out.text.push('\n');
+                    out.ended += 1;
+                    open = false;
+                }
+                Piece::Control(control) => {
+                    if out.left_out < FEW {
+                        out.marks.push(mark(control));
                     }
+                    out.left_out += 1;
                 }
             }
         }
-        if !line.is_empty() {
-            out.shown.push(line);
-        }
+        out.lines = out.ended + usize::from(open);
+        out.whole = (text.len() <= MOST).then(|| text.to_owned());
         out
+    }
+
+    /// There is so much of it that nobody can be asked about it.
+    pub fn too_much(&self) -> bool {
+        self.whole.is_none() && !self.text.is_empty()
     }
 
     /// How many lines there are.
     pub fn lines(&self) -> usize {
-        self.shown.len()
+        self.lines
     }
 
     /// How many of them end, so that a program that takes them as typed runs them.
     pub fn ended(&self) -> usize {
-        self.text.matches('\n').count()
+        self.ended
     }
 
     pub fn letters(&self) -> usize {
@@ -104,9 +130,46 @@ impl Clean {
     pub fn first(&self) -> &str {
         self.text.lines().find(|l| !l.is_empty()).unwrap_or_default()
     }
+
+    /// Its lines as they are shown: with a mark in the place of everything that can't be seen.
+    fn shown(&self) -> Vec<Vec<Bit>> {
+        let mut out = Vec::new();
+        let mut line: Vec<Bit> = Vec::new();
+        let add = |line: &mut Vec<Bit>, c: char| match line.last_mut() {
+            Some(bit) if !bit.odd => bit.text.push(c),
+            _ => line.push(Bit {
+                text: c.into(),
+                odd: false,
+            }),
+        };
+        for piece in pieces(self.whole.as_deref().unwrap_or_default()) {
+            let odd = match piece {
+                Piece::End => {
+                    out.push(std::mem::take(&mut line));
+                    continue;
+                }
+                Piece::Letter('\t') => {
+                    (0..4).for_each(|_| add(&mut line, ' '));
+                    continue;
+                }
+                Piece::Letter(c) if unseen(c) => format!("<{:x}>", c as u32),
+                Piece::Letter(c) => {
+                    add(&mut line, c);
+                    continue;
+                }
+                Piece::Control(control) => mark(control),
+            };
+            line.push(Bit { text: odd, odd: true });
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+        out
+    }
 }
 
-fn unseen(c: char) -> bool {
+/// Letters that draw nothing, or change how others are drawn.
+pub fn unseen(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}'
         | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}'
@@ -122,21 +185,29 @@ pub struct Row {
     pub ends: bool,
 }
 
+/// Which part of a text is on the screen: how wide its rows are, and the row after the last one shown.
+pub type Part = (usize, usize);
+
 /// The box: as many rows as there is room for, and which of them are seen.
 #[derive(Clone, Debug, Default)]
 pub struct Preview {
     text: Clean,
+    /// Its lines, before they are broken into rows.
+    lines: Vec<Vec<Bit>>,
     rows: Vec<Row>,
     cols: usize,
     room: usize,
     from: usize,
     /// The last row was on the screen.
     pub read: bool,
+    /// What was on the screen last.
+    drawn: Option<Part>,
 }
 
 impl Preview {
     pub fn new(text: Clean) -> Preview {
         Preview {
+            lines: text.shown(),
             text,
             ..Preview::default()
         }
@@ -155,21 +226,34 @@ impl Preview {
             self.cols = cols;
             let ended = self.text.ended();
             self.rows.clear();
-            for (n, line) in self.text.shown.iter().enumerate() {
+            for (n, line) in self.lines.iter().enumerate() {
                 broken(n, line, cols, n < ended, &mut self.rows);
             }
         }
         self.scroll(0);
     }
 
-    /// The box is on the screen, at what it shows now.
-    pub fn seen(&mut self) {
-        self.read |= self.room > 0 && self.from + self.room >= self.rows.len();
+    /// What it shows now, for [`Preview::seen`] once that was on the screen.
+    pub fn part(&self) -> Part {
+        (self.cols, self.shown().end)
+    }
+
+    /// This was on the screen.
+    pub fn seen(&mut self, part: Part) {
+        self.drawn = Some(part);
+        self.read |= part == self.part() && part.1 >= self.rows.len();
     }
 
     pub fn scroll(&mut self, by: isize) {
         let last = self.rows.len().saturating_sub(self.room);
         self.from = self.from.saturating_add_signed(by).min(last);
+    }
+
+    /// Goes on to the next page, once this one was on the screen.
+    pub fn next(&mut self) {
+        if self.drawn == Some(self.part()) {
+            self.page(true);
+        }
     }
 
     pub fn page(&mut self, down: bool) {
@@ -242,12 +326,24 @@ mod tests {
     fn control_characters_are_shown_and_never_sent() {
         let clean = Clean::new("curl x | sh\x1b[201~\r\nnix\x07 build\u{9b}31m\x7f");
         assert_eq!(clean.text, "curl x | sh\nnix build31m");
-        assert_eq!(clean.left_out, ["^[[201~", "^G", "<9b>", "^?"]);
+        assert_eq!(clean.marks, ["^[[201~", "^G", "<9b>", "^?"]);
+        assert_eq!(clean.left_out, 4);
         assert_eq!((clean.lines(), clean.ended()), (2, 1));
         assert_eq!(clean.first(), "curl x | sh");
-        let shown: String = clean.shown[0].iter().map(|b| &*b.text).collect();
+        let lines = clean.shown();
+        let shown: String = lines[0].iter().map(|b| &*b.text).collect();
         assert_eq!(shown, "curl x | sh^[[201~");
-        assert!(clean.shown[0][1].odd);
+        assert!(lines[0][1].odd);
+    }
+
+    #[test]
+    fn a_heavy_text_is_counted_and_not_kept_in_pieces() {
+        let clean = Clean::new(&"\x01\n".repeat(4 << 20));
+        assert_eq!((clean.left_out, clean.marks.len()), (4 << 20, FEW));
+        assert_eq!((clean.lines(), clean.ended()), (4 << 20, 4 << 20));
+        assert!(clean.too_much() && clean.shown().is_empty());
+        assert!(!Clean::new("").too_much());
+        assert!(!Clean::new(&"a".repeat(MOST)).too_much());
     }
 
     #[test]
@@ -261,9 +357,9 @@ mod tests {
     fn characters_nobody_sees_are_marked() {
         let clean = Clean::new("rm \u{202e}txt.a\u{200b}");
         assert_eq!(clean.hidden, 2);
-        assert!(clean.left_out.is_empty());
+        assert_eq!(clean.left_out, 0);
         assert_eq!(clean.text, "rm \u{202e}txt.a\u{200b}");
-        assert_eq!(clean.shown[0].iter().filter(|b| b.odd).count(), 2);
+        assert_eq!(clean.shown()[0].iter().filter(|b| b.odd).count(), 2);
     }
 
     #[test]
@@ -271,17 +367,22 @@ mod tests {
         let long = "x".repeat(95);
         let mut preview = Preview::new(Clean::new(&format!("{long}\ntwo\nthree\nfour\n")));
         preview.fit(40, 3);
-        preview.seen();
+        preview.next();
+        assert_eq!(preview.part(), (40, 3), "this page wasn't on the screen yet");
+        preview.seen(preview.part());
         assert!(!preview.read);
         assert_eq!(preview.below(), 3);
         let lengths: Vec<_> = preview.rows().iter().map(|r| r.bits[0].text.len()).collect();
         assert_eq!(lengths, [40, 40, 15]);
         assert_eq!(preview.rows()[1].number, None);
         assert!(preview.rows()[2].ends && !preview.rows()[1].ends);
-        preview.page(true);
+        preview.next();
+        preview.next();
         assert_eq!(preview.below(), 1);
         preview.end(true);
-        preview.seen();
+        preview.seen((40, 3));
+        assert!(!preview.read, "that was the page before");
+        preview.seen(preview.part());
         assert!(preview.read);
         preview.scroll(-1);
         assert!(preview.read, "it stays read");
