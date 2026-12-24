@@ -708,3 +708,68 @@ fn answers_arrive_while_a_program_floods() {
     assert_eq!(told, (0..400).collect::<Vec<_>>());
     assert!(t.seen.len() < 400 + 300, "{} events", t.seen.len());
 }
+
+/// `seance &` in a script ignores ctrl c, `nohup` the hang-up, and a script can have files open. None of it is
+/// the business of a program in the window.
+#[test]
+fn a_program_starts_without_what_seance_was_started_with() {
+    use std::os::fd::AsRawFd;
+
+    let file = std::fs::File::open("/dev/null").unwrap();
+    // one that stays open in a program that is started
+    // SAFETY: the number is a file that is open, and nobody else has the new one.
+    let left = unsafe { libc::dup(file.as_raw_fd()) };
+    assert!(left > 2);
+    let odd = [
+        libc::SIGINT,
+        libc::SIGQUIT,
+        libc::SIGHUP,
+        libc::SIGTSTP,
+        libc::SIGRTMAX(),
+    ];
+    // SAFETY: the actions are plain numbers, and each is put back below.
+    let before = odd.map(|n| unsafe { libc::signal(n, libc::SIG_IGN) });
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: the set is filled before it is used, and only this thread's mask changes.
+    unsafe {
+        libc::sigemptyset(mask.as_mut_ptr());
+        libc::sigaddset(mask.as_mut_ptr(), libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, mask.as_ptr(), std::ptr::null_mut());
+    }
+    // grep and readlink themselves are what is looked at, so no shell can tidy up in between
+    let program = |program: &str, args: &[&str]| {
+        open(Options {
+            program: Program::Command {
+                program: program.into(),
+                args: args.iter().map(Into::into).collect(),
+            },
+            ..options("")
+        })
+    };
+    let mut signals = program("grep", &["-E", "Sig(Ign|Blk)", "/proc/self/status"]);
+    let mut files = program("ls", &["/proc/self/fd"]);
+    // SAFETY: as above.
+    unsafe {
+        for (n, action) in odd.into_iter().zip(before) {
+            libc::signal(n, action);
+        }
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, mask.as_ptr(), std::ptr::null_mut());
+    }
+
+    signals.until("the end", |t| {
+        t.seen.iter().any(|e| matches!(e, Event::Exit(_))).then_some(())
+    });
+    let none = "0".repeat(16);
+    let text = signals.text();
+    let sets: Vec<_> = text.split_whitespace().filter(|w| w.len() == 16).collect();
+    assert_eq!(sets, [&none, &none], "{text}");
+
+    files.until("the end", |t| {
+        t.seen.iter().any(|e| matches!(e, Event::Exit(_))).then_some(())
+    });
+    // the last is the folder that ls reads
+    let text = files.text();
+    assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["0", "1", "2", "3"]);
+    // SAFETY: it was made above and is closed once.
+    unsafe { libc::close(left) };
+}

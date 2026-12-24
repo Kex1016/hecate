@@ -26,6 +26,8 @@ hecate-ipc = { path = "../hecate-ipc" }
 # sees the settings and the keymap change
 notify = { version = "8", default-features = false }
 regex = "1"
+# signals of a program that is started
+libc = "0.2"
 rustc-hash = "2"
 serde_json.workspace = true
 rustix = { version = "1", features = ["event", "fs", "net", "param", "process", "pty", "termios"] }
