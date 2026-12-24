@@ -8,19 +8,21 @@
 //! - type a PIN or a passkey the device shows;
 //! - show a PIN or passkey to type on the device (Esc cancels the pairing).
 //!
-//! The dialog never answers for the user: a click on the veil does nothing, and each answer
-//! names the question it answers, so a key pressed as a new question appears answers nothing
-//! twice. The panel holds the service while it is switched on, which keeps the agent
-//! registered for the whole session.
+//! The dialog never answers for the user: a click on the veil does nothing, a yes waits until the
+//! question has been on screen for a moment ([`Arm`]), and each button names the question it was
+//! drawn for, so a press on one question never answers the next. Behind the lock screen nothing
+//! is drawn, and the wait starts at the unlock. The panel holds the service while it is switched
+//! on, which keeps the agent registered for the whole session.
 
 use std::sync::Arc;
 
 use haiiro_iced::iced;
 use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput, Toggle, hint, seg};
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{column, container, row, stack};
 use iced::{Element, Length, Subscription, Task, event};
 
+use crate::core::arm::Arm;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
@@ -36,10 +38,18 @@ pub const FIELD: &str = "pairing-field";
 pub enum Message {
     State(Arc<State>),
     Input(String),
-    Trust(bool),
-    Yes,
-    No,
-    Key(Key, Modifiers, bool),
+    /// "Trust this device", on question `serial`.
+    Trust(u64, bool),
+    /// The gold button, or Enter in the field, on question `serial`.
+    Yes(u64),
+    /// The love button, or cancel.
+    No(u64),
+    /// A key went down: key, modifiers, captured, physical key, repeat.
+    Key(Key, Modifiers, bool, Physical, bool),
+    /// A key went up.
+    KeyUp(Physical),
+    /// The question is on screen.
+    Drawn(u64),
     Closed,
 }
 
@@ -52,6 +62,11 @@ pub struct Pairing {
     pub typed: String,
     /// "Trust this device" on a service question.
     pub trust: bool,
+    /// Yes waits until the person can have read the question.
+    arm: Arm,
+    /// Answers given, for the tests.
+    #[cfg(test)]
+    pub sent: Vec<(u64, Reply)>,
 }
 
 /// What a question shows and asks.
@@ -78,6 +93,28 @@ impl Pairing {
         self.state.pairing.is_some()
     }
 
+    /// `serial` is the question that waits for an answer.
+    fn asks(&self, serial: u64) -> bool {
+        self.state.pairing.as_ref().is_some_and(|q| q.serial == serial)
+    }
+
+    /// The gold button may answer. A code was typed for this question, so Enter in its field counts
+    /// although it is down.
+    fn may_click(&self) -> bool {
+        match self.state.pairing.as_ref().map(|q| shape(&q.ask)) {
+            Some(Shape::Code) => self.arm.ready(),
+            _ => self.arm.may_click(),
+        }
+    }
+
+    /// Nothing is left to ask while nothing can be drawn: there is no window to pixelate out.
+    fn gone_under_the_lock(&mut self, ctx: &Ctx) {
+        if ctx.locking && !self.active() {
+            self.mapped = false;
+            self.shown = None;
+        }
+    }
+
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::State(s) => self.set_state(s),
@@ -91,23 +128,45 @@ impl Pairing {
                 };
                 Task::none()
             }
-            Message::Trust(on) => {
-                self.trust = on;
+            Message::Trust(serial, on) => {
+                if self.asks(serial) {
+                    self.trust = on;
+                }
                 Task::none()
             }
-            Message::Yes => self.yes(),
-            Message::No => self.no(),
-            Message::Key(key, mods, captured) => {
+            Message::Drawn(serial) => {
+                // said once for each window it comes up in, so it was not in sight before
+                if self.asks(serial) {
+                    self.arm.start();
+                    self.arm.drawn();
+                    if self.shown.as_ref().is_some_and(|q| shape(&q.ask) == Shape::Code) {
+                        return common::focus(FIELD);
+                    }
+                }
+                Task::none()
+            }
+            Message::Yes(serial) if self.asks(serial) && self.may_click() => self.yes(),
+            Message::No(serial) if self.asks(serial) => self.no(),
+            Message::Yes(_) | Message::No(_) => Task::none(),
+            Message::KeyUp(physical) => {
+                self.arm.release(&physical);
+                Task::none()
+            }
+            Message::Key(key, mods, captured, physical, repeat) => {
+                // every key goes through the arm, so keys held from before are known
+                let armed = self.arm.press(&physical, repeat);
                 let Some(q) = &self.state.pairing else {
                     return Task::none();
                 };
                 match (shape(&q.ask), key.as_ref()) {
                     (_, Key::Named(Named::Escape)) => self.no(),
-                    (Shape::YesNo, Key::Named(Named::Enter)) => self.yes(),
-                    (Shape::YesNo, Key::Character("y")) if mods.is_empty() => self.yes(),
+                    // Enter or Space on a button or the toggle: that is what it does
+                    (Shape::YesNo, _) if captured => Task::none(),
+                    (Shape::YesNo, Key::Named(Named::Enter)) if armed => self.yes(),
+                    (Shape::YesNo, Key::Character("y")) if armed && mods.is_empty() => self.yes(),
                     (Shape::YesNo, Key::Character("n")) if mods.is_empty() => self.no(),
                     (Shape::YesNo, Key::Character("t"))
-                        if mods.is_empty() && matches!(q.ask, Ask::Service { .. }) =>
+                        if armed && mods.is_empty() && matches!(q.ask, Ask::Service { .. }) =>
                     {
                         self.trust = !self.trust;
                         Task::none()
@@ -146,6 +205,7 @@ impl Pairing {
             self.typed.clear();
             self.trust = false;
             self.mapped = true;
+            self.arm.start();
             if shape(&new.ask) == Shape::Code {
                 common::focus(FIELD)
             } else {
@@ -156,8 +216,11 @@ impl Pairing {
         task
     }
 
-    fn reply(&self, reply: Reply) {
+    fn reply(&mut self, reply: Reply) {
         if let Some(q) = &self.state.pairing {
+            #[cfg(test)]
+            self.sent.push((q.serial, reply.clone()));
+            #[cfg(not(test))]
             Handle::<Bluetooth>::get().send(Command::PairingReply {
                 serial: q.serial,
                 reply,
@@ -205,8 +268,21 @@ impl Pairing {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -219,8 +295,8 @@ impl Panel for Pairing {
         "pairing"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
-        if !self.mapped {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        if !self.mapped || ctx.locking {
             return vec![];
         }
         let keyboard = if self.active() {
@@ -242,9 +318,12 @@ impl Panel for Pairing {
         stack([
             common::veil(true, None),
             container(
-                Pixelate::new(dialog(self, q), self.active())
-                    .reduced_motion(common::reduced_motion(ctx))
-                    .on_closed(Message::Closed),
+                Pixelate::new(
+                    common::drawn(dialog(self, q), q.serial, Message::Drawn(q.serial)),
+                    self.active(),
+                )
+                .reduced_motion(common::reduced_motion(ctx))
+                .on_closed(Message::Closed),
             )
             .center(Length::Fill)
             .into(),
@@ -252,14 +331,16 @@ impl Panel for Pairing {
         .into()
     }
 
-    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         let task = self.handle(message);
+        self.gone_under_the_lock(ctx);
         // the pad drives nothing behind the dialog
         crate::services::gamepad::block("pairing", self.active());
         task
     }
 
-    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        self.gone_under_the_lock(ctx);
         if let Event::Enabled(false) = event {
             self.mapped = false;
             self.shown = None;
@@ -326,6 +407,7 @@ fn say<'a>(words: impl Into<String>, ink: Ink) -> Element<'a, Message> {
 }
 
 fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
+    let serial = q.serial;
     let mut body = column![].spacing(12.);
     let mut frame = Frame::new().label(title(q)).gold().width(420.);
     match &q.ask {
@@ -335,8 +417,8 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
                 .push(big(grouped(&passkey_text(*passkey))))
                 .push(
                     row![
-                        InkButton::new("they match").gold().on_press(Message::Yes),
-                        InkButton::new("no").love().on_press(Message::No),
+                        InkButton::new("they match").gold().on_press(Message::Yes(serial)),
+                        InkButton::new("no").love().on_press(Message::No(serial)),
                     ]
                     .spacing(8.),
                 );
@@ -351,8 +433,8 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
                 ))
                 .push(
                     row![
-                        InkButton::new("allow").gold().on_press(Message::Yes),
-                        InkButton::new("deny").love().on_press(Message::No),
+                        InkButton::new("allow").gold().on_press(Message::Yes(serial)),
+                        InkButton::new("deny").love().on_press(Message::No(serial)),
                     ]
                     .spacing(8.),
                 );
@@ -369,15 +451,15 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
                 .push(
                     row![
                         haiiro_iced::label("trust this device").ink(Ink::Muted),
-                        Toggle::new(p.trust).on_toggle(Message::Trust),
+                        Toggle::new(p.trust).on_toggle(move |on| Message::Trust(serial, on)),
                     ]
                     .spacing(12.),
                 )
                 .push(say("Trusted devices connect without asking.", Ink::Subtle))
                 .push(
                     row![
-                        InkButton::new("allow").gold().on_press(Message::Yes),
-                        InkButton::new("deny").love().on_press(Message::No),
+                        InkButton::new("allow").gold().on_press(Message::Yes(serial)),
+                        InkButton::new("deny").love().on_press(Message::No(serial)),
                     ]
                     .spacing(8.),
                 );
@@ -400,7 +482,7 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
                     .id(FIELD)
                     .prompt(common::user(), label)
                     .on_input(Message::Input)
-                    .on_submit(Message::Yes),
+                    .on_submit(Message::Yes(serial)),
             );
             if q.ask == Ask::Pin {
                 body = body.push(say("Headsets without a screen often use 0000.", Ink::Subtle));
@@ -410,8 +492,8 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
                     InkButton::new("pair")
                         .gold()
                         .disabled(!p.ready())
-                        .on_press(Message::Yes),
-                    InkButton::new("cancel").love().on_press(Message::No),
+                        .on_press(Message::Yes(serial)),
+                    InkButton::new("cancel").love().on_press(Message::No(serial)),
                 ]
                 .spacing(8.),
             );
@@ -421,7 +503,7 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
             body = body
                 .push(say(format!("Type this on {}, then Enter.", q.name), Ink::Rose))
                 .push(big(grouped(pin)))
-                .push(InkButton::new("cancel").on_press(Message::No));
+                .push(InkButton::new("cancel").on_press(Message::No(serial)));
             frame = frame.foot(hint("esc", "cancel"));
         }
         Ask::ShowPasskey { passkey, entered } => {
@@ -444,7 +526,7 @@ fn dialog<'a>(p: &'a Pairing, q: &'a Question) -> Element<'a, Message> {
                         .center()
                         .width(Length::Fill),
                 )
-                .push(InkButton::new("cancel").on_press(Message::No));
+                .push(InkButton::new("cancel").on_press(Message::No(serial)));
             frame = frame.foot(hint("esc", "cancel"));
         }
     }
@@ -506,7 +588,7 @@ mod tests {
         let _ = p.update(Message::Input("12a3456789".into()), &ctx());
         assert_eq!(p.typed, "123456", "digits only, six at most");
         assert!(p.ready());
-        let _ = p.update(Message::Trust(true), &ctx());
+        let _ = p.update(Message::Trust(1, true), &ctx());
         let _ = p.update(state(Some(question(2, Ask::Pin))), &ctx());
         assert!(p.typed.is_empty() && !p.trust && !p.ready());
         let _ = p.update(Message::Input("0000".into()), &ctx());
@@ -527,5 +609,174 @@ mod tests {
         );
         assert_eq!(title(&q), "bluetooth: DualSense asks");
         assert_eq!(shape(&Ask::ShowPin { pin: "1".into() }), Shape::Show);
+    }
+
+    use haiiro_iced::iced::Size;
+    use haiiro_iced::iced::keyboard::key::Code;
+    use haiiro_iced::testing::held;
+
+    const ENTER: Physical = Physical::Code(Code::Enter);
+
+    fn enter() -> Message {
+        Message::Key(Key::Named(Named::Enter), Modifiers::empty(), false, ENTER, false)
+    }
+
+    fn ch(c: &str, code: Code) -> Message {
+        Message::Key(
+            Key::Character(c.into()),
+            Modifiers::empty(),
+            false,
+            Physical::Code(code),
+            false,
+        )
+    }
+
+    fn service() -> Ask {
+        Ask::Service {
+            uuid: "x".into(),
+            name: "send files".into(),
+        }
+    }
+
+    /// `ask` is up and has been for a while.
+    fn asked(p: &mut Pairing, serial: u64, ask: Ask) {
+        let _ = p.update(state(Some(question(serial, ask))), &ctx());
+        p.arm.backdate();
+    }
+
+    #[test]
+    fn a_key_typed_as_the_question_comes_up_answers_nothing() {
+        for (key, up) in [
+            (enter(), ENTER),
+            (ch("y", Code::KeyY), Physical::Code(Code::KeyY)),
+        ] {
+            let mut p = Pairing::default();
+            let _ = p.update(state(Some(question(1, Ask::Authorize))), &ctx());
+            let _ = p.update(key.clone(), &ctx());
+            assert!(p.sent.is_empty(), "not even on screen yet");
+            let _ = p.update(Message::Drawn(1), &ctx());
+            let _ = p.update(Message::KeyUp(up), &ctx());
+            let _ = p.update(key.clone(), &ctx());
+            assert!(p.sent.is_empty(), "just drawn");
+            p.arm.backdate();
+            let _ = p.update(key.clone(), &ctx());
+            assert!(p.sent.is_empty(), "still the press from before");
+            let _ = p.update(Message::KeyUp(up), &ctx());
+            let _ = p.update(key, &ctx());
+            assert_eq!(p.sent, [(1, Reply::Accept)]);
+        }
+    }
+
+    #[test]
+    fn no_is_never_held_back() {
+        for key in [
+            Message::Key(
+                Key::Named(Named::Escape),
+                Modifiers::empty(),
+                false,
+                Physical::Code(Code::Escape),
+                false,
+            ),
+            ch("n", Code::KeyN),
+        ] {
+            let mut p = Pairing::default();
+            let _ = p.update(state(Some(question(1, Ask::Authorize))), &ctx());
+            let _ = p.update(key, &ctx());
+            assert_eq!(p.sent, [(1, Reply::Reject)]);
+        }
+    }
+
+    #[test]
+    fn a_held_key_answers_one_question_only() {
+        let mut p = Pairing::default();
+        asked(&mut p, 1, Ask::Authorize);
+        let _ = p.update(enter(), &ctx());
+        asked(&mut p, 2, Ask::Authorize);
+        let _ = p.update(enter(), &ctx());
+        assert_eq!(p.sent, [(1, Reply::Accept)], "the same press");
+        let _ = p.update(Message::KeyUp(ENTER), &ctx());
+        let _ = p.update(enter(), &ctx());
+        assert_eq!(p.sent.len(), 2);
+    }
+
+    /// Enter on a focused button or on the toggle is theirs.
+    #[test]
+    fn a_key_a_button_took_says_nothing_else() {
+        let mut p = Pairing::default();
+        asked(&mut p, 1, service());
+        let _ = p.update(
+            Message::Key(Key::Named(Named::Enter), Modifiers::empty(), true, ENTER, false),
+            &ctx(),
+        );
+        assert!(p.sent.is_empty());
+    }
+
+    #[test]
+    fn a_double_click_answers_one_question() {
+        let mut p = Pairing::default();
+        asked(&mut p, 1, Ask::Authorize);
+        let _ = p.update(Message::Yes(1), &ctx());
+        let _ = p.update(state(Some(question(2, Ask::Authorize))), &ctx());
+        let _ = p.update(Message::Drawn(2), &ctx());
+        let _ = p.update(Message::Yes(2), &ctx());
+        assert_eq!(p.sent, [(1, Reply::Accept)]);
+        p.arm.backdate();
+        let _ = p.update(Message::Yes(1), &ctx());
+        assert_eq!(p.sent.len(), 1, "a click on the question before");
+        let _ = p.update(Message::Yes(2), &ctx());
+        assert_eq!(p.sent.len(), 2);
+    }
+
+    /// Whatever is pressed on one device's question does nothing to the next one's.
+    #[test]
+    fn a_press_answers_only_the_question_it_went_down_on() {
+        let kinds = [
+            Ask::Confirm { passkey: 482_913 },
+            Ask::Authorize,
+            service(),
+            Ask::ShowPin { pin: "1".into() },
+        ];
+        let c = ctx();
+        for a in &kinds {
+            for b in &kinds {
+                let (mut one, mut two) = (Pairing::default(), Pairing::default());
+                asked(&mut one, 1, a.clone());
+                asked(&mut two, 2, b.clone());
+                let (qa, qb) = (question(1, a.clone()), question(2, b.clone()));
+                let mut pressed = 0;
+                let said = held(Size::new(440., 400.), || dialog(&one, &qa), || dialog(&two, &qb));
+                for (_, got) in said {
+                    pressed += 1;
+                    let mut p = Pairing::default();
+                    asked(&mut p, 2, b.clone());
+                    for m in got {
+                        let _ = p.update(m, &c);
+                    }
+                    assert!(p.sent.is_empty() && !p.trust, "{a:?}, then {b:?}: {:?}", p.sent);
+                }
+                assert!(pressed > 0, "nothing to press on {a:?}");
+            }
+        }
+    }
+
+    /// Behind the lock screen it isn't seen, so its wait starts at the unlock.
+    #[test]
+    fn a_question_behind_the_lock_waits_to_be_seen() {
+        let mut locked = ctx();
+        locked.locking = true;
+        let mut p = Pairing::default();
+        let _ = p.update(state(Some(question(1, Ask::Authorize))), &locked);
+        assert!(p.surfaces(&locked).is_empty());
+        assert_eq!(p.surfaces(&ctx()).len(), 1, "unlocked");
+
+        // locked with the question already up
+        p.arm.backdate();
+        let _ = p.update(Message::Drawn(1), &ctx());
+        let _ = p.update(enter(), &ctx());
+        assert!(p.sent.is_empty(), "it has only just come back");
+
+        // answered elsewhere, or given up on, under the lock: nothing left to draw
+        let _ = p.update(state(None), &locked);
+        assert!(p.surfaces(&ctx()).is_empty());
     }
 }

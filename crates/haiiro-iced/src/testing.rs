@@ -24,21 +24,19 @@ impl clipboard::Clipboard for Holds {
     }
 }
 
-/// Puts the mouse's button or a finger down on `before` and lets go on `after`, all over the window:
-/// what `counts` says matters is never said for another part than the one that was pressed. For lists
-/// that change by themselves; see [`crate::by_id`].
-pub fn press_stays<'a, M: std::fmt::Debug + 'a>(
+/// Puts the mouse's button or a finger down on `before` and lets go on `after`, all over a window of
+/// `size`. For each spot that says something: what a press says on `before` alone, and what is said
+/// when `after` comes up between the press and the release.
+pub fn held<'a, M: 'a>(
+    size: Size,
     before: impl Fn() -> Element<'a, M>,
     after: impl Fn() -> Element<'a, M>,
-    counts: impl Fn(&M) -> bool,
-) {
-    let said =
-        |m: Vec<M>| -> Vec<String> { m.iter().filter(|m| counts(m)).map(|m| format!("{m:?}")).collect() };
+) -> Vec<(Vec<M>, Vec<M>)> {
     let left = mouse::Button::Left;
-    let mut alone = Ui::new(before());
-    let mut pressed = 0;
-    for y in (0..SIZE.height as u16).step_by(6) {
-        for x in (0..SIZE.width as u16).step_by(20) {
+    let mut alone = Ui::sized(before(), size);
+    let mut said = Vec::new();
+    for y in (0..size.height as u16).step_by(6) {
+        for x in (0..size.width as u16).step_by(20) {
             let p = Point::new(f32::from(x), f32::from(y));
             let cursor = mouse::Cursor::Available(p);
             for (down, up) in [
@@ -48,29 +46,49 @@ pub fn press_stays<'a, M: std::fmt::Debug + 'a>(
                 ),
                 (finger(0, 'd', p), finger(0, 'u', p)),
             ] {
-                let was = said(alone.send_at(cursor, &[down.clone(), up.clone()]));
+                let was = alone.send_at(cursor, &[down.clone(), up.clone()]);
                 if was.is_empty() {
                     continue;
                 }
-                pressed += 1;
-                let mut ui = Ui::new(before());
+                let mut ui = Ui::sized(before(), size);
                 ui.send_at(cursor, &[down]);
                 ui.view(after());
-                let got = said(ui.send_at(cursor, &[up]));
-                assert!(got.is_empty() || got == was, "pressed {was:?}, answered {got:?}");
+                said.push((was, ui.send_at(cursor, &[up])));
             }
         }
+    }
+    said
+}
+
+/// [`held`], for lists that change by themselves: what `counts` says matters is never said for another
+/// part than the one that was pressed. See [`crate::by_id`].
+pub fn press_stays<'a, M: std::fmt::Debug + 'a>(
+    before: impl Fn() -> Element<'a, M>,
+    after: impl Fn() -> Element<'a, M>,
+    counts: impl Fn(&M) -> bool,
+) {
+    let said =
+        |m: Vec<M>| -> Vec<String> { m.iter().filter(|m| counts(m)).map(|m| format!("{m:?}")).collect() };
+    let mut pressed = 0;
+    for (was, got) in held(SIZE, before, after) {
+        let (was, got) = (said(was), said(got));
+        if was.is_empty() {
+            continue;
+        }
+        pressed += 1;
+        assert!(got.is_empty() || got == was, "pressed {was:?}, answered {got:?}");
     }
     assert!(pressed > 0, "there was nothing to press");
 }
 
-/// How large the window is.
+/// How large the window is, unless it is [`Ui::sized`].
 pub const SIZE: Size = Size::new(400., 200.);
 
 pub struct Ui<'a, M> {
     root: Element<'a, M>,
     pub tree: Tree,
     node: layout::Node,
+    size: Size,
     renderer: Renderer,
     clipboard: Holds,
     /// Where the input method was last asked to put its window.
@@ -81,17 +99,22 @@ pub struct Ui<'a, M> {
 
 impl<'a, M: 'a> Ui<'a, M> {
     pub fn new(root: impl Into<Element<'a, M>>) -> Self {
+        Self::sized(root, SIZE)
+    }
+
+    pub fn sized(root: impl Into<Element<'a, M>>, size: Size) -> Self {
         let mut root = root.into();
         let renderer =
             iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::fonts::MONO, Pixels(16.)));
         let mut tree = Tree::new(&root);
         let node = root
             .as_widget_mut()
-            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, SIZE));
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
         Self {
             root,
             tree,
             node,
+            size,
             renderer,
             clipboard: Holds(None),
             ime: None,
@@ -110,7 +133,7 @@ impl<'a, M: 'a> Ui<'a, M> {
         self.node = self.root.as_widget_mut().layout(
             &mut self.tree,
             &self.renderer,
-            &layout::Limits::new(Size::ZERO, SIZE),
+            &layout::Limits::new(Size::ZERO, self.size),
         );
     }
 
