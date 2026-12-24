@@ -486,7 +486,7 @@ impl Settings {
                 longest.replay.seconds = i64::from(hecate_memento_model::REPLAY_MAX);
                 let most = recorder::options::replay_estimate(&longest, w, h);
                 format!(
-                    "about {} at this length, codec and quality · 10 min would be {}",
+                    "about {} · 10 min would be {}",
                     hecate_memento_model::human_bytes(now),
                     hecate_memento_model::human_bytes(most)
                 )
