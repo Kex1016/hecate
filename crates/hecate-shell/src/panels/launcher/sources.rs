@@ -15,6 +15,8 @@ use crate::services::apple::contacts::{self, Contact};
 pub enum Act {
     /// Start the app at this index of [`Inputs::apps`].
     App(usize),
+    /// Run an action of the app: its index, and the action's.
+    Action(usize, usize),
     /// `>`: a command, in a terminal when it starts with sudo.
     Run(String),
     /// `>`'s second row, and command aliases in a terminal.
@@ -54,6 +56,11 @@ pub struct Row {
     pub pinned: bool,
     pub image: Option<String>,
     pub placeholder: bool,
+    /// An app's own actions: how many, and whether they are listed under it.
+    pub actions: usize,
+    pub unfolded: bool,
+    /// One of the actions listed under the app above.
+    pub nested: bool,
 }
 
 impl Row {
@@ -70,6 +77,9 @@ impl Row {
             pinned: false,
             image: None,
             placeholder: false,
+            actions: 0,
+            unfolded: false,
+            nested: false,
         }
     }
 
@@ -115,6 +125,8 @@ pub struct FileHit {
 pub struct Inputs {
     pub apps: Arc<Vec<App>>,
     pub searchable: Arc<Vec<Searchable>>,
+    /// The app whose own actions are listed under it, by id.
+    pub unfolded: Option<String>,
     pub aliases: Aliases,
     /// The clipboard history, newest first (`<id>\t<text>`, from Reliquary's service).
     pub clips: Vec<String>,
@@ -561,9 +573,9 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
     let apps = matching::rank(&inputs.searchable, t, &inputs.aliases)
         .into_iter()
         .take(8)
-        .map(|r| {
+        .flat_map(|r| {
             let app = &inputs.apps[r.index];
-            Row::new(
+            let mut row = Row::new(
                 format!("app:{}", app.id),
                 matching::label(&app.name, &r.alias),
                 Act::App(r.index),
@@ -573,9 +585,35 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
             } else {
                 format!("· {}", r.alias)
             })
-            .meta(app.meta())
+            .meta(app.meta());
+            row.actions = app.actions.len();
+            row.unfolded = inputs.unfolded.as_ref() == Some(&app.id);
+            let nested = app.actions.iter().enumerate().filter(|_| row.unfolded);
+            let nested: Vec<Row> = nested
+                .map(|(k, a)| {
+                    let act = Act::Action(r.index, k);
+                    let mut row = Row::new(format!("action:{}:{}", app.id, a.id), a.name.clone(), act);
+                    row.nested = true;
+                    row.hint("run it")
+                })
+                .collect();
+            std::iter::once(row).chain(nested)
         });
-    let rows: Vec<Row> = commands.chain(apps).collect();
+    let named = matching::rank_actions(&inputs.searchable, t)
+        .into_iter()
+        .filter(|(i, _)| inputs.unfolded.as_ref() != Some(&inputs.apps[*i].id))
+        .take(4)
+        .map(|(i, k)| {
+            let (app, a) = (&inputs.apps[i], &inputs.apps[i].actions[k]);
+            Row::new(
+                format!("named:{}:{}", app.id, a.id),
+                format!("{} › {}", app.name, a.name),
+                Act::Action(i, k),
+            )
+            .matched(t)
+            .hint("run it")
+        });
+    let rows: Vec<Row> = commands.chain(apps).chain(named).collect();
     if !rows.is_empty() {
         out.push(Group {
             name: "apps".into(),
@@ -666,6 +704,7 @@ pub fn flatten(groups: &[Group]) -> Vec<(usize, &Row)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::apps::Action;
     use super::*;
 
     fn inputs() -> Inputs {
@@ -675,6 +714,14 @@ mod tests {
                 name: "Firefox".into(),
                 generic_name: "Web Browser".into(),
                 exec: "firefox %u".into(),
+                actions: ["New Window", "New Private Window"]
+                    .map(|n| Action {
+                        id: n.to_lowercase().replace(' ', "-"),
+                        name: n.into(),
+                        exec: "firefox".into(),
+                        ..Action::default()
+                    })
+                    .into(),
                 ..App::default()
             },
             App {
@@ -708,6 +755,37 @@ mod tests {
             Act::Url("https://duckduckgo.com/?q=fire%20-site%3Aquora.com".into())
         );
         assert!(groups("", &inputs()).is_empty());
+    }
+
+    #[test]
+    fn an_app_lists_its_actions_and_a_name_finds_one() {
+        let mut i = inputs();
+        let g = groups("fire", &i);
+        assert_eq!((g[0].rows.len(), g[0].rows[0].actions), (1, 2));
+        i.unfolded = Some("firefox.desktop".into());
+        let g = groups("fire", &i);
+        assert!(g[0].rows[0].unfolded && !g[0].rows[0].nested);
+        let nested: Vec<_> = g[0].rows[1..]
+            .iter()
+            .map(|r| (&*r.text, r.nested, &r.act))
+            .collect();
+        assert_eq!(
+            nested,
+            [
+                ("New Window", true, &Act::Action(0, 0)),
+                ("New Private Window", true, &Act::Action(0, 1))
+            ]
+        );
+        i.unfolded = None;
+        for q in ["private", "firefox priv"] {
+            let g = groups(q, &i);
+            let row = g[0].rows.last().unwrap();
+            assert_eq!(row.text, "Firefox › New Private Window", "{q}");
+            assert_eq!((row.nested, &row.act), (false, &Act::Action(0, 1)));
+        }
+        // too short to mean an action, and the app's own name isn't one
+        assert_eq!(groups("ne", &i)[0].name, "actions");
+        assert_eq!(groups("firefox", &i)[0].rows.len(), 1);
     }
 
     #[test]

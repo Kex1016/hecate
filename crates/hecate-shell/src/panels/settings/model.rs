@@ -9,6 +9,7 @@ use haiiro_iced::Ink;
 
 use super::network::LeyPage;
 use super::slot::SlotId;
+use crate::panels::windows;
 use serde_json::{Value, json};
 
 /// Where a row's value lives.
@@ -194,6 +195,8 @@ pub enum Kind {
     },
     /// The monitor desktop widgets stay on.
     WidgetsMonitor,
+    /// The apps pinned to the window list, by their icons.
+    Pinned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -428,6 +431,8 @@ const GENERAL: [&[Item]; 2] = [
     ],
 ];
 
+const WINDOW_LIST: &[When] = &[When::On("windowList.enable")];
+
 const BAR: [&[Item]; 2] = [
     &[
         section("workspaces"),
@@ -438,6 +443,23 @@ const BAR: [&[Item]; 2] = [
             Num::new(0.0, 1000.0).step(50.0).unit("ms"),
         )
         .desc("Holding Super names each workspace by its top app after this long."),
+        section("window list"),
+        toggle("window list", "windowList.enable")
+            .desc("In the bar, in place of the focused window's title."),
+        choice_l(
+            "windows from",
+            "windowList.from",
+            &[windows::EVERY_WORKSPACE, windows::THIS_WORKSPACE],
+            &["every workspace", "this workspace"],
+        )
+        .desc("This workspace: the list changes as you switch.")
+        .when(WINDOW_LIST),
+        toggle("title of the app in use", "windowList.title")
+            .desc("Off: icons only.")
+            .when(WINDOW_LIST),
+        row("pinned", Src::Config("windowList.pinned"), Kind::Pinned)
+            .desc("Pin and unpin from an app's menu. Shift + ← → moves the one you are on, Delete unpins it.")
+            .when(WINDOW_LIST),
     ],
     &[
         section("warnings"),
@@ -447,7 +469,7 @@ const BAR: [&[Item]; 2] = [
         number("swap", "bar.resources.swapWarningThreshold", PCT),
         section("tray"),
         toggle("monochrome icons", "tray.monochromeIcons")
-            .desc("Dithered into the bar's two inks. Off: icons keep their own colours."),
+            .desc("The bar's own inks. Off: icons keep their own colours, in the window list too."),
         toggle("hide passive items", "tray.filterPassive")
             .desc("Apps that only sit there idle stay out of the tray."),
     ],

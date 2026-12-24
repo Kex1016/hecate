@@ -256,6 +256,7 @@ pub struct Hecate {
     pub window_layouts: crate::input::keyboard::WindowLayouts,
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
+    pub window_menu: crate::input::menu::WindowMenu,
     /// The calls to the empty slots, for the tests of when they come.
     #[cfg(test)]
     pub slot_calls: std::cell::RefCell<Vec<String>>,
@@ -346,6 +347,7 @@ impl State {
         self.refresh_overview();
         self.refresh_alt_tab();
         self.refresh_snap_layouts();
+        self.refresh_window_menu();
         self.update_keyboard_focus_if_needed();
         self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
@@ -716,6 +718,7 @@ impl Hecate {
             slot_calls: Default::default(),
             corners: Default::default(),
             snap_layouts: Default::default(),
+            window_menu: Default::default(),
             zoom,
             pending_mod_tap: None,
             reload_pending: false,

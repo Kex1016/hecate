@@ -489,6 +489,7 @@ impl SessionLockHandler for State {
         self.release_shortcuts();
         self.overview_locked();
         self.snap_locked();
+        self.window_menu_locked();
         // A menu open when the lock comes on (an idle lock, Mod+L) holds a popup grab, which
         // ignores `set_focus`: end it and dismiss its popups, or it keeps the keyboard.
         self.end_grabs(None);
