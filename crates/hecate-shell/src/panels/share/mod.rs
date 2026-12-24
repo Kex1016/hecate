@@ -230,6 +230,21 @@ pub fn window_choices(ctx: &Ctx) -> Vec<Choice> {
 }
 
 impl Share {
+    /// Counts the questions; "asks again" and the picker after it are two.
+    fn question(&self) -> u64 {
+        2 * self.generation + u64::from(self.again)
+    }
+
+    /// Each question has its own buttons: one held down on the question before doesn't answer this one.
+    fn dialog(&self) -> Element<'_, Message> {
+        let window = if self.again {
+            again_window(self)
+        } else {
+            window(self)
+        };
+        haiiro_iced::by_id([(self.question(), window)]).into()
+    }
+
     pub fn open(&self) -> bool {
         self.ask.is_some()
     }
@@ -599,20 +614,11 @@ impl Panel for Share {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        let window = if self.again {
-            again_window(self)
-        } else {
-            window(self)
-        };
         stack([
             common::veil(true, self.open().then_some(Message::Cancel)),
             container(
                 Pixelate::new(
-                    common::drawn(
-                        window,
-                        2 * self.generation + u64::from(self.again),
-                        Message::Drawn,
-                    ),
+                    common::drawn(self.dialog(), self.question(), Message::Drawn),
                     self.open(),
                 )
                 .reduced_motion(common::reduced_motion(ctx))

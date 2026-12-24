@@ -83,6 +83,11 @@ impl Row {
         }
     }
 
+    /// The press that does what this row does. It names the row: the list changes by itself.
+    pub fn activate(&self) -> super::Message {
+        super::Message::Activate(self.key.clone(), self.act.clone(), false)
+    }
+
     fn meta(mut self, meta: impl Into<String>) -> Row {
         self.meta = meta.into();
         self

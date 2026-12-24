@@ -604,7 +604,9 @@ impl Panel for Portal {
         let Some(q) = &self.shown else {
             return iced::widget::Space::new().into();
         };
-        let window = view::dialog(q, ctx, self.busy, self.asked, self.seen);
+        // each question's own buttons: one held down on the question before doesn't answer this one
+        let window =
+            haiiro_iced::by_id([(self.asked, view::dialog(q, ctx, self.busy, self.asked, self.seen))]);
         stack([
             common::veil(true, None),
             container(

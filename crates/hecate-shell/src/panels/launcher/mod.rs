@@ -45,9 +45,9 @@ pub enum Message {
     /// A key, and whether a widget (the field) took it already.
     Key(Key, Modifiers, bool),
     Hover(usize),
-    Activate(usize, bool),
+    Activate(String, Act, bool),
     /// The keycap on an app's row: list its actions under it, or put them away.
-    Unfold(usize),
+    Unfold(String),
     Close,
     /// The close frames have played.
     Closed,
@@ -289,17 +289,14 @@ impl Launcher {
         rows.iter().take(index + 1).filter(|(_, r)| !r.pinned).count()
     }
 
-    fn activate(&mut self, index: usize, alternate: bool, ctx: &Ctx) -> Task<Message> {
-        let groups = self.groups();
-        let flat = sources::flatten(&groups);
-        let Some((_, row)) = flat.get(index) else {
-            return Task::none();
-        };
-        if row.placeholder || row.act == Act::Nothing {
+    /// Do what the row `key` does, if it is still there and still does `act`.
+    fn activate(&mut self, key: &str, act: &Act, alternate: bool, ctx: &Ctx) -> Task<Message> {
+        let does = |r: &sources::Row| r.key == key && r.act == *act && !r.placeholder;
+        if *act == Act::Nothing || !self.groups().iter().flat_map(|g| &g.rows).any(does) {
             return Task::none();
         }
         let terminal = &ctx.config.apps.terminal;
-        match &row.act {
+        match act {
             Act::App(i) => {
                 if let Some(app) = self.inputs.apps.get(*i) {
                     app.start(None, terminal);
@@ -405,7 +402,10 @@ impl Launcher {
             Key::Named(Named::PageDown) => self.step(8),
             Key::Named(Named::PageUp) => self.step(-8),
             Key::Named(Named::Tab) => self.next_group(if mods.shift() { -1 } else { 1 }),
-            Key::Named(Named::Enter) => self.activate(self.selected, mods.shift(), ctx),
+            Key::Named(Named::Enter) => match current {
+                Some(r) => self.activate(&r.key, &r.act, mods.shift(), ctx),
+                None => Task::none(),
+            },
             Key::Character("p") if mods.control() && self.mode() == Mode::Clipboard => {
                 if let Some(Act::Clip(entry)) = current.map(|r| r.act) {
                     self.toggle_pin(&entry);
@@ -465,7 +465,7 @@ impl Launcher {
             let groups = self.groups();
             let flat = sources::flatten(&groups);
             if let Some(i) = (0..flat.len()).find(|&i| Self::clip_number(&flat, i) == want as usize) {
-                return Task::done(Message::Activate(i, false));
+                return Task::done(flat[i].1.activate());
             }
             return Task::none();
         }
@@ -699,11 +699,15 @@ impl Panel for Launcher {
                 self.selected = i;
                 Task::none()
             }
-            Message::Activate(i, alt) => self.activate(i, alt, ctx),
-            Message::Unfold(i) => {
-                self.selected = i;
+            Message::Activate(key, act, alt) => self.activate(&key, &act, alt, ctx),
+            Message::Unfold(key) => {
                 let groups = self.groups();
-                let open = sources::flatten(&groups).get(i).is_some_and(|(_, r)| r.unfolded);
+                let flat = sources::flatten(&groups);
+                let Some(i) = flat.iter().position(|(_, r)| r.key == key) else {
+                    return Task::none();
+                };
+                let open = flat[i].1.unfolded;
+                self.selected = i;
                 self.unfold(!open)
             }
             Message::Pad(input) => {

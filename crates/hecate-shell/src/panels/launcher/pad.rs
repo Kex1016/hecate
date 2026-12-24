@@ -141,7 +141,7 @@ fn results<'a>(l: &'a Launcher) -> Element<'a, Message> {
                 ),
             )
             .look(Look::Row)
-            .on_a(Message::Activate(i, false));
+            .on_a(r.activate());
         col = col.push(it);
     }
     if !any {
