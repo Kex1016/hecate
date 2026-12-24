@@ -74,6 +74,8 @@ pub struct Report {
     pub apps: Vec<App>,
     /// Installed apps (not runtimes).
     pub installed: usize,
+    /// Remotes that didn't answer: what waits there isn't in `apps`.
+    pub silent: Vec<String>,
 }
 
 impl Report {
@@ -1290,20 +1292,81 @@ async fn would_replace(
     .then(|| favored(&out, id, branch))
 }
 
-/// What the remotes of `inst` say they have replaced, for the list of what waits.
-async fn replaced(inst: Inst) -> Result<Replaced, String> {
+/// What `remote` says it has replaced, for the list of what waits.
+async fn replaced(inst: Inst, remote: &str) -> Result<Replaced, String> {
     let args = [
         "remote-ls",
         inst.flag(),
         "-a",
         "-j",
         "--columns=origin,ref,options",
+        remote,
     ];
     let out = flatpak(&args, REMOTE).await.ok_or("flatpak didn't answer")?;
     if !out.ok {
-        return Err(check_error("a remote", &out));
+        return Err(check_error(remote, &out));
     }
     parse_replaced(&out.stdout)
+}
+
+/// What waits at `remote`, and what it says it has replaced.
+async fn offered(inst: Inst, remote: &str) -> Result<(Vec<Waiting>, Replaced), String> {
+    let out = flatpak(
+        &[
+            "remote-ls",
+            inst.flag(),
+            "--updates",
+            "-j",
+            "--columns=application,name,version,branch,origin,ref,commit,download-size",
+            remote,
+        ],
+        REMOTE,
+    )
+    .await
+    .ok_or("flatpak didn't answer")?;
+    if !out.ok {
+        return Err(check_error(remote, &out));
+    }
+    Ok((json_list(&out.stdout)?, replaced(inst, remote).await?))
+}
+
+/// The remotes of `inst` to ask, out of `flatpak remotes`' names: those something installed
+/// came from. It leaves out the disabled ones, as flatpak does when asked about all of them.
+fn remotes_to_ask(named: &str, inst: Inst, listed: &[Listed]) -> Vec<String> {
+    named
+        .lines()
+        .map(str::trim)
+        .filter(|name| {
+            listed
+                .iter()
+                .any(|l| inst_of(l) == Some(inst) && l.origin == *name)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What each remote says, asked on its own: asked together, flatpak gives up on all of them at
+/// the first that fails. The second half is who failed, and how.
+async fn each<T, F>(remotes: Vec<String>, ask: impl Fn(String) -> F) -> (Vec<T>, Vec<(String, String)>)
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let (mut answers, mut failed) = (Vec::new(), Vec::new());
+    for remote in remotes {
+        match ask(remote.clone()).await {
+            Ok(answer) => answers.push(answer),
+            Err(why) => failed.push((remote, why)),
+        }
+    }
+    (answers, failed)
+}
+
+/// The names to say didn't answer. When none did, the check failed.
+fn silent(answered: usize, failed: Vec<(String, String)>) -> Result<Vec<String>, String> {
+    match failed.first() {
+        Some((_, why)) if answered == 0 => Err(why.clone()),
+        _ => Ok(failed.into_iter().map(|(name, _)| plain(&name, 40)).collect()),
+    }
 }
 
 /// The full commit a remote holds for `reference`, and its metadata.
@@ -1413,34 +1476,32 @@ pub async fn check() -> Result<Option<Report>, String> {
             .iter()
             .filter(|l| !l.options.starts_with("runtime"))
             .count(),
+        silent: Vec::new(),
     };
+    let (mut answered, mut failed) = (0, Vec::new());
     for inst in [Inst::User, Inst::System] {
-        let Some(origin) = listed
-            .iter()
-            .find(|l| inst_of(l) == Some(inst))
-            .map(|l| l.origin.clone())
-        else {
+        if !listed.iter().any(|l| inst_of(l) == Some(inst)) {
             continue;
-        };
+        }
         // version numbers and release notes come from the catalogue; a stale one still lists
         let _ = flatpak(&["update", inst.flag(), "--appstream"], REMOTE).await;
-        let out = flatpak(
-            &[
-                "remote-ls",
-                inst.flag(),
-                "--updates",
-                "-j",
-                "--columns=application,name,version,branch,origin,ref,commit,download-size",
-            ],
-            REMOTE,
-        )
-        .await
-        .ok_or("flatpak didn't answer")?;
+        let out = flatpak(&["remotes", inst.flag(), "--columns=name"], QUICK)
+            .await
+            .ok_or("flatpak didn't answer")?;
         if !out.ok {
-            return Err(check_error(&origin, &out));
+            return Err(check_error("flatpak", &out));
         }
-        let mut apps = join(inst, json_list(&out.stdout)?, &listed);
-        add_replaced(inst, &mut apps, &listed, &replaced(inst).await?);
+        let (answers, none) = each(remotes_to_ask(&out.stdout, inst, &listed), |remote| async move {
+            offered(inst, &remote).await
+        })
+        .await;
+        answered += answers.len();
+        failed.extend(none);
+        let mut apps = Vec::new();
+        for (waiting, gone) in answers {
+            apps.extend(join(inst, waiting, &listed));
+            add_replaced(inst, &mut apps, &listed, &gone);
+        }
         // held back with `flatpak mask`: an update would do nothing
         let masks = match flatpak(&["mask", inst.flag()], QUICK).await {
             Some(o) if o.ok => parse_masks(&o.stdout),
@@ -1449,6 +1510,7 @@ pub async fn check() -> Result<Option<Report>, String> {
         apps.retain(|a| !masked(&masks, &a.reference));
         report.apps.extend(apps);
     }
+    report.silent = silent(answered, failed)?;
     let running = running_apps().await;
     for app in &mut report.apps {
         app.running = running.contains(&app.id);

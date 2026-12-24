@@ -721,3 +721,43 @@ fn the_rebase_is_the_last_one_named() {
         Some("app/org.t.Evil/x86_64/1")
     );
 }
+
+#[test]
+fn one_remote_that_fails_leaves_the_others_answers() {
+    let ask = |remote: String| async move {
+        if remote == "gone" {
+            Err(format!("{remote} didn't answer"))
+        } else {
+            Ok(format!("from {remote}"))
+        }
+    };
+    let remotes = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let (answers, failed) = futures::executor::block_on(each(remotes(&["a", "gone", "b"]), ask));
+    assert_eq!(answers, ["from a", "from b"]);
+    assert_eq!(silent(answers.len(), failed), Ok(vec!["gone".to_owned()]));
+    // nobody answered: that is a failed check, not an empty list
+    let (answers, failed) = futures::executor::block_on(each(remotes(&["gone"]), ask));
+    assert_eq!(
+        silent(answers.len(), failed),
+        Err("gone didn't answer".to_owned())
+    );
+    assert_eq!(silent(0, Vec::new()), Ok(Vec::new()), "no remote to ask");
+}
+
+#[test]
+fn the_remotes_asked_are_the_ones_something_came_from() {
+    let listed = vec![
+        Listed {
+            origin: "flathub".into(),
+            ..listed("org.a/x86_64/stable", "")
+        },
+        Listed {
+            origin: "other".into(),
+            ..listed("org.b/x86_64/stable", "")
+        },
+    ];
+    let inst = inst_of(&listed[0]).unwrap();
+    // `flatpak remotes` leaves out the disabled ones: one that isn't there isn't asked
+    let named = "flathub\nunused\n";
+    assert_eq!(remotes_to_ask(named, inst, &listed), ["flathub"]);
+}

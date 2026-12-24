@@ -17,6 +17,17 @@ pub fn held(a: &App) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The line under the apps when some remotes couldn't be asked.
+pub fn silent_note(silent: &[String]) -> Option<String> {
+    let (last, rest) = silent.split_last()?;
+    let names = if rest.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    Some(format!("couldn't ask {names}: what waits there isn't listed"))
+}
+
 /// What an app's question says: the heading, everything it may newly do (the gravest first,
 /// as they come) and the words on the yes.
 pub fn app_question(a: &App) -> (String, Vec<String>, &'static str) {
