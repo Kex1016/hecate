@@ -843,11 +843,13 @@ def sleep():
         assert locked_at < slept_at, "it was locked only after it woke up"
     shot("woke-up")
     unlock()
-    slept = wait("the notice", lambda: notices("remind: while it slept"), 30)
+    # "while it slept" on a real PC. This suspend doesn't stop the kernel's clock, by which the shell
+    # knows that it slept, so the same notice calls them missed.
+    wait("the notice", lambda: notices("remind: missed"), 30)
     pause(3)
-    shot("while-it-slept")
-    slept = notices("remind: while it slept")
-    assert len(slept) == 1 and "tea" in slept[0]["body"], f"notices of the night: {slept}"
+    shot("missed")
+    missed = [n for n in notices() if n["appName"].startswith("remind")]
+    assert len(missed) == 1 and "tea" in missed[0]["body"], f"notices of the night: {missed}"
     assert layer("schedule") is None, "the alarm rings after all"
     assert compositor(), "hecate is gone"
 
