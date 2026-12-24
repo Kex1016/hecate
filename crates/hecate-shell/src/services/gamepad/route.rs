@@ -128,12 +128,13 @@ impl Router {
         for c in &mut self.clients {
             let want = (Some(c.pid) == shown).then_some(gate.kind);
             if want != c.on {
+                let first = c.on.is_none();
                 c.on = want;
-                let msg = match want {
-                    Some(k) => Routed::On(k),
-                    None => Routed::Off,
+                let told = match want {
+                    Some(k) => send(&c.tx, &Routed::On(k)) && (!first || send(&c.tx, &Routed::LetGo)),
+                    None => send(&c.tx, &Routed::Off),
                 };
-                if !send(&c.tx, &msg) {
+                if !told {
                     gone.push(c.id);
                 }
             }
@@ -215,12 +216,13 @@ impl Router {
         self.clients.retain(|c| c.pid != pid || send(&c.tx, msg));
     }
 
-    /// Whether held buttons need [`Router::tick`].
+    /// Whether held buttons need [`Router::tick`]: to repeat, or to end when the app loses the pad.
     pub fn ticking(&self) -> bool {
-        self.driving.is_some() && self.pad.ticking()
+        self.driving.is_some() && (self.pad.ticking() || self.a)
     }
 
-    pub fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, gate: &Gate, now: Instant) {
+        self.sync(gate);
         if self.driving.is_none() {
             return;
         }
@@ -359,7 +361,7 @@ mod tests {
         let g = gate(Some(10));
         let mut a = app(&mut r, 1, 10, &g);
         let mut b = app(&mut r, 2, 20, &g);
-        assert_eq!(got(&mut a), [Routed::On(Kind::One)]);
+        assert_eq!(got(&mut a), [Routed::On(Kind::One), Routed::LetGo]);
         assert_eq!(got(&mut b), []);
         tap(&mut r, &g, Button::A);
         tap(&mut r, &g, Button::Down);
@@ -376,7 +378,10 @@ mod tests {
         let g2 = gate(Some(20));
         tap(&mut r, &g2, Button::B);
         assert_eq!(got(&mut a), [Routed::Off]);
-        assert_eq!(got(&mut b), [Routed::On(Kind::One), Routed::Cmd(Cmd::B)]);
+        assert_eq!(
+            got(&mut b),
+            [Routed::On(Kind::One), Routed::LetGo, Routed::Cmd(Cmd::B)]
+        );
         assert_eq!(r.apps(), [10, 20]);
     }
 
@@ -401,8 +406,10 @@ mod tests {
             ..g
         };
         r.input(&g, down, now);
-        r.sync(&panel);
+        assert!(r.ticking(), "no other event has to come");
+        r.tick(&panel, now);
         assert_eq!(got(&mut a), [Routed::Cmd(Cmd::A), Routed::LetGo]);
+        assert!(!r.ticking());
         r.input(&panel, up, now);
         r.input(&g, up, now);
         assert_eq!(got(&mut a), []);
@@ -412,7 +419,7 @@ mod tests {
         assert_eq!(got(&mut a), [Routed::Cmd(Cmd::A), Routed::Off]);
         // an A that went down elsewhere isn't this app's
         r.input(&g, up, now);
-        assert_eq!(got(&mut a), [Routed::On(Kind::One)]);
+        assert_eq!(got(&mut a), [Routed::On(Kind::One), Routed::LetGo]);
     }
 
     #[test]
@@ -485,11 +492,12 @@ mod tests {
         r.input(&g, Input::Pressed(Button::Down), t0);
         assert!(r.ticking());
         // held past the repeat delay: repeats
-        r.tick(t0 + Duration::from_millis(400));
+        r.tick(&g, t0 + Duration::from_millis(400));
         assert_eq!(
             got(&mut a),
             [
                 Routed::On(Kind::One),
+                Routed::LetGo,
                 Routed::Cmd(Cmd::Move(Dir::Down)),
                 Routed::Cmd(Cmd::Move(Dir::Down))
             ]
@@ -497,8 +505,8 @@ mod tests {
         // the focus moves while it is held: the other app gets no repeat
         let g2 = gate(Some(20));
         r.sync(&g2);
-        r.tick(t0 + Duration::from_millis(800));
-        assert_eq!(got(&mut b), [Routed::On(Kind::One)]);
+        r.tick(&g2, t0 + Duration::from_millis(800));
+        assert_eq!(got(&mut b), [Routed::On(Kind::One), Routed::LetGo]);
         assert!(!r.ticking());
     }
 
@@ -534,7 +542,10 @@ mod tests {
             kind: Kind::X360,
             ..g
         });
-        assert_eq!(got(&mut a), [Routed::On(Kind::One), Routed::On(Kind::X360)]);
+        assert_eq!(
+            got(&mut a),
+            [Routed::On(Kind::One), Routed::LetGo, Routed::On(Kind::X360)]
+        );
     }
 
     #[test]

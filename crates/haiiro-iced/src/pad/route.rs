@@ -66,8 +66,11 @@ pub enum Routed {
     /// kit's pad layer gives panels no command for it; an app may use it (Satchel's find).
     View,
     /// The A of the last [`Cmd::A`] is up again, for an app that wants A held for a moment before a
-    /// risky yes. It comes too when the shell stops passing the pad on with A down (a panel of its
-    /// own opened), so a hold never outlives what the app can see; [`Routed::Off`] ends one as well.
+    /// risky yes. It comes too, within a few [`TICK`](super::TICK)s, when the shell stops passing the
+    /// pad on with A down (a panel of its own opened). [`Routed::Off`] ends a hold as well.
+    ///
+    /// It comes once right after the [`Routed::On`] that follows an `Off`: a shell that doesn't is older
+    /// than this message, and never says that A came up.
     LetGo,
 }
 
