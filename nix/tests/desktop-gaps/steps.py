@@ -118,11 +118,12 @@ def place(w):
 
 
 def start(unit, cmd):
-    """A program left running as alice, with its output in /tmp/<unit>.out."""
+    """A program left running as alice, with its output in /tmp/<unit>.out. What it leaves behind
+    runs on after it, as from the launcher: Seance's windows are in a process of their own."""
     env = " ".join(f"--setenv={k}={shlex.quote(v)}" for k, v in session.items() if k.isupper())
     sh(
         f"systemctl --user reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}.out; "
-        f"systemd-run --user --collect --unit {unit} {env} sh -c {shlex.quote(f'exec {cmd} > /tmp/{unit}.out 2>&1')}"
+        f"systemd-run --user --collect -p ExitType=cgroup --unit {unit} {env} sh -c {shlex.quote(f'exec {cmd} > /tmp/{unit}.out 2>&1')}"
     )
 
 
@@ -199,6 +200,14 @@ def restart_shell(between=None):
     began = time.monotonic()
     sh("systemctl --user start hecate-shell")
     wait("the bar", lambda: layer("bar"), 60)
+    wait(
+        "the notification service",
+        lambda: "true" in sh(
+            "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus "
+            "NameHasOwner s org.freedesktop.Notifications"
+        ),
+        60,
+    )
     return time.monotonic() - began
 
 
@@ -266,7 +275,7 @@ def recover(name):
 
 def compositor():
     """The pid of the running hecate."""
-    return machine.execute("pgrep -u alice -x hecate -o")[1].strip()
+    return machine.execute("pgrep -u alice -f '^[^ ]*/bin/hecate --backend'")[1].strip()
 
 
 def attach():
@@ -724,6 +733,9 @@ def alarm():
     assert locked(), "Esc unlocked the screen"
     unlock(typed=PASSWORD[:4])
     assert layer("schedule") is None, "the snoozed alarm still rings"
+    # switched off during its hours the quiet stays, so end the hours first
+    later = [machine.succeed(f"su - alice -c \"date -d '{h} hours' +%H:%M\"").strip() for h in (6, 7)]
+    configure({"notifications": {"quiet": {"from": later[0], "to": later[1]}}})
     configure({"notifications": {"quiet": {"enable": False}}})
     restart_shell(no_alarms)
     clear_notices()
@@ -828,12 +840,17 @@ def sleep():
 
 @step
 def journals():
-    """Nothing panicked, and the shell logged no error."""
+    """Nothing panicked, and neither hecate nor the shell logged an error."""
     log = machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=hecate-shell.service")
     log += machine.succeed("cat /tmp/hecate.log")
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
     print("\n".join(log.splitlines()[-150:]))
-    bad = [l for l in log.splitlines() if "panicked" in l or re.search(r"\bERROR\b", l)]
+    bad = [
+        l
+        for l in log.splitlines()
+        # the broken keybinds.toml of `reopen` is one it should log
+        if "panicked" in l or re.search(r"\bERROR\b", l) and "starting without the broken part" not in l
+    ]
     assert not bad, "\n".join(bad)
 
 

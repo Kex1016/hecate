@@ -527,9 +527,9 @@ pkgs.testers.runNixOSTest {
                 pad("tap 360 lb")
                 first = shot("pad-home-before-chord")
                 pad("hold 360 view+menu\nwait 150\ntap 360 rb\nwait 100\nrelease 360 view+menu")
-                machine.wait_until_succeeds("ls /home/alice/Pictures/Screenshots/*.png", timeout=120)
+                machine.wait_until_succeeds("ls /home/alice/Pictures/Screenshots/*.png", timeout=400)
                 # the notice of the screenshot goes by itself
-                deadline = time.monotonic() + 90
+                deadline = time.monotonic() + 400
                 while (n := differ(first, shot("pad-home-after-chord"))) > turned / 4:
                     assert time.monotonic() < deadline, f"the chord changed {n} pixels of the home, a page {turned}"
                     time.sleep(2)

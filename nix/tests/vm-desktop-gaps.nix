@@ -195,6 +195,16 @@ pkgs.testers.runNixOSTest {
               background.blobs.enable = false;
               gesture_binds."swipe:4:up" = touch "swipe";
               hot_corners.top_left = touch "corner";
+              # It asks for as much as this screen has, and there would be no place to move it to.
+              window_rules = [
+                {
+                  match.app_id = "hecate-satchel";
+                  size = [
+                    900
+                    560
+                  ];
+                }
+              ];
             };
           };
         };
