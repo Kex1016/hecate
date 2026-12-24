@@ -197,13 +197,7 @@ impl Viewer {
 
     /// Whether a picture is as good as the one that would be drawn now.
     fn serves(&self, have: &Shape, want: &Shape, page: u32) -> bool {
-        let same = Shape {
-            area: None,
-            ..*have
-        } == Shape {
-            area: None,
-            ..*want
-        };
+        let same = Shape { area: None, ..*have } == Shape { area: None, ..*want };
         same && match have.area {
             None => true,
             Some(have) => {
@@ -285,7 +279,11 @@ impl Viewer {
     /// Draws these pages' thumbnails, a few at a time, and forgets about others asked for before.
     pub fn want_thumbs(&mut self, pages: impl IntoIterator<Item = u32>) -> Task<Message> {
         let count = self.page_count();
-        self.pictures.wanted = pages.into_iter().filter(|p| *p < count).take(THUMBS / 2).collect();
+        self.pictures.wanted = pages
+            .into_iter()
+            .filter(|p| *p < count)
+            .take(THUMBS / 2)
+            .collect();
         let Pictures { thumbing, wanted, .. } = &mut self.pictures;
         thumbing.retain(|p, _| wanted.contains(p));
         self.want_thumbs_again()

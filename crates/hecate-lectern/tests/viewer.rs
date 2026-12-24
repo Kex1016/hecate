@@ -35,7 +35,10 @@ type Reading = Rig<Reader>;
 fn open(path: &Path, options: Options) -> Reading {
     rig::helper();
     let (viewer, task) = Viewer::open(path, options);
-    let reader = Reader { viewer, events: vec![] };
+    let reader = Reader {
+        viewer,
+        events: vec![],
+    };
     let mut rig = Rig::new(reader, task, Size::new(500., 400.), 1.);
     rig.until("it is open, or not", |r| !r.viewer.is_opening());
     rig
@@ -272,12 +275,20 @@ fn a_search_shows_the_first_match_and_walks() {
 fn linked() -> Pdf {
     let mut pdf = Pdf::new();
     let first = pdf.next() + 1;
-    let link = |rect: &str, what: &str| format!("<< /Type /Annot /Subtype /Link /Rect [{rect}] /Border [0 0 0] {what} >>");
+    let link = |rect: &str, what: &str| {
+        format!("<< /Type /Annot /Subtype /Link /Rect [{rect}] /Border [0 0 0] {what} >>")
+    };
     pdf.text_page(
         &format!(
             "/Annots [{} {}]",
-            link("20 200 120 220", &format!("/Dest [{} 0 R /XYZ 0 150 null]", first + 2)),
-            link("20 150 120 170", "/A << /S /URI /URI (https://haiiro.example/a) >>")
+            link(
+                "20 200 120 220",
+                &format!("/Dest [{} 0 R /XYZ 0 150 null]", first + 2)
+            ),
+            link(
+                "20 150 120 170",
+                "/A << /S /URI /URI (https://haiiro.example/a) >>"
+            )
         ),
         &["links"],
     );
@@ -291,14 +302,20 @@ fn links_are_followed_by_click_and_by_letter() {
     let (_dir, mut rig) = book(&linked());
     rig.until("the links are there", |r| r.viewer.page_items(0).is_some());
     let on = |rig: &Reading, y: f32| {
-        let r = rig.program.viewer.rect_on_stage(0, hecate_lectern::engine::Rect::new(70., y, 70., y));
+        let r = rig
+            .program
+            .viewer
+            .rect_on_stage(0, hecate_lectern::engine::Rect::new(70., y, 70., y));
         (r.x, r.y)
     };
     let (x, y) = on(&rig, 90.);
     rig.click(x, y);
     rig.until("the other page", |r| r.viewer.page() == 1);
     let down = rig.program.viewer.spot().down;
-    assert!((0.3..0.55).contains(&down), "150 of 300 points, a gap above: {down}");
+    assert!(
+        (0.3..0.55).contains(&down),
+        "150 of 300 points, a gap above: {down}"
+    );
     let (went, task) = rig.program.viewer.go_back();
     rig.run(task);
     assert!(went);
@@ -306,7 +323,10 @@ fn links_are_followed_by_click_and_by_letter() {
     sharp(&mut rig);
     assert!(rig.program.viewer.show_hints());
     let hints: Vec<_> = rig.program.viewer.hints().to_vec();
-    assert_eq!(hints.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(), ["a", "s"]);
+    assert_eq!(
+        hints.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(),
+        ["a", "s"]
+    );
     rig.shot("links");
     let target = hints[1].target.clone();
     act(&mut rig, |v| v.follow(target));

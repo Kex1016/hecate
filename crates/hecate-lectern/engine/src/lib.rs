@@ -22,6 +22,7 @@
 //! cancels the request, so a page scrolled out of sight costs nothing more.
 
 mod document;
+mod fields;
 mod fonts;
 mod model;
 mod process;
@@ -33,6 +34,7 @@ mod text;
 use std::time::Duration;
 
 pub use document::{Document, Options, Priority, Search, Source};
+pub use fields::*;
 pub use model::*;
 pub use reply::Reply;
 pub use search::{MAX_MATCHES, SearchOptions};
@@ -94,6 +96,8 @@ pub enum Error {
     /// The reader can't be started, or can't lock itself down. Nothing was opened.
     #[error("the PDF reader can't run: {0}")]
     Helper(String),
+    #[error("the field doesn't take that")]
+    NotAField,
     #[error("cancelled")]
     Cancelled,
     /// The document was closed before the answer came.

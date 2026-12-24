@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -16,9 +16,10 @@ use futures_core::Stream;
 use rustix::fs::OFlags;
 use zeroize::Zeroizing;
 
+use crate::fields::*;
 use crate::model::*;
 use crate::process::Helper;
-use crate::proto::{Fault, MAX_SIZES, Request, Response};
+use crate::proto::{Fault, MAX_ADDED, MAX_SIZES, Request, Response};
 use crate::reply::{Answerer, Cancel, Reply, lock, reply};
 use crate::search::{Query, SearchOptions};
 use crate::text::PageText;
@@ -34,6 +35,10 @@ const GIVE_UP: u8 = 20;
 const MAX_KEPT_TEXT: usize = 32 << 20;
 /// Pages a search asks for ahead of the one it is at.
 const SEARCH_AHEAD: usize = 4;
+/// Time to write a copy. All of the file goes through the helper once.
+const SAVE: Duration = Duration::from_secs(60);
+/// How much of a copy is moved at once, in bytes.
+const PIECE: u64 = 4 << 20;
 /// The format's own limit is 127 bytes.
 const MAX_PASSWORD: usize = 1024;
 
@@ -84,6 +89,25 @@ struct Shared {
     work: Condvar,
     /// What a search read, for the next search.
     texts: Mutex<Texts>,
+    edits: Mutex<Edits>,
+}
+
+/// What was filled in, in order. Every helper has a copy of the document of its own, so each
+/// gets the new ones before the next thing it is asked, and one that is started later gets all.
+#[derive(Default)]
+struct Edits {
+    all: Vec<Edit>,
+}
+
+#[derive(Clone)]
+struct Edit {
+    page: u32,
+    field: u32,
+    /// `None` when there is nothing to do any more: a later one took its place, or it failed.
+    fill: Option<Fill>,
+    /// How often it stopped a helper.
+    stops: u8,
+    error: Option<Error>,
 }
 
 #[derive(Default)]
@@ -134,6 +158,7 @@ enum Kind {
     Text,
     Locate,
     Render,
+    Fields,
 }
 
 struct Job {
@@ -161,9 +186,13 @@ impl Job {
             Request::Text { page } => (Kind::Text, *page),
             Request::Locate(dest) => (Kind::Locate, dest.page),
             Request::Render(request) => (Kind::Render, request.page),
-            Request::Outline | Request::Init { .. } | Request::Open { .. } | Request::Cancel => {
-                (Kind::Outline, 0)
-            }
+            Request::Fields { page } | Request::Fill { page, .. } => (Kind::Fields, *page),
+            Request::Outline
+            | Request::Init { .. }
+            | Request::Open { .. }
+            | Request::Save { .. }
+            | Request::Take { .. }
+            | Request::Cancel => (Kind::Outline, 0),
         }
     }
 }
@@ -332,6 +361,64 @@ impl Document {
         reply
     }
 
+    /// The fields of the form on a page, with what is in them now.
+    pub fn fields(&self, page: u32, priority: Priority) -> Reply<Vec<Field>> {
+        self.ask(Request::Fields { page }, priority, take_fields)
+    }
+
+    /// Fills in a field and gives the page's fields as they are then. Pages drawn before have to
+    /// be drawn again: fields with the same name on other pages change too. The file stays as it
+    /// is; see [`Document::save`].
+    pub fn fill(&self, page: u32, field: u32, fill: Fill) -> Reply<Vec<Field>> {
+        let shared = &self.0.shared;
+        let mut edits = lock(&shared.edits);
+        let number = edits.all.len();
+        edits.all.push(Edit {
+            page,
+            field,
+            fill: Some(fill.sane()),
+            stops: 0,
+            error: None,
+        });
+        drop(edits);
+        let (answerer, reply): (Answerer<Vec<Field>>, _) = reply();
+        let of = shared.clone();
+        let done = move |output| {
+            let failed = lock(&of.edits).all[number].error.clone();
+            answerer.answer(match (failed, output) {
+                (Some(e), _) | (None, Err(e)) => Err(e),
+                (None, Ok(Output::Response(response))) => {
+                    take_fields(response).ok_or(Error::Stopped(Stop::Crashed))
+                }
+                (None, Ok(Output::Pixels(_))) => Err(Error::Stopped(Stop::Crashed)),
+            })
+        };
+        let request = Request::Fields { page };
+        self.push(request, Priority::Now, 0, reply.cancel_handle(), Box::new(done));
+        reply
+    }
+
+    /// Whether something was filled in since the document was opened.
+    pub fn is_filled(&self) -> bool {
+        lock(&self.0.shared.edits).all.iter().any(|e| e.fill.is_some())
+    }
+
+    /// Writes a copy of the document into `to`, an empty file: what was filled in is in it, and
+    /// `marks` as annotations. It is read back before this succeeds.
+    ///
+    /// A helper of its own does it and goes, so the others never have the marks. The beginning,
+    /// as far as it is the same, is copied from the file and not taken from the helper.
+    pub fn save(&self, marks: Vec<Highlight>, to: File) -> Reply<()> {
+        let (answerer, reply) = reply();
+        let cancel = reply.cancel_handle();
+        let shared = self.0.shared.clone();
+        let pages = self.page_count();
+        spawn("lectern-save", move || {
+            answerer.answer(shared.save(marks, to, pages, &cancel));
+        });
+        reply
+    }
+
     /// Searches every page, beginning at `from` and going around the end. Gives the pages one
     /// by one, those without a match too, so the app can show how far it is.
     pub fn search(&self, text: &str, options: SearchOptions, from: u32) -> Search {
@@ -400,6 +487,13 @@ impl Document {
     }
 }
 
+fn take_fields(response: Response) -> Option<Vec<Field>> {
+    match response {
+        Response::Fields(fields) => Some(fields.into_iter().map(Field::sane).collect()),
+        _ => None,
+    }
+}
+
 impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Document({} pages)", self.page_count())
@@ -451,6 +545,7 @@ impl Shared {
             queue: Mutex::default(),
             work: Condvar::new(),
             texts: Mutex::default(),
+            edits: Mutex::default(),
         })
     }
 
@@ -487,6 +582,7 @@ impl Shared {
             Fault::NoSuchPage => Error::NoSuchPage,
             Fault::BrokenPage => Error::BrokenPage,
             Fault::TooLarge => Error::TooLarge,
+            Fault::NotAField => Error::NotAField,
             Fault::Cancelled => Error::Cancelled,
             Fault::Sandbox(why) => Error::Helper(one_line(&why, 200)),
         }
@@ -533,6 +629,142 @@ impl Shared {
         }
     }
 
+    /// Fills in what this helper doesn't have yet. After an `Err` it is of no use any more.
+    fn fill_in(&self, helper: &mut Helper, cancel: &Cancel) -> Result<(), Stop> {
+        loop {
+            let number = helper.filled;
+            let Some(edit) = lock(&self.edits).all.get(number).cloned() else {
+                return Ok(());
+            };
+            helper.filled += 1;
+            let Some(fill) = edit.fill else { continue };
+            let id = helper.next_id();
+            let request = Request::Fill {
+                page: edit.page,
+                field: edit.field,
+                fill,
+            };
+            // not to be cancelled: the next request needs it too
+            let answer = helper.ask(id, &request, self.limits.page, &Cancel::default());
+            let mut edits = lock(&self.edits);
+            match answer {
+                Ok(Ok(Response::Filled)) => {
+                    let same = |e: &&mut Edit| (e.page, e.field) == (edit.page, edit.field);
+                    for old in edits.all[..number].iter_mut().filter(same) {
+                        old.fill = None;
+                    }
+                }
+                Ok(Err(fault)) => {
+                    let edit = &mut edits.all[number];
+                    edit.fill = None;
+                    edit.error.get_or_insert(self.error(fault));
+                }
+                Ok(Ok(_)) | Err(_) => {
+                    let stop = answer.err().unwrap_or(Stop::Crashed);
+                    let edit = &mut edits.all[number];
+                    edit.stops += 1;
+                    if edit.stops >= TRIES {
+                        tracing::warn!("field {} of page {}: {stop}", edit.field, edit.page + 1);
+                        edit.fill = None;
+                        edit.error.get_or_insert(Error::Stopped(stop));
+                    }
+                    return Err(stop);
+                }
+            }
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn save(&self, marks: Vec<Highlight>, to: File, pages: u32, cancel: &Cancel) -> Result<(), Error> {
+        if marks.len() > MAX_MARKS {
+            return Err(Error::TooLarge);
+        }
+        let marks = marks.into_iter().filter(|m| m.page < pages);
+        let marks: Vec<Highlight> = marks.filter_map(Highlight::sane).collect();
+        // What is new goes after the file as it is, which keeps it small, and signatures valid.
+        // Nothing can be added so to a file whose table of contents had to be put right.
+        self.write_copy(marks.clone(), false, &to, cancel)?;
+        let result = match self.check_copy(&to, pages, cancel) {
+            Err(Error::NotPdf | Error::Password { .. } | Error::Stopped(_)) => {
+                to.set_len(0)?;
+                self.write_copy(marks, true, &to, cancel)?;
+                self.check_copy(&to, pages, cancel)
+            }
+            result => result,
+        };
+        result.and_then(|()| Ok(to.sync_all()?))
+    }
+
+    fn write_copy(&self, marks: Vec<Highlight>, anew: bool, to: &File, cancel: &Cancel) -> Result<(), Error> {
+        let mut helper = loop {
+            let (mut helper, _) = self.connect(cancel)?;
+            match self.fill_in(&mut helper, cancel) {
+                Ok(()) => break helper,
+                // an edit is given up after a while, so this ends
+                Err(_) if !cancel.is_cancelled() => {}
+                Err(_) => return Err(Error::Cancelled),
+            }
+        };
+        let id = helper.next_id();
+        let answer = helper.ask(id, &Request::Save { marks, anew }, SAVE, cancel);
+        let length = self.file.metadata()?.len();
+        let (same, more) = match answer.map_err(Error::Stopped)? {
+            Ok(Response::Saved { same, more })
+                if same <= length && more <= length.saturating_add(MAX_ADDED) =>
+            {
+                (same, more)
+            }
+            Ok(_) => return Err(Error::Stopped(Stop::Crashed)),
+            Err(fault) => return Err(self.error(fault)),
+        };
+        let mut at = 0;
+        let mut buffer = vec![0; PIECE.min(same) as usize];
+        while at < same {
+            let piece = PIECE.min(same - at) as usize;
+            self.file.read_exact_at(&mut buffer[..piece], at)?;
+            to.write_all_at(&buffer[..piece], at)?;
+            at += piece as u64;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+        }
+        let mut from = 0;
+        while from < more {
+            let length = PIECE.min(more - from);
+            let request = Request::Take {
+                from,
+                length: length as u32,
+            };
+            let id = helper.next_id();
+            let piece = helper
+                .draw(id, &request, length as usize, self.limits.page, cancel)
+                .map_err(Error::Stopped)?
+                .map_err(|fault| self.error(fault))?;
+            to.write_all_at(&piece, same + from)?;
+            from += length;
+        }
+        Ok(())
+    }
+
+    /// Whether a copy opens as this document did.
+    fn check_copy(&self, copy: &File, pages: u32, cancel: &Cancel) -> Result<(), Error> {
+        let copy = Shared {
+            file: read_only(copy.try_clone()?)?,
+            password: self.password.clone(),
+            limits: self.limits.clone(),
+            queue: Mutex::default(),
+            work: Condvar::new(),
+            texts: Mutex::default(),
+            edits: Mutex::default(),
+        };
+        match copy.connect(cancel)?.1.pages {
+            read if read == pages => Ok(()),
+            _ => Err(Error::NotPdf),
+        }
+    }
+
     fn work(&self, slot: &mut Option<Helper>, job: &Job) -> Result<Output, Error> {
         let key = job.key();
         loop {
@@ -561,6 +793,10 @@ impl Shared {
                     slot.insert(connected?.0)
                 }
             };
+            if self.fill_in(helper, &job.cancel).is_err() {
+                *slot = None;
+                continue;
+            }
             let used = helper.served > 0;
             let id = helper.next_id();
             if !job.cancel.start(helper.sender(), id) {

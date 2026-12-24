@@ -109,7 +109,8 @@ fn step(text: &PageText, at: usize, by: Move) -> Result<usize, i32> {
                 return Err(by.signum());
             };
             let x = caret_x(text, &lines[i].0, at);
-            text.position_at(x, (rect.top + rect.bottom) / 2.).ok_or(by.signum())
+            text.position_at(x, (rect.top + rect.bottom) / 2.)
+                .ok_or(by.signum())
         }
         Move::LineStart | Move::LineEnd => {
             let line = text.lines().find(|(r, _)| r.end >= at).map(|(r, _)| r);
@@ -119,7 +120,10 @@ fn step(text: &PageText, at: usize, by: Move) -> Result<usize, i32> {
 }
 
 fn letter(text: &PageText, i: usize) -> bool {
-    text.text(i..i + 1).chars().next().is_some_and(char::is_alphanumeric)
+    text.text(i..i + 1)
+        .chars()
+        .next()
+        .is_some_and(char::is_alphanumeric)
 }
 
 fn caret_x(text: &PageText, line: &Range<usize>, at: usize) -> f32 {

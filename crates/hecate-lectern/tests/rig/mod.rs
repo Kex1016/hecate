@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use haiiro_iced::iced::advanced::renderer::{Headless, Style};
 use haiiro_iced::iced::advanced::widget::{Operation, operation::Outcome};
-use haiiro_iced::iced::futures::channel::mpsc;
 use haiiro_iced::iced::futures::StreamExt;
+use haiiro_iced::iced::futures::channel::mpsc;
 use haiiro_iced::iced::{
     Color, Element, Event, Point, Renderer, Size, Task, Theme, advanced::clipboard, keyboard, mouse, touch,
     window,
@@ -26,7 +26,12 @@ pub fn helper() {
             return;
         }
         let test = std::env::current_exe().unwrap();
-        let helper = test.parent().unwrap().parent().unwrap().join("hecate-lectern-helper");
+        let helper = test
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("hecate-lectern-helper");
         assert!(
             helper.is_file(),
             "{} isn't built: cargo build -p hecate-lectern-helper",
@@ -119,9 +124,17 @@ impl<P: Program> Rig<P> {
             let cache = self.cache.take().unwrap();
             let mut ui = UserInterface::build(self.program.view(), self.size, cache, &mut self.renderer);
             let mut clipboard = clipboard::Null;
-            for batch in [events, &[Event::Window(window::Event::RedrawRequested(Instant::now()))]] {
-                let (_, statuses) =
-                    ui.update(batch, self.cursor, &mut self.renderer, &mut clipboard, &mut messages);
+            for batch in [
+                events,
+                &[Event::Window(window::Event::RedrawRequested(Instant::now()))],
+            ] {
+                let (_, statuses) = ui.update(
+                    batch,
+                    self.cursor,
+                    &mut self.renderer,
+                    &mut clipboard,
+                    &mut messages,
+                );
                 kept |= statuses.contains(&haiiro_iced::iced::event::Status::Captured);
             }
             self.cache = Some(ui.into_cache());

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use hecate_lectern_engine::RenderRequest;
 use hecate_lectern_engine::proto::{Answer, Fault, Receiver, Request, Response, Sender, split};
 
+use crate::form::Copy;
 use crate::pdf::{Canvas, Library, Pdf};
 use crate::sandbox::lock_down;
 
@@ -40,6 +41,7 @@ pub fn serve(socket: OwnedFd) -> io::Result<()> {
 
     let mut document = Some(document);
     let mut pdf: Option<Pdf> = None;
+    let mut copy = Copy::default();
     while let Ok((ask, fd)) = receiver.request() {
         let id = ask.id;
         let result = match (ask.request, &mut pdf) {
@@ -60,6 +62,20 @@ pub fn serve(socket: OwnedFd) -> io::Result<()> {
             (Request::Render(request), Some(pdf)) => {
                 draw(pdf, &request, fd, max_pixels, &mut receiver, id).map(|()| Response::Rendered)
             }
+            (Request::Fields { page }, Some(pdf)) => pdf.fields(page).map(Response::Fields),
+            (Request::Fill { page, field, fill }, Some(pdf)) => {
+                pdf.fill(page, field, &fill).map(|()| Response::Filled)
+            }
+            (Request::Save { marks, anew }, Some(pdf)) => pdf.save(&marks, anew).map(|saved| {
+                copy = saved;
+                let (same, more) = copy.lengths();
+                Response::Saved { same, more }
+            }),
+            (Request::Take { from, length }, Some(_)) => fd
+                .and_then(|memory| Canvas::map(memory, length.div_ceil(4), 1).ok())
+                .ok_or(Fault::TooLarge)
+                .and_then(|mut canvas| copy.take(from, length, &mut canvas))
+                .map(|()| Response::Rendered),
             (Request::Init { .. } | Request::Open { .. }, _) | (_, None) => {
                 return Err(io::Error::other("the engine asked out of order"));
             }

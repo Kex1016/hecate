@@ -120,7 +120,11 @@ impl Geometry {
     /// A page's size in points, turned as the reader turned it.
     pub fn points(&self, page: u32) -> (f32, f32) {
         let (w, h) = self.unturned(page);
-        if self.rotation.is_sideways() { (h, w) } else { (w, h) }
+        if self.rotation.is_sideways() {
+            (h, w)
+        } else {
+            (w, h)
+        }
     }
 
     /// A page's size in points, before the reader turned it.
@@ -130,11 +134,19 @@ impl Geometry {
 
     pub fn row_count(&self) -> usize {
         let pages = self.sizes.len();
-        if self.pairs { pages / 2 + usize::from(pages > 0) } else { pages }
+        if self.pairs {
+            pages / 2 + usize::from(pages > 0)
+        } else {
+            pages
+        }
     }
 
     pub fn row_of(&self, page: u32) -> usize {
-        if self.pairs { (page as usize).div_ceil(2) } else { page as usize }
+        if self.pairs {
+            (page as usize).div_ceil(2)
+        } else {
+            page as usize
+        }
     }
 
     pub fn pages_of(&self, row: usize) -> Range<u32> {

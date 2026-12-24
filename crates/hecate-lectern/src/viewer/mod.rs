@@ -119,7 +119,9 @@ pub enum Event {
     /// The pages are there.
     Opened,
     /// It asks for a password; `wrong` when the one it got isn't it.
-    Locked { wrong: bool },
+    Locked {
+        wrong: bool,
+    },
     Failed(Error),
     /// A link was followed that leaves the file, or may not be followed.
     Link(Target),
@@ -596,7 +598,11 @@ impl Viewer {
         let since = now.duration_since(self.moved).as_secs_f32().max(0.004);
         self.moved = now;
         let stages = dy.abs() / self.stage.height.max(1.);
-        self.speed = if since > 0.25 { 0. } else { 0.6 * self.speed + 0.4 * stages / since };
+        self.speed = if since > 0.25 {
+            0.
+        } else {
+            0.6 * self.speed + 0.4 * stages / since
+        };
         self.fast = self.speed > 4.;
 
         let before = self.y;
@@ -615,7 +621,11 @@ impl Viewer {
                 self.clamp();
             }
         }
-        let settle = if self.fast { self.settle_later() } else { Task::none() };
+        let settle = if self.fast {
+            self.settle_later()
+        } else {
+            Task::none()
+        };
         Task::batch([settle, self.refresh()])
     }
 
@@ -658,7 +668,11 @@ impl Viewer {
             .fold(0., f32::max);
         let slack = ((widest + 2. * SIDE - self.stage.width) / 2.).max(0.);
         // a hair of slack from rounding is not worth a sideways scroll
-        self.x = if slack < 1. { 0. } else { self.x.clamp(-slack, slack) };
+        self.x = if slack < 1. {
+            0.
+        } else {
+            self.x.clamp(-slack, slack)
+        };
     }
 
     fn rows_shown(&self) -> std::ops::Range<usize> {
@@ -921,10 +935,7 @@ impl Viewer {
         self.pictures.start_over();
         self.selection = None;
         self.hints.clear();
-        let spot = self.start.take().unwrap_or(Spot {
-            page: 0,
-            down: -1.,
-        });
+        let spot = self.start.take().unwrap_or(Spot { page: 0, down: -1. });
         self.page = spot.page.min(pages.saturating_sub(1));
         self.fit();
         self.settle_at(spot);
@@ -1045,7 +1056,11 @@ impl Viewer {
             Gesture::Tapped { at, count } => {
                 if count == 2 {
                     let mut look = self.look;
-                    look.fit = if look.fit == Fit::Width { Fit::Page } else { Fit::Width };
+                    look.fit = if look.fit == Fit::Width {
+                        Fit::Page
+                    } else {
+                        Fit::Width
+                    };
                     return self.set_look(look);
                 }
                 if let Some(target) = self.link_under(at) {
@@ -1242,7 +1257,13 @@ impl Viewer {
         }
         self.find_count += 1;
         let from = self.page;
-        self.find = Some(Find::new(text, options, from, document.page_count(), self.find_count));
+        self.find = Some(Find::new(
+            text,
+            options,
+            from,
+            document.page_count(),
+            self.find_count,
+        ));
         let (id, generation) = (self.find_count, self.generation);
         let batches = find::run(document, text.to_owned(), options, from, id);
         let (task, handle) = Task::run(batches, move |batch| Message {

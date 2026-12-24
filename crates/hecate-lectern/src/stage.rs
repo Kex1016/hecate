@@ -11,7 +11,8 @@ use haiiro_iced::iced::advanced::mouse::{Click, click::Kind};
 use haiiro_iced::iced::advanced::widget::{Tree, tree};
 use haiiro_iced::iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer};
 use haiiro_iced::iced::{
-    self, Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, mouse, touch, window,
+    self, Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, mouse, touch,
+    window,
 };
 use haiiro_iced::tokens::{Ink, alpha, hex, palette};
 use haiiro_iced::{access::px, fonts::MONO};
@@ -109,7 +110,14 @@ impl Stage<'_> {
         shell.capture_event();
     }
 
-    fn mouse(&self, state: &mut State, event: &mouse::Event, bounds: Rectangle, cursor: mouse::Cursor, shell: &mut Shell<'_, Message>) {
+    fn mouse(
+        &self,
+        state: &mut State,
+        event: &mouse::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, Message>,
+    ) {
         let from = Vector::new(bounds.x, bounds.y);
         let over = cursor.position_over(bounds).map(|p| p - from);
         match event {
@@ -123,7 +131,11 @@ impl Stage<'_> {
                     let factor = ZOOM.powf(notches.clamp(-5., 5.));
                     return self.say(shell, Gesture::Zoomed { factor, about });
                 }
-                let (dx, dy) = if state.modifiers.shift() && x == 0. { (-y, 0.) } else { (-x, -y) };
+                let (dx, dy) = if state.modifiers.shift() && x == 0. {
+                    (-y, 0.)
+                } else {
+                    (-x, -y)
+                };
                 self.say(shell, Gesture::Scrolled { dx, dy });
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
@@ -155,7 +167,13 @@ impl Stage<'_> {
         }
     }
 
-    fn touch(&self, state: &mut State, event: &touch::Event, bounds: Rectangle, shell: &mut Shell<'_, Message>) {
+    fn touch(
+        &self,
+        state: &mut State,
+        event: &touch::Event,
+        bounds: Rectangle,
+        shell: &mut Shell<'_, Message>,
+    ) {
         let from = Vector::new(bounds.x, bounds.y);
         match *event {
             touch::Event::FingerPressed { id, position } if bounds.contains(position) => {
@@ -185,7 +203,13 @@ impl Stage<'_> {
                 let by = middle(old) - middle(at);
                 self.say(shell, Gesture::Scrolled { dx: by.x, dy: by.y });
                 let factor = at.distance(other).max(20.) / old.distance(other).max(20.);
-                self.say(shell, Gesture::Zoomed { factor, about: middle(at) });
+                self.say(
+                    shell,
+                    Gesture::Zoomed {
+                        factor,
+                        about: middle(at),
+                    },
+                );
             }
             touch::Event::FingerLifted { id, .. } => {
                 if state.fingers.remove(&id).is_none() {
@@ -209,8 +233,14 @@ impl Stage<'_> {
     fn page(&self, renderer: &mut Renderer, page: u32, stage: Rectangle) {
         let v = self.viewer;
         let at = v.on_stage(page) + Vector::new(stage.x, stage.y);
-        let Some(clip) = at.intersection(&stage) else { return };
-        let paper = if v.look().dark { hex(palette::SURFACE) } else { PAPER };
+        let Some(clip) = at.intersection(&stage) else {
+            return;
+        };
+        let paper = if v.look().dark {
+            hex(palette::SURFACE)
+        } else {
+            PAPER
+        };
         draw::rect(renderer, at + Vector::new(6., 6.), alpha(Color::BLACK, 0.45));
         draw::rect(renderer, at, paper);
         if v.broken(page).is_some() {
@@ -239,7 +269,9 @@ impl Stage<'_> {
             renderer.draw_image(image, part, clip);
         }
         if blank {
-            let name = v.label(page).map_or_else(|| (page + 1).to_string(), str::to_owned);
+            let name = v
+                .label(page)
+                .map_or_else(|| (page + 1).to_string(), str::to_owned);
             self.words(renderer, at, clip, &name, hex(palette::MUTED));
         }
     }
@@ -274,7 +306,11 @@ impl Stage<'_> {
                 let r = on(*last);
                 let side = 9.;
                 let corner = Point::new(r.x + r.width + 2., r.y - side / 2.);
-                draw::rect(renderer, Rectangle::new(corner, Size::new(side, side)), Ink::Iris.color());
+                draw::rect(
+                    renderer,
+                    Rectangle::new(corner, Size::new(side, side)),
+                    Ink::Iris.color(),
+                );
             }
         }
         if let Some(find) = v.find() {

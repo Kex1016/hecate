@@ -34,6 +34,8 @@ pub(crate) struct Helper {
     next: u32,
     /// Requests answered, so a helper that dies at its first one can be told apart.
     pub served: u32,
+    /// How many of the document's edits it has.
+    pub filled: usize,
 }
 
 /// `$HECATE_LECTERN_HELPER`, then the path set at build time (`HECATE_LECTERN_HELPER` when
@@ -83,6 +85,7 @@ impl Helper {
             canvas: None,
             next: 0,
             served: 0,
+            filled: 0,
         };
         let init = Request::Init {
             fonts: fonts::folders().to_vec(),
@@ -124,7 +127,8 @@ impl Helper {
         self.answer(id, limit, cancel)
     }
 
-    /// Asks for a picture of `bytes` bytes and copies it out of the shared memory.
+    /// Asks for a picture, or a part of a copy, of `bytes` bytes and takes it out of the shared
+    /// memory.
     pub fn draw(
         &mut self,
         id: u32,

@@ -26,6 +26,7 @@ use serde::de::{self, DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroize;
 
+use crate::fields::{Field, Fill, Highlight};
 use crate::model::{Dest, Info, OutlineItem, PageInfo, PageItems, RenderRequest};
 use crate::reply::lock;
 use crate::text::RawText;
@@ -40,6 +41,12 @@ pub const MAX_LINKS: usize = 20_000;
 pub const MAX_LINK_RECTS: usize = 100;
 pub const MAX_IMAGES: usize = 50_000;
 pub const MAX_FONTS: usize = 1000;
+pub const MAX_FIELDS: usize = 5000;
+/// The entries of one list to choose from, and of all lists on a page.
+pub const MAX_OPTIONS: usize = 2000;
+pub const MAX_ALL_OPTIONS: usize = 20_000;
+/// How much longer than the file a copy with notes and filled fields may be, in bytes.
+pub const MAX_ADDED: u64 = 64 << 20;
 
 /// Reads a list and gives up when it is longer than `MAX`. An entry of one byte can take a
 /// hundred in memory, so the longest frame alone is no limit to what an answer costs.
@@ -99,6 +106,27 @@ pub enum Request {
     Locate(Dest),
     /// Draws into the shared memory that comes along.
     Render(RenderRequest),
+    /// The form's fields on a page.
+    Fields {
+        page: u32,
+    },
+    /// Fills in a field, for this process's own copy of the document.
+    Fill {
+        page: u32,
+        field: u32,
+        fill: Fill,
+    },
+    /// Writes the document as it is now, with these highlights in it, and keeps the result: the
+    /// file with what is new after it, or all of it `anew`.
+    Save {
+        marks: Vec<Highlight>,
+        anew: bool,
+    },
+    /// Copies a part of what [`Request::Save`] kept into the shared memory that comes along.
+    Take {
+        from: u64,
+        length: u32,
+    },
     /// Stops the request with this id, if it is still being worked on. Has no answer.
     Cancel,
 }
@@ -111,8 +139,19 @@ pub enum Response {
     Outline(#[serde(deserialize_with = "at_most::<_, _, MAX_OUTLINE>")] Vec<OutlineItem>),
     Items(PageItems),
     Text(RawText),
-    Located { x: Option<f32>, y: Option<f32> },
+    Located {
+        x: Option<f32>,
+        y: Option<f32>,
+    },
+    /// The shared memory holds what was asked for.
     Rendered,
+    Fields(#[serde(deserialize_with = "at_most::<_, _, MAX_FIELDS>")] Vec<Field>),
+    Filled,
+    /// The copy is the first `same` bytes of the file, and `more` others after them.
+    Saved {
+        same: u64,
+        more: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +166,8 @@ pub enum Fault {
     NoSuchPage,
     BrokenPage,
     TooLarge,
+    /// There is no such field, or it doesn't take this.
+    NotAField,
     Cancelled,
 }
 
