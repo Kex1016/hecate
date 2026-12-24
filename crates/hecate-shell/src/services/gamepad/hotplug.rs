@@ -123,6 +123,14 @@ mod tests {
 
     #[test]
     fn a_ring_wakes_an_epoll_that_had_its_edge() {
+        // The real one first, in one test with its copy so that the copy can't stand in for it.
+        // Not found: gilrs-core does its hotplug some other way now, and the fix does nothing.
+        let gilrs = gilrs::GilrsBuilder::new()
+            .with_force_feedback(false)
+            .build()
+            .unwrap();
+        assert!(!Bell::find().is_empty(), "gilrs's own eventfd was not found");
+        drop(gilrs);
         let (epoll, theirs) = like_gilrs(HOTPLUG_DATA);
         let bell = Bell::find();
         assert!(!bell.is_empty(), "gilrs's eventfd was not found");
