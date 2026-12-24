@@ -214,10 +214,14 @@ fn start(listener: UnixListener) -> io::Result<()> {
         // no folder is kept busy by a window that was started in it long ago
         command.current_dir(home);
     }
-    // SAFETY: one system call, which allocates nothing.
+    // SAFETY: system calls only, which allocate nothing.
     unsafe {
         // ctrl c where the first window was started from isn't meant for the others
-        command.pre_exec(|| Ok(rustix::process::setsid().map(|_| ())?));
+        command.pre_exec(|| {
+            // nor is what it ignored, or the files it had open
+            hecate_seance::widget::fresh_start();
+            Ok(rustix::process::setsid().map(|_| ())?)
+        });
     }
     command.spawn().map(|_| ())
 }
