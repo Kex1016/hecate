@@ -10,7 +10,7 @@ use haiiro_iced::iced::keyboard::key::{Code, Named};
 use haiiro_iced::pad::{Cmd, Dir, Kind};
 use hecate_seance::widget::{Action, CommandState, Exit, Front, Notice};
 
-use super::close::{Msg, What};
+use super::close::{Msg, STEADY, What};
 use super::keys::Command;
 use super::keys::tests::{named, press};
 use super::*;
@@ -714,16 +714,78 @@ fn a_question_that_names_another_program_waits_anew() {
     assert_ne!(rig.serial(id), before);
     rig.enter(id);
     assert!(rig.asking(id).is_some(), "nobody has read \"tail\" yet");
-    // a loop goes back and forth between programs it has named, and can still be answered
-    let before = rig.serial(id);
-    for name in ["sleep", "tail", "sleep"] {
-        rig.fronts(id, tab, name);
-    }
     // and a title can spin for as long as it likes
+    let before = rig.serial(id);
     for title in ["| building", "/ building"] {
         rig.hears(tab, Event::Title(title.into()));
     }
     assert_eq!(rig.serial(id), before);
+}
+
+/// The shell of the tab says it runs this line.
+fn runs(text: &str) -> Event {
+    Event::Command(hecate_seance::widget::Command {
+        id: 1,
+        text: text.into(),
+        state: CommandState::Running,
+        took: Duration::ZERO,
+    })
+}
+
+#[test]
+fn a_program_that_always_says_something_new_can_still_be_closed() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    rig.asked_to_close(id);
+    for n in 0..20 {
+        rig.hears(tab, runs(&format!("a{n}")));
+    }
+    rig.read_it(id);
+    for n in 20..40 {
+        rig.hears(tab, runs(&format!("a{n}")));
+        rig.fronts(id, tab, &format!("n{n}"));
+    }
+    rig.enter(id);
+    assert!(rig.app.windows.is_empty());
+}
+
+#[test]
+fn a_tab_seen_between_two_of_its_programs_keeps_its_question() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    rig.chord(id, Code::KeyT, "t");
+    let shell = rig.tabs(id).0[1];
+    rig.asked_to_close(id);
+    // `while :; do /bin/echo x; done`
+    rig.fronts(id, shell, "echo");
+    rig.read_it(id);
+    let before = rig.serial(id);
+    for _ in 0..5 {
+        rig.app.tab_mut(shell).unwrap().said.front = None;
+        rig.app.recheck(id);
+        rig.fronts(id, shell, "echo");
+    }
+    assert_eq!(rig.serial(id), before);
+    rig.enter(id);
+    assert!(rig.app.windows.is_empty());
+}
+
+#[test]
+fn after_a_quiet_while_another_program_is_waited_for_again() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    rig.asked_to_close(id);
+    for name in ["a", "b", "c", "d"] {
+        rig.fronts(id, tab, name);
+    }
+    let before = rig.serial(id);
+    rig.fronts(id, tab, "e");
+    assert_eq!(rig.serial(id), before, "it has waited often enough for now");
+    std::thread::sleep(STEADY);
+    rig.fronts(id, tab, "f");
+    assert_ne!(rig.serial(id), before);
 }
 
 #[test]
@@ -731,14 +793,6 @@ fn a_question_about_another_command_line_waits_anew() {
     let mut rig = Rig::new("");
     let id = rig.open(&BUSY);
     let tab = rig.tabs(id).0[0];
-    let runs = |text: &str| {
-        Event::Command(hecate_seance::widget::Command {
-            id: 1,
-            text: text.into(),
-            state: CommandState::Running,
-            took: Duration::ZERO,
-        })
-    };
     rig.hears(tab, runs("make"));
     rig.asked_to_close(id);
     rig.read_it(id);
