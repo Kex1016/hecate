@@ -284,7 +284,7 @@ fn save(doc: &Document, options: Options, name: &str, found: &Mutex<Found>, note
     let Some((page, fields)) = filled else {
         return end("saved");
     };
-    if again.info().form != Form::Fields {
+    if again.info().form == Form::Xfa {
         return end("a copy with its form in XML too");
     }
     match again.fields(page, Priority::Now).wait() {
