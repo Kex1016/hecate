@@ -10,12 +10,15 @@ use iced::advanced::widget::operation::{Operation, Outcome, Scrollable, scrollab
 use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Task, Vector};
 
+use super::super::PAGE_SCROLL;
+use super::super::view::PAGE_CURSOR;
 use super::apps::{Act, App, Grant, Holds};
 use super::*;
 use crate::panels::bar::fmt::{self, Now};
 
-const SCROLL: &str = "settings-privacy";
-const CURSOR: &str = "settings-privacy-cursor";
+/// The ids every page has, so that entering the page shows the row the keys were left on.
+const SCROLL: &str = PAGE_SCROLL;
+const CURSOR: &str = PAGE_CURSOR;
 
 /// The list of apps.
 const LIST: f32 = 280.;
@@ -43,7 +46,10 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
     ));
     if uses.is_empty() {
         all = all.push(hair(
-            text(Role::Body, "Nothing listens, watches or records right now.").ink(Ink::Subtle),
+            text(Role::Body, "Nothing listens, watches or records right now.")
+                .ink(Ink::Subtle)
+                .wrap()
+                .width(Length::Fill),
         ));
     }
     for (i, line) in uses.into_iter().enumerate() {
@@ -67,10 +73,16 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
             let chosen = s.chosen(&apps);
             let left = list(s, &apps, chosen, at, settings);
             let right = chosen.map(|a| detail(a, at, settings));
-            let mut cols = row![container(left).width(LIST)].spacing(28.);
-            if let Some(right) = right {
-                cols = cols.push(container(right).width(Length::Fill));
-            }
+            // with larger text the two don't fit side by side
+            let cols: El<'a> = if large() {
+                column![left].push(right).spacing(14.).into()
+            } else {
+                let mut cols = row![container(left).width(LIST)].spacing(28.);
+                if let Some(right) = right {
+                    cols = cols.push(container(right).width(Length::Fill));
+                }
+                cols.into()
+            };
             block.push(cols).into()
         }
     };
@@ -90,6 +102,11 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
         Some(ask) => stack![body, question(ask)].height(Length::Fill).into(),
         None => body,
     }
+}
+
+/// Larger text: the page is narrow, so what stands side by side goes one under the other.
+fn large() -> bool {
+    haiiro_iced::access::scale() > 1.
 }
 
 fn head<'a>(words: &str, note: Option<String>, first: bool) -> El<'a> {
@@ -250,33 +267,50 @@ fn detail<'a>(app: &App, at: Cursor, settings: &Settings) -> El<'a> {
         .align_y(Alignment::Center)
     };
     let word = |w: &'static str| -> El<'a> { caption(w).ink(Ink::InkMuted).into() };
-    let mut col = Column::new().width(Length::Fill).push(title).push(hair(cells(
-        word("MAY"),
-        word("HOW"),
-        word("SINCE"),
-        word(""),
-    )));
+    let mut col = Column::new().width(Length::Fill).push(title);
+    if !large() {
+        col = col.push(hair(cells(word("MAY"), word("HOW"), word("SINCE"), word(""))));
+    }
     for (i, grant) in app.rows.iter().enumerate() {
         let here = at == Cursor::Grant(i);
         let lit = here && has_keys(settings);
-        let line = deco(cells(
-            text(Role::Body, grant.may).truncate().into(),
-            text(Role::Body, grant.how.clone())
-                .ink(Ink::Subtle)
-                .truncate()
-                .into(),
-            caption(grant.since.map(|t| day(t, now)).unwrap_or_default())
-                .ink(Ink::Subtle)
-                .into(),
-            action(i, grant),
-        ))
-        .width(Length::Fill)
-        .padding([0., 8.])
-        .under(move |r, b| {
-            if lit {
-                draw::rect(r, b, Ink::Overlay);
-            }
-        });
+        let since = grant.since.map(|t| day(t, now)).unwrap_or_default();
+        let inside: El<'a> = if large() {
+            // no room for columns: what it may, then how and since when under it
+            let how = if since.is_empty() {
+                grant.how.clone()
+            } else {
+                format!("{} · since {since}", grant.how)
+            };
+            let words = column![
+                text(Role::Body, grant.may).wrap().width(Length::Fill),
+                caption(how).ink(Ink::Subtle).wrap().width(Length::Fill),
+            ]
+            .width(Length::Fill);
+            row![words, action(i, grant)]
+                .spacing(8.)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            cells(
+                text(Role::Body, grant.may).truncate().into(),
+                text(Role::Body, grant.how.clone())
+                    .ink(Ink::Subtle)
+                    .truncate()
+                    .into(),
+                caption(since).ink(Ink::Subtle).into(),
+                action(i, grant),
+            )
+            .into()
+        };
+        let line = deco(inside)
+            .width(Length::Fill)
+            .padding([0., 8.])
+            .under(move |r, b| {
+                if lit {
+                    draw::rect(r, b, Ink::Overlay);
+                }
+            });
         let mut boxed = container(mouse_area(line).on_press(Msg::Point(Cursor::Grant(i))));
         if here {
             boxed = boxed.id(CURSOR);
@@ -332,13 +366,11 @@ fn setting<'a>(
     control: impl Into<El<'a>>,
 ) -> El<'a> {
     let here = at == Cursor::Item(item);
-    let mut words = column![text(Role::Body, label)].width(Length::Fill);
+    let mut words = column![text(Role::Body, label).wrap().width(Length::Fill)].width(Length::Fill);
     if !about.is_empty() {
-        words = words.push(caption(about).ink(Ink::InkMuted));
+        words = words.push(caption(about).ink(Ink::InkMuted).wrap().width(Length::Fill));
     }
-    let inside = row![words, control.into()]
-        .spacing(10.)
-        .align_y(Alignment::Center);
+    let inside = crate::panels::common::label_row(words, control, 10.);
     let row = marked(here, here && has_keys(settings), inside);
     mouse_area(row).on_press(Msg::Point(Cursor::Item(item))).into()
 }

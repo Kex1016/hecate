@@ -347,7 +347,10 @@ fn block<'a>(
     }
 }
 
-pub fn view<'a>(s: &'a Settings, _ctx: &'a Ctx) -> Element<'a, Message> {
+pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
+    // a small screen (larger text): smaller titles, two columns or one, and the page scrolls
+    let small = super::view::small(ctx);
+    let title = if small { 64. } else { 120. };
     let d = &s.home_data;
     let now = Now::local();
     let local = Local::now();
@@ -362,19 +365,29 @@ pub fn view<'a>(s: &'a Settings, _ctx: &'a Ctx) -> Element<'a, Message> {
 
     let left = column![
         free(Role::Caption, "» hostname").ink(Ink::Subtle),
-        display(host, 120.).shadow(SHADOW),
-        row![
-            free(Role::Nav, narration(&who, now.hour, d.notifications)).ink(Ink::Rose),
-            pixel::shape(8., 16., |r, b| draw::rect(r, b, Ink::Rose)),
-        ]
-        .spacing(8.)
-        .align_y(Alignment::Center),
+        display(host, title).shadow(SHADOW),
+        if small {
+            Element::from(
+                haiiro_iced::body(narration(&who, now.hour, d.notifications))
+                    .ink(Ink::Rose)
+                    .wrap()
+                    .width(Length::Fill),
+            )
+        } else {
+            row![
+                free(Role::Nav, narration(&who, now.hour, d.notifications)).ink(Ink::Rose),
+                pixel::shape(8., 16., |r, b| draw::rect(r, b, Ink::Rose)),
+            ]
+            .spacing(8.)
+            .align_y(Alignment::Center)
+            .into()
+        },
     ]
     .spacing(10.)
     .width(Length::Fill);
     let right = column![
         free(Role::Caption, "» date").ink(Ink::Subtle),
-        display(time, 120.).shadow(SHADOW),
+        display(time, title).shadow(SHADOW),
         haiiro_iced::text::rich_role(
             Role::Nav,
             [
@@ -388,80 +401,88 @@ pub fn view<'a>(s: &'a Settings, _ctx: &'a Ctx) -> Element<'a, Message> {
     ]
     .spacing(8.)
     .align_x(Alignment::End);
-    let header = row![left, right].spacing(48.).align_y(Alignment::End);
-
-    let col = |parts: Vec<Element<'a, Message>>, portion: u16| -> Element<'a, Message> {
-        Column::with_children(parts)
-            .spacing(32.)
-            .width(Length::FillPortion(portion))
-            .height(Length::Fill)
+    let header: Element<'a, Message> = if small {
+        row![left, right.width(Length::Shrink)]
+            .spacing(16.)
+            .align_y(Alignment::End)
             .into()
+    } else {
+        row![left, right].spacing(48.).align_y(Alignment::End).into()
     };
+
+    // the last block of a column takes what is left of its height, where there is a height
+    let tall = !small;
+    let system = vec![
+        block(
+            "fastfetch",
+            None,
+            fastfetch(s, small),
+            Some(Message::Open("about")),
+            false,
+        ),
+        block("weather", None, weather(s), Some(Message::Open("services")), tall),
+    ];
+    let machine = vec![
+        block("htop", None, htop(d), None, false),
+        block(
+            format!("net: {}", if d.iface.is_empty() { "offline" } else { &d.iface }),
+            None,
+            network(d),
+            None,
+            false,
+        ),
+        block(
+            if s.cakeos_installed {
+                "git log --graph"
+            } else {
+                "updates"
+            },
+            None,
+            updates(s),
+            None,
+            tall,
+        ),
+    ];
+    let mine = vec![
+        block(
+            d.player
+                .as_ref()
+                .map(|p| p.short_name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "media".into()),
+            Some("♪"),
+            playing(d),
+            Some(Message::OpenPanel("media")),
+            false,
+        ),
+        block("vim ~/todo.md", None, todo(d), None, tall),
+    ];
+    let days = vec![block(
+        "cal",
+        None,
+        month(s, &now),
+        Some(Message::Open("calendars")),
+        tall,
+    )];
+    let col = |parts: Vec<Element<'a, Message>>, portion: u16| -> Column<'a, Message> {
+        Column::with_children(parts)
+            .spacing(if small { 16. } else { 32. })
+            .width(Length::FillPortion(portion))
+    };
+    if small {
+        let one = system.into_iter().chain(mine).collect();
+        let two = machine.into_iter().chain(days).collect();
+        let body = crate::panels::common::sides(vec![(col(one, 1).into(), 1), (col(two, 1).into(), 1)], 16.);
+        return haiiro_iced::scroll(column![header, body].spacing(16.))
+            .id(iced::widget::Id::new(super::HOME_SCROLL))
+            .height(Length::Fill)
+            .into();
+    }
     let body = row![
-        col(
-            vec![
-                block(
-                    "fastfetch",
-                    None,
-                    fastfetch(s),
-                    Some(Message::Open("about")),
-                    false
-                ),
-                block("weather", None, weather(s), Some(Message::Open("services")), true),
-            ],
-            12
-        ),
-        col(
-            vec![
-                block("htop", None, htop(d), None, false),
-                block(
-                    format!("net: {}", if d.iface.is_empty() { "offline" } else { &d.iface }),
-                    None,
-                    network(d),
-                    None,
-                    false
-                ),
-                block(
-                    if s.cakeos_installed {
-                        "git log --graph"
-                    } else {
-                        "updates"
-                    },
-                    None,
-                    updates(s),
-                    None,
-                    true
-                ),
-            ],
-            10
-        ),
-        col(
-            vec![
-                block(
-                    d.player
-                        .as_ref()
-                        .map(|p| p.short_name.clone())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| "media".into()),
-                    Some("♪"),
-                    playing(d),
-                    Some(Message::OpenPanel("media")),
-                    false
-                ),
-                block("vim ~/todo.md", None, todo(d), None, true),
-            ],
-            10
-        ),
-        col(
-            vec![block(
-                "cal",
-                None,
-                month(s, &now),
-                Some(Message::Open("calendars")),
-                true
-            )],
-            9
-        ),
+        col(system, 12).height(Length::Fill),
+        col(machine, 10).height(Length::Fill),
+        col(mine, 10).height(Length::Fill),
+        col(days, 9).height(Length::Fill),
     ]
     .spacing(32.)
     .height(Length::Fill);
@@ -527,19 +548,22 @@ fn swatch<'a>() -> Element<'a, Message> {
 
 /// `» fastfetch`: the system's marks, then its lines. With a distribution's logo the logo is
 /// the art and hecate's moon sits beside the wordmark; without one the moon is the art.
-fn fastfetch<'a>(s: &'a Settings) -> Element<'a, Message> {
+fn fastfetch<'a>(s: &'a Settings, small: bool) -> Element<'a, Message> {
     let d = &s.home_data;
     let moon = distro_logo::moon();
     let (art, mark): (Element<'a, Message>, Element<'a, Message>) = match distro_logo::distro() {
         Some(logo) => (
-            distro_logo::view(logo, distro_logo::scale_for(logo, 240., 8)),
+            distro_logo::view(
+                logo,
+                distro_logo::scale_for(logo, if small { 96. } else { 240. }, 8),
+            ),
             row![distro_logo::view(moon, 4), display("hecate", 64.).shadow(SHADOW)]
                 .spacing(16.)
                 .align_y(Alignment::Center)
                 .into(),
         ),
         None => (
-            container(distro_logo::view(moon, 8))
+            container(distro_logo::view(moon, if small { 4 } else { 8 }))
                 .padding(Padding {
                     top: 28.,
                     ..Padding::ZERO

@@ -1833,7 +1833,9 @@ impl Ley {
             card(
                 text(Role::Body, "no cable").ink(Ink::Subtle).into(),
                 String::new(),
-                caption("Plug a cable in and the first profile that fits comes up by itself.").into(),
+                caption("Plug a cable in and the first profile that fits comes up by itself.")
+                    .wrap()
+                    .into(),
             )
         };
         col = col.push(status);
@@ -1845,7 +1847,8 @@ impl Ley {
         if self.ethernets().is_empty() {
             col = col.push(
                 caption("No wired profiles saved. NetworkManager makes one when a cable comes in.")
-                    .ink(Ink::InkMuted),
+                    .ink(Ink::InkMuted)
+                    .wrap(),
             );
         }
         col.into()
@@ -2030,17 +2033,23 @@ impl Ley {
             lines =
                 lines.push(caption("None yet: import a file or make a WireGuard tunnel.").ink(Ink::InkMuted));
         }
-        lines = lines.push(
-            row![
-                btn("import a .conf or .ovpn i".into(), Ink::Pine, 'i'),
-                btn("new wireguard tunnel a".into(), Ink::HighlightHigh, 'a'),
-                Space::new().width(Length::Fill),
-                caption("a new tunnel makes its keys here and shows the public one to copy")
-                    .ink(Ink::InkMuted),
-            ]
-            .spacing(8.)
-            .align_y(Alignment::Center),
-        );
+        let buttons = row![
+            btn("import a .conf or .ovpn i".into(), Ink::Pine, 'i'),
+            btn("new wireguard tunnel a".into(), Ink::HighlightHigh, 'a'),
+        ]
+        .spacing(8.);
+        let about =
+            caption("a new tunnel makes its keys here and shows the public one to copy").ink(Ink::InkMuted);
+        // larger text: the buttons wrap and the words go under them
+        lines = if haiiro_iced::access::scale() > 1. {
+            lines.push(column![buttons.wrap(), about.wrap()].spacing(8.))
+        } else {
+            lines.push(
+                row![buttons, Space::new().width(Length::Fill), about]
+                    .spacing(8.)
+                    .align_y(Alignment::Center),
+            )
+        };
         if !self.net.vpn_plugins.is_empty() {
             let names: Vec<String> = self.net.vpn_plugins.iter().map(|p| p.name.clone()).collect();
             lines = lines.push(caption(format!("plugins: {}", names.join(", "))).ink(Ink::InkMuted));
@@ -3014,7 +3023,13 @@ impl Editor {
         .spacing(8.)
         .align_y(Alignment::Center);
         column![
-            row![column_of(0, left, sign_in), column_of(1, right, "connection")].spacing(40.),
+            crate::panels::common::sides(
+                vec![
+                    (column_of(0, left, sign_in), 1),
+                    (column_of(1, right, "connection"), 1),
+                ],
+                40.,
+            ),
             container(foot).padding([16., 0.]),
         ]
         .into()
