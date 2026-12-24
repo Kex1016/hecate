@@ -44,7 +44,7 @@ impl Viewer {
     }
 
     fn brings_form(&self) -> bool {
-        self.info().is_some_and(|i| i.form == Form::Fields)
+        self.info().is_some_and(|i| i.form != Form::None)
     }
 
     /// All fields read so far, page by page.

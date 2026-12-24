@@ -69,6 +69,8 @@ pub struct Pdf<'a> {
     pub(crate) doc: FPDF_DOCUMENT,
     pub(crate) form: FPDF_FORMHANDLE,
     count: u32,
+    /// Whether something was filled in.
+    pub(crate) filled: bool,
     pub(crate) pages: VecDeque<Page>,
     /// PDFium reads through these until the document is closed.
     _source: (Box<FPDF_FILEACCESS>, Box<File>, Box<FPDF_FORMFILLINFO>),
@@ -209,6 +211,7 @@ impl<'a> Pdf<'a> {
             doc,
             form,
             count,
+            filled: false,
             pages: VecDeque::new(),
             _source: (access, file, forms),
             _library: PhantomData,

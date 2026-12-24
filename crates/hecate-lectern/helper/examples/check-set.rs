@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hecate_lectern_engine::{
-    Document, Error, Field, FieldKind, Fill, Highlight, Image, Options, Priority, Rect, RenderRequest,
+    Document, Error, Field, FieldKind, Fill, Form, Highlight, Image, Options, Priority, Rect, RenderRequest,
     Rotation, Source,
 };
 
@@ -284,6 +284,9 @@ fn save(doc: &Document, options: Options, name: &str, found: &Mutex<Found>, note
     let Some((page, fields)) = filled else {
         return end("saved");
     };
+    if again.info().form != Form::Fields {
+        return end("a copy with its form in XML too");
+    }
     match again.fields(page, Priority::Now).wait() {
         Ok(now) if now == fields => end("saved with its form"),
         Ok(_) => end("a copy with other fields"),

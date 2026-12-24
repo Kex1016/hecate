@@ -320,6 +320,32 @@ fn a_copy_has_what_was_filled_in() {
     );
 }
 
+/// Adobe's programs show the form in XML instead of the fields, and nothing is filled in there.
+#[test]
+fn a_copy_that_is_filled_in_has_no_other_form() {
+    let mut pdf = form("");
+    let xml = pdf.next();
+    pdf.stream("", "<template>(/XFA [</template>");
+    pdf.catalog = pdf
+        .catalog
+        .replace("/AcroForm <<", &format!("/AcroForm << /XFA {xml} 0 R"));
+    let doc = pdf.open();
+    assert_eq!(doc.info().form, Form::Xfa);
+    let bytes = save(&doc, vec![mark(0, vec![Rect::new(20., 20., 60., 30.)], "")]).unwrap();
+    assert!(bytes.starts_with(&pdf.bytes()));
+    assert_eq!(open(&bytes, options()).unwrap().info().form, Form::Xfa);
+
+    let fields = doc.fields(0, Priority::Now).wait().unwrap();
+    let words = "a ( and /XFA [";
+    doc.fill(0, named(&fields, "name").id, Fill::Text(words.into()))
+        .wait()
+        .unwrap();
+    let copy = open(&save(&doc, vec![]).unwrap(), options()).unwrap();
+    assert_eq!(copy.info().form, Form::Fields);
+    let there = copy.fields(0, Priority::Now).wait().unwrap();
+    assert_eq!(text(named(&there, "name")), words);
+}
+
 fn mark(page: u32, rects: Vec<Rect>, note: &str) -> Highlight {
     Highlight {
         page,

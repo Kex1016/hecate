@@ -248,7 +248,8 @@ pub enum Form {
     #[default]
     None,
     Fields,
-    /// An XFA form, which only Adobe's own programs show.
+    /// A form in XML (XFA), which only Adobe's own programs show. Most files bring it a second time
+    /// as fields, and those can be filled in.
     Xfa,
 }
 

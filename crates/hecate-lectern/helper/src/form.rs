@@ -110,6 +110,50 @@ impl Writer<'_> {
     }
 }
 
+/// Renames the key of the form in XML, which has no other name of that length: what it stood for
+/// is then no part of the form. False when it isn't in there.
+fn without_xfa(pdf: &mut [u8]) -> bool {
+    let mut found = false;
+    let mut at = 0;
+    while at < pdf.len() {
+        let left = &pdf[at..];
+        at += match left[0] {
+            b'%' => left.iter().take_while(|b| !matches!(b, b'\r' | b'\n')).count(),
+            b'(' => text_length(left),
+            b's' if left.starts_with(b"stream") => {
+                let end = left.windows(9).position(|w| w == b"endstream");
+                end.map_or(left.len(), |end| end + 9)
+            }
+            b'e' if left.starts_with(b"endstream") => 9,
+            b'/' if left.starts_with(b"/XFA") && !left.get(4).is_some_and(u8::is_ascii_alphabetic) => {
+                pdf[at + 1..at + 4].copy_from_slice(b"xfa");
+                found = true;
+                4
+            }
+            _ => 1,
+        };
+    }
+    found
+}
+
+/// How long the text is that begins with this parenthesis.
+fn text_length(pdf: &[u8]) -> usize {
+    let (mut open, mut at) = (0, 0);
+    while at < pdf.len() {
+        match pdf[at] {
+            b'\\' => at += 1,
+            b'(' => open += 1,
+            b')' => open -= 1,
+            _ => {}
+        }
+        at += 1;
+        if open == 0 {
+            break;
+        }
+    }
+    at
+}
+
 /// UTF-16 with a closing zero, as PDFium takes texts.
 fn wide(text: &str) -> Vec<u16> {
     let units = text.encode_utf16().filter(|u| *u != 0);
@@ -219,13 +263,36 @@ impl Pdf<'_> {
             };
             // this is what puts it into the document
             FORM_ForceToKillFocus(form);
-            if took { Ok(()) } else { Err(Fault::NotAField) }
+            if !took {
+                return Err(Fault::NotAField);
+            }
         }
+        self.filled = true;
+        Ok(())
     }
 
     /// Writes the document into memory, with `marks` in it: what is new after what the file has
     /// already, or all of it anew.
     pub fn save(&mut self, marks: &[Highlight], anew: bool) -> Result<Copy, Fault> {
+        // SAFETY: the document is open.
+        let twice = unsafe { FPDF_GetFormType(self.doc) } as u32;
+        let twice = matches!(twice, FORMTYPE_XFA_FULL | FORMTYPE_XFA_FOREGROUND);
+        if !(self.filled && twice) {
+            return self.write(marks, anew, false);
+        }
+        // Such a file has its form two times, and the one in XML, which isn't filled in, is the one
+        // that Adobe's programs show. Without it they show the one everyone else shows.
+        let mut copy = self.write(marks, anew, anew)?;
+        if !without_xfa(&mut copy.more) && !anew {
+            // where the form is in the part that is taken from the file
+            copy = self.write(&[], true, true)?;
+            without_xfa(&mut copy.more);
+        }
+        Ok(copy)
+    }
+
+    /// `whole` keeps all of the copy, the part that is as in the file too.
+    fn write(&mut self, marks: &[Highlight], anew: bool, whole: bool) -> Result<Copy, Fault> {
         for mark in marks {
             highlight(self.page(mark.page)?, mark)?;
         }
@@ -235,13 +302,14 @@ impl Pdf<'_> {
             self.page(mark.page)?;
         }
         let length = self.length();
+        let compared = if whole { 0 } else { length };
         let mut writer = Writer {
             calls: FPDF_FILEWRITE {
                 version: 1,
                 WriteBlock: Some(write_block),
             },
             file: self.file(),
-            length,
+            length: compared,
             copy: Copy::default(),
             room: usize::try_from(length + MAX_ADDED).unwrap_or(usize::MAX),
         };

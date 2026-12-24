@@ -662,7 +662,11 @@ impl App {
             all = all.push(fact("links", format!("{links} on this page")));
             let form = match info.form {
                 Form::None => "none".to_owned(),
-                Form::Fields => format!("{} fields", viewer.filled().1),
+                _ if viewer.is_fillable() => match viewer.filled().1 {
+                    1 => "1 field".to_owned(),
+                    n => format!("{n} fields"),
+                },
+                Form::Fields => "nothing to fill in".to_owned(),
                 Form::Xfa => "of a kind only Adobe's programs show".to_owned(),
             };
             all = all.push(fact("form", form));
