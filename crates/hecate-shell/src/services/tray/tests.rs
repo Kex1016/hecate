@@ -339,3 +339,21 @@ async fn hosts_items_and_menus() {
             .is_some()
     );
 }
+
+/// The product was taken in 32 bits: 65536 x 65536 came out as nothing, and drawing it read past
+/// the end.
+#[test]
+fn a_pixmap_without_its_pixels_is_refused() {
+    use super::item::argb_to_rgba;
+    for (w, h) in [
+        (65536, 65536),
+        (i32::MAX, i32::MAX),
+        (32768, 32768),
+        (1, 1),
+        (0, 1),
+        (-1, -1),
+    ] {
+        assert!(argb_to_rgba(w, h, &[]).is_none(), "{w}x{h}");
+    }
+    assert_eq!(*argb_to_rgba(1, 1, &[4, 1, 2, 3]).unwrap().rgba, [1, 2, 3, 4]);
+}

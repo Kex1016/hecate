@@ -795,7 +795,7 @@ pub fn to_rgba(
     channels: i32,
     data: &[u8],
 ) -> Option<(u32, u32, Vec<u8>)> {
-    if width <= 0 || height <= 0 || bits != 8 || !(3..=4).contains(&channels) {
+    if width <= 0 || height <= 0 || rowstride <= 0 || bits != 8 || !(3..=4).contains(&channels) {
         return None;
     }
     let (w, h, stride, ch) = (

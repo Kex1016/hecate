@@ -131,7 +131,7 @@ pub async fn preview(path: String, dither: bool, w: u32, h: u32) -> Option<Handl
     .flatten();
     match thumb {
         Some(t) => art::load(t, w, h, false).await,
-        None => art::load(path, w, h, false).await,
+        None => art::picture(path, w, h).await,
     }
 }
 
