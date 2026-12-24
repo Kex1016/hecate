@@ -6,7 +6,7 @@ name: CI
 #               their deadlines in turn (almanac issues/Kex1016/hecate/vm-portal-services-flaky-in-full-check).
 # cakeos-build  the packages again against the nixpkgs CakeOS has locked, which is what a CakeOS
 #               machine, the cakeos desktop CI and `./hecate-vm.sh` build from (cakeos's
-#               hecate input follows its nixpkgs).
+#               hecate input follows its nixpkgs), and CakeOS's installer with this kit.
 #
 # cakeos-build also writes a table of build times per derivation to the run's summary.
 #
@@ -218,6 +218,21 @@ jobs:
               ".#packages.x86_64-linux.$attr"
             echo "| $attr | $(( $(date +%s) - start )) |" >> "$GITHUB_STEP_SUMMARY"
           done
+      # CakeOS builds its installer from this kit against a Cargo.lock of its own, so a dependency
+      # the kit gains needs a commit there too. Built against cakeos's branch of the same name, else
+      # its main (almanac issues/Kex1016/cakeos/installer-lock-misses-kit-zeroize).
+      - name: Build CakeOS's installer with this kit
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          ref=main
+          if git ls-remote --exit-code https://github.com/Kex1016/cakeos "refs/heads/$BRANCH" > /dev/null; then
+            ref=$BRANCH
+          fi
+          echo "CakeOS's installer from $ref."
+          nix build -L --no-link --no-write-lock-file \
+            "github:Kex1016/cakeos?ref=$ref#cakeos-installer" \
+            --override-input hecate "path:$GITHUB_WORKSPACE"
       - name: Push to the cache
         # Uploads can take well over an hour; neither a slow nor a failed one turns the job red.
         continue-on-error: true
