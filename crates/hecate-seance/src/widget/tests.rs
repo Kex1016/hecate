@@ -99,9 +99,11 @@ impl Tried {
         })
     }
 
-    /// Until a frame has it.
+    /// Until a frame has it. The one from before the terminal's thread made any has no rows yet.
     fn frame(&mut self, what: &str, found: impl Fn(&Frame) -> bool) -> std::sync::Arc<Frame> {
-        self.until(what, |t| Some(t.term.frame()).filter(|f| found(f)))
+        self.until(what, |t| {
+            Some(t.term.frame()).filter(|f| !f.lines.is_empty() && found(f))
+        })
     }
 }
 
