@@ -483,9 +483,15 @@ impl<M> View<'_, M> {
         draw::rect(r, bounds, hex(frame.background));
         let under = |layer| frame.pictures.iter().filter(move |p| p.layer == layer);
         let pictures = |r: &mut Renderer, layer| {
-            // each in a layer of its own: within one, all sharp pictures come before all smooth ones
-            for picture in under(layer) {
-                r.with_layer(clip, |r| place(r, picture, grid.origin, clip));
+            // Pictures share a layer. A box with words doesn't fit in: a layer has its lines below all of its
+            // pictures, and its words above.
+            let together = |a: &&Picture, b: &&Picture| a.image.is_some() && b.image.is_some();
+            for some in under(layer).collect::<Vec<_>>().chunk_by(together) {
+                r.with_layer(clip, |r| {
+                    for picture in some {
+                        place(r, picture, grid.origin, clip);
+                    }
+                });
             }
         };
         let backs = |r: &mut Renderer| {
