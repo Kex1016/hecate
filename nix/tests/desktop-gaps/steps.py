@@ -814,7 +814,7 @@ def seance():
 # --- sleep, last: if the machine doesn't come back, the rest is done ----------------------------
 @step
 def sleep():
-    """Asleep over an alarm: locked before it slept, and one notice of what went by."""
+    """Asleep over an alarm: locked, and one notice of what went by."""
     clear_notices()
     took = restart_shell(no_alarms)
     due = due_after(20 + 3 * took)
@@ -828,9 +828,19 @@ def sleep():
     # by itself. QEMU can sleep for real, but its shared folders refuse to and it doesn't wake again.
     machine.succeed(f"echo {nap} > /sys/module/suspend/parameters/pm_test_delay; echo freezer > /sys/power/pm_test")
     machine.succeed("systemctl suspend --no-block")
-    wait("the machine to wake up", lambda: "System returned from sleep" in machine.succeed("journalctl -b --no-pager -u systemd-suspend"), nap + 60)
+    wait(
+        "the machine to wake up",
+        lambda: "System returned from sleep" in machine.succeed("journalctl -b --no-pager -o cat -t systemd-sleep"),
+        nap + 60,
+    )
     assert int(machine.succeed("date +%s")) >= due + 60, "it woke up early"
     assert locked(), "it wasn't locked after sleeping"
+    if SLOW == 1:
+        # The shell holds a sleep for 3 s at most (`RELEASE_AFTER`), which is too short without KVM.
+        log = machine.succeed("journalctl -b --no-pager -o cat").splitlines()
+        slept_at = max(i for i, l in enumerate(log) if "Performing sleep operation" in l)
+        locked_at = max(i for i, l in enumerate(log) if "lock: locked" in l)
+        assert locked_at < slept_at, "it was locked only after it woke up"
     shot("woke-up")
     unlock()
     slept = wait("the notice", lambda: notices("remind: while it slept"), 30)
@@ -840,6 +850,10 @@ def sleep():
     assert len(slept) == 1 and "tea" in slept[0]["body"], f"notices of the night: {slept}"
     assert layer("schedule") is None, "the alarm rings after all"
     assert compositor(), "hecate is gone"
+
+
+# The broken keybinds.toml of `reopen`, and the pads' reader that a suspend interrupts: it goes on.
+EXPECTED = ["starting without the broken part", "epoll failed: EINTR"]
 
 
 @step
@@ -852,8 +866,7 @@ def journals():
     bad = [
         l
         for l in log.splitlines()
-        # the broken keybinds.toml of `reopen` is one it should log
-        if "panicked" in l or re.search(r"\bERROR\b", l) and "starting without the broken part" not in l
+        if "panicked" in l or re.search(r"\bERROR\b", l) and not any(e in l for e in EXPECTED)
     ]
     assert not bad, "\n".join(bad)
 
