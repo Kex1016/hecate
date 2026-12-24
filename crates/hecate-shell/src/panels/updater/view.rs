@@ -414,7 +414,13 @@ impl Updater {
         let (says, ink) = match (&i.flatpak.error, report) {
             (Some(e), _) => (format!("couldn't check · {e}"), Ink::Love),
             (None, Some(r)) if r.apps.is_empty() => {
-                (format!("up to date · {} installed", r.installed), Ink::Text)
+                // not "up to date" when somebody couldn't be asked
+                let said = if r.silent.is_empty() {
+                    "up to date"
+                } else {
+                    "no updates found"
+                };
+                (format!("{said} · {} installed", r.installed), Ink::Text)
             }
             (None, Some(r)) => {
                 let apps = r.apps.iter().filter(|a| !a.runtime).count() as i64;
@@ -455,6 +461,9 @@ impl Updater {
             );
         }
         rows = rows.push(self.source_row(at, "apps", says, ink, actions));
+        if let Some(silent) = report.and_then(|r| logic::silent_note(&r.silent)) {
+            rows = rows.push(under(note(silent, Ink::Gold)));
+        }
         if i.flatpak.error.is_some() {
             if report.is_some() {
                 rows = rows.push(under(note(
@@ -587,8 +596,15 @@ impl Updater {
 
     fn apps_page<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
         let waiting = self.waiting_apps();
+        let report = self.info.flatpak.found.as_ref();
+        let silent = report.and_then(|r| logic::silent_note(&r.silent));
         if waiting.is_empty() {
-            f = f.push(para("Every app is up to date.", Ink::Text));
+            let said = if silent.is_none() {
+                "Every app is up to date."
+            } else {
+                "No updates found."
+            };
+            f = f.push(para(said, Ink::Text));
         } else {
             let mut rows = Column::new().spacing(2).width(Length::Fill);
             for (at, a) in waiting.iter().enumerate() {
@@ -602,6 +618,9 @@ impl Updater {
                 rows = rows.push(row);
             }
             f = f.push(container(scroll(rows)).max_height(220));
+        }
+        if let Some(silent) = silent {
+            f = f.push(para(silent, Ink::Gold));
         }
         if let Some(a) = waiting.get(self.at) {
             let notes = self.notes.get(&a.reference).and_then(Option::as_ref);

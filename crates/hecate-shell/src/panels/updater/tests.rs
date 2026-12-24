@@ -53,7 +53,11 @@ fn greedy(id: &str) -> App {
 fn with_apps(apps: Vec<App>) -> Updater {
     let mut s = state();
     s.flatpak = Found {
-        found: Some(flatpak::Report { apps, installed: 3 }),
+        found: Some(flatpak::Report {
+            apps,
+            installed: 3,
+            silent: Vec::new(),
+        }),
         at: 1,
         error: None,
     };
@@ -706,4 +710,18 @@ fn a_replaced_app_is_not_said_to_ask_for_more() {
         Some(("asks for more than before", "asks for more"))
     );
     assert_eq!(logic::held(&app("a")), None);
+}
+
+#[test]
+fn a_remote_that_did_not_answer_is_named() {
+    let names = |n: &[&str]| n.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    assert_eq!(logic::silent_note(&[]), None);
+    assert_eq!(
+        logic::silent_note(&names(&["beta"])).unwrap(),
+        "couldn't ask beta: what waits there isn't listed"
+    );
+    assert_eq!(
+        logic::silent_note(&names(&["a", "b", "c"])).unwrap(),
+        "couldn't ask a, b and c: what waits there isn't listed"
+    );
 }

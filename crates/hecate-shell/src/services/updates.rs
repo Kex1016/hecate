@@ -637,6 +637,7 @@ mod tests {
         *fake.apps.lock().unwrap() = Some(flatpak::Report {
             apps: vec![app],
             installed: 1,
+            silent: Vec::new(),
         });
         let running = start(fake.clone());
         secs(20).await;
