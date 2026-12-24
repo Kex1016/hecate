@@ -185,17 +185,26 @@ pkgs.testers.runNixOSTest {
         return machine.execute(full, timeout=timeout)
 
     def step(name, fn):
-        print(f"=== {name}")
+        print(f"=== {name}", flush=True)
         started = time.monotonic()
         try:
             fn()
-            print(f"=== {name}: ok ({time.monotonic() - started:.0f}s)")
+            print(f"=== {name}: ok ({time.monotonic() - started:.0f}s)", flush=True)
         except Exception as err:
             failures.append(f"{name}: {err}")
-            print(f"=== {name}: FAILED: {err}")
+            print(f"=== {name}: FAILED: {err}", flush=True)
 
     def pad(cmd):
-        machine.succeed(f"echo {shlex.quote(cmd)} > /run/gamepad-pads")
+        # Opening the FIFO waits for a reader: without the pads service, for ever.
+        machine.succeed(f"echo {shlex.quote(cmd)} > /run/gamepad-pads", timeout=60)
+
+    def pads_off():
+        machine.systemctl("stop gamepad-test-pads")
+        machine.succeed("rm -f /run/gamepad-pads")
+
+    def pads_on():
+        machine.systemctl("start gamepad-test-pads")
+        machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
 
     def owner(focused=None, repeat=1, test_pads=True):
         env = "" if test_pads else "HECATE_TEST_PADS= "
@@ -204,6 +213,11 @@ pkgs.testers.runNixOSTest {
 
     def focused():
         return json.loads(sh("hecate msg --json focused-window") or "null")
+
+    def focused_pid():
+        w = focused()
+        assert w, f"no window has the keyboard; layers {[l.get('namespace') for l in json.loads(sh('hecate msg --json layers'))]}"
+        return w["pid"]
 
     def wait_focused(app_id, timeout=300):
         deadline = time.monotonic() + timeout
@@ -333,8 +347,7 @@ pkgs.testers.runNixOSTest {
 
     # --- the pads ---------------------------------------------------------------------------
     def pads():
-        machine.systemctl("start gamepad-test-pads")
-        machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+        pads_on()
         deadline = time.monotonic() + 120
         while True:
             o = owner()
@@ -392,6 +405,12 @@ pkgs.testers.runNixOSTest {
 
         step("shell-start", shell_start)
 
+        def wait_pads(n, timeout):
+            start = time.monotonic()
+            while len(state(recheck=False)["pads"]) != n:
+                assert time.monotonic() < start + timeout, f"not {n} pads within {timeout}s: {state()}"
+            return time.monotonic() - start
+
         def pad_threads():
             """The pad threads sleep while nothing happens, with pads and without, a pad plugged in
             wakes them, and a rumble reaches the pad."""
@@ -408,19 +427,11 @@ pkgs.testers.runNixOSTest {
                 assert any("hecate-pads" in t for t in after), f"no pad thread: {out}"
                 return {t: int(n) - int(before.get(t, n)) for t, n in after.items()}
 
-            def wait_pads(n, timeout):
-                start = time.monotonic()
-                while len(state(recheck=False)["pads"]) != n:
-                    assert time.monotonic() < start + timeout, f"not {n} pads within {timeout}s: {state()}"
-                return time.monotonic() - start
-
             quiet = {"with two pads": woke()}
-            machine.systemctl("stop gamepad-test-pads")
+            pads_off()
             wait_pads(0, 60)
             quiet["with no pad"] = woke()
-            machine.succeed("rm -f /run/gamepad-pads")
-            machine.systemctl("start gamepad-test-pads")
-            machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+            pads_on()
             took = wait_pads(2, 20)
             budgets["pad thread wakeups in 10 s"] = quiet
             budgets["pads listed after a replug (s)"] = round(took, 1)
@@ -432,6 +443,47 @@ pkgs.testers.runNixOSTest {
             time.sleep(3)  # the shell menu's reader looks for new pads every 2 s
 
         step("pad-threads", pad_threads)
+
+        def pads_together():
+            """Two pads that go, then come, at the same moment: the shell hears of both. gilrs
+            alone loses the second (services/gamepad/hotplug.rs). By chance that takes a fast
+            machine, so here the shell sleeps while the pads change, and gilrs's udev thread
+            then has the one processor it shares with the pad thread until it has read both."""
+            pid = sh("systemctl --user show -p MainPID --value hecate-shell-gamepad").strip()
+
+            def threads(name):
+                return machine.succeed(f"grep -lx {name} /proc/{pid}/task/*/comm | cut -d/ -f5").split()
+
+            udev, own = threads("gilrs"), threads("hecate-pads")
+            assert udev and own, f"gilrs {udev}, hecate-pads {own}"
+            before = {t: machine.succeed(f"taskset -p {t}").split()[-1] for t in udev + own}
+
+            def asleep(change):
+                machine.succeed(f"kill -STOP {pid}")
+                try:
+                    change()
+                    machine.succeed("udevadm settle --timeout=60")
+                finally:
+                    machine.succeed(f"kill -CONT {pid}")
+
+            try:
+                for t in udev + own:
+                    machine.succeed(f"taskset -pc 0 {t}")
+                for t in udev:
+                    machine.succeed(f"chrt -f -p 50 {t}")
+                for _ in range(3):
+                    asleep(pads_off)
+                    wait_pads(0, 60)
+                    asleep(pads_on)
+                    wait_pads(2, 60)
+            finally:
+                for t in udev:
+                    machine.succeed(f"chrt -o -p 0 {t}")
+                for t, mask in before.items():
+                    machine.succeed(f"taskset -p {mask} {t}")
+            time.sleep(3)  # the shell menu's reader looks for new pads every 2 s
+
+        step("pads-together", pads_together)
 
         # Nothing focused, a pad press: gamepad mode, and the home opens with it (G5).
         def enter_pad_mode():
@@ -628,17 +680,17 @@ pkgs.testers.runNixOSTest {
 
     # --- unplug and replug: the game loses the pad and opens it again -------------------------
     def unplug():
-        machine.systemctl("stop gamepad-test-pads")
-        wait_log("/tmp/gamepad/game-400100.log", "lost /dev/input/event")
-        o = owner(focused=focused()["pid"])
-        assert o["owner"] == "free" and not o["pads"], o
-        machine.succeed("rm -f /run/gamepad-pads")
-        machine.systemctl("start gamepad-test-pads")
-        machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+        pads_off()
+        try:
+            wait_log("/tmp/gamepad/game-400100.log", "lost /dev/input/event")
+            o = owner(focused=focused_pid())
+            assert o["owner"] == "free" and not o["pads"], o
+        finally:
+            pads_on()  # the steps after this one need them
         machine.wait_until_succeeds("test $(grep -c 'open /dev/input/event' /tmp/gamepad/game-400100.log) -ge 2", timeout=120)
-        o = owner(focused=focused()["pid"])
+        o = owner(focused=focused_pid())
         assert o["owner"] == "game", o
-        agree(focused()["pid"])
+        agree(focused_pid())
         # The shell menu's reader looks for new pads every 2 s (evdev.rs RESCAN): a chord sent
         # before its next scan goes to a pad it hasn't opened yet and is lost.
         time.sleep(3)
@@ -776,10 +828,8 @@ pkgs.testers.runNixOSTest {
             open_menu()
             try:
                 quiet_while_open("open")
-                machine.systemctl("stop gamepad-test-pads")
-                machine.succeed("rm -f /run/gamepad-pads")
-                machine.systemctl("start gamepad-test-pads")
-                machine.wait_until_succeeds("test -p /run/gamepad-pads", timeout=60)
+                pads_off()
+                pads_on()
                 machine.wait_until_succeeds(f"test $(grep -c 'open /dev/input/event' {GAME}) -ge 3", timeout=120)
                 wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
                 reads_again("after a replug")
