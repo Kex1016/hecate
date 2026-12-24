@@ -67,6 +67,46 @@ fn night_schedule_follows_the_clock() {
     assert_eq!(s.tick(721, true, true, "19:00", "06:30"), Some(false));
 }
 
+#[test]
+fn a_choice_by_hand_holds_until_the_next_change_is_past() {
+    use super::toggles::Schedule;
+    // "to" still counts as night, so the change comes the minute after it
+    let mut s = Schedule::default();
+    s.manual(1380);
+    assert_eq!(s.tick(390, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(391, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1140, false, true, "19:00", "06:30"), Some(true));
+    // flipped in the very minute of a change, that change is already made
+    s.manual(391);
+    assert_eq!(s.tick(500, true, true, "19:00", "06:30"), None);
+    s.manual(1140);
+    assert_eq!(s.tick(1200, false, true, "19:00", "06:30"), None);
+}
+
+#[test]
+fn the_night_light_goes_by_the_hours_the_sunset_service_says() {
+    use crate::services::sunset;
+    let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+    let now = Now::local();
+    let at = |ahead: u32| {
+        let m = (now.hour * 60 + now.minute + ahead) % (24 * 60);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    // whatever the configured hours say about this moment, the service's decide
+    for (from, to, on) in [(at(24 * 60 - 60), at(60), true), (at(60), at(120), false)] {
+        let mut quick = Quick::default();
+        let times = sunset::State {
+            from,
+            to,
+            by_sun: true,
+            turn: 0,
+        };
+        let _ = quick.update(Message::NightTimes(std::sync::Arc::new(times)), &ctx);
+        let _ = quick.update(Message::NightCheck(!on), &ctx);
+        assert_eq!(quick.night, on);
+    }
+}
+
 /// A reminder's "open" asks for a day and then for the calendar tab, whether or not the panel
 /// is up already.
 #[test]

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Notices for a nearly full disk, a drive that reports a fault, a crashed program and a network
+  that wants a sign-in first (click the notice to open its page). Each can be switched off
+  (`health.disk`, `.drives`, `.crashes`, `.portal`; Settings › general).
+- The night light can go from sunset to sunrise where the weather city is (`sunset.follow`, off
+  by default; needs the weather on).
 - An app's window opens where it was last time, at the size it had. `placement.remember = false`
   turns that off. Window rules win over it.
 - Apps that support xdg-session-management get their windows back where they were, after a crash
