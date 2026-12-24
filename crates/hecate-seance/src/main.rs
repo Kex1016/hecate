@@ -58,12 +58,27 @@ fn main() -> ExitCode {
 }
 
 fn run(begin: Begin) -> ExitCode {
+    with_tools();
     match app::run(begin) {
         Ok(status) => code(status),
         Err(e) => {
             tracing::error!("no window: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Has the package's own tools at the end of the search path, for Seance itself. The programs in the
+/// terminal get the environment of whoever opened it ([`single::Request`]).
+fn with_tools() {
+    let Some(tools) = option_env!("HECATE_SEANCE_TOOLS") else {
+        return;
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let all = std::env::split_paths(&path).chain(std::env::split_paths(tools));
+    if let Ok(path) = std::env::join_paths(all) {
+        // SAFETY: no other thread runs yet: this is before the window and its threads.
+        unsafe { std::env::set_var("PATH", path) };
     }
 }
 
