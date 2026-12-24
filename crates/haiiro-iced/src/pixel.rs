@@ -640,10 +640,11 @@ pub fn playline<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
             let (x0, y) = (b.x.round(), b.y.round() + 3.);
             sq(r, x0, y, at, 2., Ink::Text);
             sq(r, x0 + at, b.y.round(), 8., 8., Ink::Rose);
-            let mut x = x0 + at + 8.;
-            while x < b.x + b.width {
-                sq(r, x, y, 2f32.min(b.x + b.width - x), 2., Ink::Subtle);
-                x += 4.;
+            let x = x0 + at + 8.;
+            let rest = b.x + b.width - x;
+            match draw::dashes(x, rest, 2.) {
+                Some(dashes) => dashes.for_each(|(x, w)| sq(r, x, y, w, 2., Ink::Subtle)),
+                None => sq(r, x, y, rest, 2., Ink::Subtle),
             }
         })
         .into()

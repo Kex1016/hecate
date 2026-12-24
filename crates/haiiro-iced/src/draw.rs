@@ -44,14 +44,14 @@ pub fn outline(renderer: &mut Renderer, bounds: Rectangle, width: f32, color: im
     );
 }
 
-/// The most dashes on one side of a [`dashed`] outline. At the usual 2px that is a side of 16,384px,
+/// The most dashes in one line, as a side of a [`dashed`] outline. At the usual 2px that is a side of 16,384px,
 /// longer than any screen.
 const MOST_DASHES: f32 = 4096.;
 
 /// Where the dashes of a line lie: their start and length, `dash` on and `dash` off. `None` when
 /// they would be more than [`MOST_DASHES`]. They are counted beforehand: far from zero, adding a
 /// dash to an `f32` changes nothing.
-fn dashes(start: f32, length: f32, dash: f32) -> Option<impl Iterator<Item = (f32, f32)>> {
+pub(crate) fn dashes(start: f32, length: f32, dash: f32) -> Option<impl Iterator<Item = (f32, f32)>> {
     let count = (length / (dash * 2.)).ceil();
     // a dash of nothing makes this infinite or NaN
     (count <= MOST_DASHES).then(|| {
@@ -204,10 +204,12 @@ mod tests {
 
     /// `bounds` dashed in white, on 40 by 40 pixels: which are lit.
     fn drawn(bounds: Rectangle, dash: f32) -> Vec<(usize, usize)> {
+        lit(|r| dashed(r, bounds, 1., dash, Color::WHITE))
+    }
+
+    fn lit(paint: impl FnOnce(&mut Renderer)) -> Vec<(usize, usize)> {
         let mut r = Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::fonts::MONO, Pixels(16.)));
-        r.with_layer(Rectangle::with_size(Size::new(40., 40.)), |r| {
-            dashed(r, bounds, 1., dash, Color::WHITE);
-        });
+        r.with_layer(Rectangle::with_size(Size::new(40., 40.)), paint);
         let rgba = r.screenshot(Size::new(40, 40), 1., Color::BLACK);
         let lit = (0..1600).filter(|i| rgba[i * 4] > 128);
         lit.map(|i| (i % 40, i / 40)).collect()
@@ -225,6 +227,15 @@ mod tests {
         assert_eq!(all(10., -5., 2.), []);
         // the widest screens still have them
         assert_eq!(all(0., 7680., 2.).len(), 1920);
+    }
+
+    #[test]
+    fn a_dashed_line_ends_too() {
+        let line = |x, width| lit(|r| crate::dither::dashed_line(r, x, 5., width, Color::WHITE));
+        assert_eq!(line(5., 9.), [5, 6, 9, 10, 13].map(|x| (x, 5)));
+        assert_eq!(line(5., 160_000_000.).len(), 35, "solid");
+        // so far out that adding a dash to an `f32` changes nothing
+        assert_eq!(line(70_000_000., 10.), []);
     }
 
     #[test]
