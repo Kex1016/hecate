@@ -118,8 +118,11 @@ fn y(u: &mut Updater) {
     press(u, Key::Character("y".into()), Code::KeyY);
 }
 
+/// The question has been on screen, all of it, for a while.
 fn wake(u: &mut Updater) {
     assert!(u.asking.is_some(), "asking");
+    let _ = u.handle(Message::Drawn, &ctx());
+    let _ = u.handle(Message::Seen(true), &ctx());
     u.consent.arm.backdate();
 }
 
@@ -225,6 +228,8 @@ fn a_held_key_is_not_a_yes() {
     assert!(u.asking.is_some());
     // held from before the question woke
     let _ = u.handle(Message::UpdateAll, &ctx());
+    let _ = u.handle(Message::Drawn, &ctx());
+    let _ = u.handle(Message::Seen(true), &ctx());
     y(&mut u);
     std::thread::sleep(DELAY);
     lift(&mut u, Code::KeyY);
@@ -597,4 +602,108 @@ fn a_replacement_nobody_was_asked_about_is_an_error() {
             );
         }
     }
+}
+
+fn answered_by_y(u: &mut Updater) -> bool {
+    y(u);
+    lift(u, Code::KeyY);
+    u.asking.is_none()
+}
+
+/// The wait counts from the drawing, not from the question.
+#[test]
+fn a_question_that_was_not_drawn_takes_no_yes() {
+    let mut u = with_apps(vec![greedy("b")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    let _ = u.handle(Message::Seen(true), &ctx());
+    std::thread::sleep(DELAY + std::time::Duration::from_millis(50));
+    assert!(!answered_by_y(&mut u));
+    let _ = u.handle(Message::Drawn, &ctx());
+    assert!(!answered_by_y(&mut u), "only just drawn");
+    std::thread::sleep(DELAY + std::time::Duration::from_millis(50));
+    assert!(answered_by_y(&mut u));
+}
+
+#[test]
+fn no_yes_to_what_was_not_shown() {
+    let mut u = with_apps(vec![greedy("b"), greedy("c")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    let _ = u.handle(Message::Drawn, &ctx());
+    u.consent.arm.backdate();
+    assert!(!answered_by_y(&mut u), "the end was never on screen");
+    let _ = u.handle(Message::Yes, &ctx());
+    assert!(u.asking.is_some(), "nor by its button");
+    // down before the end came into view
+    y(&mut u);
+    let _ = u.handle(Message::Seen(true), &ctx());
+    lift(&mut u, Code::KeyY);
+    assert!(u.asking.is_some());
+    y(&mut u);
+    lift(&mut u, Code::KeyY);
+    assert_eq!(u.agreed.len(), 1);
+    // the next question has been seen by nobody yet
+    let _ = u.handle(Message::Drawn, &ctx());
+    u.consent.arm.backdate();
+    assert!(!answered_by_y(&mut u));
+}
+
+/// A new list, another order or a row picked: the question is still the one asked, and it
+/// is drawn from itself.
+#[test]
+fn the_question_stays_whatever_the_list_does() {
+    let mut u = with_apps(vec![app("a"), greedy("b")]);
+    let _ = u.handle(Message::UpdateAll, &ctx());
+    let _ = u.handle(Message::Select(0), &ctx());
+    let gone = with_apps(vec![app("z")]);
+    let _ = u.handle(Message::State(gone.info.clone()), &ctx());
+    let Some(Question::App(asked)) = u.asking.as_ref().map(|a| &a.question) else {
+        panic!("still asking");
+    };
+    assert_eq!(asked.id, "b");
+}
+
+#[test]
+fn a_question_says_all_of_it_and_the_gravest_first() {
+    let mut a = greedy("Bottles");
+    a.more = (0..10)
+        .map(|i| Ask {
+            rank: i,
+            key: format!("k{i}"),
+            what: format!("thing {i}"),
+            before: (i == 0).then(|| "only its own folder".into()),
+        })
+        .collect();
+    let (heading, lines, yes) = logic::app_question(&a);
+    assert_eq!(heading, "Bottles 2 asks for more than 1 had.");
+    assert_eq!(lines.len(), 10);
+    assert_eq!(lines[0], "+ thing 0 · before: only its own folder");
+    assert_eq!(lines[9], "+ thing 9");
+    assert_eq!(yes, "update it anyway");
+    a.moved = Some(flatpak::Moved {
+        reference: "app/org.t.New/x86_64/1".into(),
+        id: "org.t.New".into(),
+    });
+    let (heading, lines, yes) = logic::app_question(&a);
+    assert_eq!(heading, "Bottles has been replaced by org.t.New.");
+    assert_eq!((lines.len(), yes), (10, "replace it"));
+    a.more.clear();
+    assert_eq!(logic::app_question(&a).1, ["It asks for no permissions."]);
+}
+
+#[test]
+fn a_replaced_app_is_not_said_to_ask_for_more() {
+    let mut replaced = app("a");
+    replaced.moved = Some(flatpak::Moved {
+        reference: "app/org.b/x86_64/stable".into(),
+        id: "org.b".into(),
+    });
+    assert_eq!(
+        logic::held(&replaced),
+        Some(("replaced by another app", "replaced"))
+    );
+    assert_eq!(
+        logic::held(&greedy("a")),
+        Some(("asks for more than before", "asks for more"))
+    );
+    assert_eq!(logic::held(&app("a")), None);
 }

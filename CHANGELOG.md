@@ -4,7 +4,8 @@
 
 - The updater lists Flatpak apps and device firmware beside the system, each with its own update.
   An app whose new version asks for more, or that another app has replaced, waits for its own yes,
-  and so does firmware, which can't be taken back. The question says when a firmware install can
+  and so does firmware, which can't be taken back. The question shows everything that is asked for,
+  and its yes wakes only once all of it has been on screen. It says when a firmware install can
   lock an encrypted disk, and shows what a device asks you to do while it is written. The bar
   counts all three.
 - Scry shows font files (ttf, otf and collections): sample sizes drawn by the file itself, every

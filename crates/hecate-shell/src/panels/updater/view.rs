@@ -10,7 +10,8 @@ use iced::widget::{Column, Row, Space, container};
 use iced::{Alignment, Element, Length, Padding};
 
 use super::jobs::{ASKS_NEW, ItemState, Question};
-use super::{Message, Mode, Outcome, PASSWORD_FIELD, Page, Source, Updater, logic};
+use super::{Asking, Message, Mode, Outcome, PASSWORD_FIELD, Page, QUESTION, Source, Updater, logic};
+use crate::panels::common;
 use crate::panels::quick::support;
 use crate::services::updates::fwupd;
 
@@ -168,29 +169,23 @@ impl Updater {
     }
 
     pub(super) fn window<'a>(&'a self) -> Element<'a, Message> {
+        if let Some(q) = &self.asking {
+            return self.question_window(q);
+        }
         let (label, tone) = self.header();
-        let asks_firmware = matches!(&self.asking, Some(a) if matches!(a.question, Question::Firmware(_)));
         let width = match self.page() {
-            Page::Overview | Page::Apps | Page::Firmware
-                if !asks_firmware && self.on_battery_at.is_none() =>
-            {
-                WIDE
-            }
+            Page::Overview | Page::Apps | Page::Firmware if self.on_battery_at.is_none() => WIDE,
             _ => WIDTH,
         };
         let mut f = Frame::new().label(label).tone(tone).width(width).gap(10.);
-        f = if asks_firmware {
-            self.firmware_question(f)
-        } else {
-            match self.page() {
-                Page::Overview => self.overview(f),
-                Page::Apps => self.apps_page(f),
-                Page::Firmware => self.firmware_page(f),
-                Page::Password => self.password_page(f),
-                Page::Progress => self.progress_page(f),
-                Page::Updating => self.updating_page(f),
-                Page::Flashing => self.flashing_page(f),
-            }
+        f = match self.page() {
+            Page::Overview => self.overview(f),
+            Page::Apps => self.apps_page(f),
+            Page::Firmware => self.firmware_page(f),
+            Page::Password => self.password_page(f),
+            Page::Progress => self.progress_page(f),
+            Page::Updating => self.updating_page(f),
+            Page::Flashing => self.flashing_page(f),
         };
         for (key, does) in self.hints() {
             f = f.foot(hint(key, does));
@@ -199,12 +194,6 @@ impl Updater {
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        if let Some(a) = &self.asking {
-            return match a.question {
-                Question::App(_) => vec![("enter", "skip"), ("y", "update it anyway")],
-                Question::Firmware(_) => vec![("enter", "not now"), ("y", "install")],
-            };
-        }
         match self.page() {
             Page::Overview => vec![
                 ("j k", "move"),
@@ -480,8 +469,8 @@ impl Updater {
             return rows;
         }
         for a in waiting.iter().take(5) {
-            let said = if a.asks_more() {
-                ("asks for more than before".into(), Ink::Gold)
+            let said = if let Some((why, _)) = logic::held(a) {
+                (why.into(), Ink::Gold)
             } else if a.running {
                 ("open: changes at next start".into(), Ink::Subtle)
             } else if a.runtime {
@@ -607,8 +596,8 @@ impl Updater {
                     .meta(format!("{} → {} · {}", a.from, a.to, logic::size(a.size)))
                     .selected(at == self.at)
                     .on_press(Message::Select(at));
-                if a.asks_more() {
-                    row = row.push(caption("asks for more").ink(Ink::Gold));
+                if let Some((_, why)) = logic::held(a) {
+                    row = row.push(caption(why).ink(Ink::Gold));
                 }
                 rows = rows.push(row);
             }
@@ -638,54 +627,6 @@ impl Updater {
             }
             f = f.push(hr());
             f = f.push(container(scroll(detail)).max_height(180));
-            if let Some(q) = &self.asking
-                && let Question::App(asked) = &q.question
-                && asked.reference == a.reference
-            {
-                let mut ask = Column::new().spacing(4).width(Length::Fill).push(para(
-                    format!(
-                        "{} {} asks for more than {} had.",
-                        asked.name, asked.to, asked.from
-                    ),
-                    Ink::Gold,
-                ));
-                for more in asked.more.iter().take(6) {
-                    let before = more
-                        .before
-                        .as_ref()
-                        .map_or_else(String::new, |b| format!(" · before: {b}"));
-                    ask = ask.push(para(format!("+ {}{before}", more.what), Ink::Text));
-                }
-                if asked.more.len() > 6 {
-                    ask = ask.push(para(format!("+ {} more", asked.more.len() - 6), Ink::Text));
-                }
-                ask = ask.push(buttons([
-                    InkButton::new(format!("skip {}", asked.name))
-                        .on_press(Message::No)
-                        .into(),
-                    InkButton::new("update it anyway")
-                        .gold()
-                        .disabled(!self.consent.arm.ready())
-                        .on_press(Message::Yes)
-                        .into(),
-                ]));
-                ask = ask.push(note(
-                    "The yes wakes after half a second; enter is skip.",
-                    Ink::InkMuted,
-                ));
-                f = f.push(
-                    deco(ask)
-                        .width(Length::Fill)
-                        .padding(Padding {
-                            top: 8.,
-                            right: 8.,
-                            bottom: 8.,
-                            left: 16.,
-                        })
-                        .under(|r, b| draw::rect(r, iced::Rectangle { width: 4., ..b }, Ink::Gold)),
-                );
-                return f;
-            }
         }
         if !self.unused.is_empty() {
             let size: u64 = self.unused.iter().map(|u| u.size).sum();
@@ -925,29 +866,73 @@ impl Updater {
         f.push(buttons(row))
     }
 
-    fn firmware_question<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {
-        let Some(q) = &self.asking else { return f };
-        let Question::Firmware(d) = &q.question else {
-            return f;
+    /// The consent dialog: the question scrolls where it has to, the answers stay, and the
+    /// yes waits for the drawing and for the end to have been on screen. It is drawn from the
+    /// question itself, with nothing behind it to click.
+    fn question_window<'a>(&'a self, q: &'a Asking) -> Element<'a, Message> {
+        let (label, tone) = self.header();
+        let mut said = Column::new().spacing(6).width(Length::Fill);
+        let (no, yes, skip) = match &q.question {
+            Question::App(a) => {
+                let (heading, lines, yes) = logic::app_question(a);
+                let from = if a.moved.is_some() {
+                    format!("{} · {}", a.from, a.origin)
+                } else {
+                    format!("{} → {} · {} · {}", a.from, a.to, logic::size(a.size), a.origin)
+                };
+                said = said.push(ListRow::new(a.name.clone()).meta(from));
+                said = said.push(para(heading, Ink::Gold));
+                if a.moved.is_some() && !a.more.is_empty() {
+                    said = said.push(note("The new app may:", Ink::InkMuted));
+                }
+                for line in lines {
+                    said = said.push(para(line, Ink::Text));
+                }
+                said = said.push(note(
+                    "The yes wakes after half a second; enter is skip.",
+                    Ink::InkMuted,
+                ));
+                (format!("skip {}", a.name), yes, "skip")
+            }
+            Question::Firmware(d) => {
+                let version = d.upgrade.as_ref().map_or("", |u| u.version.as_str());
+                said = said.push(para("Firmware can't be taken back once you say yes.", Ink::Gold));
+                said = said.push(para(format!("Install {version} on {}?", d.name), Ink::Text));
+                for (words, warns) in logic::firmware_words(d) {
+                    said = said.push(para(words, if warns { Ink::Love } else { Ink::Subtle }));
+                }
+                said = said.push(note(
+                    "The yes wakes after half a second, so a key already on its way can't answer it.",
+                    Ink::InkMuted,
+                ));
+                ("not now".to_owned(), "install", "not now")
+            }
         };
-        let version = d.upgrade.as_ref().map_or("", |u| u.version.as_str());
-        f = f.push(para("Firmware can't be taken back once you say yes.", Ink::Gold));
-        f = f.push(para(format!("Install {version} on {}?", d.name), Ink::Text));
-        for (words, warns) in logic::firmware_words(d) {
-            f = f.push(para(words, if warns { Ink::Love } else { Ink::Subtle }));
-        }
-        f = f.push(buttons([
-            InkButton::new("not now").on_press(Message::No).into(),
-            InkButton::new("install")
+        let answers = buttons([
+            InkButton::new(no).on_press(Message::No).into(),
+            InkButton::new(yes)
                 .gold()
-                .disabled(!self.consent.arm.ready())
+                .disabled(!(self.seen && self.consent.arm.ready()))
                 .on_press(Message::Yes)
                 .into(),
-        ]));
-        f.push(note(
-            "The yes wakes after half a second, so a key already on its way can't answer it.",
-            Ink::InkMuted,
-        ))
+        ]);
+        // "enter" says no here, and the dialog takes it for a yes in its hints
+        let hints = vec![("esc".into(), skip.into()), ("y".into(), yes.into())];
+        let dialog = Frame::new()
+            .label(label)
+            .tone(tone)
+            .width(WIDTH)
+            .padding(0.)
+            .push(common::asking(
+                said,
+                answers,
+                hints,
+                QUESTION,
+                self.asked,
+                self.seen,
+                Message::Seen,
+            ));
+        common::drawn(dialog, self.asked, Message::Drawn)
     }
 
     fn flashing_page<'a>(&'a self, mut f: Frame<'a, Message>) -> Frame<'a, Message> {

@@ -43,6 +43,8 @@ use crate::services::updates::{self, Updates, notice};
 use crate::services::upower::{self, UPower};
 
 const PASSWORD_FIELD: &str = "updater-password";
+/// The scrolling body of a question.
+const QUESTION: &str = "updater-question";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -125,6 +127,10 @@ pub enum Message {
     No,
     /// The yes is awake now.
     Armed,
+    /// The question is on screen: the wait counts from here.
+    Drawn,
+    /// Whether the end of the question is on screen.
+    Seen(bool),
     /// What an app asks for now.
     Compared(String, flatpak::Compared),
     AppStep(Step),
@@ -172,6 +178,10 @@ pub struct Updater {
     /// What the header line says while it runs, and once it ends.
     result_line: String,
     asking: Option<Asking>,
+    /// Counts the questions: what tells one from the next when it is drawn.
+    asked: u64,
+    /// The end of the question has been on screen.
+    seen: bool,
     /// Sees every press and release, asked or not: a key that was down before a question
     /// is no yes to it.
     consent: Consent,
@@ -578,17 +588,17 @@ impl Updater {
     // ---- the yes ------------------------------------------------------------------------
 
     fn ask(&mut self, question: Question) -> Task<Message> {
+        // the wait counts from the drawing, and the end has to come into view again
         self.consent.start();
+        self.asked += 1;
+        self.seen = false;
         self.asking = Some(Asking { question, yes: None });
-        Task::perform(
-            common::sleep(crate::core::arm::DELAY + Duration::from_millis(20)),
-            |_| Message::Armed,
-        )
+        Task::none()
     }
 
     fn answer(&mut self, yes: bool) -> Task<Message> {
         // a focused button takes Enter and Space itself: not while one of them is held
-        if yes && !self.consent.arm.may_click() {
+        if yes && !(self.seen && self.consent.arm.may_click()) {
             return Task::none();
         }
         let Some(asking) = self.asking.take() else {
@@ -625,12 +635,16 @@ impl Updater {
         let enter = plain && !captured && key == Key::Named(Named::Enter);
         self.consent.press(physical);
         if let Some(a) = &mut self.asking {
-            if letter == "y" {
+            if letter == "y" && self.seen {
                 a.yes = Some(physical);
                 return Task::none();
             }
             if escape || enter || letter == "n" {
                 return self.answer(false);
+            }
+            // down the question: a yes waits for its end
+            if letter == "y" || letter == "j" || (plain && key == Key::Named(Named::ArrowDown)) {
+                return common::more(QUESTION);
             }
             return Task::none();
         }
@@ -861,6 +875,13 @@ impl Updater {
             Message::Yes => return self.answer(true),
             Message::No => return self.answer(false),
             Message::Armed => {}
+            Message::Drawn if self.asking.is_some() => {
+                self.consent.arm.drawn();
+                let wakes = crate::core::arm::DELAY + Duration::from_millis(20);
+                return Task::perform(common::sleep(wakes), |_| Message::Armed);
+            }
+            Message::Drawn => {}
+            Message::Seen(seen) => self.seen = seen,
             Message::Compared(reference, found) => {
                 let current = self.apps.current.and_then(|i| self.apps.items.get(i));
                 if current.is_some_and(|i| i.app.reference == reference) {

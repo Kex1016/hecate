@@ -3,7 +3,46 @@
 
 use serde::Deserialize;
 
+use crate::services::updates::flatpak::App;
 use crate::services::updates::{fwupd, text};
+
+/// Why an app waits for its own yes: the overview's words and the apps page's shorter ones.
+pub fn held(a: &App) -> Option<(&'static str, &'static str)> {
+    if a.moved.is_some() {
+        Some(("replaced by another app", "replaced"))
+    } else if a.asks_more() {
+        Some(("asks for more than before", "asks for more"))
+    } else {
+        None
+    }
+}
+
+/// What an app's question says: the heading, everything it may newly do (the gravest first,
+/// as they come) and the words on the yes.
+pub fn app_question(a: &App) -> (String, Vec<String>, &'static str) {
+    let mut lines: Vec<String> = a
+        .more
+        .iter()
+        .map(|m| match &m.before {
+            Some(before) => format!("+ {} · before: {before}", m.what),
+            None => format!("+ {}", m.what),
+        })
+        .collect();
+    match &a.moved {
+        Some(moved) => {
+            if lines.is_empty() {
+                lines.push("It asks for no permissions.".into());
+            }
+            let heading = format!("{} has been replaced by {}.", a.name, moved.id);
+            (heading, lines, "replace it")
+        }
+        None => (
+            format!("{} {} asks for more than {} had.", a.name, a.to, a.from),
+            lines,
+            "update it anyway",
+        ),
+    }
+}
 
 /// A line of a command's output, made safe to draw.
 pub fn said(line: &str) -> String {
