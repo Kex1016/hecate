@@ -481,6 +481,70 @@ mod tests {
         }
     }
 
+    /// A plain column gives a held button's state to whatever comes to its place.
+    #[test]
+    fn a_press_in_a_plain_column_answers_only_for_itself() {
+        let rows = |ids: &'static [usize]| -> Element<'static, Msg> {
+            column(ids.iter().map(|i| {
+                iced::widget::row![
+                    crate::ListRow::new(format!("row {i}")).on_press(Msg::Row(*i)),
+                    InkButton::new("stop").on_press(Msg::Row(10 + i)),
+                ]
+                .into()
+            }))
+            .into()
+        };
+        for next in [&[2, 1][..], &[2], &[1, 2], &[3, 1, 2], &[1, 3]] {
+            crate::testing::press_stays(|| rows(&[1, 2]), || rows(next), |_| true);
+        }
+        // the same part under the pointer still answers, whatever happens around it
+        let (cursor, p) = at(6., 6.);
+        for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
+            let mut ui = Ui::new(rows(&[1, 2]));
+            ui.send_at(cursor, &[down]);
+            ui.view(rows(&[1, 3, 4]));
+            assert_eq!(ui.send_at(cursor, &[up]), vec![Msg::Row(1)]);
+        }
+    }
+
+    /// The same for a slider that is being dragged.
+    #[test]
+    fn a_drag_moves_only_the_slider_it_began_on() {
+        let sliders = |ids: &'static [usize]| -> Element<'static, Msg> {
+            column(ids.iter().map(|i| {
+                Slider::new(0f32..=100., 0., |_| Msg::Row(*i))
+                    .on_release(Msg::B)
+                    .into()
+            }))
+            .into()
+        };
+        let moved = |x| {
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(x, 6.),
+            })
+        };
+        let drag = |next| {
+            let mut ui = Ui::new(sliders(&[1, 2]));
+            let mut said = ui.send_at(at(40., 6.).0, &[left(true)]);
+            ui.view(sliders(next));
+            said.extend(ui.send_at(at(80., 6.).0, &[moved(80.)]));
+            said.extend(ui.send_at(at(80., 6.).0, &[left(false)]));
+            said
+        };
+        assert_eq!(drag(&[1, 2]), vec![Msg::Row(1), Msg::Row(1), Msg::B]);
+        assert_eq!(
+            drag(&[3, 1, 2]),
+            vec![Msg::Row(1), Msg::B],
+            "it ends where it was"
+        );
+        // a finger that has not begun to drag
+        let (cursor, p) = at(40., 6.);
+        let mut ui = Ui::new(sliders(&[1, 2]));
+        assert_eq!(ui.send_at(cursor, &[finger(0, 'd', p)]), vec![]);
+        ui.view(sliders(&[2, 1]));
+        assert_eq!(ui.send_at(cursor, &[finger(0, 'u', p)]), vec![]);
+    }
+
     /// A new order, one out and one in between two frames, a list cut to three.
     #[test]
     fn a_press_never_answers_for_another_part() {

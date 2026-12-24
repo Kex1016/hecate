@@ -7,7 +7,7 @@ use std::time::Instant;
 use haiiro_iced::iced::widget::{Column, Row, container, space, stack};
 use haiiro_iced::iced::{Alignment, Background, Border, Element, Length, Padding};
 use haiiro_iced::{Ink, Role, keycap, rich, scroll, seg, segmented, text};
-use hecate_scry::{Kind, info};
+use hecate_scry::{FontBackground, Kind, info};
 
 use super::update::background_index;
 use super::{App, Message, Prompt, PromptFor, Screen, files};
@@ -93,6 +93,14 @@ impl App {
                 (&["ab_loop a", "ab_loop b"], "loop"),
                 (&["mute"], "mute"),
                 (&["fullscreen"], "fullscreen"),
+            ],
+            "font" => &[
+                (&["arrow -1", "arrow 1"], "previous, next"),
+                (&["zoom 1", "zoom -1"], "size"),
+                (&["sample"], "your own line"),
+                (&["glyphs"], "glyphs"),
+                (&["background"], "background"),
+                (&["info"], "info"),
             ],
             _ => &[
                 (&["arrow -1", "arrow 1"], "previous, next"),
@@ -184,6 +192,19 @@ impl App {
         }
         let mut right = Row::new().spacing(12).align_y(Alignment::Center);
         match self.screen {
+            Screen::Single if self.is_font() => {
+                let on = FontBackground::ALL
+                    .iter()
+                    .position(|b| *b == self.scry.font_background())
+                    .unwrap_or(1);
+                right = right
+                    .push(text(Role::Body, "background").ink(Ink::Subtle))
+                    .push(segmented(
+                        ["black", "haiiro", "paper"],
+                        on,
+                        Message::FontBackground,
+                    ));
+            }
             Screen::Single if !self.is_media() => {
                 right = right
                     .push(text(Role::Body, "background").ink(Ink::Subtle))
@@ -241,6 +262,18 @@ impl App {
             }
             col = col.push(container(y).padding(Padding::from([0., 16.])));
         }
+        if self.is_font()
+            && let Some(keys) = self.keys_for("font", &["info"])
+        {
+            col = col.push(
+                Row::new()
+                    .push(keycap(keys))
+                    .push(text(Role::Caption, "hides this.").ink(Ink::Subtle))
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([8., 16.])),
+            );
+        }
         fill(scroll(col).height(Length::Fill), Ink::Base)
             .width(INFO_W)
             .height(Length::Fill)
@@ -259,8 +292,45 @@ impl App {
         })
     }
 
+    /// The line under a font: what its keys do, and whose letters these are.
+    fn font_note(&self) -> Element<'_, Message> {
+        let words = |w: &'static str| text(Role::Caption, w).ink(Ink::InkMuted);
+        let mut line = Row::new().spacing(6).align_y(Alignment::Center);
+        if let Some(k) = self.keys_for("font", &["sample"]) {
+            line = line.push(keycap(k)).push(words("types your own line ·"));
+        }
+        if let Some(k) = self.keys_for("font", &["glyphs"]) {
+            line = line.push(keycap(k)).push(words(if self.scry.all_glyphs() {
+                "back to the samples ·"
+            } else {
+                "every glyph in the file ·"
+            }));
+        }
+        if self.scry.all_glyphs()
+            && let Some(k) = self.keys_for("font", &["arrow down", "arrow up"])
+        {
+            line = line.push(keycap(k)).push(words("pages ·"));
+        }
+        line = line.push(words(
+            "the letters above are drawn by the file itself, never by an installed copy",
+        ));
+        fill(line.padding(Padding::from([6., 20.])), Ink::Base)
+            .width(Length::Fill)
+            .clip(true)
+            .into()
+    }
+
     fn single_view(&self) -> Element<'_, Message> {
-        let mut top = Row::new().push(self.stage());
+        let stage = if self.is_font() && self.scry.font_face().is_some() {
+            Column::new()
+                .push(self.stage())
+                .push(self.font_note())
+                .width(Length::Fill)
+                .into()
+        } else {
+            self.stage()
+        };
+        let mut top = Row::new().push(stage);
         if self.info {
             top = top.push(mview::rule()).push(self.info_pane());
         }
@@ -338,7 +408,7 @@ impl App {
             .gallery
             .items()
             .iter()
-            .filter(|i| i.kind == hecate_preview::gallery::Kind::Audio)
+            .filter(|i| i.kind == gallery::Kind::Audio)
             .filter_map(|it| {
                 n += 1;
                 let index = self.gallery.position_of(&it.path)?;
@@ -390,6 +460,14 @@ impl App {
             Screen::Single => {
                 let i = self.scry.info();
                 if i.path.as_os_str().is_empty() {
+                    return out;
+                }
+                if let Some(face) = self.scry.font_face() {
+                    out.push(seg(face.family.clone(), Ink::Text));
+                    out.push(seg(
+                        format!("   {} · {} glyphs", face.style, face.glyphs),
+                        Ink::Subtle,
+                    ));
                     return out;
                 }
                 out.push(seg(i.name(), Ink::Text));
@@ -575,6 +653,7 @@ impl App {
 
 fn prompt_view(p: &Prompt) -> Element<'_, Message> {
     let word = match p.purpose {
+        PromptFor::Sample { .. } => "your own line: ",
         PromptFor::Filter { .. } => "filter: ",
         PromptFor::Rename(_) => "rename to: ",
     };

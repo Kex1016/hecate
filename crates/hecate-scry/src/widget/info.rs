@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use haiiro_iced::iced::widget::{column, container, row, space};
+use haiiro_iced::iced::widget::{column, container, row};
 use haiiro_iced::iced::{Element, Length};
 use haiiro_iced::{Ink, Role, hr, text};
 use hecate_preview::exif;
 
+use super::font::{self, Face, Installed};
 use super::media::AudioMeta;
 use super::pick::{Draw, Kind};
 
@@ -50,6 +51,14 @@ pub struct Info {
     pub exif: Option<exif::Summary>,
     pub stream: Option<Stream>,
     pub audio: Option<Arc<AudioMeta>>,
+    pub font: Option<Arc<FontFacts>>,
+}
+
+/// What is known about a font file on show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFacts {
+    pub face: Face,
+    pub installed: Installed,
 }
 
 /// A group of rows under a heading.
@@ -159,6 +168,12 @@ impl Info {
                 rows: vec![("audio", v)],
             });
         }
+        if let Some(f) = &self.font {
+            out.push(Section {
+                title: "font",
+                rows: font_rows(&f.face),
+            });
+        }
         let mut file = Vec::new();
         if let Some(m) = self.modified {
             file.push(("modified", local_time(m)));
@@ -179,8 +194,47 @@ impl Info {
             };
             out.push(Section { title: "exif", rows });
         }
+        if let Some(f) = &self.font {
+            let installed = match f.installed {
+                Installed::ThisFile => "yes (this folder)",
+                Installed::AnotherCopy => "yes, another copy",
+                Installed::No => "no",
+            };
+            let mut rows = vec![("installed", installed.to_owned())];
+            if let Some(by) = font::used_by(&f.face.family) {
+                rows.push(("used by", by.to_owned()));
+            }
+            out.push(Section {
+                title: "on this pc",
+                rows,
+            });
+        }
         out
     }
+}
+
+fn font_rows(f: &Face) -> Vec<(&'static str, String)> {
+    let mut rows = vec![
+        ("family", f.family.clone()),
+        ("style", format!("{} · weight {}", f.style, f.weight)),
+        ("glyphs", f.glyphs.to_string()),
+    ];
+    if f.faces > 1 {
+        rows.push(("face", format!("the first of {}", f.faces)));
+    }
+    if !f.covers.is_empty() {
+        rows.push(("covers", f.covers.join(", ")));
+    }
+    if !f.lacks.is_empty() {
+        rows.push(("lacks", f.lacks.join(", ")));
+    }
+    if let Some(v) = &f.version {
+        rows.push(("version", v.clone()));
+    }
+    if let Some(l) = &f.licence {
+        rows.push(("licence", l.clone()));
+    }
+    rows
 }
 
 fn s_none(s: &Option<Stream>) -> bool {
@@ -318,12 +372,16 @@ pub fn view<'a, M: 'a>(info: &Info) -> Element<'a, M> {
         col = col.push(hr());
         col = col.push(text(Role::Label, s.title).ink(Ink::InkMuted));
         for (label, value) in s.rows {
-            let ink = if label == "folder" { Ink::Foam } else { Ink::Text };
+            let ink = match label {
+                "folder" => Ink::Foam,
+                "lacks" => Ink::Gold,
+                "installed" if value.starts_with("yes") => Ink::Foam,
+                _ => Ink::Text,
+            };
             col = col.push(
                 row![
                     container(text(Role::Body, label).ink(Ink::Muted)).width(120),
-                    text(Role::Body, value).ink(ink),
-                    space::horizontal(),
+                    text(Role::Body, value).ink(ink).wrap().width(Length::Fill),
                 ]
                 .spacing(8),
             );
@@ -443,6 +501,55 @@ mod tests {
         assert!(
             local_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400 * 400))
                 .contains("1971")
+        );
+    }
+
+    #[test]
+    fn a_font_says_what_it_is_and_whether_it_is_installed() {
+        let face = Face {
+            family: "Jacquard 24".into(),
+            style: "regular".into(),
+            weight: 400,
+            glyphs: 462,
+            faces: 1,
+            version: Some("1.000".into()),
+            licence: Some("open font licence".into()),
+            covers: vec!["latin", "latin extended"],
+            lacks: vec!["cyrillic", "greek"],
+            ..Face::default()
+        };
+        let i = Info {
+            path: "/tmp/fonts/Jacquard24-Regular.ttf".into(),
+            kind: Some(Kind::Font),
+            modified: Some(SystemTime::UNIX_EPOCH),
+            font: Some(Arc::new(FontFacts {
+                face,
+                installed: Installed::ThisFile,
+            })),
+            ..Info::default()
+        };
+        let s = i.sections();
+        let titles: Vec<&str> = s.iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["font", "file", "on this pc"]);
+        let rows: Vec<(&str, &str)> = s[0].rows.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("family", "Jacquard 24"),
+                ("style", "regular · weight 400"),
+                ("glyphs", "462"),
+                ("covers", "latin, latin extended"),
+                ("lacks", "cyrillic, greek"),
+                ("version", "1.000"),
+                ("licence", "open font licence"),
+            ]
+        );
+        assert_eq!(
+            s[2].rows,
+            [
+                ("installed", "yes (this folder)".to_owned()),
+                ("used by", "haiiro's titles".to_owned())
+            ]
         );
     }
 }

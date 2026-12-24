@@ -7,6 +7,23 @@
   (`health.disk`, `.drives`, `.crashes`, `.portal`; Settings › general).
 - The night light can go from sunset to sunrise where the weather city is (`sunset.follow`, off
   by default; needs the weather on).
+- An app's window opens where it was last time, at the size it had. `placement.remember = false`
+  turns that off. Window rules win over it.
+- Apps that support xdg-session-management get their windows back where they were, after a crash
+  also on their workspace.
+- Settings › startup apps can open the last session's apps again at login. Off by default
+  (`startupApps.reopen`).
+- The session menu shows your picture and name.
+- The updater lists Flatpak apps and device firmware beside the system, each with its own update.
+  An app whose new version asks for more, or that another app has replaced, waits for its own yes,
+  and so does firmware, which can't be taken back. The question shows everything that is asked for,
+  and its yes wakes only once all of it has been on screen. It says when a firmware install can
+  lock an encrypted disk, and shows what a device asks you to do while it is written. The bar
+  counts all three.
+- Scry shows font files (ttf, otf and collections): sample sizes drawn by the file itself, every
+  glyph, your own line, three backgrounds and what the font covers. Satchel's preview shows them
+  too. Font files are read and drawn in a separate process with limited memory and time, so a
+  broken or hostile one can't take Scry or Satchel with it.
 - Login screen: a name that isn't on the list can be typed ("other…"), an expired password can be
   changed, the screens turn off after a while, an accessibility list sits in the corner, and the
   users have their pictures. Settings › login screen has the list of users and the time for the

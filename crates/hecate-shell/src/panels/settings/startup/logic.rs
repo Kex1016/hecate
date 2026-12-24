@@ -307,6 +307,16 @@ pub fn list(env: &Env) -> Vec<Item> {
     out
 }
 
+/// What does start at login: each entry's file name and command line.
+pub(crate) fn at_login(env: &Env) -> Vec<(String, Vec<String>)> {
+    let command = |id: &String| {
+        let files = Files::read(env, id);
+        let e = files.winner().filter(|_| files.on(env))?;
+        Some((id.clone(), exec_argv(&e.exec, &e.name, "", &e.path)))
+    };
+    names(env).iter().filter_map(command).collect()
+}
+
 fn io(path: &Path, source: std::io::Error) -> WriteError {
     WriteError::Io {
         path: path.to_path_buf(),

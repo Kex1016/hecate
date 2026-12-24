@@ -123,7 +123,7 @@ impl Wm {
 
     /// The workspace at 1-based `index` of an output's group, created in `auto` kind; the
     /// last one when there are fewer.
-    pub(super) fn workspace_at_index(&mut self, output: &Output, index: usize) -> Option<u64> {
+    pub(crate) fn workspace_at_index(&mut self, output: &Output, index: usize) -> Option<u64> {
         self.nth_workspace(output, index.max(1) as u32).or_else(|| {
             let group = self.group_of_output(output);
             self.group_ids(group.as_deref()).last().copied()
@@ -147,7 +147,7 @@ impl Wm {
         }
     }
 
-    pub(super) fn all_workspace_windows(&self) -> Vec<Window> {
+    pub(crate) fn all_workspace_windows(&self) -> Vec<Window> {
         self.workspaces
             .iter()
             .flat_map(|ws| ws.windows.iter().chain(ws.minimized.iter()))

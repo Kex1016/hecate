@@ -7,6 +7,7 @@ use iced::{Element, Length, Padding};
 use crate::button::InkButton;
 use crate::deco::deco;
 use crate::draw;
+use crate::press::Message;
 use crate::press::{Ring, Status, press};
 use crate::text::{Seg, cells, text};
 use crate::tokens::{Ink, Role};
@@ -64,7 +65,7 @@ pub struct DataTable<'a, M> {
     on_select: Option<Box<dyn Fn(usize) -> M + 'a>>,
 }
 
-impl<'a, M: Clone + 'a> DataTable<'a, M> {
+impl<'a, M: Message + 'a> DataTable<'a, M> {
     /// A table with these columns and no rows.
     pub fn new(columns: impl IntoIterator<Item = Col>) -> Self {
         Self {
@@ -125,7 +126,7 @@ fn cell<'a, M: 'a>(content: Element<'a, M>, width: Option<f32>) -> Element<'a, M
         .into()
 }
 
-impl<'a, M: Clone + 'a> From<DataTable<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<DataTable<'a, M>> for Element<'a, M> {
     fn from(t: DataTable<'a, M>) -> Self {
         let widths = t.widths();
         let head = Row::with_children(t.columns.iter().zip(&widths).map(|(c, w)| {
@@ -188,7 +189,7 @@ impl<'a, M: Clone + 'a> From<DataTable<'a, M>> for Element<'a, M> {
 
 /// The pager under a table: where the page is on the left ("1–3 of 312") in subtle 14px, and the
 /// newer / older buttons on the right. A side that has nowhere to go gets `None`.
-pub fn pager<'a, M: Clone + 'a>(
+pub fn pager<'a, M: Message + 'a>(
     position: impl Into<String>,
     newer: Option<M>,
     older: Option<M>,

@@ -13,6 +13,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, mouse};
 use crate::deco::deco;
 use crate::draw::{self, Renderer};
 use crate::pointer::{self, Act, By};
+use crate::press::{Message, said};
 use crate::text::{text, width};
 use crate::tokens::{DISABLED, Ink, Role, alpha};
 
@@ -59,7 +60,7 @@ pub struct Slider<'a, M> {
     id: Option<widget::Id>,
 }
 
-impl<'a, M: Clone> Slider<'a, M> {
+impl<'a, M: Message> Slider<'a, M> {
     /// A slider over `range` showing `value`.
     pub fn new(range: RangeInclusive<f32>, value: f32, on_change: impl Fn(f32) -> M + 'a) -> Self {
         Self {
@@ -122,6 +123,11 @@ impl<'a, M: Clone> Slider<'a, M> {
         stepped.clamp(start, *self.range.end())
     }
 
+    /// Which slider it is, whatever its value: what it says at its start.
+    fn moves(&self) -> u64 {
+        said(&(self.on_change)(*self.range.start()))
+    }
+
     fn at(&self, bounds: Rectangle, x: f32) -> f32 {
         let f = ((x - bounds.x) / bounds.width).clamp(0., 1.);
         self.snap(self.range.start() + f * (self.range.end() - self.range.start()))
@@ -132,6 +138,8 @@ impl<'a, M: Clone> Slider<'a, M> {
 struct SliderState {
     focused: bool,
     dragging: Option<By>,
+    /// What it moved when it was pressed. Another slider at its place is not dragged along.
+    moves: u64,
     /// A finger that is down here and hasn't gone sideways: it may be a swipe through the list the
     /// slider is in.
     waiting: Option<(By, Point)>,
@@ -152,7 +160,7 @@ impl widget::operation::Focusable for SliderState {
     }
 }
 
-impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
+impl<'a, M: Message> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<SliderState>()
     }
@@ -199,6 +207,20 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
             return;
         }
         let bounds = layout.bounds();
+        if matches!(act, Some(Act::Moved(..) | Act::Up(_)))
+            && (state.dragging.is_some() || state.waiting.is_some())
+            && state.moves != self.moves()
+        {
+            // the one that was dragged stays where it is
+            state.waiting = None;
+            if state.dragging.take().is_some()
+                && let Some(m) = &self.on_release
+            {
+                shell.publish(m.clone());
+            }
+            shell.request_redraw();
+            return;
+        }
         let change = |shell: &mut Shell<'_, M>, this: &Self, v: f32| {
             if (v - this.value).abs() > f32::EPSILON {
                 shell.publish((this.on_change)(v));
@@ -211,6 +233,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
                     shell.request_redraw();
                 }
                 if let Some(p) = cursor.position_over(bounds) {
+                    state.moves = self.moves();
                     if by == By::Mouse {
                         state.dragging = Some(by);
                         change(shell, self, self.at(bounds, p.x));
@@ -357,7 +380,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Slider<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<Slider<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<Slider<'a, M>> for Element<'a, M> {
     fn from(s: Slider<'a, M>) -> Self {
         Element::new(s)
     }
@@ -365,7 +388,7 @@ impl<'a, M: Clone + 'a> From<Slider<'a, M>> for Element<'a, M> {
 
 /// A slider row as the design system lays it out: the name in 8ch on the left, the track, and
 /// the number in 3ch on the right.
-pub fn slider_row<'a, M: Clone + 'a>(name: impl Into<String>, slider: Slider<'a, M>) -> Element<'a, M> {
+pub fn slider_row<'a, M: Message + 'a>(name: impl Into<String>, slider: Slider<'a, M>) -> Element<'a, M> {
     let number = format!("{:.0}", slider.value);
     row![
         text(Role::Body, name).width(width(Role::Body, 8)),

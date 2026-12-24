@@ -33,6 +33,7 @@ use crate::draw::{self, Renderer};
 use crate::edit::{self, Edit, Filter};
 use crate::fonts;
 use crate::pointer::{self, Act, By};
+use crate::press::Message;
 use crate::text::{Seg, caption, cells, draw_segs};
 use crate::tokens::{CH, DISABLED, Ink, Role, alpha};
 
@@ -83,7 +84,7 @@ pub struct TextInput<'a, M> {
 /// A many-line field: the same machinery as [`TextInput`], drawn as the design system's TextArea.
 pub type TextArea<'a, M> = TextInput<'a, M>;
 
-impl<'a, M: Clone + 'a> TextInput<'a, M> {
+impl<'a, M: Message + 'a> TextInput<'a, M> {
     /// A bare one-line field showing `value`.
     pub fn new(value: &str) -> Self {
         Self {
@@ -435,7 +436,7 @@ impl widget::operation::TextInput for State {
     }
 }
 
-impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
+impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -1029,7 +1030,7 @@ fn caret(renderer: &mut Renderer, role: Role, at: Point, width: f32, under: Opti
     }
 }
 
-impl<'a, M: Clone + 'a> From<TextInput<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<TextInput<'a, M>> for Element<'a, M> {
     fn from(t: TextInput<'a, M>) -> Self {
         Element::new(t)
     }
@@ -1041,7 +1042,7 @@ impl<'a, M: Clone + 'a> From<TextInput<'a, M>> for Element<'a, M> {
 /// field_with_note(TextInput::new(&self.port).prompt("attic", "port").on_input(Message::Port),
 ///                 Some("1-65535"), self.port_error.as_deref())
 /// ```
-pub fn field_with_note<'a, M: Clone + 'a>(
+pub fn field_with_note<'a, M: Message + 'a>(
     field: TextInput<'a, M>,
     hint: Option<&str>,
     error: Option<&str>,
@@ -1077,7 +1078,7 @@ pub fn field_with_note<'a, M: Clone + 'a>(
 
 /// A TextArea with its meta line under it: `N lines` on the left and, with a limit, `n / max`
 /// on the right in 12px subtle (love once the limit is reached).
-pub fn area_with_meta<'a, M: Clone + 'a>(
+pub fn area_with_meta<'a, M: Message + 'a>(
     field: TextInput<'a, M>,
     value: &str,
     max: Option<usize>,
