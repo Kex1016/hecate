@@ -415,6 +415,9 @@ const GENERAL: [&[Item]; 2] = [
     &[
         section("night light"),
         toggle("automatic", "light.night.automatic").desc("Warm the screens between the two times below."),
+        toggle("sunset to sunrise", "sunset.follow")
+            .desc("By the sun where the weather city is. With the weather off, the times below stand in.")
+            .when(&[When::On("light.night.automatic")]),
         text("from", "light.night.from", "", 6).when(&[When::On("light.night.automatic")]),
         text("to", "light.night.to", "", 6).when(&[When::On("light.night.automatic")]),
         number(
@@ -428,6 +431,12 @@ const GENERAL: [&[Item]; 2] = [
         number("low", "battery.low", Num::new(5.0, 50.0).unit("%")).desc("A warning at this charge."),
         number("critical", "battery.critical", Num::new(1.0, 25.0).unit("%")),
         toggle("suspend when critical", "battery.automaticSuspend"),
+        section("notices"),
+        toggle("disk nearly full", "health.disk"),
+        toggle("failing drive", "health.drives"),
+        toggle("crashed programs", "health.crashes"),
+        toggle("network sign-in", "health.portal")
+            .desc("A click on the notice opens the sign-in page in your browser."),
     ],
 ];
 

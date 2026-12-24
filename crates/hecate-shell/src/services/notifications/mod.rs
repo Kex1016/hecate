@@ -11,7 +11,7 @@
 
 pub mod rules;
 pub mod store;
-mod wake;
+pub(crate) mod wake;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
