@@ -79,6 +79,9 @@ pub enum Answer<M> {
     Pass,
     /// Done: the return value (`None` for void) and any work to run.
     Done(Result<Option<String>, String>, Task<M>),
+    /// The return value comes later: the caller waits for it, the shell doesn't. For a caller
+    /// that wants to hear of a change without asking again and again.
+    Later(futures::future::BoxFuture<'static, Result<Option<String>, String>>),
 }
 
 impl<M> Answer<M> {
@@ -320,6 +323,7 @@ impl<P: Panel> Erased for P {
         match crate::panels::common::as_panel(Panel::name(self), || Panel::ipc(self, call, ctx)) {
             Answer::Pass => Answer::Pass,
             Answer::Done(r, task) => Answer::Done(r, task.map(AnyMessage::new)),
+            Answer::Later(answer) => Answer::Later(answer),
         }
     }
 

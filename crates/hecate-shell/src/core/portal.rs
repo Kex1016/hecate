@@ -32,23 +32,38 @@ use crate::ipc::server::Responder;
 /// answer is an object with at least `response` (0 done, 1 cancelled by the person, 2 other).
 /// Answers to questions the core no longer holds are dropped.
 pub fn answer(id: &str, answer: Value) {
-    ANSWERS.lock().unwrap().push((id.to_owned(), answer));
+    with_answers(|answers| answers.push((id.to_owned(), answer)));
 }
 
 /// Answers given since the core last looked.
+#[cfg(not(test))]
 static ANSWERS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
 
-/// Take the answer a panel gave to `id` (panel tests; ids must be unique across tests, which
-/// run in parallel on the one static).
+// One list for each test: they run in parallel, and a test that runs the core would take the
+// answers of the others.
+#[cfg(test)]
+thread_local! {
+    static ANSWERS: Mutex<Vec<(String, Value)>> = const { Mutex::new(Vec::new()) };
+}
+
+fn with_answers<T>(f: impl FnOnce(&mut Vec<(String, Value)>) -> T) -> T {
+    #[cfg(not(test))]
+    return f(&mut ANSWERS.lock().unwrap());
+    #[cfg(test)]
+    ANSWERS.with(|answers| f(&mut answers.lock().unwrap()))
+}
+
+/// Take the answer a panel gave to `id` (panel tests).
 #[cfg(test)]
 pub fn take_answer(id: &str) -> Option<Value> {
-    let mut answers = ANSWERS.lock().unwrap();
-    let at = answers.iter().position(|(i, _)| i == id)?;
-    Some(answers.remove(at).1)
+    with_answers(|answers| {
+        let at = answers.iter().position(|(i, _)| i == id)?;
+        Some(answers.remove(at).1)
+    })
 }
 
 fn take_answers() -> Vec<(String, Value)> {
-    std::mem::take(&mut *ANSWERS.lock().unwrap())
+    with_answers(std::mem::take)
 }
 
 /// One question.

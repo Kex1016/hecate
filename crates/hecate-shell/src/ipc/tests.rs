@@ -178,11 +178,14 @@ fn held_requests_see_their_caller_hang_up() {
         .build()
         .unwrap();
     let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (told_tx, told_rx) = std::sync::mpsc::channel();
     let server_path = path.clone();
     rt.spawn(async move {
         let mut events = std::pin::pin!(server::serve(server_path));
         while let Some(event) = events.next().await {
-            if let server::ServerEvent::Request(incoming) = event {
+            if let server::ServerEvent::HungUp = event {
+                let _ = told_tx.send(());
+            } else if let server::ServerEvent::Request(incoming) = event {
                 match &incoming.request {
                     Request::Call(c) if c.target == "hold" => {
                         let _ = held_tx.send(incoming.responder);
@@ -233,6 +236,8 @@ fn held_requests_see_their_caller_hang_up() {
     assert!(!held.is_gone());
     drop(s);
     assert!(wait_gone(&held), "the hang-up was not seen");
+    let told = told_rx.recv_timeout(std::time::Duration::from_secs(5));
+    assert!(told.is_ok(), "the app was not told");
     rt.shutdown_background();
 }
 
