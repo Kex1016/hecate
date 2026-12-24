@@ -139,6 +139,8 @@
         };
         hecate-lectern-helper-deps = hecate-lectern-helper.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
+        # The terminal core Seance is built on (crates/hecate-seance), newer than nixpkgs' own.
+        libghostty-vt = (common pkgs).libghosttyVt;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
         haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
@@ -223,6 +225,8 @@
           hecate-lectern = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern;
           hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
+          # What it does is tested through the Rust bindings, in `test` (crates/hecate-seance/tests).
+          libghostty-vt = self.packages.${pkgs.stdenv.hostPlatform.system}.libghostty-vt;
           # The session wiring: portal backends and the power daemon, by evaluation only.
           session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base

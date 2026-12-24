@@ -1,0 +1,15 @@
+[package]
+name = "hecate-seance"
+description = "Seance, hecate's terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "hecate_seance"
+
+[dependencies]
+# parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
+libghostty-vt.workspace = true
