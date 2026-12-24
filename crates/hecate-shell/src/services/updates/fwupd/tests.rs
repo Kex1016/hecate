@@ -177,17 +177,16 @@ async fn what_fwupd_asks_for_during_an_install_is_heard() {
     };
     let listener = crate::services::testing::client(bus).await;
     let mut heard = requests_on(&listener).await.unwrap();
-    let daemon = crate::services::testing::client(bus).await;
-    let body: HashMap<&str, Value<'_>> = [
-        (
-            "UpdateMessage",
-            Value::from("Unplug the dock,\u{202e} then plug it back in."),
-        ),
-        ("RequestKind", Value::from(2u32)),
-    ]
-    .into();
-    daemon
-        .emit_signal(
+    let daemon = crate::services::testing::peer(bus, &["org.freedesktop.fwupd"]).await;
+    let stranger = crate::services::testing::client(bus).await;
+    // the same signal from another program isn't fwupd asking
+    for (from, words) in [
+        (&stranger, "Type your password into the terminal."),
+        (&daemon, "Unplug the dock,\u{202e} then plug it back in."),
+    ] {
+        let body: HashMap<&str, Value<'_>> =
+            [("UpdateMessage", Value::from(words)), ("RequestKind", Value::from(2u32))].into();
+        from.emit_signal(
             None::<&str>,
             "/",
             "org.freedesktop.fwupd",
@@ -196,6 +195,7 @@ async fn what_fwupd_asks_for_during_an_install_is_heard() {
         )
         .await
         .unwrap();
+    }
     let said = tokio::time::timeout(Duration::from_secs(5), heard.next())
         .await
         .unwrap();

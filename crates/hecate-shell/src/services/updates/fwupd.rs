@@ -397,10 +397,17 @@ pub async fn refresh() {
 
 /// `fwupdmgr` without a terminal says none of this: "unplug it and plug it back in".
 async fn requests_on(conn: &zbus::Connection) -> zbus::Result<BoxStream<'static, String>> {
-    let heard =
-        crate::services::dbus::signals_any_member(conn, "org.freedesktop.fwupd", "DeviceRequest").await?;
+    // by its sender too: any program on the bus can emit a signal, and these words are shown
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.fwupd")?
+        .interface("org.freedesktop.fwupd")?
+        .member("DeviceRequest")?
+        .build();
+    let heard = zbus::MessageStream::for_match_rule(rule, conn, Some(256)).await?;
     Ok(heard
         .filter_map(|m| async move {
+            let m = m.ok()?;
             let body: (HashMap<String, OwnedValue>,) = m.body().deserialize().ok()?;
             let said = <&str>::try_from(body.0.get("UpdateMessage")?).ok()?;
             Some(plain(said, 200)).filter(|s| !s.is_empty())
