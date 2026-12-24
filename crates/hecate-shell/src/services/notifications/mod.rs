@@ -518,6 +518,7 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
     let emitter = SignalEmitter::new(&conn, PATH)?.into_owned();
     let mut config = io.config.clone();
     let clock = wake::Clock::new()?;
+    let mut zones = std::pin::pin!(wake::zones());
     loop {
         let next = lock(&shared.store).next(now_ms());
         tokio::select! {
@@ -526,6 +527,11 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
                 shared.change(&emitter, true, |s| s.tick(now)).await;
             }
             () = shared.wake.notified() => {}
+            // every time of day is another moment now
+            Some(()) = zones.next() => {
+                let now = now_ms();
+                shared.change(&emitter, true, |s| s.tick(now)).await;
+            }
             Some(signal) = acquired.next() => {
                 if signal.args().is_ok_and(|a| a.name() == BUS_NAME) {
                     tracing::info!("notifications: now serving {BUS_NAME}");

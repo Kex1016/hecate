@@ -11,7 +11,6 @@
 //!
 //! With slow keys on, a press reaches the dialog that much after the finger went down, so the
 //! delay is longer by as much: a key that went down for the question before doesn't answer.
-
 //!
 //! The toolkit can't be asked whether a press is a repeat: `exwlshellev` sends the repeats of a
 //! held key as fresh presses. A key that is down and hasn't been released is a repeat, whatever

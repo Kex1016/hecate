@@ -12,6 +12,7 @@ use super::*;
 use crate::config::Config;
 use crate::core::panel::Event as PanelEvent;
 use crate::services::idle::Idled;
+use crate::services::schedule;
 
 fn ctx() -> Ctx {
     Ctx::new(Arc::new(Config::default()))
@@ -147,6 +148,164 @@ fn a_second_prompt_waits_for_its_own_answer() {
     typed(&mut a, "123456");
     assert_eq!(answer_of(a.submit(false)), "123456");
     assert!(a.busy());
+}
+
+/// An expired password: PAM asks for the old one, a new one, and that again. What it says about
+/// an answer goes with the next answer.
+#[test]
+fn an_expired_password_is_asked_for_anew() {
+    use auth::Ask;
+    let ask = |text: &str| Event::Prompt {
+        text: text.into(),
+        secret: true,
+    };
+    let mut a = Auth::default();
+    typed(&mut a, "old");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    assert_eq!(answer_of(a.event(serial, secret_prompt())), "old");
+    assert_eq!(a.ask, None, "the first password is no question");
+    let expired = "You are required to change your password immediately (password expired).";
+    let _ = a.event(serial, Event::Error(expired.into()));
+    for (prompt, what, answer) in [
+        ("Current password: ", Ask::Old, "old"),
+        ("New password: ", Ask::New, "new one"),
+        ("Retype new password: ", Ask::Again, "another"),
+    ] {
+        let _ = a.event(serial, ask(prompt));
+        assert_eq!(a.ask, Some(what), "{prompt}");
+        typed(&mut a, answer);
+        assert_eq!(answer_of(a.submit(false)), answer);
+        assert_eq!(a.ask, Some(what), "while it is checked");
+        assert_eq!(a.info, None, "answered");
+    }
+    let _ = a.event(serial, Event::Error("Sorry, passwords do not match.".into()));
+    let _ = a.event(serial, ask("New password: "));
+    assert!(a.info_is_error && a.info.is_some());
+    typed(&mut a, "new one");
+    let _ = a.submit(false);
+    assert!(matches!(
+        a.event(serial, Event::Done(Outcome::Success)),
+        Effect::Unlocked { .. }
+    ));
+    assert!(a.renewed && a.ask.is_none());
+}
+
+/// Both lines for the new password are on screen, so people type on while the first one is on its
+/// way to PAM.
+#[test]
+fn the_new_password_again_can_be_typed_before_it_is_asked_for() {
+    use auth::Ask;
+    let ask = |text: &str| Event::Prompt {
+        text: text.into(),
+        secret: true,
+    };
+    let at_the_new_one = || {
+        let mut a = Auth::default();
+        typed(&mut a, "old");
+        let Effect::Start(serial) = a.submit(false) else {
+            panic!()
+        };
+        let _ = a.event(serial, secret_prompt());
+        let _ = a.event(serial, ask("New password: "));
+        typed(&mut a, "fresh");
+        assert_eq!(answer_of(a.submit(false)), "fresh");
+        (a, serial)
+    };
+
+    // half of it before the question, half after
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "frx");
+    a.backspace();
+    let now = words::of(&a);
+    assert_eq!((now.prompt.as_str(), now.typed.as_str()), ("again", "**"));
+    assert!(matches!(
+        a.event(serial, ask("Retype new password: ")),
+        Effect::None
+    ));
+    typed(&mut a, "esh");
+    assert_eq!(answer_of(a.submit(false)), "fresh");
+
+    // all of it and Enter; what comes after Enter is not part of it
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "fresh");
+    assert!(matches!(a.submit(false), Effect::None), "not asked for yet");
+    typed(&mut a, "more");
+    a.backspace();
+    assert_eq!(answer_of(a.event(serial, ask("Retype new password: "))), "fresh");
+    assert!(a.busy() && a.ask == Some(Ask::Again) && a.typed.is_empty());
+
+    // a second Enter alone doesn't answer with nothing
+    let (mut a, serial) = at_the_new_one();
+    let _ = a.submit(false);
+    assert!(matches!(
+        a.event(serial, ask("Retype new password: ")),
+        Effect::None
+    ));
+
+    // any other question gets none of it, nor does the next try
+    for next in ["New password: ", "Verification code: "] {
+        let (mut a, serial) = at_the_new_one();
+        typed(&mut a, "fresh");
+        let _ = a.submit(false);
+        assert!(matches!(a.event(serial, ask(next)), Effect::None), "{next}");
+        assert!(a.typed.is_empty() && !a.busy(), "{next}");
+        typed(&mut a, "x");
+        let _ = a.submit(false);
+        assert!(
+            matches!(a.event(serial, ask("Retype new password: ")), Effect::None),
+            "the Enter from before is forgotten"
+        );
+    }
+
+    // nor does one that would show it
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "fresh");
+    let _ = a.submit(false);
+    let shows = Event::Prompt {
+        text: "Retype new password: ".into(),
+        secret: false,
+    };
+    assert!(matches!(a.event(serial, shows), Effect::None));
+    assert!(a.typed.is_empty());
+
+    // forgotten after ten seconds, like anything typed
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "fresh");
+    let _ = a.submit(false);
+    a.expire();
+    assert!(a.typed.is_empty());
+    assert!(matches!(
+        a.event(serial, ask("Retype new password: ")),
+        Effect::None
+    ));
+}
+
+/// Leaving at a question ends the conversation: what comes after it unlocks nothing.
+#[test]
+fn a_password_change_left_half_way_unlocks_nothing() {
+    let mut a = Auth::default();
+    typed(&mut a, "old");
+    let Effect::Start(serial) = a.submit(false) else {
+        panic!()
+    };
+    let _ = a.event(serial, secret_prompt());
+    let _ = a.event(
+        serial,
+        Event::Prompt {
+            text: "New password: ".into(),
+            secret: true,
+        },
+    );
+    typed(&mut a, "half");
+    assert!(matches!(a.cancel(), Effect::Cancel));
+    assert!(a.typed.is_empty() && a.ask.is_none());
+    assert!(matches!(
+        a.event(serial, Event::Done(Outcome::Success)),
+        Effect::None
+    ));
+    assert!(!a.renewed);
 }
 
 #[test]
@@ -349,7 +508,7 @@ fn nothing_but_authentication_unlocks() {
         let _ = lock.update(press(Key::Named(Named::Escape), None), &ctx);
         let _ = lock.update(press(Key::Character("a".into()), Some("a")), &ctx);
     }
-    let _ = lock.update(Message::Expire(lock.clear_generation), &ctx);
+    let _ = lock.update(Message::Expire(lock.clear.generation()), &ctx);
     let _ = lock.event(&crate::core::panel::Event::Config, &ctx);
     let _ = lock.event(&crate::core::panel::Event::Enabled(false), &ctx);
     // Success of a conversation that isn't in flight.
@@ -599,7 +758,7 @@ fn the_view_draws_with_and_without_everything() {
     let mut s = lock.shown(&ctx);
     assert_eq!(s.prompt, "password");
     assert_eq!(s.locked, "locked just now");
-    let _ = view::view(s.clone());
+    let _ = view::view(s.clone(), &entry::Entry::default());
     s.failed = true;
     s.media = Some(view::Media {
         words: "♪ song — someone".into(),
@@ -617,7 +776,7 @@ fn the_view_draws_with_and_without_everything() {
     s.recent = vec![("app".into(), "2".into())];
     s.senses = vec![Default::default()];
     s.can_mute = true;
-    let _ = view::view(s);
+    let _ = view::view(s, &entry::Entry::default());
     let _ = std::fs::remove_file(&lock.flag);
 }
 
@@ -659,15 +818,16 @@ fn the_lock_marks_and_mutes_the_microphone_and_never_unmutes_it() {
     assert!(lock.silence().is_none());
 
     // Alt+M is not a letter of the password; m is
+    let m = Key::Character("m".into());
     let alt_m = Message::Key(KeyPress {
-        physical: view::physical(&Key::Character("m".into())),
-        key: Key::Character("m".into()),
+        physical: view::physical(&m),
+        key: m.clone(),
         text: Some("m".into()),
         modifiers: Modifiers::ALT,
         repeat: false,
     });
     let _ = lock.update(alt_m, &ctx);
-    let _ = lock.update(Message::KeyUp(view::physical(&Key::Character("m".into()))), &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&m)), &ctx);
     assert!(lock.shown(&ctx).typed.is_empty());
     tap(&mut lock, Key::Character("m".into()), Some("m"), &ctx);
     assert_eq!(lock.shown(&ctx).typed, "*");
@@ -725,4 +885,398 @@ fn pam_helper_against_a_real_service() {
     drop(conv.answers);
     let rest: Vec<Event> = futures::executor::block_on(events.collect());
     assert!(!rest.contains(&Event::Done(Outcome::Success)), "{rest:?}");
+}
+
+/// A lock that is up with `ringing` alarms (ids from 1), and what it told the scheduler.
+fn ringing_lock(
+    password: &'static str,
+    ringing: usize,
+) -> (Lock, Arc<Fake>, Arc<Mutex<Vec<schedule::Command>>>) {
+    let (mut lock, fake) = lock_with(password);
+    lock.want = true;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let record = sent.clone();
+    lock.alarm_commands = Arc::new(move |c| record.lock().unwrap().push(c));
+    let state = schedule::State {
+        ready: true,
+        ringing: (1..=ringing as u64).map(ring).collect(),
+        ..schedule::State::default()
+    };
+    let _ = lock.update(Message::Schedule(Arc::new(state)), &ctx());
+    (lock, fake, sent)
+}
+
+fn ring(id: u64) -> schedule::engine::Ring {
+    schedule::engine::Ring {
+        id,
+        label: "wake up".into(),
+        hour: 7,
+        minute: 0,
+        sound: "bell".into(),
+        at: 0,
+    }
+}
+
+fn snoozed(sent: &Mutex<Vec<schedule::Command>>) -> Vec<u64> {
+    let sent = sent.lock().unwrap();
+    sent.iter()
+        .map(|c| match c {
+            schedule::Command::Snooze(id) => *id,
+            other => panic!("the lock may only snooze: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_ringing_alarm_takes_no_letter_of_the_password_and_leaves_enter_alone() {
+    let (mut lock, fake, sent) = ringing_lock("a b", 1);
+    let ctx = ctx();
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    tap(&mut lock, Key::Named(Named::Space), Some(" "), &ctx);
+    tap(&mut lock, Key::Character("b".into()), Some("b"), &ctx);
+    assert_eq!(lock.auth.typed.as_str(), "a b");
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 1, "enter submits the password");
+    assert_eq!(snoozed(&sent), Vec::<u64>::new());
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn esc_snoozes_a_ringing_alarm_and_keeps_what_was_typed() {
+    let (mut lock, _, sent) = ringing_lock("esc-snoozes", 2);
+    let ctx = ctx();
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    let esc = Key::Named(Named::Escape);
+    let _ = lock.update(press(esc.clone(), None), &ctx);
+    let _ = lock.update(press(esc.clone(), None), &ctx);
+    let _ = lock.update(Message::KeyUp(view::physical(&esc)), &ctx);
+    assert_eq!(snoozed(&sent), [1], "the oldest, once, however long Esc is held");
+    assert_eq!(lock.auth.typed.as_str(), "a");
+}
+
+#[test]
+fn esc_clears_as_ever_once_nothing_rings_out_loud() {
+    let (mut lock, _, sent) = ringing_lock("esc-clears", 1);
+    let ctx = ctx();
+    let quiet = schedule::State {
+        ready: true,
+        ringing: vec![ring(1)],
+        quiet: [1].into(),
+        ..schedule::State::default()
+    };
+    let _ = lock.update(Message::Schedule(Arc::new(quiet)), &ctx);
+    assert_eq!(lock.shown(&ctx).alarm, None, "do not disturb keeps it quiet");
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    tap(&mut lock, Key::Named(Named::Escape), None, &ctx);
+    assert!(lock.auth.typed.is_empty());
+    assert_eq!(snoozed(&sent), Vec::<u64>::new());
+}
+
+#[test]
+fn the_lock_shows_the_alarm_and_says_how_to_stop_it() {
+    let (mut lock, _, sent) = ringing_lock("shown", 1);
+    let ctx = ctx();
+    let shown = lock.shown(&ctx);
+    assert_eq!(
+        shown.alarm,
+        Some(view::Alarm {
+            time: "07:00".into(),
+            label: "wake up".into(),
+            snooze_minutes: ctx.config.schedule.alarm_snooze,
+        })
+    );
+    assert_eq!(shown.hint, "unlock to stop the alarm");
+    let _ = view::view(shown, &entry::Entry::default());
+    let _ = lock.update(Message::SnoozeAlarm, &ctx);
+    assert_eq!(snoozed(&sent), [1], "the button snoozes");
+}
+
+fn finger(lock: &mut Lock, on: Message, ctx: &Ctx) {
+    for m in [Message::Touch(true), on, Message::Touch(false)] {
+        let _ = lock.update(m, ctx);
+    }
+}
+
+fn pad(lock: &mut Lock, button: gamepad::Button, ctx: &Ctx) {
+    for input in [gamepad::Input::Pressed(button), gamepad::Input::Released(button)] {
+        let ev = gamepad::PadEvent {
+            pad: gamepad::PadId(0),
+            input,
+            at: std::time::Instant::now(),
+        };
+        let _ = lock.update(Message::Pad(ev), ctx);
+    }
+}
+
+#[test]
+fn a_finger_types_the_password_and_a_click_changes_nothing() {
+    use haiiro_iced::pad::keyboard::{Half, Tap};
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("q");
+    let _ = lock.activate(&ctx);
+    let _ = lock.update(Message::Field, &ctx);
+    assert!(!lock.entry.keyboard().is_open(), "that was the mouse");
+    finger(&mut lock, Message::Field, &ctx);
+    assert!(lock.entry.keyboard().is_open());
+    finger(&mut lock, Message::Tap(Tap::Key(Half::Left, 0)), &ctx);
+    assert_eq!(lock.shown(&ctx).typed, "*");
+    assert_eq!(lock.shown(&ctx).hint, "tap the password to type");
+    finger(&mut lock, Message::Tap(Tap::Enter), &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 1);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn a_pad_types_the_password_only_while_locked() {
+    use gamepad::Button as B;
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("d");
+    for b in [B::A, B::A, B::LB, B::Menu] {
+        pad(&mut lock, b, &ctx);
+    }
+    assert!(lock.auth.typed.is_empty() && !lock.entry.keyboard().is_open());
+    let _ = lock.activate(&ctx);
+    for b in [B::A, B::A, B::LB] {
+        pad(&mut lock, b, &ctx);
+    }
+    assert_eq!(lock.auth.typed.as_str(), "d");
+    pad(&mut lock, B::Menu, &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 1);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn caps_lock_shows_over_a_password_typed_on_keys() {
+    let mut ctx = ctx();
+    let (mut lock, _) = lock_with("caps");
+    let _ = lock.activate(&ctx);
+    assert!(!lock.shown(&ctx).caps_lock);
+    ctx.compositor.caps_lock = true;
+    assert!(lock.shown(&ctx).caps_lock);
+    finger(&mut lock, Message::Field, &ctx);
+    assert!(
+        !lock.shown(&ctx).caps_lock,
+        "the keys on the screen say what they type"
+    );
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn the_lock_shows_the_name_from_the_settings() {
+    let mut ctx = ctx();
+    let (lock, _) = lock_with("name");
+    assert_eq!(lock.shown(&ctx).who, lock.user);
+    let mut config = Config::default();
+    config.profile.display_name = "Cakes".into();
+    ctx.config = Arc::new(config);
+    assert_eq!(lock.shown(&ctx).who, "Cakes");
+}
+
+#[test]
+fn esc_leaves_a_question_and_the_password_starts_over() {
+    let ctx = ctx();
+    let (mut lock, fake) = lock_with("esc-question");
+    let _ = lock.activate(&ctx);
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    let serial = lock.auth.serial();
+    for text in ["Password: ", "New password: "] {
+        let ask = Event::Prompt {
+            text: text.into(),
+            secret: true,
+        };
+        let _ = lock.update(Message::Auth(serial, ask), &ctx);
+    }
+    assert_eq!(lock.shown(&ctx).prompt, "new password");
+    tap(&mut lock, Key::Named(Named::Escape), None, &ctx);
+    let shown = lock.shown(&ctx);
+    assert_eq!((shown.prompt.as_str(), shown.asks), ("password", false));
+    assert!(lock.answers.is_none(), "the helper is gone with its answers");
+    let _ = lock.update(Message::Auth(serial, Event::Done(Outcome::Success)), &ctx);
+    assert!(lock.want, "still locked");
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    assert_eq!(*fake.started.lock().unwrap(), 2);
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+#[test]
+fn what_steam_makes_of_a_pad_press_is_not_a_key_or_a_click() {
+    use gamepad::Button as B;
+    let (mut lock, fake, sent) = ringing_lock("steam", 1);
+    let ctx = ctx();
+    pad(&mut lock, B::Menu, &ctx);
+    pad(&mut lock, B::A, &ctx);
+    // the same presses again, as Steam's desktop layout types and clicks them
+    tap(&mut lock, Key::Named(Named::Enter), None, &ctx);
+    tap(&mut lock, Key::Named(Named::Escape), None, &ctx);
+    let _ = lock.update(Message::Arm(Target::Reboot), &ctx);
+    let _ = lock.update(Message::SnoozeAlarm, &ctx);
+    assert_eq!((lock.entry.way, lock.auth.target), (Way::Pad, Target::Unlock));
+    assert!(lock.entry.keyboard().is_open());
+    assert_eq!(*fake.started.lock().unwrap(), 0);
+    assert_eq!(snoozed(&sent), Vec::<u64>::new());
+    // Backspace repeats while it is held: the echo of a long press is still one
+    let back = Key::Named(Named::Backspace);
+    pad(&mut lock, B::LB, &ctx);
+    let _ = lock.update(press(back.clone(), None), &ctx);
+    lock.entry.pad_was(entry::ECHO);
+    let _ = lock.update(press(back.clone(), None), &ctx);
+    assert_eq!((lock.entry.way, lock.auth.typed.as_str()), (Way::Pad, "d"));
+    let _ = lock.update(Message::KeyUp(view::physical(&back)), &ctx);
+    // where a stick is Steam's arrow keys, aiming it is no hand on the keyboard either
+    tap(&mut lock, Key::Named(Named::ArrowLeft), None, &ctx);
+    assert_eq!(
+        (lock.entry.way, lock.entry.keyboard().is_open()),
+        (Way::Pad, true)
+    );
+    // and a hand on the keyboard is one again
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    assert_eq!((lock.entry.way, lock.auth.typed.as_str()), (Way::Keys, "da"));
+    pad(&mut lock, B::A, &ctx);
+    finger(&mut lock, Message::SnoozeAlarm, &ctx);
+    assert_eq!(snoozed(&sent), [1], "a finger is a hand at any time");
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+/// The kit's buttons answer a finger when it is lifted, so the screen hears that it has gone after
+/// them: a finger that wakes the screens, or lands while a pad is used, is known to the end.
+#[test]
+fn a_finger_is_down_until_what_it_was_on_has_answered() {
+    use haiiro_iced::iced;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{Layout, Shell, clipboard, layout, widget::Tree};
+    use iced::widget::{Space, mouse_area};
+    use iced::{Element, Event, Point, Rectangle, Size, mouse::Cursor, touch};
+    let new = <iced::Renderer as Headless>::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let size = Size::new(40., 40.);
+    let button: Element<'_, Message> = mouse_area(Space::new().width(40.).height(40.))
+        .on_release(Message::Suspend)
+        .into();
+    let mut root: Element<'_, Message> = view::KeyTrap::new(button).into();
+    let mut tree = Tree::new(&root);
+    let node = root
+        .as_widget_mut()
+        .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    let (id, position) = (touch::Finger(0), Point::new(20., 20.));
+    let mut said = Vec::new();
+    for event in [
+        touch::Event::FingerPressed { id, position },
+        touch::Event::FingerLifted { id, position },
+    ] {
+        root.as_widget_mut().update(
+            &mut tree,
+            &Event::Touch(event),
+            Layout::new(&node),
+            Cursor::Available(position),
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut said),
+            &Rectangle::with_size(size),
+        );
+    }
+    assert!(
+        matches!(
+            said[..],
+            [Message::Touch(true), Message::Suspend, Message::Touch(false)]
+        ),
+        "{said:?}"
+    );
+}
+
+/// A shell that stalls for longer than the timer (waking the screens) finds that it ran out before
+/// the keys that waited, though nobody stopped typing.
+#[test]
+fn a_stall_does_not_clear_what_is_typed() {
+    let ctx = ctx();
+    let (mut lock, _) = lock_with("ab");
+    let _ = lock.activate(&ctx);
+    let ran_out = |lock: &mut Lock| {
+        let _ = lock.update(Message::Expire(lock.clear.generation()), &ctx);
+    };
+    tap(&mut lock, Key::Character("a".into()), Some("a"), &ctx);
+    ran_out(&mut lock);
+    tap(&mut lock, Key::Character("b".into()), Some("b"), &ctx);
+    assert_eq!(lock.auth.typed.as_str(), "ab");
+    ran_out(&mut lock);
+    assert_eq!(lock.auth.typed.as_str(), "ab", "one more look for keys");
+    ran_out(&mut lock);
+    assert!(lock.auth.typed.is_empty());
+    let _ = std::fs::remove_file(&lock.flag);
+}
+
+/// What a finger sets off anywhere on the screen, each once.
+fn under_a_finger(shown: view::Shown) -> Vec<String> {
+    use haiiro_iced::iced;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{Layout, Shell, clipboard, layout, widget::Tree};
+    use iced::{Event, Point, Rectangle, Size, mouse::Cursor, touch};
+    let size = Size::new(1280., 720.);
+    let new = <iced::Renderer as Headless>::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let mut root = view::view(shown, &entry::Entry::default());
+    let mut tree = Tree::new(&root);
+    let node = root
+        .as_widget_mut()
+        .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    let mut out = Vec::new();
+    for (x, y) in (0..720)
+        .step_by(10)
+        .flat_map(|y| (0..1280).step_by(10).map(move |x| (x, y)))
+    {
+        let position = Point::new(x as f32, y as f32);
+        let id = touch::Finger(0);
+        for event in [
+            touch::Event::FingerPressed { id, position },
+            touch::Event::FingerLifted { id, position },
+        ] {
+            let mut said = Vec::new();
+            root.as_widget_mut().update(
+                &mut tree,
+                &Event::Touch(event),
+                Layout::new(&node),
+                Cursor::Available(position),
+                &renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut said),
+                &Rectangle::with_size(size),
+            );
+            out.extend(
+                said.iter()
+                    .filter(|m| !matches!(m, Message::Touch(_)))
+                    .map(|m| format!("{m:?}")),
+            );
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[test]
+fn a_finger_reaches_the_alarm_and_the_music() {
+    let (lock, _, _) = ringing_lock("finger", 1);
+    let mut shown = lock.shown(&ctx());
+    shown.reduced_motion = true;
+    let media = |can_next| view::Media {
+        words: "♪ song".into(),
+        playing: true,
+        can_previous: true,
+        can_toggle: true,
+        can_next,
+    };
+    shown.media = Some(media(true));
+    let all = under_a_finger(shown.clone());
+    for m in [
+        "SnoozeAlarm",
+        "Media(Previous(None))",
+        "Media(PlayPause(None))",
+        "Media(Next(None))",
+        "Arm(Reboot)",
+    ] {
+        assert!(all.iter().any(|a| a == m), "{m} in {all:?}");
+    }
+    shown.media = Some(media(false));
+    let all = under_a_finger(shown);
+    assert!(!all.iter().any(|a| a == "Media(Next(None))"), "{all:?}");
 }

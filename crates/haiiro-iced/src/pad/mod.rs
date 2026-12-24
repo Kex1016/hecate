@@ -58,6 +58,7 @@ mod item;
 pub mod keyboard;
 mod nav;
 pub mod route;
+mod tap;
 
 pub use glyph::{
     Glyph, Icon, RING, RingInk, Scale, glyph, glyph_ink, hold_ring, hold_ring_at, icon, icon_ink,

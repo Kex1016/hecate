@@ -7,7 +7,8 @@
 //!
 //! - Up (greeter to supervisor): [`Up`]. `start` opens a conversation for a user, `answer`
 //!   answers its last prompt, `cancel` ends it, `launch` starts the session once it succeeded,
-//!   and `select` asks for another user's keyboard and monitor layout.
+//!   `select` asks for another user's keyboard and monitor layout, and `access` carries what
+//!   the accessibility list was set to.
 //! - Down (supervisor to greeter): [`Down`]. Who and what can log in, then each
 //!   conversation's prompts, info and error lines and its outcome, tagged with its id.
 //!
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use super::super::secret::Secret;
+use super::access::Access;
 
 /// The fd of the greeter's end of the socket pair.
 pub const FD_ENV: &str = "HECATE_GREETD_FD";
@@ -47,6 +49,8 @@ pub enum Up {
     Cancel { id: u64 },
     /// greetd's `start_session` with this session's command, after a success.
     Launch { id: u64, session: String },
+    /// The accessibility list was changed: carry it out and keep it.
+    Access(Access),
 }
 
 impl std::fmt::Debug for Up {
@@ -57,6 +61,7 @@ impl std::fmt::Debug for Up {
             // What is typed never shows.
             Up::Answer { id, .. } => write!(f, "Answer({id}, ..)"),
             Up::Cancel { id } => write!(f, "Cancel({id})"),
+            Up::Access(a) => write!(f, "{a:?}"),
             Up::Launch { id, session } => write!(f, "Launch({id}, {session})"),
         }
     }
@@ -68,6 +73,8 @@ impl std::fmt::Debug for Up {
 pub enum Down {
     /// Who and what can log in; sent first.
     Choices(Choices),
+    /// What the accessibility list is now (another user brings their own settings).
+    Access(Access),
     Prompt {
         id: u64,
         text: String,
@@ -102,6 +109,9 @@ pub enum Down {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Choices {
     pub users: Vec<UserChoice>,
+    /// Off: `users` is empty, and every login starts at a typed name.
+    #[serde(default = "yes")]
+    pub list_users: bool,
     pub sessions: Vec<SessionChoice>,
     /// Who the screen opens on.
     #[serde(default)]
@@ -112,6 +122,12 @@ pub struct Choices {
     /// What each user logged into last.
     #[serde(default)]
     pub last_sessions: BTreeMap<String, String>,
+    #[serde(default)]
+    pub access: Access,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -119,6 +135,9 @@ pub struct UserChoice {
     pub name: String,
     #[serde(default)]
     pub display_name: String,
+    /// The directory their picture is in, as `.face`.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

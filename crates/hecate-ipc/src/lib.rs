@@ -1079,6 +1079,11 @@ pub enum Event {
     LockChanged {
         locked: bool,
     },
+    /// Caps Lock went on or off. Part of the full state a stream starts with. Only the state:
+    /// no key is reported.
+    CapsLockChanged {
+        on: bool,
+    },
     /// The screen zoom or the modifiers sticky keys hold down changed. Part of the full state a
     /// stream starts with. While what is typed is private (the lock, a password prompt) no
     /// modifier is named.
