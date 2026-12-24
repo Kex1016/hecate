@@ -334,6 +334,10 @@ While what is typed is private (the lock, a password prompt), both lists are emp
 `slow_key_ms` is how long a key is held before it counts, 0 without slow keys: a dialog that ignores
 keys for a moment after it opened waits that much longer.
 
+`CapsLockChanged` says whether Caps Lock is on: `{"CapsLockChanged": {"on": true}}`. A stream starts
+with it, and it is told while the session is locked too: the lock and login screens warn with it.
+Only the state is sent, never the key.
+
 `ChordChanged` says a `chord` request started or stopped reading the keyboard,
 and for whom: `{"ChordChanged": {"waiting": true, "pid": 4242}}`. It is part of
 the full state.

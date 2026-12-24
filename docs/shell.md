@@ -119,8 +119,9 @@ Switch name in brackets where it differs from the panel's module.
 
 - **probe**: a label per output, to check the core.
 - **bar** (`bar`): the 40px bar on every output. Workspaces, the focused window, clock and date,
-  now playing, the modifiers sticky keys hold down, tray, the updates count, what senses you (see below), keyboard layout, Claude,
-  volume, AirPods, network, battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
+  now playing, the modifiers sticky keys hold down, tray, the updates count, what senses you (see
+  below), keyboard layout, Claude, volume, AirPods, network, battery, unread. Resting on a segment
+  opens its window as an xdg_popup. The updates count
   shows while updates wait (`updates.enableCheck`), Claude while `claude.enable` and
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
   - **The window list** (`panels/windows/`, off by default: `windowList.enable`, Settings › bar) takes
@@ -260,7 +261,8 @@ Switch name in brackets where it differs from the panel's module.
   reads (`illogical-impulse/config.json`, `~/.face`, hecate's `config.toml` and `shell.toml`),
   so the login screen shows this user's monitor layout, keyboard, input, cursor and avatar.
   The shell writes nothing itself: `hecate-greetd` reads the shell's `greeter.share`,
-  `greeter.displays` and `greeter.input` and decides what to copy. Without `hecate-greetd` on
+  `greeter.displays`, `greeter.input`, `greeter.screenOff` and `greeter.listUsers` and decides
+  what to copy. Without `hecate-greetd` on
   PATH it does nothing (`$HECATE_GREETD_BIN` overrides the command).
 
 ## Services
@@ -422,6 +424,20 @@ KDE has no like of.
 - **Fingerprint**: a second PAM conversation through fprintd, five tries.
 - **Keys**: `view::KeyTrap` takes every key on a lock surface, so the field needs no focus.
   While the session is locked, only the lock panel hears the keyboard.
+- **Who**: the picture from `~/.face` and the name from `profile.displayName`.
+- **Caps lock**: hecate says when it is on (`CapsLockChanged`), and a line under the password
+  warns.
+- **Touch**: a finger on the password opens the two-stick keyboard (the kit's
+  `pad::keyboard::touch_view`). A mouse click there does nothing.
+- **Pad** (`entry.rs`): the first press shows the pad's layout, the D-pad walks the screen, A on
+  the password opens the keyboard and Menu submits. The presses come from
+  `gamepad::lock_events`, a stream only `panels/lock` may listen to and that carries nothing
+  while anything but the lock blocks the pad. No other panel, the shell menu or Steam hears it.
+- **Questions**: whatever else PAM asks replaces the password line (`words.rs`). Esc ends the
+  conversation. The lock runs as the user and never asks for a new password when the old one
+  has expired; the login screen does.
+- **Layout** (`arrange.rs`): the parts are measured, and on a small screen or with larger text
+  the clock shrinks, then goes, before anything covers the login window.
 - **Sleep**: a delay inhibitor locks before suspend, and logind's `Lock` signal locks.
   `Unlock` is ignored on purpose. The inhibitor is let go only while a sleep waits on it.
   The shell's own ways to sleep go through `sleep::suspend`, which locks and waits for hecate
@@ -481,6 +497,14 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
   (`HECATE_GREETD_FD=3`). `link.rs` has the messages.
 - The screen is the lock screen's view with the greeter's parts: users and sessions as chips
   (Tab and Ctrl+S cycle them), no media and no notifications. Power buttons need no password.
+- "other…", the last chip, takes a typed name. With `greeter.listUsers` off, every login starts
+  there. The screen never says whether a typed name exists.
+- An expired password is changed here, when greetd can (hecate-greetd's module patches 0.10.3):
+  the screen asks for the new one twice. Esc, or two that differ, opens no session.
+- The accessibility list (`access.rs`), bottom left, by Tab, click or tap. The supervisor
+  carries it out and keeps it.
+- The screens turn off after `greeter.screenOff` seconds (default 300, 0 never). The key, touch
+  or press that wakes them does nothing else, and a typed name is gone.
 - Enter opens a conversation for the selected user. Greetd's prompts and errors come back
   through the supervisor. A wrong password is shown as a failure.
 - Surfaces are the session lock, so the blobs show behind the screen. If hecate refuses the

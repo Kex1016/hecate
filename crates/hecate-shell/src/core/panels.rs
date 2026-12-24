@@ -75,7 +75,10 @@ pub const PANELS: &[PanelName] = &[
     ),
     p("keys", "the keybind cheat sheet (Mod+F1)"),
     p("privacy", "who uses the microphone and the camera, a service"),
-    p("schedule", "reminders and alarms, a service (not built yet)"),
+    p(
+        "schedule",
+        "calendar reminders and alarms: the scheduler and the ringing window",
+    ),
     p("health", "disk, drive, crash and sign-in notices, a service"),
     p("sunset", "night light by sunset, a service"),
 ];
