@@ -13,6 +13,12 @@ packages.<system>.hecate-shell-native   the native shell binary on its own
 packages.<system>.hecate-ocr     the screen translator's OCR (`hecate-ocr`, PaddleOCR on ONNX Runtime)
 packages.<system>.hecate-ocr-models   the PaddleOCR models it reads with (fixed-output fetches)
 packages.<system>.hecate-memento   Memento, the screen recorder the shell runs (GStreamer, VA-API or x264)
+packages.<system>.hecate-lens    Lens, the capture library and CLI
+packages.<system>.hecate-crossroads   Crossroads, the portal service
+packages.<system>.hecate-satchel, hecate-scribe, hecate-scry, hecate-wisp   the apps: Satchel (files), Scribe (editor), Scry (viewer), Wisp (processes)
+packages.<system>.hecate-wisp-helper   Wisp's helper
+packages.<system>.hecate-lectern, hecate-lectern-helper   Lectern, the PDF viewer, and its helper
+packages.<system>.hecate-seance   Seance, the terminal (`hecate-seance`), on libghostty-vt
 packages.<system>.hecate-deps, hecate-shell-deps, hecate-ocr-deps, hecate-workspace-deps
                                  crane's dependency builds: compositor, native shell, OCR, whole workspace
 overlays.default                 pkgs.hecate, pkgs.hecate-shell
@@ -21,7 +27,8 @@ homeManagerModules.default       wayland.windowManager.hecate
 devShells.<system>.default       rust toolchain, rust-analyzer, deps, wayland-info, foot, xwayland-satellite
 checks.<system>.*                hecate, hecate-shell, hecate-shell-native, hecate-ocr, clippy, fmt, test, shell-claude-bridge,
                                  hm (Home Manager build with the shell, config validated), keybind-docs, vm,
-                                 vm-native-shell
+                                 vm-native-shell, vm-gamepad, vm-steam, vm-session, vm-decky, vm-passwd,
+                                 vm-scribe-helper, vm-wisp-helper, vm-portal-services, vm-desktop-gaps
 formatter.<system>               nixfmt
 ```
 
@@ -117,6 +124,12 @@ v1 uses the freeform TOML type plus build-time validation (cheap, always in
 sync with the compositor). After v1, generate fully typed Nix options with
 descriptions from the JSON Schema, like niri-flake's typed `settings`,
 so `nixos-option` and editor completion work in Nix too.
+
+### Seance
+
+`nix/seance-module.nix` is the Home Manager module `programs.hecate.seance`: it installs Seance and writes
+`~/.config/hecate-seance/defaults.toml` from `programs.hecate.seance.settings`. The file the shell's
+Settings › terminal writes wins over it. The keys are in [config.md](config.md#seances-own-settings).
 
 ## Haiiro fonts and hecate-mcp
 
