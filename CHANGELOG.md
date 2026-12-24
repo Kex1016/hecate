@@ -6,6 +6,9 @@
   turns that off. Window rules win over it.
 - Apps that support xdg-session-management get their windows back where they were, after a crash
   also on their workspace.
+- Settings › startup apps can open the last session's apps again at login. Off by default
+  (`startupApps.reopen`).
+- The session menu shows your picture and name.
 - Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
   each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
   location and the rest), with forget, which takes it out of the portal's permission store so the

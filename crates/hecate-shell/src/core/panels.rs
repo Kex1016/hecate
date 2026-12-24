@@ -104,6 +104,10 @@ pub const OTHER: &[PanelName] = &[
         "the `airpods`, `icloudDrive` and `cider` IPC targets, a service",
     ),
     p(
+        "reopen",
+        "opens the apps of the last session again, at start, a service",
+    ),
+    p(
         "greeterSync",
         "runs `hecate-greetd sync` at start and when what it reads changes, a service",
     ),
