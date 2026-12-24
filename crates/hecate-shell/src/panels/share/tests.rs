@@ -44,6 +44,7 @@ fn share(multiple: bool) -> Share {
     let mut s = Share::default();
     s.begin(ask(multiple), &ctx());
     s.arm.backdate();
+    s.seen = true;
     s.screens = vec![screen("DP-1"), screen("DP-2"), screen("HDMI-A-1")];
     s.windows = (1..=7).map(win).collect();
     s.category = Category::Screens;
@@ -118,6 +119,7 @@ fn no_share_in_the_first_moments_nor_from_a_held_key() {
     let _ = s.update(Message::Share("o:DP-1".into()), &ctx());
     assert!(s.open(), "Enter and the button do nothing at once");
     s.arm.backdate();
+    s.seen = true;
     let _ = s.update(press(true), &ctx());
     assert!(
         s.open(),
@@ -183,6 +185,7 @@ fn escape_cancels_and_asks_again_first() {
     let _ = s.update(Message::Key(Key::Character("j".into())), &ctx());
     assert!(s.again, "the picker waits for enter");
     s.arm.backdate();
+    s.seen = true;
     let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
     assert!(!s.again && s.open());
 }
@@ -230,6 +233,7 @@ fn a_changed_window_is_selected_not_shared() {
     let _ = s.update(press(false), &ctx());
     assert!(s.open(), "a second Enter at once");
     s.arm.backdate();
+    s.seen = true;
     let _ = s.update(press(true), &ctx());
     assert!(s.open(), "the same Enter, held");
     // The toolkit's own repeats say they aren't.
@@ -253,4 +257,20 @@ fn a_source_is_preselected_once() {
     let mut s = share(false);
     s.preselect(&ask);
     assert_eq!(s.chosen, ["w:5"]);
+}
+
+/// The pointer and remember switches can be under the screen's edge: nothing shares until the
+/// end of the dialog has been shown.
+#[test]
+fn nothing_shares_before_the_end_was_shown() {
+    let mut s = share(false);
+    s.seen = false;
+    let id = s.ask.as_ref().unwrap().id.clone();
+    let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
+    let _ = s.update(Message::Share("o:DP-1".into()), &ctx());
+    assert!(s.open(), "shared unseen");
+    let _ = s.update(Message::Seen(true), &ctx());
+    let _ = s.update(Message::Key(Key::Named(Named::Enter)), &ctx());
+    assert!(!s.open());
+    assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 0);
 }

@@ -3,6 +3,7 @@
 
 pub use iced;
 
+pub mod access;
 pub mod blobs;
 pub mod button;
 pub mod chip;
@@ -18,6 +19,7 @@ pub mod free;
 pub mod held;
 pub mod input;
 pub mod list;
+mod live;
 pub mod overlay;
 pub mod pad;
 pub mod pixel;
@@ -46,6 +48,7 @@ pub use frame::{Frame, frame, hint};
 pub use free::{FreeWidget, free_art};
 pub use input::{TextArea, TextInput, area_with_meta, field_with_note};
 pub use list::{ListRow, StageState, hr, list, scroll, stage_list};
+pub use live::{App, app};
 pub use overlay::{
     Toast, Urgency, done_toast, modal, modal_frame, permission_toast, tip, toast_stack, with_tip,
 };
@@ -75,13 +78,4 @@ pub fn theme() -> iced::Theme {
             danger: I::Love.color(),
         },
     )
-}
-
-/// Adds the haiiro fonts, the default face (IBM VGA at 16px) and the theme to an iced
-/// application.
-pub fn app<P: iced::Program + 'static>(mut application: iced::Application<P>) -> iced::Application<P> {
-    for font in fonts::files().fonts {
-        application = application.font(font);
-    }
-    application.default_font(fonts::MONO)
 }

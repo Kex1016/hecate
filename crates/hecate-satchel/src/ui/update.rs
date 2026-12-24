@@ -417,6 +417,13 @@ impl App {
     }
 
     fn on_wl(&mut self, e: WlEvent) -> Task<Message> {
+        self.on_wl_at(e, haiiro_iced::access::scale())
+    }
+
+    /// Drag and drop has its own connection, so its points are the window's: `scale` of them
+    /// make one of iced's (the text size).
+    pub(crate) fn on_wl_at(&mut self, e: WlEvent, scale: f32) -> Task<Message> {
+        let point = |x: f64, y: f64| Point::new(x as f32 / scale, y as f32 / scale);
         match e {
             WlEvent::Ready => {}
             WlEvent::Failed(e) => {
@@ -425,13 +432,13 @@ impl App {
             }
             WlEvent::Enter { x, y, files } => {
                 self.drag_in = Some(DragIn {
-                    at: Point::new(x as f32, y as f32),
+                    at: point(x, y),
                     over: None,
                     files,
                 });
-                self.drag_motion(Point::new(x as f32, y as f32));
+                self.drag_motion(point(x, y));
             }
-            WlEvent::Motion { x, y } => self.drag_motion(Point::new(x as f32, y as f32)),
+            WlEvent::Motion { x, y } => self.drag_motion(point(x, y)),
             WlEvent::Leave => self.drag_in = None,
             WlEvent::Drop {
                 paths,
@@ -441,7 +448,7 @@ impl App {
                 offer,
             } => {
                 self.drag_in = None;
-                let at = Point::new(x as f32, y as f32);
+                let at = point(x, y);
                 let dest = self.drop_target(at).0;
                 let offer = offer.take();
                 if paths.is_empty() {

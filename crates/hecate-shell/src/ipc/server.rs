@@ -65,6 +65,9 @@ pub enum ServerEvent {
     /// Another shell holds the socket, or it can't be bound: the IPC is off.
     Failed(String),
     Request(Incoming),
+    /// The caller of a request that isn't answered yet is gone ([`Responder::is_gone`]). An idle
+    /// shell has no other message to notice it on.
+    HungUp,
 }
 
 /// Bind `path` (taking over a stale socket, never a live one) and serve it.
@@ -162,6 +165,7 @@ async fn connection(stream: UnixStream, mut out: futures::channel::mpsc::Sender<
                             _ => {
                                 closed = true;
                                 hung_up.store(true, std::sync::atomic::Ordering::Relaxed);
+                                let _ = out.send(ServerEvent::HungUp).await;
                             }
                         },
                     }

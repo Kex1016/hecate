@@ -185,7 +185,9 @@ impl App {
         opts.background = cfg.background;
         opts.mpv.hwdec = cfg.hwdec.clone();
         opts.mpv.mpv.extend(cfg.mpv.iter().cloned());
-        let scry = Scry::with_mime_db(opts, db.clone());
+        let mut scry = Scry::with_mime_db(opts, db.clone());
+        // a file named on the command line is opened before the window is there
+        scry.will_attach();
         let bus = Bus::get();
         let thumbs = Thumbs::new(
             2,

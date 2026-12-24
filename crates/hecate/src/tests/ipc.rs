@@ -133,6 +133,33 @@ fn runtime_overrides() {
     assert_eq!(f.hecate().hecate.config.border.width, 2.0);
 }
 
+/// Game Mode is an override: whoever follows a setting hears of it on the event stream, as after a
+/// reload of the file, and needs no poll.
+#[test]
+fn the_event_stream_says_when_an_override_changes_the_config() {
+    let (mut f, _) = setup();
+    let mut events = KeyStream::open_request(&mut f, "override-events", "event_stream");
+    while events.next(&mut f).is_some() {}
+    let reloaded = Some(json!({"ConfigReloaded": {"failed": false}}));
+
+    f.hecate()
+        .set_override("animations.enable", json!(false))
+        .unwrap();
+    assert_eq!(events.next(&mut f), reloaded);
+    // Refused, so nothing changed.
+    assert!(
+        f.hecate()
+            .set_override("animations.enable", json!("maybe"))
+            .is_err()
+    );
+    assert_eq!(events.next(&mut f), None);
+    f.hecate()
+        .unset_override(hecate_ipc::Unset::Path("animations.enable".into()))
+        .unwrap();
+    assert_eq!(events.next(&mut f), reloaded);
+    assert_eq!(events.next(&mut f), None);
+}
+
 #[test]
 fn binds_and_layers() {
     let (mut f, _) = setup();

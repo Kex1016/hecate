@@ -322,6 +322,11 @@ to sleep on. It is part of the full state a stream starts with. A lock whose cli
 locked, and so `locked` stays true until a new locker unlocks it. Shells hide
 what must not show through the lock screen on it.
 
+`ConfigReloaded` says the settings in force may have changed: the config file was
+read again (`{"ConfigReloaded": {"failed": false}}`, or `true` when it had errors
+and the old settings stay), or a runtime override was set or taken back. Ask
+`get` again on it instead of asking on a timer.
+
 `AccessibilityChanged` carries the live screen zoom and the modifiers that sticky keys hold down:
 `{"AccessibilityChanged": {"zoomed": true, "zoom_level": 2.0, "modifiers": {"latched": ["ctrl"],
 "locked": ["shift"]}, "slow_key_ms": 0}}`. A latched modifier is down for the next key, a locked one until it is
