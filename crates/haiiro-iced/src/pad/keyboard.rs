@@ -758,6 +758,10 @@ const CENTRE_W: f32 = 180.;
 const NARROW_KEY_W: f32 = 32.;
 /// The lit key grows this much on each side.
 const LIT_GROW: f32 = 3.;
+/// What the lit key's inner line takes of a key's width, both sides together.
+const FRAME: f32 = 4.;
+/// The narrowest key a word of four letters fits, at the small size.
+const WORD_KEY_W: f32 = 4. * 8. + FRAME;
 
 fn half_ink(half: Half) -> Ink {
     match half {
@@ -774,29 +778,32 @@ struct Fit {
     key_w: f32,
     spacing: f32,
     hints: bool,
+    /// The sticks' squares, left out last: only a terminal's words need their room.
+    sides: bool,
 }
 
 impl Fit {
-    fn within(width: f32) -> Self {
+    /// `words`: the keys have words on them, which need more room than letters.
+    fn within(width: f32, words: bool) -> Self {
+        let narrow = if words { WORD_KEY_W } else { NARROW_KEY_W };
         // the ten keys get what the rest leaves
-        let key_w = |spacing: f32, hints: bool| {
-            let middle = if hints {
-                CENTRE_W + 4. * spacing
-            } else {
-                3. * spacing
-            };
-            let rest = 2. * SIDE_W + 2. * (COLS - 1) as f32 * KEY_GAP + middle;
+        let key_w = |spacing: f32, hints: bool, sides: bool| {
+            let middle = if hints { CENTRE_W + 2. * spacing } else { spacing };
+            let sides = if sides { 2. * (SIDE_W + spacing) } else { 0. };
+            let rest = sides + 2. * (COLS - 1) as f32 * KEY_GAP + middle;
             ((width - rest) / (2 * COLS) as f32).floor().clamp(0., KEY_W)
         };
-        let (spacing, hints) = if key_w(36., true) >= KEY_W {
+        let (spacing, hints) = if key_w(36., true, true) >= KEY_W {
             (36., true)
         } else {
-            (12., key_w(12., true) >= NARROW_KEY_W)
+            (12., key_w(12., true, true) >= narrow)
         };
+        let sides = !words || key_w(spacing, hints, true) >= narrow;
         Self {
-            key_w: key_w(spacing, hints),
+            key_w: key_w(spacing, hints, sides),
             spacing,
             hints,
+            sides,
         }
     }
 }
@@ -804,7 +811,7 @@ impl Fit {
 /// The size of a key's label: a word on a narrow key is smaller, so it stays on one line. The mono
 /// font's letters are half as wide as they are tall.
 fn label_size(label: &str, width: f32) -> f32 {
-    if label.chars().count() as f32 * 12. <= width {
+    if label.chars().count() as f32 * 12. <= width - FRAME {
         24.
     } else {
         16.
@@ -813,7 +820,8 @@ fn label_size(label: &str, width: f32) -> f32 {
 
 /// Whether the lit key's label is bold: the bold font is twice as wide, so a word keeps the normal one.
 fn lit_bold(label: &str, width: f32) -> bool {
-    label.chars().count() as f32 * label_size(label, width) <= width
+    let letters = label.chars().count();
+    letters == 1 || letters as f32 * label_size(label, width) <= width - FRAME
 }
 
 fn key<'a, M: 'a>(label: &'static str, width: f32, lit: Option<Half>) -> Element<'a, M> {
@@ -992,19 +1000,15 @@ pub fn view<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
     }
     let kb = kb.clone();
     let strip = responsive(move |size| {
-        let fit = Fit::within(size.width);
-        let mut strip = row![
-            side(&kb, Half::Left, kind),
-            half(&kb.model, Half::Left, fit.key_w)
-        ]
-        .spacing(fit.spacing)
-        .align_y(Alignment::Center);
-        if fit.hints {
-            strip = strip.push(centre(&kb, kind));
-        }
-        let strip = strip
+        let fit = Fit::within(size.width, kb.terminal);
+        let strip = row![]
+            .push(fit.sides.then(|| side(&kb, Half::Left, kind)))
+            .push(half(&kb.model, Half::Left, fit.key_w))
+            .push(fit.hints.then(|| centre(&kb, kind)))
             .push(half(&kb.model, Half::Right, fit.key_w))
-            .push(side(&kb, Half::Right, kind));
+            .push(fit.sides.then(|| side(&kb, Half::Right, kind)))
+            .spacing(fit.spacing)
+            .align_y(Alignment::Center);
         container(strip).center(Length::Fill).into()
     });
     deco(container(strip).padding(PAD))
@@ -1172,12 +1176,15 @@ mod tests {
             key_w: KEY_W,
             spacing: 36.,
             hints: true,
+            sides: true,
         };
-        assert_eq!(Fit::within(1888.), full);
-        assert_eq!(Fit::within(1204.), full);
+        for words in [false, true] {
+            assert_eq!(Fit::within(1888., words), full);
+            assert_eq!(Fit::within(1204., words), full);
+        }
         // larger text on 1920 wide, then on 1280 wide
         for (width, hints) in [(928., true), (608., false)] {
-            let fit = Fit::within(width);
+            let fit = Fit::within(width, false);
             assert_eq!(fit.hints, hints, "{width}");
             let parts = if fit.hints { 5. } else { 4. };
             let used = 2. * SIDE_W
@@ -1511,22 +1518,34 @@ mod tests {
         assert_eq!(k.model().layer(), Layer::Control);
     }
 
+    /// Every width a terminal's strip has: the lit key's label stays inside its frame, and the
+    /// strip inside the window.
     #[test]
-    fn long_labels_fit_the_narrowest_keys() {
-        for width in [KEY_W, 48., 40., NARROW_KEY_W] {
+    fn a_terminals_words_stay_in_their_frames() {
+        for width in 440..1300 {
+            let width = width as f32;
+            let fit = Fit::within(width, true);
             for label in LAYOUT.iter().flatten().flatten() {
-                let long = label.chars().count() as f32 * label_size(label, width) / 2.;
-                assert!(long <= width, "{label} at {width}");
+                let letter = label_size(label, fit.key_w) / if lit_bold(label, fit.key_w) { 1. } else { 2. };
+                let long = label.chars().count() as f32 * letter;
+                assert!(long <= fit.key_w - FRAME, "{label} at {width}: {fit:?}");
             }
+            let used = 2. * (5. * fit.key_w + 4. * KEY_GAP)
+                + fit.spacing
+                + if fit.hints { CENTRE_W + fit.spacing } else { 0. }
+                + if fit.sides {
+                    2. * (SIDE_W + fit.spacing)
+                } else {
+                    0.
+                };
+            assert!(used <= width, "{width}: {fit:?} {used}");
         }
-        // the lit one is bold, and a word can't be
-        assert!(lit_bold("^C", KEY_W) && lit_bold("↑", NARROW_KEY_W));
-        for word in ["esc", "home"] {
-            assert!(!lit_bold(word, KEY_W), "{word}");
-        }
-        assert!(!lit_bold("^C", NARROW_KEY_W));
+        // the sticks' squares go last, and a text field's keyboard keeps them
+        assert!(Fit::within(640., true).sides && !Fit::within(600., true).sides);
+        assert!(Fit::within(560., false).sides);
+        // as large as it can be
         assert_eq!(label_size("home", KEY_W), 24.);
-        assert_eq!(label_size("a", NARROW_KEY_W), 24.);
+        assert!(lit_bold("^C", KEY_W) && !lit_bold("home", KEY_W));
     }
 
     // apply
