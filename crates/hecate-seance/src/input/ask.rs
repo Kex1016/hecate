@@ -92,6 +92,9 @@ impl Hand {
 
     /// The question is on the screen for the first time, or what it is about has only now been seen.
     pub(super) fn shown(&mut self, id: u64, part: Part) -> Task<Message> {
+        if self.hidden {
+            return Task::none();
+        }
         if self.mode == Mode::Links && self.links.as_ref().is_some_and(|l| l.id == id) {
             if self.links.as_ref().and_then(Links_::part) == Some(part) {
                 self.arm.drawn();
@@ -288,6 +291,18 @@ impl Hand {
         match self.asks.front() {
             Some(ask) => ask.preview.read,
             None => self.mode == Mode::Links && self.picked().is_some_and(|l| l.tricks && l.target.opens()),
+        }
+    }
+
+    /// What a yes would be for now, a question or a link that needs one. What is held for one isn't for another.
+    pub fn holds_for(&self) -> Option<(u64, (usize, usize))> {
+        match self.asks.front() {
+            Some(ask) => Some((ask.id, (0, 0))),
+            None => self
+                .links
+                .as_ref()
+                .filter(|_| self.holds())
+                .and_then(|l| Some((l.id, l.part()?))),
         }
     }
 
