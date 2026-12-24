@@ -4,7 +4,7 @@
 //! points **absolutely** at a key of its half ([`index_for_stick`]): no cursor walks across the
 //! keys. At rest a stick sits on the home row's middle key, `d` on the left and `k` on the right.
 //!
-//! - [`Model`] is CakeTV's `SplitKeyboardModel`, ported: the three layers, the stick → key map,
+//! - [`Model`] is CakeTV's `SplitKeyboardModel`, ported: the layers, the stick → key map,
 //!   one-shot capitals. Pure, no pad and no iced.
 //! - [`Keyboard`] is what a panel keeps: the model, whether it is open, and the [`Map`] from pad
 //!   buttons to what they do. Raw pad [`Input`] in, [`Key`]s out.
@@ -19,6 +19,10 @@
 //! (triggers on the press edge, so a held trigger types once), B backspace, X space, Y cycles
 //! `abc → ABC → #+=`, Menu is Enter (submit and close), View closes without submitting, the D-pad
 //! moves the caret. No key repeat, no prediction.
+//!
+//! **In a terminal** ([`Keyboard::for_terminal`]) there is no field: the keys go to the program. A
+//! fourth layer, `ctl`, has esc, tab, ctrl and a letter, and the arrows; Menu sends Enter and leaves
+//! the keyboard open.
 //!
 //! **When it opens.** In pad mode, when one of the panel's text fields takes the focus (A on its
 //! row, or a prompt that opens with its field focused): call [`Keyboard::open`]. Close it when the
@@ -70,9 +74,9 @@ pub const TRIGGER_ON: f32 = 0.55;
 /// ...and can type again once it has come back under this.
 pub const TRIGGER_OFF: f32 = 0.3;
 
-/// The three layers, 4 rows × 10 columns each (left half = columns 0-4). The digits are the
-/// bottom row of every layer. As CakeTV has them.
-const LAYOUT: [[[&str; COLS * 2]; ROWS]; 3] = [
+/// The layers, 4 rows × 10 columns each (left half = columns 0-4). The digits are the bottom row
+/// of every layer. The first three are CakeTV's, the last is the SeancePadKeys board's.
+const LAYOUT: [[[&str; COLS * 2]; ROWS]; 4] = [
     [
         ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
         ["a", "s", "d", "f", "g", "h", "j", "k", "l", "'"],
@@ -91,9 +95,16 @@ const LAYOUT: [[[&str; COLS * 2]; ROWS]; 3] = [
         ["[", "]", "{", "}", "~", "<", ">", "|", "€", "£"],
         ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
     ],
+    [
+        ["esc", "tab", "^C", "^D", "^Z", "home", "↑", "end", "pgup", "del"],
+        ["^R", "^L", "^A", "^E", "^W", "←", "↓", "→", "pgdn", "ins"],
+        ["|", "~", "/", "-", ".", ">", "&", ";", "$", "*"],
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+    ],
 ];
 
-/// A layer of keys. [`Model::cycle_layer`] goes `abc → ABC → #+= → abc`.
+/// A layer of keys. [`Model::cycle_layer`] goes `abc → ABC → #+= → abc`, with `ctl` after `#+=` in a
+/// terminal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Layer {
     /// `abc`.
@@ -103,11 +114,15 @@ pub enum Layer {
     Upper,
     /// `#+=`.
     Symbols,
+    /// `ctl`: what a terminal needs and a text field doesn't ([`Keyboard::for_terminal`]).
+    Control,
 }
 
 impl Layer {
-    /// Every layer, in cycle order.
+    /// A text field's layers, in cycle order.
     pub const ALL: [Layer; 3] = [Layer::Lower, Layer::Upper, Layer::Symbols];
+    /// A terminal's layers, in cycle order.
+    pub const TERMINAL: [Layer; 4] = [Layer::Lower, Layer::Upper, Layer::Symbols, Layer::Control];
 
     /// The layer's name on the keyboard.
     pub fn name(self) -> &'static str {
@@ -115,14 +130,7 @@ impl Layer {
             Layer::Lower => "abc",
             Layer::Upper => "ABC",
             Layer::Symbols => "#+=",
-        }
-    }
-
-    fn next(self) -> Layer {
-        match self {
-            Layer::Lower => Layer::Upper,
-            Layer::Upper => Layer::Symbols,
-            Layer::Symbols => Layer::Lower,
+            Layer::Control => "ctl",
         }
     }
 
@@ -149,8 +157,51 @@ pub enum Key {
     Enter,
     /// Close the keyboard without submitting.
     Close,
-    /// Move the caret (left/right one character; up/down to the start/end of a one-line field).
+    /// Move the caret (left/right one character; up/down to the start/end of a one-line field). In
+    /// a terminal, the arrow keys.
     Caret(Dir),
+    /// Ctrl and this letter, lowercase. Only in a terminal.
+    Control(char),
+    /// A key that has a name and no character. Only in a terminal.
+    Named(Named),
+}
+
+/// The keys of [`Key::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Named {
+    Escape,
+    Tab,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+}
+
+/// What the key with this label types on `layer`.
+fn key_for(layer: Layer, label: &str) -> Key {
+    if layer == Layer::Control {
+        match label {
+            "esc" => return Key::Named(Named::Escape),
+            "tab" => return Key::Named(Named::Tab),
+            "home" => return Key::Named(Named::Home),
+            "end" => return Key::Named(Named::End),
+            "pgup" => return Key::Named(Named::PageUp),
+            "pgdn" => return Key::Named(Named::PageDown),
+            "ins" => return Key::Named(Named::Insert),
+            "del" => return Key::Named(Named::Delete),
+            "↑" => return Key::Caret(Dir::Up),
+            "↓" => return Key::Caret(Dir::Down),
+            "←" => return Key::Caret(Dir::Left),
+            "→" => return Key::Caret(Dir::Right),
+            _ => {}
+        }
+        if let Some(letter) = label.strip_prefix('^').and_then(|l| l.chars().next()) {
+            return Key::Control(letter.to_ascii_lowercase());
+        }
+    }
+    Key::Text(label.to_string())
 }
 
 /// The key a stick points at, as `row * COLS + col` of its half. Per axis the key is
@@ -182,6 +233,7 @@ pub fn index_for_stick(x: f32, y: f32) -> usize {
 /// CakeTV's keyboard model: the layer, and the key each stick points at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
+    layers: &'static [Layer],
     layer: Layer,
     left: usize,
     right: usize,
@@ -198,10 +250,24 @@ impl Model {
     pub fn new() -> Self {
         let rest = index_for_stick(0., 0.);
         Model {
+            layers: &Layer::ALL,
             layer: Layer::Lower,
             left: rest,
             right: rest,
         }
+    }
+
+    /// The same with the `ctl` layer.
+    pub fn for_terminal() -> Self {
+        Model {
+            layers: &Layer::TERMINAL,
+            ..Model::new()
+        }
+    }
+
+    /// The layers it has, in cycle order.
+    pub fn layers(&self) -> &'static [Layer] {
+        self.layers
     }
 
     /// The layer shown.
@@ -243,16 +309,17 @@ impl Model {
 
     /// Types the key `half`'s stick points at. A capital drops back to `abc` after it.
     pub fn commit(&mut self, half: Half) -> Key {
-        let key = Key::Text(self.key_at(half, self.index(half)).to_string());
+        let key = key_for(self.layer, self.key_at(half, self.index(half)));
         if self.layer == Layer::Upper {
             self.layer = Layer::Lower;
         }
         key
     }
 
-    /// `abc → ABC → #+= → abc`.
+    /// The next of its [`Model::layers`], and from the last to `abc`.
     pub fn cycle_layer(&mut self) {
-        self.layer = self.layer.next();
+        let mut after = self.layers.iter().skip_while(|l| **l != self.layer).skip(1);
+        self.layer = after.next().copied().unwrap_or_default();
     }
 
     /// Back to `abc` (the keyboard closed).
@@ -287,7 +354,7 @@ pub enum Tap {
     Layer(Layer),
     Space,
     Backspace,
-    /// Enter: submit and close.
+    /// Enter: submit and close (a terminal's stays open).
     Enter,
     /// Close without submitting.
     Close,
@@ -355,6 +422,8 @@ impl Map {
 #[derive(Clone, Debug, Default)]
 pub struct Keyboard {
     model: Model,
+    /// It types into a terminal: no field, and Enter doesn't close it.
+    terminal: bool,
     map: Map,
     open: bool,
     sticks: [f32; 4],
@@ -377,6 +446,17 @@ impl Keyboard {
     pub fn with_map(map: Map) -> Self {
         Keyboard {
             map,
+            ..Self::default()
+        }
+    }
+
+    /// A closed keyboard for a terminal, with CakeTV's map ([`Keyboard::set_map`] changes it): it has
+    /// the `ctl` layer, Enter doesn't close it, and there is no field, so its [`Key`]s go to the
+    /// program and not to [`apply`].
+    pub fn for_terminal() -> Self {
+        Keyboard {
+            model: Model::for_terminal(),
+            terminal: true,
             ..Self::default()
         }
     }
@@ -465,10 +545,18 @@ impl Keyboard {
             Input::Pressed(b) => self.press(b, &mut out),
             Input::Released(b) => self.release(b, &mut out),
         }
-        if out.iter().any(|k| matches!(k, Key::Enter | Key::Close)) {
+        if out.iter().any(|k| self.closes(k)) {
             self.close();
         }
         out
+    }
+
+    fn closes(&self, key: &Key) -> bool {
+        match key {
+            Key::Enter => !self.terminal,
+            Key::Close => true,
+            _ => false,
+        }
     }
 
     /// A finger on one part of it. Returns the key it typed, if any (none while closed).
@@ -479,19 +567,24 @@ impl Keyboard {
         match tap {
             Tap::Key(half, index) => {
                 let label = self.model.key_at(half, index);
+                let key = key_for(self.model.layer, label);
                 if self.model.layer == Layer::Upper {
                     self.model.layer = Layer::Lower;
                 }
-                (!label.is_empty()).then(|| Key::Text(label.into()))
+                (!label.is_empty()).then_some(key)
             }
             Tap::Layer(layer) => {
-                self.model.layer = layer;
+                if self.model.layers.contains(&layer) {
+                    self.model.layer = layer;
+                }
                 None
             }
             Tap::Space => Some(Key::Text(" ".into())),
             Tap::Backspace => Some(Key::Backspace),
             Tap::Enter => {
-                self.close();
+                if self.closes(&Key::Enter) {
+                    self.close();
+                }
                 Some(Key::Enter)
             }
             Tap::Close => {
@@ -622,6 +715,8 @@ pub fn apply(key: &Key, value: &mut String, caret: &mut usize) -> Applied {
         }
         Key::Caret(Dir::Up) => at = 0,
         Key::Caret(Dir::Down) => at = value.len(),
+        // a terminal's
+        Key::Control(_) | Key::Named(_) => {}
         Key::Enter => {
             *caret = at;
             return Applied::Submit;
@@ -706,10 +801,29 @@ impl Fit {
     }
 }
 
+/// The size of a key's label: a word on a narrow key is smaller, so it stays on one line. The mono
+/// font's letters are half as wide as they are tall.
+fn label_size(label: &str, width: f32) -> f32 {
+    if label.chars().count() as f32 * 12. <= width {
+        24.
+    } else {
+        16.
+    }
+}
+
+/// Whether the lit key's label is bold: the bold font is twice as wide, so a word keeps the normal one.
+fn lit_bold(label: &str, width: f32) -> bool {
+    label.chars().count() as f32 * label_size(label, width) <= width
+}
+
 fn key<'a, M: 'a>(label: &'static str, width: f32, lit: Option<Half>) -> Element<'a, M> {
-    let face = text(Role::Body, label).size(24.).center().width(Length::Fill);
+    let face = text(Role::Body, label)
+        .size(label_size(label, width))
+        .center()
+        .width(Length::Fill);
     let face = match lit {
-        Some(h) => face.bold().ink(half_ink(h)),
+        Some(h) if lit_bold(label, width) => face.bold().ink(half_ink(h)),
+        Some(h) => face.ink(half_ink(h)),
         None => face.ink(Ink::Text),
     };
     deco(container(face).center(Length::Fill))
@@ -820,9 +934,9 @@ fn side<'a, M: 'a>(kb: &Keyboard, h: Half, kind: Kind) -> Element<'a, M> {
     .into()
 }
 
-fn layers<'a, M: 'a>(now: Layer) -> Element<'a, M> {
-    Row::with_children(Layer::ALL.into_iter().map(|l| {
-        if l == now {
+fn layers<'a, M: 'a>(model: &Model) -> Element<'a, M> {
+    Row::with_children(model.layers.iter().map(|l| {
+        if *l == model.layer {
             deco(body(l.name()).ink(Ink::Base))
                 .padding(Padding::from([1., 6.]))
                 .under(|r, b| draw::rect(r, b, Ink::Gold))
@@ -849,14 +963,19 @@ fn centre<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
         .into()
     };
     let map = &kb.map;
+    let (caret, enter) = if kb.terminal {
+        ("arrows", "enter")
+    } else {
+        ("move the caret", "enter, and close")
+    };
     column![
-        layers(kb.model.layer()),
+        layers(&kb.model),
         Space::new().height(4),
         hint(glyphs_for(map.buttons(Does::Layer), kind), "next layer"),
         hint(glyphs_for(map.buttons(Does::Space), kind), "space"),
         hint(glyphs_for(map.buttons(Does::Backspace), kind), "backspace"),
-        hint(glyph_ink(Glyph::Dpad, Scale::X1, ink), "move the caret"),
-        hint(glyphs_for(map.buttons(Does::Enter), kind), "enter, and close"),
+        hint(glyph_ink(Glyph::Dpad, Scale::X1, ink), caret),
+        hint(glyphs_for(map.buttons(Does::Enter), kind), enter),
         hint(glyphs_for(map.buttons(Does::Close), kind), "close"),
     ]
     .spacing(4)
@@ -936,7 +1055,8 @@ pub fn touch_view<'a, M: Message + 'a>(
             Column::with_children((0..ROWS).map(|r| {
                 Row::with_children((0..COLS).map(|c| {
                     let i = r * COLS + c;
-                    let face = text(Role::Body, model.key_at(h, i)).size(24.);
+                    let label = model.key_at(h, i);
+                    let face = text(Role::Body, label).size(label_size(label, key_w));
                     tap_key(face, Face::Outline, key_w, TOUCH_H, on_tap(Tap::Key(h, i))).into()
                 }))
                 .spacing(TOUCH_GAP)
@@ -948,7 +1068,7 @@ pub fn touch_view<'a, M: Message + 'a>(
         let word = |w: &'static str, face, width: Length, tap| {
             tap_key(text(Role::Body, w), face, width, TOUCH_CENTRE_KEY, on_tap(tap))
         };
-        let layers = Row::with_children(Layer::ALL.into_iter().map(|l| {
+        let layers = Row::with_children(model.layers.iter().copied().map(|l| {
             let face = if l == model.layer {
                 Face::Filled(Ink::Gold)
             } else {
@@ -1271,7 +1391,154 @@ mod tests {
         assert_eq!(k.input(Input::Pressed(Button::A)), vec![Key::Enter]);
     }
 
+    // A terminal.
+
+    fn terminal() -> Keyboard {
+        let mut k = Keyboard::for_terminal();
+        k.open();
+        k
+    }
+
+    /// SeancePadKeys, key by key.
+    #[test]
+    fn the_control_layer_is_the_boards() {
+        use Key::{Caret, Control, Named as N};
+        let t = |s: &str| Key::Text(s.into());
+        let left = [
+            N(Named::Escape),
+            N(Named::Tab),
+            Control('c'),
+            Control('d'),
+            Control('z'),
+            Control('r'),
+            Control('l'),
+            Control('a'),
+            Control('e'),
+            Control('w'),
+            t("|"),
+            t("~"),
+            t("/"),
+            t("-"),
+            t("."),
+            t("1"),
+            t("2"),
+            t("3"),
+            t("4"),
+            t("5"),
+        ];
+        let right = [
+            N(Named::Home),
+            Caret(Dir::Up),
+            N(Named::End),
+            N(Named::PageUp),
+            N(Named::Delete),
+            Caret(Dir::Left),
+            Caret(Dir::Down),
+            Caret(Dir::Right),
+            N(Named::PageDown),
+            N(Named::Insert),
+            t(">"),
+            t("&"),
+            t(";"),
+            t("$"),
+            t("*"),
+            t("6"),
+            t("7"),
+            t("8"),
+            t("9"),
+            t("0"),
+        ];
+        let mut k = terminal();
+        k.tap(Tap::Layer(Layer::Control));
+        for (half, want) in [(Half::Left, left), (Half::Right, right)] {
+            for (i, want) in want.into_iter().enumerate() {
+                assert_eq!(k.tap(Tap::Key(half, i)), Some(want), "{half:?} {i}");
+            }
+        }
+        assert_eq!(k.model().layer(), Layer::Control, "it stays");
+    }
+
+    #[test]
+    fn only_a_terminal_has_the_control_layer() {
+        let layers = |mut k: Keyboard| {
+            [(); 5].map(|()| {
+                k.input(Input::Pressed(Button::Y));
+                k.input(Input::Released(Button::Y));
+                k.model().layer()
+            })
+        };
+        use Layer::*;
+        assert_eq!(layers(terminal()), [Upper, Symbols, Control, Lower, Upper]);
+        assert_eq!(layers(kb()), [Upper, Symbols, Lower, Upper, Symbols]);
+        let mut k = kb();
+        k.tap(Tap::Layer(Control));
+        assert_eq!(k.model().layer(), Lower);
+        // the signs of the other layers stay signs
+        let mut k = terminal();
+        k.tap(Tap::Layer(Symbols));
+        assert_eq!(k.tap(Tap::Key(Half::Right, 0)), Some(Key::Text("^".into())));
+    }
+
+    /// The stick and trigger give what a finger does.
+    #[test]
+    fn a_stick_types_control_c() {
+        let mut k = terminal();
+        for _ in 0..3 {
+            k.input(Input::Pressed(Button::Y));
+        }
+        k.input(Input::Axis(Axis::LeftY, -0.8));
+        assert_eq!(k.input(Input::Pressed(Button::LB)), [Key::Control('c')]);
+        k.input(Input::Axis(Axis::RightY, -0.8));
+        k.input(Input::Axis(Axis::RightX, -0.4));
+        assert_eq!(k.input(Input::Pressed(Button::A)), [Key::Caret(Dir::Up)]);
+    }
+
+    #[test]
+    fn enter_keeps_a_terminals_keyboard_open() {
+        let mut k = terminal();
+        k.tap(Tap::Layer(Layer::Control));
+        k.input(Input::Pressed(Button::Menu));
+        assert_eq!(k.input(Input::Released(Button::Menu)), [Key::Enter]);
+        assert_eq!(k.tap(Tap::Enter), Some(Key::Enter));
+        assert!(k.is_open());
+        assert_eq!(k.model().layer(), Layer::Control);
+        k.input(Input::Pressed(Button::View));
+        assert_eq!(k.input(Input::Released(Button::View)), [Key::Close]);
+        assert!(!k.is_open());
+        // and it is still a terminal's when it opens again
+        k.open();
+        k.tap(Tap::Layer(Layer::Control));
+        assert_eq!(k.model().layer(), Layer::Control);
+    }
+
+    #[test]
+    fn long_labels_fit_the_narrowest_keys() {
+        for width in [KEY_W, 48., 40., NARROW_KEY_W] {
+            for label in LAYOUT.iter().flatten().flatten() {
+                let long = label.chars().count() as f32 * label_size(label, width) / 2.;
+                assert!(long <= width, "{label} at {width}");
+            }
+        }
+        // the lit one is bold, and a word can't be
+        assert!(lit_bold("^C", KEY_W) && lit_bold("↑", NARROW_KEY_W));
+        for word in ["esc", "home"] {
+            assert!(!lit_bold(word, KEY_W), "{word}");
+        }
+        assert!(!lit_bold("^C", NARROW_KEY_W));
+        assert_eq!(label_size("home", KEY_W), 24.);
+        assert_eq!(label_size("a", NARROW_KEY_W), 24.);
+    }
+
     // apply
+
+    #[test]
+    fn a_field_has_no_use_for_a_terminals_keys() {
+        let (mut v, mut c) = (String::from("moon"), 2);
+        for key in [Key::Control('c'), Key::Named(Named::Delete)] {
+            assert_eq!(apply(&key, &mut v, &mut c), Applied::Nothing);
+        }
+        assert_eq!((v.as_str(), c), ("moon", 2));
+    }
 
     #[test]
     fn apply_edits_at_the_caret() {
