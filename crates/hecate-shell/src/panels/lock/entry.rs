@@ -251,7 +251,10 @@ fn done(key: keyboard::Key) -> Option<Do> {
         keyboard::Key::Text(t) => Some(Do::Type(t)),
         keyboard::Key::Backspace => Some(Do::Backspace),
         keyboard::Key::Enter => Some(Do::Submit),
-        keyboard::Key::Close | keyboard::Key::Caret(_) => None,
+        keyboard::Key::Close
+        | keyboard::Key::Caret(_)
+        | keyboard::Key::Control(_)
+        | keyboard::Key::Named(_) => None,
     }
 }
 

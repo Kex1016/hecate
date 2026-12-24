@@ -15,7 +15,7 @@ use haiiro_iced::shell::{self, Day, Osd, Ws};
 use haiiro_iced::*;
 use std::time::Instant;
 
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "type",
     "controls",
     "fields",
@@ -28,6 +28,7 @@ const PAGES: [&str; 12] = [
     "pad",
     "padfocus",
     "padkeyboard",
+    "padterminal",
 ];
 
 struct Gallery {
@@ -50,6 +51,7 @@ struct Gallery {
     pad: pad::Pad,
     said: String,
     keyboard: pad::Keyboard,
+    terminal: pad::Keyboard,
     typed: String,
     caret: usize,
 }
@@ -113,6 +115,20 @@ impl Gallery {
                 }
                 k
             },
+            terminal: {
+                // as on SeancePadKeys: the ctl layer, on ^C and up
+                let mut k = pad::Keyboard::for_terminal();
+                k.open();
+                k.tap(pad::keyboard::Tap::Layer(pad::keyboard::Layer::Control));
+                for (a, v) in [
+                    (pad::Axis::LeftY, -0.8),
+                    (pad::Axis::RightX, -0.4),
+                    (pad::Axis::RightY, -0.8),
+                ] {
+                    k.input(pad::Input::Axis(a, v));
+                }
+                k
+            },
             typed: "moonlake-21".into(),
             caret: 11,
         }
@@ -151,6 +167,15 @@ impl Gallery {
                     self.said = format!("{key:?}: {done:?}");
                 }
                 return pad::keyboard::caret_task("osk-field", self.caret);
+            }
+            Message::PadInput(input) if PAGES[self.page] == "padterminal" => {
+                if !self.terminal.is_open() && input == pad::Input::Pressed(pad::Button::X) {
+                    self.terminal.open();
+                    return Task::none();
+                }
+                if let Some(key) = self.terminal.input(input).last() {
+                    self.said = format!("{key:?}");
+                }
             }
             Message::PadInput(input) => {
                 let cmds = self.pad.input(input, Instant::now());
@@ -197,6 +222,7 @@ impl Gallery {
             "pad" => self.pad_page(),
             "padfocus" => self.pad_focus_page(),
             "padkeyboard" => return self.pad_keyboard_page(),
+            "padterminal" => return self.pad_terminal_page(),
             _ => self.pixelate_page(),
         };
         on_base(page)
@@ -220,7 +246,7 @@ impl Gallery {
                 } if c == "p" => Some(Message::Replay),
                 _ => None,
             }),
-            if PAGES[self.page] == "padkeyboard" {
+            if matches!(PAGES[self.page], "padkeyboard" | "padterminal") {
                 keyboard::listen().filter_map(key_to_osk).map(Message::PadInput)
             } else if PAGES[self.page] == "padfocus" {
                 Subscription::batch([
@@ -263,6 +289,19 @@ impl Gallery {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style::default().background(Ink::Base.color()))
+            .into()
+    }
+
+    /// The keyboard for a terminal, as on the SeancePadKeys board.
+    fn pad_terminal_page(&self) -> Element<'_, Message> {
+        let top = container(body(format!("typed last: {}", self.said)))
+            .padding(32)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        container(column![top, pad::keyboard::view(&self.terminal, pad::Kind::One)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style::default().background(Ink::Surface.color()))
             .into()
     }
 

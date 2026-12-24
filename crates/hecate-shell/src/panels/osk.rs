@@ -49,6 +49,8 @@ pub fn presses(key: &Key) -> (Vec<Press>, bool) {
         Key::Caret(Dir::Right) => (vec![Press::Right], false),
         Key::Caret(Dir::Up) => (vec![Press::Up], false),
         Key::Caret(Dir::Down) => (vec![Press::Down], false),
+        // only a terminal's keyboard has these
+        Key::Control(_) | Key::Named(_) => (vec![], false),
     }
 }
 
