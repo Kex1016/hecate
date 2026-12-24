@@ -31,8 +31,8 @@ impl App {
         let long = |ran: Duration| self.config.toast && ran.as_secs() >= self.config.toast_after;
         let home = &self.dirs.home;
         match event {
-            Event::Command(command) if command.state != CommandState::Running => long(command.took)
-                .then(|| {
+            Event::Command(command) if command.state != CommandState::Running => {
+                long(command.took).then(|| {
                     Toast::command(
                         id,
                         at + 1,
@@ -41,7 +41,8 @@ impl App {
                         command.took,
                         &place(tab, home),
                     )
-                }),
+                })
+            }
             // the program a tab was opened for, when the tab stays to be read
             Event::Exit(_) if tab.is_command() => {
                 let ended = tab.ended?;
@@ -88,9 +89,6 @@ fn place(tab: &Tab, home: &Path) -> String {
             let host = said.host.as_deref().unwrap_or_default();
             format!("{host}:{}", said.path.display())
         }
-        _ => tab
-            .folder()
-            .map(|path| under(home, &path))
-            .unwrap_or_default(),
+        _ => tab.folder().map(|path| under(home, &path)).unwrap_or_default(),
     }
 }

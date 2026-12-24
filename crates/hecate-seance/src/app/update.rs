@@ -11,6 +11,7 @@ use haiiro_iced::{Ink, access};
 use hecate_keys::{Key as Chord, Outcome};
 use hecate_seance::widget::{self, Action, Event, Input, KeyPress, Size, Zoom};
 
+use super::close::What;
 use super::keys::Command;
 use super::single::{Client, Request, var};
 use super::{
@@ -18,6 +19,7 @@ use super::{
 };
 use crate::config::{Bell, TabLine};
 use crate::tabs::{Body, Mark, Start, Tab};
+use hecate_seance::input::Arm;
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -46,8 +48,11 @@ impl App {
             Message::CloseTab(tab) => self.close_tab(tab),
             Message::Over(tab, over) => self.over(tab, over),
             Message::Look(tab) => {
-                if let Some(tab) = self.tab_mut(tab) {
-                    tab.look();
+                if let Some((window, _)) = self.find(tab) {
+                    if let Some(tab) = self.tab_mut(tab) {
+                        tab.look();
+                    }
+                    self.recheck(window);
                 }
                 Task::none()
             }
@@ -75,6 +80,7 @@ impl App {
             Message::PadTick => self.pad_tick(),
             Message::PadAct(at) => self.pad_act(at),
             Message::Toasted(tab) => self.show_tab(tab),
+            Message::Closing(id, msg) => self.closing(id, msg),
             Message::Idle => Task::none(),
         }
     }
@@ -119,6 +125,8 @@ impl App {
                 pending: vec![],
                 ours: vec![],
                 notice: None,
+                closing: None,
+                arm: Arm::default(),
             },
         );
         let scale = window::scale_factor(id).map(move |scale| Message::Scale(id, scale));
@@ -161,6 +169,7 @@ impl App {
                 // the releases of what is held go to another window
                 win.ours.clear();
                 win.pending.clear();
+                win.arm.left_window();
                 for tab in &mut win.tabs {
                     if let Some((_, hand)) = tab.open() {
                         hand.left_window();
@@ -173,7 +182,7 @@ impl App {
                 }
                 Task::none()
             }
-            window::Event::CloseRequested => self.close_window(id),
+            window::Event::CloseRequested => self.close_asked(id),
             window::Event::Closed => self.gone(id),
             _ => Task::none(),
         }
@@ -223,7 +232,7 @@ impl App {
         }
     }
 
-    fn close_window(&mut self, id: window::Id) -> Task<Message> {
+    pub(super) fn close_window(&mut self, id: window::Id) -> Task<Message> {
         self.gone(id).chain(window::close(id))
     }
 
@@ -282,7 +291,7 @@ impl App {
     }
 
     /// A tab beside the one in front.
-    fn add(
+    pub(super) fn add(
         &mut self,
         id: window::Id,
         command: Vec<std::ffi::OsString>,
@@ -312,7 +321,8 @@ impl App {
         tab.and_then(Tab::folder).or_else(|| Some(self.dirs.home.clone()))
     }
 
-    pub(super) fn close_tab(&mut self, tab: u64) -> Task<Message> {
+    /// Takes a tab away, whatever runs in it.
+    pub(super) fn drop_tab(&mut self, tab: u64) -> Task<Message> {
         let Some((id, at)) = self.find(tab) else {
             return Task::none();
         };
@@ -326,6 +336,11 @@ impl App {
         if win.at > at || win.at == win.tabs.len() {
             win.at -= 1;
         }
+        // its question goes with it
+        if win.closing.as_ref().is_some_and(|c| c.what == What::Tab(tab)) {
+            win.closing = None;
+        }
+        self.recheck(id);
         self.seen(id)
     }
 
@@ -363,6 +378,7 @@ impl App {
             tab.hear(&event, sees);
         }
         self.notify(id, &event);
+        self.recheck(window);
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -384,7 +400,7 @@ impl App {
             Event::Exit(_) => {
                 let (command, hold) = (tab.is_command(), tab.start.hold);
                 if tab.ended.is_some_and(|e| e.closes(command, hold)) {
-                    tasks.push(self.close_tab(id));
+                    tasks.push(self.drop_tab(id));
                     return Task::batch(tasks);
                 }
             }
@@ -405,6 +421,8 @@ impl App {
         match message {
             // a key is looked at here first: it may be one of the app's
             hand::Message::Input(Input::Key(key)) => return self.key(window, key),
+            // nothing typed reaches a program from behind a question
+            hand::Message::Input(Input::Text(_)) if self.asks_close(window) => return Task::none(),
             hand::Message::Host(hand::Host::Edit { path, line, column }) => {
                 return self.edit(window, &path, line, column);
             }
@@ -486,6 +504,12 @@ impl App {
         let Some(win) = self.windows.get_mut(&id) else {
             return Task::none();
         };
+        let fresh = if key.action == Action::Release {
+            win.arm.release(&key.physical);
+            false
+        } else {
+            win.arm.press(&key.physical, key.action == Action::Repeat)
+        };
         if key.action == Action::Release {
             if let Some(at) = win.ours.iter().position(|k| *k == key.physical) {
                 win.ours.swap_remove(at);
@@ -501,6 +525,9 @@ impl App {
         if first {
             // its release never came
             win.ours.retain(|k| *k != key.physical);
+        }
+        if win.closing.is_some() {
+            return self.close_key(id, key, fresh);
         }
         let plain = !key.is_modifier();
         // The sheet has the keys: the one that opened it, or esc, closes it, and a command it shows runs.

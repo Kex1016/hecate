@@ -240,7 +240,9 @@ fn an_output_marked_twice_is_one_command() {
     "#;
     let mut t = open(options(script));
     let frame = t.frame("it ended", |f| {
-        f.marks.first().is_some_and(|(_, s)| *s == CommandState::Ended(Some(0)))
+        f.marks
+            .first()
+            .is_some_and(|(_, s)| *s == CommandState::Ended(Some(0)))
     });
     assert_eq!(frame.marks, [(0, CommandState::Ended(Some(0)))]);
     let told: Vec<(u64, String)> = t

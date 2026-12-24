@@ -10,7 +10,14 @@ const SECOND: Duration = Duration::from_secs(1);
 
 #[test]
 fn a_command_says_how_it_ended_and_where() {
-    let t = Toast::command(7, 1, "cargo test -p hecate-seance", true, 15 * SECOND, "~/src/hecate");
+    let t = Toast::command(
+        7,
+        1,
+        "cargo test -p hecate-seance",
+        true,
+        15 * SECOND,
+        "~/src/hecate",
+    );
     assert_eq!((t.tab, t.about), (7, About::Command));
     assert_eq!(t.summary, "cargo test -p hecate-seance failed");
     assert_eq!(t.body, "15 s · tab 1 · ~/src/hecate");
@@ -51,7 +58,7 @@ fn a_tab_has_one_of_a_kind_in_two_seconds() {
     post.send(Toast::command(1, 1, "make", false, SECOND, "~"), start + SECOND);
     post.send(program(1, "later"), start + 3 * SECOND);
     let mut said = vec![];
-    while let Ok(Some(toast)) = got.try_next() {
+    while let Ok(toast) = got.try_recv() {
         said.push(toast.body);
     }
     assert_eq!(said, ["first", "another tab", "1 s · tab 1 · ~", "later"]);
@@ -104,14 +111,14 @@ fn a_notice_reaches_the_desktop_and_show_comes_back_with_its_tab() {
     runtime.block_on(async {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let (said, mut heard) = mpsc::unbounded();
-        let server = Builder::unix_stream(theirs)
+        let server = Builder::async_io_unix_stream(theirs)
             .server(zbus::Guid::generate())
             .unwrap()
             .p2p()
             .serve_at(PATH, Desktop { said, last: 0 })
             .unwrap()
             .build();
-        let client = Builder::unix_stream(ours).p2p().build();
+        let client = Builder::async_io_unix_stream(ours).p2p().build();
         let (server, client) = futures::future::join(server, client).await;
         let (server, client) = (server.unwrap(), client.unwrap());
 

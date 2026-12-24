@@ -4,16 +4,19 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
 
+use haiiro_iced::iced::Size;
 use haiiro_iced::iced::keyboard::Modifiers;
 use haiiro_iced::iced::keyboard::key::{Code, Named};
 use haiiro_iced::pad::{Cmd, Dir, Kind};
 use hecate_seance::widget::{Action, CommandState, Exit, Notice};
 
+use super::close::{Msg, What};
 use super::keys::Command;
 use super::keys::tests::{named, press};
 use super::*;
 use crate::shell::notify::{Post, Toast};
 use crate::tabs::Body;
+use hecate_seance::input::DELAY;
 
 const OURS: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 
@@ -371,7 +374,7 @@ impl Rig {
 
 fn said(got: &mut UnboundedReceiver<Toast>) -> Vec<(u64, String)> {
     let mut said = vec![];
-    while let Ok(Some(toast)) = got.try_next() {
+    while let Ok(toast) = got.try_recv() {
         said.push((toast.tab, toast.summary));
     }
     said
@@ -483,4 +486,202 @@ fn show_brings_the_tab_to_the_front() {
     let _ = rig.app.close_tab(first);
     let _ = rig.app.update(Message::Toasted(first));
     assert_eq!(rig.tabs(id).0.len(), 1);
+}
+
+impl Rig {
+    fn asked_to_close(&mut self, id: window::Id) {
+        let _ = self
+            .app
+            .update(Message::Window(id, window::Event::CloseRequested));
+    }
+
+    fn asking(&self, id: window::Id) -> Option<What> {
+        self.win(id).closing.as_ref().map(|c| c.what)
+    }
+
+    /// The question is on the screen, and has been for long enough.
+    fn read_it(&mut self, id: window::Id) {
+        self.drawn(id);
+        std::thread::sleep(DELAY + Duration::from_millis(50));
+    }
+
+    fn drawn(&mut self, id: window::Id) {
+        let serial = self.win(id).closing.as_ref().unwrap().serial;
+        let _ = self.app.update(Message::Closing(id, Msg::Drawn(serial)));
+    }
+
+    fn enter(&mut self, id: window::Id) {
+        self.key(id, named(Named::Enter, Modifiers::empty()));
+    }
+
+    fn esc(&mut self, id: window::Id) {
+        self.key(id, named(Named::Escape, Modifiers::empty()));
+    }
+}
+
+const BUSY: [&str; 3] = ["-e", "sleep", "60"];
+
+#[test]
+fn a_busy_tab_is_asked_about_and_a_yes_waits_until_it_was_read() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    rig.chord(id, Code::KeyW, "w");
+    assert_eq!(rig.asking(id), Some(What::Tab(tab)));
+    rig.esc(id);
+    assert_eq!(rig.asking(id), None);
+
+    rig.chord(id, Code::KeyW, "w");
+    rig.enter(id);
+    assert!(rig.asking(id).is_some(), "nobody saw it yet");
+    rig.drawn(id);
+    rig.enter(id);
+    assert!(rig.asking(id).is_some(), "nobody can have read it");
+    // the button is as deaf as the key
+    let _ = rig.app.update(Message::Closing(id, Msg::Yes));
+    assert!(rig.asking(id).is_some());
+    rig.read_it(id);
+    // the last enter began the wait again, and it is longer for somebody who typed
+    std::thread::sleep(Duration::from_millis(600));
+    rig.enter(id);
+    assert!(rig.app.windows.is_empty());
+}
+
+#[test]
+fn a_tab_at_a_prompt_closes_without_a_word() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&[]);
+    rig.chord(id, Code::KeyT, "t");
+    rig.chord(id, Code::KeyW, "w");
+    assert_eq!((rig.tabs(id).0.len(), rig.asking(id)), (1, None));
+    rig.asked_to_close(id);
+    assert!(rig.app.windows.is_empty());
+}
+
+#[test]
+fn nothing_typed_reaches_the_program_behind_the_question() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    let x = press(Code::KeyX, "x", "x", Modifiers::empty());
+    let _ = rig.app.key(id, x.clone());
+    assert_eq!(rig.win(id).ours, [x.physical]);
+    assert!(!rig.win(id).arm.waited(), "typing begins the wait again");
+    let up = KeyPress {
+        action: Action::Release,
+        ..x
+    };
+    let _ = rig.app.key(id, up);
+    assert!(rig.win(id).ours.is_empty());
+    assert_eq!(rig.asking(id), Some(What::Window));
+}
+
+#[test]
+fn an_enter_held_from_before_is_no_yes() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let enter = named(Named::Enter, Modifiers::empty());
+    let _ = rig.app.key(id, enter.clone());
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    // a held key comes again, as a repeat or as if pressed anew
+    let again = KeyPress {
+        action: Action::Repeat,
+        ..enter.clone()
+    };
+    let _ = rig.app.key(id, again);
+    let _ = rig.app.key(id, enter);
+    assert!(rig.asking(id).is_some());
+}
+
+#[test]
+fn a_window_names_its_busy_tabs_and_goes_to_one() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    rig.chord(id, Code::KeyT, "t");
+    let (tabs, at) = rig.tabs(id);
+    assert_eq!(at, 1);
+    rig.asked_to_close(id);
+    assert_eq!(rig.asking(id), Some(What::Window));
+    // asked twice it is still the same question, not a yes
+    rig.asked_to_close(id);
+    assert_eq!(rig.asking(id), Some(What::Window));
+    // the second tab is at its prompt
+    rig.key(id, press(Code::Digit2, "2", "2", Modifiers::empty()));
+    assert!(rig.asking(id).is_some());
+    rig.key(id, press(Code::Digit1, "1", "1", Modifiers::empty()));
+    assert_eq!((rig.asking(id), rig.tabs(id).1), (None, 0));
+
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    rig.enter(id);
+    assert!(rig.app.windows.is_empty(), "{tabs:?}");
+}
+
+#[test]
+fn a_question_that_says_something_else_waits_anew() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let _ = rig
+        .app
+        .add(id, BUSY[1..].iter().map(OsString::from).collect(), None);
+    let (tabs, _) = rig.tabs(id);
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    let before = rig.win(id).closing.as_ref().unwrap().serial;
+    rig.hears(tabs[1], Event::Exit(Exit::Code(0)));
+    assert_eq!(rig.tabs(id).0, [tabs[0]]);
+    assert_ne!(rig.win(id).closing.as_ref().unwrap().serial, before);
+    assert!(!rig.win(id).arm.waited());
+    rig.enter(id);
+    assert!(rig.asking(id).is_some());
+}
+
+#[test]
+fn a_tab_asked_about_that_ends_by_itself_takes_its_question_along() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    rig.chord(id, Code::KeyT, "t");
+    let first = rig.tabs(id).0[0];
+    let _ = rig.app.close_tab(first);
+    assert_eq!((rig.asking(id), rig.tabs(id).1), (Some(What::Tab(first)), 0));
+    rig.hears(first, Event::Exit(Exit::Code(0)));
+    assert_eq!((rig.asking(id), rig.tabs(id).0.len()), (None, 1));
+}
+
+#[test]
+fn a_window_too_small_for_the_question_has_no_yes() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let size = Size::new(220., 90.);
+    let _ = rig.app.update(Message::Window(id, window::Event::Resized(size)));
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    std::thread::sleep(Duration::from_millis(600));
+    rig.enter(id);
+    assert!(rig.asking(id).is_some());
+    rig.esc(id);
+    assert_eq!(rig.asking(id), None);
+}
+
+#[test]
+fn by_pad_the_yes_is_held_and_b_keeps_the_window() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    rig.cmd(Cmd::Y);
+    assert_eq!(rig.app.pad.menu, Some(0));
+    rig.asked_to_close(id);
+    assert_eq!(rig.win(id).closing.as_ref().map(|c| c.what), Some(What::Window));
+    assert_eq!(rig.app.pad.menu, None);
+    rig.cmd(Cmd::B);
+    assert_eq!(rig.asking(id), None);
+    rig.asked_to_close(id);
+    rig.cmd(Cmd::A);
+    assert!(rig.asking(id).is_some(), "a press alone is no yes");
+    // no shell here says when A is let go: A once more, a moment later, is the yes
+    std::thread::sleep(Duration::from_millis(350));
+    rig.cmd(Cmd::A);
+    assert!(rig.app.windows.is_empty());
 }

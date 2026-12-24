@@ -7,6 +7,7 @@
 
 mod bell;
 pub mod cli;
+mod close;
 mod help;
 mod keys;
 mod notices;
@@ -31,7 +32,7 @@ use haiiro_iced::iced::{self, Size, Subscription, Task, event, window};
 use haiiro_iced::pad::route::{self, Routed};
 use haiiro_iced::{Ink, access, fonts};
 use hecate_keys::Keymap;
-use hecate_seance::input as hand;
+use hecate_seance::input::{self as hand, Arm};
 use hecate_seance::widget::{Event, KeyPress, Zoom};
 
 use crate::config::{Config, Dirs};
@@ -73,6 +74,10 @@ pub struct Win {
     ours: Vec<Physical>,
     /// Said at the foot for a while.
     notice: Option<(String, Ink)>,
+    /// Asked before something that runs is ended.
+    closing: Option<close::Closing>,
+    /// When a yes to that counts. It sees every key.
+    arm: Arm,
 }
 
 impl Win {
@@ -144,6 +149,7 @@ pub enum Message {
     PadAct(usize),
     /// A notice's "show" was chosen.
     Toasted(u64),
+    Closing(window::Id, close::Msg),
 }
 
 /// The status to end with, when nobody waits for one at the socket.

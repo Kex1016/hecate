@@ -14,6 +14,7 @@ use haiiro_iced::{Ink, Role, card, pixel_art, text, veil};
 use hecate_keys::Action as Named_;
 use hecate_seance::widget::{Action, Input, KeyPress, Mouse, MouseAct, Spot, Zoom};
 
+use super::close::Msg;
 use super::keys::Command;
 use super::update::next_zoom;
 use super::view::{EDGE, El, bottom, failed, tint};
@@ -246,6 +247,9 @@ impl App {
     }
 
     fn pad_command(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        if self.asks_close(id) {
+            return self.close_cmd(id, cmd);
+        }
         if self.asks(id) || (matches!(cmd, Cmd::A | Cmd::B | Cmd::X) && self.holds(id)) {
             return self.question(id, cmd);
         }
@@ -342,7 +346,30 @@ impl App {
         self.answer(id, answered)
     }
 
+    /// A button while the question about closing is up. The yes is held for.
+    fn close_cmd(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        let msg = match cmd {
+            Cmd::B => Some(Msg::Keep),
+            Cmd::X => self.close_goes(id, 0),
+            Cmd::Y => self.close_goes(id, 1),
+            Cmd::A if self.close_holds(id) => {
+                if self.pad.press() {
+                    return self.answer(id, hand::Answered::Yes);
+                }
+                return Task::none();
+            }
+            _ => None,
+        };
+        let Some(msg) = msg else { return Task::none() };
+        self.pad.let_go();
+        self.closing(id, msg)
+    }
+
     fn answer(&mut self, id: window::Id, answered: hand::Answered) -> Task<Message> {
+        if self.asks_close(id) {
+            // only the held A comes this way
+            return self.close_answered(id);
+        }
         let Some(tab) = self.windows.get_mut(&id).and_then(Win::tab_mut) else {
             return Task::none();
         };
@@ -458,7 +485,7 @@ impl App {
         let (Some(kind), Some(tab)) = (self.pad.on, win.tab()) else {
             return space().into();
         };
-        let asks = self.asks(id);
+        let asks = self.asks(id) || win.closing.is_some();
         let strip = self.pad.hints.is_some() || self.pad.menu.is_some() || asks || !tab.is_live();
         let covered = if self.pad.keys {
             KEYS
@@ -480,7 +507,9 @@ impl App {
             .height(Length::Fill)
             .clip(true);
         let mut layers = stack![grid];
-        if let Some(at) = self.pad.menu {
+        if let Some(question) = self.close_pad(id, win, kind) {
+            layers = layers.push(opaque(veil(true))).push(question);
+        } else if let Some(at) = self.pad.menu {
             layers = layers.push(veil(true)).push(self.menu_view(win, tab, at));
         } else if let Body::Failed(error) = &tab.body {
             layers = layers.push(veil(true)).push(failed(tab, error).by_pad(kind));

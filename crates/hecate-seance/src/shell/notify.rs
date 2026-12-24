@@ -45,14 +45,7 @@ const BODY: usize = 200;
 
 impl Toast {
     /// A command ended. `number` is the tab's place in its window, from 1.
-    pub fn command(
-        tab: u64,
-        number: usize,
-        words: &str,
-        failed: bool,
-        ran: Duration,
-        folder: &str,
-    ) -> Toast {
+    pub fn command(tab: u64, number: usize, words: &str, failed: bool, ran: Duration, folder: &str) -> Toast {
         let words = match plain(words.trim(), WORDS) {
             words if words.is_empty() => "a command".into(),
             words => words,
@@ -62,11 +55,7 @@ impl Toast {
             tab,
             about: About::Command,
             summary: format!("{words} {how}"),
-            body: format!(
-                "{} · tab {number} · {}",
-                took(ran),
-                plain(folder, WORDS * 2)
-            ),
+            body: format!("{} · tab {number} · {}", took(ran), plain(folder, WORDS * 2)),
         }
     }
 

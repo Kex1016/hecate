@@ -1,9 +1,9 @@
 //! What is drawn around the grid (the SeanceTabs and SeanceStates boards).
 
-use haiiro_iced::iced::widget::{Row, center, column, container, mouse_area, row, space, stack};
+use haiiro_iced::iced::widget::{Row, center, column, container, mouse_area, opaque, row, space, stack};
 use haiiro_iced::iced::{self, Alignment, Background, Border, Element, Length, padding, window};
 use haiiro_iced::text::cells;
-use haiiro_iced::{Ink, Role, Seg, by_id, card, deco, draw, keycap, rich, seg, text};
+use haiiro_iced::{Ink, Role, Seg, by_id, card, deco, draw, keycap, rich, seg, text, veil};
 use hecate_seance::foot::{self, Answer, Question, Status};
 use hecate_seance::widget::{Exit, Progress, plain};
 
@@ -14,7 +14,7 @@ use crate::tabs::{Body, Name, Tab, took};
 /// The room between the window's edge and what is in it.
 pub const EDGE: f32 = 5.;
 /// The tab line, with the hairline under it.
-const TABS: f32 = 33.;
+pub(super) const TABS: f32 = 33.;
 /// The longest name in the tab line, in cells.
 const LONGEST: usize = 32;
 const CELL: f32 = 8.;
@@ -168,7 +168,13 @@ impl App {
             return nothing();
         };
         let grid = self.grid_view(win, tab, self.zoom_of(id, win));
-        let foot = self.foot_view(win, tab);
+        // a program's own question waits, out of the way, under the one about closing
+        let behind = if win.closing.is_some() && tab.hand().is_some_and(|h| h.asks()) {
+            opaque(veil(true))
+        } else {
+            nothing()
+        };
+        let foot = (self.close_foot(id, win)).unwrap_or_else(|| self.foot_view(win, tab));
         let help = if win.help {
             self.help_view(win, tab)
         } else {
@@ -178,7 +184,7 @@ impl App {
             (Some(_), Some(term)) => size_view(term.frame().size.cols, term.frame().size.rows),
             _ => nothing(),
         };
-        stack![grid, foot, help, size]
+        stack![grid, behind, foot, help, size]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -345,7 +351,7 @@ fn tab_part<'a>(i: usize, name: &Name, tab: &Tab, on: bool) -> El<'a> {
 }
 
 /// The program in front runs as root.
-fn root<'a>() -> El<'a> {
+pub(super) fn root<'a>() -> El<'a> {
     deco(text(Role::Caption, "root").ink(Ink::Gold.on()))
         .padding([1., 4.])
         .under(|r, at| draw::rect(r, at, Ink::Gold))

@@ -28,7 +28,7 @@ notify = { version = "8", default-features = false }
 regex = "1"
 rustc-hash = "2"
 serde_json.workspace = true
-rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
+rustix = { version = "1", features = ["event", "fs", "net", "param", "process", "pty", "termios"] }
 # the glyphs, one cell at a time (what iced draws text with, too)
 swash = "0.2"
 thiserror.workspace = true
