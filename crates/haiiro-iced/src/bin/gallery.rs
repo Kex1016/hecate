@@ -715,7 +715,7 @@ impl Gallery {
     }
 
     fn overlays(&self) -> Element<'_, Message> {
-        let toasts = toast_stack([
+        let toasts = [
             Toast::new("critical")
                 .urgency(Urgency::Critical)
                 .title("battery low")
@@ -736,7 +736,8 @@ impl Gallery {
                 Message::Noop,
             ),
             done_toast("~/src/hecate-greetd", "2 files changed · tests pass"),
-        ]);
+        ];
+        let toasts = toast_stack(toasts.into_iter().enumerate());
         let osds = column![
             osd(Osd::Level("vol".into(), self.volume)),
             osd(Osd::State("mic".into(), "muted".into(), true)),

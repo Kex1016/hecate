@@ -60,6 +60,8 @@ pub enum Message {
     Resized(Size),
     Click(usize),
     Wheel(f32),
+    /// A finger moved the list by whole rows.
+    Swipe(i32),
     Page(Page),
     Done(String, act::Report),
     CloseRequested,
@@ -417,6 +419,11 @@ impl App {
                 let rows = self.rows();
                 self.cursor
                     .scroll((-y * 3.).round() as isize, self.lines.len(), rows);
+                Task::none()
+            }
+            Message::Swipe(by) => {
+                let rows = self.rows();
+                self.cursor.scroll(by as isize, self.lines.len(), rows);
                 Task::none()
             }
             Message::Page(p) => self.set_page(p),

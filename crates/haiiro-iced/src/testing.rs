@@ -1,56 +1,15 @@
-//! A window's worth of widgets without a window, for the kit's tests: lay an element out, run
-//! operations on it, and hand it events in batches the way the runtime does.
-
-use std::alloc::{GlobalAlloc, System};
-use std::cell::Cell;
+//! A window's worth of widgets without a window, for tests here and in the apps (the `testing`
+//! feature): lay an element out, run operations on it, and hand it events in batches the way the
+//! runtime does.
 
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::advanced::widget::{self, Tree};
 use iced::advanced::{Layout, Shell, clipboard, input_method, layout};
 use iced::keyboard::key::{Code, NativeCode, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
-use iced::{Element, Event, Pixels, Rectangle, Size, mouse, window};
+use iced::{Element, Event, Pixels, Point, Rectangle, Size, mouse, touch, window};
 
 use crate::draw::Renderer;
-
-/// What the kit's tests allocate with: it sees every buffer as it is freed.
-struct Watch;
-
-thread_local! {
-    static LOOKING_FOR: Cell<Option<&'static str>> = const { Cell::new(None) };
-    static FOUND: Cell<usize> = const { Cell::new(0) };
-}
-
-#[global_allocator]
-static WATCH: Watch = Watch;
-
-// SAFETY: the system's allocator does the work; `realloc` is the default one, which copies to a
-// new buffer and frees the old one here.
-unsafe impl GlobalAlloc for Watch {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // Zeroed, so that `dealloc` never reads memory nobody wrote.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        if let Some(text) = LOOKING_FOR.get() {
-            let freed = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-            if freed.windows(text.len()).any(|w| w == text.as_bytes()) {
-                FOUND.set(FOUND.get() + 1);
-            }
-        }
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-/// How many buffers `f` freed with `text` still in them, and what it returned.
-pub(crate) fn freed_with<T>(text: &'static str, f: impl FnOnce() -> T) -> (usize, T) {
-    FOUND.set(0);
-    LOOKING_FOR.set(Some(text));
-    let out = f();
-    LOOKING_FOR.set(None);
-    (FOUND.get(), out)
-}
 
 /// A clipboard holding a text.
 struct Holds(Option<String>);
@@ -65,22 +24,23 @@ impl clipboard::Clipboard for Holds {
     }
 }
 
-const SIZE: Size = Size::new(400., 200.);
+/// How large the window is.
+pub const SIZE: Size = Size::new(400., 200.);
 
-pub(crate) struct Ui<'a, M> {
+pub struct Ui<'a, M> {
     root: Element<'a, M>,
-    pub(crate) tree: Tree,
+    pub tree: Tree,
     node: layout::Node,
     renderer: Renderer,
     clipboard: Holds,
     /// Where the input method was last asked to put its window.
-    pub(crate) ime: Option<Rectangle>,
+    pub ime: Option<Rectangle>,
     /// Whether a widget kept the last event to itself.
-    pub(crate) captured: bool,
+    pub captured: bool,
 }
 
 impl<'a, M: 'a> Ui<'a, M> {
-    pub(crate) fn new(root: impl Into<Element<'a, M>>) -> Self {
+    pub fn new(root: impl Into<Element<'a, M>>) -> Self {
         let mut root = root.into();
         let renderer =
             iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::fonts::MONO, Pixels(16.)));
@@ -99,12 +59,12 @@ impl<'a, M: 'a> Ui<'a, M> {
         }
     }
 
-    pub(crate) fn copied(&mut self, text: &str) {
+    pub fn copied(&mut self, text: &str) {
         self.clipboard = Holds(Some(text.into()));
     }
 
     /// The app's next `view`: the new element takes over the state of the old one.
-    pub(crate) fn view(&mut self, root: impl Into<Element<'a, M>>) {
+    pub fn view(&mut self, root: impl Into<Element<'a, M>>) {
         self.root = root.into();
         self.tree.diff(&self.root);
         self.node = self.root.as_widget_mut().layout(
@@ -114,7 +74,7 @@ impl<'a, M: 'a> Ui<'a, M> {
         );
     }
 
-    pub(crate) fn operate(&mut self, operation: impl Operation + 'static) {
+    pub fn operate(&mut self, operation: impl Operation + 'static) {
         let mut next: Option<Box<dyn Operation>> = Some(Box::new(operation));
         while let Some(mut operation) = next {
             self.root.as_widget_mut().operate(
@@ -130,17 +90,17 @@ impl<'a, M: 'a> Ui<'a, M> {
         }
     }
 
-    pub(crate) fn focus(&mut self, id: &'static str) {
+    pub fn focus(&mut self, id: &'static str) {
         self.operate(widget::operation::focusable::focus(widget::Id::new(id)));
     }
 
     /// Events of one batch, with no `view` in between: what they published.
-    pub(crate) fn send(&mut self, events: &[Event]) -> Vec<M> {
+    pub fn send(&mut self, events: &[Event]) -> Vec<M> {
         self.send_at(mouse::Cursor::Unavailable, events)
     }
 
     /// [`Ui::send`] with the pointer (or the last finger) somewhere.
-    pub(crate) fn send_at(&mut self, cursor: mouse::Cursor, events: &[Event]) -> Vec<M> {
+    pub fn send_at(&mut self, cursor: mouse::Cursor, events: &[Event]) -> Vec<M> {
         let mut messages = vec![];
         for event in events {
             let mut shell = Shell::new(&mut messages);
@@ -162,12 +122,22 @@ impl<'a, M: 'a> Ui<'a, M> {
         messages
     }
 
+    /// What the finger `id` does, one step after the other: `d`own, `m`ove, `u`p or `l`ost, and where.
+    pub fn touches(&mut self, id: u64, steps: &[(char, f32, f32)]) -> Vec<M> {
+        let mut out = vec![];
+        for (kind, x, y) in steps {
+            let p = Point::new(*x, *y);
+            out.extend(self.send_at(mouse::Cursor::Available(p), &[finger(id, *kind, p)]));
+        }
+        out
+    }
+
     /// Events for what the widgets show over the others (an open list).
-    pub(crate) fn send_overlay(&mut self, events: &[Event]) -> Vec<M> {
+    pub fn send_overlay(&mut self, events: &[Event]) -> Vec<M> {
         self.send_overlay_at(mouse::Cursor::Unavailable, events)
     }
 
-    pub(crate) fn send_overlay_at(&mut self, cursor: mouse::Cursor, events: &[Event]) -> Vec<M> {
+    pub fn send_overlay_at(&mut self, cursor: mouse::Cursor, events: &[Event]) -> Vec<M> {
         let mut messages = vec![];
         let mut overlay = self
             .root
@@ -195,7 +165,19 @@ impl<'a, M: 'a> Ui<'a, M> {
     }
 }
 
-pub(crate) fn press(key: Key, text: Option<&str>) -> Event {
+/// The finger `id` goes `d`own, `m`oves, comes `u`p or is `l`ost.
+pub fn finger(id: u64, kind: char, position: Point) -> Event {
+    let id = touch::Finger(id);
+    Event::Touch(match kind {
+        'd' => touch::Event::FingerPressed { id, position },
+        'm' => touch::Event::FingerMoved { id, position },
+        'u' => touch::Event::FingerLifted { id, position },
+        'l' => touch::Event::FingerLost { id, position },
+        _ => panic!("a finger can't {kind}"),
+    })
+}
+
+pub fn press(key: Key, text: Option<&str>) -> Event {
     Event::Keyboard(keyboard::Event::KeyPressed {
         physical_key: physical(&key),
         modified_key: key.clone(),
@@ -207,11 +189,11 @@ pub(crate) fn press(key: Key, text: Option<&str>) -> Event {
     })
 }
 
-pub(crate) fn release(key: keyboard::key::Named) -> Event {
+pub fn release(key: keyboard::key::Named) -> Event {
     Event::Keyboard(up(Key::Named(key)))
 }
 
-pub(crate) fn up(key: Key) -> keyboard::Event {
+pub fn up(key: Key) -> keyboard::Event {
     keyboard::Event::KeyReleased {
         physical_key: physical(&key),
         modified_key: key.clone(),
@@ -232,16 +214,64 @@ fn physical(key: &Key) -> Physical {
     Physical::Unidentified(NativeCode::Xkb(h.finish() as u32))
 }
 
-pub(crate) fn named(key: keyboard::key::Named) -> Event {
+pub fn named(key: keyboard::key::Named) -> Event {
     press(Key::Named(key), None)
 }
 
 /// A key that types `c`.
-pub(crate) fn typed(c: char) -> Event {
+pub fn typed(c: char) -> Event {
     let c = c.to_string();
     press(Key::Character(c.as_str().into()), Some(&c))
 }
 
-pub(crate) fn redraw() -> Event {
+pub fn redraw() -> Event {
     Event::Window(window::Event::RedrawRequested(iced::time::Instant::now()))
+}
+
+#[cfg(test)]
+pub(crate) use freed::freed_with;
+
+#[cfg(test)]
+mod freed {
+    use std::alloc::{GlobalAlloc, System};
+    use std::cell::Cell;
+
+    /// What the kit's tests allocate with: it sees every buffer as it is freed.
+    struct Watch;
+
+    thread_local! {
+        static LOOKING_FOR: Cell<Option<&'static str>> = const { Cell::new(None) };
+        static FOUND: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[global_allocator]
+    static WATCH: Watch = Watch;
+
+    // SAFETY: the system's allocator does the work; `realloc` is the default one, which copies to a
+    // new buffer and frees the old one here.
+    unsafe impl GlobalAlloc for Watch {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            // Zeroed, so that `dealloc` never reads memory nobody wrote.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            if let Some(text) = LOOKING_FOR.get() {
+                let freed = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
+                if freed.windows(text.len()).any(|w| w == text.as_bytes()) {
+                    FOUND.set(FOUND.get() + 1);
+                }
+            }
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// How many buffers `f` freed with `text` still in them, and what it returned.
+    pub(crate) fn freed_with<T>(text: &'static str, f: impl FnOnce() -> T) -> (usize, T) {
+        FOUND.set(0);
+        LOOKING_FOR.set(Some(text));
+        let out = f();
+        LOOKING_FOR.set(None);
+        (FOUND.get(), out)
+    }
 }

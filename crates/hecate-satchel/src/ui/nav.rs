@@ -534,6 +534,23 @@ impl App {
         }
     }
 
+    /// Moves the list under a finger by whole rows.
+    pub fn scroll_rows(&mut self, by: i32) {
+        let rows = self.rows();
+        let off = SCROLLOFF.min(rows / 2);
+        let t = &mut self.tabs[self.active];
+        let (offset, cursor, len) = match &mut t.search {
+            Some(s) => (&mut s.offset, s.cursor, s.folder.len()),
+            None => match self.folders.get(&t.cwd) {
+                Some(f) => (&mut t.offset, t.cursor, f.len()),
+                None => return,
+            },
+        };
+        let (to, cursor) = list::scrolled(*offset, cursor, len, rows, off, by);
+        *offset = to;
+        self.set_cursor(cursor);
+    }
+
     /// Keeps everything in step after a change: cursors on their names, offsets around them,
     /// the parent and preview columns, the preview, what's watched, the folder cache.
     pub fn settle(&mut self) -> Task<Message> {

@@ -677,6 +677,35 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_picks_a_tile_and_scrolls_the_grid() {
+        let items: Vec<Item> = (0..40)
+            .map(|i| item(&format!("{i}.png"), Kind::Image, 0))
+            .collect();
+        let mut g = Gallery::new(None, items);
+        g.size = 0;
+        let d = tempfile::tempdir().unwrap();
+        let thumbs = Thumbs::new(0, d.path().into(), None, |_, _| {});
+        let (lengths, layout) = (Default::default(), Default::default());
+        let mut ui = haiiro_iced::testing::Ui::new(view::grid(&g, &thumbs, &lengths, &layout));
+        let mut said = |steps: &[(char, f32, f32)]| format!("{:?}", ui.touches(0, steps));
+        assert_eq!(said(&[('d', 40., 60.)]), "[]");
+        assert_eq!(said(&[('u', 40., 60.)]), "[Pick(0)]");
+        assert_eq!(
+            said(&[('d', 50., 60.), ('u', 50., 60.)]),
+            "[Pick(0), GridOpen(0)]"
+        );
+        // a row is 168 * 9 / 16 + 24 + 16 = 135px: it moves once the finger is past half of one
+        let swipe = [
+            ('d', 40., 190.),
+            ('m', 40., 130.),
+            ('m', 40., 110.),
+            ('m', 40., 10.),
+            ('u', 40., 10.),
+        ];
+        assert_eq!(said(&swipe), "[GridWheel(1.0)]");
+    }
+
+    #[test]
     fn the_grid_scrolls_to_the_cursor() {
         let items: Vec<Item> = (0..40)
             .map(|i| item(&format!("{i}.png"), Kind::Image, 0))
