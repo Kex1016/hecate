@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
@@ -89,6 +90,7 @@ impl Pty {
         // SAFETY: between fork and exec only system calls are made, and nothing is allocated.
         unsafe {
             command.pre_exec(|| {
+                fresh_start();
                 setsid()?;
                 // SAFETY: standard input is the terminal, set up before this runs.
                 ioctl_tiocsctty(BorrowedFd::borrow_raw(0))?;
@@ -130,6 +132,36 @@ impl Pty {
             .stack_size(64 * 1024)
             .spawn(move || child.wait());
     }
+}
+
+/// Lets go of what a new program would take over from this one and from whoever started it: ignored and
+/// blocked signals, and open files other than its input, output and errors.
+///
+/// For [`pre_exec`](CommandExt::pre_exec): it makes only system calls, allocates nothing and can't fail. In a
+/// process that goes on as it is, don't call it: files would be missing from its programs, and its signal
+/// handlers would be gone.
+pub fn fresh_start() {
+    // A script's `seance &` ignores ctrl c, and `nohup` the hang-up. Both would last through every program.
+    for signal in 1..=libc::SIGRTMAX() {
+        // SAFETY: this is allowed after a fork. The two signals that can't be changed say no, and that is all.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    let mut none = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: the set is filled by the first call before the second reads it.
+    unsafe {
+        libc::sigemptyset(none.as_mut_ptr());
+        libc::sigprocmask(libc::SIG_SETMASK, none.as_ptr(), std::ptr::null_mut());
+    }
+    // They are closed by the exec and not here: the standard library tells through one of them if it fails.
+    // SAFETY: only a mark is set, and no file is closed.
+    unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
 }
 
 /// The shell of the user, as the login gave it.

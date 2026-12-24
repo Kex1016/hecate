@@ -16,6 +16,8 @@ haiiro-iced = { path = "../haiiro-iced" }
 # parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
 libghostty-vt.workspace = true
 futures = "0.3"
+# signals of a program that is started
+libc = "0.2"
 rustc-hash = "2"
 rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios"] }
 # the glyphs, one cell at a time (what iced draws text with, too)
