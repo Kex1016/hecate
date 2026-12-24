@@ -197,6 +197,23 @@ impl Document {
         reply
     }
 
+    /// Opens another file, or this one again after it changed, with the password and the limits
+    /// this one was opened with.
+    pub fn open_again(&self, source: Source) -> Reply<Document> {
+        let options = Options {
+            password: self.0.shared.password.clone(),
+            limits: self.0.shared.limits.clone(),
+        };
+        Document::open(source, options)
+    }
+
+    /// Forgets that a page stopped the reader, so that it is tried again when it is next asked for.
+    pub fn try_again(&self, page: u32) {
+        let mut queue = lock(&self.0.shared.queue);
+        queue.failures.retain(|(_, failed), _| *failed != page);
+        queue.in_a_row = 0;
+    }
+
     pub fn info(&self) -> &Info {
         &self.0.info
     }
