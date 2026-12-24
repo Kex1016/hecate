@@ -220,16 +220,9 @@ fn decode(file: &Path) -> Option<RgbaImage> {
 
 /// `src` scaled to cover `w` x `h`, aspect kept, the centre cropped.
 fn cover_fit(src: &RgbaImage, w: u32, h: u32) -> RgbaImage {
-    let (sw, sh) = src.dimensions();
-    let scale = f64::max(w as f64 / sw as f64, h as f64 / sh as f64);
-    let nw = ((sw as f64 * scale).ceil() as u32).max(w);
-    let nh = ((sh as f64 * scale).ceil() as u32).max(h);
-    let resized = if (nw, nh) == (sw, sh) {
-        src.clone()
-    } else {
-        imageops::resize(src, nw, nh, FilterType::CatmullRom)
-    };
-    imageops::crop_imm(&resized, (nw - w) / 2, (nh - h) / 2, w, h).to_image()
+    let (x, y, cw, ch) = crate::services::images::middle(src.width(), src.height(), w, h);
+    let part = imageops::crop_imm(src, x, y, cw, ch);
+    imageops::resize(&*part, w, h, FilterType::CatmullRom)
 }
 
 /// `src` scaled to fit inside `bw` x `bh`, centred on the game's generated tile.
@@ -493,6 +486,16 @@ impl ArtCache {
 mod tests {
     use super::*;
     use crate::services::games::Source;
+
+    #[test]
+    fn a_very_thin_cover_is_cut_before_it_is_scaled() {
+        for (w, h) in [(60_000, 1), (1, 60_000)] {
+            assert_eq!(
+                cover_fit(&RgbaImage::new(w, h), 384, 576).dimensions(),
+                (384, 576)
+            );
+        }
+    }
 
     fn img(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| {
