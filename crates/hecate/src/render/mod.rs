@@ -4,11 +4,13 @@ pub mod blobs;
 pub mod blur;
 pub mod border;
 pub mod capture;
+pub mod filter;
 pub mod fonts;
 pub mod label;
 pub mod look;
 pub mod pen;
 pub mod pixelate;
+pub mod plate;
 pub mod screencopy;
 pub mod zoom;
 
@@ -923,8 +925,7 @@ impl Hecate {
             );
         }
 
-        // Hidden for gamepad mode until the pointer is used again (ipc::activity).
-        if self.ipc.as_ref().is_some_and(|s| s.activity.pointer_hidden()) {
+        if self.pointer_hidden() {
             return;
         }
         match &self.cursor_status {

@@ -22,6 +22,7 @@ path = "src/main.rs"
 haiiro-iced = { path = "../haiiro-iced" }
 hecate-scribe = { path = "../hecate-scribe" }
 hecate-scry = { path = "../hecate-scry" }
+hecate-mimeapps = { path = "../hecate-mimeapps" }
 hecate-trash = { path = "../hecate-trash" }
 hecate-mpv = { path = "../hecate-mpv" }
 wayland-client = "0.31"
@@ -38,6 +39,7 @@ percent-encoding = "2"
 rustix = { version = "1", features = ["fs", "process", "system"] }
 thiserror.workspace = true
 tracing.workspace = true
+hecate-ipc = { path = "../hecate-ipc" }
 hecate-keys = { path = "../hecate-keys" }
 hecate-satchel-helper = { path = "helper" }
 serde.workspace = true

@@ -363,6 +363,54 @@ the file hecate-greetd writes when you log in, so the first blob frame of
 the session follows the login screen's last one. A missing file just starts
 the blobs afresh.
 
+## Accessibility
+
+Everything here is off by default, and no hidden key turns any of it on. It works on the lock
+screen too, except that the lock and password prompts let go of every modifier sticky keys hold. A
+slow key only counts in the window it was pressed in, and its bar names the key only if it types
+nothing.
+
+```toml
+[accessibility.zoom]
+enable = false
+level = 2.0                    # 1.5 to 8; the zoom's keys start from it
+follow = "pointer_and_typing"  # or "pointer". The view moves when the pointer nears its edge,
+                               # and goes to the text cursor and to a window that gets the focus
+
+[accessibility.color_filter]
+kind = "none"                  # "protanopia", "deuteranopia", "tritanopia" (move the colours that
+                               # look alike apart), "grey", "inverted"
+strength = 1.0                 # 0 to 1
+
+[accessibility.sticky_keys]
+enable = false                 # a modifier pressed and let go stays down for the next key;
+                               # pressed twice it stays until pressed again
+
+[accessibility.slow_keys]
+enable = false                 # a key counts once held for delay_ms (2000 at most)
+delay_ms = 300
+
+[accessibility.bounce_keys]
+enable = false                 # the same key again within delay_ms is dropped. Modifiers aren't
+delay_ms = 300                 # while sticky keys are on: twice is how one locks
+
+[accessibility.mouse_keys]
+enable = false                 # the number pad moves the pointer while Num Lock is off
+speed = "normal"               # "slow", "fast"
+```
+
+The zoom's keys (`toggle_zoom`, `zoom_in`, `zoom_out` and `zoom_to`, see
+[keybinds.md](keybinds.md#screen-zoom)) change what is on screen, not the file: a reload leaves
+them alone unless `zoom` itself changed. Screenshots and shared monitors show the whole screen in
+its true colours. A virtual output's stream shows the zoom and the filter, as its own screen does.
+
+With mouse keys, 1 to 9 around the 5 move the pointer, faster the longer they are held. `5`
+clicks and `+` double-clicks. `0` holds the button down for a drag and `.` lets it go. `/`, `*`
+and `-` pick the left, middle and right button.
+
+The pointer hides with `cursor.hide_after_ms` (unused for that long) and
+`cursor.hide_while_typing = true`, and shows again when it moves.
+
 ## Desktop widgets
 
 The desktop widgets are shell settings, set in Settings → desktop → desktop

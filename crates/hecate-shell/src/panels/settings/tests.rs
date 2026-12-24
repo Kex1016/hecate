@@ -202,8 +202,11 @@ fn every_key_a_page_writes_has_a_default() {
     let mut p = Settings::new(ctx.config.clone());
     let _ = p.set_open(true, &ctx);
     let mut built = 0;
+    // hecate's keys can start like a section of the shell's
+    let mut compositor = BTreeSet::new();
     for page in model::PAGES {
         for s in items::walk(&p.columns_of(page)) {
+            compositor.extend(s.id.strip_prefix("hecate:").map(str::to_owned));
             if let items::Op::Cfg(k) = &s.op {
                 assert!(
                     hecate::lookup(&defaults, k).is_some(),
@@ -229,6 +232,7 @@ fn every_key_a_page_writes_has_a_default() {
                     .get(head)
                     .and_then(Value::as_object)
                     .is_some_and(|o| !o.is_empty())
+                && !compositor.contains(literal)
                 // `calendars.toml` and `keyboard.rs` are files
                 && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
                 // a NixOS option the region page names
@@ -387,6 +391,9 @@ const INDIRECT: &[(&str, &str, &str)] = &[
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
 const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
 
+/// Read by the kit (crates/haiiro-iced/src/access.rs), which every haiiro app shares.
+const READ_BY_KIT: &[&str] = &["accessibility.strongerContrast", "accessibility.textSize"];
+
 /// A row nothing reads does nothing. (The compositor's rows are read by the compositor.)
 #[test]
 fn every_rows_key_is_read_outside_the_config_and_the_settings() {
@@ -434,7 +441,12 @@ fn every_rows_key_is_read_outside_the_config_and_the_settings() {
             "{key}: {file} no longer has `{expr}`"
         );
     }
-    let known: BTreeSet<&str> = READ_BY_GREETD.iter().copied().chain(indirect).collect();
+    let known: BTreeSet<&str> = READ_BY_GREETD
+        .iter()
+        .chain(READ_BY_KIT)
+        .copied()
+        .chain(indirect)
+        .collect();
     let new: Vec<_> = unread.difference(&known).collect();
     let stale: Vec<_> = known.difference(&unread).collect();
     assert!(new.is_empty(), "rows nothing reads: {new:?}");
@@ -1230,6 +1242,25 @@ fn delete_takes_out_a_pin() {
     assert_eq!(left(&mut p, Named::Delete), (json!(["kitty"]), 0));
     assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
     assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
+}
+
+#[test]
+fn a_held_key_is_one_press_where_the_page_says_so() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let x = Key::Character("x".into());
+    let f = Physical::Code(Code::KeyX);
+    let on = |page: &str, zone: Zone| {
+        let mut s = Settings::new(Arc::new(Config::default()));
+        (s.open, s.home, s.zone, s.page) = (true, false, zone, page.into());
+        assert!(s.new_press(&x, false, &f, false), "the first press");
+        s.new_press(&x, false, &f, false)
+    };
+    assert!(
+        !on("privacy", Zone::Page),
+        "x asks: holding it isn't asking twice"
+    );
+    assert!(on("privacy", Zone::Rail), "not while the rail has the keys");
+    assert!(on("sound", Zone::Page), "other pages are as before");
 }
 
 /// Mouse, keyboard and tablet rows whose value Nix sets after the page's own file.

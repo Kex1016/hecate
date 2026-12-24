@@ -1,10 +1,12 @@
 //! Input handling: keyboard binds, pointer focus, mouse binds.
 
 pub mod a11y;
+pub mod caret;
 pub mod chord;
 pub mod corners;
 pub mod gestures;
 pub mod grabs;
+pub mod idle_pointer;
 pub mod keyboard;
 pub mod menu;
 pub mod pointer_lock;
@@ -183,7 +185,16 @@ impl State {
             return;
         }
         let before = self.hecate.pointer_location;
+        let uses_pointer = crate::ipc::activity::Seen::of(&event).is_some_and(|s| {
+            !matches!(
+                s,
+                crate::ipc::activity::Seen::KeyPress | crate::ipc::activity::Seen::Touch
+            )
+        });
         self.dispatch_input_event(event);
+        if uses_pointer {
+            self.show_pointer();
+        }
         if let Some(seen) = seen {
             self.note_input_activity(seen, before);
         }
@@ -192,21 +203,46 @@ impl State {
     fn dispatch_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
-            InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),
-            InputEvent::PointerMotionAbsolute { event } => self.on_pointer_motion_absolute::<I>(event),
-            InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
-            InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
-            InputEvent::GestureSwipeBegin { event } => self.on_swipe_begin::<I>(event),
+            InputEvent::PointerMotion { event } => {
+                self.hecate.zoom.absolute = false;
+                self.on_pointer_motion::<I>(event);
+            }
+            InputEvent::PointerMotionAbsolute { event } => {
+                self.hecate.zoom.absolute = true;
+                self.on_pointer_motion_absolute::<I>(event);
+            }
+            InputEvent::PointerButton { event } => {
+                let state = event.state();
+                self.on_pointer_button::<I>(event);
+                self.a11y_button_done(state);
+            }
+            InputEvent::PointerAxis { event } => {
+                self.on_pointer_axis::<I>(event);
+                self.a11y_wheel_done();
+            }
+            InputEvent::GestureSwipeBegin { event } => {
+                self.on_swipe_begin::<I>(event);
+                self.a11y_wheel_done();
+            }
             InputEvent::GestureSwipeUpdate { event } => self.on_swipe_update::<I>(event),
             InputEvent::GestureSwipeEnd { event } => self.on_swipe_end::<I>(event),
-            InputEvent::GesturePinchBegin { event } => self.on_pinch_begin::<I>(event),
+            InputEvent::GesturePinchBegin { event } => {
+                self.on_pinch_begin::<I>(event);
+                self.a11y_wheel_done();
+            }
             InputEvent::GesturePinchUpdate { event } => self.on_pinch_update::<I>(event),
             InputEvent::GesturePinchEnd { event } => self.on_pinch_end::<I>(event),
             InputEvent::GestureHoldBegin { event } => self.on_hold_begin::<I>(event),
             InputEvent::GestureHoldEnd { event } => self.on_hold_end::<I>(event),
-            InputEvent::TouchDown { event } => self.on_touch_down::<I>(event),
+            InputEvent::TouchDown { event } => {
+                self.on_touch_down::<I>(event);
+                self.a11y_button_done(ButtonState::Pressed);
+            }
             InputEvent::TouchMotion { event } => self.on_touch_motion::<I>(event),
-            InputEvent::TouchUp { event } => self.on_touch_up::<I>(event),
+            InputEvent::TouchUp { event } => {
+                self.on_touch_up::<I>(event);
+                self.a11y_button_done(ButtonState::Released);
+            }
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::DeviceAdded { device } => {
@@ -216,8 +252,19 @@ impl State {
             InputEvent::DeviceRemoved { device } => self.on_tablet_removed(&device),
             InputEvent::TabletToolAxis { event } => self.on_tablet_axis::<I>(event),
             InputEvent::TabletToolProximity { event } => self.on_tablet_proximity::<I>(event),
-            InputEvent::TabletToolTip { event } => self.on_tablet_tip::<I>(event),
-            InputEvent::TabletToolButton { event } => self.on_tablet_button::<I>(event),
+            InputEvent::TabletToolTip { event } => {
+                let state = match event.tip_state() {
+                    TabletToolTipState::Down => ButtonState::Pressed,
+                    TabletToolTipState::Up => ButtonState::Released,
+                };
+                self.on_tablet_tip::<I>(event);
+                self.a11y_button_done(state);
+            }
+            InputEvent::TabletToolButton { event } => {
+                let state = event.button_state();
+                self.on_tablet_button::<I>(event);
+                self.a11y_button_done(state);
+            }
             _ => {}
         }
     }
@@ -342,7 +389,16 @@ impl State {
     }
 
     fn on_keyboard<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
-        let (code, state, time) = (event.key_code(), event.state(), Event::time(&event));
+        self.on_key(event.key_code(), event.state(), Event::time(&event));
+    }
+
+    /// A key of a real keyboard, through the accessibility helpers.
+    pub(crate) fn on_key(
+        &mut self,
+        code: smithay::input::keyboard::Keycode,
+        state: KeyState,
+        time: smithay::backend::input::InputTime,
+    ) {
         if !self.a11y_key(code, state, time) {
             self.handle_key(code, state, time);
         }
@@ -416,6 +472,7 @@ impl State {
             && shortcuts.is_some_and(|s| !s.is_empty());
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
+        let mut modifier_key = false;
         let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |st, mods, handle| {
             let modifiers = Modifiers::from_xkb(mods);
             {
@@ -469,6 +526,7 @@ impl State {
                 .raw_latin_sym_or_raw_current_sym()
                 .unwrap_or_else(|| handle.modified_sym());
             let is_modifier_key = handle.modified_sym().is_modifier_key();
+            modifier_key = is_modifier_key;
 
             if !pressed {
                 // Modifier tap: the modifier released with nothing else pressed in between.
@@ -618,6 +676,9 @@ impl State {
             }
             FilterResult::Forward => {
                 self.send_pending_modifiers(serial);
+                if pressed && !modifier_key {
+                    self.pointer_typed_over();
+                }
                 if pressed {
                     self.note_press(keyboard.current_focus().as_ref(), serial);
                 }
@@ -1311,7 +1372,9 @@ impl State {
             .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.) * 15. / 120.);
 
         // Wheel binds (discrete wheels only).
-        if source == AxisSource::Wheel && self.hecate.keybinds_enabled && !self.hecate.wm.is_locked() {
+        if source == AxisSource::Wheel {
+            let locked = self.hecate.wm.is_locked();
+            let enabled = self.hecate.keybinds_enabled;
             let mods = self.modifiers_now();
             let trigger = if v < 0. {
                 Some(Trigger::WheelUp)
@@ -1332,6 +1395,10 @@ impl State {
                     .binds
                     .iter()
                     .find(|b| b.combo.trigger == t && b.combo.modifiers.resolve(self.hecate.mod_key) == mods)
+                    .filter(|b| {
+                        let flags = b.value.flags;
+                        (!locked || flags.allow_when_locked) && (enabled || flags.allow_when_inhibited)
+                    })
                     .and_then(|b| b.value.action.clone());
                 if let Some(a) = bind {
                     self.do_action(a, None);

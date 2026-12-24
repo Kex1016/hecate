@@ -527,7 +527,7 @@ impl State {
             }
             Some(What::Workspace(id)) => {
                 self.close_window_menu();
-                self.hecate.wm.move_window_to_workspace(&window, id);
+                self.send_to_workspace(&window, id);
                 self.focus_topmost();
                 self.hecate.queue_redraw_all();
             }

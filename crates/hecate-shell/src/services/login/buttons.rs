@@ -86,14 +86,45 @@ pub struct Held {
     pub lid: bool,
 }
 
-fn held_tx() -> &'static watch::Sender<Held> {
-    static TX: OnceLock<watch::Sender<Held>> = OnceLock::new();
-    TX.get_or_init(|| watch::channel(Held::default()).0)
+/// What a watch shares with the rest of the shell.
+struct Shared {
+    held: watch::Sender<Held>,
+    /// Where [`event`] sends. `None` while no watch runs.
+    news: watch::Sender<Option<mpsc::UnboundedSender<News>>>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            held: watch::channel(Held::default()).0,
+            news: watch::channel(None).0,
+        }
+    }
+
+    fn event(&self, event: &Event) {
+        let what = match event {
+            Event::Signal { name } if name == SIGNAL => News::Pressed,
+            // the first LockChanged opens every event stream, a restarted hecate's too
+            Event::ConfigReloaded { .. } | Event::LockChanged { .. } => News::Binds,
+            Event::OutputsChanged { .. } => News::Outputs,
+            _ => return,
+        };
+        if let Some(tx) = &*self.news.borrow() {
+            let _ = tx.send(what);
+        }
+    }
+}
+
+/// The shell's own. A test makes one for itself, since the idle service's tests start the
+/// real watch in the same process.
+fn shared() -> &'static Shared {
+    static SHARED: OnceLock<Shared> = OnceLock::new();
+    SHARED.get_or_init(Shared::new)
 }
 
 /// [`Held`] now and whenever it changes.
 pub fn held() -> BoxStream<'static, Held> {
-    futures::stream::unfold((held_tx().subscribe(), true), |(mut rx, first)| async move {
+    futures::stream::unfold((shared().held.subscribe(), true), |(mut rx, first)| async move {
         if !first {
             rx.changed().await.ok()?;
         }
@@ -112,23 +143,9 @@ enum News {
     Outputs,
 }
 
-fn news() -> &'static watch::Sender<Option<mpsc::UnboundedSender<News>>> {
-    static TX: OnceLock<watch::Sender<Option<mpsc::UnboundedSender<News>>>> = OnceLock::new();
-    TX.get_or_init(|| watch::channel(None).0)
-}
-
 /// A hecate event, from the idle panel.
 pub fn event(event: &Event) {
-    let what = match event {
-        Event::Signal { name } if name == SIGNAL => News::Pressed,
-        // the first LockChanged opens every event stream, a restarted hecate's too
-        Event::ConfigReloaded { .. } | Event::LockChanged { .. } => News::Binds,
-        Event::OutputsChanged { .. } => News::Outputs,
-        _ => return,
-    };
-    if let Some(tx) = &*news().borrow() {
-        let _ = tx.send(what);
-    }
+    shared().event(event);
 }
 
 /// What to do about a press. `None`: nothing.
@@ -309,31 +326,32 @@ pub async fn run(config: watch::Receiver<Arc<Config>>) {
     struct Gone;
     impl Drop for Gone {
         fn drop(&mut self) {
-            news().send_replace(None);
-            held_tx().send_replace(Held::default());
+            shared().news.send_replace(None);
+            shared().held.send_replace(Held::default());
         }
     }
     let _gone = Gone;
     let mut backoff = Backoff::default();
     loop {
         backoff.started();
-        if let Err(e) = serve(config.clone(), DEST, bound).await {
+        if let Err(e) = serve(config.clone(), DEST, bound, shared()).await {
             tracing::debug!("login: buttons: {e}");
         }
-        held_tx().send_replace(Held::default());
+        shared().held.send_replace(Held::default());
         backoff.wait().await;
     }
 }
 
-/// `logind` and `bound` are the real ones but for the test.
+/// `logind`, `bound` and `shared` are the real ones but for the test.
 async fn serve(
     mut config: watch::Receiver<Arc<Config>>,
     logind: &'static str,
     bound: fn() -> BoxFuture<'static, bool>,
+    shared: &'static Shared,
 ) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let (tx, mut events) = mpsc::unbounded_channel();
-    news().send_replace(Some(tx));
+    shared.news.send_replace(Some(tx));
     let mut owner = dbus::owner_changes(&conn, logind).await?;
     let mut sleeps = dbus::signals(&conn, PATH, MANAGER, "PrepareForSleep").await?;
     let upower = Handle::<UPower>::get();
@@ -369,7 +387,9 @@ async fn serve(
             button: button_fd.is_some(),
             lid: lid_fd.is_some(),
         };
-        held_tx().send_if_modified(|h| std::mem::replace(h, held) != held);
+        shared
+            .held
+            .send_if_modified(|h| std::mem::replace(h, held) != held);
 
         let mut step = None;
         tokio::select! {

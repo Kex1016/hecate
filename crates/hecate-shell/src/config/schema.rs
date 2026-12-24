@@ -162,6 +162,12 @@ section! {
         ignore: Vec<String> = crate::services::clipboard::default_ignore(),
         /// Enter in Reliquary also sends Ctrl+V to the window that had the focus.
         paste: bool = false,
+        /// Whether what is copied is kept at all.
+        keep: bool = true,
+        /// Leave out what an app marks as secret, as password managers do.
+        skip_secrets: bool = true,
+        /// Forget what isn't pinned when the screen locks.
+        forget_on_lock: bool = false,
     }
 }
 

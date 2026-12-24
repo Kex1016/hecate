@@ -27,6 +27,8 @@ hecate-preview = { path = "../hecate-preview", default-features = false, feature
 # the share picker's live previews (P3); Crossroads casts through the same library
 hecate-lens = { path = "../hecate-lens" }
 hecate-memento-model = { path = "../hecate-memento/model" }
+# default and startup apps (S4): the reader and writer Satchel and Crossroads use
+hecate-mimeapps = { path = "../hecate-mimeapps" }
 # Wisp's Game Mode overlay: its model and view (M2); the pad menu's page and the resting panel run them
 hecate-wisp = { path = "../hecate-wisp" }
 anyhow.workspace = true

@@ -173,22 +173,23 @@ async fn takes_and_gives_back_the_inhibitor() {
 
     let mut config = Config::default();
     let (tx, rx) = watch::channel(Arc::new(config.clone()));
+    let shared: &Shared = Box::leak(Box::new(Shared::new()));
     // where the shell runs it
-    let serving = hub::runtime().spawn(serve(rx, FAKE, fake_bound));
+    let serving = hub::runtime().spawn(serve(rx, FAKE, fake_bound, shared));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(logind.now().is_empty(), "logind keeps the button by default");
 
     config.power.button = "nothing".into();
     tx.send_replace(Arc::new(config.clone()));
     logind.wait(&["handle-power-key:block"]).await;
-    assert!(held_tx().borrow().button);
+    assert!(shared.held.borrow().button);
 
     // the bind goes away, and comes back
     BOUND.store(false, Ordering::SeqCst);
-    event(&Event::ConfigReloaded { failed: false });
+    shared.event(&Event::ConfigReloaded { failed: false });
     logind.wait(&[]).await;
     BOUND.store(true, Ordering::SeqCst);
-    event(&Event::ConfigReloaded { failed: false });
+    shared.event(&Event::ConfigReloaded { failed: false });
     logind.wait(&["handle-power-key:block"]).await;
 
     // logind restarts

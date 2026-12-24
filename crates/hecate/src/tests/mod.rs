@@ -2,6 +2,7 @@
 //! to it over a socket pair. Render tests use a surfaceless EGL renderer (Mesa llvmpipe in the
 //! Nix devShell) and check pixels.
 
+mod a11y_keys;
 mod alt_tab;
 mod animations;
 mod blobs;
@@ -48,3 +49,4 @@ mod window_rules;
 mod windows;
 mod workspaces;
 mod xwayland;
+mod zoom;

@@ -426,6 +426,15 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
         Some(_) => body(set.says()).into(),
         None => control(s, &set, selected),
     };
+    let control = if set.keys.is_empty() {
+        control
+    } else {
+        let mut keys = Row::new().spacing(12.).align_y(Alignment::Center);
+        for key in &set.keys {
+            keys = keys.push(haiiro_iced::keycap(key.clone()));
+        }
+        keys.push(control).into()
+    };
     // the mark sits at the row's right end, after the control
     let control = match set.mark {
         Some(mark) => Row::new()
@@ -507,6 +516,18 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
             let el: Element<'a, Message> =
                 segmented(labels.clone(), *sel, move |i| Message::Pick(id2.clone(), i));
             if set.enabled { el } else { mouse_area(el).into() }
+        }
+        // Off with the row it belongs to: the same shape, and nothing to press.
+        Control::Spin { text: t } if !set.enabled => {
+            let word = |t: String, ink| body(t).ink(ink);
+            let width = CH * t.chars().count().max(6) as f32;
+            row![
+                word("‹".into(), Ink::Muted),
+                word(t.clone(), Ink::Subtle).width(width).center(),
+                word("›".into(), Ink::Muted)
+            ]
+            .spacing(CH)
+            .into()
         }
         Control::Spin { text: t } => {
             let id2 = id.clone();
