@@ -49,11 +49,11 @@ fn a_program_that_isnt_there_is_told_by_name() {
 fn it_starts_where_it_should_and_knows_what_it_is_in() {
     let mut options =
         options("pwd; echo \"$TERM $TERM_PROGRAM $COLORTERM $EXTRA [$KITTY_PID]\"; tty; stty size");
-    options.folder = Some("/usr".into());
+    options.folder = Some("/dev".into());
     options.env = vec![("EXTRA".into(), "yes".into())];
     let mut t = open(options);
     let text = t.shows("6 40");
-    assert!(text.starts_with("/usr\n"), "{text}");
+    assert!(text.starts_with("/dev\n"), "{text}");
     assert!(text.contains("xterm-256color seance truecolor yes []"), "{text}");
     assert!(text.contains("/dev/pts/"), "{text}");
 
