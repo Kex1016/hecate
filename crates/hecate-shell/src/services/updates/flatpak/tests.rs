@@ -481,7 +481,12 @@ const HOME_ALL: &str = "read and change everything in your home folder";
 #[test]
 fn white_space_flatpak_writes_out_hides_nothing() {
     // around a section a tab or form feed, at the end of every line a carriage return
-    for (lead, after, end) in [("", r"\x09", ""), ("", "", r"\x0D"), (r"\x09", "", ""), (r"\x0C", "", "")] {
+    for (lead, after, end) in [
+        ("", r"\x09", ""),
+        ("", "", r"\x0D"),
+        (r"\x09", "", ""),
+        (r"\x0C", "", ""),
+    ] {
         let new = [
             format!("{lead}[Context]{after}"),
             "shared=ipc;".into(),
@@ -505,7 +510,12 @@ fn white_space_flatpak_writes_out_hides_nothing() {
 
 #[test]
 fn a_line_that_is_not_understood_is_asked() {
-    for new in ["[Context]\nnonsense\n", "nonsense\n[Context]\n", "[Context] x\n", "x=1\n[Context]\n"] {
+    for new in [
+        "[Context]\nnonsense\n",
+        "nonsense\n[Context]\n",
+        "[Context] x\n",
+        "x=1\n[Context]\n",
+    ] {
         assert!(!words("", new).is_empty(), "{new:?}");
     }
     assert!(words("", "[Context]\n\n  # a comment\n\t\n").is_empty());
@@ -514,7 +524,9 @@ fn a_line_that_is_not_understood_is_asked() {
 /// Only ASCII space is space to GLib: a key with a no-break space in it is another key.
 #[test]
 fn a_no_break_space_does_not_make_a_key_the_same() {
-    let new = printed("[Context]\nfilesystems=home;\n\\xA0filesystems=\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.freedesktop.Flatpak\\xA0=none\n");
+    let new = printed(
+        "[Context]\nfilesystems=home;\n\\xA0filesystems=\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.freedesktop.Flatpak\\xA0=none\n",
+    );
     let found = words("", &new);
     assert_eq!(found[..2], [RUN_ANY.to_owned(), HOME_ALL.to_owned()]);
 }
@@ -523,11 +535,27 @@ fn a_no_break_space_does_not_make_a_key_the_same() {
 #[test]
 fn a_permission_taken_back_is_not_credited() {
     for (old, new, asked) in [
-        ("sockets=session-bus;!session-bus;", "sockets=session-bus;", "talk to every program in your session"),
+        (
+            "sockets=session-bus;!session-bus;",
+            "sockets=session-bus;",
+            "talk to every program in your session",
+        ),
         ("filesystems=home;!home;", "filesystems=home;", HOME_ALL),
-        ("sockets=wayland;x11;if:x11:!has-wayland;", "sockets=wayland;x11;", "use X11, where it can watch other X11 windows and keys"),
-        ("sockets=wayland;", "sockets=wayland;x11;if:x11:!has-wayland;", "use X11, where it can watch other X11 windows and keys (unless has-wayland)"),
-        ("sockets=x11;if:x11:false;", "sockets=x11;if:x11:true;", "use X11, where it can watch other X11 windows and keys (if true)"),
+        (
+            "sockets=wayland;x11;if:x11:!has-wayland;",
+            "sockets=wayland;x11;",
+            "use X11, where it can watch other X11 windows and keys",
+        ),
+        (
+            "sockets=wayland;",
+            "sockets=wayland;x11;if:x11:!has-wayland;",
+            "use X11, where it can watch other X11 windows and keys (unless has-wayland)",
+        ),
+        (
+            "sockets=x11;if:x11:false;",
+            "sockets=x11;if:x11:true;",
+            "use X11, where it can watch other X11 windows and keys (if true)",
+        ),
     ] {
         let (old, new) = (format!("[Context]\n{old}\n"), format!("[Context]\n{new}\n"));
         assert_eq!(words(&old, &new), [asked], "{old:?} {new:?}");
@@ -536,7 +564,10 @@ fn a_permission_taken_back_is_not_credited() {
         ("sockets=!session-bus;session-bus;", "sockets=session-bus;"),
         ("filesystems=!home;home;", "filesystems=home;"),
         ("sockets=x11;", "sockets=x11;if:x11:!has-wayland;"),
-        ("sockets=x11;if:x11:!has-wayland;", "sockets=x11;if:x11:!has-wayland;"),
+        (
+            "sockets=x11;if:x11:!has-wayland;",
+            "sockets=x11;if:x11:!has-wayland;",
+        ),
         ("sockets=session-bus;", "sockets=session-bus;!session-bus;"),
         ("devices=all;", "devices=dri;if:dri:has-wayland;"),
     ] {
@@ -553,7 +584,10 @@ fn a_permission_taken_back_is_not_credited() {
 #[test]
 fn a_permission_in_another_section_is_not_credited() {
     assert_eq!(
-        words("[USB Devices]\nfilesystems=home;\n", "[Context]\nfilesystems=home;\n"),
+        words(
+            "[USB Devices]\nfilesystems=home;\n",
+            "[Context]\nfilesystems=home;\n"
+        ),
         [HOME_ALL]
     );
 }
@@ -585,7 +619,10 @@ Info: app org.t.Old branch 1 is end-of-life, in favor of org.t.New branch 1\nRep
     let out = "   see\nInfo: app org.t.Old branch 1 is end-of-life, in favor of org.t.Good branch 1\n\
 Info: app org.t.Old branch 1 is end-of-life, in favor of org.t.New branch 1\n\
 Info: app org.t.Old branch 1 is end-of-life, in favor of org.t.New branch 1\n";
-    assert_eq!(favored(out, "org.t.Old", "1"), named(&["org.t.Good", "org.t.New"]));
+    assert_eq!(
+        favored(out, "org.t.Old", "1"),
+        named(&["org.t.Good", "org.t.New"])
+    );
 }
 
 fn followed(steps: &[(&str, &[&str])]) -> Option<(Vec<String>, String)> {
@@ -597,7 +634,13 @@ fn followed(steps: &[(&str, &[&str])]) -> Option<(Vec<String>, String)> {
         std::future::ready(next.map(|(_, next)| named(next)))
     }));
     // only the first of them is installed
-    assert!(asked.borrow().iter().enumerate().all(|(i, &there)| there == (i == 0)));
+    assert!(
+        asked
+            .borrow()
+            .iter()
+            .enumerate()
+            .all(|(i, &there)| there == (i == 0))
+    );
     found
 }
 
@@ -608,12 +651,22 @@ fn a_replacement_is_followed_to_the_last_one() {
         Some((vec![], "app/org.t.A/x86_64/1".into()))
     );
     assert_eq!(
-        followed(&[("org.t.A", &["org.t.B"]), ("org.t.B", &["org.t.C"]), ("org.t.C", &[])]),
-        Some((vec!["org.t.B".into(), "org.t.C".into()], "app/org.t.C/x86_64/1".into()))
+        followed(&[
+            ("org.t.A", &["org.t.B"]),
+            ("org.t.B", &["org.t.C"]),
+            ("org.t.C", &[])
+        ]),
+        Some((
+            vec!["org.t.B".into(), "org.t.C".into()],
+            "app/org.t.C/x86_64/1".into()
+        ))
     );
     // two answers, a circle, a step that can't be asked
     assert_eq!(followed(&[("org.t.A", &["org.t.B", "org.t.C"])]), None);
-    assert_eq!(followed(&[("org.t.A", &["org.t.B"]), ("org.t.B", &["org.t.A"])]), None);
+    assert_eq!(
+        followed(&[("org.t.A", &["org.t.B"]), ("org.t.B", &["org.t.A"])]),
+        None
+    );
     assert_eq!(followed(&[("org.t.A", &["org.t.B"])]), None);
 }
 

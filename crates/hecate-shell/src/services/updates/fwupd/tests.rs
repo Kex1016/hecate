@@ -184,8 +184,11 @@ async fn what_fwupd_asks_for_during_an_install_is_heard() {
         (&stranger, "Type your password into the terminal."),
         (&daemon, "Unplug the dock,\u{202e} then plug it back in."),
     ] {
-        let body: HashMap<&str, Value<'_>> =
-            [("UpdateMessage", Value::from(words)), ("RequestKind", Value::from(2u32))].into();
+        let body: HashMap<&str, Value<'_>> = [
+            ("UpdateMessage", Value::from(words)),
+            ("RequestKind", Value::from(2u32)),
+        ]
+        .into();
         from.emit_signal(
             None::<&str>,
             "/",

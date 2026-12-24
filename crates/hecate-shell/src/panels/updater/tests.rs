@@ -562,7 +562,8 @@ fn what_ended_while_the_window_was_away_is_shown() {
 /// What flatpak says it replaces while it updates is held against what was asked about.
 #[test]
 fn a_replacement_nobody_was_asked_about_is_an_error() {
-    let line = |to: &str| format!("Info: app org.a branch stable is end-of-life, in favor of {to} branch stable");
+    let line =
+        |to: &str| format!("Info: app org.a branch stable is end-of-life, in favor of {to} branch stable");
     for (via, to, done) in [
         (vec!["org.b".to_owned()], "org.b", true),
         (vec!["org.b".to_owned()], "org.evil", false),
@@ -578,7 +579,10 @@ fn a_replacement_nobody_was_asked_about_is_an_error() {
         let mut job = AppsJob::new(vec![a.clone()], &[]);
         job.next();
         let moved = a.moved.as_ref().map(|m| m.reference.as_str());
-        let found = flatpak::Compared { via: via.clone(), ..compared("c", &a, moved) };
+        let found = flatpak::Compared {
+            via: via.clone(),
+            ..compared("c", &a, moved)
+        };
         job.allowed(found).unwrap();
         job.line("Info: runtime org.p branch 1 is end-of-life, in favor of org.q branch 1".into());
         job.line(line(to));

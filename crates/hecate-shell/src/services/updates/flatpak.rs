@@ -438,7 +438,10 @@ fn key_file(metadata: &str) -> KeyFile<'_> {
     };
     let mut section = None;
     for whole in metadata.split('\n') {
-        let line = whole.strip_suffix('\r').unwrap_or(whole).trim_start_matches(space);
+        let line = whole
+            .strip_suffix('\r')
+            .unwrap_or(whole)
+            .trim_start_matches(space);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -1278,10 +1281,14 @@ async fn would_replace(
     }
     let out = format!("{}\n{}", out.stdout, out.stderr);
     // it got as far as its last question, or there was nothing to ask
-    ["Proceed with these changes", "Nothing to do.", "Nothing to update."]
-        .iter()
-        .any(|said| out.contains(said))
-        .then(|| favored(&out, id, branch))
+    [
+        "Proceed with these changes",
+        "Nothing to do.",
+        "Nothing to update.",
+    ]
+    .iter()
+    .any(|said| out.contains(said))
+    .then(|| favored(&out, id, branch))
 }
 
 /// What the remotes of `inst` say they have replaced, for the list of what waits.
