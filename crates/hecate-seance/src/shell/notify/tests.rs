@@ -155,50 +155,95 @@ fn a_notice_reaches_the_desktop_and_show_comes_back_with_its_tab() {
     });
 }
 
-#[test]
-fn hecate_is_asked_for_the_window_with_the_title() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("socket");
-    let titles = ["seance: before".to_owned(), "seance: sh".to_owned()];
-    assert_eq!(raise(&path, 5, &titles), None, "no hecate");
-    let listener = UnixListener::bind(&path).unwrap();
-    let hecate = std::thread::spawn(move || {
+/// A window of hecate's, as its socket tells it.
+fn window(id: u64, pid: i32, title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "title": title, "app_id": "hecate-seance", "pid": pid,
+        "workspace_id": 1, "is_focused": false, "is_floating": false, "is_urgent": false,
+        "layout": {
+            "window_size": [1, 1], "tile_size": [1.0, 1.0], "pos_in_scrolling_layout": null,
+            "tile_pos_in_workspace_view": null, "window_offset_in_tile": [0.0, 0.0],
+        },
+        "output": null, "geometry": {"x": 0, "y": 0, "width": 1, "height": 1}, "stacking": 0,
+        "is_maximized": false, "is_fullscreen": false, "is_minimized": false,
+        "always_on_top": false, "always_on_bottom": false, "omnipresent": false,
+        "is_x11": false, "focus_order": 0,
+    })
+}
+
+/// A stand-in for hecate's socket: `list` says which windows there are the nth time it is asked.
+/// Gives back what else it was asked to do.
+fn hecate(
+    path: &std::path::Path,
+    list: impl Fn(usize) -> Vec<serde_json::Value> + Send + 'static,
+) -> std::thread::JoinHandle<Vec<Request>> {
+    let listener = UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut out = stream.try_clone().unwrap();
-        let mut lines = BufReader::new(stream).lines();
-        let asked: Request = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        assert_eq!(asked, Request::Windows);
-        let window = |id: u64, pid: i32, title: &str| {
-            serde_json::json!({
-                "id": id, "title": title, "app_id": "hecate-seance", "pid": pid,
-                "workspace_id": 1, "is_focused": false, "is_floating": false, "is_urgent": false,
-                "layout": {
-                    "window_size": [1, 1], "tile_size": [1.0, 1.0], "pos_in_scrolling_layout": null,
-                    "tile_pos_in_workspace_view": null, "window_offset_in_tile": [0.0, 0.0],
-                },
-                "output": null, "geometry": {"x": 0, "y": 0, "width": 1, "height": 1}, "stacking": 0,
-                "is_maximized": false, "is_fullscreen": false, "is_minimized": false,
-                "always_on_top": false, "always_on_bottom": false, "omnipresent": false,
-                "is_x11": false, "focus_order": 0,
-            })
-        };
-        let windows = [
-            window(1, 9, "seance: sh"),
-            window(2, 5, "seance: other"),
-            window(3, 5, "seance: sh"),
-        ];
-        let reply = serde_json::json!({ "ok": windows });
-        writeln!(out, "{reply}").unwrap();
-        let asked: Request = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        writeln!(out, "{}", serde_json::json!({ "ok": null })).unwrap();
-        asked
-    });
-    assert_eq!(raise(&path, 5, &titles), Some(()));
-    assert_eq!(
-        hecate.join().unwrap(),
-        Request::Action {
-            action: serde_json::json!("focus"),
-            target: Some(Selector::Id(3)),
+        let (mut asked, mut listed) = (vec![], 0);
+        for line in BufReader::new(stream).lines() {
+            let answer = match serde_json::from_str(&line.unwrap()).unwrap() {
+                Request::Windows => {
+                    listed += 1;
+                    serde_json::json!({ "ok": list(listed) })
+                }
+                other => {
+                    asked.push(other);
+                    serde_json::json!({ "ok": null })
+                }
+            };
+            writeln!(out, "{answer}").unwrap();
         }
-    );
+        asked
+    })
+}
+
+fn focus(id: u64) -> Request {
+    Request::Action {
+        action: serde_json::json!("focus"),
+        target: Some(Selector::Id(id)),
+    }
+}
+
+#[test]
+fn hecate_is_asked_for_the_window_that_carries_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    // one isn't the start of another, or a late title would do for a newer one
+    let (ours, newer) = (mark(1), mark(3));
+    assert!(!newer.starts_with(&ours) && !ours.starts_with(&newer));
+    assert_eq!(raise(&path, 5, &ours), None, "no hecate");
+    // two windows at the same prompt, and the mark takes a moment to arrive
+    let marked = format!("{ours}seance: ~");
+    let fake = hecate(&path, move |time| {
+        let third = if time < 3 { "seance: ~" } else { &marked };
+        vec![
+            window(1, 9, &marked),
+            window(2, 5, "seance: ~"),
+            window(3, 5, third),
+        ]
+    });
+    assert_eq!(raise(&path, 5, &ours), Some(()));
+    assert_eq!(fake.join().unwrap(), [focus(3)]);
+}
+
+#[test]
+fn hecate_is_left_alone_when_the_window_cant_be_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    let fake = hecate(&path, |_| {
+        vec![window(2, 5, "seance: ~"), window(3, 5, "seance: ~")]
+    });
+    assert_eq!(raise(&path, 5, &mark(1)), None);
+    assert_eq!(fake.join().unwrap(), []);
+}
+
+#[test]
+fn hecate_is_asked_for_the_only_window_whatever_it_is_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    let fake = hecate(&path, |_| vec![window(1, 9, "other"), window(2, 5, "seance: ~")]);
+    assert_eq!(raise(&path, 5, &mark(1)), Some(()));
+    assert_eq!(fake.join().unwrap(), [focus(2)]);
 }

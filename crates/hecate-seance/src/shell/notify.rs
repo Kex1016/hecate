@@ -244,9 +244,25 @@ where
     })
 }
 
-/// Asks hecate to give the keys to Seance's window with one of these titles, or to its only
-/// window. Where hecate isn't running, the window is left to ask for them itself.
-pub fn raise(socket: &Path, pid: u32, titles: &[String]) -> Option<()> {
+/// What the title of the window meant starts with while hecate is asked for it: windows can be
+/// called the same, and this is nothing that is seen. No two numbers give marks of which one
+/// starts the other.
+pub fn mark(serial: u64) -> String {
+    let digits: String = format!("{serial:b}")
+        .chars()
+        .map(|d| if d == '0' { '\u{200b}' } else { '\u{200c}' })
+        .collect();
+    format!("\u{2063}{digits}\u{2063}")
+}
+
+/// The title is set only after the app's next update: how often hecate is asked, and how far apart.
+const LOOKS: u32 = 20;
+const APART: Duration = Duration::from_millis(10);
+
+/// Asks hecate to give the keys to Seance's window whose title carries `mark`, or to its only
+/// window. Where neither can be told, no window is picked. Where hecate isn't running, the
+/// window is left to ask for the keys itself.
+pub fn raise(socket: &Path, pid: u32, mark: &str) -> Option<()> {
     let mut stream = UnixStream::connect(socket).ok()?;
     stream.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
     stream.set_write_timeout(Some(Duration::from_millis(200))).ok()?;
@@ -259,25 +275,26 @@ pub fn raise(socket: &Path, pid: u32, titles: &[String]) -> Option<()> {
         answers.read_line(&mut answer).ok()?;
         serde_json::from_str::<Reply>(&answer).ok()
     };
-    let Reply::Ok(Payload::Windows(windows)) = ask(&Request::Windows)? else {
-        return None;
-    };
-    let ours: Vec<_> = windows
-        .iter()
-        .filter(|w| w.pid == i32::try_from(pid).ok())
-        .collect();
-    let named = |w: &&&hecate_ipc::Window| {
-        let title = w.title.as_deref();
-        titles.iter().any(|t| title == Some(t))
-    };
-    let ours = match ours.iter().find(named) {
-        Some(window) => window,
-        None if ours.len() == 1 => &ours[0],
-        None => return None,
-    };
-    ask(&Request::Action {
-        action: serde_json::json!("focus"),
-        target: Some(Selector::Id(ours.id)),
-    })?;
-    Some(())
+    let pid = i32::try_from(pid).ok();
+    let marked = |w: &&hecate_ipc::Window| w.title.as_deref().is_some_and(|t| t.starts_with(mark));
+    for look in 0..LOOKS {
+        if look > 0 {
+            std::thread::sleep(APART);
+        }
+        let Reply::Ok(Payload::Windows(windows)) = ask(&Request::Windows)? else {
+            return None;
+        };
+        let ours: Vec<_> = windows.into_iter().filter(|w| w.pid == pid).collect();
+        let meant = match ours.iter().find(marked) {
+            Some(window) => window,
+            None if ours.len() == 1 => &ours[0],
+            None => continue,
+        };
+        ask(&Request::Action {
+            action: serde_json::json!("focus"),
+            target: Some(Selector::Id(meant.id)),
+        })?;
+        return Some(());
+    }
+    None
 }

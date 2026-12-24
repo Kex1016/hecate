@@ -493,6 +493,31 @@ fn a_command_tab_that_stays_says_that_its_command_ended() {
 }
 
 #[test]
+fn show_marks_the_window_it_means_for_as_long_as_hecate_is_asked() {
+    let mut rig = Rig::new("");
+    let (one, two) = (rig.open(&[]), rig.open(&[]));
+    let title = rig.app.title(two);
+    assert_eq!(rig.app.title(one), title, "two alike");
+    let tab = rig.tabs(two).0[0];
+    let _ = rig.app.update(Message::Toasted(tab));
+    let marked = rig.app.title(two);
+    assert!(marked != title && marked.ends_with(&title), "{marked:?}");
+    assert_eq!(rig.app.title(one), title);
+    // asked again before the first answer: that one is late, and the mark stays
+    let _ = rig.app.update(Message::Toasted(tab));
+    let newer = rig.app.title(two);
+    assert_ne!(newer, marked);
+    let _ = rig
+        .app
+        .update(Message::Raised(two, marked[..marked.len() - title.len()].into()));
+    assert_eq!(rig.app.title(two), newer);
+    let _ = rig
+        .app
+        .update(Message::Raised(two, newer[..newer.len() - title.len()].into()));
+    assert_eq!(rig.app.title(two), title);
+}
+
+#[test]
 fn show_brings_the_tab_to_the_front() {
     let mut rig = Rig::new("");
     let id = rig.open(&[]);

@@ -58,6 +58,8 @@ pub struct Win {
     pub at: usize,
     /// Its title when it was given one.
     title: Option<String>,
+    /// What its title starts with while hecate is asked to give it the keys.
+    raising: Option<String>,
     size: Size,
     zoom: Zoom,
     /// The window's pixels in a logical one, without the text size.
@@ -156,6 +158,8 @@ pub enum Message {
     PadAct(usize),
     /// A notice's "show" was chosen.
     Toasted(u64),
+    /// Hecate has been asked for the window with this mark.
+    Raised(window::Id, String),
     Closing(window::Id, close::Msg),
 }
 
@@ -219,12 +223,14 @@ impl App {
         let Some(win) = self.windows.get(&id) else {
             return "seance".into();
         };
-        if let Some(title) = &win.title {
-            return title.clone();
-        }
-        match win.tab() {
-            Some(tab) => format!("seance: {}", tab.name(&self.dirs.home).long),
-            None => "seance".into(),
+        let words = match (&win.title, win.tab()) {
+            (Some(title), _) => title.clone(),
+            (None, Some(tab)) => format!("seance: {}", tab.name(&self.dirs.home).long),
+            (None, None) => "seance".into(),
+        };
+        match &win.raising {
+            Some(mark) => format!("{mark}{words}"),
+            None => words,
         }
     }
 

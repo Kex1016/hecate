@@ -97,6 +97,14 @@ impl App {
             Message::PadTick => self.pad_tick(),
             Message::PadAct(at) => self.pad_act(at),
             Message::Toasted(tab) => self.show_tab(tab),
+            Message::Raised(window, mark) => {
+                if let Some(win) = self.windows.get_mut(&window)
+                    && win.raising == Some(mark)
+                {
+                    win.raising = None;
+                }
+                Task::none()
+            }
             Message::Closing(id, msg) => self.closing(id, msg),
             Message::Idle => Task::none(),
         }
@@ -142,6 +150,7 @@ impl App {
                 pending: vec![],
                 ours: vec![],
                 notice: None,
+                raising: None,
                 closing: None,
                 arm: hand::Arm::default(),
                 over: None,
