@@ -350,7 +350,7 @@ def reopen():
     first = compositor()
     keys("chord", "ctrl+alt+delete")
     wait("the session menu", lambda: layer("session"), 30)
-    pause(1.5)
+    pause(3)
     shot("session-menu")
     keys("key", "o")
     wait("the login to end", lambda: compositor() != first, 60)
@@ -620,9 +620,8 @@ def microphone():
     stays("a mark with nobody listening", lambda: layer("senses"), 2)
     start("gaps-listen", f"parecord -d {source} --client-name=eavesdropper /tmp/gaps-heard.wav")
     try:
+        # no picture of it: the mark is kept out of screenshots
         wait("the mark over the fullscreen window", lambda: layer("senses"), 30)
-        pause(1)
-        shot("microphone-fullscreen")
         keys("chord", "super+f")
         wait("the window back", lambda: not window("foot")["is_fullscreen"], 20)
         wait("the corner's mark to go: the bar has it", lambda: layer("senses") is None, 20)
@@ -673,9 +672,14 @@ def power_button():
     # the same press as hecate sees it on real hardware
     keys("key", "power")
     wait("the session menu", lambda: layer("session"), 30)
-    pause(1)
-    keys("key", "escape")
-    wait("the session menu to close", lambda: layer("session") is None, 30)
+
+    def closed():
+        # a key that comes before the menu's first picture is lost, and that takes a while without KVM
+        pause(1)
+        keys("key", "escape")
+        return layer("session") is None
+
+    wait("the session menu to close", closed, 30)
     lock()
     keys("key", "power")
     stays("a session menu over the lock", lambda: layer("session"))
