@@ -67,21 +67,22 @@ impl Target {
     }
 }
 
-/// The source's scene drawn into a texture of the source's size.
-struct SourceFrame {
-    /// The mirror's element, stable while the texture is (damage tracking): a new texture
-    /// is a new element, drawn whole.
-    id: Id,
-    texture: GlesTexture,
+/// A screen's scene drawn into a texture of the screen's size, with its own damage tracking, so
+/// only what changed is drawn again. A mirror shows it, and so does a zoomed screen.
+pub(crate) struct SourceFrame {
+    /// The id for the element that shows it, stable while the texture is (damage tracking): a new
+    /// texture is a new element, drawn whole.
+    pub(crate) id: Id,
+    pub(crate) texture: GlesTexture,
     /// The texture holds the last frame (buffer age 1), so only what changed is drawn.
     drawn: bool,
     tracker: OutputDamageTracker,
     /// The source's size (its transform applied: the picture as it looks on the monitor).
-    size: Size<i32, Physical>,
+    pub(crate) size: Size<i32, Physical>,
     scale: f64,
     context: ContextId<GlesTexture>,
     /// What changed in the texture, in its own pixels, frame by frame.
-    damage: DamageBag<i32, Physical>,
+    pub(crate) damage: DamageBag<i32, Physical>,
 }
 
 /// Where a source of `src` pixels goes on a mirror of `dst` pixels.
@@ -221,42 +222,10 @@ impl Hecate {
         let scale = target.source.current_scale().fractional_scale();
         let elements = self.render_elements_for(renderer, &target.source, true, false);
         let mut frame = target.frame.borrow_mut();
-        let context = renderer.context_id();
-        if frame
-            .as_ref()
-            .is_none_or(|f| f.size != src_size || f.scale != scale || f.context != context)
-        {
-            match new_frame(renderer, src_size, scale) {
-                Ok(f) => *frame = Some(f),
-                Err(err) => {
-                    tracing::warn!("mirror {}: {err:#}", output.name());
-                    *frame = None;
-                    return Some(Vec::new());
-                }
-            }
-        }
-        let f = frame.as_mut().unwrap();
-        let drawn = (|| -> anyhow::Result<Option<Vec<Rectangle<i32, Physical>>>> {
-            let mut target = renderer
-                .bind(&mut f.texture)
-                .context("binding the mirror texture")?;
-            let age = usize::from(f.drawn);
-            let res = f
-                .tracker
-                .render_output(renderer, &mut target, age, &elements, [0., 0., 0., 1.])
-                .context("drawing the source")?;
-            f.drawn = true;
-            Ok(res.damage.cloned())
-        })();
-        match drawn {
-            Ok(Some(damage)) => f.damage.add(damage),
-            Ok(None) => {}
-            Err(err) => {
-                tracing::warn!("mirror {}: {err:#}", output.name());
-                *frame = None;
-                return Some(Vec::new());
-            }
-        }
+        let Some(f) = SourceFrame::draw(&mut frame, renderer, src_size, scale, &elements, &output.name())
+        else {
+            return Some(Vec::new());
+        };
         let geometry = place(src_size, dst_size, target.scaling);
         let damage = f.damage.snapshot();
         Some(vec![HecateElement::Mirror(MirrorElement {
@@ -271,6 +240,49 @@ impl Hecate {
     }
 }
 
+impl SourceFrame {
+    /// Bring the frame in `slot` up to date with `elements`, making it anew when the size, the
+    /// scale or the renderer changed. None, and an empty slot, when that fails.
+    pub(crate) fn draw<'a>(
+        slot: &'a mut Option<SourceFrame>,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        scale: f64,
+        elements: &[HecateElement],
+        output: &str,
+    ) -> Option<&'a mut SourceFrame> {
+        let context = renderer.context_id();
+        let stale = |f: &SourceFrame| f.size != size || f.scale != scale || f.context != context;
+        let drawn = (|| -> anyhow::Result<SourceFrame> {
+            let mut frame = match slot.take().filter(|f| !stale(f)) {
+                Some(frame) => frame,
+                None => new_frame(renderer, size, scale)?,
+            };
+            let mut target = renderer
+                .bind(&mut frame.texture)
+                .context("binding the screen's texture")?;
+            let age = usize::from(frame.drawn);
+            let res = frame
+                .tracker
+                .render_output(renderer, &mut target, age, elements, [0., 0., 0., 1.])
+                .context("drawing the screen")?;
+            if let Some(damage) = res.damage {
+                frame.damage.add(damage.iter().copied());
+            }
+            drop(target);
+            frame.drawn = true;
+            Ok(frame)
+        })();
+        match drawn {
+            Ok(frame) => Some(slot.insert(frame)),
+            Err(err) => {
+                tracing::warn!("copy of the screen for {output}: {err:#}");
+                None
+            }
+        }
+    }
+}
+
 fn new_frame(
     renderer: &mut GlesRenderer,
     size: Size<i32, Physical>,
@@ -278,7 +290,7 @@ fn new_frame(
 ) -> anyhow::Result<SourceFrame> {
     let texture: GlesTexture = renderer
         .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
-        .context("creating the mirror texture")?;
+        .context("creating the texture")?;
     let mut damage = DamageBag::default();
     damage.add([Rectangle::from_size(size)]);
     Ok(SourceFrame {

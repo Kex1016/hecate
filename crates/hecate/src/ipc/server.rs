@@ -41,6 +41,7 @@ struct Snapshot {
     layouts: String,
     locked: bool,
     captures: String,
+    accessibility: ipc::Accessibility,
 }
 
 struct IpcClient {
@@ -614,6 +615,22 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn ipc_accessibility(&self) -> ipc::Accessibility {
+        ipc::Accessibility {
+            zoomed: self.hecate.zoom.on,
+            zoom_level: self.hecate.zoom.level,
+            modifiers: if self.keys_are_private() {
+                Default::default()
+            } else {
+                self.hecate.a11y_keys.stuck_modifiers()
+            },
+            slow_key_ms: {
+                let delay = self.hecate.config.accessibility.slow_keys.delay();
+                delay.map_or(0, |d| d.as_millis() as u32)
+            },
+        }
+    }
+
     fn ipc_send_full_state(&mut self, id: u64) {
         let events = vec![
             Event::OutputsChanged {
@@ -634,6 +651,7 @@ impl State {
             Event::CaptureSessionsChanged {
                 sessions: self.capture_sessions(),
             },
+            Event::AccessibilityChanged(self.ipc_accessibility()),
             self.chord_event(),
         ];
         for e in events {
@@ -666,6 +684,7 @@ impl State {
             layouts: serde_json::to_string(&layouts).unwrap_or_default(),
             locked: self.hecate.lock_confirmed(),
             captures: serde_json::to_string(&captures).unwrap_or_default(),
+            accessibility: self.ipc_accessibility(),
         };
         let server = self.hecate.ipc.as_mut().unwrap();
         if now == server.last {
@@ -701,6 +720,9 @@ impl State {
         }
         if now.captures != server.last.captures {
             events.push(Event::CaptureSessionsChanged { sessions: captures });
+        }
+        if now.accessibility != server.last.accessibility {
+            events.push(Event::AccessibilityChanged(now.accessibility.clone()));
         }
         server.last = now;
         let ids: Vec<u64> = server

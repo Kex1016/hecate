@@ -50,8 +50,8 @@ let
       xdg-user-dirs
       dbus
       pythonEnv
-      # the volume mixer of a config that names it; the button opens Settings › sound otherwise
-      pavucontrol
+      # Settings › privacy reads and writes GTK's recent-files switches
+      dconf
       # pactl, parec, pacat and paplay: volumes, profiles, level meters, the speaker test and the
       # shell's own sounds
       pulseaudio

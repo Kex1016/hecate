@@ -282,8 +282,16 @@ fn settings_come_from_the_clipboard_section() {
         Settings {
             limits: Limits { max: 200, days: 7 },
             ignore: default_ignore(),
+            keep: true,
+            skip_secrets: true,
+            forget_on_lock: false,
         }
     );
+    c.clipboard.keep = false;
+    c.clipboard.skip_secrets = false;
+    c.clipboard.forget_on_lock = true;
+    let s = Settings::from_config(&c);
+    assert!(!s.keep && !s.skip_secrets && s.forget_on_lock);
     c.clipboard.max = 50;
     c.clipboard.days = 30;
     c.clipboard.ignore = strings(&["foo"]);
@@ -492,6 +500,58 @@ async fn keeps_the_history() {
     });
     let s = wait(&h, |s| s.entries.len() == 1).await;
     assert_eq!(s.entries[0].id, hello.id);
+    h.send(Command::Clear { include_pinned: true });
+    wait(&h, |s| s.entries.is_empty()).await;
+
+    // The privacy switches. A change reaches the running service a moment later.
+    let set = async |keep: bool, skip_secrets: bool, forget_on_lock: bool| {
+        let mut c = Config::default();
+        c.clipboard.max = 4;
+        c.clipboard.keep = keep;
+        c.clipboard.skip_secrets = skip_secrets;
+        c.clipboard.forget_on_lock = forget_on_lock;
+        configure(&Arc::new(c));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    let previews = || -> Vec<String> { h.state().entries.iter().map(|e| e.preview.clone()).collect() };
+
+    // Told to keep nothing: nothing new is kept.
+    set(false, true, false).await;
+    copy(&[("text/plain;charset=utf-8", b"not kept".to_vec())]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(previews(), Vec::<String>::new());
+
+    // Told to keep secrets too.
+    set(true, false, false).await;
+    copy(&[
+        ("text/plain;charset=utf-8", b"hunter3".to_vec()),
+        (select::SECRET_HINT, b"secret".to_vec()),
+    ]);
+    wait(&h, |s| s.entries.len() == 1).await;
+    assert_eq!(previews(), ["hunter3"]);
+
+    // A lock keeps the history as it is, unless it is told to forget it.
+    set_locked(true);
+    wait(&h, |s| s.paused).await;
+    set_locked(false);
+    wait(&h, |s| !s.paused).await;
+    assert_eq!(previews(), ["hunter3"]);
+
+    set(true, true, true).await;
+    copy(&[("text/plain;charset=utf-8", b"to forget".to_vec())]);
+    wait(&h, |s| s.entries.len() == 2).await;
+    let forgotten = h.state().entries[0].path.clone();
+    let secret = h.state().entries[1].id;
+    h.send(Command::Pin(secret, true));
+    wait(&h, |s| s.entries.iter().any(|e| e.pinned)).await;
+    set_locked(true);
+    wait(&h, |s| s.paused && s.entries.len() == 1).await;
+    assert_eq!(previews(), ["hunter3"], "only the pinned entry stays");
+    assert!(!forgotten.exists(), "its bytes are gone from the disk");
+    let index = std::fs::read_to_string(forgotten.parent().unwrap().join("index.json")).unwrap();
+    assert!(!index.contains("to forget"), "{index}");
+    set_locked(false);
+    wait(&h, |s| !s.paused).await;
     h.send(Command::Clear { include_pinned: true });
     wait(&h, |s| s.entries.is_empty()).await;
 }

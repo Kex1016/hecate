@@ -120,6 +120,9 @@ pub enum Control {
     },
 }
 
+/// The most letters of [`Setting::says`].
+const SAYS: usize = 24;
+
 /// One row of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
@@ -127,10 +130,15 @@ pub struct Setting {
     pub name: String,
     /// The name in colours (an account's kind), when it has them.
     pub name_segs: Vec<(String, Ink)>,
+    /// Key binds that do the same, drawn before the control.
+    pub keys: Vec<String>,
     /// Where the value comes from, drawn after the name.
     pub mark: Option<Mark>,
     /// What `x` on the row does, to take the change back: an [`Op::Slot`] of the row's page.
     pub reset: Option<Op>,
+    /// The Nix option of a row only the Nix config can change: shown under it, `y` copies it and
+    /// Enter opens this machine's file, instead of working the control.
+    pub option: Option<String>,
     pub desc: String,
     pub desc_ink: Ink,
     pub enabled: bool,
@@ -150,8 +158,10 @@ impl Setting {
             id,
             name: name.to_owned(),
             name_segs: Vec::new(),
+            keys: Vec::new(),
             mark: None,
             reset: None,
+            option: None,
             desc: String::new(),
             desc_ink: Ink::Subtle,
             enabled: true,
@@ -164,9 +174,30 @@ impl Setting {
         }
     }
 
-    /// Whether ↑ ↓ stop on it: a control to work, and not switched off.
+    /// Whether ↑ ↓ stop on it: a control to work, and not switched off, or an option to copy.
     pub fn focusable(&self) -> bool {
-        self.enabled && !matches!(self.ctl, Control::Info { .. })
+        self.option.is_some() || self.enabled && !matches!(self.ctl, Control::Info { .. })
+    }
+
+    /// The value in words, for a row that has nothing to work: only the Nix config changes it.
+    pub fn says(&self) -> String {
+        let all = match &self.ctl {
+            Control::Toggle {
+                on: true, on_text, ..
+            } => on_text.clone(),
+            Control::Toggle { off_text, .. } => off_text.clone(),
+            Control::Segments { labels, selected } => labels.get(*selected).cloned().unwrap_or_default(),
+            Control::Spin { text } | Control::Info { text } | Control::Chip { text, .. } => text.clone(),
+            Control::Pair { a, b } => format!("{a} {b}"),
+            Control::Text { secret: true, .. } | Control::Buttons { .. } => String::new(),
+            Control::Text { value, .. } => value.clone(),
+        };
+        // as wide as a text field: the name and the option need the rest
+        if all.chars().count() > SAYS {
+            all.chars().take(SAYS - 1).chain(['…']).collect()
+        } else {
+            all
+        }
     }
 
     /// Text fields are typed into.
@@ -511,7 +542,7 @@ impl Settings {
         format!("About {rate} at {w}×{h} @ {}.", o.fps)
     }
 
-    fn column(&self, items: &[Item]) -> Column {
+    pub(super) fn column(&self, items: &[Item]) -> Column {
         let mut out = Column::new();
         let mut skip = false;
         for (index, item) in items.iter().enumerate() {

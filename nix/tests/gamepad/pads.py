@@ -4,7 +4,7 @@
   steam  Microsoft X-Box 360 pad 0     28de:11ff  (Steam's virtual pad, G0's real ids)
 
 Both have xpad's capabilities: BTN_GAMEPAD and the face buttons, both sticks, both triggers,
-the D-pad as a hat. uinput devices sit under /devices/virtual/input, so the 360 pad is a real
+the D-pad as a hat, and rumble. uinput devices sit under /devices/virtual/input, so the 360 pad is a real
 pad only for a shell that is told so (HECATE_SHELL_GAMEPAD_TEST_PADS, see README.md).
 
 Runs as root (uinput) and reads commands, one per line, from a FIFO:
@@ -22,11 +22,14 @@ Runs as root (uinput) and reads commands, one per line, from a FIFO:
 
 Every SYN_REPORT it writes is logged to the marks file as
 `<CLOCK_MONOTONIC ns> <CLOCK_REALTIME ns> <pad> <what>`, the input side of the press-to-frame
-budget (WAYLAND_DEBUG stamps its lines with the real-time clock, hence both).
+budget (WAYLAND_DEBUG stamps its lines with the real-time clock, hence both). A rumble somebody
+plays on a pad is a line too: `rumble <strong> <weak> <ms>`.
 """
 
 import os
+import select
 import sys
+import threading
 import time
 
 import evdev
@@ -67,6 +70,7 @@ def caps():
             (e.ABS_HAT0X, absinfo(HAT)),
             (e.ABS_HAT0Y, absinfo(HAT)),
         ],
+        e.EV_FF: [e.FF_RUMBLE],
     }
 
 
@@ -82,10 +86,36 @@ class Pads:
         self.marks = open(marks, "a", buffering=1)
         for key in which:
             spec = PADS[key]
-            self.devs[key] = UInput(caps(), bustype=e.BUS_USB, **spec)
+            self.devs[key] = UInput(caps(), bustype=e.BUS_USB, max_effects=16, **spec)
+            # Of its own thread: whoever uploads an effect waits for the answer.
+            threading.Thread(target=self.rumbles, args=(key,), daemon=True).start()
 
     def mark(self, pad, what):
         self.marks.write(f"{time.monotonic_ns()} {time.time_ns()} {pad} {what}\n")
+
+    def rumbles(self, pad):
+        """Answers rumble uploads as a driver would, and marks each one played."""
+        dev, effects = self.devs[pad], {}
+        while True:
+            select.select([dev.fd], [], [])
+            for ev in dev.read():
+                if ev.type == e.EV_UINPUT and ev.code == e.UI_FF_UPLOAD:
+                    up = dev.begin_upload(ev.value)
+                    rumble = up.effect.u.ff_rumble_effect
+                    effects[up.effect.id] = (
+                        rumble.strong_magnitude,
+                        rumble.weak_magnitude,
+                        up.effect.ff_replay.length,
+                    )
+                    up.retval = 0
+                    dev.end_upload(up)
+                elif ev.type == e.EV_UINPUT and ev.code == e.UI_FF_ERASE:
+                    er = dev.begin_erase(ev.value)
+                    effects.pop(er.effect_id, None)
+                    er.retval = 0
+                    dev.end_erase(er)
+                elif ev.type == e.EV_FF and ev.code in effects and ev.value:
+                    self.mark(pad, "rumble " + " ".join(map(str, effects[ev.code])))
 
     def emit(self, pad, events, what):
         dev = self.devs[pad]

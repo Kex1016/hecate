@@ -306,8 +306,17 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         for (k, d) in fitting(hints, hint_room(ctx)) {
             f = f.foot(hint(k, d));
         }
-        if s.zone == Zone::Page && s.setting(&s.cursor).is_some_and(|row| row.reset.is_some()) {
-            f = f.foot(hint("x", "back to nix"));
+        if s.zone == Zone::Page
+            && let Some(row) = s.setting(&s.cursor)
+        {
+            if row.reset.is_some() {
+                f = f.foot(hint("x", "back to nix"));
+            }
+            if row.option.is_some() {
+                f = f
+                    .foot(hint("y", "copy the option"))
+                    .foot(hint("enter", "open its file"));
+            }
         }
         // no room beside the hints for the page's note
         if !small(ctx) {
@@ -495,7 +504,27 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
                 .width(Length::Fill),
         );
     }
-    let control = control(s, &set, selected);
+    if let Some(o) = &set.option {
+        left = left.push(
+            caption(s.options.words(o, selected))
+                .ink(Ink::Iris)
+                .wrap()
+                .width(Length::Fill),
+        );
+    }
+    let control = match set.option {
+        Some(_) => body(set.says()).into(),
+        None => control(s, &set, selected),
+    };
+    let control = if set.keys.is_empty() {
+        control
+    } else {
+        let mut keys = Row::new().spacing(12.).align_y(Alignment::Center);
+        for key in &set.keys {
+            keys = keys.push(haiiro_iced::keycap(key.clone()));
+        }
+        keys.push(control).into()
+    };
     // the mark sits at the row's right end, after the control
     let control = match set.mark {
         Some(mark) => Row::new()
@@ -576,6 +605,18 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
             let el: Element<'a, Message> =
                 segmented(labels.clone(), *sel, move |i| Message::Pick(id2.clone(), i));
             if set.enabled { el } else { mouse_area(el).into() }
+        }
+        // Off with the row it belongs to: the same shape, and nothing to press.
+        Control::Spin { text: t } if !set.enabled => {
+            let word = |t: String, ink| body(t).ink(ink);
+            let width = CH * t.chars().count().max(6) as f32;
+            row![
+                word("‹".into(), Ink::Muted),
+                word(t.clone(), Ink::Subtle).width(width).center(),
+                word("›".into(), Ink::Muted)
+            ]
+            .spacing(CH)
+            .into()
         }
         Control::Spin { text: t } => {
             let id2 = id.clone();

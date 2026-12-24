@@ -1,7 +1,6 @@
 //! Opening, saving (as the user and as root), the checks on save, closing and quitting.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use haiiro_iced::iced::{self, Task};
 
@@ -10,7 +9,7 @@ use crate::widget::{Mark, MarkKind, Query};
 
 use super::check;
 use super::origin;
-use super::prompt::{ARM, After, Prompt};
+use super::prompt::{After, Prompt, armed_at};
 use super::save::{self, OnDisk, SaveError};
 use super::tab::{Access, Refusal, Tab};
 use super::{App, Message};
@@ -203,7 +202,7 @@ impl App {
                 self.prompt = Some(Prompt::Changed {
                     tab: i,
                     root: false,
-                    armed: Instant::now() + ARM,
+                    armed: armed_at(),
                 });
                 Task::none()
             }
@@ -302,7 +301,7 @@ impl App {
             self.prompt = Some(Prompt::Changed {
                 tab: i,
                 root: true,
-                armed: Instant::now() + ARM,
+                armed: armed_at(),
             });
             return Task::none();
         };
@@ -367,7 +366,7 @@ impl App {
                 self.prompt = Some(Prompt::Changed {
                     tab: i,
                     root: true,
-                    armed: Instant::now() + ARM,
+                    armed: armed_at(),
                 });
                 self.say(e.message, true);
                 self.then = None;
@@ -491,7 +490,7 @@ impl App {
                 tabs: vec![i],
                 names: vec![self.tabs[i].label()],
                 after: After::CloseTab(i),
-                armed: Instant::now() + ARM,
+                armed: armed_at(),
             });
             return Task::none();
         }
@@ -516,7 +515,7 @@ impl App {
             names: unsaved.iter().map(|i| self.tabs[*i].label()).collect(),
             tabs: unsaved,
             after: After::Quit,
-            armed: Instant::now() + ARM,
+            armed: armed_at(),
         });
         Task::none()
     }

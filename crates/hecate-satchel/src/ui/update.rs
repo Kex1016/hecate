@@ -30,7 +30,7 @@ use crate::preview::Shown;
 /// How long a drag rests on a folder before it opens.
 const SPRING: Duration = Duration::from_millis(700);
 
-/// How long an answering prompt ignores answers after it opens.
+/// How long an answering prompt ignores answers after it opens, longer with slow keys on.
 const ARM: Duration = Duration::from_millis(400);
 
 impl App {
@@ -38,7 +38,9 @@ impl App {
         let task = self.handle(msg);
         let tag = self.prompt.as_ref().and_then(Prompt::answer_tag);
         if tag != self.prompt_tag {
-            self.armed_until = tag.as_ref().map(|_| Instant::now() + ARM);
+            self.armed_until = tag
+                .as_ref()
+                .map(|_| Instant::now() + ARM + hecate_ipc::slow_keys_delay());
             self.prompt_tag = tag;
         }
         self.settle_osk();
