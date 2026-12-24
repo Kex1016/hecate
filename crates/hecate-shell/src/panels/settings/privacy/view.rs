@@ -4,10 +4,10 @@
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{CH, LINE, Role};
-use haiiro_iced::{Ink, InkButton, caption, deco, draw, scroll, segmented, spin, text};
+use haiiro_iced::{Ink, InkButton, by_id, caption, deco, draw, scroll, segmented, spin, text};
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::{Operation, Outcome, Scrollable, scrollable::AbsoluteOffset};
-use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
+use iced::widget::{Column, Space, column, container, row, stack};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Task, Vector};
 
 use super::super::PAGE_SCROLL;
@@ -35,10 +35,12 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
     let at = s.at(uses.len(), &apps);
     let lit = |c: Cursor| at == c && has_keys(settings);
 
-    let mut all = Column::new().width(Length::Fill);
-    if let Some(e) = &s.error {
-        all = all.push(narrate(e.clone(), true));
-    }
+    // Each part has its place whatever the others show, and the lines go by id: programs come and
+    // go while a button is held down.
+    let mut all = Column::new().width(Length::Fill).push(match &s.error {
+        Some(e) => narrate(e.clone(), true),
+        None => Space::new().into(),
+    });
     all = all.push(head(
         "in use now",
         Some("the bar shows the same marks".into()),
@@ -51,10 +53,13 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
                 .wrap()
                 .width(Length::Fill),
         ));
-    }
-    for (i, line) in uses.into_iter().enumerate() {
-        let here = lit(Cursor::Use(i));
-        all = all.push(marked(at == Cursor::Use(i), here, line.view(false, Msg::End)));
+    } else {
+        let lines = uses.into_iter().enumerate().map(|(i, line)| {
+            let here = at == Cursor::Use(i);
+            let id = line.id();
+            (id, marked(here, lit(Cursor::Use(i)), line.view(false, Msg::End)))
+        });
+        all = all.push(by_id(lines).width(Length::Fill));
     }
 
     let held: El<'a> = match &s.known {
@@ -220,7 +225,7 @@ fn list<'a>(s: &'a State, apps: &[App], chosen: Option<&App>, at: Cursor, settin
                 draw::rect(r, b, Ink::HighlightLow);
             }
         });
-        let mut boxed = container(mouse_area(line).on_press(Msg::Choose(app.key.clone())));
+        let mut boxed = container(haiiro_iced::card(&app.key, line).on_press(Msg::Choose(app.key.clone())));
         if here && at == Cursor::App {
             boxed = boxed.id(CURSOR);
         }
@@ -311,7 +316,9 @@ fn detail<'a>(app: &App, at: Cursor, settings: &Settings) -> El<'a> {
                     draw::rect(r, b, Ink::Overlay);
                 }
             });
-        let mut boxed = container(mouse_area(line).on_press(Msg::Point(Cursor::Grant(i))));
+        let mut boxed = container(
+            haiiro_iced::card((&grant.may, &grant.how), line).on_press(Msg::Point(Cursor::Grant(i))),
+        );
         if here {
             boxed = boxed.id(CURSOR);
         }
@@ -347,7 +354,8 @@ fn action<'a>(i: usize, grant: &Grant) -> El<'a> {
         Act::Forget { .. } => ("x", "forget", Msg::Forget(i)),
         Act::Open(page) => ("enter", "open", Msg::Open(page)),
     };
-    mouse_area(
+    haiiro_iced::card(
+        (&grant.may, &grant.how),
         row![haiiro_iced::keycap(key), caption(word).ink(Ink::InkMuted),]
             .spacing(6.)
             .align_y(Alignment::Center),
@@ -372,7 +380,9 @@ fn setting<'a>(
     }
     let inside = crate::panels::common::label_row(words, control, 10.);
     let row = marked(here, here && has_keys(settings), inside);
-    mouse_area(row).on_press(Msg::Point(Cursor::Item(item))).into()
+    haiiro_iced::card(label, row)
+        .on_press(Msg::Point(Cursor::Item(item)))
+        .into()
 }
 
 fn switch<'a>(item: Item, on: bool) -> El<'a> {

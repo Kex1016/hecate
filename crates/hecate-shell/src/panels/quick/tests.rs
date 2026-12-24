@@ -171,3 +171,16 @@ fn a_ringing_alarm_has_room_of_its_own_in_a_panel_that_scrolls() {
     let height = node.size().height;
     assert!(height + 14. <= view::RINGING, "{height}");
 }
+
+/// A resident note stays after its action, so "dismiss" takes it away itself.
+#[test]
+fn a_notes_own_dismiss_tells_the_app_and_takes_the_note_away() {
+    use notifications::Command;
+    assert!(matches!(
+        dismissal(7, "dismiss".into()),
+        [
+            Command::Invoke { id: 7, ref action, activation_token: None },
+            Command::Discard(ref ids),
+        ] if action == "dismiss" && ids == &[7]
+    ));
+}

@@ -324,9 +324,13 @@ impl Panel for ClaudeFailToast {
         let toast = Pixelate::new(self.toast(rec), true)
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::Closed);
-        container(Column::new().push(toast_stack([toast.into()])).width(TOAST_WIDTH))
-            .padding(PAD)
-            .into()
+        container(
+            Column::new()
+                .push(toast_stack([(0, toast.into())]))
+                .width(TOAST_WIDTH),
+        )
+        .padding(PAD)
+        .into()
     }
 
     fn stamp(&self, _: &SurfaceKey, ctx: &Ctx) -> Option<u64> {

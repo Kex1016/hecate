@@ -19,9 +19,11 @@ use std::hash::Hash;
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::BAR_HEIGHT;
-use haiiro_iced::{Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, dith, hr, rich, seg, segmented};
+use haiiro_iced::{
+    Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, card, dith, hr, rich, seg, segmented,
+};
 use iced::keyboard::{self, Key, key::Named, key::Physical};
-use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, stack};
+use iced::widget::{Column, Row, Space, column, container, image, row, stack};
 use iced::{Border, Color, Element, Length, Subscription, Task, event};
 use serde_json::{Value, json};
 
@@ -796,10 +798,9 @@ fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32) -> Element<'a, M
             },
             ..container::Style::default()
         });
-    mouse_area(body)
+    card(&c.key, body)
         .on_press(Message::Select(c.key.clone()))
-        .on_double_click(Message::Share(c.key.clone()))
-        .interaction(iced::mouse::Interaction::Pointer)
+        .on_double(Message::Share(c.key.clone()))
         .into()
 }
 

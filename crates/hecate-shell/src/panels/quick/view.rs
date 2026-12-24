@@ -6,8 +6,8 @@ use haiiro_iced::iced;
 use haiiro_iced::press::{Status as PressStatus, press};
 use haiiro_iced::tokens::Role;
 use haiiro_iced::{
-    Frame, Ink, InkButton, Pixelate, Slider, TextInput, badge, body, caption, deco, dith, hr, label, rich,
-    scroll, seg, segmented, text,
+    Frame, Ink, InkButton, Pixelate, Slider, TextInput, badge, body, by_id, caption, deco, dith, hr, label,
+    rich, scroll, seg, segmented, text,
 };
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack};
@@ -357,7 +357,7 @@ fn notification_list<'a>(q: &'a Quick) -> Element<'a, Message> {
         .into()
     } else {
         scroll(
-            Column::with_children(items.into_iter().map(|n| card(q, n)))
+            by_id(items.into_iter().map(|n| (n.id, card(q, n))))
                 .spacing(10)
                 .width(Length::Fill)
                 .padding(Padding {
@@ -412,22 +412,36 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
     if let Some(line) = line {
         c = c.push(rich(line));
     }
-    // the buttons only when there are actions; "dismiss" comes with them
+    // the buttons only when there are actions; "dismiss" comes with them, unless one of them
+    // already says it (a calendar reminder's own)
     let actions: Vec<&notifications::Action> =
         n.actions.iter().filter(|a| a.identifier != "default").collect();
     if !actions.is_empty() {
         let mut buttons = Row::new().spacing(8);
+        let mut dismisses = false;
         for (i, a) in actions.iter().enumerate() {
-            let label = if a.text.is_empty() { &a.identifier } else { &a.text };
-            let b = InkButton::new(label.to_lowercase())
-                .on_press(Message::NoteInvoke(n.id, a.identifier.clone()));
-            buttons = buttons.push(if i == 0 { b.gold() } else { b.flat() });
+            let label = if a.text.is_empty() { &a.identifier } else { &a.text }.to_lowercase();
+            let dismiss = label == "dismiss";
+            dismisses |= dismiss;
+            let press = if dismiss {
+                Message::NoteDismiss
+            } else {
+                Message::NoteInvoke
+            };
+            let b = InkButton::new(label).on_press(press(n.id, a.identifier.clone()));
+            buttons = buttons.push(match i {
+                _ if dismiss => b.ink(Ink::Muted),
+                0 => b.gold(),
+                _ => b.flat(),
+            });
         }
-        buttons = buttons.push(
-            InkButton::new("dismiss")
-                .ink(Ink::Muted)
-                .on_press(Message::NoteDiscard(n.id)),
-        );
+        if !dismisses {
+            buttons = buttons.push(
+                InkButton::new("dismiss")
+                    .ink(Ink::Muted)
+                    .on_press(Message::NoteDiscard(n.id)),
+            );
+        }
         c = c.push(buttons.wrap());
     }
     let boxed = deco(c).width(Length::Fill).padding(10.).under(move |r, b| {
@@ -439,8 +453,7 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
             draw::outline(r, b, 1., Ink::InkHairline);
         }
     });
-    mouse_area(boxed)
-        .on_press(Message::NoteClick(n.id))
+    mouse_area(haiiro_iced::card(n.id, boxed).on_press(Message::NoteClick(n.id)))
         .on_right_press(Message::NoteDiscard(n.id))
         .on_middle_press(Message::NoteDiscard(n.id))
         .into()
@@ -679,4 +692,153 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     .spacing(12)
     .height(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use haiiro_iced::testing::{Ui, finger};
+    use iced::{Event, Point, mouse};
+
+    use super::*;
+
+    fn quick(ids: &[u32]) -> Quick {
+        let list = ids
+            .iter()
+            .map(|id| notifications::Notification {
+                id: *id,
+                app_name: format!("app{id}"),
+                summary: format!("note {id}"),
+                time: i64::from(*id) * 1000,
+                actions: vec![notifications::Action {
+                    identifier: "open".into(),
+                    text: "open".into(),
+                }],
+                ..Default::default()
+            })
+            .collect();
+        Quick {
+            notes: std::sync::Arc::new(notifications::State {
+                list,
+                ..Default::default()
+            }),
+            ..Quick::default()
+        }
+    }
+
+    /// One goes and another comes between two frames: the list is as long as before.
+    #[test]
+    fn a_held_button_stays_with_its_note_when_the_notes_change_places() {
+        let (one, two) = (quick(&[1, 2]), quick(&[2, 3]));
+        let mut pressed = 0;
+        let mut alone = Ui::new(notification_list(&one));
+        for y in (0..200).step_by(6) {
+            for x in (0..400).step_by(20) {
+                let p = Point::new(x as f32, y as f32);
+                let cursor = mouse::Cursor::Available(p);
+                let mut ui = Ui::new(notification_list(&one));
+                // a card is pressed at once, a button when it is let go
+                if !ui.send_at(cursor, &[finger(0, 'd', p)]).is_empty() {
+                    continue;
+                }
+                ui.view(notification_list(&two));
+                let moved = ui.send_at(cursor, &[finger(0, 'u', p)]);
+                let click = [finger(0, 'd', p), finger(0, 'u', p)];
+                pressed += alone.send_at(cursor, &click).len();
+                // "clear all" is no note's
+                assert!(
+                    matches!(moved[..], [] | [Message::ClearAll]),
+                    "answered {moved:?} at {p}"
+                );
+            }
+        }
+        assert!(pressed > 0);
+    }
+
+    /// The newest is on top: one that comes in pushes the others down.
+    #[test]
+    fn a_press_stays_with_its_note_when_another_comes_in() {
+        let (one, two) = (quick(&[1]), quick(&[1, 2]));
+        let left = mouse::Button::Left;
+        let ways = |p| {
+            [
+                (
+                    Event::Mouse(mouse::Event::ButtonPressed(left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(left)),
+                ),
+                (finger(0, 'd', p), finger(0, 'u', p)),
+            ]
+        };
+        // the card, then its button
+        let mut said = vec![];
+        for p in [Point::new(60., 60.), Point::new(30., 90.)] {
+            for (down, up) in ways(p) {
+                let cursor = mouse::Cursor::Available(p);
+                let mut ui = Ui::new(notification_list(&one));
+                let alone = ui.send_at(cursor, &[down.clone(), up.clone()]);
+                let mut ui = Ui::new(notification_list(&one));
+                let mut pushed = ui.send_at(cursor, &[down]);
+                ui.view(notification_list(&two));
+                pushed.extend(ui.send_at(cursor, &[up]));
+                said.push(format!("{alone:?} {pushed:?}"));
+            }
+        }
+        assert_eq!(
+            said,
+            [
+                "[NoteClick(1)] [NoteClick(1)]",
+                "[NoteClick(1)] []",
+                "[NoteInvoke(1, \"open\")] []",
+                "[NoteInvoke(1, \"open\")] []",
+            ]
+        );
+    }
+
+    /// What the buttons of a list with one note send, clicked all over.
+    fn buttons(actions: &[&str]) -> Vec<String> {
+        let mut q = quick(&[1]);
+        let mut notes = (*q.notes).clone();
+        notes.list[0].actions = actions
+            .iter()
+            .map(|a| notifications::Action {
+                identifier: (*a).into(),
+                text: (*a).into(),
+            })
+            .collect();
+        q.notes = std::sync::Arc::new(notes);
+        let mut sent = std::collections::BTreeSet::new();
+        for y in (0..200).step_by(6) {
+            for x in (0..400).step_by(10) {
+                let p = Point::new(x as f32, y as f32);
+                let left = mouse::Button::Left;
+                let mut ui = Ui::new(notification_list(&q));
+                let said = ui.send_at(
+                    mouse::Cursor::Available(p),
+                    &[
+                        Event::Mouse(mouse::Event::ButtonPressed(left)),
+                        Event::Mouse(mouse::Event::ButtonReleased(left)),
+                    ],
+                );
+                sent.extend(
+                    said.iter()
+                        .filter(|m| {
+                            matches!(
+                                m,
+                                Message::NoteInvoke(..) | Message::NoteDismiss(..) | Message::NoteDiscard(_)
+                            )
+                        })
+                        .map(|m| format!("{m:?}")),
+                );
+            }
+        }
+        sent.into_iter().collect()
+    }
+
+    #[test]
+    fn a_note_with_a_dismiss_of_its_own_shows_no_second_one() {
+        assert_eq!(
+            buttons(&["snooze", "dismiss"]),
+            ["NoteDismiss(1, \"dismiss\")", "NoteInvoke(1, \"snooze\")"]
+        );
+        assert_eq!(buttons(&["open"]), ["NoteDiscard(1)", "NoteInvoke(1, \"open\")"]);
+    }
 }

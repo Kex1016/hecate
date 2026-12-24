@@ -408,6 +408,31 @@ fn quitting_a_program_takes_two_presses() {
     assert!(bar.popup.is_none());
 }
 
+/// A program that starts to listen goes in where another one was.
+#[test]
+fn a_held_mute_stays_with_its_line_when_another_program_listens() {
+    let ctx = Ctx::new(Default::default());
+    let from = |app: &str| {
+        let mut u = listens(app);
+        u.sources = vec![format!("{app}'s")];
+        u
+    };
+    let bar = |uses: Vec<privacy::Use>| {
+        let mut bar = Bar::default();
+        let _ = bar.update(senses(uses), &ctx);
+        bar
+    };
+    let open = Open {
+        seg: Seg::Senses,
+        output: Some("DP-1".into()),
+        x: 0.,
+    };
+    let (one, two) = (bar(vec![from("zen")]), bar(vec![from("obs"), from("zen")]));
+    let view = |bar| -> Element<'_, Message> { Bar::popup_body(bar, &open, &ctx).2 };
+    haiiro_iced::testing::press_stays(|| view(&one), || view(&two), |m| matches!(m, Message::Sense(_)));
+    haiiro_iced::testing::press_stays(|| view(&two), || view(&one), |m| matches!(m, Message::Sense(_)));
+}
+
 /// A line more makes the senses window a new surface under a pointer that rests: it waits for the
 /// next move. A line less leaves its size alone.
 #[test]

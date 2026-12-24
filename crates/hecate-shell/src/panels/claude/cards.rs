@@ -4,6 +4,8 @@
 //! music request ("play something for focus"); anything else goes to the ask panel. The note
 //! before an event comes up by itself ten minutes before it starts. Every card waits for a
 //! press before it sends anything, so showing one never asks Claude.
+//! While calendar reminders are on the note only comes for an invite with text to read, since
+//! the reminder is the notice.
 //!
 //! Where the ask panel sits (50px under the bar, 60px from the right), which it stands in for:
 //! a card the launcher opened takes the keyboard until it closes; the note is a toast in the
@@ -384,6 +386,13 @@ impl AppleCards {
 
     /// Ten minutes before an event: its note, once.
     fn check_upcoming(&mut self, ctx: &Ctx) -> Task<Message> {
+        self.note_upcoming(ctx, crate::panels::quick::alarm::running())
+    }
+
+    fn note_upcoming(&mut self, ctx: &Ctx, scheduler: bool) -> Task<Message> {
+        // with calendar reminders on they are the notice for an event, and the card only comes
+        // for what they can't say: the invite's own text
+        let reminded = scheduler && ctx.config.schedule.reminders;
         let silent = Handle::<crate::services::notifications::Notifications>::is_running()
             && Handle::<crate::services::notifications::Notifications>::get()
                 .state()
@@ -396,6 +405,7 @@ impl AppleCards {
             .into_iter()
             .find(|e| {
                 !e.all_day
+                    && (!reminded || !e.notes.trim().is_empty())
                     && e.start_ms().is_some_and(|s| s - now <= NOTE_LEAD_MS)
                     && !self.noted.contains(&format!("{}|{}", e.start, e.title))
             })
