@@ -898,12 +898,8 @@ impl State {
                 return out;
             }
             let ext = crate::render::border::extents_for(&self.hecate.config, &w);
-            if ext != Default::default()
-                && ext
-                    .around(self.hecate.wm.window_rect(&w))
-                    .to_f64()
-                    .contains(point)
-            {
+            let rect = self.hecate.wm.window_rect(&w);
+            if ext.around(rect).to_f64().contains(point) && !rect.to_f64().contains(point) {
                 out.window = Some(w);
                 out.on_border = true;
                 return out;
