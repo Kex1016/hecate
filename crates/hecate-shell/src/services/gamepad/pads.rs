@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use super::filter::menu_button;
+use super::hotplug::Bell;
 use super::nodes::{self, PadNode, Roots, VALVE};
 use crate::panels::gamepad::menu::mapping::{Hw, Sdl};
 
@@ -499,6 +500,12 @@ fn run(out: mpsc::UnboundedSender<FromPads>) {
             return;
         }
     };
+    let bell = Bell::find();
+    if bell.is_empty() {
+        tracing::warn!(
+            "gamepad: can't reach gilrs's hotplug queue, one of two pads plugged in together may be missed"
+        );
+    }
     let mut pads = snapshot(&gilrs);
     let _ = out.send(FromPads::Pads(pads.clone()));
     let mut last_battery = Instant::now();
@@ -552,6 +559,8 @@ fn run(out: mpsc::UnboundedSender<FromPads>) {
                 .into_iter()
                 .collect(),
             E::Connected | E::Disconnected => {
+                // Another may have come or gone at the same moment.
+                bell.ring();
                 hats.retain(|(p, _), _| *p != pad);
                 pads = snapshot(&gilrs);
                 let _ = out.send(FromPads::Pads(pads.clone()));
