@@ -765,11 +765,16 @@ pkgs.testers.runNixOSTest {
             try:
                 quiet_while_open("open")
                 wait_layer("hecate-shell:pad-menu", timeout=120)
-                # Pad input keeps the menu open past its 30 s deadline. Without KVM a few frames take
-                # longer than that, so there is a press before each one.
-                for _ in range(3):
-                    pad("dpad 360 down")
-                    shot("pad-shell-menu", tries=1)
+                # Pad input keeps the menu open past its 30 s deadline. Without KVM one frame can take
+                # longer than that, so the pad is pressed all the while.
+                presses = "while test -e /tmp/pressing; do echo 'dpad 360 down' > /run/gamepad-pads; sleep 5; done"
+                machine.succeed(f"touch /tmp/pressing; systemd-run --collect --setenv=PATH --unit=presses sh -c {shlex.quote(presses)}")
+                try:
+                    # the first ones may be from before it is drawn
+                    for _ in range(3):
+                        shot("pad-shell-menu", tries=1)
+                finally:
+                    machine.succeed("rm /tmp/pressing")
                 assert any(l.get("namespace") == "hecate-shell:pad-menu" for l in layers()), "the menu closed under the pad"
                 pad("tap 360 b")
                 wait_layer("hecate-shell:pad-menu", gone=True)
@@ -932,7 +937,7 @@ pkgs.testers.runNixOSTest {
         def terminal_server():
             """A game started from a window of `foot --server`, one process for all its windows: the
             game's own window is the game's, the terminal's windows are not."""
-            sh("systemd-run --user --collect --unit=foot-server foot --server")
+            sh("systemd-run --user --collect --unit=one-terminal foot --server")
             # started from the first terminal window, so the game descends from the server
             game = "SteamAppId=400300 foot --app-id own-window -e fake-game"
             machine.wait_until_succeeds("ls /run/user/1000/foot-*.sock", timeout=120)
@@ -954,7 +959,7 @@ pkgs.testers.runNixOSTest {
                 held = owner_with("own-window", "game")
                 assert held["pid"] == int(machine.succeed("pgrep -x fake-game")), held
             owner_with("term-a", "free")
-            sh("systemctl --user stop foot-server; pkill -x foot; true")
+            sh("systemctl --user stop one-terminal; pkill -x foot; true")
 
         step("terminal-server", terminal_server)
 
