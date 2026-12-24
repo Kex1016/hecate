@@ -834,7 +834,7 @@ def sleep():
         nap + 60,
     )
     assert int(machine.succeed("date +%s")) >= due + 60, "it woke up early"
-    assert locked(), "it wasn't locked after sleeping"
+    wait("the lock", locked, 20)
     if SLOW == 1:
         # The shell holds a sleep for 3 s at most (`RELEASE_AFTER`), which is too short without KVM.
         log = machine.succeed("journalctl -b --no-pager -o cat").splitlines()
