@@ -29,8 +29,10 @@ const LONGEST: Duration = Duration::from_millis(8);
 const HOLD: Duration = Duration::from_secs(1);
 /// Titles, folders, bells and progress are told this often at most.
 const CALM: Duration = Duration::from_millis(50);
-/// Read before the window's letters are looked at again.
+/// Read before the window's letters are looked at again: this much, or for this long when the output is
+/// hard work.
 const GULP: usize = 256 * 1024;
+const GULP_TIME: Duration = Duration::from_millis(4);
 /// Output still read after the program has ended, when others keep printing.
 const LAST_WORDS: Duration = Duration::from_millis(200);
 
@@ -792,7 +794,8 @@ impl Engine {
     fn read(&mut self) {
         let Some(pty) = &self.pty else { return };
         let mut all = 0;
-        while all < GULP {
+        let began = Instant::now();
+        while all < GULP && began.elapsed() < GULP_TIME {
             match pty::read(pty.master.as_fd(), &mut self.buffer) {
                 Ok(0) => break,
                 Ok(n) => {

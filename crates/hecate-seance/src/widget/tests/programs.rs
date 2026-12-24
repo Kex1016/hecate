@@ -565,3 +565,50 @@ fn limits_can_change_while_it_runs() {
     let frame = t.frame("end", |f| f.lines.iter().any(|l| l.ink.is_some()));
     assert!(frame.pictures.is_empty());
 }
+
+/// A virtual keyboard has a keymap of its own: its letters are wherever there was room, on the places of
+/// Backspace, Tab, shift and the arrows too.
+#[test]
+fn letters_of_a_virtual_keyboard_arrive_from_any_place() {
+    let mut t = open(options(
+        "stty raw -echo; echo ready; dd bs=1 count=16 2>/dev/null | od -An -c; sleep 100",
+    ));
+    t.shows("ready");
+    let plain = Modifiers::empty();
+    let letter = |c: &str| Key::Character(c.into());
+    for (c, code) in [
+        (";", Code::Backspace),
+        ("h", Code::Tab),
+        ("é", Code::Enter),
+        ("x", Code::ShiftLeft),
+        ("y", Code::ArrowUp),
+        ("z", Code::F5),
+        ("4", Code::Numpad4),
+    ] {
+        t.term.key(press(letter(c), code, plain, Some(c)));
+    }
+    // ctrl c, once on a place that doesn't write and once on another letter's
+    for code in [Code::Escape, Code::Digit4] {
+        t.term.key(press(letter("c"), code, Modifiers::CTRL, None));
+    }
+    // ctrl c on a Dvorak keyboard, on a Russian one, and with alt; ctrl shift - is ctrl _
+    t.term.key(press(letter("c"), Code::KeyI, Modifiers::CTRL, None));
+    t.term.key(press(letter("с"), Code::KeyC, Modifiers::CTRL, None));
+    t.term.key(press(
+        letter("c"),
+        Code::KeyI,
+        Modifiers::CTRL | Modifiers::ALT,
+        None,
+    ));
+    t.term.key(KeyPress {
+        modified: letter("_"),
+        ..press(letter("-"), Code::Minus, Modifiers::CTRL | Modifiers::SHIFT, None)
+    });
+    // and the other way round: a volume key on a letter's place types nothing
+    t.term
+        .key(press(Key::Named(Named::AudioVolumeUp), Code::KeyA, plain, None));
+    t.term.key(press(letter("!"), Code::Home, plain, Some("!")));
+    let text = t.shows("!");
+    let squeezed: String = text.replace("ready", "").split_whitespace().collect();
+    assert_eq!(squeezed, ";h303251xyz4003003003003033003037!");
+}

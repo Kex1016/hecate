@@ -94,6 +94,16 @@ impl KeyPress {
         )
     }
 
+    /// Ctrl and a letter type nothing, but it is the letter that counts and not its place, or ctrl c would
+    /// be ctrl i on a Dvorak keyboard. A layout without Latin letters goes by the place.
+    fn with_ctrl(&self) -> Option<&str> {
+        let Key::Character(c) = &self.modified else {
+            return None;
+        };
+        let latin = c.len() == 1 && c.bytes().all(|b| b.is_ascii_graphic());
+        (latin && self.mods.control() && self.action != Action::Release).then_some(c)
+    }
+
     pub(super) fn event(&self) -> super::VtResult<key::Event<'static>> {
         let mut event = key::Event::new()?;
         let mut mods = key::Mods::empty();
@@ -120,7 +130,7 @@ impl KeyPress {
             .set_key(place(self.physical, &self.key, self.location))
             .set_mods(mods)
             .set_consumed_mods(used)
-            .set_utf8(text);
+            .set_utf8(text.or_else(|| self.with_ctrl()));
         if let Key::Character(c) = &self.key
             && let Some(c) = c.chars().next()
         {
@@ -131,7 +141,8 @@ impl KeyPress {
 }
 
 /// The key's place on the keyboard. A layout that moves enter, escape or the arrows somewhere else
-/// wins over the place, and so does a key that has no place, as those of a virtual keyboard.
+/// wins over the place. So does a key whose place is for something else entirely: a virtual keyboard has
+/// a keymap of its own, with letters wherever there was room, on Backspace and Tab too.
 fn place(physical: Physical, key: &Key, location: Location) -> key::Key {
     use keyboard::key::Named as N;
     use vt::key::Key as K;
@@ -181,13 +192,100 @@ fn place(physical: Physical, key: &Key, location: Location) -> key::Key {
             {
                 return key;
             }
-            from_code(code)
+            match key {
+                Key::Character(c) if !writes(code) => by_letter(c),
+                Key::Named(_) if writes(code) && location != Location::Numpad => K::Unidentified,
+                _ => from_code(code),
+            }
         }
-        Physical::Unidentified(NativeCode::Unidentified | _) => match key.as_ref() {
-            Key::Character(c) => c.chars().next().map_or(K::Unidentified, letter),
+        Physical::Unidentified(NativeCode::Unidentified | _) => match key {
+            Key::Character(c) => by_letter(c),
             _ => K::Unidentified,
         },
     }
+}
+
+fn by_letter(text: &str) -> key::Key {
+    text.chars().next().map_or(key::Key::Unidentified, letter)
+}
+
+/// The place of a key that types something, on any layout.
+fn writes(code: Code) -> bool {
+    use Code as C;
+    matches!(
+        code,
+        C::KeyA
+            | C::KeyB
+            | C::KeyC
+            | C::KeyD
+            | C::KeyE
+            | C::KeyF
+            | C::KeyG
+            | C::KeyH
+            | C::KeyI
+            | C::KeyJ
+            | C::KeyK
+            | C::KeyL
+            | C::KeyM
+            | C::KeyN
+            | C::KeyO
+            | C::KeyP
+            | C::KeyQ
+            | C::KeyR
+            | C::KeyS
+            | C::KeyT
+            | C::KeyU
+            | C::KeyV
+            | C::KeyW
+            | C::KeyX
+            | C::KeyY
+            | C::KeyZ
+            | C::Digit0
+            | C::Digit1
+            | C::Digit2
+            | C::Digit3
+            | C::Digit4
+            | C::Digit5
+            | C::Digit6
+            | C::Digit7
+            | C::Digit8
+            | C::Digit9
+            | C::Backquote
+            | C::Backslash
+            | C::BracketLeft
+            | C::BracketRight
+            | C::Comma
+            | C::Equal
+            | C::Minus
+            | C::Period
+            | C::Quote
+            | C::Semicolon
+            | C::Slash
+            | C::IntlBackslash
+            | C::IntlRo
+            | C::IntlYen
+            | C::Space
+            | C::Numpad0
+            | C::Numpad1
+            | C::Numpad2
+            | C::Numpad3
+            | C::Numpad4
+            | C::Numpad5
+            | C::Numpad6
+            | C::Numpad7
+            | C::Numpad8
+            | C::Numpad9
+            | C::NumpadAdd
+            | C::NumpadComma
+            | C::NumpadDecimal
+            | C::NumpadDivide
+            | C::NumpadEqual
+            | C::NumpadMultiply
+            | C::NumpadParenLeft
+            | C::NumpadParenRight
+            | C::NumpadStar
+            | C::NumpadSubtract
+    )
 }
 
 /// The number pad without num lock.
