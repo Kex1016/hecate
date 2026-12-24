@@ -30,6 +30,7 @@ pub mod notify;
 pub mod polkit;
 pub mod privacy;
 pub mod recorder;
+pub mod reopen;
 pub mod schedule;
 pub mod sounds;
 pub mod sunset;

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use haiiro_iced::iced::{Task, Vector, clipboard, window};
 use hecate_keys::{Key, KeyCode, Outcome};
 use hecate_mpv::{Event as MpvEvent, Value};
-use hecate_scry::{Background, Kind};
+use hecate_scry::{Background, FontBackground, Kind};
 
 use super::bus::Bus;
 use super::keys::{self, Arrow, Command, PromptMove, Track};
@@ -95,6 +95,10 @@ impl App {
                 self.scry.set_background(self.background);
                 Task::none()
             }
+            Message::FontBackground(i) => self
+                .scry
+                .set_font_background(FontBackground::ALL[i.min(2)])
+                .map(Message::Scry),
             Message::Size(i) => {
                 self.gallery.size = i.min(gallery::SIZES.len() - 1);
                 self.want_thumbs();
@@ -156,9 +160,16 @@ impl App {
             return Task::none();
         }
         self.media.reset();
-        let paths = self.gallery.paths();
-        self.scry.focus(&paths, self.gallery.cursor());
+        self.decode_ahead();
         self.scry.open(it.path).map(Message::Scry)
+    }
+
+    /// Decode the pictures around the current file before they are asked for.
+    fn decode_ahead(&self) {
+        // A font's folder has no pictures in it.
+        if !self.gallery.fonts_only() {
+            self.scry.focus(&self.gallery.paths(), self.gallery.cursor());
+        }
     }
 
     fn on_scry(&mut self, m: hecate_scry::Message) -> Task<Message> {
@@ -244,7 +255,7 @@ impl App {
                 g.refilter(keep.as_deref());
                 self.gallery = g;
                 if self.screen == Screen::Single {
-                    self.scry.focus(&self.gallery.paths(), self.gallery.cursor());
+                    self.decode_ahead();
                 }
                 let (c, r) = self.grid_layout();
                 self.gallery.scroll_to_cursor(c, r);
@@ -429,8 +440,7 @@ impl App {
                         insert(p, c);
                     }
                 }
-                self.after_edit();
-                Task::none()
+                self.after_edit()
             }
             Step::Pad(b) => {
                 let [a, z] = script::press(b);
@@ -483,7 +493,7 @@ impl App {
                     for c in t.chars() {
                         insert(p, c);
                     }
-                    self.after_edit();
+                    return self.after_edit();
                 }
                 Task::none()
             }
@@ -545,6 +555,28 @@ impl App {
                 });
             }
             C::Arrow(a) => return self.arrow(a),
+            C::Zoom(n) if self.is_font() => return self.scry.font_size(n).map(Message::Scry),
+            C::Fit { .. } if self.is_font() => return self.scry.font_size_reset().map(Message::Scry),
+            C::Background(b) if self.is_font() => {
+                let to = match b {
+                    Some(Background::Black) => FontBackground::Black,
+                    Some(Background::Haiiro) => FontBackground::Haiiro,
+                    // A font has paper where a picture has the checker.
+                    Some(Background::Checker) => FontBackground::Paper,
+                    None => self.scry.font_background().next(),
+                };
+                return self.scry.set_font_background(to).map(Message::Scry);
+            }
+            C::Sample => {
+                let before = self.scry.sample().map(str::to_owned);
+                let text = before.clone().unwrap_or_default();
+                self.prompt = Some(Prompt {
+                    cursor: text.chars().count(),
+                    text,
+                    purpose: PromptFor::Sample { before },
+                });
+            }
+            C::Glyphs => return self.scry.toggle_glyphs().map(Message::Scry),
             C::Zoom(n) => {
                 if n > 0 {
                     self.scry.zoom_in()
@@ -816,7 +848,7 @@ impl App {
                     }
                     p.text = chars.into_iter().collect();
                 }
-                self.after_edit();
+                return self.after_edit();
             }
             C::Move(m) => {
                 if let Some(p) = self.prompt.as_mut() {
@@ -833,7 +865,7 @@ impl App {
                     p.text = p.text.chars().skip(p.cursor).collect();
                     p.cursor = 0;
                 }
-                self.after_edit();
+                return self.after_edit();
             }
         }
         Task::none()
@@ -878,6 +910,14 @@ impl App {
             self.gallery.scroll_to_cursor(cols, rows);
             self.want_thumbs();
             return Task::none();
+        }
+        // Up and down turn the pages while every glyph of a font shows.
+        if self.is_font() && self.scry.all_glyphs() {
+            match a {
+                Arrow::Up | Arrow::PageUp => return self.scry.glyph_page(-1).map(Message::Scry),
+                Arrow::Down | Arrow::PageDown => return self.scry.glyph_page(1).map(Message::Scry),
+                _ => {}
+            }
         }
         let by = match a {
             Arrow::By(n) => n,
@@ -930,19 +970,27 @@ impl App {
         }
     }
 
-    /// The prompt's text changed: a filter applies at once.
-    fn after_edit(&mut self) {
-        if let Some(Prompt {
-            purpose: PromptFor::Filter { .. },
-            text,
-            ..
-        }) = &self.prompt
-        {
-            let f = (!text.is_empty()).then(|| text.clone());
-            self.gallery.set_filter(f);
-            let (c, r) = self.grid_layout();
-            self.gallery.scroll_to_cursor(c, r);
-            self.want_thumbs();
+    /// The prompt's text changed: a filter or a sample line applies at once.
+    fn after_edit(&mut self) -> Task<Message> {
+        match &self.prompt {
+            Some(Prompt {
+                purpose: PromptFor::Filter { .. },
+                text,
+                ..
+            }) => {
+                let f = (!text.is_empty()).then(|| text.clone());
+                self.gallery.set_filter(f);
+                let (c, r) = self.grid_layout();
+                self.gallery.scroll_to_cursor(c, r);
+                self.want_thumbs();
+                Task::none()
+            }
+            Some(Prompt {
+                purpose: PromptFor::Sample { .. },
+                text,
+                ..
+            }) => self.scry.set_sample(Some(text.clone())).map(Message::Scry),
+            _ => Task::none(),
         }
     }
 
@@ -951,6 +999,11 @@ impl App {
             return Task::none();
         };
         match p.purpose {
+            PromptFor::Sample { before } => {
+                if !submit {
+                    return self.scry.set_sample(before).map(Message::Scry);
+                }
+            }
             PromptFor::Filter { before } => {
                 if !submit {
                     self.gallery.set_filter(before);

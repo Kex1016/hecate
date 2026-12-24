@@ -13,6 +13,7 @@ impl State {
         let window = target.or_else(|| self.focused_window());
         match action {
             Action::Exit => {
+                self.note_logout();
                 tracing::info!("exit requested");
                 self.hecate.stop_signal.stop();
             }

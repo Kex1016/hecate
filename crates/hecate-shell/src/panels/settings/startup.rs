@@ -16,11 +16,15 @@ use crate::core::panel::Ctx;
 
 mod logic;
 
+pub(crate) use logic::at_login;
 use logic::{Item, Origin, Stuck};
 
 section! {
     /// The shell's own settings for this page (`startupApps`).
-    pub struct StartupApps {}
+    pub struct StartupApps {
+        /// Open the apps of the last session again at login.
+        reopen: bool = false,
+    }
 }
 
 pub const PAGE: Page = Page {
@@ -40,6 +44,7 @@ const ITEM: &str = "item:";
 const RESET: &str = "reset:";
 const ADD: &str = "add:";
 const FIND: &str = "find";
+const REOPEN: &str = "startupApps.reopen";
 
 /// What was read from the autostart directories and the installed apps.
 #[derive(Debug, Clone)]
@@ -138,6 +143,24 @@ impl State {
         Entry::Setting(Box::new(s))
     }
 
+    /// The apps of the last session: a setting of the shell's, not an autostart entry.
+    fn last_session(settings: &Settings) -> Column {
+        let mut s = Setting::new(
+            format!("cfg:{REOPEN}"),
+            "reopen at login",
+            Control::Toggle {
+                on: settings.get(REOPEN).as_bool().unwrap_or(false),
+                on_text: "on".into(),
+                off_text: "off".into(),
+            },
+            Op::Cfg(REOPEN.into()),
+        );
+        s.desc = "The apps that were open when you logged out, back where they were. Not games, and \
+                  not what starts by itself."
+            .into();
+        vec![Entry::Section("last session".into()), Entry::Setting(Box::new(s))]
+    }
+
     fn add_column(&self, data: &Data) -> Column {
         let mut find = Setting::new(
             format!("own:startup:{FIND}"),
@@ -181,6 +204,11 @@ impl Slot for State {
     const ENTRIES: &'static [(&'static str, &'static str, &'static str)] = &[
         ("at login", "startup apps", "what starts at login, each on or off"),
         ("add one", "find an app", "start another app at login"),
+        (
+            "last session",
+            "reopen at login",
+            "the apps that were open, back where they were",
+        ),
     ];
 
     fn meta(&self, _settings: &Settings) -> Option<String> {
@@ -193,7 +221,7 @@ impl Slot for State {
         Some(format!("{on} on"))
     }
 
-    fn columns(&self, _settings: &Settings) -> Vec<Column> {
+    fn columns(&self, settings: &Settings) -> Vec<Column> {
         let note = |text: &str| Entry::Note {
             text: text.into(),
             ink: Ink::Subtle,
@@ -208,7 +236,9 @@ impl Slot for State {
         }
         left.extend(data.items.iter().map(|i| self.item_row(i)));
         left.push(note("A change takes effect the next time you log in."));
-        vec![left, self.add_column(data)]
+        let mut right = self.add_column(data);
+        right.extend(Self::last_session(settings));
+        vec![left, right]
     }
 
     fn used(&mut self, settings: &mut Settings, key: &str, what: Use, _ctx: &Ctx) -> Task<Msg> {
