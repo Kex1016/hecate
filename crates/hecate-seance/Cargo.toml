@@ -18,13 +18,22 @@ libghostty-vt.workspace = true
 futures = "0.3"
 # signals of a program that is started
 libc = "0.2"
+hecate-ipc = { path = "../hecate-ipc" }
+hecate-keys = { path = "../hecate-keys" }
+regex = "1"
 rustc-hash = "2"
 rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios"] }
 # the glyphs, one cell at a time (what iced draws text with, too)
 swash = "0.2"
 thiserror.workspace = true
+tokio = { version = "1", features = ["rt", "time"] }
 tracing.workspace = true
+url = "2"
 
 [dev-dependencies]
 haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
+# runs the tasks a window would
+iced_runtime = "0.14"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

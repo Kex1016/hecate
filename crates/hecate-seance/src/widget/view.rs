@@ -362,12 +362,16 @@ impl<M> Widget<M, Theme, Renderer> for View<'_, M> {
         _: &renderer::Style,
         layout: Layout<'_>,
         _: mouse::Cursor,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
         let bounds = layout.bounds();
+        // the host can have moved it up behind what is above it
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
         let frame = self.term.frame();
-        renderer.with_layer(bounds, |r| self.paint(r, &frame, state, bounds));
+        renderer.with_layer(clip, |r| self.paint(r, &frame, state, bounds, clip));
     }
 }
 
@@ -471,7 +475,7 @@ impl<M> View<'_, M> {
             .cells(cursor.row, cursor.col..cursor.col + 1 + u16::from(cursor.wide))
     }
 
-    fn paint(&self, r: &mut Renderer, frame: &Frame, state: &State, bounds: Rectangle) {
+    fn paint(&self, r: &mut Renderer, frame: &Frame, state: &State, bounds: Rectangle, clip: Rectangle) {
         let grid = self.grid(bounds);
         let zoom = f32::from(self.zoom.times());
         // A frame of another size is still on its way out while the window is resized. Its cells are
@@ -483,9 +487,9 @@ impl<M> View<'_, M> {
             // pictures, and its words above.
             let together = |a: &&Picture, b: &&Picture| a.image.is_some() && b.image.is_some();
             for some in under(layer).collect::<Vec<_>>().chunk_by(together) {
-                r.with_layer(bounds, |r| {
+                r.with_layer(clip, |r| {
                     for picture in some {
-                        place(r, picture, grid.origin, bounds);
+                        place(r, picture, grid.origin, clip);
                     }
                 });
             }
@@ -511,7 +515,7 @@ impl<M> View<'_, M> {
             for (row, line) in (0u16..).zip(&frame.lines) {
                 if let Some(ink) = &line.ink {
                     let cells = grid.cells(row, 0..line.looks.len() as u16);
-                    picture(r, ink, cells, bounds, filter);
+                    picture(r, ink, cells, clip, filter);
                 }
             }
         };
@@ -520,12 +524,12 @@ impl<M> View<'_, M> {
             inks(r);
         } else {
             pictures(r, PictureLayer::BelowBackground);
-            r.with_layer(bounds, |r| backs(r));
+            r.with_layer(clip, |r| backs(r));
             pictures(r, PictureLayer::BelowText);
-            r.with_layer(bounds, |r| inks(r));
+            r.with_layer(clip, |r| inks(r));
             pictures(r, PictureLayer::AboveText);
         }
-        r.with_layer(bounds, |r| {
+        r.with_layer(clip, |r| {
             for (row, command) in &frame.marks {
                 let cells = grid.cells(*row, 0..1);
                 let color = match command {

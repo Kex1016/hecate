@@ -8,4 +8,6 @@
 
 pub use libghostty_vt as vt;
 
+pub mod foot;
+pub mod input;
 pub mod widget;
