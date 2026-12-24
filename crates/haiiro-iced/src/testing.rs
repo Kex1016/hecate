@@ -24,6 +24,46 @@ impl clipboard::Clipboard for Holds {
     }
 }
 
+/// Puts the mouse's button or a finger down on `before` and lets go on `after`, all over the window:
+/// what `counts` says matters is never said for another part than the one that was pressed. For lists
+/// that change by themselves; see [`crate::by_id`].
+pub fn press_stays<'a, M: std::fmt::Debug + 'a>(
+    before: impl Fn() -> Element<'a, M>,
+    after: impl Fn() -> Element<'a, M>,
+    counts: impl Fn(&M) -> bool,
+) {
+    let said =
+        |m: Vec<M>| -> Vec<String> { m.iter().filter(|m| counts(m)).map(|m| format!("{m:?}")).collect() };
+    let left = mouse::Button::Left;
+    let mut alone = Ui::new(before());
+    let mut pressed = 0;
+    for y in (0..SIZE.height as u16).step_by(6) {
+        for x in (0..SIZE.width as u16).step_by(20) {
+            let p = Point::new(f32::from(x), f32::from(y));
+            let cursor = mouse::Cursor::Available(p);
+            for (down, up) in [
+                (
+                    Event::Mouse(mouse::Event::ButtonPressed(left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(left)),
+                ),
+                (finger(0, 'd', p), finger(0, 'u', p)),
+            ] {
+                let was = said(alone.send_at(cursor, &[down.clone(), up.clone()]));
+                if was.is_empty() {
+                    continue;
+                }
+                pressed += 1;
+                let mut ui = Ui::new(before());
+                ui.send_at(cursor, &[down]);
+                ui.view(after());
+                let got = said(ui.send_at(cursor, &[up]));
+                assert!(got.is_empty() || got == was, "pressed {was:?}, answered {got:?}");
+            }
+        }
+    }
+    assert!(pressed > 0, "there was nothing to press");
+}
+
 /// How large the window is.
 pub const SIZE: Size = Size::new(400., 200.);
 
