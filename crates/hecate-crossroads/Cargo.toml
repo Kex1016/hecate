@@ -23,6 +23,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros", "fs", "process"] }
 futures = "0.3"
 zbus = "5"
+# Not used here: it holds zbus's thread pool, in every hecate program, at a version whose idle threads end. In 1.7.0 they
+# stay and wake twice a second. Goes when a newer version ends them again.
+blocking = ">=1.6.2, <1.7"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 notify = { version = "8", default-features = false }
