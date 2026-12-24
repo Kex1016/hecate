@@ -562,6 +562,32 @@ Your existing niri `binds { suffixes; prefixes; substitutions; }` helper
 works unchanged once action names are mapped, because binds have the same
 `"Combo".action-ish` shape.
 
+## Seance's own settings
+
+Seance, the terminal (`hecate-seance`), reads its own file, not this one:
+`$XDG_CONFIG_HOME/hecate-seance/config.toml`. Settings › terminal in the shell writes it, and
+`programs.hecate.seance.settings` in Home Manager writes `defaults.toml` beside it, which the file wins
+over. A file that doesn't parse, or a key with a bad value, keeps the default and logs a warning.
+
+```toml
+text_size = 16               # or 32, or 48
+cursor = "block"             # or "bar", or "line"
+tab_line = "two"             # or "always", or "never"
+status_line = "needed"       # or "always"
+new_tab = "same"             # or "home"
+command_marks = true
+scrollback = 10000           # lines kept for each tab, up to 1000000
+toast = true
+toast_after = 10             # seconds
+read_clipboard = "ask"       # or "never"
+write_clipboard = "yes"      # or "ask", or "never"
+notifications = "away"       # or "never"
+pictures = true
+bell = "mark"                # or "sound", or "nothing"
+paste_lines = "run"          # or "ask", or "paste"
+one_process = true           # all windows in one process; false: each in its own
+```
+
 ## Notes
 
 - **`"none"`** as a bind's value means the key does nothing in hecate and goes

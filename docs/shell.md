@@ -343,6 +343,38 @@ A notification that only updates its progress never counts as unread again. Repl
 `inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
 asked and to no one else.
 
+## Terminal: Seance
+
+Seance is hecate's own terminal, `hecate-seance`. It is installed beside kitty and does not replace it:
+kitty stays the default terminal, and Mod+Return, "open a terminal here" and xdg-terminal-exec keep
+opening kitty until you change that yourself.
+
+Its settings are in Settings › terminal, which writes `~/.config/hecate-seance/config.toml`. The same
+keys can be set from Nix with `programs.hecate.seance.settings` (written to `defaults.toml`; the
+config file wins over it). The full key list, with its values and defaults, is in
+[config.md](config.md#seances-own-settings). Defaults: the margin command marks and the toast for commands
+that run longer than 10 seconds are on; the status line shows only when a mode or a question needs it
+(`status_line = "needed"`).
+
+Seance asks before a program reads the clipboard (`read_clipboard = "ask"`), and a multi-line paste
+asks first when its lines would run (`paste_lines = "run"`).
+
+## Document viewer: Lectern
+
+Lectern, `hecate-lectern`, is the PDF viewer. It opens PDF files and nothing else. Okular is still the
+default for PDF (`cakeos.hecate.defaultApps.documentViewer`, see [apps.md](apps.md)), so Lectern is
+used only when you choose it.
+
+## Off by default
+
+These are features that exist but do not run until you turn them on:
+
+- **Window list in the bar**: `window_list.enable`, default `false`.
+- **Reopen apps at login**: Settings › startup, `startupApps.reopen`, default `false`. It is a setting only;
+  there is no logout prompt.
+- **Notification sounds**: `notifications.sound.enable`, default `false`. Settings › notifications sets it; an app's own rule can turn it on or off for that app.
+- **fcitx5 input method**: `cakeos.inputMethod.fcitx5.enable`, off in CakeOS and not asked by the installer.
+
 ## Scripts
 
 The shell runs a few scripts from `crates/hecate-shell/scripts/`: the Claude hook and bridge
