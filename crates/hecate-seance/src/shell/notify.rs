@@ -255,9 +255,9 @@ where
     })
 }
 
-/// Asks hecate to give the keys to Seance's window with this title. Where it isn't running,
-/// the window is left to ask for them itself.
-pub fn raise(socket: &Path, pid: u32, title: &str) -> Option<()> {
+/// Asks hecate to give the keys to Seance's window with one of these titles, or to its only
+/// window. Where hecate isn't running, the window is left to ask for them itself.
+pub fn raise(socket: &Path, pid: u32, titles: &[String]) -> Option<()> {
     let mut stream = UnixStream::connect(socket).ok()?;
     stream.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
     stream.set_write_timeout(Some(Duration::from_millis(200))).ok()?;
@@ -273,9 +273,19 @@ pub fn raise(socket: &Path, pid: u32, title: &str) -> Option<()> {
     let Reply::Ok(Payload::Windows(windows)) = ask(&Request::Windows)? else {
         return None;
     };
-    let ours = windows
+    let ours: Vec<_> = windows
         .iter()
-        .find(|w| w.pid == i32::try_from(pid).ok() && w.title.as_deref() == Some(title))?;
+        .filter(|w| w.pid == i32::try_from(pid).ok())
+        .collect();
+    let named = |w: &&&hecate_ipc::Window| {
+        let title = w.title.as_deref();
+        titles.iter().any(|t| title == Some(t))
+    };
+    let ours = match ours.iter().find(named) {
+        Some(window) => window,
+        None if ours.len() == 1 => &ours[0],
+        None => return None,
+    };
     ask(&Request::Action {
         action: serde_json::json!("focus"),
         target: Some(Selector::Id(ours.id)),

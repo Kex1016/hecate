@@ -9,6 +9,7 @@ mod bell;
 pub mod cli;
 mod help;
 mod keys;
+mod notices;
 mod pad;
 pub mod single;
 #[cfg(test)]
@@ -34,6 +35,7 @@ use hecate_seance::input as hand;
 use hecate_seance::widget::{Event, KeyPress, Zoom};
 
 use crate::config::{Config, Dirs};
+use crate::shell::notify::{self, Post};
 use crate::tabs::Tab;
 use cli::{Ask, Open};
 use single::{Client, Request};
@@ -101,6 +103,8 @@ pub struct App {
     pad: pad::PadState,
     /// The window that had the keys last: the gamepad's.
     front: Option<window::Id>,
+    /// Where notices go. None where there is no desktop to take them.
+    post: Option<Post>,
 }
 
 /// What a tab that is over is asked for.
@@ -138,6 +142,8 @@ pub enum Message {
     Pad(Routed),
     PadTick,
     PadAct(usize),
+    /// A notice's "show" was chosen.
+    Toasted(u64),
 }
 
 /// The status to end with, when nobody waits for one at the socket.
@@ -154,6 +160,7 @@ impl App {
             place,
             pad: pad::PadState::default(),
             front: None,
+            post: None,
         };
         app.read_settings();
         app
@@ -273,6 +280,9 @@ pub fn run(begin: Begin) -> Result<i32, iced::Error> {
             _ => None,
         };
         let mut app = App::new(Dirs::from_env(), place);
+        let (post, toasts) = Post::new();
+        app.post = Some(post);
+        let shows = Task::run(notify::serve(toasts), Message::Toasted);
         let asked = |request, client| Message::Asked(Arc::new((request, Mutex::new(client))));
         let task = match begin {
             Some(Begin::Serve(listener, _)) => Task::batch([
@@ -285,7 +295,7 @@ pub fn run(begin: Begin) -> Result<i32, iced::Error> {
             Some(Begin::Alone(request)) => app.update(asked(request, None)),
             None => Task::none(),
         };
-        (app, task)
+        (app, Task::batch([task, shows]))
     };
     iced::daemon(boot, App::update, App::view)
         .title(App::title)

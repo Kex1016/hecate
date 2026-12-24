@@ -74,6 +74,7 @@ impl App {
             Message::Pad(routed) => self.routed(routed),
             Message::PadTick => self.pad_tick(),
             Message::PadAct(at) => self.pad_act(at),
+            Message::Toasted(tab) => self.show_tab(tab),
             Message::Idle => Task::none(),
         }
     }
@@ -256,7 +257,7 @@ impl App {
     // ---- tabs ----
 
     /// Shows a tab, which counts as looking at it.
-    fn show(&mut self, id: window::Id, at: usize) -> Task<Message> {
+    pub(super) fn show(&mut self, id: window::Id, at: usize) -> Task<Message> {
         let Some(win) = self.windows.get_mut(&id) else {
             return Task::none();
         };
@@ -361,6 +362,10 @@ impl App {
         if !(matches!(event, Event::Bell) && bell == Bell::Nothing) {
             tab.hear(&event, sees);
         }
+        self.notify(id, &event);
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
         if matches!(event, Event::Bell) && bell == Bell::Sound {
             super::bell::ring();
         }

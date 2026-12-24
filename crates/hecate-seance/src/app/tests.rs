@@ -1,15 +1,18 @@
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::UnboundedReceiver;
 
 use haiiro_iced::iced::keyboard::Modifiers;
 use haiiro_iced::iced::keyboard::key::{Code, Named};
 use haiiro_iced::pad::{Cmd, Dir, Kind};
-use hecate_seance::widget::{Action, Exit};
+use hecate_seance::widget::{Action, CommandState, Exit, Notice};
 
 use super::keys::Command;
 use super::keys::tests::{named, press};
 use super::*;
+use crate::shell::notify::{Post, Toast};
 use crate::tabs::Body;
 
 const OURS: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
@@ -351,4 +354,133 @@ fn every_state_can_be_drawn() {
     drop(rig.app.view(id));
     rig.cmd(Cmd::Y);
     drop(rig.app.view(id));
+}
+
+impl Rig {
+    /// What the app sends to the desktop from here on.
+    fn notices(&mut self) -> UnboundedReceiver<Toast> {
+        let (post, got) = Post::new();
+        self.app.post = Some(post);
+        got
+    }
+
+    fn hears(&mut self, tab: u64, event: Event) {
+        let _ = self.app.update(Message::Term(tab, event));
+    }
+}
+
+fn said(got: &mut UnboundedReceiver<Toast>) -> Vec<(u64, String)> {
+    let mut said = vec![];
+    while let Ok(Some(toast)) = got.try_next() {
+        said.push((toast.tab, toast.summary));
+    }
+    said
+}
+
+fn ended(text: &str, code: i32, secs: u64) -> Event {
+    Event::Command(hecate_seance::widget::Command {
+        id: 1,
+        text: text.into(),
+        state: CommandState::Ended(Some(code)),
+        took: Duration::from_secs(secs),
+    })
+}
+
+fn notice(body: &str) -> Event {
+    Event::Notice(Notice {
+        title: String::new(),
+        body: body.into(),
+    })
+}
+
+#[test]
+fn a_long_command_out_of_sight_is_worth_a_notice() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&[]);
+    rig.chord(id, Code::KeyT, "t");
+    let (tabs, _) = rig.tabs(id);
+    let mut got = rig.notices();
+    // the tab in front of a window with the keys is being looked at
+    rig.hears(tabs[1], ended("make", 0, 60));
+    rig.hears(tabs[0], ended("too short", 0, 9));
+    assert_eq!(said(&mut got), []);
+    rig.hears(tabs[0], ended("cargo test", 101, 15));
+    assert_eq!(said(&mut got), [(tabs[0], "cargo test failed".into())]);
+    // nobody looks at a window without the keys
+    let _ = rig.app.update(Message::Window(id, window::Event::Unfocused));
+    rig.hears(tabs[1], ended("make", 0, 10));
+    assert_eq!(said(&mut got), [(tabs[1], "make finished".into())]);
+}
+
+#[test]
+fn a_programs_notice_is_named_as_its_tab() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&["-e", "sleep", "60"]);
+    rig.chord(id, Code::KeyT, "t");
+    let (tabs, _) = rig.tabs(id);
+    let mut got = rig.notices();
+    rig.hears(tabs[1], notice("you are looking"));
+    assert_eq!(said(&mut got), []);
+    rig.hears(tabs[0], notice("done"));
+    assert_eq!(said(&mut got), [(tabs[0], "tab 1 · sleep 60".into())]);
+}
+
+#[test]
+fn each_notice_has_its_setting() {
+    for (settings, commands, programs) in [
+        ("toast = false", 0, 1),
+        ("notifications = \"never\"", 1, 0),
+        ("toast_after = 0", 1, 1),
+        ("toast_after = 3600", 0, 1),
+    ] {
+        let mut rig = Rig::new(settings);
+        let id = rig.open(&[]);
+        rig.chord(id, Code::KeyT, "t");
+        let first = rig.tabs(id).0[0];
+        let mut got = rig.notices();
+        rig.hears(first, ended("make", 0, 60));
+        assert_eq!(said(&mut got).len(), commands, "{settings}");
+        rig.hears(first, notice("hello"));
+        assert_eq!(said(&mut got).len(), programs, "{settings}");
+    }
+}
+
+#[test]
+fn a_command_tab_that_stays_says_that_its_command_ended() {
+    let mut rig = Rig::new("toast_after = 0");
+    let held = rig.open(&["--hold", "-e", "sleep", "60"]);
+    let failed = rig.open(&["-e", "sleep", "60"]);
+    let closes = rig.open(&["-e", "sleep", "60"]);
+    let _ = rig.app.update(Message::Window(closes, window::Event::Unfocused));
+    let [held_tab, failed_tab, closing] = [held, failed, closes].map(|w| rig.tabs(w).0[0]);
+    for w in [held, failed] {
+        let _ = rig.app.update(Message::Window(w, window::Event::Unfocused));
+    }
+    let mut got = rig.notices();
+    rig.hears(held_tab, Event::Exit(Exit::Code(0)));
+    rig.hears(failed_tab, Event::Exit(Exit::Code(3)));
+    // it closes on its own: there would be nothing to show
+    rig.hears(closing, Event::Exit(Exit::Code(0)));
+    assert_eq!(
+        said(&mut got),
+        [
+            (held_tab, "sleep 60 finished".into()),
+            (failed_tab, "sleep 60 failed".into()),
+        ]
+    );
+}
+
+#[test]
+fn show_brings_the_tab_to_the_front() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&[]);
+    rig.chord(id, Code::KeyT, "t");
+    let first = rig.tabs(id).0[0];
+    assert_eq!(rig.win(id).at, 1);
+    let _ = rig.app.update(Message::Toasted(first));
+    assert_eq!(rig.win(id).at, 0);
+    // one that is gone meanwhile is nothing to show
+    let _ = rig.app.close_tab(first);
+    let _ = rig.app.update(Message::Toasted(first));
+    assert_eq!(rig.tabs(id).0.len(), 1);
 }

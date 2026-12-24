@@ -152,7 +152,8 @@ fn a_notice_reaches_the_desktop_and_show_comes_back_with_its_tab() {
 fn hecate_is_asked_for_the_window_with_the_title() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("socket");
-    assert_eq!(raise(&path, 5, "seance: sh"), None, "no hecate");
+    let titles = ["seance: before".to_owned(), "seance: sh".to_owned()];
+    assert_eq!(raise(&path, 5, &titles), None, "no hecate");
     let listener = UnixListener::bind(&path).unwrap();
     let hecate = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -185,7 +186,7 @@ fn hecate_is_asked_for_the_window_with_the_title() {
         writeln!(out, "{}", serde_json::json!({ "ok": null })).unwrap();
         asked
     });
-    assert_eq!(raise(&path, 5, "seance: sh"), Some(()));
+    assert_eq!(raise(&path, 5, &titles), Some(()));
     assert_eq!(
         hecate.join().unwrap(),
         Request::Action {
