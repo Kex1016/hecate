@@ -85,6 +85,8 @@ pub struct Router {
     stick_raw: (f32, f32),
     /// View is down: `true` while it is still alone (no Menu since).
     view: Option<bool>,
+    /// The app being driven got an A that is still down.
+    a: bool,
 }
 
 impl Router {
@@ -139,6 +141,7 @@ impl Router {
         self.clients.retain(|c| !gone.contains(&c.id));
         let driving = self.routed(gate);
         if driving != self.driving {
+            self.let_go();
             self.driving = driving;
             self.pad.release_all();
             self.stick = (0, 0);
@@ -155,7 +158,11 @@ impl Router {
             return;
         }
         let cmds = self.pad.input(input, now);
+        self.a |= cmds.contains(&kit::Cmd::A);
         self.forward(cmds);
+        if input == kit::Input::Released(kit::Button::A) {
+            self.let_go();
+        }
         // View alone (the chord with Menu is the shell's)
         match input {
             kit::Input::Pressed(kit::Button::View) => self.view = Some(true),
@@ -190,6 +197,17 @@ impl Router {
         let Some(pid) = self.driving else { return };
         let msg = Routed::Stick(now.0 as f32 / 100., now.1 as f32 / 100.);
         self.clients.retain(|c| c.pid != pid || send(&c.tx, &msg));
+    }
+
+    /// Tells the app being driven that its A is up, once per A. One that was told
+    /// [`Routed::Off`] knows.
+    fn let_go(&mut self) {
+        if !std::mem::take(&mut self.a) {
+            return;
+        }
+        let Some(pid) = self.driving else { return };
+        self.clients
+            .retain(|c| c.pid != pid || c.on.is_none() || send(&c.tx, &Routed::LetGo));
     }
 
     fn send_to_driven(&mut self, msg: &Routed) {
@@ -347,7 +365,11 @@ mod tests {
         tap(&mut r, &g, Button::Down);
         assert_eq!(
             got(&mut a),
-            [Routed::Cmd(Cmd::A), Routed::Cmd(Cmd::Move(Dir::Down))]
+            [
+                Routed::Cmd(Cmd::A),
+                Routed::LetGo,
+                Routed::Cmd(Cmd::Move(Dir::Down))
+            ]
         );
         assert_eq!(got(&mut b), []);
         // focus moves to the other app
@@ -356,6 +378,41 @@ mod tests {
         assert_eq!(got(&mut a), [Routed::Off]);
         assert_eq!(got(&mut b), [Routed::On(Kind::One), Routed::Cmd(Cmd::B)]);
         assert_eq!(r.apps(), [10, 20]);
+    }
+
+    /// An app counts how long A is held from `Cmd::A` to `LetGo`, so no A may stay down for it
+    /// that isn't.
+    #[test]
+    fn every_a_is_let_go() {
+        let (g, now) = (gate(Some(10)), Instant::now());
+        let mut r = Router::default();
+        let mut a = app(&mut r, 1, 10, &g);
+        got(&mut a);
+        let (down, up) = (Input::Pressed(Button::A), Input::Released(Button::A));
+        // held, with another button in between
+        r.input(&g, down, now);
+        tap(&mut r, &g, Button::X);
+        assert_eq!(got(&mut a), [Routed::Cmd(Cmd::A), Routed::Cmd(Cmd::X)]);
+        r.input(&g, up, now);
+        assert_eq!(got(&mut a), [Routed::LetGo]);
+        // a shell panel takes the pad while A is down: the app hears it once
+        let panel = Gate {
+            shell_takes_pad: true,
+            ..g
+        };
+        r.input(&g, down, now);
+        r.sync(&panel);
+        assert_eq!(got(&mut a), [Routed::Cmd(Cmd::A), Routed::LetGo]);
+        r.input(&panel, up, now);
+        r.input(&g, up, now);
+        assert_eq!(got(&mut a), []);
+        // another window: `Off` says it
+        r.input(&g, down, now);
+        r.sync(&gate(Some(20)));
+        assert_eq!(got(&mut a), [Routed::Cmd(Cmd::A), Routed::Off]);
+        // an A that went down elsewhere isn't this app's
+        r.input(&g, up, now);
+        assert_eq!(got(&mut a), [Routed::On(Kind::One)]);
     }
 
     #[test]
