@@ -6,6 +6,7 @@
 //! or a coarse one, until the sharp one is there.
 
 mod find;
+mod form;
 mod pictures;
 mod select;
 
@@ -19,15 +20,15 @@ use haiiro_iced::iced::{Point, Size, Task};
 use zeroize::Zeroizing;
 
 use crate::engine::{
-    Document, Error, Info, Limits, OutlineItem, PageInfo, PageItems, PageText, Priority, Rect, Reply,
+    Document, Error, Field, Info, Limits, OutlineItem, PageInfo, PageItems, PageText, Priority, Rect, Reply,
     Rotation, SearchOptions, Source, Target,
 };
 use crate::geometry::{ACTUAL, GAP, Geometry, SIDE};
 use crate::stage::Gesture;
 
 pub use find::{Find, Hit};
-pub use pictures::Picture;
-pub use select::{Caret, Move, Selection};
+pub use pictures::{Picture, THUMB};
+pub use select::{Caret, Move, Part, Selection};
 
 /// How long after the last movement a page is drawn sharp.
 const SETTLE: Duration = Duration::from_millis(60);
@@ -129,6 +130,11 @@ pub enum Event {
     Copied(String),
     /// A mark was clicked.
     Mark(u64),
+    /// A field of the form was clicked: its page and number, for [`Viewer::go_to_field`].
+    Field(u32, u32),
+    /// Something was filled in, or it couldn't be.
+    Filled,
+    NotFilled(Error),
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +155,8 @@ enum Kind {
     Located(Result<crate::engine::Place, Error>),
     Found(find::Batch),
     Copied(Result<String, Error>),
+    Fields(u32, Vec<Field>),
+    Filled(u32, u32, Result<Vec<Field>, Error>),
     Settled,
     Stage(Gesture),
 }
@@ -226,6 +234,7 @@ pub struct Viewer {
     press: Option<Press>,
     hints: Vec<Hint>,
     marks: Arc<Vec<Mark>>,
+    fields: form::Fields,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -236,6 +245,8 @@ enum Press {
     /// Where there is nothing to select, the page moves along.
     Drag(Point),
     Mark(u64, Point),
+    /// On a field of a form: its page and number.
+    Field((u32, u32), Point),
 }
 
 /// Makes a task that stops when its handle is dropped.
@@ -310,6 +321,7 @@ impl Viewer {
             press: None,
             hints: vec![],
             marks: Arc::default(),
+            fields: form::Fields::default(),
         };
         let task = viewer.await_document(reply);
         (viewer, task)
@@ -470,6 +482,16 @@ impl Viewer {
 
     pub fn page_items(&self, page: u32) -> Option<&Arc<PageItems>> {
         self.items.get(&page)
+    }
+
+    /// Whether a page on screen is only a picture of a page, as a scanner makes. `None` until
+    /// that is known.
+    pub fn is_scan(&self) -> Option<bool> {
+        let page = self.page;
+        let (text, items) = (self.texts.get(&page)?, self.items.get(&page)?);
+        let (w, h) = self.geometry.unturned(page);
+        let large = |r: &Rect| r.width() * r.height() >= 0.7 * w * h;
+        Some(text.is_empty() && items.images.iter().any(large))
     }
 
     /// How far down the document the stage is, 0 to 1.
@@ -875,6 +897,8 @@ impl Viewer {
                 }
                 Task::none()
             }
+            Kind::Fields(page, fields) => self.fields_read(page, fields),
+            Kind::Filled(page, id, result) => self.filled_in(page, id, result),
             Kind::Settled => {
                 self.settle = None;
                 self.fast = false;
@@ -949,6 +973,7 @@ impl Viewer {
                 kind: Kind::Outline(r.unwrap_or_default()),
             }));
         }
+        tasks.push(self.find_fields());
         tasks.push(self.ask_sizes(sizes.len() as u32));
         if let Some(find) = &self.find {
             let (text, options) = (find.text.clone(), find.options);
@@ -1066,7 +1091,9 @@ impl Viewer {
                 if let Some(target) = self.link_under(at) {
                     return self.follow(target);
                 }
-                if let Some(mark) = self.mark_under(at) {
+                if let Some((page, id)) = self.field_under(at) {
+                    self.events.push(Event::Field(page, id));
+                } else if let Some(mark) = self.mark_under(at) {
                     self.events.push(Event::Mark(mark));
                 } else {
                     self.selection = None;
@@ -1082,6 +1109,8 @@ impl Viewer {
         }
         self.press = Some(if count == 1 && !extend && self.link_under(at).is_some() {
             Press::Link(at)
+        } else if let Some(field) = self.field_under(at).filter(|_| !extend) {
+            Press::Field(field, at)
         } else if let Some(mark) = self.mark_under(at).filter(|_| count == 1 && !extend) {
             self.start_selecting(at, count, extend);
             Press::Mark(mark, at)
@@ -1096,8 +1125,12 @@ impl Viewer {
 
     fn dragged(&mut self, at: Point) -> Task<Message> {
         match self.press {
-            Some(Press::Link(from) | Press::Mark(_, from)) if from.distance(at) < 5. => Task::none(),
-            Some(Press::Link(from)) => {
+            Some(Press::Link(from) | Press::Mark(_, from) | Press::Field(_, from))
+                if from.distance(at) < 5. =>
+            {
+                Task::none()
+            }
+            Some(Press::Link(from) | Press::Field(_, from)) => {
                 self.press = Some(if self.start_selecting(from, 1, false) {
                     Press::Select
                 } else {
@@ -1142,6 +1175,11 @@ impl Viewer {
             Some(Press::Mark(id, _)) => {
                 self.selection = None;
                 self.events.push(Event::Mark(id));
+                Task::none()
+            }
+            Some(Press::Field((page, id), _)) => {
+                self.selection = None;
+                self.events.push(Event::Field(page, id));
                 Task::none()
             }
             Some(Press::Select) => {

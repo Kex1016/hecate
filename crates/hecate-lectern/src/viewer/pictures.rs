@@ -29,6 +29,8 @@ pub(super) struct Shape {
     area: Option<Area>,
     rotation: Rotation,
     dark: bool,
+    /// What was filled in when it was drawn.
+    changes: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +98,12 @@ impl Pictures {
             let old = self.used.remove(0);
             self.thumbs.remove(&old);
         }
+    }
+
+    pub(super) fn forget_thumb(&mut self, page: u32) {
+        self.thumbs.remove(&page);
+        self.thumbing.remove(&page);
+        self.used.retain(|p| *p != page);
     }
 
     pub(super) fn no_thumb(&mut self, page: u32) {
@@ -192,6 +200,7 @@ impl Viewer {
             area: large.then(|| self.on_screen(page, 0.25)),
             rotation: self.look.rotation,
             dark: self.look.dark,
+            changes: self.fields.changes(page),
         }
     }
 
@@ -322,6 +331,7 @@ impl Viewer {
             area: None,
             rotation: self.look.rotation,
             dark: self.look.dark,
+            changes: self.fields.changes(page),
         };
         let (task, handle) = self.start(document, page, shape, priority, Kind::Thumb);
         self.pictures.thumbing.insert(page, handle);

@@ -31,6 +31,15 @@ enum Unit {
     Line,
 }
 
+/// The marked part of one page, for a highlight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub page: u32,
+    pub chars: Range<usize>,
+    pub rects: Vec<Rect>,
+    pub text: String,
+}
+
 /// How keys move the end of a marking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
@@ -181,6 +190,24 @@ impl Viewer {
     /// The marked text of one page.
     pub fn selected_text(&self, page: u32) -> Option<String> {
         Some(self.texts.get(&page)?.text(self.selected_on(page)?))
+    }
+
+    /// What is marked, page by page. `None` when a page's text isn't at hand.
+    pub fn selected_parts(&self) -> Option<Vec<Part>> {
+        let (from, to) = self.selection()?.ends();
+        let mut parts = vec![];
+        for page in from.page..=to.page {
+            let text = self.texts.get(&page)?;
+            if let Some(chars) = self.selection?.on(page, text.len()) {
+                parts.push(Part {
+                    page,
+                    rects: text.rects(chars.clone()),
+                    text: text.text(chars.clone()),
+                    chars,
+                });
+            }
+        }
+        Some(parts)
     }
 
     fn caret_near(&self, at: Point) -> Option<Caret> {

@@ -313,6 +313,17 @@ impl Stage<'_> {
                 );
             }
         }
+        if v.is_filling() {
+            let current = v.field().filter(|(p, _)| *p == page).map(|(_, f)| f.id);
+            for field in v.fields_on(page).iter().filter(|f| f.is_open()) {
+                let r = on(field.rect);
+                if current == Some(field.id) {
+                    draw::outline(renderer, draw::expand(r, px(3.)), 2., hex(0xb4637a));
+                } else if !field.is_filled() {
+                    draw::rect(renderer, r, alpha(hex(0x56949f), 0.14));
+                }
+            }
+        }
         if let Some(find) = v.find() {
             let gold = hex(palette::GOLD);
             let rest = alpha(gold, if dark { 0.3 } else { 0.34 });
@@ -439,7 +450,8 @@ impl Widget<Message, Theme, iced::Renderer> for Stage<'_> {
             return mouse::Interaction::None;
         };
         let at = at - Vector::new(bounds.x, bounds.y);
-        if !state.pressed && self.viewer.link_under(at).is_some() {
+        let leads = self.viewer.link_under(at).is_some() || self.viewer.field_under(at).is_some();
+        if !state.pressed && leads {
             return mouse::Interaction::Pointer;
         }
         let on_text = self.viewer.page_under(at, false).is_some_and(|(page, x, y)| {
