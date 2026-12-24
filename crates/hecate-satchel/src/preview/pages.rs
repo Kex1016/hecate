@@ -122,7 +122,7 @@ impl Pages {
             if let Some(value) = value.filter(|v| !v.is_empty()) {
                 under = under.push(rich::<Message>([
                     seg(format!("{name:<12}"), Ink::Muted),
-                    seg(one_line(&value, cells.saturating_sub(12).max(8)), Ink::Text),
+                    seg(one_line(&value, cells.saturating_sub(13).max(8)), Ink::Text),
                 ]));
             }
         }
