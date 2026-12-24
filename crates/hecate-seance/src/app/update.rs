@@ -156,6 +156,7 @@ impl App {
             }
             window::Event::Unfocused => {
                 win.focused = false;
+                let front = self.front == Some(id);
                 // the releases of what is held go to another window
                 win.ours.clear();
                 win.pending.clear();
@@ -163,6 +164,9 @@ impl App {
                     if let Some((_, hand)) = tab.open() {
                         hand.left_window();
                     }
+                }
+                if front {
+                    self.put_keys_away();
                 }
                 Task::none()
             }
@@ -231,6 +235,7 @@ impl App {
         }
         if self.front == Some(id) {
             self.front = None;
+            self.put_keys_away();
         }
         if self.windows.is_empty() {
             return self.finish();

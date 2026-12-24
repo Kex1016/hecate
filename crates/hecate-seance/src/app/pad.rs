@@ -2,8 +2,6 @@
 //! program can use are the program's: the d-pad is the arrow keys, A is enter and B is esc. X opens the
 //! shell's keyboard with the layer a terminal needs, and the rest is a menu on Y.
 
-use std::sync::OnceLock;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use haiiro_iced::iced::keyboard::key::{Named, NativeCode, Physical};
@@ -142,7 +140,7 @@ impl App {
                 self.pad.hints = Some(Instant::now());
             }
             Routed::Off => {
-                // Its keyboard stays the shell's to put away: another window may have it now.
+                self.put_keys_away();
                 let zoom = self.pad.zoom;
                 self.pad = PadState {
                     zoom,
@@ -158,6 +156,7 @@ impl App {
                 self.pad.keys = false;
                 return self.pad_command(id, cmd);
             }
+            Routed::LetGo => self.pad.hold = None,
             Routed::Stick(..) | Routed::View => {}
         }
         Task::none()
@@ -167,7 +166,13 @@ impl App {
         if self.pad.hints.is_some_and(|at| at.elapsed() > HINTS) {
             self.pad.hints = None;
         }
-        Task::none()
+        match self.front {
+            Some(id) if self.pad.held() >= 1. => {
+                self.pad.hold = None;
+                self.answer(id, hand::Answered::Yes)
+            }
+            _ => Task::none(),
+        }
     }
 
     fn asks(&self, id: window::Id) -> bool {
@@ -177,7 +182,7 @@ impl App {
 
     fn pad_command(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
         if self.asks(id) {
-            return self.answer(id, cmd);
+            return self.question(id, cmd);
         }
         self.pad.hold = None;
         if self.pad.menu.is_some() {
@@ -252,21 +257,23 @@ impl App {
 
     // ---- a question ----
 
-    /// B is always the safe answer. A has to be held: that it is let go isn't told, so a second press
-    /// after that long says the same.
-    fn answer(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+    /// B is always the safe answer, and A has to be held.
+    pub(super) fn question(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
         let answered = match cmd {
             Cmd::B => hand::Answered::Safe,
             Cmd::X => hand::Answered::Other(0),
             Cmd::Y => hand::Answered::Other(1),
-            Cmd::A if self.pad.held() >= 1. => hand::Answered::Yes,
             Cmd::A => {
-                self.pad.hold.get_or_insert_with(Instant::now);
+                self.pad.hold = Some(Instant::now());
                 return Task::none();
             }
             _ => return Task::none(),
         };
         self.pad.hold = None;
+        self.answer(id, answered)
+    }
+
+    fn answer(&mut self, id: window::Id, answered: hand::Answered) -> Task<Message> {
         let Some(tab) = self.windows.get_mut(&id).and_then(Win::tab_mut) else {
             return Task::none();
         };
@@ -366,8 +373,14 @@ impl App {
     /// Asks the shell for its keyboard, with the layer a terminal needs.
     fn keyboard(&mut self) {
         self.pad.keys = true;
-        #[cfg(not(test))]
-        ask_for_keys();
+        ask_shell("terminal");
+    }
+
+    /// The shell doesn't know which window its keyboard is for, so it is put away with the window.
+    pub(super) fn put_keys_away(&mut self) {
+        if std::mem::take(&mut self.pad.keys) {
+            ask_shell("close");
+        }
     }
 
     // ---- what is drawn ----
@@ -426,12 +439,16 @@ impl App {
         let mode = container(words(mode.into(), tone.on()))
             .padding([0., 14.])
             .style(move |_| tint(tone));
-        let mut left = row![mode, words(front, Ink::Text), words(name.long, Ink::Subtle)].spacing(24);
-        if let Some(ended) = tab.ended {
-            left = row![left, words(ended.words(), Ink::Love)].spacing(24);
-        }
+        let mut left = row![mode].spacing(24);
         if win.tabs.len() > 1 {
             left = left.push(words(format!("{} of {}", win.at + 1, win.tabs.len()), Ink::Muted));
+        }
+        left = left.push(words(front.clone(), Ink::Text));
+        if let Some(ended) = tab.ended {
+            left = left.push(words(ended.words(), Ink::Love));
+        }
+        if name.long != front {
+            left = left.push(words(name.long, Ink::Subtle));
         }
         let actions = if self.pad.menu.is_some() {
             Actions::new()
@@ -526,32 +543,30 @@ fn arrow(dir: Dir) -> Named {
     }
 }
 
-/// Asks the shell, one thing after the other. A shell that doesn't know a terminal's keyboard gives the
-/// usual one.
-#[cfg_attr(test, allow(unused))]
-fn ask_for_keys() {
-    static SHELL: OnceLock<mpsc::Sender<()>> = OnceLock::new();
-    let shell = SHELL.get_or_init(|| {
-        let (tx, rx) = mpsc::channel();
-        let ask = |what: &str| {
-            let mut shell = std::process::Command::new("hecate-shell");
-            shell.args(["msg", "osk", what]);
-            let quiet = std::process::Stdio::null;
-            let done = shell.stdin(quiet()).stdout(quiet()).stderr(quiet()).status();
-            done.is_ok_and(|s| s.success())
+/// Asks the shell for something about its keyboard. It is asked before this returns, so it hears of it
+/// when Seance ends right after. A shell that doesn't know a terminal's keyboard gives the usual one.
+#[cfg(not(test))]
+fn ask_shell(what: &'static str) {
+    use std::process::{Command, Stdio};
+    let ask = |what: &str| {
+        let mut shell = Command::new("hecate-shell");
+        shell.args(["msg", "osk", what]).stdin(Stdio::null());
+        shell.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    };
+    let asked = ask(what);
+    std::thread::spawn(move || {
+        let done = |asked: std::io::Result<std::process::Child>| {
+            let status = asked.and_then(|mut child| child.wait());
+            status.is_ok_and(|s| s.success())
         };
-        let work = move || {
-            for () in rx {
-                if !ask("terminal") && !ask("open") {
-                    tracing::warn!("the shell's keyboard didn't open");
-                }
-            }
-        };
-        let _ = std::thread::Builder::new().name("seance-osk".into()).spawn(work);
-        tx
+        if !done(asked) && !(what == "terminal" && done(ask("open"))) {
+            tracing::warn!("the shell's keyboard: no answer to {what}");
+        }
     });
-    let _ = shell.send(());
 }
+
+#[cfg(test)]
+fn ask_shell(_: &'static str) {}
 
 const COPY: [&str; 16] = [
     "                ",

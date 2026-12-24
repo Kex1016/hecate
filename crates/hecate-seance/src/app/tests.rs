@@ -278,6 +278,24 @@ fn by_pad_the_menu_has_the_rest_and_the_text_is_larger() {
 }
 
 #[test]
+fn a_yes_by_pad_is_held_and_letting_go_takes_it_back() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&[]);
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    let _ = rig.app.question(id, Cmd::A);
+    assert!(rig.app.pad.held() < 1.);
+    assert!(rig.app.pad.ticking().is_some());
+    let _ = rig.app.update(Message::Pad(Routed::LetGo));
+    assert_eq!(rig.app.pad.held(), 0.);
+    let _ = rig.app.question(id, Cmd::A);
+    std::thread::sleep(Duration::from_millis(510));
+    assert_eq!(rig.app.pad.held(), 1.);
+    // said once
+    let _ = rig.app.update(Message::PadTick);
+    assert_eq!(rig.app.pad.held(), 0.);
+}
+
+#[test]
 fn a_file_opens_in_a_tab_of_its_own() {
     let mut rig = Rig::new("");
     let id = rig.open(&[]);
