@@ -1,10 +1,29 @@
 //! A timer on the wall clock. The hours of quiet and a popup's end are times of day, so it has
-//! to fire at the right one after the machine slept and when the clock is set.
+//! to fire at the right one after the machine slept and when the clock is set. A new time zone
+//! moves them too, and that the timer doesn't see: [`zones`] does.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::PathBuf;
 
+use futures::{Stream, StreamExt};
 use tokio::io::unix::AsyncFd;
+
+use crate::panels::widgets::files;
+
+/// An item once at the start and then for every new time zone, with the C library told to read
+/// it: `localtime_r` keeps the zone it has until then.
+pub fn zones() -> impl Stream<Item = ()> {
+    // the variable is for the test
+    let file = std::env::var_os("HECATE_SHELL_LOCALTIME")
+        .map_or_else(|| PathBuf::from("/etc/localtime"), PathBuf::from);
+    files::watch(vec![file]).map(|_| {
+        unsafe extern "C" {
+            safe fn tzset();
+        }
+        tzset();
+    })
+}
 
 pub struct Clock(AsyncFd<OwnedFd>);
 

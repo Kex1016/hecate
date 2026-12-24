@@ -668,6 +668,10 @@ section! {
         share: bool = true,
         displays: bool = true,
         input: bool = true,
+        /// Seconds without input before the login screen turns the monitors off; 0 never.
+        screen_off: i64 = 300,
+        /// Off, a login starts at a typed name and nobody is shown.
+        list_users: bool = true,
     }
 }
 

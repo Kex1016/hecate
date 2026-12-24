@@ -1208,6 +1208,65 @@ fn blockers_are_counted() {
     assert_eq!(count("b", false), (false, false));
 }
 
+/// The lock's screen has the pad while the lock alone blocks it: never under a dialog, and never
+/// the end of a press it did not see begin.
+#[test]
+fn the_lock_gets_whole_presses_whatever_else_is_open() {
+    use super::{Button, Input, LockPad, PadEvent, the_lock_has_it};
+    // a dialog that is open is behind the lock, and can't be answered from there
+    for (blockers, has) in [
+        (&["lock"][..], true),
+        (&["lock", "polkit"], true),
+        (&["polkit", "lock"], true),
+        (&["polkit"], false),
+        (&[], false),
+    ] {
+        assert_eq!(the_lock_has_it(blockers), has, "{blockers:?}");
+    }
+    let ev = |input| PadEvent {
+        pad: PadId(1),
+        input,
+        at: std::time::Instant::now(),
+    };
+    let mut pad = LockPad::default();
+    let mut passes = |input, open| pad.pass(ev(input), open).is_some();
+    assert!(
+        !passes(Input::Released(Button::A), true),
+        "pressed before the lock"
+    );
+    assert!(passes(Input::Pressed(Button::A), true));
+    assert!(passes(Input::Axis(super::Axis::LeftX, 1.), true));
+    assert!(passes(Input::Released(Button::A), true));
+    assert!(passes(Input::Pressed(Button::A), true));
+    assert!(!passes(Input::Axis(super::Axis::LeftX, 0.), false), "unlocked");
+    assert!(!passes(Input::Released(Button::A), true), "a press from before");
+}
+
+/// Everything else that takes the pad goes through `events`, which is silent under the lock.
+#[test]
+fn only_the_lock_and_login_screens_listen_to_the_lock_s_pad() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let named: Vec<_> = files
+        .iter()
+        .filter(|f| std::fs::read_to_string(f).unwrap().contains("lock_events"))
+        .map(|f| f.strip_prefix(&src).unwrap())
+        .filter(|f| !f.starts_with("services/gamepad") && !f.starts_with("panels/lock"))
+        .collect();
+    assert!(named.is_empty(), "{named:?}");
+}
+
 #[test]
 fn service_runs_without_pads() {
     use super::{Command, Gamepad, State};
