@@ -37,6 +37,11 @@ impl App {
             }
             keys |= front && win.tab().is_some_and(Tab::is_over);
         }
+        // the menu goes with the tab it came up over
+        let front = self.front.and_then(|id| self.windows.get(&id)?.tab());
+        if front.map(|tab| tab.id) != Some(self.pad.over) {
+            self.pad.menu = None;
+        }
         // the question about closing stays up: it was asked for, and has the keys and the pad
         keys |= self.front.is_some_and(|id| self.asks_close(id));
         if keys {
