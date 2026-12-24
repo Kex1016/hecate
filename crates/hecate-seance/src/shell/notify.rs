@@ -116,6 +116,9 @@ struct Server {
     markup: bool,
     /// Each tab's notice of each kind: the next one takes its place.
     up: HashMap<(u64, About), u32>,
+    /// The numbers are those of the process that has the server's name. This says when it lets
+    /// go of it.
+    owners: zbus::fdo::NameOwnerChangedStream,
 }
 
 impl Server {
@@ -123,12 +126,15 @@ impl Server {
         let proxy = Proxy::new(&conn, NAME, PATH, NAME).await?;
         // listening before asking: an answer can't slip in between
         let signals = proxy.receive_all_signals().await?;
+        let bus = zbus::fdo::DBusProxy::new(&conn).await?;
+        let owners = bus.receive_name_owner_changed_with_args(&[(0, NAME)]).await?;
         let can: Vec<String> = proxy.call("GetCapabilities", &()).await?;
         Ok(Server {
             proxy,
             signals,
             markup: can.iter().any(|c| c == "body-markup"),
             up: HashMap::new(),
+            owners,
         })
     }
 
@@ -196,15 +202,24 @@ where
         enum In {
             Toast(Option<Toast>),
             Signal(Option<zbus::Message>),
+            /// The server's name changed hands: whether it had an owner before.
+            Owner(Option<bool>),
         }
         // not before the first notice: most windows never have one
         let mut server: Option<Server> = None;
         loop {
             let next = match &mut server {
-                Some(s) => match futures::future::select(toasts.next(), s.signals.next()).await {
-                    Either::Left((toast, _)) => In::Toast(toast),
-                    Either::Right((signal, _)) => In::Signal(signal),
-                },
+                // the name first: a notice or a signal after it belongs to who has it now
+                Some(s) => {
+                    let rest = futures::future::select(toasts.next(), s.signals.next());
+                    match futures::future::select(s.owners.next(), rest).await {
+                        Either::Left((owner, _)) => {
+                            In::Owner(owner.map(|o| o.args().is_ok_and(|a| a.old_owner().is_some())))
+                        }
+                        Either::Right((Either::Left((toast, _)), _)) => In::Toast(toast),
+                        Either::Right((Either::Right((signal, _)), _)) => In::Signal(signal),
+                    }
+                }
                 None => In::Toast(toasts.next().await),
             };
             match next {
@@ -238,7 +253,13 @@ where
                         break;
                     }
                 }
-                In::Signal(None) => server = None,
+                In::Signal(None) | In::Owner(None) => server = None,
+                // a server that was there is gone, and its numbers with it
+                In::Owner(Some(had_one)) => {
+                    if had_one {
+                        server = None;
+                    }
+                }
             }
         }
     })

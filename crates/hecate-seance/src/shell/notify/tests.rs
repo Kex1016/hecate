@@ -247,3 +247,78 @@ fn hecate_is_asked_for_the_only_window_whatever_it_is_called() {
     assert_eq!(raise(&path, 5, &mark(1)), Some(()));
     assert_eq!(fake.join().unwrap(), [focus(2)]);
 }
+
+#[test]
+fn a_server_that_starts_again_has_none_of_our_numbers() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (said, mut heard) = mpsc::unbounded();
+        let server = Builder::async_io_unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at(PATH, Desktop { said, last: 0 })
+            .unwrap()
+            .build();
+        let client = Builder::async_io_unix_stream(ours).p2p().build();
+        let (server, client) = futures::future::join(server, client).await;
+        let (server, client) = (server.unwrap(), client.unwrap());
+
+        let (mut post, toasts) = Post::new();
+        let connect = move || {
+            let client = client.clone();
+            async move { Ok(client) }
+        };
+        let (tabs, mut asked) = mpsc::unbounded();
+        tokio::spawn(serve_on(toasts, connect).for_each(move |tab| {
+            let _ = tabs.unbounded_send(tab);
+            async {}
+        }));
+        // what the bus says when the name passes from one process to another
+        let passes = async |old: &str, new: &str| {
+            let signal = zbus::Message::signal(
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameOwnerChanged",
+            )
+            .unwrap()
+            .sender("org.freedesktop.DBus")
+            .unwrap()
+            .build(&(NAME, old, new))
+            .unwrap();
+            server.send(&signal).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+
+        let start = Instant::now();
+        post.send(Toast::program(41, 1, "sh", "", "one"), start);
+        soon(heard.next()).await.unwrap();
+        // a server that the first notice started: nothing to forget
+        passes("", ":1.2").await;
+        post.send(Toast::program(41, 1, "sh", "", "two"), start + 3 * SECOND);
+        let (replaces, ..) = soon(heard.next()).await.unwrap();
+        assert_eq!(replaces, 1);
+
+        // it ends and starts again, and counts from 1
+        passes(":1.2", "").await;
+        passes("", ":1.3").await;
+        let desktop = server.object_server();
+        let desktop = desktop.interface::<_, Desktop>(PATH).await.unwrap();
+        desktop.get_mut().await.last = 0;
+        // number 1 is another app's now
+        Desktop::action_invoked(desktop.signal_emitter(), 1, "default")
+            .await
+            .unwrap();
+        post.send(Toast::program(42, 2, "sh", "", "three"), start + 6 * SECOND);
+        let (replaces, ..) = soon(heard.next()).await.unwrap();
+        assert_eq!(replaces, 0);
+        post.send(Toast::program(41, 1, "sh", "", "four"), start + 9 * SECOND);
+        let (replaces, ..) = soon(heard.next()).await.unwrap();
+        assert_eq!(replaces, 0, "the number from before is nothing of ours");
+        Desktop::action_invoked(desktop.signal_emitter(), 1, "default")
+            .await
+            .unwrap();
+        assert_eq!(soon(asked.next()).await, Some(42));
+    });
+}
