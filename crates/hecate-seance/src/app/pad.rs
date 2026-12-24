@@ -1,0 +1,592 @@
+//! Seance by gamepad (the SeancePad boards): the grid is the screen, with text at 32. The buttons a
+//! program can use are the program's: the d-pad is the arrow keys, A is enter and B is esc. X opens the
+//! shell's keyboard with the layer a terminal needs, and the rest is a menu on Y.
+
+use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use haiiro_iced::iced::keyboard::key::{Named, NativeCode, Physical};
+use haiiro_iced::iced::keyboard::{Key, Location, Modifiers};
+use haiiro_iced::iced::widget::{Row, column, container, opaque, pin, row, space, stack};
+use haiiro_iced::iced::{Alignment, Border, Length, Task, padding, window};
+use haiiro_iced::pad::route::Routed;
+use haiiro_iced::pad::{Actions, Cmd, Dir, Kind, Look, hints, item, keyboard};
+use haiiro_iced::{Ink, Role, card, pixel_art, text, veil};
+use hecate_keys::Action as Named_;
+use hecate_seance::widget::{Action, Input, KeyPress, Mouse, MouseAct, Spot, Zoom};
+
+use super::keys::Command;
+use super::update::next_zoom;
+use super::view::{EDGE, El, bottom, failed, tint};
+use super::{App, Message, Over, Win, hand};
+use crate::tabs::{Body, Tab};
+
+/// The hints hide after this long without a button.
+const HINTS: Duration = Duration::from_secs(3);
+/// How long A is held for a yes.
+const HOLD: Duration = Duration::from_millis(500);
+/// The room of the hints at the bottom.
+const STRIP: f32 = 73.;
+/// The room the shell's keyboard takes at the bottom of the screen: the keys, the panel's padding, and
+/// the gap below it.
+const KEYS: f32 = keyboard::HEIGHT + 2. * 16. + 24.;
+/// Pixels of the right stick for a row.
+const ROW: f32 = 32.;
+
+pub struct PadState {
+    /// The gamepad is in use, and these are its glyphs.
+    pub on: Option<Kind>,
+    pub zoom: Zoom,
+    /// The entry of the menu that has the focus.
+    pub menu: Option<usize>,
+    /// Since when the hints are shown.
+    hints: Option<Instant>,
+    /// Since when A is down on a question.
+    hold: Option<Instant>,
+    /// The shell's keyboard is up, as far as is known: it doesn't say when it is put away.
+    keys: bool,
+    /// What the right stick moved and no row came of yet.
+    rest: f32,
+}
+
+impl Default for PadState {
+    fn default() -> Self {
+        PadState {
+            on: None,
+            zoom: Zoom::Two,
+            menu: None,
+            hints: None,
+            hold: None,
+            keys: false,
+            rest: 0.,
+        }
+    }
+}
+
+impl PadState {
+    pub fn ticking(&self) -> Option<Duration> {
+        if self.hold.is_some() {
+            return Some(Duration::from_millis(50));
+        }
+        self.hints.map(|_| Duration::from_millis(250))
+    }
+
+    /// How much of the hold is done, 0 to 1.
+    pub fn held(&self) -> f32 {
+        let since = self.hold.map_or(Duration::ZERO, |h| h.elapsed());
+        (since.as_secs_f32() / HOLD.as_secs_f32()).min(1.)
+    }
+}
+
+/// An entry of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Stop,
+    Paste,
+    Output,
+    Find,
+    Links,
+    Size,
+    New,
+    Close,
+}
+
+impl Entry {
+    fn words(self) -> &'static str {
+        match self {
+            Entry::Stop => "stop it",
+            Entry::Paste => "paste",
+            Entry::Output => "copy the last command's output",
+            Entry::Find => "find",
+            Entry::Links => "links",
+            Entry::Size => "text size",
+            Entry::New => "new tab",
+            Entry::Close => "close this tab",
+        }
+    }
+}
+
+/// A key that no keyboard pressed.
+fn made(key: Key, mods: Modifiers) -> [KeyPress; 2] {
+    let down = KeyPress {
+        action: Action::Press,
+        modified: key.clone(),
+        key,
+        mods,
+        physical: Physical::Unidentified(NativeCode::Unidentified),
+        location: Location::Standard,
+        text: None,
+    };
+    let up = KeyPress {
+        action: Action::Release,
+        ..down.clone()
+    };
+    [down, up]
+}
+
+impl App {
+    /// The size of the text in a window now.
+    pub fn zoom_of(&self, id: window::Id, win: &Win) -> Zoom {
+        if self.pad.on.is_some() && self.front == Some(id) {
+            self.pad.zoom
+        } else {
+            win.zoom
+        }
+    }
+
+    pub fn routed(&mut self, routed: Routed) -> Task<Message> {
+        match routed {
+            Routed::On(kind) => {
+                self.pad.on = Some(kind);
+                self.pad.hints = Some(Instant::now());
+            }
+            Routed::Off => {
+                // Its keyboard stays the shell's to put away: another window may have it now.
+                let zoom = self.pad.zoom;
+                self.pad = PadState {
+                    zoom,
+                    ..PadState::default()
+                };
+            }
+            Routed::Cmd(cmd) => {
+                let Some(id) = self.front.filter(|_| self.pad.on.is_some()) else {
+                    return Task::none();
+                };
+                self.pad.hints = Some(Instant::now());
+                // the shell keeps the pad while its keyboard is up
+                self.pad.keys = false;
+                return self.pad_command(id, cmd);
+            }
+            Routed::Stick(..) | Routed::View => {}
+        }
+        Task::none()
+    }
+
+    pub fn pad_tick(&mut self) -> Task<Message> {
+        if self.pad.hints.is_some_and(|at| at.elapsed() > HINTS) {
+            self.pad.hints = None;
+        }
+        Task::none()
+    }
+
+    fn asks(&self, id: window::Id) -> bool {
+        let tab = self.windows.get(&id).and_then(Win::tab);
+        tab.and_then(Tab::hand).is_some_and(hand::Hand::asks)
+    }
+
+    fn pad_command(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        if self.asks(id) {
+            return self.answer(id, cmd);
+        }
+        self.pad.hold = None;
+        if self.pad.menu.is_some() {
+            return self.menu(id, cmd);
+        }
+        let Some(tab) = self.windows.get(&id).and_then(Win::tab) else {
+            return Task::none();
+        };
+        let (tab_id, cannot, ended) = (tab.id, matches!(tab.body, Body::Failed(_)), tab.ended.is_some());
+        match cmd {
+            Cmd::A | Cmd::B if cannot || ended => self.update(Message::Over(tab_id, Over::Close)),
+            Cmd::X if cannot => self.update(Message::Over(tab_id, Over::Shell)),
+            Cmd::X if ended => self.update(Message::Over(tab_id, Over::Again)),
+            Cmd::Move(dir) => self.pad_key(id, arrow(dir), Modifiers::empty()),
+            Cmd::A => self.pad_key(id, Named::Enter, Modifiers::empty()),
+            Cmd::B => self.pad_key(id, Named::Escape, Modifiers::empty()),
+            Cmd::X => {
+                self.keyboard();
+                Task::none()
+            }
+            Cmd::Y => {
+                self.pad.menu = Some(0);
+                Task::none()
+            }
+            Cmd::Tab(way) => self.run(id, Command::Tab(way.into())),
+            Cmd::Step(way) => {
+                self.pad.zoom = if way > 0 {
+                    self.pad.zoom.larger()
+                } else {
+                    self.pad.zoom.smaller()
+                };
+                Task::none()
+            }
+            Cmd::Scroll(by) => self.pad_scroll(id, by),
+            Cmd::Menu | Cmd::HoldDone(_) => Task::none(),
+        }
+    }
+
+    fn pad_key(&mut self, id: window::Id, key: Named, mods: Modifiers) -> Task<Message> {
+        let keys = made(Key::Named(key), mods);
+        Task::batch(keys.map(|key| self.key(id, key)))
+    }
+
+    /// The right stick turns the wheel, so it scrolls in a pager too.
+    fn pad_scroll(&mut self, id: window::Id, by: f32) -> Task<Message> {
+        self.pad.rest += by;
+        let rows = (self.pad.rest / ROW) as i32;
+        if rows == 0 {
+            return Task::none();
+        }
+        self.pad.rest -= rows as f32 * ROW;
+        let term = self.windows.get(&id).and_then(Win::tab).and_then(Tab::term);
+        let size = term.map(|t| t.frame().size).unwrap_or_default();
+        // a cell is half as wide as it is high
+        let h = f32::from(self.pad.zoom.text());
+        let w = h / 2.;
+        let (col, row) = (size.cols / 2, size.rows / 2);
+        let wheel = Mouse {
+            act: MouseAct::Wheel { rows, cols: 0 },
+            spot: Spot {
+                col,
+                row,
+                x: f32::from(col) * w,
+                y: f32::from(row) * h,
+                beyond: 0,
+            },
+            mods: Modifiers::empty(),
+            held: None,
+        };
+        self.input(id, Input::Mouse(wheel))
+    }
+
+    // ---- a question ----
+
+    /// B is always the safe answer. A has to be held: that it is let go isn't told, so a second press
+    /// after that long says the same.
+    fn answer(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        let answered = match cmd {
+            Cmd::B => hand::Answered::Safe,
+            Cmd::X => hand::Answered::Other(0),
+            Cmd::Y => hand::Answered::Other(1),
+            Cmd::A if self.pad.held() >= 1. => hand::Answered::Yes,
+            Cmd::A => {
+                self.pad.hold.get_or_insert_with(Instant::now);
+                return Task::none();
+            }
+            _ => return Task::none(),
+        };
+        self.pad.hold = None;
+        let Some(tab) = self.windows.get_mut(&id).and_then(Win::tab_mut) else {
+            return Task::none();
+        };
+        let tab_id = tab.id;
+        let Some((term, hand)) = tab.open() else {
+            return Task::none();
+        };
+        hand.pad(term, answered).map(move |m| Message::Hand(tab_id, m))
+    }
+
+    // ---- the menu ----
+
+    fn entries(&self, win: &Win) -> Vec<Entry> {
+        let Some(tab) = win.tab() else { return vec![] };
+        let mut out = vec![];
+        if tab.is_live() {
+            if self.busy(tab) {
+                out.push(Entry::Stop);
+            }
+            out.push(Entry::Paste);
+        }
+        if tab.term().is_some() {
+            if tab.term().is_some_and(|t| !t.frame().marks.is_empty()) {
+                out.push(Entry::Output);
+            }
+            out.extend([Entry::Find, Entry::Links]);
+        }
+        out.extend([Entry::Size, Entry::New, Entry::Close]);
+        out
+    }
+
+    /// Something other than the shell at its prompt has the terminal.
+    pub fn busy(&self, tab: &Tab) -> bool {
+        tab.is_live()
+            && (tab.is_command()
+                || tab.said.running.is_some()
+                || tab.said.front.as_ref().is_some_and(|f| !f.first))
+    }
+
+    fn menu(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
+        let entries = self.windows.get(&id).map(|w| self.entries(w)).unwrap_or_default();
+        let count = entries.len().max(1);
+        let at = self.pad.menu.unwrap_or(0).min(count - 1);
+        match cmd {
+            Cmd::Move(Dir::Up) => self.pad.menu = Some((at + count - 1) % count),
+            Cmd::Move(Dir::Down) => self.pad.menu = Some((at + 1) % count),
+            Cmd::Move(dir @ (Dir::Left | Dir::Right)) if entries.get(at) == Some(&Entry::Size) => {
+                self.pad.zoom = if dir == Dir::Right {
+                    self.pad.zoom.larger()
+                } else {
+                    self.pad.zoom.smaller()
+                };
+            }
+            Cmd::A => return self.pad_act(at),
+            Cmd::B | Cmd::Y => self.pad.menu = None,
+            _ => {}
+        }
+        Task::none()
+    }
+
+    pub fn pad_act(&mut self, at: usize) -> Task<Message> {
+        let Some(id) = self.front else { return Task::none() };
+        let entries = self.windows.get(&id).map(|w| self.entries(w)).unwrap_or_default();
+        let Some(entry) = entries.get(at) else {
+            return Task::none();
+        };
+        if *entry == Entry::Size {
+            self.pad.zoom = next_zoom(self.pad.zoom);
+            return Task::none();
+        }
+        self.pad.menu = None;
+        let hands = |run: &str| {
+            let action = Named_::parse(run).ok();
+            action.and_then(|a| Command::parse(&a).ok())
+        };
+        let command = match entry {
+            Entry::Stop => {
+                let keys = made(Key::Character("c".into()), Modifiers::CTRL);
+                return Task::batch(keys.map(|key| self.input(id, Input::Key(key))));
+            }
+            Entry::Paste => hands("paste"),
+            Entry::Output => hands("copy output"),
+            Entry::Links => hands("links"),
+            Entry::Find => {
+                self.keyboard();
+                hands("find")
+            }
+            Entry::New => Some(Command::TabNew),
+            Entry::Close => Some(Command::Close),
+            Entry::Size => None,
+        };
+        command.map_or_else(Task::none, |command| self.run(id, command))
+    }
+
+    // ---- the keyboard ----
+
+    /// Asks the shell for its keyboard, with the layer a terminal needs.
+    fn keyboard(&mut self) {
+        self.pad.keys = true;
+        #[cfg(not(test))]
+        ask_for_keys();
+    }
+
+    // ---- what is drawn ----
+
+    pub(super) fn pad_view<'a>(&'a self, id: window::Id, win: &'a Win) -> El<'a> {
+        let (Some(kind), Some(tab)) = (self.pad.on, win.tab()) else {
+            return space().into();
+        };
+        let asks = self.asks(id);
+        let strip = self.pad.hints.is_some() || self.pad.menu.is_some() || asks || !tab.is_live();
+        let covered = if self.pad.keys {
+            KEYS
+        } else if strip {
+            STRIP
+        } else {
+            0.
+        };
+        // The grid keeps its size, and moves up until the row of the cursor is in sight.
+        let height = win.size.height - 2. * EDGE;
+        let row = tab.term().and_then(|t| t.frame().cursor.as_ref().map(|c| c.row));
+        let below = row.map_or(0., |r| f32::from(r + 1) * f32::from(self.pad.zoom.text()));
+        let lift = (below - (height - covered)).clamp(0., height);
+        let grid = container(self.grid_view(win, tab, self.pad.zoom))
+            .width(win.size.width - 2. * EDGE)
+            .height(height);
+        let grid = container(pin(grid).y(-lift))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true);
+        let mut layers = stack![grid];
+        if let Some(at) = self.pad.menu {
+            layers = layers.push(veil(true)).push(self.menu_view(win, tab, at));
+        } else if let Body::Failed(error) = &tab.body {
+            layers = layers.push(veil(true)).push(failed(tab, error).by_pad(kind));
+        }
+        if strip && !self.pad.keys && !asks {
+            layers = layers.push(bottom(self.strip(win, tab, kind)));
+        }
+        container(layers)
+            .padding(EDGE)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| tint(Ink::Surface))
+            .into()
+    }
+
+    fn strip<'a>(&self, win: &Win, tab: &Tab, kind: Kind) -> El<'a> {
+        let words = |words: String, ink: Ink| text(Role::Body, words).size(24.).ink(ink);
+        let name = tab.name(&self.dirs.home);
+        let front = tab.said.front.as_ref().map_or(name.short, |f| f.name.clone());
+        let (mode, tone) = if tab.ended.is_some() {
+            ("HELD", Ink::Love)
+        } else {
+            ("TERM", Ink::Pine)
+        };
+        let mode = container(words(mode.into(), tone.on()))
+            .padding([0., 14.])
+            .style(move |_| tint(tone));
+        let mut left = row![mode, words(front, Ink::Text), words(name.long, Ink::Subtle)].spacing(24);
+        if let Some(ended) = tab.ended {
+            left = row![left, words(ended.words(), Ink::Love)].spacing(24);
+        }
+        if win.tabs.len() > 1 {
+            left = left.push(words(format!("{} of {}", win.at + 1, win.tabs.len()), Ink::Muted));
+        }
+        let actions = if self.pad.menu.is_some() {
+            Actions::new()
+                .moves("move, and change the size")
+                .a("choose")
+                .b("back to the grid")
+        } else if matches!(tab.body, Body::Failed(_)) {
+            Actions::new().b("close")
+        } else if tab.ended.is_some() {
+            Actions::new().b("close").x("again").y("actions").tabs("tabs")
+        } else {
+            Actions::new()
+                .moves("arrows")
+                .a("enter")
+                .b("esc")
+                .x("type")
+                .y("actions")
+                .tabs("tabs")
+                .triggers("text size")
+        };
+        let line = row![
+            container(left).width(Length::Fill).clip(true),
+            hints(&actions, kind)
+        ]
+        .spacing(40)
+        .align_y(Alignment::Center);
+        column![
+            container(space().width(Length::Fill).height(3)).style(|_| tint(Ink::Overlay)),
+            container(line)
+                .padding(padding::top(18).right(40).bottom(20).left(40))
+                .height(STRIP - 3.)
+                .style(|_| tint(Ink::Surface)),
+        ]
+        .into()
+    }
+
+    fn menu_view<'a>(&'a self, win: &'a Win, tab: &'a Tab, at: usize) -> El<'a> {
+        let rows = self.entries(win).into_iter().enumerate().map(|(i, entry)| {
+            let note = match entry {
+                Entry::Stop => "ctrl c".to_owned(),
+                Entry::Find => "opens the keyboard".to_owned(),
+                Entry::Links => "pick with the d-pad".to_owned(),
+                Entry::Size => self.pad.zoom.text().to_string(),
+                Entry::New if self.config.same_folder => "same folder".to_owned(),
+                Entry::Close if self.busy(tab) => "something runs".to_owned(),
+                _ => String::new(),
+            };
+            let art: El<'a> = match entry {
+                Entry::Paste => pixel_art(COPY).cell(2.).shadow(false).into(),
+                Entry::Find => pixel_art(SEARCH).cell(2.).shadow(false).into(),
+                _ => space().into(),
+            };
+            let line: Row<'a, Message> = row![
+                container(art).width(32),
+                text(Role::Body, entry.words()).size(32.),
+                space().width(Length::Fill),
+                text(Role::Body, note).ink(Ink::Subtle),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center);
+            let line = container(line)
+                .padding([0., 24.])
+                .height(64)
+                .align_y(Alignment::Center);
+            let line = card(("entry", i as u64), line).on_press(Message::PadAct(i));
+            item(entry.words(), line).look(Look::Row).focused(i == at).into()
+        });
+        let menu = container(column(rows))
+            .padding([8., 0.])
+            .width(700)
+            .style(|_| container::Style {
+                border: Border {
+                    color: Ink::HighlightHigh.color(),
+                    width: 1.,
+                    radius: 0.into(),
+                },
+                ..tint(Ink::Overlay)
+            });
+        container(opaque(menu))
+            .center_y(Length::Fill)
+            .padding(padding::left(((win.size.width - 720.) / 2.).clamp(0., 150.)).bottom(STRIP))
+            .into()
+    }
+}
+
+fn arrow(dir: Dir) -> Named {
+    match dir {
+        Dir::Up => Named::ArrowUp,
+        Dir::Down => Named::ArrowDown,
+        Dir::Left => Named::ArrowLeft,
+        Dir::Right => Named::ArrowRight,
+    }
+}
+
+/// Asks the shell, one thing after the other. A shell that doesn't know a terminal's keyboard gives the
+/// usual one.
+#[cfg_attr(test, allow(unused))]
+fn ask_for_keys() {
+    static SHELL: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+    let shell = SHELL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let ask = |what: &str| {
+            let mut shell = std::process::Command::new("hecate-shell");
+            shell.args(["msg", "osk", what]);
+            let quiet = std::process::Stdio::null;
+            let done = shell.stdin(quiet()).stdout(quiet()).stderr(quiet()).status();
+            done.is_ok_and(|s| s.success())
+        };
+        let work = move || {
+            for () in rx {
+                if !ask("terminal") && !ask("open") {
+                    tracing::warn!("the shell's keyboard didn't open");
+                }
+            }
+        };
+        let _ = std::thread::Builder::new().name("seance-osk".into()).spawn(work);
+        tx
+    });
+    let _ = shell.send(());
+}
+
+const COPY: [&str; 16] = [
+    "                ",
+    " #########      ",
+    " #       #      ",
+    " #       #      ",
+    " #   ########## ",
+    " #   #        # ",
+    " #   #        # ",
+    " #   #        # ",
+    " #   #        # ",
+    " #####        # ",
+    "     #        # ",
+    "     #        # ",
+    "     #        # ",
+    "     ########## ",
+    "                ",
+    "                ",
+];
+
+const SEARCH: [&str; 16] = [
+    "                ",
+    "    #####       ",
+    "   #     #      ",
+    "  #       #     ",
+    "  #       #     ",
+    "  #       #     ",
+    "  #       #     ",
+    "  #       #     ",
+    "   #     #      ",
+    "    ######      ",
+    "         ##     ",
+    "          ##    ",
+    "           ##   ",
+    "            ##  ",
+    "                ",
+    "                ",
+];

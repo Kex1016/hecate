@@ -11,18 +11,29 @@ publish = false
 [lib]
 name = "hecate_seance"
 
+[[bin]]
+name = "hecate-seance"
+path = "src/main.rs"
+
 [dependencies]
 haiiro-iced = { path = "../haiiro-iced" }
+# the keymap, in the same format as Satchel's, Scribe's and Lectern's
+hecate-keys = { path = "../hecate-keys" }
 # parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
 libghostty-vt.workspace = true
 futures = "0.3"
+# sees the settings and the keymap change
+notify = { version = "8", default-features = false }
 rustc-hash = "2"
-rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
 # the glyphs, one cell at a time (what iced draws text with, too)
 swash = "0.2"
 thiserror.workspace = true
+tokio = { version = "1", features = ["rt", "time"] }
+toml = "0.9"
 tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
