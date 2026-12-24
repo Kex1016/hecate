@@ -259,6 +259,17 @@ fn the_new_password_again_can_be_typed_before_it_is_asked_for() {
         );
     }
 
+    // nor does one that would show it
+    let (mut a, serial) = at_the_new_one();
+    typed(&mut a, "fresh");
+    let _ = a.submit(false);
+    let shows = Event::Prompt {
+        text: "Retype new password: ".into(),
+        secret: false,
+    };
+    assert!(matches!(a.event(serial, shows), Effect::None));
+    assert!(a.typed.is_empty());
+
     // forgotten after ten seconds, like anything typed
     let (mut a, serial) = at_the_new_one();
     typed(&mut a, "fresh");
