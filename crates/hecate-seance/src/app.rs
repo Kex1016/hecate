@@ -10,6 +10,7 @@ pub mod cli;
 mod help;
 mod keys;
 mod pad;
+mod sight;
 pub mod single;
 #[cfg(test)]
 mod tests;
@@ -71,6 +72,10 @@ pub struct Win {
     ours: Vec<Physical>,
     /// Said at the foot for a while.
     notice: Option<(String, Ink)>,
+    /// All its keys, and when those of a tab that is over count.
+    arm: hand::Arm,
+    /// The tab in sight that is over, with a new number each time it comes into sight.
+    over: Option<(u64, u64)>,
 }
 
 impl Win {
@@ -126,6 +131,10 @@ pub enum Message {
     Show(window::Id, u64),
     CloseTab(u64),
     Over(u64, Over),
+    /// The keys of a tab that is over are on the screen.
+    OverSeen(window::Id, u64),
+    /// The shell's keyboard is gone by now.
+    KeysGone(u64),
     /// Time to see which program is in front.
     Look(u64),
     Sized(window::Id, u64),

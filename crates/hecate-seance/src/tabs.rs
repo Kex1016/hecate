@@ -273,6 +273,8 @@ pub struct Tab {
     pub mark: Option<Mark>,
     /// Which program is in front is to be looked up soon.
     pub looking: bool,
+    /// It is in front, the window has the keys, and nothing lies over it.
+    pub in_sight: bool,
     began: Instant,
     pub ended: Option<Ended>,
     /// Who waits for it to be closed.
@@ -288,6 +290,7 @@ impl Tab {
             said: Said::default(),
             mark: None,
             looking: false,
+            in_sight: false,
             began: Instant::now(),
             ended: None,
             client,
@@ -300,6 +303,7 @@ impl Tab {
         self.mark = None;
         self.said = Said::default();
         self.began = Instant::now();
+        self.in_sight = false;
         let options = Options {
             program: self.start.program(),
             folder: self.start.folder.clone(),
@@ -313,7 +317,8 @@ impl Tab {
         };
         match Term::open(options) {
             Ok((term, events)) => {
-                let hand = Box::new(Hand::new(config.hand()));
+                let mut hand = Box::new(Hand::new(config.hand()));
+                hand.hides();
                 self.body = Body::Open { term, hand };
                 Some(events)
             }
@@ -349,6 +354,11 @@ impl Tab {
     /// Whether a program runs in it.
     pub fn is_live(&self) -> bool {
         matches!(self.body, Body::Open { .. }) && self.ended.is_none()
+    }
+
+    /// Its program has ended, or never began.
+    pub fn is_over(&self) -> bool {
+        matches!(self.body, Body::Failed(_)) || self.ended.is_some()
     }
 
     pub fn is_command(&self) -> bool {
