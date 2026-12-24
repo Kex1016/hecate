@@ -478,6 +478,9 @@ impl State {
                 Ok(layers) => Reply::ok(Payload::BindLayers(layers)),
                 Err(e) => Reply::error(e),
             },
+            Request::ConfigError => Reply::ok(Payload::ConfigError {
+                config_error: self.hecate.last_config_error.clone(),
+            }),
             Request::Chord => return self.chord_start(id),
             Request::Config => match serde_json::to_value(&self.hecate.config) {
                 Ok(v) => Reply::ok(Payload::Value(v)),

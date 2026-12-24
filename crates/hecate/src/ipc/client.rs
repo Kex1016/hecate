@@ -206,6 +206,8 @@ pub enum MsgCommand {
     },
     /// The effective config as JSON
     Config,
+    /// What is wrong with the config files, when hecate isn't using all of them
+    ConfigError,
     /// VRR, tearing and direct scanout status per output
     Gaming,
     /// Frame timing per output: render time, presentation latency, missed frames
@@ -858,6 +860,9 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 }
             })
         }
+        MsgCommand::ConfigError => out(request(Request::ConfigError)?, &|v| {
+            println!("{}", v["config_error"].as_str().unwrap_or("none"))
+        }),
         MsgCommand::Chord => {
             eprintln!("press the keys (Esc cancels)…");
             let v = request(Request::Chord)?;

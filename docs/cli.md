@@ -103,6 +103,7 @@ ones:
 | `hecate msg log-level debug\|info\|warn` | change log verbosity at runtime |
 | `hecate msg set <path> <value>` / `get <path>` / `unset <path>\|--all` | runtime config overrides (Game Mode uses these, see [animations.md](animations.md)) |
 | `hecate msg config [--effective]` | the config as loaded, or with overrides applied |
+| `hecate msg config-error` | what is wrong with the config files when hecate isn't using all of them (an include left out at the start, a reload that failed), or `none` |
 | `hecate msg reload` | reload the config file |
 | `hecate msg version` | compositor and IPC version |
 | `hecate msg clients` | connected Wayland clients: pid, executable, security context (sandboxed or not), bound globals. Helps when an app misbehaves |
