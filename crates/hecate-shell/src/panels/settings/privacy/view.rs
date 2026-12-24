@@ -7,7 +7,7 @@ use haiiro_iced::tokens::{CH, LINE, Role};
 use haiiro_iced::{Ink, InkButton, caption, deco, draw, scroll, segmented, spin, text};
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::{Operation, Outcome, Scrollable, scrollable::AbsoluteOffset};
-use iced::widget::{Column, Space, column, container, mouse_area, row, stack};
+use iced::widget::{Column, Space, column, container, row, stack};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Task, Vector};
 
 use super::super::PAGE_SCROLL;
@@ -220,7 +220,7 @@ fn list<'a>(s: &'a State, apps: &[App], chosen: Option<&App>, at: Cursor, settin
                 draw::rect(r, b, Ink::HighlightLow);
             }
         });
-        let mut boxed = container(mouse_area(line).on_press(Msg::Choose(app.key.clone())));
+        let mut boxed = container(haiiro_iced::card(&app.key, line).on_press(Msg::Choose(app.key.clone())));
         if here && at == Cursor::App {
             boxed = boxed.id(CURSOR);
         }
@@ -311,7 +311,9 @@ fn detail<'a>(app: &App, at: Cursor, settings: &Settings) -> El<'a> {
                     draw::rect(r, b, Ink::Overlay);
                 }
             });
-        let mut boxed = container(mouse_area(line).on_press(Msg::Point(Cursor::Grant(i))));
+        let mut boxed = container(
+            haiiro_iced::card((&grant.may, &grant.how), line).on_press(Msg::Point(Cursor::Grant(i))),
+        );
         if here {
             boxed = boxed.id(CURSOR);
         }
@@ -347,7 +349,8 @@ fn action<'a>(i: usize, grant: &Grant) -> El<'a> {
         Act::Forget { .. } => ("x", "forget", Msg::Forget(i)),
         Act::Open(page) => ("enter", "open", Msg::Open(page)),
     };
-    mouse_area(
+    haiiro_iced::card(
+        (&grant.may, &grant.how),
         row![haiiro_iced::keycap(key), caption(word).ink(Ink::InkMuted),]
             .spacing(6.)
             .align_y(Alignment::Center),
@@ -372,7 +375,9 @@ fn setting<'a>(
     }
     let inside = crate::panels::common::label_row(words, control, 10.);
     let row = marked(here, here && has_keys(settings), inside);
-    mouse_area(row).on_press(Msg::Point(Cursor::Item(item))).into()
+    haiiro_iced::card(label, row)
+        .on_press(Msg::Point(Cursor::Item(item)))
+        .into()
 }
 
 fn switch<'a>(item: Item, on: bool) -> El<'a> {

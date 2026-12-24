@@ -409,16 +409,23 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.disabled && self.on_press.is_some() && cursor.is_over(layout.bounds()) {
-            return mouse::Interaction::Pointer;
+        let inside = || {
+            self.content.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout.children().next().unwrap(),
+                cursor,
+                viewport,
+                renderer,
+            )
+        };
+        if self.disabled || self.on_press.is_none() || !cursor.is_over(layout.bounds()) {
+            return inside();
         }
-        self.content.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout.children().next().unwrap(),
-            cursor,
-            viewport,
-            renderer,
-        )
+        // a card can have a field or a slider in it
+        match self.card.map(|_| inside()) {
+            None | Some(mouse::Interaction::None | mouse::Interaction::Idle) => mouse::Interaction::Pointer,
+            Some(its) => its,
+        }
     }
 
     fn draw(

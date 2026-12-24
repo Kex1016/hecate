@@ -444,7 +444,7 @@ impl Ley {
                 draw::rect(rd, b, Ink::Overlay);
             }
         });
-        iced::widget::mouse_area(band).on_press(LeyMsg::Click(i)).into()
+        haiiro_iced::card(&d.path, band).on_press(LeyMsg::Click(i)).into()
     }
 }
 

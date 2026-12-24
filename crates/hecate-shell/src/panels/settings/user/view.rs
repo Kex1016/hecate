@@ -123,7 +123,7 @@ fn head<'a>(p: &'a State, s: &'a Settings, on: bool) -> Element<'a, Msg> {
                 draw::rect(r, b, Ink::Overlay);
             }
         });
-    let picture_row = mouse_area(row![marker, line]).on_press(Msg::Row(Row::Picture));
+    let picture_row = haiiro_iced::card(0, row![marker, line]).on_press(Msg::Row(Row::Picture));
     // the id the page scrolls to when the keys are on this row
     let picture_row: Element<'a, Msg> = if selected {
         container(picture_row).id(PAGE_CURSOR).into()

@@ -471,9 +471,9 @@ mod tests {
         let (cursor, p) = at(6., 10.);
         for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
             let mut ui = Ui::new(toasts(&[1]));
-            assert_eq!(ui.send_at(cursor, &[down.clone()]), vec![]);
+            assert_eq!(ui.send_at(cursor, std::slice::from_ref(&down)), vec![]);
             ui.view(toasts(&[2, 1]));
-            assert_eq!(ui.send_at(cursor, &[up.clone()]), vec![]);
+            assert_eq!(ui.send_at(cursor, std::slice::from_ref(&up)), vec![]);
             let mut ui = Ui::new(toasts(&[1, 2]));
             assert_eq!(ui.send_at(cursor, &[down]), vec![]);
             ui.view(toasts(&[1]));

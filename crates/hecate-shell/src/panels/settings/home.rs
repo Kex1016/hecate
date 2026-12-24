@@ -15,7 +15,7 @@ use haiiro_iced::shell::{Day, calendar};
 use haiiro_iced::text::{display, rich_role, seg};
 use haiiro_iced::tokens::{CH, Role};
 use haiiro_iced::{Ink, InkButton, deco, draw, free, text};
-use iced::widget::{Column, Space, column, container, mouse_area, row};
+use iced::widget::{Column, Space, column, container, row};
 use iced::{Alignment, Element, Length, Padding, Rectangle};
 use serde_json::Value;
 
@@ -342,7 +342,7 @@ fn block<'a>(
             );
         });
     match msg {
-        Some(m) => mouse_area(b).on_press(m).into(),
+        Some(m) => haiiro_iced::card(0, b).on_press(m).into(),
         None => b.into(),
     }
 }
