@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod shell;
 mod tabs;
 
 use std::ffi::OsString;
