@@ -119,7 +119,7 @@ index f7572b20..0c6f8b7e 100644
 +                                let seen = crate::ipc::activity::Seen::KeyPress;
 +                                let private = state.activity_is_private(seen);
 +                                let before = state.hecate.pointer_location;
-+                                state.handle_key(code.into(), st, smithay::backend::input::InputTime::now());
++                                state.on_key(code.into(), st, smithay::backend::input::InputTime::now());
 +                                if st == smithay::backend::input::KeyState::Pressed && !private {
 +                                    state.note_input_activity(seen, before);
 +                                }

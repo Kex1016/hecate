@@ -26,13 +26,13 @@ t0 = time.monotonic()
 
 
 # --- talking to the session --------------------------------------------------------------------
-def sh(cmd, check=True, timeout=900):
+def sh(cmd, check=True):
     """Run as alice, with the running session's environment."""
     env = "".join(f"export {k}={shlex.quote(v)}; " for k, v in session.items() if k.isupper())
     full = "su - alice -c " + shlex.quote(f"export XDG_RUNTIME_DIR=/run/user/1000; {env}{cmd}")
     if check:
-        return machine.succeed(full, timeout=timeout)
-    return machine.execute(full, timeout=timeout)
+        return machine.succeed(full)
+    return machine.execute(full)
 
 
 def pause(seconds):
@@ -324,7 +324,7 @@ def reopen():
     if not window("foot"):
         hecate("action", "spawn", "foot")
     before = {}
-    for app, dx, dy in [("hecate-satchel", -90, 70), ("foot", 210, 130)]:
+    for app, dx, dy in [("hecate-satchel", 90, 70), ("foot", 210, 130)]:
         focus(wait_window(app, timeout=90))
         old = place(window(app))
         keys("down", "super")
@@ -334,6 +334,10 @@ def reopen():
         assert before[app][:2] != old[:2], f"Mod and a drag didn't move {app}"
     ran = len(probes())
     shot("before-logout")
+    # a mistake in the file that settings writes costs the next login that file only
+    broken = f"{HOME}/.config/hecate/keybinds.toml"
+    sh(f"echo '[binds' > {broken}")
+    forget("swipe")
     first = compositor()
     keys("chord", "ctrl+alt+delete")
     wait("the session menu", lambda: layer("session"), 30)
@@ -343,6 +347,9 @@ def reopen():
     wait("the login to end", lambda: compositor() != first, 60)
     wait("the next login", compositor, 60)
     attach()
+    keys("swipe", 4, 0, -300)
+    wait("the rest of the config beside a broken keybinds.toml", lambda: did("swipe"), 20)
+    sh(f"rm {broken} && hecate msg reload")
     for app in before:
         wait_window(app, timeout=120)
     wait_window("hecate-lectern", timeout=120)
@@ -401,12 +408,13 @@ def snap():
     keys("swipe", 4, 0, -300)
     wait("the swipe's action", lambda: did("swipe"), 20)
     keys("move", 500, 400)
+    keys("push", 5, 5)
     keys("push", -800, -800)
     wait("the corner's action", lambda: did("corner"), 20)
-    # and by a program that moves the pointer
+    # and by a program that moves the pointer, away from the corner first
     forget("corner")
     keys("move", 500, 400)
-    sh("wlrctl pointer move -3000 -3000")
+    sh("wlrctl pointer move 5 5; wlrctl pointer move -3000 -3000")
     wait("the corner's action for a virtual pointer", lambda: did("corner"), 20)
     keys("move", 500, 400)
 
@@ -429,9 +437,14 @@ def locked_input():
     keys("key", "2")
     keys("swipe", 4, 0, -300)
     keys("move", 500, 400)
+    keys("push", 5, 5)
     keys("push", -800, -800)
     keys("move", 500, 400)
-    sh("wlrctl pointer move -3000 -3000; wlrctl pointer click left; wlrctl pointer click right", check=False)
+    sh(
+        "wlrctl pointer move 5 5; wlrctl pointer move -3000 -3000; "
+        "wlrctl pointer click left; wlrctl pointer click right",
+        check=False,
+    )
     pause(3)
     assert locked(), "it isn't locked any more"
     assert not did("swipe"), "a swipe ran its action under the lock"
@@ -466,18 +479,13 @@ def keybinds():
     shot("cheat-sheet")
     keys("key", "escape")
     wait("the cheat sheet to close", lambda: layer("keys") is None, 30)
-    # a file with a mistake in it is left out, and only that file
+    # a file with a mistake in it is refused, and everything goes on as it was
     sh(f"echo '[binds' > {file}")
-    sh("hecate msg reload", check=False)
-    pause(1)
+    status, said = sh("hecate msg reload 2>&1", check=False)
+    assert status != 0 and "keybinds.toml" in said, f"reloading a broken file said {said!r}"
     forget("bind")
     keys("chord", "super+f5")
-    keys("chord", "super+f1")
-    wait("the shell's own bind beside a broken file", lambda: layer("keys"), 30)
-    pause(1)
-    keys("key", "escape")
-    wait("the cheat sheet to close", lambda: layer("keys") is None, 30)
-    assert not did("bind"), "a bind of the broken file still works"
+    wait("the bind from before the mistake", lambda: did("bind"), 20)
     sh(f"rm {file}")
     hecate("reload")
 
@@ -557,7 +565,7 @@ def sink():
 
 
 def volume():
-    return int(re.search(r"(\d+)%", sh("pactl get-sink-volume @DEFAULT_SINK@"))[1])
+    return int(re.findall(r"(\d+)%", sh("pactl get-sink-volume @DEFAULT_SINK@"))[0])
 
 
 @step

@@ -5,7 +5,7 @@
 # Unlike the other VM tests this is a real session: alice's login on tty1 runs hecate, hecate
 # starts hecate-session.target, and Home Manager's units bring up the shell, the tray and the
 # autostart entries. Logging out ends the login, and tty1 logs her in again. hecate is headless
-# with a software renderer and one 1920x1080 output (e2e-hecate.nix: the patch is for tests only);
+# with a software renderer and one 1280x800 output (e2e-hecate.nix: the patch is for tests only);
 # keys, the pointer and swipes go through its seat (portal/keys.py).
 #
 # The computer also sleeps for real once, with an alarm due meanwhile. That resets the devices,
@@ -50,7 +50,7 @@ let
       apps.terminal = "foot";
       motion.reduced = true;
       # A popup stays until the test closes it, however slow the run.
-      notifications.timeout = 0;
+      notifications.timeout = 600000;
       sound.step = 10;
       startupApps.reopen = true;
       # Each is turned on by its own step.
@@ -91,6 +91,8 @@ pkgs.testers.runNixOSTest {
         memorySize = 6144;
         cores = 2;
         useNixStoreImage = true;
+        # Home Manager puts its generation there.
+        writableStore = true;
         # The disk that fills up.
         emptyDiskImages = [
           {
@@ -132,7 +134,7 @@ pkgs.testers.runNixOSTest {
         if [ "$(tty)" = /dev/tty1 ] && [ "$USER" = alice ] && [ ! -e /tmp/no-session ]; then
           rm -f ${fifo}
           mkfifo -m 600 ${fifo}
-          export HECATE_E2E_RENDER=1 HECATE_E2E_OUTPUTS=1 HECATE_E2E_SIZE=1920x1080
+          export HECATE_E2E_RENDER=1 HECATE_E2E_OUTPUTS=1 HECATE_E2E_SIZE=1280x800
           export HECATE_E2E_KEYS=${fifo} LIBGL_ALWAYS_SOFTWARE=1 RUST_BACKTRACE=1
           export XDG_CURRENT_DESKTOP=hecate XDG_SESSION_TYPE=wayland
           systemctl --user set-environment LIBGL_ALWAYS_SOFTWARE=1 RUST_BACKTRACE=1
@@ -184,7 +186,10 @@ pkgs.testers.runNixOSTest {
               theming.folderIcons = false;
             };
             settings = {
-              # Nothing moves, so the screenshots don't depend on timing.
+              # Nothing moves, so the screenshots don't depend on timing, and nothing costs much to
+              # draw: without a graphics card a frame can take seconds.
+              general.background_color = lib.mkForce "#191724";
+              blur.enable = lib.mkForce false;
               splash.enable = lib.mkForce false;
               animations.enable = false;
               background.blobs.enable = false;
