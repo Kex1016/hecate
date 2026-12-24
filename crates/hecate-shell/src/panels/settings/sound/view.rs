@@ -121,7 +121,7 @@ fn line<'a>(s: &'a State, settings: &'a Settings, r: &Row, inside: impl Into<El<
 }
 
 /// The open list: a heading that says what is being picked, then the choices.
-fn list<'a>(s: &State, r: &Row, picker: &Picker, at: usize) -> El<'a> {
+pub(super) fn list<'a>(s: &State, r: &Row, picker: &Picker, at: usize) -> El<'a> {
     let (who, what) = match picker {
         Picker::Profile(name) => (
             s.audio
@@ -149,7 +149,7 @@ fn list<'a>(s: &State, r: &Row, picker: &Picker, at: usize) -> El<'a> {
             .selected(i == at)
             .disabled(p.away)
             .tab_stop(false)
-            .on_press(Msg::Pick(i));
+            .on_press(Msg::Pick(p.id.clone()));
         if !p.note.is_empty() {
             r = r.meta(p.note);
         }

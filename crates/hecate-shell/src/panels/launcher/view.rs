@@ -243,7 +243,7 @@ fn empty_words(l: &Launcher) -> &'static str {
     }
 }
 
-fn window<'a>(l: &'a Launcher, list_max: f32, width: f32) -> Element<'a, Message> {
+pub(super) fn window<'a>(l: &'a Launcher, list_max: f32, width: f32) -> Element<'a, Message> {
     let mode = l.mode();
     let groups = l.groups();
     let flat = sources::flatten(&groups);
@@ -412,7 +412,7 @@ fn launcher_row<'a>(
         }
         items.push(
             press(keycap(if r.unfolded { "←" } else { "→" }))
-                .on_press(Message::Unfold(index))
+                .on_press(Message::Unfold(r.key.clone()))
                 .focusable(false)
                 .into(),
         );
@@ -427,7 +427,7 @@ fn launcher_row<'a>(
     let body = press(Row::with_children(items).spacing(12.).align_y(Alignment::Center))
         .width(Length::Fill)
         .padding(Padding::from([5., 8.]))
-        .on_press(Message::Activate(index, false))
+        .on_press(r.activate())
         .focusable(false)
         .paint(move |rd, b, s| {
             if selected {
@@ -459,7 +459,7 @@ fn grid<'a>(l: &'a Launcher, g: &Group, start: usize, width: f32) -> Element<'a,
             let cell = press(container(glyph).center(Length::Fill))
                 .width(cell_w)
                 .height(cell_h)
-                .on_press(Message::Activate(index, false))
+                .on_press(r.activate())
                 .focusable(false)
                 .paint(move |rd, b, _| {
                     if on {
