@@ -6,12 +6,16 @@
 //!   the UI thread because it isn't `Send`);
 //! - images, video and audio: Scry's widget in preview mode (mpv only starts on `p`); a file
 //!   inside an archive is spooled to `$XDG_RUNTIME_DIR` first;
+//! - PDF files: a page at a time with Lectern's widget (`pages`);
 //! - anything else: an info card (type, size, times; a hex dump for binary files).
 //!
 //! Every request carries a generation, so a result for a file the cursor has left is dropped.
 
+pub mod pages;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use haiiro_iced::Role;
 use haiiro_iced::iced::widget::text::{LineHeight, Wrapping};
@@ -36,6 +40,7 @@ pub enum Plan {
     Folder(Loc),
     Text,
     Media,
+    Pdf,
     Info,
 }
 
@@ -47,6 +52,7 @@ pub enum Shown {
     Text(Box<Editor>),
     /// Scry has it.
     Media,
+    Pdf(Box<pages::Pages>),
     Info {
         row: Box<Row>,
         hex: Option<String>,
@@ -58,6 +64,8 @@ pub struct Preview {
     pub shown: Shown,
     pub loc: Option<Loc>,
     pub generation: u64,
+    /// When the last PDF was asked for.
+    asked: Option<Instant>,
 }
 
 /// What a worker sends back.
@@ -67,7 +75,7 @@ pub enum Note {
         generation: u64,
         doc: Take<Result<Document, OpenError>>,
     },
-    /// An archive entry written to a file for Scry.
+    /// An archive entry written to a file for Scry or Lectern, or a PDF the cursor stayed on.
     Spooled {
         generation: u64,
         path: PathBuf,
@@ -131,6 +139,12 @@ pub fn plan(loc: &Loc, row: &Row) -> Plan {
         }
         return Plan::Media;
     }
+    if m == pages::PDF {
+        if matches!(loc, Loc::Trash(_)) {
+            return Plan::Info;
+        }
+        return Plan::Pdf;
+    }
     if m.starts_with("text/") || TEXT_TYPES.contains(&m) || m.ends_with("+xml") || m.ends_with("+json") {
         return Plan::Text;
     }
@@ -148,6 +162,7 @@ impl Preview {
             shown: Shown::Nothing,
             loc: None,
             generation: 0,
+            asked: None,
         }
     }
 
@@ -206,7 +221,31 @@ impl Preview {
             .expect("spawn spool");
     }
 
-    /// A worker's answer. Returns the path Scry should open for a spooled file.
+    /// Whether the cursor stays on a PDF long enough to open it now. When it runs over a folder of
+    /// them, no process is started for each: `loc` is opened once the cursor rested.
+    pub fn may_open(&mut self, loc: &Loc, path: &Path) -> bool {
+        const RUNNING: Duration = Duration::from_millis(200);
+        const REST: Duration = Duration::from_millis(120);
+        self.generation += 1;
+        self.loc = Some(loc.clone());
+        let now = Instant::now();
+        let before = self.asked.replace(now);
+        if before.is_none_or(|b| now - b > RUNNING) {
+            return true;
+        }
+        self.shown = Shown::Loading;
+        let (generation, path) = (self.generation, path.to_owned());
+        std::thread::Builder::new()
+            .name("satchel-rest".into())
+            .spawn(move || {
+                std::thread::sleep(REST);
+                bus::send(Event::Preview(Note::Spooled { generation, path }));
+            })
+            .expect("spawn rest");
+        false
+    }
+
+    /// A worker's answer. Returns the path to open with Scry or Lectern.
     pub fn take(&mut self, note: Note, row: Option<&Row>) -> Option<PathBuf> {
         match note {
             Note::Text { generation, doc } if generation == self.generation => match doc.take()? {
@@ -421,10 +460,7 @@ mod tests {
             plan(&at, &row("a", "application/octet-stream", Kind::File)),
             Plan::Text
         );
-        assert_eq!(
-            plan(&at, &row("a.pdf", "application/pdf", Kind::File)),
-            Plan::Info
-        );
+        assert_eq!(plan(&at, &row("a.pdf", "application/pdf", Kind::File)), Plan::Pdf);
         // a pipe that calls itself something else is never opened
         for name in ["a.zip", "a.png", "a.txt"] {
             for kind in [Kind::Fifo, Kind::Socket, Kind::CharDevice, Kind::BlockDevice] {

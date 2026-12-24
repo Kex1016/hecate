@@ -189,16 +189,19 @@ fn bytes(v: &Value<'_>) -> Option<Vec<u8>> {
 }
 
 pub fn argb_to_rgba(w: i32, h: i32, data: &[u8]) -> Option<Pixmap> {
-    if w <= 0 || h <= 0 || data.len() < (w * h * 4) as usize {
+    // what the app says and what it sent may differ, and the product may not fit
+    let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    let pixels = (w as usize).checked_mul(h as usize)?;
+    if pixels == 0 || data.len() / 4 < pixels {
         return None;
     }
-    let mut rgba = Vec::with_capacity(data.len());
-    for [a, r, g, b] in data.as_chunks::<4>().0.iter().take((w * h) as usize) {
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    for [a, r, g, b] in data.as_chunks::<4>().0.iter().take(pixels) {
         rgba.extend_from_slice(&[*r, *g, *b, *a]);
     }
     Some(Pixmap {
-        width: w as u32,
-        height: h as u32,
+        width: w,
+        height: h,
         rgba: Arc::new(rgba),
     })
 }

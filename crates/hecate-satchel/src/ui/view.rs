@@ -272,6 +272,18 @@ impl App {
                         fill(hecate_scribe::view(ed, Message::Scribe).focused(false), Ink::Base).into()
                     }
                     Shown::Media => self.scry.view().map(Message::Scry),
+                    Shown::Pdf(pages) => {
+                        let of = |(c, r): &(Col, haiiro_iced::iced::Rectangle)| {
+                            (*c == Col::Preview).then(|| r.size())
+                        };
+                        let room = self.columns().iter().find_map(of).unwrap_or(self.size);
+                        let keys = ["seek 5", "seek -5"].map(|run| self.keymap.keys_for("mgr", run));
+                        let keys = match keys {
+                            [Some(on), Some(back)] => Some(format!("{on} {back}")),
+                            _ => None,
+                        };
+                        pages.view(room, keys)
+                    }
                     Shown::Info { row, hex, why } => preview::info_view(row, hex.as_deref(), why.as_deref()),
                     Shown::Loading => fill(
                         container(rich::<Message>([seg("reading...", Ink::Muted)])).padding(12),
