@@ -1,10 +1,13 @@
 //! The `gamepad` IPC target, a panel with no surfaces: it keeps the gamepad service running
 //! while it is switched on (so the mode switch works before any pad panel opens) and answers
 //! `hecate-shell msg gamepad state` (JSON, for the VM test and for debugging detection) and
-//! `hecate-shell msg gamepad recheck`.
+//! `hecate-shell msg gamepad recheck`. `gamepad waitMode <mode>` answers with the mode once it is
+//! another one than `<mode>`: Crossroads follows gamepad mode with it, without a poll.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use futures::{FutureExt, Stream, StreamExt};
 use iced::{Element, Task};
 use serde_json::{Value, json};
 
@@ -20,13 +23,30 @@ pub enum Message {}
 #[derive(Default)]
 pub struct GamepadTarget(Option<Handle<Gamepad>>);
 
-/// The state as `gamepad state` prints it.
-pub fn to_json(s: &State) -> Value {
-    let mode = match s.mode {
+/// A mode's name in the answers.
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
         Mode::Desktop => "desktop",
         Mode::Pad => "pad",
         Mode::Game => "game",
-    };
+    }
+}
+
+/// The first mode in `states` that is not called `not`.
+async fn next_mode(states: impl Stream<Item = Arc<State>>, not: String) -> Result<Option<String>, String> {
+    let mut states = std::pin::pin!(states);
+    while let Some(s) = states.next().await {
+        let mode = mode_name(s.mode);
+        if mode != not {
+            return Ok(Some(mode.into()));
+        }
+    }
+    Err("the gamepad service stopped".into())
+}
+
+/// The state as `gamepad state` prints it.
+pub fn to_json(s: &State) -> Value {
+    let mode = mode_name(s.mode);
     let owner = match &s.owner {
         Owner::Free => json!({ "kind": "free" }),
         Owner::Game { pid, app_id, window } => {
@@ -102,7 +122,55 @@ impl Panel for GamepadTarget {
                 handle.send(super::Command::Recheck);
                 Answer::ok(Task::none())
             }
+            "waitMode" => Answer::Later(next_mode(handle.changes(), call.str_arg(0).to_owned()).boxed()),
             _ => Answer::Pass,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::stream;
+
+    use super::*;
+
+    fn states(modes: &[Mode]) -> impl Stream<Item = Arc<State>> + use<> {
+        let states: Vec<_> = modes
+            .iter()
+            .map(|&mode| {
+                Arc::new(State {
+                    mode,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        stream::iter(states)
+    }
+
+    #[test]
+    fn wait_mode_answers_at_the_first_other_mode() {
+        let wait = |modes: &[Mode], not: &str| {
+            futures::executor::block_on(next_mode(states(modes), not.into())).map(|m| m.unwrap())
+        };
+        use Mode::{Desktop, Game, Pad};
+        // a caller that knows nothing yet hears the mode at once
+        assert_eq!(wait(&[Desktop, Pad], "").as_deref(), Ok("desktop"));
+        assert_eq!(
+            wait(&[Desktop, Desktop, Pad, Game], "desktop").as_deref(),
+            Ok("pad")
+        );
+        assert_eq!(wait(&[Game, Desktop], "game").as_deref(), Ok("desktop"));
+        assert!(wait(&[Pad, Pad], "pad").is_err(), "no answer without a change");
+    }
+
+    #[test]
+    fn wait_mode_holds_its_answer() {
+        let ctx = Ctx::new(Default::default());
+        let mut target = GamepadTarget::default();
+        let call = crate::ipc::Call::new("gamepad", "waitMode", &["desktop"]);
+        let Answer::Later(answer) = target.ipc(&call.check().unwrap(), &ctx) else {
+            panic!("answered at once");
+        };
+        assert!(answer.now_or_never().is_none(), "the mode is still desktop");
     }
 }
