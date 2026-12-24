@@ -17,6 +17,7 @@
 
 pub mod activity;
 pub mod filter;
+mod hotplug;
 pub mod mode;
 pub mod nodes;
 pub mod owner;
