@@ -6,6 +6,7 @@ pub use iced;
 pub mod access;
 pub mod blobs;
 pub mod button;
+mod by_id;
 pub mod chip;
 pub mod choice;
 pub mod deco;
@@ -40,6 +41,7 @@ pub mod typed;
 
 pub use blobs::{Blobs, blobs};
 pub use button::{InkButton, button_row, ink_block};
+pub use by_id::{ById, by_id};
 pub use chip::{Status, Toggle, badge, chip, keycap, status_badge};
 pub use choice::{Choice, Select, segmented, spin, tab_bar};
 pub use deco::{Deco, deco};
@@ -55,7 +57,7 @@ pub use overlay::{
 };
 pub use pixel::{Glyph, PixelArt, cells, pixel_art};
 pub use pixelate::{Phase, Pixelate};
-pub use press::{Press, Ring, by_id, card, press};
+pub use press::{Press, Ring, card, press};
 pub use prompt::PromptLine;
 pub use shell::{Day, Osd, SettingRow, Ws, bar, osd, transport};
 pub use slider::{Job, Slider, level, progress, progress_stack, slider_row};

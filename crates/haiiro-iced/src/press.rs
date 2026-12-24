@@ -13,7 +13,6 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
-use iced::widget::keyed;
 use iced::{Color, Element, Event, Length, Padding, Rectangle, Size, mouse, window};
 
 use crate::draw::{self, Renderer};
@@ -102,18 +101,10 @@ pub fn card<'a, M: Clone>(id: impl Hash, content: impl Into<Element<'a, M>>) -> 
     card
 }
 
-fn hash(id: impl Hash) -> u64 {
+pub(crate) fn hash(id: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     id.hash(&mut h);
     h.finish()
-}
-
-/// A column that keeps each part's state with the part, by its id: a button that is held down stays
-/// that button when something comes in over it. For lists that change by themselves.
-pub fn by_id<'a, M>(
-    parts: impl IntoIterator<Item = (impl Hash, Element<'a, M>)>,
-) -> keyed::Column<'a, u64, M, iced::Theme, Renderer> {
-    keyed::Column::with_children(parts.into_iter().map(|(id, part)| (hash(id), part)))
 }
 
 impl<'a, M: Clone> Press<'a, M> {

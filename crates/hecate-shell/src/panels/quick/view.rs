@@ -711,6 +711,35 @@ mod tests {
         }
     }
 
+    /// One goes and another comes between two frames: the list is as long as before.
+    #[test]
+    fn a_held_button_stays_with_its_note_when_the_notes_change_places() {
+        let (one, two) = (quick(&[1, 2]), quick(&[2, 3]));
+        let mut pressed = 0;
+        let mut alone = Ui::new(notification_list(&one));
+        for y in (0..200).step_by(6) {
+            for x in (0..400).step_by(20) {
+                let p = Point::new(x as f32, y as f32);
+                let cursor = mouse::Cursor::Available(p);
+                let mut ui = Ui::new(notification_list(&one));
+                // a card is pressed at once, a button when it is let go
+                if !ui.send_at(cursor, &[finger(0, 'd', p)]).is_empty() {
+                    continue;
+                }
+                ui.view(notification_list(&two));
+                let moved = ui.send_at(cursor, &[finger(0, 'u', p)]);
+                let click = [finger(0, 'd', p), finger(0, 'u', p)];
+                pressed += alone.send_at(cursor, &click).len();
+                // "clear all" is no note's
+                assert!(
+                    matches!(moved[..], [] | [Message::ClearAll]),
+                    "answered {moved:?} at {p}"
+                );
+            }
+        }
+        assert!(pressed > 0);
+    }
+
     /// The newest is on top: one that comes in pushes the others down.
     #[test]
     fn a_press_stays_with_its_note_when_another_comes_in() {

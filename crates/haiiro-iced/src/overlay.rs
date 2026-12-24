@@ -8,12 +8,12 @@ use iced::widget::{Column, Row, Space, container, mouse_area, opaque, row, stack
 use iced::{Element, Length, Padding};
 
 use crate::button::InkButton;
+use crate::by_id;
 use crate::deco::deco;
 use crate::dither::{Dith, dith, veil};
 use crate::draw;
 use crate::focus::{inert, on_keys};
 use crate::frame::Frame;
-use crate::press::by_id;
 use crate::text::{Seg, body, rich, seg, text};
 use crate::tokens::{Ink, MODAL_WIDTH, MODAL_WIDTH_WIDE, Role, TOAST_GAP, TOAST_WIDTH};
 

@@ -480,4 +480,50 @@ mod tests {
             assert_eq!(ui.send_at(cursor, &[up]), vec![Msg::Row(1)], "it is still there");
         }
     }
+
+    /// A new order, one out and one in between two frames, a list cut to three.
+    #[test]
+    fn a_press_never_answers_for_another_part() {
+        let toasts = |ids: &[usize]| {
+            crate::toast_stack(
+                ids.iter()
+                    .map(|i| (*i, InkButton::new("allow").on_press(Msg::Row(*i)).into())),
+            )
+        };
+        let mut wrong = vec![];
+        for y in (0..200).step_by(4) {
+            let (cursor, p) = at(6., y as f32);
+            for (down, up) in [(left(true), left(false)), (finger(0, 'd', p), finger(0, 'u', p))] {
+                let click = [down.clone(), up.clone()];
+                let on = |ids: &[usize]| Ui::new(toasts(ids)).send_at(cursor, &click);
+                let was = on(&[1, 2, 3]);
+                for next in [
+                    &[2, 1, 3][..],
+                    &[3, 1, 2],
+                    &[1, 3, 2],
+                    &[4, 1, 2],
+                    &[2, 3, 4],
+                    &[4, 2, 3],
+                    &[1, 4, 3],
+                    &[4, 5, 1],
+                    &[1, 4, 2, 5, 3],
+                    &[2, 3],
+                    &[4, 2],
+                    &[3],
+                    &[],
+                ] {
+                    let mut ui = Ui::new(toasts(&[1, 2, 3]));
+                    ui.send_at(cursor, std::slice::from_ref(&down));
+                    ui.view(toasts(next));
+                    let got = ui.send_at(cursor, std::slice::from_ref(&up));
+                    // what is still under the pointer is pressed, anything else isn't
+                    let due = if on(next) == was { was.clone() } else { vec![] };
+                    if got != due {
+                        wrong.push(format!("{next:?} at {y}: pressed {was:?}, answered {got:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
 }

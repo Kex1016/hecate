@@ -27,7 +27,7 @@ use std::time::Duration;
 use haiiro_iced::slider::{Job, progress};
 use haiiro_iced::{Ink, Role};
 use haiiro_iced::{InkButton, Pixelate, TextInput, Toast, Urgency, caption, text};
-use iced::widget::{Column, Space, column, container, image, keyed, mouse_area, row};
+use iced::widget::{Column, Space, column, container, image, mouse_area, row};
 use iced::{Element, Length, Subscription, Task};
 
 use crate::core::panel::{Ctx, Event, Panel};
@@ -788,18 +788,13 @@ impl Panel for Notify {
         }
         let reduced = ctx.config.motion.reduced;
         // by id: a toast keeps its field and its frames when another comes in over it
-        let mut stack = keyed::Column::new()
-            .spacing(haiiro_iced::tokens::TOAST_GAP)
-            .padding(iced::Padding::ZERO.top(4));
-        for (i, e) in self.entries.iter().enumerate() {
-            stack = stack.push(
-                e.n.id,
-                Pixelate::new(self.toast(e), e.shown)
-                    .index(i)
-                    .reduced_motion(reduced)
-                    .on_closed(Message::Closed(e.n.id)),
-            );
-        }
+        let stack = haiiro_iced::toast_stack(self.entries.iter().enumerate().map(|(i, e)| {
+            let toast = Pixelate::new(self.toast(e), e.shown)
+                .index(i)
+                .reduced_motion(reduced)
+                .on_closed(Message::Closed(e.n.id));
+            (e.n.id, toast.into())
+        }));
         let mut col = Column::new().push(stack).width(WIDTH);
         if self.more > 0 {
             col = col.push(Space::new().height(6)).push(
