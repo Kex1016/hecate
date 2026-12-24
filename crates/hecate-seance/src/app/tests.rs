@@ -8,6 +8,7 @@ use haiiro_iced::iced::Size;
 use haiiro_iced::iced::keyboard::Modifiers;
 use haiiro_iced::iced::keyboard::key::{Code, Named};
 use haiiro_iced::pad::{Cmd, Dir, Kind};
+use haiiro_iced::testing::held;
 use hecate_seance::widget::{Action, CommandState, Exit, Front, Notice};
 
 use super::close::{Msg, STEADY, What};
@@ -582,7 +583,8 @@ fn a_busy_tab_is_asked_about_and_a_yes_waits_until_it_was_read() {
     rig.enter(id);
     assert!(rig.asking(id).is_some(), "nobody can have read it");
     // the button is as deaf as the key
-    let _ = rig.app.update(Message::Closing(id, Msg::Yes));
+    let serial = rig.serial(id);
+    let _ = rig.app.update(Message::Closing(id, Msg::Yes(serial)));
     assert!(rig.asking(id).is_some());
     rig.read_it(id);
     // the last enter began the wait again, and it is longer for somebody who typed
@@ -802,6 +804,36 @@ fn a_question_about_another_command_line_waits_anew() {
     assert_ne!(rig.serial(id), before);
     rig.enter(id);
     assert!(rig.asking(id).is_some());
+}
+
+/// What a click on the close question's yes sends. The kit lets a held button answer only while
+/// this stays the same.
+fn click_on_yes(rig: &Rig, id: window::Id, size: Size) -> Message {
+    let said = held(size, || rig.app.view(id), || rig.app.view(id));
+    let mut said = said.into_iter().flat_map(|(was, _)| was);
+    let yes = said.find(|m| matches!(m, Message::Closing(_, msg) if !matches!(msg, Msg::Keep)));
+    yes.expect("there is a yes to press")
+}
+
+#[test]
+fn a_held_click_doesnt_answer_a_question_that_changed() {
+    let size = Size::new(1000., 600.);
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    let _ = rig.app.update(Message::Window(id, window::Event::Resized(size)));
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    let before = click_on_yes(&rig, id, size);
+    rig.fronts(id, tab, "tail");
+    rig.read_it(id);
+    let after = click_on_yes(&rig, id, size);
+    assert_ne!(format!("{before:?}"), format!("{after:?}"));
+    // and the yes to what was asked before is none now
+    let _ = rig.app.update(before);
+    assert!(rig.asking(id).is_some());
+    let _ = rig.app.update(after);
+    assert!(rig.app.windows.is_empty());
 }
 
 #[test]

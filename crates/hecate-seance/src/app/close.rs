@@ -69,7 +69,9 @@ pub(super) const STEADY: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg {
     Keep,
-    Yes,
+    /// To the question with this number. The kit lets a held button answer only while what it
+    /// sends stays the same, so a yes names what it was a yes to.
+    Yes(u64),
     /// To one of the busy tabs.
     Go(u64),
     /// The question with this number is on the screen.
@@ -288,8 +290,8 @@ impl App {
             Msg::Keep => {
                 self.unask(id);
             }
-            Msg::Yes if ready && yes => return self.close_answered(id),
-            Msg::Yes => {}
+            Msg::Yes(serial) if serial == closing.serial && ready && yes => return self.close_answered(id),
+            Msg::Yes(_) => {}
             Msg::Go(tab) => return self.go_to(id, tab),
             Msg::Drawn(serial) if serial == closing.serial => {
                 // a question without a yes on it starts no wait
@@ -545,7 +547,7 @@ impl App {
                 2 => "close and end both".to_owned(),
                 n => format!("close and end all {n}"),
             };
-            let yes = Answer::yes(words, "enter", say(Msg::Yes));
+            let yes = Answer::yes(words, "enter", say(Msg::Yes(closing.serial)));
             question = question.answer(yes.ink(Ink::Love).awake(awake));
         }
         if fit.goto && closing.what == What::Window && win.tabs.len() > 1 {
