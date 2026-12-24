@@ -115,10 +115,17 @@ fn choose(
 ) -> Vec<App> {
     // an entry of an installed app's own id is that app, whatever else runs the same program
     let known: BTreeSet<String> = installed.iter().map(|a| a.id.clone()).collect();
+    let terminals: BTreeSet<String> = installed
+        .iter()
+        .filter(|a| is_terminal(a))
+        .filter_map(|a| Some(program(&a.argv())?.0.to_owned()))
+        .collect();
     let (by_id, by_program): (Vec<_>, Vec<_>) = at_login.iter().partition(|(id, _)| known.contains(id));
     let starts_anyway = |app: &App| {
         by_id.iter().any(|(id, _)| *id == app.id)
-            || by_program.iter().any(|(_, argv)| same_program(app, argv))
+            || by_program
+                .iter()
+                .any(|(_, argv)| same_program(app, argv, &terminals))
     };
     let mut apps = Apps::new(installed);
     let named = last
@@ -155,22 +162,34 @@ fn is_game(app: &App) -> bool {
     !steam && app.categories.iter().any(|c| c == "Game")
 }
 
+fn is_terminal(app: &App) -> bool {
+    app.categories.iter().any(|c| c == "TerminalEmulator")
+}
+
 /// Whether a command starts this app. A terminal that is given something to run is started for
-/// that, so it isn't the terminal that was open.
-fn same_program(app: &App, command: &[String]) -> bool {
+/// that, so it isn't the terminal that was open. The apps that run in one (`kitty --class yazi
+/// yazi`) share its program, so theirs has to be the same command. `terminals` are the programs of
+/// the terminals installed.
+fn same_program(app: &App, command: &[String], terminals: &BTreeSet<String>) -> bool {
     let argv = app.argv();
-    let Some((wanted, _)) = program(&argv) else {
+    let Some((wanted, own_args)) = program(&argv) else {
         return false;
     };
-    let terminal = app.categories.iter().any(|c| c == "TerminalEmulator");
     if let Some(script) = script(command) {
         return script.split([';', '&', '|', '(', ')', '\n']).any(|part| {
             let words = part.split_whitespace().skip_while(|w| *w == "exec");
-            same_program(app, &words.map(str::to_owned).collect::<Vec<_>>())
+            same_program(app, &words.map(str::to_owned).collect::<Vec<_>>(), terminals)
         });
     }
-    program(command)
-        .is_some_and(|(name, args)| name == wanted && (!terminal || args.iter().all(|a| a.starts_with("--"))))
+    let Some((name, args)) = program(command) else {
+        return false;
+    };
+    name == wanted
+        && if is_terminal(app) {
+            args.iter().all(|a| a.starts_with("--"))
+        } else {
+            !terminals.contains(wanted) || args == own_args
+        }
 }
 
 fn file_name(path: &str) -> &str {
@@ -383,6 +402,26 @@ mod tests {
             (String::new(), argv("dolphin")),
         ];
         assert_eq!(ids(choose(&last, &[], installed(), &at_login)), ["steam"]);
+    }
+
+    /// They all run the terminal's program.
+    #[test]
+    fn terminal_apps_are_told_apart() {
+        let mut all = installed();
+        for name in ["yazi", "nvim", "btop"] {
+            all.push(app(
+                name,
+                &format!("kitty --class {name} --title {name} {name} %F"),
+            ));
+        }
+        let last = windows(&["yazi", "nvim", "btop"]);
+        let open = |command: &str| {
+            let at_login = [(String::new(), argv(command))];
+            ids(choose(&last, &[], all.clone(), &at_login))
+        };
+        assert_eq!(open("kitty"), ["yazi", "nvim", "btop"]);
+        assert_eq!(open("kitty -e htop"), ["yazi", "nvim", "btop"]);
+        assert_eq!(open("kitty --class yazi --title yazi yazi"), ["nvim", "btop"]);
     }
 
     #[test]
