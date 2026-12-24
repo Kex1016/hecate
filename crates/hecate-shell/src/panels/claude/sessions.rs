@@ -622,7 +622,7 @@ fn session_card<'a>(
         .width(Length::Fill)
         .padding([8., 10.])
         .over(move |r, b| haiiro_iced::draw::outline(r, b, 1., border));
-    mouse_area(card).on_press(Message::Select(sid)).into()
+    haiiro_iced::card(card).on_press(Message::Select(sid)).into()
 }
 
 impl ClaudeSessions {
@@ -765,7 +765,7 @@ impl ClaudeSessions {
                     };
                     t = t.push(text(Role::Code, words).ink(ink).wrap().width(Length::Fill));
                 }
-                mouse_area(t).on_press(Message::ToastDismiss(key)).into()
+                haiiro_iced::card(t).on_press(Message::ToastDismiss(key)).into()
             }
         }
     }

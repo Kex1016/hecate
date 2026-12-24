@@ -14,7 +14,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Color, Element, Event, Length, Padding, Rectangle, Size, mouse, window};
 
 use crate::draw::{self, Renderer};
-use crate::pointer::{self, Act, By};
+use crate::pointer::{self, Act, By, Taps};
 use crate::tokens::{DISABLED, alpha};
 
 /// What a pressable part looks like right now.
@@ -50,6 +50,7 @@ type Keys<'a, M> = Box<dyn Fn(&Key, Modifiers) -> Option<M> + 'a>;
 pub struct Press<'a, M> {
     content: Element<'a, M>,
     on_press: Option<M>,
+    on_double: Option<M>,
     id: Option<widget::Id>,
     width: Length,
     height: Length,
@@ -68,6 +69,7 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
     Press {
         content: content.into(),
         on_press: None,
+        on_double: None,
         id: None,
         width: Length::Shrink,
         height: Length::Shrink,
@@ -82,6 +84,15 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
     }
 }
 
+/// A [`Press`] around something that is not a button (a card, a picture in a grid): as large as it
+/// asks to be, and Tab goes past it. Under a finger it answers when the finger is lifted, so a
+/// swipe that starts on it only scrolls. The toolkit's `mouse_area` answers when it is put down.
+pub fn card<'a, M: Clone>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
+    let content = content.into();
+    let Size { width, height } = content.as_widget().size();
+    press(content).width(width).height(height).focusable(false)
+}
+
 impl<'a, M: Clone> Press<'a, M> {
     /// The message a click, a tap, Enter or Space sends. Without one the part is inert but still drawn.
     pub fn on_press(mut self, message: M) -> Self {
@@ -92,6 +103,12 @@ impl<'a, M: Clone> Press<'a, M> {
     /// [`Press::on_press`] when there is a message.
     pub fn on_press_maybe(mut self, message: Option<M>) -> Self {
         self.on_press = message;
+        self
+    }
+
+    /// Also sent when the press is the second soon after one in the same place.
+    pub fn on_double(mut self, message: M) -> Self {
+        self.on_double = Some(message);
         self
     }
 
@@ -168,6 +185,7 @@ pub struct State {
     focused: bool,
     pressed: Option<By>,
     hovered: bool,
+    taps: Taps,
 }
 
 impl widget::operation::Focusable for State {
@@ -297,6 +315,12 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                         && let Some(message) = &self.on_press
                     {
                         shell.publish(message.clone());
+                        if let Some(double) = &self.on_double
+                            && let Some(at) = cursor.position()
+                            && state.taps.count(by, at) == 2
+                        {
+                            shell.publish(double.clone());
+                        }
                         shell.capture_event();
                     }
                 }

@@ -6,10 +6,10 @@ use haiiro_iced::iced;
 use haiiro_iced::text::{Seg, seg};
 use haiiro_iced::tokens::BAR_HEIGHT;
 use haiiro_iced::{
-    Dith, Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, badge, dith, hint, hr, keycap, press,
+    Dith, Frame, Ink, InkButton, Pixelate, PromptLine, TextInput, badge, card, dith, hint, hr, keycap, press,
     segmented,
 };
-use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, stack};
+use iced::widget::{Column, Row, Space, column, container, image, row, stack};
 use iced::{Alignment, Border, Element, Length, Padding};
 
 use super::model::{self, Dot, Looker, Source};
@@ -174,10 +174,9 @@ fn source_tile<'a>(
             background: on.then(|| Ink::Overlay.into()),
             ..container::Style::default()
         });
-    mouse_area(body)
+    card(body)
         .on_press(Message::Source(index))
-        .on_double_click(Message::Record)
-        .interaction(iced::mouse::Interaction::Pointer)
+        .on_double(Message::Record)
         .into()
 }
 
@@ -472,7 +471,7 @@ fn looker_row<'a>(l: &'a Lens, index: usize, who: &Looker) -> Element<'a, Messag
             background: on.then(|| Ink::Overlay.into()),
             ..container::Style::default()
         });
-    mouse_area(body).on_press(Message::Looker(index)).into()
+    card(body).on_press(Message::Looker(index)).into()
 }
 
 fn who<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32, max_height: f32) -> Element<'a, Message> {
@@ -551,10 +550,9 @@ fn tile<'a>(l: &'a Lens, index: usize, item: &'a model::Item, now: u64, width: f
         background: on.then(|| Ink::Overlay.into()),
         ..container::Style::default()
     });
-    mouse_area(body)
+    card(body)
         .on_press(Message::Tile(index))
-        .on_double_click(Message::OpenTile(index))
-        .interaction(iced::mouse::Interaction::Pointer)
+        .on_double(Message::OpenTile(index))
         .into()
 }
 

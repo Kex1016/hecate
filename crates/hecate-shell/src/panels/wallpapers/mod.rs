@@ -13,7 +13,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, Pixelate, Toggle, body, caption, draw, hint, label, scroll, segmented, text};
+use haiiro_iced::{
+    Frame, Ink, Pixelate, Toggle, body, caption, card, draw, hint, label, scroll, segmented, text,
+};
 use iced::advanced::image::Handle;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Column, Row, Space, container, image, mouse_area, stack};
@@ -422,7 +424,7 @@ impl Wallpapers {
             .width(Length::Fill)
             .push(frame)
             .push(caption(name).ink(Ink::Subtle));
-        mouse_area(col).on_press(Message::Pick(i)).into()
+        card(col).on_press(Message::Pick(i)).into()
     }
 }
 

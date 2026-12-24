@@ -429,7 +429,7 @@ pub fn toast<'a>(r: &'a Region, ctx: &'a Ctx) -> Element<'a, Message> {
         .widget()
         .width(Length::Fill)
         .push(body);
-    mouse_area(
+    haiiro_iced::card(
         Pixelate::new(window, t.shown)
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::ToastClosed),

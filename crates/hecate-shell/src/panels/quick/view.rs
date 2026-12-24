@@ -422,8 +422,7 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
             draw::outline(r, b, 1., Ink::InkHairline);
         }
     });
-    mouse_area(boxed)
-        .on_press(Message::NoteClick(n.id))
+    mouse_area(haiiro_iced::card(boxed).on_press(Message::NoteClick(n.id)))
         .on_right_press(Message::NoteDiscard(n.id))
         .on_middle_press(Message::NoteDiscard(n.id))
         .into()

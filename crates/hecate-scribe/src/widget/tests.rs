@@ -596,3 +596,43 @@ fn host_read_only_comes_and_goes_but_a_preview_stays() {
     pv.set_read_only(None);
     assert!(pv.document().is_read_only());
 }
+
+#[test]
+fn a_tap_puts_the_cursor_and_a_swipe_scrolls() {
+    use haiiro_iced::testing::Ui;
+
+    let lines: String = (0..60).map(|i| format!("line {i} with words\n")).collect();
+    let e = ed(&lines);
+    let x = |ch: f32| 7. * CELL + ch * CELL + 1.;
+    let click = |line, ch, count| Input::Click {
+        line,
+        ch,
+        count,
+        extend: false,
+    };
+    let same = |got: Vec<Input>, want: &[Input]| assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    let mut ui = Ui::new(view(&e, |i| i));
+    same(ui.touches(0, &[('d', x(3.), 25.)]), &[]);
+    same(ui.touches(0, &[('u', x(3.), 25.)]), &[click(1, 3, 1)]);
+    let again = [('d', x(4.), 25.), ('u', x(4.), 25.)];
+    same(ui.touches(0, &again), &[click(1, 4, 2)]);
+    let up = [
+        ('d', x(3.), 150.),
+        ('m', x(3.), 109.),
+        ('m', x(4.), 50.),
+        ('u', x(4.), 50.),
+    ];
+    same(
+        ui.touches(0, &up),
+        &[
+            Input::Scroll { rows: 2, cols: 0 },
+            Input::Scroll { rows: 3, cols: 0 },
+        ],
+    );
+    let left = [('d', 200., 50.), ('m', 160., 55.), ('u', 160., 55.)];
+    same(ui.touches(0, &left), &[Input::Scroll { rows: 0, cols: 5 }]);
+    same(
+        ui.touches(0, &[('d', x(3.), 25.), ('l', x(3.), 25.), ('u', x(3.), 25.)]),
+        &[],
+    );
+}

@@ -74,6 +74,7 @@ gilrs = "0.11"
 evdev = "0.13"
 
 [dev-dependencies]
+haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
 tempfile = "3"
 # paused time, for the updater's waits and retries
 tokio = { version = "1", features = ["test-util"] }
