@@ -176,3 +176,44 @@ async fn a_new_zone_is_a_reason_to_look_again() {
     rig.until(|s| s.turn > before).await;
     rig.task.abort();
 }
+
+#[test]
+fn a_night_light_turned_off_in_the_evening_stays_off_at_sunrise() {
+    use crate::panels::quick::toggles::Schedule;
+    // a year of real sun times, sunrise a minute later than the day before on many of them
+    let config = Config::default();
+    let budapest = Location {
+        lat: 47.5,
+        lon: 19.04,
+    };
+    let mut now = Local::make(2026, 0, 1, 12, 0);
+    let end = Local::make(2027, 0, 1, 12, 0);
+    let mut schedule = Schedule::default();
+    let mut on = false;
+    let mut turned_off = false;
+    while now < end {
+        let day = Local::at(now);
+        let (from, to, _) = times(&config, Some(budapest), &day);
+        let minute = day.hour * 60 + day.minute;
+        if let Some(want) = schedule.tick(minute, on, true, &from, &to) {
+            assert!(
+                !(turned_off && want),
+                "back on at {}-{:02} {}, from {from} to {to}",
+                day.month + 1,
+                day.day,
+                hm(now)
+            );
+            on = want;
+        }
+        turned_off = false;
+        let next = next_moment(now, &from, &to).unwrap();
+        // turned off by hand at 23:00, every evening it is on
+        let evening = Local::make(day.year, day.month as i32, day.day as i32, 23, 0);
+        if on && now < evening && evening < next {
+            schedule.manual(23 * 60);
+            on = false;
+            turned_off = true;
+        }
+        now = next;
+    }
+}

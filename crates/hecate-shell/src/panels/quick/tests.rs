@@ -68,6 +68,22 @@ fn night_schedule_follows_the_clock() {
 }
 
 #[test]
+fn a_choice_by_hand_holds_until_the_next_change_is_past() {
+    use super::toggles::Schedule;
+    // "to" still counts as night, so the change comes the minute after it
+    let mut s = Schedule::default();
+    s.manual(1380);
+    assert_eq!(s.tick(390, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(391, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1140, false, true, "19:00", "06:30"), Some(true));
+    // flipped in the very minute of a change, that change is already made
+    s.manual(391);
+    assert_eq!(s.tick(500, true, true, "19:00", "06:30"), None);
+    s.manual(1140);
+    assert_eq!(s.tick(1200, false, true, "19:00", "06:30"), None);
+}
+
+#[test]
 fn the_night_light_goes_by_the_hours_the_sunset_service_says() {
     use crate::services::sunset;
     let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));

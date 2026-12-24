@@ -79,7 +79,7 @@ pub const PANELS: &[PanelName] = &[
     p("privacy", "who uses the microphone and the camera, a service"),
     p("schedule", "reminders and alarms, a service (not built yet)"),
     p("health", "disk, drive, crash and sign-in notices, a service"),
-    p("sunset", "night light by sunset, a service (not built yet)"),
+    p("sunset", "night light by sunset, a service"),
 ];
 
 /// Parts with no place in a normal run, or no surface.
