@@ -280,6 +280,59 @@ fn wallpaper_places_and_destination() {
     );
 }
 
+/// A picture that is missing, isn't one, or is an SVG ended the whole shell.
+#[test]
+fn a_wallpaper_that_cant_be_read_is_still_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken.png");
+    std::fs::write(&broken, b"nope").unwrap();
+    let svg = dir.path().join("a.svg");
+    std::fs::write(
+        &svg,
+        b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>",
+    )
+    .unwrap();
+    let c = ctx();
+    for path in [dir.path().join("missing.png"), broken, svg] {
+        let mut p = Portal::default();
+        let _ = ask(
+            &mut p,
+            "/w/1",
+            &json!({"kind": "wallpaper", "app_name": "Zen", "path": path, "name": "a", "set_on": "background"}),
+            &c,
+        );
+        let key = SurfaceKey {
+            panel: "portal",
+            key: "main".into(),
+            output: None,
+        };
+        let mut ui = haiiro_iced::testing::Ui::sized(p.view(&key, &c), Size::new(800., 560.));
+        // twice: the first look at a picture that can't be read is quiet
+        for _ in 0..2 {
+            ui.send(&[haiiro_iced::testing::redraw()]);
+        }
+    }
+}
+
+/// A preview goes to the picture it was read from, and the one that isn't there stays empty.
+#[test]
+fn wallpaper_previews_belong_to_their_picture() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = |path: &str| json!({"kind": "wallpaper", "app_name": "Zen", "path": path, "name": "a", "set_on": "background"});
+    let _ = ask(&mut p, "/w/1", &q("/p/a.png"), &c);
+    let h = Handle::from_rgba(1, 1, vec![0; 4]);
+    let read = |p: &Portal| match &p.shown.as_ref().unwrap().kind {
+        Kind::Wallpaper(w) => (w.plain.clone(), w.dithered.clone()),
+        _ => panic!(),
+    };
+    let _ = p.update(Message::Preview("/p/old.png".into(), false, Some(h.clone())), &c);
+    assert_eq!(read(&p), (None, None));
+    let _ = p.update(Message::Preview("/p/a.png".into(), false, Some(h.clone())), &c);
+    let _ = p.update(Message::Preview("/p/a.png".into(), true, None), &c);
+    assert_eq!(read(&p), (Some(Some(h)), Some(None)));
+}
+
 /// X2 #1: an answer right after the dialog shows does nothing; keys held from before never
 /// answer until released; refusing stays live.
 #[test]
@@ -456,7 +509,7 @@ fn a_press_answers_only_the_question_it_went_down_on() {
         json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
         json!({"kind": "shortcuts", "app_name": "OBS", "shortcuts": [{"id": "r", "description": "record"}]}),
         json!({"kind": "background", "app_name": "Fox", "comment": ""}),
-        json!({"kind": "wallpaper", "app_name": "Fox", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/logo/hecate.png")}),
+        json!({"kind": "wallpaper", "app_name": "Fox", "path": "/p/a.png"}),
         json!({"kind": "remote_desktop", "app_name": "RustDesk", "keyboard": true, "pointer": true,
             "outputs": ["DP-1"], "persist": 2}),
         json!({"kind": "input_capture", "app_name": "Deskflow", "keyboard": true, "pointer": true}),

@@ -3,7 +3,8 @@
 
 use haiiro_iced::iced;
 use haiiro_iced::{Frame, Ink, InkButton, ListRow, SettingRow, Toggle, hr, seg};
-use iced::widget::{Space, column, container, row};
+use iced::widget::image::FilterMethod;
+use iced::widget::{Space, column, container, image, row};
 use iced::{Element, Length};
 
 use super::chord::words;
@@ -409,20 +410,28 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts) -> Parts<'a> {
 }
 
 fn wallpaper<'a>(q: &'a Question, w: &'a Wallpaper, ctx: &'a Ctx, busy: bool) -> Parts<'a> {
-    let shown = if w.dither {
-        w.dithered.as_deref().unwrap_or(&w.path)
-    } else {
-        &w.path
+    // the picture as it is stands in until the dithered one is there
+    let dithered = w.dithered.as_ref().and_then(Option::as_ref).filter(|_| w.dither);
+    let plain = w.plain.as_ref().and_then(Option::as_ref);
+    let shown = dithered
+        .map(|h| (h, FilterMethod::Nearest))
+        .or_else(|| plain.map(|h| (h, FilterMethod::Linear)));
+    let picture: Element<'a, Message> = match shown {
+        Some((h, filter)) => image(h.clone())
+            .width(PREVIEW.0)
+            .height(PREVIEW.1)
+            .content_fit(iced::ContentFit::Cover)
+            .filter_method(filter)
+            .into(),
+        None => {
+            let failed = w.plain.is_some() && (w.dithered.is_some() || !w.dither);
+            container(note(if failed { "can't show this picture" } else { "" }))
+                .width(PREVIEW.0)
+                .height(PREVIEW.1)
+                .padding(8.)
+                .into()
+        }
     };
-    let picture = iced::widget::image(iced::advanced::image::Handle::from_path(shown))
-        .width(PREVIEW.0)
-        .height(PREVIEW.1)
-        .content_fit(iced::ContentFit::Cover)
-        .filter_method(if w.dither {
-            iced::widget::image::FilterMethod::Nearest
-        } else {
-            iced::widget::image::FilterMethod::Linear
-        });
     let picture = haiiro_iced::deco(container(picture).padding(1.))
         .under(|r, b| haiiro_iced::draw::outline(r, b, 1., Ink::InkHairline.color()));
     let mut places: Vec<String> = vec!["every screen".into()];

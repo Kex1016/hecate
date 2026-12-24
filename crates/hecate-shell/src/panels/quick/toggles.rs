@@ -113,7 +113,7 @@ pub fn in_between(t: u32, from: u32, to: u32) -> bool {
 }
 
 /// `light.night.automatic` (what `Hyprsunset.qml` did every minute): warm the screen between
-/// `from` and `to`. Flipping the toggle by hand wins until the next `from` or `to` passes.
+/// `from` and `to`. Flipping the toggle by hand wins until the next change is past.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Schedule {
     /// The minute of the day the toggle was flipped by hand.
@@ -134,9 +134,11 @@ impl Schedule {
     /// At minute `now`, with night light `on`: what it should be switched to, if anything.
     pub fn tick(&mut self, now: u32, on: bool, automatic: bool, from: &str, to: &str) -> Option<bool> {
         let (from, to) = (minutes(from)?, minutes(to)?);
+        // it goes on at `from` and, `to` still being night, off the minute after that
+        let changes = [from, (to + 1) % (24 * 60)];
         if let Some(set) = self.manual
-            && (in_between(from, set, now) || in_between(to, set, now))
             && set != now
+            && changes.iter().any(|&m| m != set && in_between(m, set, now))
         {
             self.manual = None;
         }

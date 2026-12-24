@@ -53,9 +53,10 @@ let
     # The globals test compares its tables with the registry.
     ../docs/protocols.md
   ];
-  # Files only the test targets read (`include_str!`), so clippy's `--all-targets` needs them
-  # too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.
+  # Clippy's own settings, and files only the test targets read (`include_str!`), so clippy's
+  # `--all-targets` needs them too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.
   testFiles = [
+    ../clippy.toml
     # The Alt+Tab test checks every signal the binds send is forwarded to hecate.
     ../nix/shell-binds.nix
   ];

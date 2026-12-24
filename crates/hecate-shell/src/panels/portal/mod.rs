@@ -25,6 +25,7 @@ mod view;
 use std::path::{Path, PathBuf};
 
 use haiiro_iced::iced;
+use iced::advanced::image::Handle;
 use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{container, stack};
 use iced::{Element, Length, Subscription, Task, event};
@@ -66,10 +67,11 @@ pub enum Message {
     Unbind(usize),
     /// background: remember the answer.
     Remember(bool),
-    /// wallpaper: where (0 every screen, then the outputs), dither, the dithered preview, set.
+    /// wallpaper: where (0 every screen, then the outputs), dither, a preview of a picture
+    /// (dithered or not, nothing when it can't be read), set.
     Place(usize),
     Dither(bool),
-    Dithered(String, Result<String, String>),
+    Preview(String, bool, Option<Handle>),
     Applied(String, Result<(), String>),
     /// remote: tick or untick a row (and put the cursor on it).
     Tick(usize),
@@ -208,16 +210,17 @@ impl Portal {
                     }
                 }
             }
-            Message::Dithered(path, r) => {
+            Message::Preview(path, dithered, picture) => {
                 if let Some(Question {
                     kind: Kind::Wallpaper(w),
                     ..
                 }) = &mut self.shown
                     && w.path == path
                 {
-                    match r {
-                        Ok(file) => w.dithered = Some(file),
-                        Err(e) => tracing::debug!("portal: dither {path}: {e}"),
+                    if dithered {
+                        w.dithered = Some(picture);
+                    } else {
+                        w.plain = Some(picture);
                     }
                 }
                 Task::none()
@@ -433,12 +436,14 @@ impl Portal {
         let mut task = Task::none();
         if let Kind::Wallpaper(w) = &mut question.kind {
             w.dither = ctx.config.background.dither;
-            let path = w.path.clone();
             let (pw, ph) = (PREVIEW.0 as u32 * 2, PREVIEW.1 as u32 * 2);
-            let p = path.clone();
-            task = Task::perform(crate::panels::widgets::wallpaper::dither(p, pw, ph), move |r| {
-                Message::Dithered(path.clone(), r)
-            });
+            task = Task::batch([false, true].map(|dithered| {
+                let path = w.path.clone();
+                Task::perform(
+                    crate::panels::wallpapers::preview(path.clone(), dithered, pw, ph),
+                    move |picture| Message::Preview(path.clone(), dithered, picture),
+                )
+            }));
         }
         self.shown = Some(question);
         self.seen = false;
