@@ -130,6 +130,27 @@ fn a_program_that_prints_everything_starts_over() {
     assert_ne!(a, [0; 16]);
 }
 
+/// A cluster that draws nothing is remembered too, and a program can make up as many as it likes.
+#[test]
+fn letters_that_draw_nothing_dont_pile_up() {
+    let mut glyphs = glyphs();
+    let marks: Vec<char> = ('\u{fe00}'..='\u{fe0f}').collect();
+    let mut most = 0;
+    for n in 0..100_000usize {
+        let text: String = [0, 4, 8, 12, 16]
+            .map(|by| marks[n >> by & 15])
+            .into_iter()
+            .collect();
+        assert_eq!(glyphs.cluster(&format!("\u{2800}{text}"), Room::One), 0);
+        most = most.max(glyphs.weight());
+        glyphs.tidy();
+    }
+    assert!(most <= 20_010, "{most}");
+    // and one that is long counts for what it is
+    glyphs.cluster(&format!("a{}", "\u{301}".repeat(100_000)), Room::One);
+    assert!(glyphs.weight() > 5_000);
+}
+
 #[test]
 fn underlines_are_told_apart() {
     let rows = |bits: u8| -> Vec<u32> {
@@ -177,5 +198,10 @@ fn a_point_is_in_the_cell_that_is_drawn_there() {
 #[test]
 fn words_of_a_program_are_shown_as_one_plain_line() {
     assert_eq!(plain("a\nb\x1b[31m\u{202e}c", 20), "a b[31mc");
+    // what nobody sees is left out, and what only looks like a blank is one
+    let hidden = "g\u{ad}i\u{34f}t\u{fe0f}h\u{e0041}u\u{3164}b\u{180e}.\u{115f}c\u{2066}o\u{fff9}m\u{feff}";
+    assert_eq!(plain(hidden, 99), "github.com");
+    assert_eq!(plain("a\u{a0}b\u{2800}c\u{3000}d\u{2028}e", 99), "a b c d e");
+    assert!(plain("日本 é ⠋ → 👻", 99) == "日本 é ⠋ → 👻");
     assert_eq!(plain("many letters", 4).chars().count(), 4);
 }

@@ -78,15 +78,28 @@ pub use view::{Input, Mouse, MouseAct, Pointer, Spot, View, view};
 
 type VtResult<T> = Result<T, crate::vt::Error>;
 
-/// Text of a program, fit for a window: one line without control characters or marks that turn the
-/// direction around, and no longer than `max` characters.
+/// Characters nobody sees in a text: controls, marks for the direction, joiners, fillers and the like. Two
+/// texts that look the same are the same without them.
+pub fn is_unseen(c: char) -> bool {
+    // Unicode's Default_Ignorable_Code_Point, the separators and the marks around annotations
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Text of a program, fit for a window: one line without the characters [nobody sees](is_unseen), every
+/// kind of blank as a plain one, and no longer than `max` characters.
 pub fn plain(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut chars = text.chars().filter_map(|c| match c {
         '\t' | '\n' => Some(' '),
-        '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => None,
-        c if c.is_control() => None,
-        c => Some(c),
+        // the last one is braille without dots
+        c if !c.is_control() && c.is_whitespace() || c == '\u{2800}' => Some(' '),
+        c => (!is_unseen(c)).then_some(c),
     });
     for _ in 0..max {
         match chars.next() {
