@@ -67,9 +67,13 @@ pub(crate) fn small(ctx: &Ctx) -> bool {
 }
 
 /// Whether the home page's four columns don't fit, at any text size: its blocks would lie over each
-/// other or be cut off at the bottom. It takes two columns then, and scrolls.
-pub(crate) fn two_column_home(width: f32, height: f32) -> bool {
-    width < 1680. || height < 1000.
+/// other or be cut off at the bottom. It takes two columns then, and scrolls. `logo` is how wide a
+/// distribution's logo is drawn, where there is one.
+pub(crate) fn two_column_home(width: f32, height: f32, logo: Option<f32>) -> bool {
+    // The system block has 12 of the columns' 41 parts, beside the screen's margins and the gaps.
+    // With a logo it holds that, a gap, hecate's moon beside the wordmark, and its own padding.
+    let system = logo.map_or(0., |logo| logo + 32. + 240. + 56.);
+    width < (system * 41. / 12. + 196.).max(1680.) || height < 1000.
 }
 
 /// The margin at the sides, the rail's width and the gap to the page, compact.
@@ -779,11 +783,14 @@ mod tests {
     #[test]
     fn the_home_page_has_four_columns_only_where_they_fit() {
         for (w, h) in [(1366., 768.), (1280., 1024.), (1600., 900.), (1536., 864.)] {
-            assert!(two_column_home(w, h), "{w}x{h}");
+            assert!(two_column_home(w, h, None), "{w}x{h}");
         }
         for (w, h) in [(1920., 1080.), (1680., 1050.), (2560., 1440.)] {
-            assert!(!two_column_home(w, h), "{w}x{h}");
+            assert!(!two_column_home(w, h, None), "{w}x{h}");
         }
+        // CakeOS's card is as wide as the moon it pushes beside the wordmark
+        assert!(two_column_home(1680., 1050., Some(176.)));
+        assert!(!two_column_home(1920., 1080., Some(176.)));
     }
 
     #[test]

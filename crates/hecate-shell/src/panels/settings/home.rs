@@ -352,7 +352,8 @@ pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let small = super::view::small(ctx);
     // where the four columns don't fit, at any text size: two, or one, and the page scrolls
     let (width, height) = crate::panels::session::screen(ctx);
-    let scrolls = small || super::view::two_column_home(width, height);
+    let logo = distro_logo::distro().map(|logo| (logo.width * distro_logo::scale_for(logo, 240., 8)) as f32);
+    let scrolls = small || super::view::two_column_home(width, height, logo);
     let title = if small { 64. } else { 120. };
     let d = &s.home_data;
     let now = Now::local();
