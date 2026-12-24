@@ -137,6 +137,8 @@ pub enum Message {
     Toggle(String),
     Pick(String, usize),
     Step(String, u8, i32),
+    /// "hear it" beside a sound.
+    Hear(String),
     Press(String, usize),
     Input(String, String),
     Commit(String),
@@ -1179,6 +1181,15 @@ impl Settings {
                 }
                 tail
             }
+            // a spin over its own list of values
+            Op::Cfg(_) if s.num.is_none() && !s.values.is_empty() => {
+                let at = s.fallback.as_u64().unwrap_or(0) as f64;
+                let next = (at + d).clamp(from, to) as usize;
+                match s.values.get(next).cloned() {
+                    Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
+                    None => tail,
+                }
+            }
             Op::CalTarget => {
                 let at = s.fallback.as_u64().unwrap_or(0) as f64;
                 let next = (at + d).clamp(from, to) as usize;
@@ -1664,6 +1675,7 @@ impl Settings {
                     s.ctl,
                     Control::Segments { .. }
                         | Control::Spin { .. }
+                        | Control::Sound { .. }
                         | Control::Pair { .. }
                         | Control::Buttons { .. }
                         | Control::Apps(_)
@@ -1693,8 +1705,17 @@ impl Settings {
                 }
                 Task::none()
             }
-            (Control::Spin { .. }, Key::Named(Named::ArrowLeft)) => self.step(&id, 0, -1, ctx),
-            (Control::Spin { .. }, Key::Named(Named::ArrowRight)) => self.step(&id, 0, 1, ctx),
+            (Control::Spin { .. } | Control::Sound { .. }, Key::Named(Named::ArrowLeft)) => {
+                self.step(&id, 0, -1, ctx)
+            }
+            (Control::Spin { .. } | Control::Sound { .. }, Key::Named(Named::ArrowRight)) => {
+                self.step(&id, 0, 1, ctx)
+            }
+            // Enter plays it, as "hear it" does
+            (Control::Sound { name }, _) if space_or_enter => {
+                crate::services::schedule::sound::play(name, &ctx.config);
+                Task::none()
+            }
             (Control::Pair { .. }, Key::Named(Named::ArrowLeft)) => {
                 if self.sub == 0 {
                     self.step(&id, 0, -1, ctx)
@@ -2106,6 +2127,10 @@ impl Settings {
             Message::Pick(id, i) => {
                 self.zone = Zone::Page;
                 self.pick(&id, i, ctx)
+            }
+            Message::Hear(name) => {
+                crate::services::schedule::sound::play(&name, &ctx.config);
+                Task::none()
             }
             Message::Step(id, sub, dir) => {
                 self.zone = Zone::Page;

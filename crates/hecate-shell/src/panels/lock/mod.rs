@@ -10,6 +10,9 @@
 //! - **Keys**: the view's [`view::KeyTrap`] takes every key on a lock surface and marks it
 //!   captured, so the field needs no focus (no `Pixelate` focus race, R2 #3) and panels that
 //!   listen to every window's keys see them as taken.
+//! - **Without a keyboard**: a finger on the password opens the two-stick keyboard, and a pad
+//!   walks the screen and types on it ([`entry`]). The pad comes on a stream of its own
+//!   ([`gamepad::lock_events`]); nothing else hears it under the lock.
 //! - **Senses**: who uses the microphone or the camera stays marked in the corner. A click or
 //!   Alt+M mutes every microphone in use; letting one hear again waits for the unlock.
 //! - **Sleep**: locks before the machine sleeps and on logind's `Lock` ([`sleep`]).
@@ -18,13 +21,17 @@
 //!
 //! IPC: `lock activate`, `lock focus`; shortcuts `lock`, `lockFocus`.
 
+mod arrange;
 pub mod auth;
+pub mod clear;
+pub mod entry;
 pub mod greeter;
 pub mod idle;
 pub mod pam;
 pub mod secret;
 pub mod sleep;
 pub mod view;
+pub mod words;
 
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -43,10 +50,15 @@ use crate::ipc::Checked;
 use crate::panels::bar::fmt::{Now, qt_format};
 use crate::panels::bar::senses;
 use crate::panels::common;
+use crate::services::gamepad;
 use crate::services::privacy::{self, Privacy};
+use crate::services::{Handle, schedule};
 use crate::services::{mpris, notifications, upower};
 use auth::{Auth, Backend, Effect, Outcome, Target};
-use view::KeyPress;
+use clear::{ClearTimer, RanOut};
+use entry::{Do, Entry, Reach, Way};
+use haiiro_iced::pad::keyboard;
+use view::{KeyPress, Portrait};
 
 /// Seconds after the last keystroke before the field clears (`passwordClearTimer`).
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10);
@@ -92,6 +104,42 @@ pub enum Message {
     PickUser(String),
     /// A session chip was clicked (the greeter's).
     PickSession(String),
+    /// A finger landed on the screen (true) or left it; what it landed on comes after.
+    Touch(bool),
+    /// The password line was pressed: a finger opens the keyboard, a click does nothing.
+    Field,
+    /// A key of the keyboard on the screen. What it types is never logged.
+    Tap(keyboard::Tap),
+    Pad(gamepad::PadEvent),
+    /// The user's picture, read anew.
+    Portrait(Option<Portrait>),
+    /// The accessibility button, and a line of its list (the greeter's).
+    OpenAccess,
+    Access(usize),
+    /// The scheduler's state: an alarm may be ringing.
+    Schedule(Arc<schedule::State>),
+    /// The ringing window's button.
+    SnoozeAlarm,
+}
+
+impl Message {
+    /// Sent by something on the screen that was clicked or touched.
+    fn is_press(&self) -> bool {
+        matches!(
+            self,
+            Message::Arm(_)
+                | Message::Suspend
+                | Message::Media(_)
+                | Message::MuteMicrophones
+                | Message::PickUser(_)
+                | Message::PickSession(_)
+                | Message::Field
+                | Message::Tap(_)
+                | Message::OpenAccess
+                | Message::Access(_)
+                | Message::SnoozeAlarm
+        )
+    }
 }
 
 /// The fingerprint conversation.
@@ -115,8 +163,12 @@ pub struct Lock {
     finger_backend: Option<Arc<dyn Backend>>,
     finger: Finger,
     ctrl: bool,
+    entry: Entry,
+    /// A finger is on the screen.
+    touching: bool,
+    portrait: Option<Portrait>,
     down: Held,
-    clear_generation: u64,
+    clear: ClearTimer,
     now: Now,
     /// When the lock came up, in minutes since the epoch.
     locked_at: i64,
@@ -125,6 +177,9 @@ pub struct Lock {
     notes: Option<Arc<notifications::State>>,
     senses: Arc<privacy::State>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
+    schedule: Arc<schedule::State>,
+    /// Where an answer to a ringing alarm goes.
+    alarm_commands: Arc<dyn Fn(schedule::Command) + Send + Sync>,
     pub user: String,
     pub host: String,
     /// Where "the session is locked" is kept across a crash.
@@ -155,8 +210,11 @@ impl Lock {
             finger_backend,
             finger: Finger::default(),
             ctrl: false,
+            entry: Entry::default(),
+            touching: false,
+            portrait: None,
             down: Held::until_released(),
-            clear_generation: 0,
+            clear: ClearTimer::default(),
             now: Now::local(),
             locked_at: 0,
             media: None,
@@ -164,6 +222,8 @@ impl Lock {
             notes: None,
             senses: Default::default(),
             layouts: None,
+            schedule: Arc::default(),
+            alarm_commands: Arc::new(|c| Handle::<schedule::Schedule>::get().send(c)),
             user: account().unwrap_or_else(uid),
             host: hostname(),
             flag: flag_path(),
@@ -201,7 +261,10 @@ impl Lock {
         if let Err(e) = std::fs::write(&self.flag, b"") {
             tracing::warn!("lock: {}: {e}", self.flag.display());
         }
-        Task::none()
+        self.entry = Entry::default();
+        self.touching = false;
+        // The one from last time shows until this is read.
+        portrait(std::env::home_dir().unwrap_or_default()).map(Message::Portrait)
     }
 
     /// A lookup that fails (no free descriptor, a directory service that is down) keeps the name
@@ -221,9 +284,25 @@ impl Lock {
         }
     }
 
+    /// The one key a ringing alarm takes: Esc snoozes it, and what was typed stays. Every
+    /// other key is the password's.
+    fn alarm_key(&mut self, press: &KeyPress) -> bool {
+        press.key == Key::Named(Named::Escape) && self.snooze_alarm()
+    }
+
+    /// Snooze the alarm the lock shows, if one rings. Stopping it needs the password.
+    fn snooze_alarm(&self) -> bool {
+        let Some(ring) = self.schedule.loud().next() else {
+            return false;
+        };
+        (self.alarm_commands)(schedule::Command::Snooze(ring.id));
+        true
+    }
+
     fn key(&mut self, press: KeyPress, ctx: &Ctx) -> Task<Message> {
         self.ctrl = press.modifiers.control();
-        if !press.counts(&mut self.down) {
+        let counts = press.counts(&mut self.down);
+        if !counts || self.entry.echoes_key(&press.physical) || self.alarm_key(&press) {
             return Task::none();
         }
         let m = press.modifiers;
@@ -237,11 +316,11 @@ impl Lock {
             self.mute();
             return Task::none();
         }
+        if press.does_something() {
+            self.entry.typed();
+        }
         let effect = match press.key.as_ref() {
-            Key::Named(Named::Escape) => {
-                self.auth.clear();
-                Effect::None
-            }
+            Key::Named(Named::Escape) => self.back(),
             Key::Named(Named::Backspace) => {
                 self.auth.backspace();
                 Effect::None
@@ -258,8 +337,54 @@ impl Lock {
                 Effect::None
             }
         };
+        self.then(effect, ctx)
+    }
+
+    /// Esc: an empty field, or out of a question the authenticator asked.
+    fn back(&mut self) -> Effect {
+        if let auth::Phase::Asked { .. } = self.auth.phase {
+            return self.auth.cancel();
+        }
+        self.auth.clear();
+        Effect::None
+    }
+
+    fn then(&mut self, effect: Effect, ctx: &Ctx) -> Task<Message> {
         let timer = self.restart_clear_timer();
         Task::batch([timer, self.apply(effect, ctx)])
+    }
+
+    /// What a finger or a pad meant: the same as the key or the button it stands for.
+    fn act(&mut self, what: Do, ctx: &Ctx) -> Task<Message> {
+        let effect = match what {
+            Do::Type(t) => {
+                self.auth.type_text(&t);
+                Effect::None
+            }
+            Do::Backspace => {
+                self.auth.backspace();
+                Effect::None
+            }
+            Do::Submit => self.auth.submit(false),
+            // Esc's first answer is an alarm's.
+            Do::Back if self.snooze_alarm() => Effect::None,
+            Do::Back => self.back(),
+            Do::Power(0) => return suspend(),
+            Do::Power(1) => return self.power(Target::Reboot, ctx),
+            Do::Power(_) => return self.power(Target::Poweroff, ctx),
+            // One user, one session.
+            Do::User(_) | Do::Session(_) => Effect::None,
+        };
+        self.then(effect, ctx)
+    }
+
+    fn power(&mut self, target: Target, ctx: &Ctx) -> Task<Message> {
+        if !ctx.config.lock.security.require_password_to_power {
+            // `requirePasswordToPower` off: the button does it at once, as in QML.
+            return self.unlocked(target, false, None, ctx);
+        }
+        self.auth.arm(target);
+        self.restart_clear_timer()
     }
 
     /// The microphones a program hears now, to mute. Nothing here lets one hear again.
@@ -275,8 +400,7 @@ impl Lock {
     }
 
     fn restart_clear_timer(&mut self) -> Task<Message> {
-        self.clear_generation += 1;
-        let generation = self.clear_generation;
+        let generation = self.clear.restart();
         Task::perform(common::sleep(CLEAR_AFTER), move |_| Message::Expire(generation))
     }
 
@@ -410,12 +534,8 @@ impl Lock {
 
     /// Everything the view shows, as strings, for [`view::view`] and the stamp.
     pub fn shown(&self, ctx: &Ctx) -> view::Shown {
-        let (prompt, secret) = self.auth.prompt();
-        let typed = if secret {
-            "*".repeat(self.auth.typed.chars())
-        } else {
-            self.auth.typed.as_str().to_owned()
-        };
+        let words = words::of(&self.auth);
+        let ringing = self.schedule.loud().next().is_some();
         let cfg = &ctx.config;
         let media = self
             .media
@@ -454,11 +574,16 @@ impl Lock {
             .unwrap_or_default();
         let hint = if self.auth.busy() {
             "checking…".to_owned()
+        } else if words.asks {
+            "enter: next · esc: back".to_owned()
+        } else if self.entry.way == Way::Touch && self.auth.target == Target::Unlock && !ringing {
+            "tap the password to type".to_owned()
         } else {
             match self.auth.target {
                 Target::Poweroff => "enter to shut down".into(),
                 Target::Reboot => "enter to reboot".into(),
                 Target::Unlock if self.ctrl => "enter to unlock and keep the screen awake".into(),
+                Target::Unlock if ringing => "unlock to stop the alarm".into(),
                 Target::Unlock
                     if self.finger.enrolled
                         && self.finger_backend.is_some()
@@ -470,10 +595,24 @@ impl Lock {
             }
         };
         let minutes = self.locked_minutes();
+        let alarm = self.schedule.loud().next().map(|r| view::Alarm {
+            time: r.time(),
+            label: r.label.clone(),
+            snooze_minutes: cfg.schedule.alarm_snooze.clamp(1, 120),
+        });
         view::Shown {
             time: qt_format(&self.now, &cfg.time.format),
             date: qt_format(&self.now, "dddd, d MMMM").to_lowercase(),
-            status: "The screen is locked. It waits for you.".into(),
+            status: if words.status.is_empty() {
+                "The screen is locked. It waits for you.".into()
+            } else {
+                words.status
+            },
+            who: Some(&cfg.profile.display_name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&self.user)
+                .clone(),
+            portrait: self.portrait.clone(),
             user: self.user.clone(),
             host: self.host.clone(),
             locked: if minutes < 1 {
@@ -483,15 +622,21 @@ impl Lock {
             } else {
                 format!("locked {minutes} minutes ago")
             },
-            prompt,
-            typed,
-            secret,
-            busy: self.auth.busy(),
+            prompt: words.prompt,
+            typed: words.typed,
+            // With the keyboard on the screen the keys say what they type.
+            caps_lock: ctx.compositor.caps_lock && words.secret && self.entry.way == Way::Keys,
+            secret: words.secret,
+            before: words.before,
+            after: words.after,
+            asks: words.asks,
+            busy: words.busy,
             hint,
-            info: self.auth.info.clone(),
-            failed: self.auth.failed,
-            // The lock always says "That's not it."; the greeter shows greetd's words.
-            failure: None,
+            info: words.info,
+            failed: words.failed,
+            // A failed attempt is always "That's not it."; the greeter shows greetd's words.
+            failure: words.failure.filter(|_| words.asks),
+            advice: words.advice,
             target: self.auth.target,
             require_password_to_power: cfg.lock.security.require_password_to_power,
             media,
@@ -515,11 +660,44 @@ impl Lock {
             reduced_motion: common::reduced_motion(ctx),
             users: Vec::new(),
             sessions: Vec::new(),
+            alarm,
             leaving: false,
             unveiled: false,
             distro_mark: false,
+            stranger: false,
+            access: None,
         }
     }
+}
+
+/// The picture in `home`, read and dithered off the UI thread.
+fn portrait(home: PathBuf) -> Task<Option<Portrait>> {
+    Task::perform(
+        async move {
+            crate::services::hub::runtime()
+                .spawn_blocking(move || Portrait::load(&home))
+                .await
+                .ok()
+                .flatten()
+        },
+        |p| p,
+    )
+}
+
+fn suspend() -> Task<Message> {
+    crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
+    Task::none()
+}
+
+/// The pad's kind, for the glyphs on the keyboard.
+fn pad_kind(pad: gamepad::PadId) -> haiiro_iced::pad::Kind {
+    use crate::services::Handle;
+    if !Handle::<gamepad::Gamepad>::is_running() {
+        return haiiro_iced::pad::Kind::default();
+    }
+    let state = Handle::<gamepad::Gamepad>::get().state();
+    let kind = state.pads.iter().find(|p| p.id == pad).map(|p| p.kind);
+    kind.map_or(haiiro_iced::pad::Kind::default(), crate::panels::pad::kit_kind)
 }
 
 /// `$XDG_RUNTIME_DIR/hecate-shell/locked`: there while the session is locked.
@@ -676,16 +854,20 @@ impl Panel for Lock {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        view::view(self.shown(ctx))
+        view::view(self.shown(ctx), &self.entry)
     }
 
     fn stamp(&self, _: &SurfaceKey, ctx: &Ctx) -> Option<u64> {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.shown(ctx).hash(&mut h);
+        self.entry.drawn().hash(&mut h);
         Some(h.finish())
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        if message.is_press() && !self.touching && self.entry.echoes() {
+            return Task::none();
+        }
         match message {
             Message::Key(press) => {
                 if !self.want {
@@ -704,7 +886,11 @@ impl Panel for Lock {
                 if self.auth.phase == auth::Phase::Idle {
                     self.answers = None;
                 }
-                if self.auth.failures > failed_before {
+                let failed = self.auth.failures > failed_before;
+                if failed || matches!(self.auth.phase, auth::Phase::Asked { .. }) {
+                    self.entry.again();
+                }
+                if failed {
                     tracing::info!("lock: authentication failed ({} so far)", self.auth.failures);
                     // `tryFingerUnlock` after a failed password.
                     self.finger.failures = 0;
@@ -724,28 +910,23 @@ impl Panel for Lock {
                 self.finger.enrolled = on;
                 self.start_finger()
             }
-            Message::Expire(generation) => {
-                if generation == self.clear_generation {
-                    self.auth.expire();
+            Message::Expire(generation) => match self.clear.ran_out(generation) {
+                RanOut::Before => Task::none(),
+                RanOut::Look => {
+                    let look = common::sleep(clear::LOOK);
+                    Task::perform(look, move |_| Message::Expire(generation))
                 }
-                Task::none()
-            }
+                RanOut::Now => {
+                    self.auth.expire();
+                    Task::none()
+                }
+            },
             Message::Tick => {
                 self.now = Now::local();
                 Task::none()
             }
-            Message::Arm(target) => {
-                if !ctx.config.lock.security.require_password_to_power {
-                    // `requirePasswordToPower` off: the button does it at once, as in QML.
-                    return self.unlocked(target, false, None, ctx);
-                }
-                self.auth.arm(target);
-                self.restart_clear_timer()
-            }
-            Message::Suspend => {
-                crate::panels::launcher::apps::sh("systemctl suspend || loginctl suspend");
-                Task::none()
-            }
+            Message::Arm(target) => self.power(target, ctx),
+            Message::Suspend => suspend(),
             Message::Media(cmd) => {
                 crate::services::Handle::<mpris::Mpris>::get().send(cmd);
                 Task::none()
@@ -796,14 +977,59 @@ impl Panel for Lock {
             }
             Message::KeyboardMoved => {
                 self.down.clear();
+                self.entry.keys_left();
                 Task::none()
             }
             Message::KeyUp(key) => {
                 self.down.release(&key);
+                self.entry.key_up(&key);
                 Task::none()
             }
-            // The greeter's chips; the lock has none.
-            Message::PickUser(_) | Message::PickSession(_) => Task::none(),
+            // The greeter's; the lock has none.
+            Message::PickUser(_) | Message::PickSession(_) | Message::OpenAccess | Message::Access(_) => {
+                Task::none()
+            }
+            Message::Touch(on) => {
+                self.touching = on;
+                Task::none()
+            }
+            Message::Field => {
+                if self.touching && self.want {
+                    self.entry.touched();
+                }
+                Task::none()
+            }
+            Message::Tap(tap) => match self.entry.tap(tap) {
+                Some(what) if self.want => self.act(what, ctx),
+                _ => Task::none(),
+            },
+            Message::Pad(ev) => {
+                if !self.want {
+                    return Task::none();
+                }
+                self.entry.set_kind(pad_kind(ev.pad));
+                let input = crate::panels::pad::kit_input(ev.input);
+                self.entry.hears(input, ev.at);
+                let meant = self.entry.pad(input, ev.at, Reach::default());
+                Task::batch(
+                    meant
+                        .into_iter()
+                        .map(|what| self.act(what, ctx))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            Message::Portrait(p) => {
+                self.portrait = p;
+                Task::none()
+            }
+            Message::Schedule(s) => {
+                self.schedule = s;
+                Task::none()
+            }
+            Message::SnoozeAlarm => {
+                self.snooze_alarm();
+                Task::none()
+            }
         }
     }
 
@@ -899,6 +1125,13 @@ impl Panel for Lock {
             }
             if ctx.config.lock.notifications != "none" {
                 subs.push(crate::services::watch::<notifications::Notifications>(ctx).map(Message::Notes));
+            }
+            if ctx.config.gamepad.enable {
+                subs.push(gamepad::lock_events().map(Message::Pad));
+            }
+            // Whoever holds the scheduler runs it; the lock never starts it.
+            if Handle::<schedule::Schedule>::is_running() {
+                subs.push(crate::services::watch::<schedule::Schedule>(ctx).map(Message::Schedule));
             }
         }
         Subscription::batch(subs)

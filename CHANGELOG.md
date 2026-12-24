@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Login screen: a name that isn't on the list can be typed ("other…"), an expired password can be
+  changed, the screens turn off after a while, an accessibility list sits in the corner, and the
+  users have their pictures. Settings › login screen has the list of users and the time for the
+  screens.
+- Login and lock screen: a caps lock warning, the on-screen keyboard for a touchscreen or a pad,
+  and your picture and name. On small screens and with larger text the clock makes room for the
+  password.
+- IPC event `CapsLockChanged`.
 - Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
   each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
   location and the rest), with forget, which takes it out of the portal's permission store so the
