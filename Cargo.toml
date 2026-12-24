@@ -7,7 +7,7 @@ version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Kex1016/hecate"
-rust-version = "1.89"
+rust-version = "1.96"
 
 [workspace.dependencies]
 anyhow = "1"
