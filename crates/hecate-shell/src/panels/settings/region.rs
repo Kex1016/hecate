@@ -622,14 +622,13 @@ impl Slot for State {
 
     fn view<'a>(&'a self, s: &'a Settings, _: &'a Ctx) -> Element<'a, Msg> {
         let on = s.zone == super::Zone::Page;
-        scroll(
-            row![
-                self.system_column(s, on).width(Length::FillPortion(1)),
-                self.look_column(s, on).width(Length::FillPortion(1)),
-            ]
-            .spacing(40.)
-            .width(Length::Fill),
-        )
+        scroll(crate::panels::common::sides(
+            vec![
+                (self.system_column(s, on).width(Length::FillPortion(1)).into(), 1),
+                (self.look_column(s, on).width(Length::FillPortion(1)).into(), 1),
+            ],
+            40.,
+        ))
         .id(PAGE_SCROLL)
         .height(Length::Fill)
         .into()
