@@ -66,7 +66,8 @@ pub fn serve(socket: OwnedFd) -> io::Result<()> {
             (Request::Fill { page, field, fill }, Some(pdf)) => {
                 pdf.fill(page, field, &fill).map(|()| Response::Filled)
             }
-            (Request::Save { marks, anew }, Some(pdf)) => pdf.save(&marks, anew).map(|saved| {
+            (Request::Mark(marks), Some(pdf)) => pdf.mark(&marks).map(|()| Response::Marked),
+            (Request::Save { anew }, Some(pdf)) => pdf.save(anew).map(|saved| {
                 copy = saved;
                 let (same, more) = copy.lengths();
                 Response::Saved { same, more }

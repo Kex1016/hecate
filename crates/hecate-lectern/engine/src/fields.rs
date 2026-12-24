@@ -13,6 +13,8 @@ pub const MAX_FIELD_TEXT: usize = 32_768;
 pub const MAX_MARKS: usize = 10_000;
 pub const MAX_MARK_RECTS: usize = 2000;
 pub const MAX_NOTE: usize = 32_768;
+/// All highlights of a copy together, in bytes: a few thick novels of notes.
+pub const MAX_ALL_MARKS: usize = 16 << 20;
 
 /// A field of a form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,6 +229,11 @@ pub struct Highlight {
 }
 
 impl Highlight {
+    /// About what it takes in a message, and in a copy.
+    pub(crate) fn weight(&self) -> usize {
+        64 + self.note.len() + self.rects.len() * size_of::<Rect>()
+    }
+
     pub(crate) fn sane(mut self) -> Option<Highlight> {
         self.rects.truncate(MAX_MARK_RECTS);
         let inside = |r: &Rect| !r.is_empty() && r.left.abs() <= MAX_SIDE && r.top.abs() <= MAX_SIDE;

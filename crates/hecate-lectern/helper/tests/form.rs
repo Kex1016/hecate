@@ -346,6 +346,125 @@ fn a_copy_that_is_filled_in_has_no_other_form() {
     assert_eq!(text(named(&there, "name")), words);
 }
 
+/// A name that has the word for a stream in it is no stream.
+#[test]
+fn a_font_called_bitstream_hides_no_other_form() {
+    for (what, more) in [
+        ("a font", "/DR << /Font << /BitstreamVeraSans 3 0 R >> >>"),
+        ("a key", "/Substream 1 /upstream (a) /stream /x"),
+        ("a text", "/Zz (\nstream\n)"),
+    ] {
+        for apart in [false, true] {
+            let mut pdf = widgets(&["/FT /Tx /T (name) /F 4 /Rect [20 200 120 220]"]);
+            let xml = pdf.next();
+            pdf.stream("", "<template/>");
+            let form = pdf.catalog.trim_start_matches("/AcroForm ").to_owned();
+            let form = form.replacen("<<", &format!("<< {more} /XFA {xml} 0 R"), 1);
+            pdf.catalog = format!("/AcroForm {form}");
+            if apart {
+                pdf.catalog = format!("/AcroForm {} 0 R", pdf.next());
+                pdf.add(form);
+            }
+            let doc = pdf.open();
+            assert_eq!(doc.info().form, Form::Xfa, "{what}");
+            doc.fill(0, 0, Fill::Text("Ada".into())).wait().unwrap();
+            let copy = open(&save(&doc, vec![]).unwrap(), options()).unwrap();
+            assert_eq!(copy.info().form, Form::Fields, "{what}, {apart}");
+        }
+    }
+}
+
+/// A page with these fields.
+fn widgets(fields: &[&str]) -> Pdf {
+    let mut pdf = Pdf::new();
+    let first = pdf.next() + 2;
+    let all: String = (0..fields.len())
+        .map(|i| format!("{} 0 R ", first + i))
+        .collect();
+    pdf.text_page(&format!("/Annots [{all}]"), &["A form"]);
+    for field in fields {
+        pdf.add(format!(
+            "<< /Type /Annot /Subtype /Widget /DA (/F1 10 Tf 0 g) {field} >>"
+        ));
+    }
+    pdf.catalog = format!("/AcroForm << /Fields [{all}] /DR {} >>", common::FONT);
+    pdf
+}
+
+#[test]
+fn only_fields_that_can_be_seen_are_there_to_fill_in() {
+    let doc = widgets(&[
+        "/FT /Tx /T (seen) /F 4 /Rect [20 200 120 220]",
+        "/FT /Tx /T (hidden) /F 2 /Rect [20 200 120 220]",
+        "/FT /Tx /T (not to view) /F 36 /Rect [20 170 120 190]",
+        "/FT /Tx /T (invisible) /F 1 /Rect [20 140 120 160]",
+        "/FT /Tx /T (off the page) /F 4 /Rect [2000 140 2120 160]",
+        "/FT /Tx /T (just off it) /F 4 /Rect [-100 140 0 160]",
+        "/FT /Tx /T (without a size) /F 4 /Rect [20 100 20 100]",
+        "/FT /Tx /T (without a height) /F 4 /Rect [20 100 120 100]",
+        "/FT /Tx /T (at the edge) /F 4 /Rect [-50 100 50 120]",
+    ])
+    .open();
+    let fields = doc.fields(0, Priority::Now).wait().unwrap();
+    let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["seen", "at the edge"]);
+    for id in 1..8 {
+        let filled = doc.fill(0, id, Fill::Text("typed".into())).wait();
+        assert_eq!(filled.unwrap_err(), Error::NotAField, "{id}");
+    }
+    assert!(!doc.is_filled());
+    doc.fill(0, 0, Fill::Text("typed".into())).wait().unwrap();
+}
+
+/// Leaving one field can hide another, without a script. What was filled in there stays.
+#[test]
+fn a_field_that_was_filled_in_and_then_hidden_is_saved() {
+    let doc = widgets(&[
+        "/FT /Tx /T (street) /F 4 /Rect [20 200 120 220]",
+        "/FT /Tx /T (town) /F 4 /Rect [20 170 120 190] /AA << /Bl << /S /Hide /T (street) >> >>",
+    ])
+    .open();
+    doc.fill(0, 0, Fill::Text("Mill Lane".into())).wait().unwrap();
+    let now = doc.fill(0, 1, Fill::Text("Selby".into())).wait().unwrap();
+    assert_eq!(now.len(), 1, "{now:?}");
+    let bytes = save(&doc, vec![]).unwrap();
+    assert!(bytes.windows(9).any(|w| w == b"Mill Lane"));
+}
+
+/// Another program writes the file over in place, and the field that was filled in isn't there any
+/// more, or doesn't take it, or is another one.
+#[test]
+fn a_copy_without_what_was_filled_in_is_an_error() {
+    let field = "/FT /Tx /T (name) /F 4 /Rect [20 200 120 220]";
+    let other = field.replace("(name)", "(town)");
+    let fixed = format!("{field} /Ff 1");
+    for (what, now) in [
+        ("read only", &[fixed.as_str()][..]),
+        ("another", &[&other]),
+        ("none", &[]),
+    ] {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), widgets(&[field]).bytes()).unwrap();
+        let doc = Document::open(Source::Path(file.path().into()), options())
+            .wait()
+            .unwrap();
+        doc.fill(0, 0, Fill::Text("Ada".into())).wait().unwrap();
+        std::fs::write(file.path(), widgets(now).bytes()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                save(&doc, vec![]).unwrap_err(),
+                Error::NotInCopy("name".into()),
+                "{what}"
+            );
+            assert!(doc.is_filled(), "{what}");
+        }
+        // when the field is there again, so is what was filled in
+        std::fs::write(file.path(), widgets(&[field]).bytes()).unwrap();
+        let copy = open(&save(&doc, vec![]).unwrap(), options()).unwrap();
+        assert_eq!(text(&copy.fields(0, Priority::Now).wait().unwrap()[0]), "Ada");
+    }
+}
+
 fn mark(page: u32, rects: Vec<Rect>, note: &str) -> Highlight {
     Highlight {
         page,
@@ -473,4 +592,29 @@ fn a_copy_that_cant_be_written_says_so() {
     ));
     let too_many = vec![mark(0, vec![], ""); 10_001];
     assert_eq!(save(&doc, too_many).unwrap_err(), Error::TooLarge);
+}
+
+/// What is said to fit does.
+#[test]
+fn as_many_notes_as_are_allowed_are_saved() {
+    let mut pdf = Pdf::new();
+    for page in 0..50 {
+        pdf.text_page("", &[&format!("page {page}")]);
+    }
+    let doc = pdf.open();
+    let place = Rect::new(20.0, 20.0, 60.0, 30.0);
+    let many = |count: u32, lines: usize, letters: usize| -> Vec<Highlight> {
+        (0..count)
+            .map(|i| mark(i % 50, vec![place; lines], &"n".repeat(letters)))
+            .collect()
+    };
+    for (count, lines, letters) in [(10_000, 1, 300), (100, 2000, 10), (200, 1, 32_768)] {
+        let bytes = save(&doc, many(count, lines, letters))
+            .unwrap_or_else(|e| panic!("{count} of {lines} lines and {letters} letters: {e}"));
+        let there = bytes.windows(18).filter(|w| w == b"/Subtype/Highlight").count();
+        assert_eq!(there, count as usize);
+        assert_eq!(open(&bytes, options()).unwrap().page_count(), 50);
+    }
+    // together they are too much
+    assert_eq!(save(&doc, many(600, 1, 32_768)).unwrap_err(), Error::TooLarge);
 }

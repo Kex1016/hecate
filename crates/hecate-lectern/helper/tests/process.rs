@@ -160,11 +160,10 @@ fn lies() {
     assert_eq!(items.links[0].target, Target::Nowhere);
     let place = doc.locate(Dest::from_file(0, None, None, None)).wait().unwrap();
     assert_eq!((place.x, place.y), (None, Some(14_400.0)));
+    // the one that is nowhere is left out
     let fields = doc.fields(0, Priority::Now).wait().unwrap();
-    assert_eq!(
-        (fields[0].name.as_str(), fields[0].rect),
-        ("a b", Rect::default())
-    );
+    let there: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.rect)).collect();
+    assert_eq!(there, [("a b", Rect::new(1.0, 2.0, 3.0, 4.0))]);
     // never says that it filled it in: that is given up, and what comes after is still answered
     assert_eq!(doc.fill(0, 0, Fill::On(true)).wait().unwrap_err(), crashed);
     assert!(!doc.is_filled());
@@ -509,15 +508,18 @@ fn wild(request: &Request) -> Response {
             x: Some(f32::NAN),
             y: Some(1e30),
         },
-        Request::Fields { .. } => Response::Fields(vec![Field {
-            id: u32::MAX,
-            rect: nowhere,
-            name: "a\n\u{202e}b".into(),
-            label: None,
-            kind: FieldKind::Button,
-            read_only: false,
-            required: false,
-        }]),
+        Request::Fields { .. } => {
+            let field = |rect| Field {
+                id: u32::MAX,
+                rect,
+                name: "a\n\u{202e}b".into(),
+                label: None,
+                kind: FieldKind::Button,
+                read_only: false,
+                required: false,
+            };
+            Response::Fields(vec![field(nowhere), field(Rect::new(3.0, 2.0, 1.0, 4.0))])
+        }
         Request::Save { .. } => Response::Saved {
             same: u64::MAX,
             more: u64::MAX,

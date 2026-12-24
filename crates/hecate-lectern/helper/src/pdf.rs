@@ -71,6 +71,8 @@ pub struct Pdf<'a> {
     count: u32,
     /// Whether something was filled in.
     pub(crate) filled: bool,
+    /// The pages that highlights were added to.
+    pub(crate) marked: BTreeSet<u32>,
     pub(crate) pages: VecDeque<Page>,
     /// PDFium reads through these until the document is closed.
     _source: (Box<FPDF_FILEACCESS>, Box<File>, Box<FPDF_FORMFILLINFO>),
@@ -105,6 +107,15 @@ impl View {
     pub fn rect(&self, left: f32, top: f32, right: f32, bottom: f32) -> Rect {
         let (a, b) = (self.point(left, top), self.point(right, bottom));
         Rect::new(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+    }
+
+    /// Whether a part of the page can be seen: it isn't next to the page, and not without a size.
+    pub fn shows(&self, rect: &Rect) -> bool {
+        let a = &self.area;
+        let page = self.rect(a.left, a.top, a.right, a.bottom);
+        let across = rect.right.min(page.right) - rect.left.max(page.left);
+        let down = rect.bottom.min(page.bottom) - rect.top.max(page.top);
+        across >= 1.0 && down >= 1.0
     }
 
     /// The way back from [`View::rect`].
@@ -212,6 +223,7 @@ impl<'a> Pdf<'a> {
             form,
             count,
             filled: false,
+            marked: BTreeSet::new(),
             pages: VecDeque::new(),
             _source: (access, file, forms),
             _library: PhantomData,

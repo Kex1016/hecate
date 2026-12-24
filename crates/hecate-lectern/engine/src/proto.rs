@@ -116,10 +116,12 @@ pub enum Request {
         field: u32,
         fill: Fill,
     },
-    /// Writes the document as it is now, with these highlights in it, and keeps the result: the
-    /// file with what is new after it, or all of it `anew`.
+    /// Adds highlights, for the copy that is written next. A copy can have more of them than fit
+    /// in one message.
+    Mark(Vec<Highlight>),
+    /// Writes the document as it is now and keeps the result: the file with what is new after it,
+    /// or all of it `anew`.
     Save {
-        marks: Vec<Highlight>,
         anew: bool,
     },
     /// Copies a part of what [`Request::Save`] kept into the shared memory that comes along.
@@ -147,6 +149,7 @@ pub enum Response {
     Rendered,
     Fields(#[serde(deserialize_with = "at_most::<_, _, MAX_FIELDS>")] Vec<Field>),
     Filled,
+    Marked,
     /// The copy is the first `same` bytes of the file, and `more` others after them.
     Saved {
         same: u64,

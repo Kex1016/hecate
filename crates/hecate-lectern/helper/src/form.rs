@@ -6,7 +6,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 
 use hecate_lectern_engine::proto::{Fault, MAX_ADDED, MAX_ALL_OPTIONS, MAX_FIELDS, MAX_OPTIONS};
-use hecate_lectern_engine::{Choices, Field, FieldKind, Fill, Highlight, MAX_FIELD_TEXT};
+use hecate_lectern_engine::{Choices, Field, FieldKind, Fill, Highlight, MAX_FIELD_TEXT, Rect};
 
 use crate::ffi::*;
 use crate::pdf::{Canvas, Page, Pdf, utf16};
@@ -22,6 +22,17 @@ impl Annotation {
         // SAFETY: the page is open; PDFium checks the index.
         let annotation = unsafe { FPDFPage_GetAnnot(page.page, index) };
         (!annotation.is_null()).then_some(Annotation(annotation))
+    }
+
+    /// Where it is, if it can be seen there. A file can have fields that only its scripts show, and
+    /// nothing may be typed into a place that doesn't show it.
+    fn seen(&self, page: &Page) -> Option<Rect> {
+        const UNSEEN: u32 = FPDF_ANNOT_FLAG_INVISIBLE | FPDF_ANNOT_FLAG_HIDDEN | FPDF_ANNOT_FLAG_NOVIEW;
+        let mut r = FS_RECTF::default();
+        // SAFETY: the annotation is open.
+        let (flags, placed) = unsafe { (FPDFAnnot_GetFlags(self.0), FPDFAnnot_GetRect(self.0, &mut r)) };
+        let rect = page.view.rect(r.left, r.top, r.right, r.bottom);
+        (flags as u32 & UNSEEN == 0 && placed != 0 && page.view.shows(&rect)).then_some(rect)
     }
 }
 
@@ -113,6 +124,7 @@ impl Writer<'_> {
 /// Renames the key of the form in XML, which has no other name of that length: what it stood for
 /// is then no part of the form. False when it isn't in there.
 fn without_xfa(pdf: &mut [u8]) -> bool {
+    let regular = |b: &&u8| !b.is_ascii_whitespace() && **b != 0 && !b"()<>[]{}/%".contains(b);
     let mut found = false;
     let mut at = 0;
     while at < pdf.len() {
@@ -120,15 +132,24 @@ fn without_xfa(pdf: &mut [u8]) -> bool {
         at += match left[0] {
             b'%' => left.iter().take_while(|b| !matches!(b, b'\r' | b'\n')).count(),
             b'(' => text_length(left),
-            b's' if left.starts_with(b"stream") => {
-                let end = left.windows(9).position(|w| w == b"endstream");
-                end.map_or(left.len(), |end| end + 9)
+            b'/' => {
+                let length = 1 + left[1..].iter().take_while(regular).count();
+                if &left[..length] == b"/XFA" {
+                    pdf[at + 1..at + 4].copy_from_slice(b"xfa");
+                    found = true;
+                }
+                length
             }
-            b'e' if left.starts_with(b"endstream") => 9,
-            b'/' if left.starts_with(b"/XFA") && !left.get(4).is_some_and(u8::is_ascii_alphabetic) => {
-                pdf[at + 1..at + 4].copy_from_slice(b"xfa");
-                found = true;
-                4
+            // a word is read whole, so that one with "stream" in it isn't taken for a stream
+            ref b if regular(&b) => {
+                let length = left.iter().take_while(regular).count();
+                let data = &left[length..];
+                if &left[..length] == b"stream" && matches!(data.first(), Some(b'\r' | b'\n')) {
+                    let end = data.windows(9).position(|w| w == b"endstream");
+                    end.map_or(left.len(), |end| length + end + 9)
+                } else {
+                    length
+                }
             }
             _ => 1,
         };
@@ -178,11 +199,12 @@ impl Pdf<'_> {
             let Some(annotation) = Annotation::on(page, id) else {
                 continue;
             };
+            let Some(rect) = annotation.seen(page) else {
+                continue;
+            };
             if let Some(kind) = kind(form, &annotation, &mut options_left) {
-                let mut r = FS_RECTF::default();
                 // SAFETY: the annotation and the form are open.
                 let (flags, name, label) = unsafe {
-                    FPDFAnnot_GetRect(annotation.0, &mut r);
                     (
                         FPDFAnnot_GetFormFieldFlags(form, annotation.0) as u32,
                         utf16(|b, size| FPDFAnnot_GetFormFieldName(form, annotation.0, b.cast(), size)),
@@ -193,7 +215,7 @@ impl Pdf<'_> {
                 };
                 out.push(Field {
                     id: id as u32,
-                    rect: page.view.rect(r.left, r.top, r.right, r.bottom),
+                    rect,
                     name: name.unwrap_or_default(),
                     label,
                     kind,
@@ -215,6 +237,7 @@ impl Pdf<'_> {
         }
         let id = c_int::try_from(field).map_err(|_| Fault::NotAField)?;
         let annotation = Annotation::on(page, id).ok_or(Fault::NotAField)?;
+        annotation.seen(page).ok_or(Fault::NotAField)?;
         let kind = kind(form, &annotation, &mut { MAX_ALL_OPTIONS }).ok_or(Fault::NotAField)?;
         // SAFETY: the form, the page and the annotation are open, texts end in a zero, and the
         // focus is given back before the annotation is closed.
@@ -271,35 +294,40 @@ impl Pdf<'_> {
         Ok(())
     }
 
-    /// Writes the document into memory, with `marks` in it: what is new after what the file has
-    /// already, or all of it anew.
-    pub fn save(&mut self, marks: &[Highlight], anew: bool) -> Result<Copy, Fault> {
+    pub fn mark(&mut self, marks: &[Highlight]) -> Result<(), Fault> {
+        for mark in marks {
+            highlight(self.page(mark.page)?, mark)?;
+            self.marked.insert(mark.page);
+        }
+        Ok(())
+    }
+
+    /// Writes the document into memory: what is new after what the file has already, or all of it
+    /// anew.
+    pub fn save(&mut self, anew: bool) -> Result<Copy, Fault> {
         // SAFETY: the document is open.
         let twice = unsafe { FPDF_GetFormType(self.doc) } as u32;
         let twice = matches!(twice, FORMTYPE_XFA_FULL | FORMTYPE_XFA_FOREGROUND);
         if !(self.filled && twice) {
-            return self.write(marks, anew, false);
+            return self.write(anew, false);
         }
         // Such a file has its form two times, and the one in XML, which isn't filled in, is the one
         // that Adobe's programs show. Without it they show the one everyone else shows.
-        let mut copy = self.write(marks, anew, anew)?;
+        let mut copy = self.write(anew, anew)?;
         if !without_xfa(&mut copy.more) && !anew {
             // where the form is in the part that is taken from the file
-            copy = self.write(&[], true, true)?;
+            copy = self.write(true, true)?;
             without_xfa(&mut copy.more);
         }
         Ok(copy)
     }
 
     /// `whole` keeps all of the copy, the part that is as in the file too.
-    fn write(&mut self, marks: &[Highlight], anew: bool, whole: bool) -> Result<Copy, Fault> {
-        for mark in marks {
-            highlight(self.page(mark.page)?, mark)?;
-        }
+    fn write(&mut self, anew: bool, whole: bool) -> Result<Copy, Fault> {
         // PDFium draws highlights when a page is opened, and only drawn ones show everywhere
         self.pages.clear();
-        for mark in marks {
-            self.page(mark.page)?;
+        for page in std::mem::take(&mut self.marked) {
+            self.page(page)?;
         }
         let length = self.length();
         let compared = if whole { 0 } else { length };
