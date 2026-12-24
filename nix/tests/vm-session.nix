@@ -31,6 +31,8 @@ let
     Exec=${probe} ${name}
   '';
 
+  turnedOff = pkgs.writeText "noisy-probe.desktop" (entry "noisy" + "Hidden=true\n");
+
   homeManager = self.inputs.home-manager;
 in
 pkgs.testers.runNixOSTest {
@@ -46,6 +48,7 @@ pkgs.testers.runNixOSTest {
     };
 
     environment.etc."xdg/autostart/system-probe.desktop".text = entry "system";
+    environment.etc."xdg/autostart/noisy-probe.desktop".text = entry "noisy";
 
     home-manager.useGlobalPkgs = true;
     home-manager.users.alice = {
@@ -84,7 +87,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed(as_alice("systemctl --user set-environment WAYLAND_DISPLAY=wayland-test XDG_CURRENT_DESKTOP=hecate"))
     machine.succeed(as_alice("systemctl --user start hecate-session.target"))
 
-    for name in ["system", "user"]:
+    for name in ["system", "user", "noisy"]:
         machine.wait_until_succeeds(f"test -s /tmp/autostart-{name}", timeout=120)
         seen = machine.succeed(f"cat /tmp/autostart-{name}").strip()
         assert seen == "tray", f"the {name} autostart entry ran before the tray was there: {seen}"
@@ -92,8 +95,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed(as_alice("systemctl --user is-active hecate-shell.service"))
     machine.succeed(as_alice("systemctl --user stop graphical-session.target hecate-session.target"))
 
-    # A second login under the same user manager (lingering), with an entry added meanwhile.
+    # A second login under the same user manager (lingering), with an entry added meanwhile and one
+    # of the system's turned off, as Settings › startup apps does it.
     machine.succeed("rm /tmp/autostart-*")
+    machine.succeed("install -o alice -m 644 ${turnedOff} /home/alice/.config/autostart/noisy-probe.desktop")
     machine.succeed(as_alice("cp -L .config/autostart/user-probe.desktop .config/autostart/later.desktop"))
     machine.succeed(as_alice("sed -i s/user$/later/ .config/autostart/later.desktop"))
     machine.succeed(as_alice("systemctl --user daemon-reload"))
@@ -102,6 +107,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"test -s /tmp/autostart-{name}", timeout=120)
         seen = machine.succeed(f"cat /tmp/autostart-{name}").strip()
         assert seen == "tray", f"second login: the {name} entry ran before the tray was there: {seen}"
+    machine.succeed("sleep 5")
+    machine.fail("test -e /tmp/autostart-noisy")
 
     # A login after a compositor crash: nothing stopped the targets, the shell is gone. The
     # commands are the ones hecate runs as it starts.
