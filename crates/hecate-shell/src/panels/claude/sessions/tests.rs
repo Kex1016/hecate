@@ -130,3 +130,54 @@ fn a_held_answer_stays_with_its_toast_when_another_comes_in() {
         press_stays(|| after.toasts_view(&ctx), || before.toasts_view(&ctx), answers);
     }
 }
+
+/// The toolkit sends a held key's repeats as fresh presses, also after the wait for a new request.
+#[test]
+fn a_held_letter_answers_one_request_only() {
+    use haiiro_iced::iced::keyboard::key::Code;
+    let ctx = still();
+    let key = Physical::Code(Code::KeyA);
+    let down = || Message::Key(Key::Character("a".into()), Modifiers::empty(), false, key, false);
+    let asks = |id: &str| {
+        std::sync::Arc::new(Bridge {
+            available: true,
+            sessions: vec![Session {
+                id: "s1".into(),
+                state: "waiting".into(),
+                ..Default::default()
+            }],
+            requests: vec![Request {
+                id: id.into(),
+                ..request(1)
+            }],
+            ..Default::default()
+        })
+    };
+    fn allowed(p: &ClaudeSessions) -> Vec<&str> {
+        p.sent
+            .iter()
+            .map(|c| match c {
+                bridge::Command::Allow(id) => id.as_str(),
+                _ => "something else",
+            })
+            .collect()
+    }
+    let mut p = ClaudeSessions {
+        open: true,
+        ..Default::default()
+    };
+    let show = |p: &mut ClaudeSessions, id: &str| {
+        p.bridge = asks(id);
+        let _ = p.refresh_arm();
+        let _ = p.update(Message::Armed(p.arm_generation), &ctx);
+    };
+    show(&mut p, "one");
+    let _ = p.update(down(), &ctx);
+    assert_eq!(allowed(&p), ["one"]);
+    show(&mut p, "two");
+    let _ = p.update(down(), &ctx);
+    assert_eq!(allowed(&p), ["one"], "still the press that answered the first");
+    let _ = p.update(Message::KeyUp(key), &ctx);
+    let _ = p.update(down(), &ctx);
+    assert_eq!(allowed(&p), ["one", "two"]);
+}
