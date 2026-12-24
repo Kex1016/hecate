@@ -60,7 +60,7 @@ pub fn view<'a>(r: &'a Reliquary, surface: &SurfaceKey, ctx: &'a Ctx) -> Element
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref())
-        .map_or(1080., |g| g.height as f32);
+        .map_or(1080., |g| haiiro_iced::access::px(g.height as f32));
     let list_max = (height
         - TOP
         - 160.

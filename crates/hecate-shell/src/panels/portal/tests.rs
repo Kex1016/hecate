@@ -38,6 +38,7 @@ fn press(p: &mut Portal, key: Message, c: &Ctx) -> Task<Message> {
 fn ask(p: &mut Portal, id: &str, q: &Value, c: &Ctx) -> Task<Message> {
     let t = p.portal_ask(id, q, c);
     p.arm.backdate();
+    p.seen = true;
     t
 }
 
@@ -294,6 +295,7 @@ fn answers_wait_for_the_arm() {
         "a key or click at once answers nothing"
     );
     p.arm.backdate();
+    p.seen = true;
     let _ = p.update(y_down(true), &c);
     assert!(
         take(&mut p, "/k/1").is_empty(),
@@ -338,6 +340,7 @@ fn remote_desktop_gives_less_by_key_and_waits_for_the_arm() {
     assert_eq!(p.shown.as_ref().unwrap().title(), "remote: rustdesk asks");
     let _ = p.update(Message::KeyUp(ANY), &c);
     p.arm.backdate();
+    p.seen = true;
     // j to the pointer, space unticks it; s picks the other screen; r remembers
     let _ = press(&mut p, ch("j"), &c);
     let _ = press(&mut p, named(Named::Space, Modifiers::empty()), &c);
@@ -370,6 +373,7 @@ fn input_capture_allows_once_armed() {
     assert!(take(&mut p, "/ic/1").is_empty(), "too soon");
     let _ = p.update(Message::KeyUp(ANY), &c);
     p.arm.backdate();
+    p.seen = true;
     let _ = press(&mut p, ch("y"), &c);
     assert_eq!(take(&mut p, "/ic/1"), vec![json!({"response": 0})]);
     assert_eq!(p.shown.as_ref().unwrap().title(), "input: deskflow asks");
@@ -394,4 +398,44 @@ fn an_app_can_not_hide_behind_its_name() {
     let app = read("a.b", "Fire\u{202e}fox\n is safe");
     assert_eq!(app.name, "firefox is safe");
     assert!(read("a.b", &"x".repeat(900)).name.chars().count() <= 64);
+}
+
+/// What is under the screen's edge is not said yes to: the dialog scrolls instead.
+#[test]
+fn nothing_says_yes_before_the_end_was_shown() {
+    let c = ctx();
+    for (id, q) in [
+        (
+            "/s/1",
+            json!({"kind": "access", "app_name": "Fox", "title": "use the camera"}),
+        ),
+        ("/s/2", json!({"kind": "app_chooser", "apps": [{"id": "a"}]})),
+        (
+            "/s/3",
+            json!({"kind": "background", "app_name": "Fox", "comment": ""}),
+        ),
+    ] {
+        let mut p = Portal::default();
+        let _ = p.portal_ask(id, &q, &c);
+        p.arm.backdate();
+        for key in [ch("y"), named(Named::Enter, Modifiers::empty())] {
+            let _ = press(&mut p, key, &c);
+        }
+        let _ = p.update(Message::Yes, &c);
+        assert!(take(&mut p, id).is_empty(), "{id} answered unseen");
+        let _ = p.update(Message::Seen(true), &c);
+        let _ = p.update(Message::Yes, &c);
+        assert_eq!(take(&mut p, id).len(), 1, "{id}");
+    }
+    // the next question starts unseen again, and ending a program waits like a yes
+    let mut p = Portal::default();
+    let q = json!({"kind": "background", "app_name": "Fox", "comment": ""});
+    let _ = ask(&mut p, "/s/4", &q, &c);
+    let _ = ask(&mut p, "/s/5", &q, &c);
+    let _ = p.update(Message::Seen(false), &c);
+    let _ = p.update(Message::No, &c);
+    assert!(take(&mut p, "/s/5").is_empty());
+    // refusing and cancelling are always safe
+    let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
+    assert_eq!(take(&mut p, "/s/5").len(), 1);
 }

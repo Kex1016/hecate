@@ -15,11 +15,20 @@ pub fn request(request: &Request) -> Option<Result<Response, String>> {
     Some(exchange(stream, request))
 }
 
+/// How long to wait for the answer. A panel answers at once, and the limit only guards against
+/// a hung shell. Some calls answer when something happens, and the target table says which.
+fn limit(request: &Request) -> Option<Duration> {
+    let late = match request {
+        Request::Call(c) => super::targets::target(&c.target)
+            .and_then(|t| t.function(&c.function))
+            .is_some_and(|f| f.late),
+        _ => false,
+    };
+    (!late).then_some(Duration::from_secs(10))
+}
+
 fn exchange(mut stream: UnixStream, request: &Request) -> Result<Response, String> {
-    // A panel answers at once; the timeout only guards against a hung shell. `portal ask`
-    // waits for the person (tests and debugging ask the dialogs from here too).
-    let held = matches!(request, Request::Call(c) if c.target == "portal" && c.function == "ask");
-    let _ = stream.set_read_timeout((!held).then(|| Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(limit(request));
     let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
     line.push('\n');
     stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
@@ -65,5 +74,19 @@ pub fn msg(call: Call) -> i32 {
             eprintln!("hecate-shell msg: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_answers_late_has_no_limit() {
+        let waits = |target, function| limit(&Request::Call(Call::new(target, function, &[]))).is_none();
+        assert!(waits("gamepad", "waitMode"));
+        assert!(waits("portal", "ask"));
+        assert!(!waits("gamepad", "state"));
+        assert!(!waits("nothing", "here"));
     }
 }

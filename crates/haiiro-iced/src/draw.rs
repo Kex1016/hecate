@@ -7,6 +7,7 @@ use iced::advanced::text::{self as core_text, Renderer as _};
 use iced::alignment;
 use iced::{Border, Color, Font, Pixels, Point, Rectangle, Size};
 
+use crate::access::{self, px};
 use crate::tokens::{FOCUS_RING, Ink, line_box};
 
 /// The renderer every part draws with.
@@ -25,14 +26,15 @@ pub fn rect(renderer: &mut Renderer, bounds: Rectangle, color: impl Into<Color>)
     );
 }
 
-/// A rectangle's outline, drawn inside its bounds.
+/// A rectangle's outline, drawn inside its bounds. The width is in screen pixels at any text
+/// size.
 pub fn outline(renderer: &mut Renderer, bounds: Rectangle, width: f32, color: impl Into<Color>) {
     renderer.fill_quad(
         Quad {
             bounds,
             border: Border {
                 color: color.into(),
-                width,
+                width: px(width),
                 radius: 0.0.into(),
             },
             snap: true,
@@ -42,8 +44,13 @@ pub fn outline(renderer: &mut Renderer, bounds: Rectangle, width: f32, color: im
     );
 }
 
-/// A dashed outline: `dash` pixels on, `dash` off, `width` thick, inside the bounds.
+/// A dashed outline: `dash` pixels on, `dash` off, `width` thick, inside the bounds. Solid
+/// under stronger contrast.
 pub fn dashed(renderer: &mut Renderer, bounds: Rectangle, width: f32, dash: f32, color: Color) {
+    if access::strong() {
+        return outline(renderer, bounds, width, color);
+    }
+    let width = px(width);
     let mut x = bounds.x;
     while x < bounds.x + bounds.width {
         let w = dash.min(bounds.x + bounds.width - x);
@@ -86,19 +93,25 @@ pub fn dashed(renderer: &mut Renderer, bounds: Rectangle, width: f32, dash: f32,
 pub fn hline(renderer: &mut Renderer, x: f32, y: f32, width: f32, color: impl Into<Color>) {
     rect(
         renderer,
-        Rectangle::new(Point::new(x, y), Size::new(width, 1.)),
+        Rectangle::new(Point::new(x, y), Size::new(width, px(1.))),
         color,
     );
 }
 
-/// The 5px double frame: 2px of ink, 1px of surface, 2px of ink, on a surface fill.
+/// The 5px double frame: 2px of ink, 1px of surface, 2px of ink, on a surface fill. Under
+/// stronger contrast a pine frame is foam.
 pub fn double_frame(renderer: &mut Renderer, bounds: Rectangle, tone: Color, fill: Color) {
+    let tone = if access::strong() && tone == Ink::Pine.color() {
+        Ink::Foam.color()
+    } else {
+        tone
+    };
     renderer.fill_quad(
         Quad {
             bounds,
             border: Border {
                 color: tone,
-                width: 2.,
+                width: px(2.),
                 radius: 0.0.into(),
             },
             snap: true,
@@ -106,7 +119,7 @@ pub fn double_frame(renderer: &mut Renderer, bounds: Rectangle, tone: Color, fil
         },
         fill,
     );
-    outline(renderer, inset(bounds, 3.), 2., tone);
+    outline(renderer, inset(bounds, px(3.)), 2., tone);
 }
 
 /// The foam focus outline: 2px wide, 2px outside the bounds.

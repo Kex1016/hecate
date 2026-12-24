@@ -10,6 +10,8 @@ use std::time::Duration;
 use futures::{SinkExt, Stream};
 use notify::{RecursiveMode, Watcher};
 
+use crate::config::watch::touches;
+
 /// A file and what it now holds (`None`: gone or unreadable).
 #[derive(Debug, Clone)]
 pub struct Changed {
@@ -41,9 +43,7 @@ pub fn watch(paths: Vec<PathBuf>) -> impl Stream<Item = Changed> {
             let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(event) = res {
                     for p in &wanted {
-                        if event.paths.is_empty()
-                            || event.paths.iter().any(|e| e.file_name() == p.file_name())
-                        {
+                        if touches(&event, p.file_name()) {
                             let _ = tx.send(p.clone());
                         }
                     }

@@ -321,10 +321,12 @@ pub fn board<'a>(r: &'a Region, output: &str, ctx: &'a Ctx) -> Element<'a, Messa
         let above = s.y >= tag_h + 8.;
         let y = if above { s.y - tag_h - 4. } else { s.y + s.h + 8. };
         let x = s.x.min(shot.width - 200.).max(0.);
+        // in the screen's own logical units, whatever the text size
+        let real = |v: f32| (v * shot.unit).round();
         layers.push(
             pin(tag(vec![
-                (format!("{} × {} ", s.w.round(), s.h.round()), Ink::Text),
-                (format!("at {}, {}", s.x.round(), s.y.round()), Ink::Muted),
+                (format!("{} × {} ", real(s.w), real(s.h)), Ink::Text),
+                (format!("at {}, {}", real(s.x), real(s.y)), Ink::Muted),
             ]))
             .x(x.round())
             .y(y.round())
@@ -350,16 +352,19 @@ pub fn board<'a>(r: &'a Region, output: &str, ctx: &'a Ctx) -> Element<'a, Messa
         );
     }
     layers.push(
-        container(Pixelate::new(mode_bar(r, ctx), r.open).reduced_motion(common::reduced_motion(ctx)))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::End)
-            .padding(iced::Padding {
-                bottom: 40.,
-                ..iced::Padding::ZERO
-            })
-            .into(),
+        container(
+            Pixelate::new(common::drawn(mode_bar(r, ctx), r.asked, Message::Drawn), r.open)
+                .reduced_motion(common::reduced_motion(ctx)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(iced::Padding {
+            bottom: 40.,
+            ..iced::Padding::ZERO
+        })
+        .into(),
     );
     let o1 = out.clone();
     let o2 = out.clone();

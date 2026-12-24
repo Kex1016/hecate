@@ -364,6 +364,20 @@ pub fn height(prompt: bool, warning: bool) -> f32 {
     465. + if prompt { 40. } else { 0. } + if warning { 40. } else { 0. }
 }
 
+/// Left and top margins and the surface's height on a `screen` (in the panel's units): the
+/// board's place, moved in as far as it takes to stay on screen (larger text, small screens).
+fn place(screen: Option<(f32, f32)>, height: f32) -> (i32, i32, u32) {
+    let (w, h) = (WIDTH + 2. * PAD, height + 2. * PAD);
+    let (mut left, mut top, mut tall) = (LEFT as f32 - PAD, TOP as f32 - PAD, h);
+    if let Some((screen_w, screen_h)) = screen {
+        let highest = BAR_HEIGHT - PAD;
+        left = left.min(screen_w - w).max(0.);
+        top = top.min(screen_h - h).max(highest);
+        tall = h.min(screen_h - top);
+    }
+    (left as i32, top as i32, tall as u32)
+}
+
 fn keys(event: iced::Event, status: event::Status, id: iced::window::Id) -> Option<Message> {
     support::keys(event, status, id).map(|(k, m, _)| Message::Key(k, m, false))
 }
@@ -384,10 +398,21 @@ impl Panel for Eq {
         "eq"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
         if !self.mapped {
             return vec![];
         }
+        let screen = ctx
+            .compositor
+            .focused_output
+            .as_ref()
+            .and_then(|o| ctx.compositor.outputs.get(o))
+            .and_then(|o| o.logical.as_ref())
+            .map(|g| {
+                use haiiro_iced::access::px;
+                (px(g.width as f32), px(g.height as f32))
+            });
+        let (left, top, tall) = place(screen, height(self.prompt.is_some(), self.needs_manual_save));
         vec![
             Surface::layer(
                 "main",
@@ -395,15 +420,12 @@ impl Panel for Eq {
                 LayerSpec {
                     layer: Layer::Top,
                     anchor: Anchor::Top | Anchor::Left,
-                    size: LayerSize::px(
-                        (WIDTH + 2. * PAD) as u32,
-                        (height(self.prompt.is_some(), self.needs_manual_save) + 2. * PAD) as u32,
-                    ),
+                    size: LayerSize::px((WIDTH + 2. * PAD) as u32, tall),
                     // the bar's zone doesn't push it down: the margin counts from the screen's edge
                     exclusive_zone: Some(-1),
                     margin: Some(Margin {
-                        top: TOP - PAD as i32,
-                        left: LEFT - PAD as i32,
+                        top,
+                        left,
                         right: 0,
                         bottom: 0,
                     }),
@@ -421,7 +443,7 @@ impl Panel for Eq {
             .reduced_motion(ctx.config.motion.reduced)
             .on_closed(Message::Closed);
         haiiro_iced::focus::walk(
-            iced::widget::container(window)
+            iced::widget::container(haiiro_iced::scroll(window).height(Length::Shrink))
                 .padding(PAD)
                 .align_y(Alignment::Start),
         )

@@ -1,7 +1,7 @@
 //! The fonts haiiro is set in, and where the kit finds them.
 //!
 //! The files are hecate's `haiiro-fonts` package: IBM VGA 8x16 with its 2x face as bold,
-//! Jacquard 24, GNU Unifont and Unifont Upper. [`files`] reads them from the first of these that
+//! Jacquard 24, GNU Unifont and Unifont Upper. [`load`] takes them from the first of these that
 //! has them:
 //!
 //! 1. `$HAIIRO_FONTS_DIR` at run time,
@@ -10,17 +10,18 @@
 //! 3. `fonts/` under each of `$XDG_DATA_DIRS` (a system with `haiiro-fonts` installed),
 //! 4. the copies in this repository (`resources/fonts/haiiro`), for `cargo run`.
 //!
-//! Hand them to iced before the first frame: [`crate::app`] does, or add them yourself with
-//! `.font(..)` for each of [`files`]. A glyph the VGA face lacks comes from Unifont, which is
+//! Call [`load`] before the first frame; [`crate::app`] does. The files are mapped, never read
+//! into memory: Unifont's two are 11 MB, `.font(..)` would keep them twice in every program, and a
+//! mapped file is held once for all of them and can be dropped when memory is short. A glyph the VGA face lacks comes from Unifont, which is
 //! drawn on the same 8x16 grid, so a missing ő or kanji still looks like the VGA font.
 
 use std::{
-    borrow::Cow,
     fs,
     path::{Path, PathBuf},
 };
 
 use iced::Font;
+use iced::advanced::graphics::text::font_system;
 use iced::font::{Family, Weight};
 
 /// The mono face's family name: everything is set in it.
@@ -62,8 +63,8 @@ pub const NEEDED: [&str; 5] = [
 pub struct Found {
     /// Where they came from.
     pub dir: Option<PathBuf>,
-    /// The font files' bytes, for `iced::Application::font`.
-    pub fonts: Vec<Cow<'static, [u8]>>,
+    /// The font files, in the order of [`NEEDED`].
+    pub files: Vec<PathBuf>,
     /// Files from [`NEEDED`] that were not found.
     pub missing: Vec<&'static str>,
 }
@@ -108,7 +109,7 @@ fn find(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     subdirs.into_iter().find_map(|d| find(&d, name, depth - 1))
 }
 
-/// Reads the font files from the first directory in [`dirs`] that has the VGA face.
+/// Finds the font files in the first directory in [`dirs`] that has the VGA face.
 pub fn files() -> Found {
     for dir in dirs() {
         if find(&dir, NEEDED[0], 4).is_none() {
@@ -119,8 +120,8 @@ pub fn files() -> Found {
             ..Found::default()
         };
         for name in NEEDED {
-            match find(&dir, name, 4).and_then(|p| fs::read(p).ok()) {
-                Some(bytes) => found.fonts.push(Cow::Owned(bytes)),
+            match find(&dir, name, 4) {
+                Some(path) => found.files.push(path),
                 None => found.missing.push(name),
             }
         }
@@ -136,6 +137,30 @@ pub fn files() -> Found {
     }
 }
 
+/// Gives iced the haiiro fonts, once for the whole program. A file that can't be read or parsed
+/// counts as missing.
+pub fn load() -> Found {
+    let mut found = files();
+    let Ok(mut system) = font_system().write() else {
+        return found;
+    };
+    let db = system.raw().db_mut();
+    found.files.retain(|path| {
+        let before = db.len();
+        // The database maps the file to read its names, and the text engine maps it again when a
+        // glyph of it is drawn, as with every font of the system.
+        let loaded = db.load_font_file(path).map(|()| db.len() > before);
+        if !matches!(loaded, Ok(true)) {
+            log::warn!("haiiro-iced: can't use {}: {loaded:?}", path.display());
+            found
+                .missing
+                .extend(NEEDED.iter().find(|n| path.ends_with(n)).copied());
+        }
+        matches!(loaded, Ok(true))
+    });
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,9 +170,33 @@ mod tests {
         // In a checkout the repository copy is always found; in Nix's sandbox (where only
         // `crates/` is in the source) nothing is, and every face is reported missing.
         let found = files();
-        assert_eq!(found.fonts.len() + found.missing.len(), NEEDED.len());
+        assert_eq!(found.files.len() + found.missing.len(), NEEDED.len());
         if found.dir.is_some() {
             assert!(found.missing.is_empty(), "{:?}", found.missing);
+        }
+    }
+
+    /// The faces iced looks up by name, and none of them held in memory.
+    #[test]
+    fn loaded_faces_are_mapped_files() {
+        use iced::advanced::graphics::text::cosmic_text::fontdb::Source;
+        let found = load();
+        if found.dir.is_none() {
+            return;
+        }
+        assert!(found.missing.is_empty(), "{:?}", found.missing);
+        let mut system = font_system().write().unwrap();
+        let db = system.raw().db();
+        for path in &found.files {
+            let ours = |s: &Source| matches!(s, Source::File(p) | Source::SharedFile(p, _) if p == path);
+            assert!(db.faces().any(|f| ours(&f.source)), "{}", path.display());
+        }
+        for family in [MONO_FAMILY, DISPLAY_FAMILY, FALLBACK[0], FALLBACK[1]] {
+            assert!(
+                db.faces()
+                    .any(|f| f.families.iter().any(|(name, _)| name == family)),
+                "{family}"
+            );
         }
     }
 }

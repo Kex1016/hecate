@@ -737,7 +737,10 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         + self.x_cells(&rows[r], state.edit.cursor) as f32 * self.cell_width();
                     let y = text.y + (r as f32 - state.scroll_rows as f32) * self.line();
                     shell.request_input_method(&InputMethod::<&str>::Enabled {
-                        cursor: Rectangle::new(Point::new(x, y), Size::new(self.ch(), self.line())),
+                        cursor: crate::access::in_window(Rectangle::new(
+                            Point::new(x, y),
+                            Size::new(self.ch(), self.line()),
+                        )),
                         purpose: if self.secret {
                             input_method::Purpose::Secure
                         } else {
@@ -1156,6 +1159,25 @@ mod tests {
         assert_eq!(
             ui.ime,
             Some(Rectangle::new(Point::new(9. + 5. * CH, 5.), Size::new(CH, 18.)))
+        );
+    }
+
+    /// With larger text the runtime draws at that factor, but hands the caret on in its own
+    /// units: the field gives it in the window's.
+    #[test]
+    fn the_input_method_gets_the_cell_where_larger_text_draws_it() {
+        crate::access::set(crate::access::Access {
+            text: crate::access::TextSize::Larger,
+            strong: false,
+        });
+        let mut ui = focused(TextInput::new("ab").on_input(Msg::Input).boxed());
+        ui.send(&[named(Named::End), redraw()]);
+        assert_eq!(
+            ui.ime,
+            Some(Rectangle::new(
+                Point::new((9. + 2. * CH) * 2., 10.),
+                Size::new(2. * CH, 36.)
+            ))
         );
     }
 
