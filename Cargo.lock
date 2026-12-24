@@ -3934,13 +3934,18 @@ version = "1.0.0"
 dependencies = [
  "futures",
  "haiiro-iced",
+ "hecate-ipc",
+ "hecate-keys",
  "libghostty-vt",
+ "regex",
  "rustc-hash 2.1.4",
  "rustix 1.1.5",
  "swash",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
