@@ -156,6 +156,13 @@ pub struct Wallpaper {
     pub error: String,
 }
 
+impl Wallpaper {
+    /// Neither preview could be read: the desktop couldn't show the picture either.
+    pub fn unreadable(&self) -> bool {
+        self.plain == Some(None) && self.dithered == Some(None)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Access(Access),

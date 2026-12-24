@@ -484,6 +484,7 @@ fn wallpaper<'a>(q: &'a Question, w: &'a Wallpaper, ctx: &'a Ctx, busy: bool) ->
         answers: buttons(
             InkButton::new(if busy { "setting…" } else { "set it" })
                 .gold()
+                .disabled(w.unreadable())
                 .on_press(Message::Yes),
             InkButton::new("keep mine").muted().on_press(Message::No),
             busy,

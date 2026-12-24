@@ -146,6 +146,9 @@ impl Portal {
             }
             Kind::Capture(c) => c.answer(yes == Some(true)),
             Kind::Wallpaper(w) => {
+                if yes == Some(true) && w.unreadable() {
+                    return Task::none();
+                }
                 if yes == Some(true) {
                     self.busy = true;
                     let id = q.id.clone();

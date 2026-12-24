@@ -314,6 +314,22 @@ fn a_wallpaper_that_cant_be_read_is_still_asked_about() {
     }
 }
 
+/// The config would name a file the desktop can't read, and the app be told it worked.
+#[test]
+fn a_wallpaper_that_cant_be_shown_cant_be_set() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "wallpaper", "app_name": "Zen", "path": "/p/a.png", "name": "a", "set_on": "background"});
+    let _ = ask(&mut p, "/w/1", &q, &c);
+    for dithered in [false, true] {
+        let _ = p.update(Message::Preview("/p/a.png".into(), dithered, None), &c);
+    }
+    let _ = press(&mut p, ch("y"), &c);
+    assert!(!p.busy && p.active);
+    let _ = press(&mut p, ch("n"), &c);
+    assert_eq!(take(&mut p, "/w/1"), vec![json!({"response": 1})]);
+}
+
 /// A preview goes to the picture it was read from, and the one that isn't there stays empty.
 #[test]
 fn wallpaper_previews_belong_to_their_picture() {
