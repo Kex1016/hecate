@@ -6,6 +6,7 @@ use iced::{Color, Element, Length, Padding};
 
 use crate::chip::Status as BadgeStatus;
 use crate::draw;
+use crate::press::Message;
 use crate::press::{Ring, Status, press};
 use crate::scroll::Scroll;
 use crate::text::{body, caption, text};
@@ -48,7 +49,7 @@ pub struct ListRow<'a, M> {
     on_press: Option<M>,
 }
 
-impl<'a, M: Clone + 'a> ListRow<'a, M> {
+impl<'a, M: Message + 'a> ListRow<'a, M> {
     /// A row reading `label`.
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -128,7 +129,7 @@ impl<'a, M: Clone + 'a> ListRow<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<ListRow<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<ListRow<'a, M>> for Element<'a, M> {
     fn from(r: ListRow<'a, M>) -> Self {
         let (glyph, glyph_ink) = match r.marker {
             Some(m) => m,

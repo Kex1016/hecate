@@ -47,7 +47,7 @@ pub struct Line<'a, M> {
     press: Option<M>,
 }
 
-impl<'a, M: Clone + 'a> Line<'a, M> {
+impl<'a, M: haiiro_iced::Message + 'a> Line<'a, M> {
     pub fn new(name: impl Into<String>, control: impl Into<Element<'a, M>>) -> Self {
         Line {
             name: name.into(),
@@ -103,7 +103,7 @@ impl<'a, M: Clone + 'a> Line<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<Line<'a, M>> for Element<'a, M> {
+impl<'a, M: haiiro_iced::Message + 'a> From<Line<'a, M>> for Element<'a, M> {
     fn from(l: Line<'a, M>) -> Self {
         let id = l.name.clone();
         let mut left = Column::new()

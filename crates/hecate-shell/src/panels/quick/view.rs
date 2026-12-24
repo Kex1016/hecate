@@ -696,7 +696,7 @@ fn timer_tab<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use haiiro_iced::testing::{Ui, finger};
+    use haiiro_iced::testing::{Ui, finger, press_stays};
     use iced::{Event, Point, mouse};
 
     use super::*;
@@ -722,6 +722,44 @@ mod tests {
                 ..Default::default()
             }),
             ..Quick::default()
+        }
+    }
+
+    /// Devices, programs and profiles come and go while a button or a slider is held down.
+    #[test]
+    fn a_held_button_stays_with_its_line_in_the_lists() {
+        use crate::services::{audio, bluetooth};
+        let ctx = Ctx::new(Default::default());
+        let with = |ids: &[u32]| {
+            let mut q = quick(&[]);
+            let device = |i: &u32| bluetooth::Device {
+                path: format!("/d/{i}"),
+                name: format!("device {i}"),
+                paired: true,
+                ..Default::default()
+            };
+            q.bt = std::sync::Arc::new(bluetooth::State {
+                devices: ids.iter().map(device).collect(),
+                ..Default::default()
+            });
+            let stream = |i: &u32| audio::Stream {
+                index: *i,
+                app_name: format!("app {i}"),
+                ..Default::default()
+            };
+            q.audio = std::sync::Arc::new(audio::State {
+                sink_inputs: ids.iter().map(stream).collect(),
+                ..Default::default()
+            });
+            q
+        };
+        let (one, two) = (with(&[2]), with(&[1, 2]));
+        for kind in [ListKind::Bluetooth, ListKind::Sink] {
+            let list = |q| -> Element<'_, Message> { super::super::lists::view(q, kind, &ctx) };
+            // the end of a drag names no program
+            let line = |m: &Message| !matches!(m, Message::SlideEnd);
+            press_stays(|| list(&one), || list(&two), line);
+            press_stays(|| list(&two), || list(&one), line);
         }
     }
 

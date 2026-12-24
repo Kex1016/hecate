@@ -6,6 +6,7 @@
 //! room. Text inside without a colour of its own takes the colour [`Press::fg`] picks for the
 //! state, which is how a flat button turns from subtle to text on hover.
 
+use std::fmt::{Debug, Write as _};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use iced::advanced::layout;
@@ -93,12 +94,36 @@ pub fn press<'a, M>(content: impl Into<Element<'a, M>>) -> Press<'a, M> {
 /// asks to be, and Tab goes past it. The mouse presses it at once. A finger does when it is lifted,
 /// so a swipe that starts on it only scrolls (the toolkit's `mouse_area` answers when it is put
 /// down), and only if the same `id` is still there: lists change while a finger is down.
-pub fn card<'a, M: Clone>(id: impl Hash, content: impl Into<Element<'a, M>>) -> Press<'a, M> {
+pub fn card<'a, M: Message>(id: impl Hash, content: impl Into<Element<'a, M>>) -> Press<'a, M> {
     let content = content.into();
     let Size { width, height } = content.as_widget().size();
     let mut card = press(content).width(width).height(height).focusable(false);
     card.card = Some(hash(id));
     card
+}
+
+/// What a [`Press`] or a slider can send: any message that can be cloned and printed.
+///
+/// Printed, because a part that is held down keeps [what it said](said) and answers only if it still
+/// says the same. The toolkit gives a part's state to whatever is at its place in the next frame, so
+/// in a list that changes by itself a held "allow" would answer for the next line.
+/// A `Debug` written by hand must tell apart what two lines of a list send.
+pub trait Message: Clone + Debug {}
+
+impl<M: Clone + Debug> Message for M {}
+
+/// What `message` says, to compare. Nothing of its words is kept.
+pub(crate) fn said(message: &impl Debug) -> u64 {
+    struct Hashed(DefaultHasher);
+    impl std::fmt::Write for Hashed {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut h = Hashed(DefaultHasher::new());
+    let _ = write!(h, "{message:?}");
+    h.0.finish()
 }
 
 pub(crate) fn hash(id: impl Hash) -> u64 {
@@ -107,7 +132,7 @@ pub(crate) fn hash(id: impl Hash) -> u64 {
     h.finish()
 }
 
-impl<'a, M: Clone> Press<'a, M> {
+impl<'a, M: Message> Press<'a, M> {
     /// The message a click, a tap, Enter or Space sends. Without one the part is inert but still drawn.
     pub fn on_press(mut self, message: M) -> Self {
         self.on_press = Some(message);
@@ -193,7 +218,7 @@ impl<'a, M: Clone> Press<'a, M> {
     }
 }
 
-impl<M: Clone> Press<'_, M> {
+impl<M: Message> Press<'_, M> {
     fn double(&self, state: &mut State, by: By, cursor: mouse::Cursor, shell: &mut Shell<'_, M>) {
         if let Some(double) = &self.on_double
             && let Some(at) = cursor.position()
@@ -209,8 +234,8 @@ impl<M: Clone> Press<'_, M> {
 pub struct State {
     focused: bool,
     pressed: Option<By>,
-    /// The card that was pressed.
-    card: Option<u64>,
+    /// What it said when it was pressed.
+    said: u64,
     hovered: bool,
     taps: Taps,
 }
@@ -229,7 +254,7 @@ impl widget::operation::Focusable for State {
     }
 }
 
-impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
+impl<'a, M: Message> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -333,7 +358,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                         self.double(state, by, cursor, shell);
                     } else {
                         state.pressed = Some(by);
-                        state.card = self.card;
+                        state.said = hash((self.card, said(message)));
                         shell.request_redraw();
                     }
                     shell.capture_event();
@@ -345,8 +370,8 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
                     state.pressed = None;
                     shell.request_redraw();
                     if cursor.is_over(bounds)
-                        && state.card == self.card
                         && let Some(message) = &self.on_press
+                        && state.said == hash((self.card, said(message)))
                     {
                         shell.publish(message.clone());
                         self.double(state, by, cursor, shell);
@@ -480,7 +505,7 @@ impl<'a, M: Clone> Widget<M, iced::Theme, Renderer> for Press<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<Press<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<Press<'a, M>> for Element<'a, M> {
     fn from(p: Press<'a, M>) -> Self {
         Element::new(p)
     }

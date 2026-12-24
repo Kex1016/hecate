@@ -13,6 +13,7 @@ use iced::{Color, Element, Event, Length, Point, Rectangle, Size, Vector, mouse,
 use crate::draw::{self, Renderer};
 use crate::fonts;
 use crate::pointer::{self, Act, By};
+use crate::press::Message;
 use crate::press::{Status, press};
 use crate::text::{body, cells};
 use crate::tokens::{CH, DISABLED, Ink, LINE, alpha};
@@ -41,7 +42,7 @@ fn band(on: bool) -> impl Fn(&mut Renderer, Rectangle, Status) {
 /// ```ignore
 /// segmented(["stable", "testing"], self.channel, Message::Channel)
 /// ```
-pub fn segmented<'a, M: Clone + 'a>(
+pub fn segmented<'a, M: Message + 'a>(
     options: impl IntoIterator<Item = impl Into<String>>,
     selected: usize,
     on_change: impl Fn(usize) -> M + Clone + 'a,
@@ -71,7 +72,7 @@ pub fn segmented<'a, M: Clone + 'a>(
 /// Spin: a value between `‹ ›` that steps. Left/Down and Right/Up step it, as do clicks on the
 /// arrows. The app owns the number and its limits; `cells` keeps the arrows still while the
 /// value's width changes.
-pub fn spin<'a, M: Clone + 'a>(
+pub fn spin<'a, M: Message + 'a>(
     value: impl Into<String>,
     cells_wide: usize,
     on_step: impl Fn(i32) -> M + Clone + 'a,
@@ -96,7 +97,7 @@ pub fn spin<'a, M: Clone + 'a>(
 
 /// TabBar: a row of page words that wraps instead of scrolling. The current word sits on a pine
 /// band; a hairline runs under the row. Each word is a tab stop; Enter picks it.
-pub fn tab_bar<'a, M: Clone + 'a>(
+pub fn tab_bar<'a, M: Message + 'a>(
     pages: impl IntoIterator<Item = impl Into<String>>,
     current: usize,
     on_change: impl Fn(usize) -> M + 'a,
@@ -184,7 +185,7 @@ pub struct Select<'a, M> {
     forced_open: bool,
 }
 
-impl<'a, M: Clone + 'a> Select<'a, M> {
+impl<'a, M: Message + 'a> Select<'a, M> {
     /// A select over `choices` showing `selected`.
     pub fn new(
         choices: impl IntoIterator<Item = impl Into<Choice>>,
@@ -312,7 +313,7 @@ impl SelectState {
 const VISIBLE_ROWS: usize = 11;
 const ROW_H: f32 = 28.;
 
-impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
+impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<SelectState>()
     }
@@ -516,7 +517,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Select<'a, M> {
     }
 }
 
-fn open<M: Clone>(state: &mut SelectState, select: &Select<'_, M>) {
+fn open<M: Message>(state: &mut SelectState, select: &Select<'_, M>) {
     state.open = true;
     state.focused = true;
     state.drag = None;
@@ -530,7 +531,7 @@ struct SelectList<'a, 'b, M> {
     anchor: Rectangle,
 }
 
-impl<M: Clone> SelectList<'_, '_, M> {
+impl<M: Message> SelectList<'_, '_, M> {
     fn list_width(&self) -> f32 {
         let meta = self
             .select
@@ -563,7 +564,7 @@ impl<M: Clone> SelectList<'_, '_, M> {
     }
 }
 
-impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_, M> {
+impl<M: Message> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_, M> {
     fn layout(&mut self, _: &Renderer, bounds: Size) -> layout::Node {
         let n = self.select.choices.len().min(VISIBLE_ROWS);
         let size = Size::new(self.list_width(), n as f32 * ROW_H + 8. + 10.);
@@ -826,7 +827,7 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, Renderer> for SelectList<'_, '_,
     }
 }
 
-impl<'a, M: Clone + 'a> From<Select<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<Select<'a, M>> for Element<'a, M> {
     fn from(s: Select<'a, M>) -> Self {
         Element::new(s)
     }
