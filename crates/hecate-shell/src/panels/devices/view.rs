@@ -62,7 +62,7 @@ pub fn toast<'a>(d: &'a Devices, ctx: &'a Ctx) -> Element<'a, Message> {
         .on_closed(Message::ToastClosed);
     container(
         Column::new()
-            .push(toast_stack([pixelated.into()]))
+            .push(toast_stack([(0, pixelated.into())]))
             .width(TOAST_WIDTH),
     )
     .padding(PAD)

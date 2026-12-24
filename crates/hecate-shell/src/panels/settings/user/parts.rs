@@ -4,7 +4,7 @@
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{CH, Role};
 use haiiro_iced::{Ink, caption, deco, draw, text};
-use iced::widget::{Column, Space, container, mouse_area, row};
+use iced::widget::{Column, Space, container, row};
 use iced::{Alignment, Element, Length, Padding, Task};
 
 use super::super::PAGE_SCROLL;
@@ -105,6 +105,7 @@ impl<'a, M: Clone + 'a> Line<'a, M> {
 
 impl<'a, M: Clone + 'a> From<Line<'a, M>> for Element<'a, M> {
     fn from(l: Line<'a, M>) -> Self {
+        let id = l.name.clone();
         let mut left = Column::new()
             .spacing(2.)
             .width(Length::Fill)
@@ -152,7 +153,7 @@ impl<'a, M: Clone + 'a> From<Line<'a, M>> for Element<'a, M> {
             line.into()
         };
         match l.press {
-            Some(m) => mouse_area(line).on_press(m).into(),
+            Some(m) => haiiro_iced::card(id, line).on_press(m).into(),
             None => line,
         }
     }

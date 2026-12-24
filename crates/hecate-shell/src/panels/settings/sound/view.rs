@@ -6,7 +6,7 @@ use haiiro_iced::tokens::{CH, Role};
 use haiiro_iced::{
     Ink, InkButton, ListRow, Slider, caption, deco, draw, ink_block, press, scroll, spin, text,
 };
-use iced::widget::{Column, Row as Line, Space, column, container, mouse_area, row};
+use iced::widget::{Column, Row as Line, Space, column, container, row};
 use iced::{Alignment, Element, Length, Padding, Rectangle};
 
 use super::art::{self, Art};
@@ -113,7 +113,7 @@ fn line<'a>(s: &'a State, settings: &'a Settings, r: &Row, inside: impl Into<El<
     if here && let Some((picker, at)) = s.opened(r) {
         all = all.push(list(s, r, picker, at));
     }
-    let mut boxed = container(mouse_area(all).on_press(Msg::Point(r.clone())));
+    let mut boxed = container(haiiro_iced::card(format!("{r:?}"), all).on_press(Msg::Point(r.clone())));
     if here {
         boxed = boxed.id(CURSOR);
     }
