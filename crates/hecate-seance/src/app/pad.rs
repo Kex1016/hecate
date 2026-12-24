@@ -192,8 +192,14 @@ impl App {
     pub fn routed(&mut self, routed: Routed) -> Task<Message> {
         match routed {
             Routed::On(kind) => {
-                self.pad.on = Some(kind);
+                let was = self.pad.on.replace(kind);
                 self.pad.hints = Some(Instant::now());
+                // the question moves between the foot and a window of its own
+                if was.is_none()
+                    && let Some(id) = self.front
+                {
+                    self.rearm(id);
+                }
             }
             Routed::Off => {
                 self.put_keys_away();
@@ -203,6 +209,9 @@ impl App {
                     lets_go,
                     ..PadState::default()
                 };
+                if let Some(id) = self.front {
+                    self.rearm(id);
+                }
             }
             Routed::Cmd(cmd) => {
                 let Some(id) = self.front.filter(|_| self.pad.on.is_some()) else {

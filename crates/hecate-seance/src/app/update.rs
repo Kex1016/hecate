@@ -146,6 +146,12 @@ impl App {
             }
             window::Event::Resized(size) => {
                 let before = std::mem::replace(&mut win.size, size);
+                if before != size && win.closing.is_some() {
+                    self.rearm(id);
+                }
+                let Some(win) = self.windows.get_mut(&id) else {
+                    return Task::none();
+                };
                 // the first sizes are the window finding its place, not the user changing it
                 let settled = win.tab().and_then(Tab::term).is_some_and(|t| t.frame().seq > 0);
                 if before == size || !settled {
@@ -161,6 +167,7 @@ impl App {
             window::Event::Focused => {
                 win.focused = true;
                 self.front = Some(id);
+                self.rearm(id);
                 self.seen(id)
             }
             window::Event::Unfocused => {

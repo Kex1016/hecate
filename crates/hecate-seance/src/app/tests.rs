@@ -715,3 +715,30 @@ fn a_tabs_question_goes_away_when_another_tab_comes_to_the_front() {
     let _ = rig.app.update(Message::Show(id, tabs[0]));
     assert_eq!(rig.asking(id), Some(What::Window));
 }
+
+#[test]
+fn a_question_that_comes_back_into_sight_waits_anew() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    assert!(rig.win(id).arm.waited());
+    // away and back
+    let _ = rig.app.update(Message::Window(id, window::Event::Unfocused));
+    let _ = rig.app.update(Message::Window(id, window::Event::Focused));
+    rig.enter(id);
+    assert!(rig.asking(id).is_some(), "nobody looked at it again yet");
+
+    // too small to show a yes, then large enough: the wait begins with that
+    let resize = |rig: &mut Rig, w, h| {
+        let size = Size::new(w, h);
+        let _ = rig.app.update(Message::Window(id, window::Event::Resized(size)));
+    };
+    resize(&mut rig, 220., 90.);
+    rig.drawn(id);
+    resize(&mut rig, 900., 600.);
+    assert!(rig.win(id).arm.left().is_none());
+    rig.read_it(id);
+    rig.enter(id);
+    assert!(rig.app.windows.is_empty());
+}

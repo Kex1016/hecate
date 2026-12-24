@@ -123,6 +123,13 @@ impl App {
         win.help = false;
         win.pending.clear();
         win.arm.ask();
+        // the shell's keyboard would lie over it
+        if self.front == Some(id) {
+            self.put_keys_away();
+        }
+        let Some(win) = self.windows.get_mut(&id) else {
+            return;
+        };
         win.closing = Some(Closing {
             what,
             serial,
@@ -149,26 +156,36 @@ impl App {
             .collect()
     }
 
-    /// Something may have started or ended: a question that says something else now waits anew.
+    /// Something may have started or ended: a question that says something else waits anew.
     pub(super) fn recheck(&mut self, id: window::Id) {
         let Some(what) = self.windows.get(&id).and_then(|w| Some(w.closing.as_ref()?.what)) else {
             return;
         };
         let busy = self.busy_tabs(id, what);
+        let closing = self.windows.get_mut(&id).and_then(|w| w.closing.as_mut());
+        if let Some(closing) = closing
+            && closing.busy != busy
+        {
+            closing.busy = busy;
+            self.rearm(id);
+        }
+    }
+
+    /// The question comes into sight, again or changed: its wait begins with that, and a hold
+    /// of the gamepad's A from before is no part of it.
+    pub(super) fn rearm(&mut self, id: window::Id) {
         let serial = self.id();
         let Some(win) = self.windows.get_mut(&id) else {
             return;
         };
-        if let Some(closing) = &mut win.closing
-            && closing.busy != busy
-        {
-            closing.busy = busy;
-            closing.serial = serial;
-            closing.ticking = false;
-            win.arm.ask();
-            if self.front == Some(id) {
-                self.pad.let_go();
-            }
+        let Some(closing) = &mut win.closing else {
+            return;
+        };
+        closing.serial = serial;
+        closing.ticking = false;
+        win.arm.ask();
+        if self.front == Some(id) {
+            self.pad.let_go();
         }
     }
 
