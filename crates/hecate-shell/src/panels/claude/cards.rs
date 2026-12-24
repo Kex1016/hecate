@@ -2,9 +2,10 @@
 //! and its four cards). The launcher's `?` tries them first (through `claudeAsk ask`): a new
 //! event ("dinner with kuro sat 8"), a free-time question ("when am I free this week") or a
 //! music request ("play something for focus"); anything else goes to the ask panel. The note
-//! before an event comes up by itself ten minutes before it starts; while calendar reminders
-//! are on it only comes for an invite with text to read, since the reminder is the notice. Every
-//! card waits for a press before it sends anything, so showing one never asks Claude.
+//! before an event comes up by itself ten minutes before it starts. Every card waits for a
+//! press before it sends anything, so showing one never asks Claude.
+//! While calendar reminders are on the note only comes for an invite with text to read, since
+//! the reminder is the notice.
 //!
 //! Where the ask panel sits (50px under the bar, 60px from the right), which it stands in for:
 //! a card the launcher opened takes the keyboard until it closes; the note is a toast in the
