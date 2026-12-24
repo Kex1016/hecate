@@ -149,6 +149,7 @@ pub struct Shaders {
     pub border: Option<GlesPixelProgram>,
     pub clip: Option<GlesTexProgram>,
     pub pixelate: Option<GlesTexProgram>,
+    pub zoom: Option<GlesTexProgram>,
 }
 
 impl Shaders {
@@ -181,12 +182,14 @@ impl Shaders {
             .map_err(|e| tracing::warn!("error compiling clip shader: {e:?}"))
             .ok();
         let pixelate = super::pixelate::compile(renderer);
+        let zoom = super::zoom::compile(renderer);
         let data = renderer.egl_context().user_data();
         data.insert_if_missing(|| {
             RefCell::new(Shaders {
                 border: None,
                 clip: None,
                 pixelate: None,
+                zoom: None,
             })
         });
         let cell = data.get::<RefCell<Shaders>>().unwrap();
@@ -194,6 +197,7 @@ impl Shaders {
             border,
             clip,
             pixelate,
+            zoom,
         };
         super::blur::BlurShaders::init(renderer);
     }
@@ -220,6 +224,14 @@ impl Shaders {
             .user_data()
             .get::<RefCell<Shaders>>()
             .and_then(|s| s.borrow().pixelate.clone())
+    }
+
+    pub fn zoom(renderer: &GlesRenderer) -> Option<GlesTexProgram> {
+        renderer
+            .egl_context()
+            .user_data()
+            .get::<RefCell<Shaders>>()
+            .and_then(|s| s.borrow().zoom.clone())
     }
 }
 

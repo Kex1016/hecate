@@ -178,6 +178,8 @@ pub enum Message {
     Recorder(Arc<recorder::State>),
     /// The clock: once a second while something records, else every half minute.
     Tick,
+    /// The panel is on screen.
+    Drawn,
     /// A live picture of a screen.
     Frame(String, Handle),
     Scanned(Vec<Item>),
@@ -938,6 +940,10 @@ impl Panel for Lens {
                 }
             }
             Message::Tick => Task::none(),
+            Message::Drawn => {
+                self.arm.drawn();
+                Task::none()
+            }
             Message::Frame(name, handle) => {
                 if self.open {
                     self.previews.insert(name, handle);

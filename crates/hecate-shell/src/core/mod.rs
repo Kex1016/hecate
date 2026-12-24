@@ -729,13 +729,21 @@ impl Shell {
     }
 
     /// Pass the panels' answers on and show the next question when nothing is shown and the
-    /// session isn't locked. After every message.
+    /// session isn't locked. After every message, and until nothing is left to do: a panel can
+    /// refuse a question right away, and the program and the next question shouldn't wait for
+    /// another message.
     fn pump_portal(&mut self) -> Task<Message> {
         let enabled = self.enabled.clone();
-        let steps = self
-            .portal
-            .pump(self.ctx.locking, |i| enabled.get(i).copied().unwrap_or(false));
-        Task::batch(steps.into_iter().map(|s| self.portal_step(s)))
+        let mut tasks = Vec::new();
+        loop {
+            let steps = self
+                .portal
+                .pump(self.ctx.locking, |i| enabled.get(i).copied().unwrap_or(false));
+            if steps.is_empty() {
+                return Task::batch(tasks);
+            }
+            tasks.extend(steps.into_iter().map(|s| self.portal_step(s)));
+        }
     }
 
     fn portal_step(&mut self, step: portal::Step) -> Task<Message> {

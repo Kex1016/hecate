@@ -104,6 +104,13 @@ pub trait Slot: Default {
         Keyed::Pass
     }
 
+    /// Whether a held `key` is one press only while the page has the keys. The window drops
+    /// its repeats before [`Slot::key`] sees them, so a held key can't answer a question the
+    /// first press asked.
+    fn once(&self, _key: &Key) -> bool {
+        false
+    }
+
     /// The page came up: read what it shows.
     fn shown(&mut self, _settings: &mut Settings, _ctx: &Ctx) -> Task<Self::Msg> {
         Task::none()
@@ -191,6 +198,12 @@ macro_rules! slots {
                     $( $(#[$meta])* SlotId::$id => {
                         Slot::view(&self.$field, settings, ctx).map(SlotMsg::$id)
                     } )*
+                }
+            }
+
+            pub fn once(&self, id: SlotId, key: &Key) -> bool {
+                match id {
+                    $( $(#[$meta])* SlotId::$id => Slot::once(&self.$field, key), )*
                 }
             }
 

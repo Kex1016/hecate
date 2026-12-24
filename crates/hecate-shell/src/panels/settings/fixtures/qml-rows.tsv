@@ -91,7 +91,7 @@ Services	units	bar.weather.useUSCS
 Services	use my location	bar.weather.enableGPS
 Services	weather	bar.weather.enable
 Windows	drag to the top to maximise	snapping.top_maximize
-Windows	gaps	general.gaps
+Windows	gap between snapped windows	general.gaps
 Windows	new windows open	placement.policy
 Windows	screen edge resistance	resistance.screen_edge
 Windows	snap distance	snapping.range.inner

@@ -1,9 +1,7 @@
-//! Geometry helpers: output rects, placement, snapping.
+//! Geometry helpers: output rects, placement.
 
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Size};
-
-use crate::config::action::Edge;
 
 pub fn output_geometry(output: &Output) -> Rectangle<i32, Logical> {
     let loc = output.current_location();
@@ -41,26 +39,6 @@ pub fn clamp_into(area: Rectangle<i32, Logical>, rect: Rectangle<i32, Logical>) 
         rect.loc.x.clamp(area.loc.x, max_x),
         rect.loc.y.clamp(area.loc.y, max_y),
     ))
-}
-
-/// The rect a window takes when snapped to an edge or corner, inside `area` with `gap`.
-pub fn snap_rect(area: Rectangle<i32, Logical>, edge: Edge, gap: i32) -> Rectangle<i32, Logical> {
-    let a = shrink(area, gap);
-    let half_w = (a.size.w - gap) / 2;
-    let half_h = (a.size.h - gap) / 2;
-    let right_x = a.loc.x + a.size.w - half_w;
-    let bottom_y = a.loc.y + a.size.h - half_h;
-    let (x, y, w, h) = match edge {
-        Edge::Left => (a.loc.x, a.loc.y, half_w, a.size.h),
-        Edge::Right => (right_x, a.loc.y, half_w, a.size.h),
-        Edge::Top => (a.loc.x, a.loc.y, a.size.w, half_h),
-        Edge::Bottom => (a.loc.x, bottom_y, a.size.w, half_h),
-        Edge::TopLeft => (a.loc.x, a.loc.y, half_w, half_h),
-        Edge::TopRight => (right_x, a.loc.y, half_w, half_h),
-        Edge::BottomLeft => (a.loc.x, bottom_y, half_w, half_h),
-        Edge::BottomRight => (right_x, bottom_y, half_w, half_h),
-    };
-    Rectangle::new((x, y).into(), (w.max(1), h.max(1)).into())
 }
 
 pub fn shrink(r: Rectangle<i32, Logical>, by: i32) -> Rectangle<i32, Logical> {
@@ -111,19 +89,6 @@ mod tests {
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
-    }
-
-    #[test]
-    fn snapping() {
-        let area = r(0, 0, 1000, 800);
-        assert_eq!(snap_rect(area, Edge::Left, 0), r(0, 0, 500, 800));
-        assert_eq!(snap_rect(area, Edge::Right, 0), r(500, 0, 500, 800));
-        assert_eq!(snap_rect(area, Edge::BottomRight, 0), r(500, 400, 500, 400));
-        let g = snap_rect(area, Edge::Left, 10);
-        assert_eq!(g, r(10, 10, 485, 780));
-        let g2 = snap_rect(area, Edge::Right, 10);
-        assert_eq!(g2.loc.x + g2.size.w, 990);
-        assert_eq!(g2.loc.x - (g.loc.x + g.size.w), 10);
     }
 
     #[test]

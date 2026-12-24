@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use super::action::MaybeAction;
 use super::{BindValue, MouseBind};
 
 pub const BASE_BINDS_TOML: &str = r#"
@@ -25,6 +26,7 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Ctrl+Right" = { snap_to_edge = "right" }
 "Mod+Ctrl+Up" = "toggle_maximize"
 "Mod+Ctrl+Down" = "unsnap"
+"Mod+S" = "snap_picker"
 
 "Mod+Shift+Left" = { focus_output = "left" }
 "Mod+Shift+Right" = { focus_output = "right" }
@@ -90,10 +92,16 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Ctrl+Alt+R" = "reload"
 "Mod+Shift+L" = { spawn = ["systemctl", "suspend"] }
 
+"Mod+Alt+8" = { action = "toggle_zoom", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+Equal" = { action = "zoom_in", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+Minus" = { action = "zoom_out", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+WheelScrollUp" = { action = "zoom_in", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+WheelScrollDown" = { action = "zoom_out", allow_when_locked = true, allow_when_inhibited = true }
+
 "XF86AudioRaiseVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+", "-l", "1.5"], allow_when_locked = true }
 "XF86AudioLowerVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], allow_when_locked = true }
 "XF86AudioMute" = { spawn = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], allow_when_locked = true }
-"XF86AudioMicMute" = { spawn = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"], allow_when_locked = true }
+"XF86AudioMicMute" = { spawn_sh = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${HECATE_LOCKED:-toggle}", allow_when_locked = true }
 "XF86MonBrightnessUp" = { spawn = ["brightnessctl", "set", "+10%"], allow_when_locked = true }
 "XF86MonBrightnessDown" = { spawn = ["brightnessctl", "set", "10%-"], allow_when_locked = true }
 "XF86AudioPlay" = { spawn = ["playerctl", "play-pause"], allow_when_locked = true }
@@ -106,12 +114,16 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+BTN_MIDDLE" = { action = "move", context = "window" }
 "Mod+BTN_RIGHT" = { action = "resize", context = "window" }
 "BTN_LEFT" = { action = "resize", context = "border" }
+
+[gesture_binds]
+"swipe:4:up" = "toggle_overview"
 "#;
 
 #[derive(serde::Deserialize)]
 struct BaseBinds {
     binds: BTreeMap<String, BindValue>,
     mouse_binds: BTreeMap<String, MouseBind>,
+    gesture_binds: BTreeMap<String, MaybeAction>,
 }
 
 static BASE: LazyLock<BaseBinds> =
@@ -119,6 +131,10 @@ static BASE: LazyLock<BaseBinds> =
 
 pub fn base_binds() -> &'static BTreeMap<String, BindValue> {
     &BASE.binds
+}
+
+pub fn base_gesture_binds() -> &'static BTreeMap<String, MaybeAction> {
+    &BASE.gesture_binds
 }
 
 pub fn base_mouse_binds() -> &'static BTreeMap<String, MouseBind> {
@@ -136,6 +152,39 @@ mod tests {
         for k in base_binds().keys().chain(base_mouse_binds().keys()) {
             k.parse::<KeyCombo>().unwrap_or_else(|e| panic!("{k}: {e}"));
         }
+        for k in base_gesture_binds().keys() {
+            k.parse::<crate::config::gesture::Gesture>()
+                .unwrap_or_else(|e| panic!("{k}: {e}"));
+        }
+    }
+
+    /// Whoever finds the screen locked may silence the microphone, not open it.
+    #[test]
+    fn the_microphone_key_only_mutes_under_the_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bind = &base_binds()["XF86AudioMicMute"];
+        assert!(bind.flags.allow_when_locked);
+        let Some(crate::config::action::Action::SpawnSh(cmd)) = &bind.action else {
+            panic!("{bind:?}");
+        };
+        let dir = std::env::temp_dir().join(format!("hecate-mic-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wpctl = dir.join("wpctl");
+        std::fs::write(&wpctl, "#!/bin/sh\necho \"$@\"\n").unwrap();
+        std::fs::set_permissions(&wpctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |locked: bool| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", cmd]).env("PATH", &dir).env_remove("HECATE_LOCKED");
+            if locked {
+                c.env("HECATE_LOCKED", "1");
+            }
+            String::from_utf8(c.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(run(false), "set-mute @DEFAULT_AUDIO_SOURCE@ toggle\n");
+        let locked = run(true);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(locked, "set-mute @DEFAULT_AUDIO_SOURCE@ 1\n");
     }
 
     /// The combos a row of docs/keybinds.md lists, in its notation: `Mod+Left/Down` (one each),

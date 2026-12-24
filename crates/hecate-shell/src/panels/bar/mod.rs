@@ -1,8 +1,8 @@
 //! `bar`: the 40px bar at the top of every output (`modules/ii/bar/`), on the haiiro kit.
 //!
 //! Left: the ☼ mark, the workspaces, the focused window. Centre: the clock and the date.
-//! Right: now playing, the tray, the updates count, the keyboard layout, Claude, volume,
-//! AirPods, network, battery, unread notifications. Resting the pointer on a segment opens its window under it after 250 ms
+//! Right: now playing, the tray, the updates count, what senses you, the keyboard layout, Claude,
+//! volume, AirPods, network, battery, unread notifications. Resting the pointer on a segment opens its window under it after 250 ms
 //! (an xdg_popup on the bar); once one is open, moving along the bar swaps it at once; it closes
 //! 200 ms after the pointer leaves both. A click closes it and does the segment's action.
 //!
@@ -16,12 +16,18 @@
 //! The battery window ends with power-profiles-daemon's chips (saver, balanced, and perf where
 //! it is offered); a click sets the profile. Without the daemon the row is left out.
 //!
+//! What senses you ([`senses`]: microphone, camera, screen) shows for as long as it does, and no
+//! setting hides it. Where the bar is out of sight, closed or behind a fullscreen window, it sits
+//! in the screen's corner.
+//!
 //! Not ported (dropped, see `decisions.md`): the weather window and the gamma OSD.
 
 pub mod captures;
 pub mod fmt;
+mod held;
 pub mod pad;
 pub mod resources;
+pub mod senses;
 pub mod tray;
 
 use std::collections::BTreeMap;
@@ -37,7 +43,7 @@ use iced::{Element, Length, Point, Subscription, Task, mouse};
 use self::fmt::Now;
 use self::resources::Usage;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
-use crate::core::surfaces::{Anchor, LayerSize, LayerSpec, On, Surface, SurfaceKey};
+use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
 use crate::ipc::compositor;
 use crate::panels::pad as pp;
@@ -47,6 +53,7 @@ use crate::services::casts::{self, Casts};
 use crate::services::cava;
 use crate::services::claude::{Bridge, bridge};
 use crate::services::gamepad;
+use crate::services::privacy::{self, Privacy};
 use crate::services::recorder;
 use crate::services::updates::{self, Updates};
 use crate::services::{self, Handle, audio, mpris, network, notifications, tray as tray_svc, upower};
@@ -80,8 +87,8 @@ pub enum Seg {
     Network,
     Battery,
     Notify,
-    /// Who sees the screen (board CaptureMarks).
-    Capture,
+    /// Who hears you, sees you or sees the screen (board BarSenses).
+    Senses,
     /// Memento: your recording, or the replay buffer armed (board CaptureMarks).
     Memento,
 }
@@ -108,8 +115,11 @@ pub enum Message {
     Pods(Arc<airpods::State>),
     Casts(Arc<casts::State>),
     Recorder(Arc<recorder::State>),
-    /// A capture mark's stop button.
-    StopCapture(captures::Stop),
+    Senses(Arc<privacy::State>),
+    /// A button in the senses window.
+    Sense(senses::Act),
+    /// Its last line: Settings › privacy.
+    PrivacyPage,
     /// The quiet mark's window: "end it now" and "show them".
     EndQuiet,
     ShowHeld,
@@ -167,6 +177,9 @@ pub struct Bar {
     pods: Arc<airpods::State>,
     casts: Arc<casts::State>,
     recorder: Arc<recorder::State>,
+    senses: Arc<privacy::State>,
+    /// The programs whose "quit" was pressed once, and when.
+    quitting: Option<(Vec<privacy::Process>, std::time::Instant)>,
     icons: std::cell::RefCell<tray::Icons>,
     layouts: Option<hecate_ipc::KeyboardLayouts>,
     usage: Option<Usage>,
@@ -187,8 +200,10 @@ pub struct Bar {
     pad_flash: Option<(u32, std::time::Instant)>,
     /// cava's last frame for the media hover.
     bars: cava::Frame,
-    /// Rows in the capture window, as last drawn (its height).
-    capture_count: std::cell::Cell<usize>,
+    /// The senses window's height, as last drawn.
+    sense_height: std::cell::Cell<f32>,
+    /// When a new line last made that window taller while it was open.
+    sense_grew: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 struct Handles {
@@ -217,6 +232,8 @@ impl Default for Bar {
             pods: Default::default(),
             casts: Default::default(),
             recorder: Default::default(),
+            senses: Default::default(),
+            quitting: None,
             icons: Default::default(),
             layouts: None,
             usage: None,
@@ -232,7 +249,8 @@ impl Default for Bar {
             pads: Default::default(),
             pad_crumb: pp::crumb(),
             pad_flash: None,
-            capture_count: Default::default(),
+            sense_height: Default::default(),
+            sense_grew: Default::default(),
         }
     }
 }
@@ -334,15 +352,16 @@ pub fn memento_popup(
     )
 }
 
-/// `hecate-shell msg target function`, with the function's argument behind it.
-fn call_shell(target: &str, function: &str) -> Task<Message> {
+/// `hecate-shell msg target function args…`.
+fn call_shell(target: &str, function: &str, args: &[&str]) -> Task<Message> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "hecate-shell".into());
     let (t, f) = (target.to_owned(), function.to_owned());
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     Task::perform(
         async move {
             let r = tokio::process::Command::new(exe)
-                .args(["msg", &t])
-                .args(f.split(' '))
+                .args(["msg", &t, &f])
+                .args(args)
                 .stdout(std::process::Stdio::null())
                 .status()
                 .await;
@@ -453,6 +472,38 @@ pub fn charge_word(d: &upower::Device, on_battery: bool) -> &'static str {
     }
 }
 
+/// How long a first "quit" has to be up before the second counts.
+const ARM: Duration = Duration::from_millis(500);
+/// The surface key of the marks in a screen's corner.
+const CORNER: &str = "corner";
+
+fn sense_scale(ctx: &Ctx) -> senses::Scale {
+    if pp::on(ctx) {
+        senses::Scale::PAD
+    } else {
+        senses::Scale::BAR
+    }
+}
+
+fn stop_capture(stop: captures::Stop) -> Task<Message> {
+    match stop {
+        captures::Stop::Portal(session) => {
+            Handle::<Casts>::get().send(casts::Command::Stop(session));
+            Task::none()
+        }
+        captures::Stop::Compositor(ids) => Task::perform(
+            async move {
+                for id in ids {
+                    if let Err(e) = compositor::request(hecate_ipc::Request::StopCapture { id }).await {
+                        tracing::warn!("bar: stop capture {id}: {e}");
+                    }
+                }
+            },
+            |_| Message::Done,
+        ),
+    }
+}
+
 /// Where a hover window `full_w` wide (its notch margins included) starts on a bar `screen` wide:
 /// centred under the pointer, with the usual gap kept at both ends.
 fn popup_x(at: f32, full_w: f32, screen: Option<f32>) -> i32 {
@@ -474,6 +525,133 @@ impl Bar {
             std::process::id() as i32,
             crate::services::capture_helpers::is_helper,
         )
+    }
+
+    /// What senses you now.
+    pub fn sense_entries(&self, ctx: &Ctx) -> Vec<senses::Entry> {
+        senses::entries(
+            &self.senses.uses,
+            &self.capture_marks(ctx),
+            &self.casts,
+            &self.recorder,
+            std::time::Instant::now(),
+        )
+    }
+
+    fn sense_window(&self, ctx: &Ctx) -> Vec<senses::Line> {
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        senses::lines(
+            &self.senses.uses,
+            &self.capture_marks(ctx),
+            &self.recorder,
+            std::time::Instant::now(),
+            unix,
+            &ctx.config.time.format,
+        )
+    }
+
+    /// The marks where the bar is out of sight: closed, or behind a fullscreen window.
+    fn corners(&self, ctx: &Ctx) -> Vec<Surface> {
+        let entries = senses::corner(self.sense_entries(ctx));
+        if entries.is_empty() {
+            return vec![];
+        }
+        let (w, h) = senses::tag_size(&entries, sense_scale(ctx));
+        let at = if self.open {
+            ctx.compositor
+                .outputs
+                .keys()
+                .filter(|o| crate::panels::notify::fullscreen_on(&ctx.compositor, Some(o)))
+                .map(|o| On::Named(o.clone()))
+                .collect()
+        } else {
+            vec![On::Each]
+        };
+        at.into_iter()
+            .map(|on| {
+                Surface::layer(
+                    CORNER,
+                    on,
+                    LayerSpec {
+                        layer: Layer::Overlay,
+                        anchor: Anchor::Top | Anchor::Right,
+                        size: LayerSize::px(w, h),
+                        // at the very edge, whatever a bar behind the window keeps free
+                        exclusive_zone: Some(-1),
+                        events_transparent: true,
+                        ..Default::default()
+                    },
+                )
+                .namespace("senses")
+            })
+            .collect()
+    }
+
+    fn sense(&mut self, act: senses::Act) -> Task<Message> {
+        if let Some(who) = act.quits() {
+            match &self.quitting {
+                Some((asked, at)) if asked == who => {
+                    // a double click is one answer, not two
+                    if at.elapsed() < ARM {
+                        return Task::none();
+                    }
+                }
+                _ => {
+                    self.quitting = Some((who.to_vec(), std::time::Instant::now()));
+                    return Task::none();
+                }
+            }
+        }
+        self.quitting = None;
+        match act {
+            senses::Act::Capture(stop) => return stop_capture(stop),
+            senses::Act::StopRecording => {
+                Handle::<recorder::Recorder>::get().send(recorder::Command::Stop);
+            }
+            act => {
+                if let Some(c) = senses::command(act) {
+                    Handle::<Privacy>::get().send(c);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// The senses window's height for these lines. A popup of another size is a new surface, and
+    /// the pointer resting on the old one leaves it: while the window is open it only grows.
+    fn fit_senses(&self, lines: &[senses::Line]) {
+        let mut h = senses::window_height(lines);
+        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) {
+            let was = self.sense_height.get();
+            if h > was {
+                self.sense_grew.set(Some(std::time::Instant::now()));
+            }
+            h = h.max(was);
+        }
+        self.sense_height.set(h);
+    }
+
+    /// How long a hover window outlives the pointer, in ms. The senses window that just grew
+    /// stays for the pointer's next move, which finds the new surface under it.
+    fn linger(&self) -> u64 {
+        let grew = matches!(self.popup, Some(Open { seg: Seg::Senses, .. }))
+            && self
+                .sense_grew
+                .get()
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        if grew { 5000 } else { 200 }
+    }
+
+    /// The senses window closes with the last thing in it, and fits what is left.
+    fn senses_changed(&mut self, ctx: &Ctx) {
+        let lines = self.sense_window(ctx);
+        if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) && lines.is_empty() {
+            self.close_popup();
+        }
+        // before the surfaces are asked for: a view would be one change late
+        self.fit_senses(&lines);
     }
 
     fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {
@@ -567,32 +745,16 @@ impl Bar {
             Seg::Clock,
             Row::with_children(kit::bar_clock(time, date)).spacing(16),
         )];
-        // right of the clock: your recording first, then whoever else sees the screen
-        if let Some((dot, words, ink)) = memento_mark(&self.recorder, std::time::Instant::now()) {
+        // right of the clock: the replay buffer; a recording is with what senses you
+        if self.recorder.recording.is_none()
+            && let Some((dot, words, ink)) = memento_mark(&self.recorder, std::time::Instant::now())
+        {
             let r = Row::new()
                 .spacing(8)
                 .align_y(iced::Alignment::Center)
-                .push(text(Role::Body, dot).ink(if dot == "■" { Ink::Love } else { ink }))
+                .push(text(Role::Body, dot).ink(ink))
                 .push(text(Role::Body, words).ink(ink));
             centre.push(self.segment(output, Seg::Memento, r));
-        }
-        let marks = self.capture_marks(ctx);
-        self.capture_count.set(marks.len());
-        if let Some((name, more)) = captures::words(&marks) {
-            let dot = if captures::gold(&marks) {
-                Ink::Gold
-            } else {
-                Ink::Love
-            };
-            let mut r = Row::new()
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                .push(text(Role::Body, "■").ink(dot))
-                .push(text(Role::Body, name).ink(Ink::Text));
-            if more > 0 {
-                r = r.push(text(Role::Body, format!("+{more}")).ink(Ink::Muted));
-            }
-            centre.push(self.segment(output, Seg::Capture, r));
         }
 
         // right
@@ -605,6 +767,7 @@ impl Bar {
             }
             right.push(self.segment(output, Seg::Media, kit::bar_playing(words)));
         }
+        right.extend(held::view(&ctx.compositor.accessibility.modifiers));
         let items = self.tray.pinned(&cfg.tray);
         if !items.is_empty() {
             let mut icons = self.icons.borrow_mut();
@@ -631,6 +794,24 @@ impl Bar {
                 Seg::Updates,
                 text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
             ));
+        }
+        self.fit_senses(&self.sense_window(ctx));
+        let entries = self.sense_entries(ctx);
+        if let Some(counted) = senses::counts(&entries) {
+            let r = Row::with_children(counted.into_iter().map(|p| p.view(senses::Scale::BAR)))
+                .spacing(12)
+                .align_y(iced::Alignment::Center);
+            right.push(self.segment(output, Seg::Senses, r));
+        } else {
+            for e in &entries {
+                // your recording keeps its own clicks and its own window
+                let seg = if e.clock.is_some() {
+                    Seg::Memento
+                } else {
+                    Seg::Senses
+                };
+                right.push(self.segment(output, seg, senses::Piece::of(e).view(senses::Scale::BAR)));
+            }
         }
         if let Some(l) = &self.layouts
             && let Some(name) = l.names.get(l.current_idx as usize)
@@ -753,7 +934,7 @@ impl Bar {
                 (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
-            Seg::Capture => (380., self.capture_count.get().clamp(1, 6) as f32 * 30. + line),
+            Seg::Senses => (senses::WIDTH, self.sense_height.get()),
             Seg::Memento => (380., lines(4) + 30.),
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
@@ -1076,45 +1257,44 @@ impl Bar {
                 }
                 (label, Ink::Love, c.into())
             }
-            Seg::Capture => {
-                let marks = self.capture_marks(ctx);
-                self.capture_count.set(marks.len());
-                let control = captures::gold(&marks);
-                let mut c = Column::new().spacing(6);
-                if marks.is_empty() {
-                    c = c.push(text(Role::Body, "nothing sees the screen").ink(Ink::Muted));
+            Seg::Senses => {
+                let lines = self.sense_window(ctx);
+                self.fit_senses(&lines);
+                let control = senses::controls(&lines);
+                let more = lines.len().saturating_sub(senses::LINES);
+                let mut c = Column::new();
+                if lines.is_empty() {
+                    c = c.push(text(Role::Body, "nothing senses you now").ink(Ink::Muted));
                 }
-                for m in marks.into_iter().take(6) {
-                    c = c.push(
-                        row![
-                            text(Role::Body, "■").ink(if m.control { Ink::Gold } else { Ink::Love }),
-                            text(Role::Body, m.name).ink(Ink::Text),
-                            text(Role::Body, fmt::elide_left(&m.what, 24))
-                                .ink(Ink::Muted)
-                                .width(Length::Fill),
-                            haiiro_iced::InkButton::new("stop")
-                                .love()
-                                .show_focus(false)
-                                .on_press(Message::StopCapture(m.stop)),
-                        ]
-                        .spacing(8)
-                        .align_y(iced::Alignment::Center),
-                    );
+                for l in lines.into_iter().take(senses::LINES) {
+                    let sure = l
+                        .act
+                        .as_ref()
+                        .and_then(senses::Act::quits)
+                        .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
+                    c = c.push(l.view(sure, Message::Sense));
+                }
+                if more > 0 {
+                    c = c.push(text(Role::Caption, format!("and {more} more")).ink(Ink::Muted));
                 }
                 if control {
                     c = c.push(
                         text(
                             Role::Caption,
-                            "these apps see your screen or control this pc now · mod esc takes the keyboard and pointer back",
+                            "gold controls this pc · mod esc takes the keyboard and pointer back",
                         )
                         .ink(Ink::Muted),
                     );
-                } else {
-                    c = c.push(text(Role::Caption, "these apps see your screen now").ink(Ink::Muted));
                 }
+                c = c.push(haiiro_iced::list::hr()).push(
+                    haiiro_iced::InkButton::new("settings › privacy")
+                        .flat()
+                        .show_focus(false)
+                        .on_press(Message::PrivacyPage),
+                );
                 (
-                    "capture: ~/now".into(),
-                    if control { Ink::Gold } else { Ink::Love },
+                    "senses".into(),
+                    if control { Ink::Gold } else { Ink::Pine },
                     c.into(),
                 )
             }
@@ -1299,6 +1479,7 @@ impl Bar {
 
     fn close_popup(&mut self) {
         self.hover_gen += 1;
+        self.quitting = None;
         if let Some(Open {
             seg: Seg::Menu(key), ..
         }) = self.popup.take()
@@ -1308,6 +1489,7 @@ impl Bar {
     }
 
     fn open_popup(&mut self, output: Option<String>, seg: Seg) -> Task<Message> {
+        self.quitting = None;
         let x = self.pointer.get(&output).copied().unwrap_or(0.);
         if let Some(Open {
             seg: Seg::Menu(key), ..
@@ -1438,13 +1620,14 @@ impl Panel for Bar {
     }
 
     fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        let mut out = self.corners(ctx);
         if !self.open {
-            return vec![];
+            return out;
         }
         if pp::on(ctx) {
             // the pad bar: taller, no hover windows (no pointer)
             let h = pp::BAR as u32;
-            return vec![Surface::layer(
+            out.push(Surface::layer(
                 "main",
                 On::Each,
                 LayerSpec {
@@ -1453,9 +1636,10 @@ impl Panel for Bar {
                     exclusive_zone: Some(h as i32),
                     ..Default::default()
                 },
-            )];
+            ));
+            return out;
         }
-        let mut out = vec![Surface::layer(
+        out.push(Surface::layer(
             "main",
             On::Each,
             LayerSpec {
@@ -1464,7 +1648,7 @@ impl Panel for Bar {
                 exclusive_zone: Some(HEIGHT as i32),
                 ..Default::default()
             },
-        )];
+        ));
         if let Some(open) = &self.popup {
             let (w, h) = self.popup_size(&open.seg);
             let full_w = w + 2. * NOTCH;
@@ -1492,6 +1676,10 @@ impl Panel for Bar {
 
     fn view<'a>(&'a self, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
         match surface.key.as_str() {
+            CORNER => {
+                let s = sense_scale(ctx);
+                senses::tag(senses::strip(&senses::corner(self.sense_entries(ctx)), s), s)
+            }
             _ if pp::on(ctx) => self.pad_view(ctx),
             "hover" => self.popup_view(ctx),
             _ => self.bar_view(&surface.output, ctx),
@@ -1561,8 +1749,23 @@ impl Panel for Bar {
                 self.updates = s
             }
             Message::Bridge(s) => self.bridge = s,
-            Message::Casts(s) => self.casts = s,
-            Message::Recorder(s) => self.recorder = s,
+            Message::Casts(s) => {
+                self.casts = s;
+                self.senses_changed(ctx);
+            }
+            Message::Recorder(s) => {
+                self.recorder = s;
+                self.senses_changed(ctx);
+            }
+            Message::Senses(s) => {
+                self.senses = s;
+                self.senses_changed(ctx);
+            }
+            Message::Sense(act) => return self.sense(act),
+            Message::PrivacyPage => {
+                self.close_popup();
+                return call_shell("settings", "open", &["privacy"]);
+            }
             Message::Memento(c) => {
                 Handle::<recorder::Recorder>::get().send(c.command());
             }
@@ -1572,27 +1775,7 @@ impl Panel for Bar {
             }
             Message::ShowHeld => {
                 self.close_popup();
-                return call_shell("sidebarRight", "open");
-            }
-            Message::StopCapture(stop) => {
-                return match stop {
-                    captures::Stop::Portal(session) => {
-                        Handle::<Casts>::get().send(casts::Command::Stop(session));
-                        Task::none()
-                    }
-                    captures::Stop::Compositor(ids) => Task::perform(
-                        async move {
-                            for id in ids {
-                                if let Err(e) =
-                                    compositor::request(hecate_ipc::Request::StopCapture { id }).await
-                                {
-                                    tracing::warn!("bar: stop capture {id}: {e}");
-                                }
-                            }
-                        },
-                        |_| Message::Done,
-                    ),
-                };
+                return call_shell("sidebarRight", "open", &[]);
             }
             Message::Pods(s) => {
                 if !s.connected && matches!(self.popup, Some(Open { seg: Seg::Pods, .. })) {
@@ -1661,7 +1844,7 @@ impl Panel for Bar {
                 }
                 self.hovered = None;
                 self.hover_gen += 1;
-                return later(200, Message::CloseAfter(self.hover_gen));
+                return later(self.linger(), Message::CloseAfter(self.hover_gen));
             }
             Message::PopupEnter => {
                 self.popup_hovered = true;
@@ -1670,7 +1853,7 @@ impl Panel for Bar {
             Message::PopupExit => {
                 self.popup_hovered = false;
                 self.hover_gen += 1;
-                return later(200, Message::CloseAfter(self.hover_gen));
+                return later(self.linger(), Message::CloseAfter(self.hover_gen));
             }
             Message::OpenAfter(g) => {
                 if g == self.hover_gen
@@ -1815,6 +1998,7 @@ impl Panel for Bar {
         }
         subs.push(services::watch::<Casts>(ctx).map(Message::Casts));
         subs.push(services::watch::<recorder::Recorder>(ctx).map(Message::Recorder));
+        subs.push(services::watch::<Privacy>(ctx).map(Message::Senses));
         if !ctx.config.time.second_precision
             && self
                 .recorder
@@ -1953,9 +2137,9 @@ fn quiet_body<'a>(notes: &notifications::State) -> Element<'a, Message> {
 impl Bar {
     fn click(&mut self, seg: Seg, button: mouse::Button, ctx: &Ctx) -> Task<Message> {
         let _ = ctx;
-        let quick = || call_shell("sidebarRight", "toggle");
+        let quick = || call_shell("sidebarRight", "toggle", &[]);
         match (seg, button) {
-            (Seg::Logo, mouse::Button::Left) => call_shell("search", "toggle"),
+            (Seg::Logo, mouse::Button::Left) => call_shell("search", "toggle", &[]),
             (Seg::Clock | Seg::Network | Seg::Battery | Seg::Notify, mouse::Button::Left) => quick(),
             (Seg::Volume, mouse::Button::Middle) => {
                 self.handles()
@@ -1963,14 +2147,16 @@ impl Bar {
                     .send(audio::Command::SetMute(audio::Target::DefaultSink, None));
                 Task::none()
             }
-            (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open sound"),
+            (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open", &["sound"]),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));
                 Task::none()
             }
-            (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle"),
-            (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => call_shell("cakeosUpdater", "open"),
-            (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle"),
+            (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle", &[]),
+            (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => {
+                call_shell("cakeosUpdater", "open", &[])
+            }
+            (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle", &[]),
             // board CaptureMarks: a click stops your recording, a right click pauses it; on
             // the armed replay buffer a click saves the last moments
             (Seg::Memento, mouse::Button::Left) => {
@@ -1988,8 +2174,13 @@ impl Bar {
                 }
                 Task::none()
             }
-            // Lens opens on who is looking; the hover still shows the short list with its stops
-            (Seg::Capture, mouse::Button::Left) => call_shell("lens", "capturing"),
+            // board BarSenses: a click opens the window without the wait. Lens has more on who
+            // sees the screen
+            (Seg::Senses, mouse::Button::Left) => {
+                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
+                self.open_popup(output, Seg::Senses)
+            }
+            (Seg::Senses, mouse::Button::Right) => call_shell("lens", "capturing", &[]),
             (Seg::Pods, mouse::Button::Left) => {
                 let next = next_noise_mode(&self.pods.noise_mode);
                 Handle::<AirPods>::get().send(airpods::Command::SetNoise(next.to_owned()));

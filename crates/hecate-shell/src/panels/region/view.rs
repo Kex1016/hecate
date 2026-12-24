@@ -352,16 +352,19 @@ pub fn board<'a>(r: &'a Region, output: &str, ctx: &'a Ctx) -> Element<'a, Messa
         );
     }
     layers.push(
-        container(Pixelate::new(mode_bar(r, ctx), r.open).reduced_motion(common::reduced_motion(ctx)))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::End)
-            .padding(iced::Padding {
-                bottom: 40.,
-                ..iced::Padding::ZERO
-            })
-            .into(),
+        container(
+            Pixelate::new(common::drawn(mode_bar(r, ctx), r.asked, Message::Drawn), r.open)
+                .reduced_motion(common::reduced_motion(ctx)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(iced::Padding {
+            bottom: 40.,
+            ..iced::Padding::ZERO
+        })
+        .into(),
     );
     let o1 = out.clone();
     let o2 = out.clone();

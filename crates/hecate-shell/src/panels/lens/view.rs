@@ -62,6 +62,7 @@ pub fn view<'a>(l: &'a Lens, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
     ]
     .spacing(GAP)
     .align_y(Alignment::Start);
+    let layout = common::drawn(layout, l.generation, Message::Drawn);
     let shown = Pixelate::new(layout, l.open)
         .reduced_motion(common::reduced_motion(ctx))
         .on_closed(Message::Closed);

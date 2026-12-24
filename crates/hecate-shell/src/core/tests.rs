@@ -464,8 +464,12 @@ impl Panel for Asking {
         &["access"]
     }
 
-    fn portal_ask(&mut self, _: &str, _: &serde_json::Value, _: &Ctx) -> iced::Task<()> {
-        self.0 = true;
+    fn portal_ask(&mut self, id: &str, question: &serde_json::Value, _: &Ctx) -> iced::Task<()> {
+        if question["title"].is_null() {
+            super::portal::answer(id, serde_json::json!({ "response": 2 }));
+        } else {
+            self.0 = true;
+        }
         iced::Task::none()
     }
 
@@ -475,10 +479,8 @@ impl Panel for Asking {
     }
 }
 
-/// An idle shell gets no second message to catch up on, so what one message changes is on screen
-/// after that message.
-#[test]
-fn one_message_opens_and_hides_what_it_should() {
+/// A shell with one output and only that panel.
+fn asking_shell() -> super::Shell {
     let options = super::Options {
         panels: Some(vec!["portal".into()]),
         ..Default::default()
@@ -488,10 +490,21 @@ fn one_message_opens_and_hides_what_it_should() {
     shell.enabled = vec![true];
     shell.key_windows = vec![KeyWindows::default()];
     shell.ctx.outputs.insert("DP-1".into());
+    shell
+}
 
-    let (responder, _answer) = crate::ipc::server::Responder::new();
-    let question = r#"{"id": "/a/1", "kind": "access"}"#;
+fn ask(shell: &mut super::Shell, question: &str) -> tokio::sync::oneshot::Receiver<crate::ipc::Response> {
+    let (responder, answer) = crate::ipc::server::Responder::new();
     let _ = shell.portal_call(&crate::ipc::Call::new("portal", "ask", &[question]), responder);
+    answer
+}
+
+/// An idle shell gets no second message to catch up on, so what one message changes is on screen
+/// after that message.
+#[test]
+fn one_message_opens_and_hides_what_it_should() {
+    let mut shell = asking_shell();
+    let _answer = ask(&mut shell, r#"{"id": "/a/1", "kind": "access", "title": "t"}"#);
     let _ = shell.settle();
     assert_eq!(shell.open.len(), 1, "the question is on screen");
 
@@ -500,4 +513,15 @@ fn one_message_opens_and_hides_what_it_should() {
     shell.ctx.compositor.apply(&locked);
     let _ = shell.settle();
     assert!(shell.open.is_empty(), "gone under the lock");
+}
+
+#[test]
+fn a_refused_question_is_answered_and_the_next_one_opens_at_once() {
+    let mut shell = asking_shell();
+    let mut refused = ask(&mut shell, r#"{"id": "/a/1", "kind": "access"}"#);
+    let mut next = ask(&mut shell, r#"{"id": "/a/2", "kind": "access", "title": "t"}"#);
+    let _ = shell.settle();
+    assert!(refused.try_recv().is_ok(), "the program has its answer");
+    assert!(next.try_recv().is_err(), "the next one waits for the person");
+    assert_eq!(shell.open.len(), 1, "and is on screen");
 }

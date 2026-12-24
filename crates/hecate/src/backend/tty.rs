@@ -291,6 +291,7 @@ impl Tty {
             .insert_source(notifier, move |event, _, state| match event {
                 SessionEvent::PauseSession => {
                     tracing::info!("session paused");
+                    state.a11y_let_go();
                     libinput_for_session.suspend();
                     if let crate::backend::Backend::Tty(tty) = &mut state.backend {
                         for device in tty.devices.values_mut() {
