@@ -1870,6 +1870,8 @@ impl App {
                 self.pad.touched();
                 self.pad_cmd(&cmd)
             }
+            // nothing here is held down
+            Routed::LetGo => Task::none(),
         }
     }
 
