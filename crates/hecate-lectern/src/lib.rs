@@ -3,6 +3,7 @@
 //!
 //! `src/main.rs` is the app around it.
 
+pub mod art;
 mod dark;
 pub mod geometry;
 mod stage;

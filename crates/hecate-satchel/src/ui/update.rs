@@ -26,6 +26,7 @@ use super::tab::{Find, SearchView, Tab};
 use super::{App, DragIn, Event, Message, SearchNote, TaskNote};
 use crate::dnd::{Action, Wl, WlEvent};
 use crate::preview::Shown;
+use crate::preview::pages::PDF;
 
 /// How long a drag rests on a folder before it opens.
 const SPRING: Duration = Duration::from_millis(700);
@@ -69,6 +70,7 @@ impl App {
                     self.scry.attach(id).map(Message::Scry),
                     window::run(id, |w| hecate_mpv::raw_handles(w)).map(Message::Handles),
                     window::size(id).map(Message::Resized),
+                    window::scale_factor(id).map(Message::Scale),
                 ])
             }
             Message::Opened(None) => Task::none(),
@@ -89,6 +91,14 @@ impl App {
                 Task::none()
             }
             Message::Scry(m) => self.scry.update(m).map(Message::Scry),
+            Message::Pages(m) => match &mut self.preview.shown {
+                Shown::Pdf(pages) => pages.update(m),
+                _ => Task::none(),
+            },
+            Message::Scale(scale) => {
+                self.scale = scale;
+                Task::none()
+            }
             Message::Bulk(i) => self.bulk_input(i),
             Message::Scribe(i) => match &mut self.preview.shown {
                 Shown::Text(ed) => ed.update(i).task.map(Message::Scribe),
@@ -276,6 +286,9 @@ impl App {
             Event::Preview(note) => {
                 let row = self.cursor_row().cloned();
                 if let Some(path) = self.preview.take(note, row.as_ref()) {
+                    if let Some(row) = row.filter(|r| r.mime == PDF) {
+                        return self.open_pages(path, &row);
+                    }
                     return self.scry.open(path).map(Message::Scry);
                 }
             }
@@ -1776,11 +1789,11 @@ impl App {
                     .unwrap_or_default();
                 self.prompt = Some(Prompt::input(InputFor::Cd, now));
             }
-            C::Seek(n) => {
-                if let Shown::Text(ed) = &mut self.preview.shown {
-                    ed.scroll_by(n as i64);
-                }
-            }
+            C::Seek(n) => match &mut self.preview.shown {
+                Shown::Text(ed) => ed.scroll_by(n as i64),
+                Shown::Pdf(pages) => return pages.turn(n.signum()),
+                _ => {}
+            },
             C::Spot => {
                 if self.spot.is_some() {
                     self.spot = None;

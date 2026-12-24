@@ -4,13 +4,14 @@ use haiiro_iced::iced::widget::{
     Column, Row, center, column, container, opaque, responsive, row, space, stack,
 };
 use haiiro_iced::iced::{
-    self, Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Vector,
-    alignment, padding,
+    self, Alignment, Background, Border, Color, Element, Length, Padding, Point, Size, Vector, alignment,
+    padding,
 };
 use haiiro_iced::pad::{hints, item};
 use haiiro_iced::{
     Ink, InkButton, Role, Seg, TextInput, body, by_id, caption, card, draw, keycap, rich, scroll, seg, text,
 };
+use hecate_lectern::art::{LOCK, TORN, picture};
 use hecate_lectern::engine::{self, Choices, Field, FieldKind, Form, Rotation, Target};
 use hecate_lectern::viewer::{Colour, Fit};
 use hecate_lectern::{Look, Viewer};
@@ -120,55 +121,6 @@ fn keys_row<'a>(pairs: impl IntoIterator<Item = (String, String)>, room: f32) ->
         out = out.push(keycap(keys)).push(say(words, Ink::Subtle));
     }
     out
-}
-
-/// Pictures for the messages in the page area: `#` in the text's colour, `a` in the accent.
-const LOCK: [&str; 12] = [
-    "....####....",
-    "...#....#...",
-    "..#......#..",
-    "..#......#..",
-    "############",
-    "#aaaaaaaaaa#",
-    "#aaaa##aaaa#",
-    "#aaaa##aaaa#",
-    "#aaaaa#aaaa#",
-    "#aaaaaaaaaa#",
-    "#aaaaaaaaaa#",
-    "############",
-];
-const TORN: [&str; 12] = [
-    "#########...",
-    "#aaaaaaa##..",
-    "#aaaaaaa#.#.",
-    "#aaaaaaa####",
-    "#aaaaaaaaaa#",
-    "#a#aaa#aaa##",
-    "#.#...#....#",
-    "...#a#.#a#..",
-    "#a#aaa#aaa##",
-    "#aaaaaaaaaa#",
-    "#aaaaaaaaaa#",
-    "############",
-];
-
-fn picture<'a>(rows: &'static [&'static str; 12], accent: Ink) -> El<'a> {
-    haiiro_iced::deco(space().width(36).height(36))
-        .under(move |renderer, bounds| {
-            const CELL: f32 = 3.;
-            for (y, row) in rows.iter().enumerate() {
-                for (x, cell) in row.bytes().enumerate() {
-                    let ink = match cell {
-                        b'#' => Ink::Text,
-                        b'a' => accent,
-                        _ => continue,
-                    };
-                    let at = Point::new(bounds.x + x as f32 * CELL, bounds.y + y as f32 * CELL);
-                    draw::rect(renderer, Rectangle::new(at, Size::new(CELL, CELL)), ink.color());
-                }
-            }
-        })
-        .into()
 }
 
 /// Something said in the middle of the page area.
