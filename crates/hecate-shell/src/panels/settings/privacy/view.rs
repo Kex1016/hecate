@@ -37,9 +37,10 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
 
     // Each part has its place whatever the others show, and the lines go by id: programs come and
     // go while a button is held down.
-    let mut all = Column::new()
-        .width(Length::Fill)
-        .push(s.error.as_ref().map(|e| narrate(e.clone(), true)));
+    let mut all = Column::new().width(Length::Fill).push(match &s.error {
+        Some(e) => narrate(e.clone(), true),
+        None => Space::new().into(),
+    });
     all = all.push(head(
         "in use now",
         Some("the bar shows the same marks".into()),
