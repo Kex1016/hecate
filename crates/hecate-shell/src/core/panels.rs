@@ -74,8 +74,6 @@ pub const PANELS: &[PanelName] = &[
         "the pad's on-screen keyboard for other programs (View+Menu+X)",
     ),
     p("keys", "the keybind cheat sheet (Mod+F1)"),
-    p("windowList", "the windows in the bar (not built yet)"),
-    p("windowMenu", "a window's menu (not built yet)"),
     p("privacy", "who uses the microphone and the camera, a service"),
     p("schedule", "reminders and alarms, a service (not built yet)"),
     p(

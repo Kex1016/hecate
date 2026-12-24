@@ -141,4 +141,13 @@ fn skip_taskbar_rule_hides_window() {
     let st = &f.client(bar).state;
     assert!(st.wlr_toplevel("hidden").is_none());
     assert!(st.wlr_toplevel("shown").is_some());
+    // the shell's list asks over IPC
+    let told = f.hecate().ipc_windows();
+    let hidden = |app: &str| {
+        told.iter()
+            .find(|w| w.app_id.as_deref() == Some(app))
+            .unwrap()
+            .skip_taskbar
+    };
+    assert!(hidden("hidden") && !hidden("shown"));
 }

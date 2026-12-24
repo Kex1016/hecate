@@ -176,7 +176,7 @@ impl State {
         if self.overview_button(pos, crate::config::keys::BTN_LEFT, down) {
             return;
         }
-        if self.snap_pen(pos, down) {
+        if self.snap_pen(pos, down) || self.window_menu_pen(pos, down) {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();

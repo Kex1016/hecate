@@ -287,6 +287,15 @@ Drag an edge that snapped windows share and all of them follow
 than its app allows. `general.gaps` is the space between snapped windows, and
 to the screen's edges and the bar.
 
+## Window menu
+
+A right click on a window's frame, or `Alt+Space` (`window_menu`), lists what
+can be done with it: maximise, fullscreen, the snap layouts, moving it to
+another workspace or screen, on top, on every workspace, close. Its keys are in
+[keybinds.md](keybinds.md#window-menu). A `mouse_binds` entry for the right
+button on the frame wins over the menu. It is as large as the shell's text size
+says.
+
 ## Gestures and hot corners
 
 `gesture_binds` gives touchpad gestures an action: `"swipe:<fingers>:<up|down|left|right>"`

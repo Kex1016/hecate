@@ -139,8 +139,6 @@ section! {
             Default::default(),
         window_list: crate::panels::windows::Config =
             Default::default(),
-        window_menu: crate::panels::window_menu::Config =
-            Default::default(),
         capture_dots: crate::services::privacy::Config =
             Default::default(),
         schedule: crate::services::schedule::Config =
