@@ -30,5 +30,6 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }

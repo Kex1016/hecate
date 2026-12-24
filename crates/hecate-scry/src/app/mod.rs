@@ -89,6 +89,8 @@ pub enum Message {
     /// Seek bar.
     SeekTo(f32),
     SeekHover(Option<f32>),
+    /// The finger that looked along the bar was lifted here.
+    SeekDrop(f32),
     Volume(f64),
     Track(TrackKind, Option<i64>),
     Chapter(usize),

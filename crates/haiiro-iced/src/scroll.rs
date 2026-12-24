@@ -13,7 +13,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse, touch}
 use crate::draw::Renderer;
 
 /// How far a finger moves before it is a swipe and not a tap.
-const SLOP: f32 = 10.;
+pub(crate) const SLOP: f32 = 10.;
 
 /// See the module docs.
 pub struct Scroll<'a, M> {

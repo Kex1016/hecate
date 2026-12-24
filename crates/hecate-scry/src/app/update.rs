@@ -120,6 +120,10 @@ impl App {
                 self.media.hover = f;
                 self.seek_preview()
             }
+            Message::SeekDrop(f) => {
+                let hidden = self.update(Message::SeekHover(None));
+                Task::batch([hidden, self.update(Message::SeekTo(f))])
+            }
             Message::Volume(v) => {
                 if let Some(p) = self.scry.player() {
                     self.media.set_volume(p, v);

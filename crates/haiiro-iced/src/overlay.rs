@@ -1,11 +1,14 @@
 //! What floats: Modal over the veil, Toast (the notification card) and its stack, the Claude
 //! permission toast, and Tooltip.
 
+use std::hash::Hash;
+
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Column, Row, Space, container, mouse_area, opaque, row, stack, tooltip};
 use iced::{Element, Length, Padding};
 
 use crate::button::InkButton;
+use crate::by_id;
 use crate::deco::deco;
 use crate::dither::{Dith, dith, veil};
 use crate::draw;
@@ -205,8 +208,12 @@ impl<'a, M: Clone + 'a> From<Toast<'a, M>> for Element<'a, M> {
 }
 
 /// Toasts stacked top down with 22px between them, so the labels clear.
-pub fn toast_stack<'a, M: 'a>(toasts: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
-    Column::with_children(toasts)
+///
+/// Each with its id: a button on a toast stays that toast's when another comes or goes.
+pub fn toast_stack<'a, M: 'a>(
+    toasts: impl IntoIterator<Item = (impl Hash, Element<'a, M>)>,
+) -> Element<'a, M> {
+    by_id(toasts)
         .spacing(TOAST_GAP)
         .padding(Padding {
             top: 4.,

@@ -5,11 +5,12 @@
 use std::path::Path;
 
 use haiiro_iced::iced::widget::canvas::{self, Canvas};
-use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, responsive, space};
+use haiiro_iced::iced::widget::{Column, Row, container, image, responsive, space};
 use haiiro_iced::iced::{
     Alignment, Background, Border, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme, mouse,
 };
-use haiiro_iced::{Ink, Role, Slider, hr, keycap, rich, scroll, seg, text};
+use haiiro_iced::pointer::{self, Act, By};
+use haiiro_iced::{Ink, Role, Slider, card, hr, keycap, rich, scroll, seg, text};
 use hecate_scry::{Playback, info::clock};
 
 use super::{Media, TrackKind};
@@ -61,9 +62,9 @@ impl Bar {
     }
 }
 
-/// Seek bar pointer state: whether it is over the bar.
+/// Seek bar pointer state: whether the mouse is over the bar, and the finger that is on it.
 #[derive(Default)]
-pub struct Over(bool);
+pub struct Over(bool, Option<By>);
 
 impl canvas::Program<Message> for Bar {
     type State = Over;
@@ -76,6 +77,32 @@ impl canvas::Program<Message> for Bar {
         c: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let at = |p: Point| (p.x / b.width.max(1.)).clamp(0., 1.);
+        // A finger looks along the bar and seeks where it is lifted: seeking at each step of
+        // it would stutter.
+        let along = |p: Point| at(Point::new(p.x - b.x, 0.));
+        match pointer::act(ev) {
+            Some(Act::Down(by @ By::Finger(_))) if st.1.is_none_or(|held| held == by) => {
+                let held = st.1.take();
+                if let Some(p) = c.position_in(b) {
+                    st.1 = Some(by);
+                    return Some(canvas::Action::publish(Message::SeekHover(Some(at(p)))).and_capture());
+                }
+                return held.map(|_| canvas::Action::publish(Message::SeekHover(None)));
+            }
+            Some(Act::Moved(by, p)) if st.1 == Some(by) => {
+                return Some(canvas::Action::publish(Message::SeekHover(Some(along(p)))).and_capture());
+            }
+            Some(Act::Up(by)) if st.1 == Some(by) => {
+                st.1 = None;
+                let x = c.position().map_or(0., along);
+                return Some(canvas::Action::publish(Message::SeekDrop(x)).and_capture());
+            }
+            Some(Act::Lost(by)) if st.1 == Some(by) => {
+                st.1 = None;
+                return Some(canvas::Action::publish(Message::SeekHover(None)));
+            }
+            _ => {}
+        }
         match ev {
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => match c.position_in(b) {
                 Some(p) => {
@@ -301,7 +328,8 @@ fn heading<'a>(words: &'static str, key: Option<&String>) -> Element<'a, Message
 
 fn line<'a>(on: bool, left: String, right: String, msg: Message) -> Element<'a, Message> {
     let mark = if on { "» " } else { "" };
-    mouse_area(
+    card(
+        left.clone(),
         Row::new()
             .push(
                 container(text(Role::Body, format!("{mark}{left}")).ink(if on {
@@ -319,7 +347,6 @@ fn line<'a>(on: bool, left: String, right: String, msg: Message) -> Element<'a, 
             .spacing(8),
     )
     .on_press(msg)
-    .interaction(mouse::Interaction::Pointer)
     .into()
 }
 
@@ -447,11 +474,7 @@ pub fn playlist<'a>(entries: Vec<Entry>, m: &Media) -> Element<'a, Message> {
                 background: on.then(|| Background::Color(Ink::Overlay.color())),
                 ..container::Style::default()
             });
-        col = col.push(
-            mouse_area(row)
-                .on_press(Message::PlaylistPick(e.index))
-                .interaction(mouse::Interaction::Pointer),
-        );
+        col = col.push(card(e.index, row).on_press(Message::PlaylistPick(e.index)));
     }
     let mut state = vec![seg(m.repeat.words(), Ink::Subtle)];
     if m.shuffle {
@@ -502,5 +525,37 @@ mod tests {
         assert_eq!(b.x(50., 400.), 100.);
         assert_eq!(b.x(500., 400.), 400.);
         assert_eq!(Bar::default().x(5., 400.), 0.);
+    }
+    #[test]
+    fn a_finger_looks_along_the_bar_and_seeks_when_lifted() {
+        let bar = Bar {
+            duration: 200.,
+            ..Default::default()
+        };
+        let mut ui = haiiro_iced::testing::Ui::new(seek_bar(bar));
+        let mut said = |steps: &[(char, f32, f32)]| format!("{:?}", ui.touches(0, steps));
+        assert_eq!(
+            said(&[('d', 100., 8.), ('u', 100., 8.)]),
+            "[SeekHover(Some(0.25)), SeekDrop(0.25)]"
+        );
+        // it may leave the bar, which is thin
+        assert_eq!(
+            said(&[
+                ('d', 100., 8.),
+                ('m', 200., 90.),
+                ('m', 500., 90.),
+                ('u', 500., 90.)
+            ]),
+            "[SeekHover(Some(0.25)), SeekHover(Some(0.5)), SeekHover(Some(1.0)), SeekDrop(1.0)]"
+        );
+        assert_eq!(
+            said(&[('d', 100., 8.), ('l', 100., 8.), ('m', 200., 8.), ('u', 200., 8.)]),
+            "[SeekHover(Some(0.25)), SeekHover(None)]"
+        );
+        assert_eq!(said(&[('d', 100., 90.), ('m', 100., 8.), ('u', 100., 8.)]), "[]");
+        assert_eq!(
+            said(&[('d', 100., 8.), ('d', 100., 90.), ('u', 100., 90.)]),
+            "[SeekHover(Some(0.25)), SeekHover(None)]"
+        );
     }
 }

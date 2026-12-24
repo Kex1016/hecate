@@ -33,6 +33,7 @@ zbus = "5"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
 tempfile = "3"
 
 [[bin]]
