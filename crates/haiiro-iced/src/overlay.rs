@@ -14,6 +14,7 @@ use crate::dither::{Dith, dith, veil};
 use crate::draw;
 use crate::focus::{inert, on_keys};
 use crate::frame::Frame;
+use crate::press::Message;
 use crate::text::{Seg, body, rich, seg, text};
 use crate::tokens::{Ink, MODAL_WIDTH, MODAL_WIDTH_WIDE, Role, TOAST_GAP, TOAST_WIDTH};
 
@@ -23,7 +24,7 @@ use crate::tokens::{Ink, MODAL_WIDTH, MODAL_WIDTH_WIDE, Role, TOAST_GAP, TOAST_W
 ///
 /// Focus is not moved for you: focus the first field (or the safe button) with a task when the
 /// modal opens, and the opener when it closes.
-pub fn modal<'a, M: Clone + 'a>(
+pub fn modal<'a, M: Message + 'a>(
     base: impl Into<Element<'a, M>>,
     dialog: impl Into<Element<'a, M>>,
     on_dismiss: M,
@@ -111,7 +112,7 @@ pub struct Toast<'a, M> {
     width: Length,
 }
 
-impl<'a, M: Clone + 'a> Toast<'a, M> {
+impl<'a, M: Message + 'a> Toast<'a, M> {
     /// A toast from `app`.
     pub fn new(app: impl Into<String>) -> Self {
         Self {
@@ -183,7 +184,7 @@ impl<'a, M: Clone + 'a> Toast<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<Toast<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<Toast<'a, M>> for Element<'a, M> {
     fn from(t: Toast<'a, M>) -> Self {
         let mut lines: Vec<Element<'a, M>> = Vec::new();
         if let Some(title) = t.title {
@@ -224,7 +225,7 @@ pub fn toast_stack<'a, M: 'a>(
 
 /// A Claude session asking to run something: a gold toast with allow, deny and look. It stays
 /// until answered.
-pub fn permission_toast<'a, M: Clone + 'a>(
+pub fn permission_toast<'a, M: Message + 'a>(
     path: impl Into<String>,
     command: impl Into<String>,
     allow: M,
@@ -245,7 +246,10 @@ pub fn permission_toast<'a, M: Clone + 'a>(
 }
 
 /// The quiet foam toast a Claude session sends when it finishes.
-pub fn done_toast<'a, M: Clone + 'a>(path: impl Into<String>, summary: impl Into<String>) -> Element<'a, M> {
+pub fn done_toast<'a, M: Message + 'a>(
+    path: impl Into<String>,
+    summary: impl Into<String>,
+) -> Element<'a, M> {
     Toast::new("claude")
         .urgency(Urgency::Done)
         .title_segs([seg(path, Ink::Foam), seg(" is done.", Ink::Text)])

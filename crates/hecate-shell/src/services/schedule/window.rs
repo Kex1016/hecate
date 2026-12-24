@@ -30,7 +30,7 @@ const GAP: u32 = 16;
 pub(super) const TAKES: u32 = HEIGHT + GAP;
 
 /// The window itself, for a ringing alarm. `more` others ring behind it.
-pub fn ringing_window<'a, M: Clone + 'a>(
+pub fn ringing_window<'a, M: haiiro_iced::Message + 'a>(
     ring: &Ring,
     more: usize,
     now: Ms,
