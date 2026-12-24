@@ -308,3 +308,15 @@ fn what_is_typed_as_a_command_ends_neither_starts_nor_closes_it() {
     assert!(live.win().tabs[0].is_live());
     assert_eq!(runs(), 2);
 }
+
+#[test]
+fn a_command_runs_in_its_folder_or_not_at_all() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&["-d", "/no/such/folder", "-e", "true"]);
+    assert!(
+        matches!(&rig.win(id).tabs[0].body, Body::Failed(e) if e.to_string().contains("/no/such/folder"))
+    );
+    // a shell begins at home then
+    let id = rig.open(&["-d", "/no/such/folder"]);
+    assert!(rig.win(id).tabs[0].is_live());
+}

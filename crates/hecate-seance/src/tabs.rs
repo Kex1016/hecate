@@ -304,6 +304,18 @@ impl Tab {
         self.said = Said::default();
         self.began = Instant::now();
         self.in_sight = false;
+        // A shell can begin elsewhere. A command does what it does to the folder it is in.
+        if let Some(folder) = self
+            .start
+            .folder
+            .as_ref()
+            .filter(|f| self.is_command() && !f.is_dir())
+        {
+            let program = self.start.command[0].to_string_lossy().into_owned();
+            let error = std::io::Error::other(format!("there is no folder {}", folder.display()));
+            self.body = Body::Failed(StartError { program, error });
+            return None;
+        }
         let options = Options {
             program: self.start.program(),
             folder: self.start.folder.clone(),
