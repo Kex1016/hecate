@@ -92,6 +92,15 @@ impl Status {
         self
     }
 
+    /// Beside the mode like `left`, in pieces of their own ink with nothing between them.
+    pub fn all(mut self, words: impl IntoIterator<Item = Seg>) -> Self {
+        if !self.left.is_empty() {
+            self.left.push(seg("  ", Ink::Text));
+        }
+        self.left.extend(words);
+        self
+    }
+
     /// Keys, at the right (`"j k"`) and what they do. Those that
     /// don't fit are left out from the end.
     pub fn key(mut self, keys: impl Into<String>, does: impl Into<String>) -> Self {
