@@ -3934,9 +3934,11 @@ version = "1.0.0"
 dependencies = [
  "futures",
  "haiiro-iced",
+ "hecate-ipc",
  "hecate-keys",
  "libghostty-vt",
  "notify",
+ "regex",
  "rustc-hash 2.1.4",
  "rustix 1.1.5",
  "swash",
@@ -3946,6 +3948,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

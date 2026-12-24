@@ -6,7 +6,6 @@
 //! around the grid (`view`, `help`), and the gamepad (`pad`).
 
 pub mod cli;
-pub mod hand;
 mod help;
 mod keys;
 mod pad;
@@ -30,6 +29,7 @@ use haiiro_iced::iced::{self, Size, Subscription, Task, event, window};
 use haiiro_iced::pad::route::{self, Routed};
 use haiiro_iced::{Ink, access, fonts};
 use hecate_keys::Keymap;
+use hecate_seance::input as hand;
 use hecate_seance::widget::{Event, KeyPress, Zoom};
 
 use crate::config::{Config, Dirs};

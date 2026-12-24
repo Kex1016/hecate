@@ -197,18 +197,19 @@ impl App {
             zoom,
             scale: win.scale,
             focused: win.focused && !win.help && self.pad.menu.is_none(),
-            foot: if self.config.status_always && self.pad.on.is_none() {
-                foot::STATUS
-            } else {
-                0.
-            },
             pad: self.pad.on.filter(|_| win.focused),
             held: self.pad.held(),
         };
         let tab = tab.id;
         let view = hand.view(term, look).map(move |m| Message::Hand(tab, m));
         // by its number, so that what is held down in one tab isn't in the next
-        by_id([(tab, view)]).into()
+        let view = by_id([(tab, view)]);
+        let foot = if self.config.status_always && self.pad.on.is_none() {
+            foot::STATUS
+        } else {
+            0.
+        };
+        container(view).padding(padding::bottom(foot)).into()
     }
 
     /// What Seance says for itself: why a tab is over, a notice, or how things are.

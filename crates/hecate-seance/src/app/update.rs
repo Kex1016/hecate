@@ -159,6 +159,11 @@ impl App {
                 // the releases of what is held go to another window
                 win.ours.clear();
                 win.pending.clear();
+                for tab in &mut win.tabs {
+                    if let Some((_, hand)) = tab.open() {
+                        hand.left_window();
+                    }
+                }
                 Task::none()
             }
             window::Event::CloseRequested => self.close_window(id),
@@ -434,7 +439,7 @@ impl App {
                 let Some((term, hand)) = tab.open() else {
                     continue;
                 };
-                hand.set(config);
+                hand.set(config.hand());
                 let (cursor, limits) = (config.cursor, config.limits());
                 term.with(move |core| {
                     if let Err(e) = core.set_cursor(cursor).and_then(|()| core.set_limits(limits)) {
@@ -469,6 +474,10 @@ impl App {
         if key.action == Action::Release {
             if let Some(at) = win.ours.iter().position(|k| *k == key.physical) {
                 win.ours.swap_remove(at);
+                // it sees every key, so that one that is held never counts as pressed anew
+                if let Some((_, hand)) = win.tab_mut().and_then(Tab::open) {
+                    hand.takes(&key);
+                }
                 return Task::none();
             }
             return self.input(id, Input::Key(key));

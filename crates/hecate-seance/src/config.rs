@@ -24,6 +24,7 @@
 
 use std::path::PathBuf;
 
+use hecate_seance::input::{Lines, Read, Settings, Write};
 use hecate_seance::widget::{CursorShape, Limits, Zoom};
 
 /// The most lines kept for a tab. Their bytes have a limit of their own ([`Limits::scrollback_bytes`]).
@@ -43,27 +44,6 @@ pub enum Bell {
     Nothing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Read {
-    Ask,
-    Never,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Write {
-    Yes,
-    Ask,
-    Never,
-}
-
-/// When several lines are asked about before they are pasted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lines {
-    IfTheyRun,
-    Ask,
-    Paste,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub zoom: Zoom,
@@ -81,6 +61,7 @@ pub struct Config {
     pub notifications: bool,
     pub pictures: bool,
     pub bell: Bell,
+    /// When several lines are asked about before they are pasted.
     pub lines: Lines,
     pub one_process: bool,
 }
@@ -253,6 +234,15 @@ impl Config {
             .collect();
         wrong.extend(unknown);
         (c, wrong)
+    }
+
+    /// What the keys, the mouse and the clipboard go by.
+    pub fn hand(&self) -> Settings {
+        Settings {
+            read: self.read,
+            write: self.write,
+            lines: self.lines,
+        }
     }
 
     pub fn limits(&self) -> Limits {

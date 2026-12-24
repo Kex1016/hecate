@@ -14,9 +14,9 @@ use hecate_seance::widget::{
     Term,
 };
 
-use crate::app::hand::Hand;
 use crate::app::single::Client;
 use crate::config::Config;
+use hecate_seance::input::{self, Hand};
 
 /// The longest name a program can give its tab.
 const LONGEST: usize = 200;
@@ -258,7 +258,7 @@ pub enum Body {
     Waiting,
     Open {
         term: Term,
-        hand: Hand,
+        hand: Box<Hand>,
     },
     Failed(StartError),
 }
@@ -306,12 +306,12 @@ impl Tab {
             size,
             limits: config.limits(),
             cursor: config.cursor,
-            guest: Some(Hand::guest()),
+            guest: Some(input::guest()),
             ..Options::default()
         };
         match Term::open(options) {
             Ok((term, events)) => {
-                let hand = Hand::new(config);
+                let hand = Box::new(Hand::new(config.hand()));
                 self.body = Body::Open { term, hand };
                 Some(events)
             }

@@ -12,7 +12,7 @@ use haiiro_iced::iced::keyboard::{self, Modifiers};
 use hecate_keys::{Action, CommandSet, Diagnostic, Key, KeyCode, Keymap, Loader, Mods, Support};
 use hecate_seance::widget::KeyPress;
 
-use super::hand;
+use super::hand::{self, Wrong};
 
 pub const DEFAULT_KEYMAP: &str = include_str!("keys.toml");
 
@@ -39,25 +39,18 @@ pub enum Command {
     Hand(hand::Command),
 }
 
-/// Why a command doesn't parse.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandError {
-    Unknown,
-    Invalid(String),
-}
-
-fn way(a: &Action) -> Result<i32, CommandError> {
+fn way(a: &Action) -> Result<i32, Wrong> {
     a.arg(0)
         .and_then(|s| s.parse::<i32>().ok())
         .filter(|n| *n != 0)
         .map(i32::signum)
-        .ok_or_else(|| CommandError::Invalid(format!("{} needs 1 or -1", a.name)))
+        .ok_or_else(|| Wrong::Invalid(format!("{} needs 1 or -1", a.name)))
 }
 
 impl Command {
-    pub fn parse(a: &Action) -> Result<Command, CommandError> {
+    pub fn parse(a: &Action) -> Result<Command, Wrong> {
         use Command as C;
-        let wrong = |says: &str| Err(CommandError::Invalid(format!("{}: {says}", a.name)));
+        let wrong = |says: &str| Err(Wrong::Invalid(format!("{}: {says}", a.name)));
         Ok(match a.name.as_str() {
             "tab_new" => C::TabNew,
             "window_new" => C::WindowNew,
@@ -94,8 +87,8 @@ impl CommandSet for Commands {
         }
         match Command::parse(action) {
             Ok(_) => Support::Yes,
-            Err(CommandError::Unknown) => Support::Unknown,
-            Err(CommandError::Invalid(why)) => Support::Invalid(why),
+            Err(Wrong::Unknown) => Support::Unknown,
+            Err(Wrong::Invalid(why)) => Support::Invalid(why),
         }
     }
 
