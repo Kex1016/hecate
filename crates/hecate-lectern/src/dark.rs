@@ -99,7 +99,7 @@ pub fn darken(image: &mut Image, pictures: &[[u32; 4]], cell: u32) {
             }
         }
     }
-    for (p, covered) in image.pixels.chunks_exact_mut(4).zip(covered) {
+    for (p, covered) in image.pixels.as_chunks_mut::<4>().0.iter_mut().zip(covered) {
         if !covered {
             let to = ramp[usize::from(light(p))];
             p[..3].copy_from_slice(&to);

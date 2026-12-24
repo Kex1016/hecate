@@ -22,6 +22,7 @@ impl Program for One {
 
 #[test]
 fn a_field_is_clicked_and_filled_in() {
+    rig::helper();
     let mut pdf = Pdf::new();
     let first = pdf.next() + 2;
     let annots = format!("/Annots [{first} 0 R {} 0 R {} 0 R]", first + 1, first + 2);
@@ -79,7 +80,9 @@ fn a_field_is_clicked_and_filled_in() {
             ))
         };
         let ink = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .filter(|(i, p)| inside(*i) && p[0] < 100);
         ink.count()

@@ -231,9 +231,13 @@ impl Geometry {
     /// The scale at which the row of `page` fits a stage of this size: its width, or all of it.
     pub fn fitting(&self, page: u32, width: f32, height: f32, whole: bool) -> f32 {
         let row = self.row_of(page);
-        let count = self.pages_of(row).count().max(1);
-        let (w, h) = self.row_size(row, 1.);
-        let gaps = PAIR_GAP * (count - 1) as f32;
+        let (mut w, h) = self.row_size(row, 1.);
+        let mut gaps = PAIR_GAP * (self.pages_of(row).count().max(1) - 1) as f32;
+        if self.pairs && gaps == 0. && self.page_count() > 1 {
+            // the cover leaves room for the page that isn't beside it, so it is as large as the rest
+            gaps = PAIR_GAP;
+            w = 2. * w + gaps;
+        }
         let across = (width - 2. * SIDE - gaps).max(32.) / (w - gaps).max(1.);
         let down = (height - 2. * GAP).max(32.) / h.max(1.);
         if whole { across.min(down) } else { across }
@@ -323,6 +327,8 @@ mod tests {
         let g = Geometry::new(pages(3), Rotation::None, true, 1.);
         let s = g.fitting(1, 448. + PAIR_GAP, 1000., false);
         assert_eq!(s, 2.);
+        // the cover is as large as the pages that lie side by side
+        assert_eq!(g.fitting(0, 448. + PAIR_GAP, 1000., false), 2.);
         let s = g.fitting(1, 2000., 232., true);
         assert_eq!(s, 1.);
         let turned = Geometry::new(pages(1), Rotation::Quarter, false, 1.);

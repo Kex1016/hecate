@@ -384,7 +384,7 @@ impl<'a> Pdf<'a> {
     }
 
     pub(crate) fn length(&self) -> u64 {
-        self._source.0.m_FileLen as u64
+        self._source.0.m_FileLen
     }
 
     pub(crate) fn file(&self) -> &File {

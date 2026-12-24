@@ -139,7 +139,11 @@ mod tests {
         assert_eq!(Config::load(&dirs), (Config::default(), vec![]));
         let file = dirs.config.join("hecate-lectern/hecate-lectern.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "layout = \"page\"\nfit = \"huge\"\ndark = true\nremember = false\n").unwrap();
+        std::fs::write(
+            &file,
+            "layout = \"page\"\nfit = \"huge\"\ndark = true\nremember = false\n",
+        )
+        .unwrap();
         let (config, warnings) = Config::load(&dirs);
         assert!(!config.look.continuous && config.look.dark && !config.remember);
         assert_eq!(config.look.fit, Fit::Width);

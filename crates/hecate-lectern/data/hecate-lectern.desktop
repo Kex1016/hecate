@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Lectern
+GenericName=PDF viewer
+Comment=Read PDF files, highlight them and fill in their forms
+Exec=hecate-lectern %U
+TryExec=hecate-lectern
+Icon=hecate-lectern
+Terminal=false
+StartupWMClass=hecate-lectern
+Categories=Office;Viewer;
+Keywords=pdf;document;book;paper;read;form;
+MimeType=application/pdf;

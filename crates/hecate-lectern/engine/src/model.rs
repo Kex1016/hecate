@@ -387,7 +387,7 @@ fn is_invisible(c: char) -> bool {
 
 /// Text from the file made fit for one line of ours: no control characters, no direction
 /// overrides, runs of space as one, at most `max` characters.
-pub(crate) fn one_line(text: &str, max: usize) -> String {
+pub fn one_line(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut count = 0;
     for word in text

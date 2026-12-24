@@ -18,7 +18,7 @@ use haiiro_iced::iced::{
 };
 use iced_runtime::{Action, UserInterface, task::into_stream, user_interface::Cache};
 
-/// Points the engine at the helper that this build made.
+/// Points the engine at the helper that this build made. Comes before the first file is opened.
 pub fn helper() {
     static HELPER: std::sync::Once = std::sync::Once::new();
     HELPER.call_once(|| {
@@ -65,7 +65,6 @@ pub struct Rig<P: Program> {
 
 impl<P: Program> Rig<P> {
     pub fn new(program: P, first: Task<P::Message>, size: Size, density: f32) -> Rig<P> {
-        helper();
         haiiro_iced::fonts::load();
         let font = haiiro_iced::fonts::MONO;
         let renderer = <Renderer as Headless>::new(font, 16.into(), Some("tiny-skia"));
@@ -187,6 +186,16 @@ impl<P: Program> Rig<P> {
             }
             assert!(Instant::now() < end, "still waiting: {what}");
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Turns until the program has ended itself.
+    pub fn until_closed(&mut self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.closed {
+            self.turn();
+            assert!(Instant::now() < end, "it is still open");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

@@ -376,7 +376,13 @@ mod tests {
     #[test]
     fn held_keys_scroll_and_do_nothing_else_twice() {
         assert!(Command::Scroll(1.).repeats() && Command::Turn(1).repeats());
-        for once in [Command::Print, Command::Save, Command::Close, Command::Dark, Command::Remove] {
+        for once in [
+            Command::Print,
+            Command::Save,
+            Command::Close,
+            Command::Dark,
+            Command::Remove,
+        ] {
             assert!(!once.repeats());
         }
     }
@@ -393,6 +399,10 @@ mod tests {
         let km = load(dir.path());
         let z = [Key::parse("z").unwrap()];
         assert!(matches!(km.step("read", &z), Outcome::Run(_)));
-        assert!(km.help("read").iter().any(|e| matches!(&e.state, HelpState::Inactive(why) if why.contains("page, width"))));
+        assert!(
+            km.help("read")
+                .iter()
+                .any(|e| matches!(&e.state, HelpState::Inactive(why) if why.contains("page, width")))
+        );
     }
 }

@@ -383,6 +383,11 @@ impl Viewer {
         }
     }
 
+    /// Where it begins once it is open.
+    pub fn starts_at(&self) -> Option<Spot> {
+        self.start
+    }
+
     pub fn is_opening(&self) -> bool {
         matches!(self.state, State::Opening)
     }
@@ -649,6 +654,17 @@ impl Viewer {
             Task::none()
         };
         Task::batch([settle, self.refresh()])
+    }
+
+    /// Moves a page that is wider than the stage sideways, and turns one that isn't.
+    pub fn pan_or_turn(&mut self, dx: f32) -> Task<Message> {
+        let before = self.x;
+        self.x += dx;
+        self.clamp();
+        if self.x != before || before != 0. {
+            return self.refresh();
+        }
+        self.turn(if dx > 0. { 1 } else { -1 })
     }
 
     /// Scrolls by parts of the stage: 1 is a screenful, with a line left to go on from.

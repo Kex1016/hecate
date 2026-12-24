@@ -1,5 +1,5 @@
 //! What the tests share: files to open, and how they are opened.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 mod pdf;
 
