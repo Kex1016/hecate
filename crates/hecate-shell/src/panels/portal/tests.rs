@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::Config;
+use haiiro_iced::iced::Size;
+use haiiro_iced::testing::held;
 
 fn ctx() -> Ctx {
     let mut c = Ctx::new(Arc::new(Config::default()));
@@ -438,4 +440,56 @@ fn nothing_says_yes_before_the_end_was_shown() {
     // refusing and cancelling are always safe
     let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
     assert_eq!(take(&mut p, "/s/5").len(), 1);
+}
+
+/// Two programs ask, and the first takes its question back while a button is held: letting go does
+/// nothing to the second one's question, whatever kind either is.
+#[test]
+fn a_press_answers_only_the_question_it_went_down_on() {
+    let mut cfg = Config::default();
+    cfg.motion.reduced = true;
+    let mut c = Ctx::new(Arc::new(cfg));
+    c.outputs = ["DP-1".to_owned(), "HDMI-A-1".to_owned()].into_iter().collect();
+    let kinds = [
+        json!({"kind": "access", "app_name": "Zen", "title": "Use the camera?",
+            "choices": [{"id": "c", "label": "x", "options": [], "default": "false"}]}),
+        json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
+        json!({"kind": "shortcuts", "app_name": "OBS", "shortcuts": [{"id": "r", "description": "record"}]}),
+        json!({"kind": "background", "app_name": "Fox", "comment": ""}),
+        json!({"kind": "wallpaper", "app_name": "Fox", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/logo/hecate.png")}),
+        json!({"kind": "remote_desktop", "app_name": "RustDesk", "keyboard": true, "pointer": true,
+            "outputs": ["DP-1"], "persist": 2}),
+        json!({"kind": "input_capture", "app_name": "Deskflow", "keyboard": true, "pointer": true}),
+    ];
+    let key = SurfaceKey {
+        panel: "portal",
+        key: "main".into(),
+        output: None,
+    };
+    let after = |first: &Value, then: &Value| {
+        let mut p = Portal::default();
+        let _ = ask(&mut p, "/a", first, &c);
+        let _ = p.portal_close("/a", &c);
+        let _ = ask(&mut p, "/b", then, &c);
+        p
+    };
+    // its own kind, where the buttons are in the same place, and once another
+    let pairs = kinds.iter().map(|k| (k, k)).chain([(&kinds[0], &kinds[3])]);
+    for (first, then) in pairs {
+        let mut one = Portal::default();
+        let _ = ask(&mut one, "/a", first, &c);
+        let two = after(first, then);
+        let said = held(
+            Size::new(800., 560.),
+            || one.view(&key, &c),
+            || two.view(&key, &c),
+        );
+        assert!(said.len() > 10, "nothing to press on {first}");
+        for (was, got) in said {
+            assert!(
+                got.is_empty(),
+                "{first}, then {then}: pressed {was:?}, said {got:?}"
+            );
+        }
+    }
 }
