@@ -13,12 +13,14 @@ The apps hecate's desktop ships and which one opens what. CakeOS sets these in
 ## Documents
 
 - **Okular** is the default for PDF, EPUB, comics and DjVu.
-- **Lectern** (`hecate-lectern`) is the PDF viewer. It opens PDF files only, so it
-  can be chosen for PDF without losing the other types Okular opens. Its desktop entry is
-  `hecate-lectern.desktop`; it is not the default ([shell.md](shell.md#document-viewer-lectern)).
+- **Lectern** (`hecate-lectern`) is the PDF viewer. It opens PDF files only, and it is installed beside Okular,
+  which stays the default. Its desktop entry is `hecate-lectern.desktop` ([shell.md](shell.md#document-viewer-lectern)).
 
 To change a default, set the role in `gen/<config>.nix`:
 
 ```nix
 cakeos.hecate.defaultApps.documentViewer = "hecate-lectern.desktop";
 ```
+
+CakeOS also has `cakeos.hecate.portal.defaults.enable`, which moves the file manager, image, video and
+audio defaults to hecate's own apps and makes Lectern the PDF default. It is off by default.

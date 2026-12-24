@@ -369,9 +369,9 @@ asks first when its lines would run (`paste_lines = "run"`).
 
 ## Document viewer: Lectern
 
-Lectern, `hecate-lectern`, is the PDF viewer. It opens PDF files and nothing else. Okular is still the
-default for PDF (`cakeos.hecate.defaultApps.documentViewer`, see [apps.md](apps.md)), so Lectern is
-used only when you choose it.
+Lectern, `hecate-lectern`, is the PDF viewer. It opens PDF files and nothing else. It is installed beside
+Okular and is not the default for PDF: Okular is (see [apps.md](apps.md)). CakeOS can make Lectern the
+PDF default with its `cakeos.hecate.portal.defaults.enable` option, which is off.
 
 ## Off by default
 
