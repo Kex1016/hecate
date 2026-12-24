@@ -903,6 +903,7 @@ fn ctx_with(fullscreen: bool) -> Ctx {
         is_x11: false,
         focus_serial: 1,
         border_tint: None,
+        skip_taskbar: false,
     };
     ctx.compositor.windows = vec![w];
     ctx.compositor.focused_window = Some(42);

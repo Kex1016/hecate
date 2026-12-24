@@ -56,7 +56,7 @@ fn icon(r: &sources::Row, l: &Launcher) -> Icon {
         Act::Url(_) => Icon::Search,
         Act::Run(_) | Act::Sh(_) | Act::Terminal(_) => Icon::Settings,
         Act::Copy(_) | Act::Clip(_) | Act::Emoji { .. } => Icon::Check,
-        Act::File(_) => Icon::Apps,
+        Act::File(_) | Act::Action(..) => Icon::Apps,
         Act::Claude(_) => Icon::Quick,
         Act::Nothing => Icon::Search,
     }
@@ -80,6 +80,7 @@ fn field<'a>(l: &'a Launcher) -> Element<'a, Message> {
     let input = TextInput::new(l.text())
         .id(FIELD)
         .show_focus(false)
+        .share_arrows(l.inputs.unfolded.is_some())
         .on_input(Message::Input);
     let tag = container(haiiro_iced::body("keyboard").ink(Ink::Subtle))
         .padding(Padding::from([4., 10.]))

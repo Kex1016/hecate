@@ -295,6 +295,7 @@ impl State {
             |m| m.y,
             gap,
         );
+        self.hecate.snap_layouts.look = crate::render::look::read();
         self.hecate.snap_layouts.together = Some(Together {
             window: window.clone(),
             output,

@@ -20,7 +20,7 @@ the protocol. The socket covers the rest: scripting, shell integration
   `layout.window_size`) wherever the concept exists in hecate, so a shell
   that already reads niri's payloads needs little to read hecate's.
   hecate-only fields are added alongside (`geometry`, `stacking`,
-  `always_on_top`, `omnipresent`, `is_x11`). This is shape compatibility,
+  `always_on_top`, `omnipresent`, `is_x11`, `skip_taskbar`). This is shape compatibility,
   not niri IPC emulation: different socket, different binary, no niri
   actions.
 - Only the session user can connect (socket mode `0600`, peer cred check).
@@ -36,7 +36,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"outputs"`               | name, make/model, mode, scale, transform, position, VRR, focused; a mirror has `"mirror": {"source", "scaling"}` and no `logical` (see [Mirroring](#mirroring)) |
 | `"focused_output"`        | output or null                               |
 | `"workspaces"`            | id, name, output (per_output mode), active, urgent, window ids |
-| `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `border_tint` (see below) |
+| `"windows"`               | id, app_id, title, workspace id, output, geometry, state flags, is_x11, pid, `skip_taskbar` (its rule: a list of windows leaves it out), `border_tint` (see below) |
 | `{"blobs": "status"}` / `{"blobs": {"enable": true}}` | the blob background: whether it is drawn, per output its cell size and blob count. `hecate msg blobs on\|off` sets the override (see [config.md](config.md#haiiro-look)) |
 | `{"output_virtual": {"add": {"name": "stream", "width": 2560, "height": 1440, "refresh_mhz": 119880}}}` | add a virtual output (an output with no monitor, drawn on a clock at that rate, for streaming), or change the mode of an existing one: the new output, with a `virtual` object (`refresh_mhz`, `took_over`, `captured_ms_ago`, `age_ms`). Names are `[A-Za-z0-9_-]{1,64}` and not a name a monitor could get (`DP-3`, `HDMI-A-1`, `Virtual-1`: a DRM connector type, a dash and a number), sizes 320x200 to 7680x4320, 1 to 480 Hz. Refused when nested (winit), when `outputs.<name>.enable = false`, or when the name belongs to a connected output. A plain wlr-screencopy `copy` on a virtual output waits for the next tick and is answered then even if nothing changed (up to one frame of latency, even pacing); `copy_with_damage` and ext-image-copy-capture still wait for damage. `captured_ms_ago` counts from the last copy request or image-copy frame. Added while every monitor is powered off, it takes over all their windows (`took_over`), and the pointer stays on it; an absolute pointer from a uinput device (Sunshine's `… (Absolute)` mouse) moves on the virtual output that took over, else on the one captured last. Removing it puts every window back on its monitor, relative to where that monitor is now; windows whose monitor is gone wait on another one and go home when it is back, and with no output left at all they wait for the first one added. A monitor added while it holds the windows stays powered off, and virtual outputs move right to make room for it |
 | `{"output_virtual": {"remove": {"name": "stream", "if_exists": true}}}` | remove it; an error `no virtual output NAME` unless `if_exists` |
