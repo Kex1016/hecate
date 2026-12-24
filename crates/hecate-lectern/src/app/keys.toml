@@ -1,0 +1,187 @@
+# Lectern's keys, in yazi's keymap.toml format (hecate-keys). Sections: `read` (a page), `select`
+# (marking text), `rail` (the list at the left), `find` (the search prompt), `link` (letters on the
+# links), `note` (a highlight that is open), `form` (filling in a form).
+# The user's own keys go in $XDG_CONFIG_HOME/hecate-lectern/keymap.toml; Satchel's keymap.toml is
+# read first, so a `[read]` section there counts too.
+
+[read]
+keymap = [
+    { on = "q", run = "close", desc = "Close the file" },
+    { on = "Q", run = "quit", desc = "Close every file" },
+    { on = "<Esc>", run = "escape", desc = "Leave fullscreen, the help or what was found" },
+    { on = "~", run = "help", desc = "Every key" },
+    { on = "<F1>", run = "help", desc = "Every key" },
+
+    { on = "j", run = "scroll 1", desc = "Scroll down" },
+    { on = "k", run = "scroll -1", desc = "Scroll up" },
+    { on = "<Down>", run = "scroll 1", desc = "Scroll down" },
+    { on = "<Up>", run = "scroll -1", desc = "Scroll up" },
+    { on = "<Left>", run = "pan -1", desc = "Move left, or a page back" },
+    { on = "<Right>", run = "pan 1", desc = "Move right, or a page on" },
+    { on = "J", run = "screen 1", desc = "A screen down" },
+    { on = "K", run = "screen -1", desc = "A screen up" },
+    { on = "<Space>", run = "screen 1", desc = "A screen down" },
+    { on = "<S-Space>", run = "screen -1", desc = "A screen up" },
+    { on = "<PageDown>", run = "screen 1", desc = "A screen down" },
+    { on = "<PageUp>", run = "screen -1", desc = "A screen up" },
+    { on = "<C-d>", run = "screen 0.5", desc = "Half a screen down" },
+    { on = "<C-u>", run = "screen -0.5", desc = "Half a screen up" },
+    { on = "h", run = "turn -1", desc = "Previous page" },
+    { on = "l", run = "turn 1", desc = "Next page" },
+    { on = [ "g", "g" ], run = "goto first", desc = "First page" },
+    { on = "<Home>", run = "goto first", desc = "First page" },
+    { on = "G", run = "goto", desc = "Last page, or the page whose number was typed" },
+    { on = "<End>", run = "goto last", desc = "Last page" },
+    { on = "H", run = "back", desc = "Back to before the jump" },
+    { on = "L", run = "forward", desc = "Forward again" },
+    { on = "M", run = "mark", desc = "Set a mark: a letter follows" },
+    { on = "'", run = "jump", desc = "Jump to a mark: a letter follows" },
+
+    { on = "+", run = "zoom 1", desc = "Zoom in" },
+    { on = "=", run = "zoom 1", desc = "Zoom in" },
+    { on = "-", run = "zoom -1", desc = "Zoom out" },
+    { on = "0", run = "fit page", desc = "Fit the page" },
+    { on = "w", run = "fit width", desc = "Fit the width" },
+    { on = "1", run = "fit actual", desc = "The paper's own size" },
+    { on = "c", run = "continuous", desc = "One column, or a page at a time" },
+    { on = "d", run = "pairs", desc = "Two pages side by side" },
+    { on = "r", run = "rotate 1", desc = "Rotate clockwise" },
+    { on = "R", run = "rotate -1", desc = "Rotate anticlockwise" },
+    { on = "D", run = "dark", desc = "Dark pages" },
+    { on = "F", run = "fullscreen", desc = "Fullscreen" },
+    { on = "<F11>", run = "fullscreen", desc = "Fullscreen" },
+    { on = "i", run = "facts", desc = "The facts" },
+
+    { on = "t", run = "rail contents", desc = "The contents" },
+    { on = "T", run = "rail pages", desc = "The pages, small" },
+    { on = "a", run = "rail notes", desc = "The notes" },
+
+    { on = "/", run = "find", desc = "Find" },
+    { on = "<C-f>", run = "find", desc = "Find" },
+    { on = "n", run = "next 1", desc = "Next match" },
+    { on = "N", run = "next -1", desc = "Previous match" },
+    { on = "v", run = "select", desc = "Select text" },
+    { on = "<C-a>", run = "select all", desc = "Select the page's text" },
+    { on = "y", run = "copy", desc = "Copy the selection" },
+    { on = "<C-c>", run = "copy", desc = "Copy the selection" },
+    { on = "u", run = "highlight", desc = "Highlight the selection" },
+    { on = "f", run = "links", desc = "Follow a link: a letter follows" },
+    { on = "<Enter>", run = "fill", desc = "Fill in the form" },
+
+    { on = "p", run = "print", desc = "Print" },
+    { on = "<C-p>", run = "print", desc = "Print" },
+    { on = "s", run = "save", desc = "Save a copy, with the notes and what was filled in" },
+    { on = "e", run = "reveal", desc = "Show it in the file manager" },
+    { on = "o", run = "open_with", desc = "Open with..." },
+    { on = "<Tab>", run = "tab 1", desc = "Next open file" },
+    { on = "<S-Tab>", run = "tab -1", desc = "Previous open file" },
+]
+
+[select]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Done" },
+    { on = "v", run = "escape", desc = "Done" },
+    { on = "h", run = "extend char -1", desc = "A letter back" },
+    { on = "l", run = "extend char 1", desc = "A letter on" },
+    { on = "<Left>", run = "extend char -1", desc = "A letter back" },
+    { on = "<Right>", run = "extend char 1", desc = "A letter on" },
+    { on = "w", run = "extend word 1", desc = "A word on" },
+    { on = "e", run = "extend word 1", desc = "A word on" },
+    { on = "b", run = "extend word -1", desc = "A word back" },
+    { on = "j", run = "extend line 1", desc = "A line down" },
+    { on = "k", run = "extend line -1", desc = "A line up" },
+    { on = "<Down>", run = "extend line 1", desc = "A line down" },
+    { on = "<Up>", run = "extend line -1", desc = "A line up" },
+    { on = "0", run = "extend start", desc = "The line's start" },
+    { on = "$", run = "extend end", desc = "The line's end" },
+    { on = "<Home>", run = "extend start", desc = "The line's start" },
+    { on = "<End>", run = "extend end", desc = "The line's end" },
+    { on = "<Space>", run = "anchor", desc = "Begin here, or let go" },
+    { on = "y", run = "copy", desc = "Copy" },
+    { on = "<Enter>", run = "copy", desc = "Copy" },
+    { on = "<C-c>", run = "copy", desc = "Copy" },
+    { on = "u", run = "highlight", desc = "Highlight" },
+    { on = "c", run = "note", desc = "Write a note on it" },
+    { on = "/", run = "find selection", desc = "Find this" },
+]
+
+[rail]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Back to the page" },
+    { on = "q", run = "escape", desc = "Back to the page" },
+    { on = "~", run = "help", desc = "Every key" },
+    { on = "<F1>", run = "help", desc = "Every key" },
+    { on = "j", run = "arrow 1", desc = "Down" },
+    { on = "k", run = "arrow -1", desc = "Up" },
+    { on = "<Down>", run = "arrow 1", desc = "Down" },
+    { on = "<Up>", run = "arrow -1", desc = "Up" },
+    { on = "J", run = "arrow 10", desc = "Ten down" },
+    { on = "K", run = "arrow -10", desc = "Ten up" },
+    { on = "<PageDown>", run = "arrow 10", desc = "Ten down" },
+    { on = "<PageUp>", run = "arrow -10", desc = "Ten up" },
+    { on = [ "g", "g" ], run = "arrow top", desc = "The first" },
+    { on = "G", run = "arrow bot", desc = "The last" },
+    { on = "<Home>", run = "arrow top", desc = "The first" },
+    { on = "<End>", run = "arrow bot", desc = "The last" },
+    { on = "l", run = "unfold 1", desc = "Show the parts of a chapter" },
+    { on = "h", run = "unfold -1", desc = "Hide them" },
+    { on = "<Right>", run = "unfold 1", desc = "Show the parts of a chapter" },
+    { on = "<Left>", run = "unfold -1", desc = "Hide them" },
+    { on = "<Enter>", run = "go", desc = "Go there" },
+    { on = "o", run = "go", desc = "Go there" },
+    { on = "<Space>", run = "go --stay", desc = "Go there, and stay in the list" },
+    { on = "d", run = "remove", desc = "Remove the note" },
+    { on = "t", run = "rail contents", desc = "The contents" },
+    { on = "T", run = "rail pages", desc = "The pages, small" },
+    { on = "a", run = "rail notes", desc = "The notes" },
+    { on = "/", run = "find", desc = "Find" },
+]
+
+[find]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Clear" },
+    { on = "<Down>", run = "next 1", desc = "Next match" },
+    { on = "<Up>", run = "next -1", desc = "Previous match" },
+    { on = "<C-n>", run = "next 1", desc = "Next match" },
+    { on = "<C-p>", run = "next -1", desc = "Previous match" },
+    { on = "<C-e>", run = "find_case", desc = "Capitals as typed" },
+    { on = "<C-w>", run = "find_word", desc = "Whole words" },
+]
+
+[link]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "None" },
+    { on = "H", run = "back", desc = "Back to before the jump" },
+    { on = "L", run = "forward", desc = "Forward again" },
+]
+
+[note]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Close it" },
+    { on = "q", run = "escape", desc = "Close it" },
+    { on = "<Enter>", run = "note", desc = "Edit it" },
+    { on = "c", run = "note", desc = "Edit it" },
+    { on = "d", run = "remove", desc = "Remove it" },
+    { on = "1", run = "colour gold", desc = "Gold" },
+    { on = "2", run = "colour foam", desc = "Foam" },
+    { on = "3", run = "colour rose", desc = "Rose" },
+    { on = "n", run = "next 1", desc = "Next note" },
+    { on = "N", run = "next -1", desc = "Previous note" },
+    { on = "a", run = "rail notes", desc = "The notes" },
+    { on = "y", run = "copy", desc = "Copy the text" },
+]
+
+[form]
+keymap = [
+    { on = "<Esc>", run = "escape", desc = "Back to reading" },
+    { on = "<Tab>", run = "field 1", desc = "Next field" },
+    { on = "<S-Tab>", run = "field -1", desc = "Previous field" },
+    { on = "<Down>", run = "field 1", desc = "Next field" },
+    { on = "<Up>", run = "field -1", desc = "Previous field" },
+    { on = "<Space>", run = "tick", desc = "Tick it" },
+    { on = "<Enter>", run = "pick", desc = "Pick from a list, or write" },
+    { on = "s", run = "save", desc = "Save a filled copy" },
+    { on = "p", run = "print", desc = "Print" },
+    { on = "~", run = "help", desc = "Every key" },
+    { on = "<F1>", run = "help", desc = "Every key" },
+]

@@ -22,6 +22,7 @@ path = "src/main.rs"
 haiiro-iced = { path = "../haiiro-iced" }
 hecate-scribe = { path = "../hecate-scribe" }
 hecate-scry = { path = "../hecate-scry" }
+hecate-lectern = { path = "../hecate-lectern" }
 hecate-mimeapps = { path = "../hecate-mimeapps" }
 hecate-trash = { path = "../hecate-trash" }
 hecate-mpv = { path = "../hecate-mpv" }
@@ -59,6 +60,10 @@ md-5 = "0.10"
 sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["aes256", "compress", "bzip2", "deflate", "ppmd"] }
 
 [dev-dependencies]
+# The PDF preview's test runs the tasks and draws the window (hecate-lectern's tests/rig).
+iced_runtime = "0.14"
+png = "0.18"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
 tempfile = "3"
 hecate-satchel-helper = { path = "helper", features = ["testing"] }
