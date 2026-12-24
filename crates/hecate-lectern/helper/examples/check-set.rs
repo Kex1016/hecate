@@ -5,6 +5,8 @@
 //! It reads the first, middle and last page of each file in every way the engine offers, with
 //! the helper next to it or in `$HECATE_LECTERN_HELPER`. With `--damage N` it reads N damaged
 //! copies of the files instead: the same ones each time for the same `$SEED`.
+//!
+//! Each file is filled in where it can be, saved with a highlight, and the copy is read back.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -13,7 +15,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hecate_lectern_engine::{Document, Error, Image, Options, Priority, RenderRequest, Rotation, Source};
+use hecate_lectern_engine::{
+    Document, Error, Field, FieldKind, Fill, Form, Highlight, Image, Options, Priority, Rect, RenderRequest,
+    Rotation, Source,
+};
 
 /// What a person waits for: the plan's budgets are 200 ms for the first page and 100 ms for a
 /// sharp one.
@@ -28,6 +33,7 @@ struct Found {
     book: Vec<Duration>,
     page: Vec<Duration>,
     text: Vec<Duration>,
+    save: Vec<Duration>,
     slowest: Duration,
     /// The most address space and the most memory a helper used, in MiB.
     space: u64,
@@ -110,6 +116,7 @@ fn main() {
     summary("of a book", found.book.clone());
     summary("another page", found.page.clone());
     summary("text", found.text.clone());
+    summary("a copy", found.save.clone());
     println!(
         "a helper used at most {} MiB, {} MiB of address space",
         found.memory, found.space
@@ -157,7 +164,7 @@ fn check(source: Source, name: &str, found: &Mutex<Found>, damage: Option<usize>
         options.limits.open = Duration::from_secs(5);
     }
     let started = Instant::now();
-    let opened = Document::open(source, options).wait();
+    let opened = Document::open(source, options.clone()).wait();
     let doc = match opened {
         Ok(doc) => doc,
         Err(e) => {
@@ -214,10 +221,77 @@ fn check(source: Source, name: &str, found: &Mutex<Found>, damage: Option<usize>
     if let Err(e) = doc.outline().wait() {
         note("contents", &e);
     }
+    save(&doc, options, name, found, &note);
     let (space, memory) = (used("VmPeak:"), used("VmHWM:"));
     let mut found = found.lock().unwrap();
     found.space = found.space.max(space);
     found.memory = found.memory.max(memory);
+}
+
+/// Fills in one field of each kind on the first page that has any, saves a copy with a highlight
+/// and looks for both in it.
+fn save(doc: &Document, options: Options, name: &str, found: &Mutex<Found>, note: &dyn Fn(&str, &Error)) {
+    let mut filled: Option<(u32, Vec<Field>)> = None;
+    for page in 0..doc.page_count().min(5) {
+        let fields = match doc.fields(page, Priority::Now).wait() {
+            Ok(fields) => fields,
+            Err(e) => return note("fields", &e),
+        };
+        let mut kinds = Vec::new();
+        for field in fields.iter().filter(|f| f.is_open()) {
+            let (kind, fill) = match &field.kind {
+                FieldKind::Text { .. } => (0, Fill::Text("12".into())),
+                FieldKind::Check { .. } => (1, Fill::On(true)),
+                FieldKind::Radio { .. } => (2, Fill::On(true)),
+                FieldKind::Choice { options, .. } if !options.is_empty() => (3, Fill::Chosen(vec![0])),
+                FieldKind::List { options, .. } if !options.is_empty() => (4, Fill::Chosen(vec![0])),
+                _ => continue,
+            };
+            if kinds.contains(&kind) {
+                continue;
+            }
+            kinds.push(kind);
+            match doc.fill(page, field.id, fill).wait() {
+                Ok(now) => filled = Some((page, now)),
+                Err(e) => note("fill", &e),
+            }
+        }
+        if filled.is_some() {
+            break;
+        }
+    }
+    let mark = Highlight {
+        page: 0,
+        rects: vec![Rect::new(20., 20., 120., 40.)],
+        colour: [246, 193, 119],
+        note: "a note".into(),
+    };
+    let copy = tempfile::tempfile().expect("a temporary file");
+    let started = Instant::now();
+    let saved = doc.save(vec![mark], copy.try_clone().expect("the same file"));
+    if let Err(e) = saved.wait() {
+        return note("save", &e);
+    }
+    found.lock().unwrap().save.push(started.elapsed());
+    let again = match Document::open(Source::File(copy), options).wait() {
+        Ok(again) => again,
+        Err(e) => return note("open the copy", &e),
+    };
+    let end = |what: &str| found.lock().unwrap().end(what.into(), name);
+    if again.page_count() != doc.page_count() {
+        return end("a copy with other pages");
+    }
+    let Some((page, fields)) = filled else {
+        return end("saved");
+    };
+    if again.info().form == Form::Xfa {
+        return end("a copy with its form in XML too");
+    }
+    match again.fields(page, Priority::Now).wait() {
+        Ok(now) if now == fields => end("saved with its form"),
+        Ok(_) => end("a copy with other fields"),
+        Err(e) => note("fields of the copy", &e),
+    }
 }
 
 /// What `/proc` says about the helpers, when files are read one at a time.

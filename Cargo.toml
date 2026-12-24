@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-lens", "crates/hecate-crossroads", "crates/hecate-preview", "crates/hecate-mimeapps", "crates/hecate-mpv", "crates/hecate-scry", "crates/hecate-trash", "crates/hecate-satchel", "crates/hecate-satchel/helper", "crates/hecate-keys", "crates/hecate-sysinfo", "crates/hecate-wisp", "crates/hecate-wisp/helper", "crates/hecate-scribe", "crates/hecate-memento", "crates/hecate-memento/model", "crates/hecate-lectern/engine", "crates/hecate-lectern/helper"]
+members = ["crates/hecate", "crates/hecate-ipc", "crates/hecate-mcp", "crates/haiiro-iced", "crates/hecate-shell", "crates/hecate-ocr", "crates/hecate-lens", "crates/hecate-crossroads", "crates/hecate-preview", "crates/hecate-mimeapps", "crates/hecate-mpv", "crates/hecate-scry", "crates/hecate-trash", "crates/hecate-satchel", "crates/hecate-satchel/helper", "crates/hecate-keys", "crates/hecate-sysinfo", "crates/hecate-wisp", "crates/hecate-wisp/helper", "crates/hecate-scribe", "crates/hecate-memento", "crates/hecate-memento/model", "crates/hecate-lectern", "crates/hecate-lectern/engine", "crates/hecate-lectern/helper", "crates/hecate-seance"]
 
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Kex1016/hecate"
-rust-version = "1.89"
+rust-version = "1.96"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -24,6 +24,17 @@ default-features = false
 [workspace.dependencies.smithay-drm-extras]
 git = "https://github.com/Smithay/smithay"
 rev = "19c16d3e34172fcc8fb3d293bcae563b0a19ea70"
+
+# Seance's terminal core, Ghostty's libghostty-vt, through its Rust bindings. The library itself is
+# nix/libghostty-vt.nix, found with pkg-config and linked statically; it is a little newer than the
+# headers these bindings come from (1.0.2), which only gained additions since. The commit is the last
+# one that builds before Rust 1.100: the next needs `Infallible` to be the never type. Move on to the
+# bindings' newest commit once nixpkgs has that compiler.
+[workspace.dependencies.libghostty-vt]
+git = "https://github.com/uzaaft/libghostty-rs"
+rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c"
+default-features = false
+features = ["kitty-graphics", "pkg-config", "png"]
 
 [profile.release]
 debug = "line-tables-only"

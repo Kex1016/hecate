@@ -22,6 +22,7 @@
 //! cancels the request, so a page scrolled out of sight costs nothing more.
 
 mod document;
+mod fields;
 mod fonts;
 mod model;
 mod process;
@@ -33,6 +34,7 @@ mod text;
 use std::time::Duration;
 
 pub use document::{Document, Options, Priority, Search, Source};
+pub use fields::*;
 pub use model::*;
 pub use reply::Reply;
 pub use search::{MAX_MATCHES, SearchOptions};
@@ -86,7 +88,7 @@ pub enum Error {
     NoSuchPage,
     #[error("the page can't be read")]
     BrokenPage,
-    #[error("too large to draw in one piece")]
+    #[error("too large to do in one piece")]
     TooLarge,
     /// The file stopped the reader. Only this request is lost.
     #[error("{0}")]
@@ -94,6 +96,12 @@ pub enum Error {
     /// The reader can't be started, or can't lock itself down. Nothing was opened.
     #[error("the PDF reader can't run: {0}")]
     Helper(String),
+    #[error("the field doesn't take that")]
+    NotAField,
+    /// A copy would be without something that was filled in, so there is none: the file was changed
+    /// in its place meanwhile, or can't be written in a way that every program shows.
+    #[error("“{0}” can't be put into a copy of this file")]
+    NotInCopy(String),
     #[error("cancelled")]
     Cancelled,
     /// The document was closed before the answer came.

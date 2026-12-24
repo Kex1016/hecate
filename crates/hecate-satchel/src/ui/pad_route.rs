@@ -46,7 +46,7 @@ impl App {
                 return self.pad_act(pad::act(&cmd));
             }
             Routed::View if !self.pad_asking() => return self.pad_act(Some(pad::VIEW)),
-            Routed::View | Routed::Stick(..) => {}
+            Routed::View | Routed::Stick(..) | Routed::LetGo => {}
         }
         Task::none()
     }

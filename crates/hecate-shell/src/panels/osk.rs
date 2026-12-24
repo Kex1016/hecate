@@ -6,9 +6,12 @@
 //! It never takes the keyboard focus, so the program keeps it and gets the keys. It opens on the
 //! pad chord `keyboard` (View+Menu+X by default), `hecate-shell msg osk toggle`, or the shell
 //! menu, and closes on View, on Menu (Enter, then close, as CakeTV does) or on the chord again.
+//!
+//! A terminal asks for its own with `osk terminal`: the kit's [`kb::Keyboard::for_terminal`], with
+//! esc, tab, ctrl and a letter, and a Menu that sends Enter and leaves it open.
 
 use haiiro_iced::iced;
-use haiiro_iced::pad::keyboard::{self as kb, Key};
+use haiiro_iced::pad::keyboard::{self as kb, Key, Named};
 use haiiro_iced::pad::{Dir, Input};
 use haiiro_iced::{Ink, deco, draw};
 use iced::widget::{column, container};
@@ -36,20 +39,32 @@ pub enum Message {
 #[derive(Default)]
 pub struct Osk {
     pub keyboard: kb::Keyboard,
+    /// The keyboard is a terminal's.
+    terminal: bool,
 }
 
-/// What a key of the keyboard sends to the focused program, and whether the keyboard closes.
-pub fn presses(key: &Key) -> (Vec<Press>, bool) {
-    match key {
-        Key::Text(t) => (vkbd::presses(t), false),
-        Key::Backspace => (vec![Press::Backspace], false),
-        Key::Enter => (vec![Press::Enter], true),
-        Key::Close => (vec![], true),
-        Key::Caret(Dir::Left) => (vec![Press::Left], false),
-        Key::Caret(Dir::Right) => (vec![Press::Right], false),
-        Key::Caret(Dir::Up) => (vec![Press::Up], false),
-        Key::Caret(Dir::Down) => (vec![Press::Down], false),
-    }
+/// What a key of the keyboard sends to the focused program.
+pub fn presses(key: &Key) -> Vec<Press> {
+    let press = match key {
+        Key::Text(t) => return vkbd::presses(t),
+        Key::Close => return vec![],
+        Key::Backspace => Press::Backspace,
+        Key::Enter => Press::Enter,
+        Key::Caret(Dir::Left) => Press::Left,
+        Key::Caret(Dir::Right) => Press::Right,
+        Key::Caret(Dir::Up) => Press::Up,
+        Key::Caret(Dir::Down) => Press::Down,
+        Key::Control(c) => Press::Control(*c),
+        Key::Named(Named::Escape) => Press::Escape,
+        Key::Named(Named::Tab) => Press::Tab,
+        Key::Named(Named::Home) => Press::Home,
+        Key::Named(Named::End) => Press::End,
+        Key::Named(Named::PageUp) => Press::PageUp,
+        Key::Named(Named::PageDown) => Press::PageDown,
+        Key::Named(Named::Insert) => Press::Insert,
+        Key::Named(Named::Delete) => Press::Delete,
+    };
+    vec![press]
 }
 
 impl Osk {
@@ -57,27 +72,26 @@ impl Osk {
         self.keyboard.is_open()
     }
 
-    fn set_open(&mut self, open: bool) {
+    /// Opens the text keyboard or a terminal's. One of the same kind that is up already stays as
+    /// it is.
+    fn open(&mut self, terminal: bool) {
+        if self.terminal != terminal {
+            self.terminal = terminal;
+            self.keyboard = if terminal {
+                kb::Keyboard::for_terminal()
+            } else {
+                kb::Keyboard::new()
+            };
+        }
         // The chord's own buttons are still down as it opens: the keyboard only acts on a
         // button it saw pressed (View, Menu) or on a new press, so they type nothing.
-        if open {
-            self.keyboard.open();
-        } else {
-            self.keyboard.close();
-        }
+        self.keyboard.open();
     }
 
+    /// The keyboard closes itself on its own keys.
     fn input(&mut self, input: Input) -> Task<Message> {
-        let mut out = Vec::new();
-        for key in self.keyboard.input(input) {
-            let (p, close) = presses(&key);
-            out.extend(p);
-            if close {
-                self.set_open(false);
-                break;
-            }
-        }
-        vkbd::send(out);
+        let keys = self.keyboard.input(input);
+        vkbd::send(keys.iter().flat_map(presses).collect());
         Task::none()
     }
 }
@@ -143,7 +157,7 @@ impl Panel for Osk {
 
     fn event(&mut self, event: &Event, _ctx: &Ctx) -> Task<Message> {
         if let Event::Enabled(false) = event {
-            self.set_open(false);
+            self.keyboard.close();
         }
         Task::none()
     }
@@ -162,12 +176,10 @@ impl Panel for Osk {
 
     fn ipc(&mut self, call: &Checked, _ctx: &Ctx) -> Answer<Message> {
         match call.function() {
-            "toggle" => {
-                let open = !self.is_open();
-                self.set_open(open);
-            }
-            "open" => self.set_open(true),
-            "close" => self.set_open(false),
+            "toggle" | "close" if self.is_open() => self.keyboard.close(),
+            "toggle" | "open" => self.open(false),
+            "terminal" => self.open(true),
+            "close" => {}
             _ => return Answer::Pass,
         }
         Answer::ok(Task::none())
@@ -176,16 +188,63 @@ impl Panel for Osk {
 
 #[cfg(test)]
 mod tests {
+    use haiiro_iced::pad::Button;
+
     use super::*;
 
     #[test]
     fn keys_become_presses() {
-        assert_eq!(presses(&Key::Text("a".into())), (vec![Press::Char('a')], false));
-        assert_eq!(presses(&Key::Text(" ".into())), (vec![Press::Char(' ')], false));
-        assert_eq!(presses(&Key::Backspace), (vec![Press::Backspace], false));
-        assert_eq!(presses(&Key::Enter), (vec![Press::Enter], true));
-        assert_eq!(presses(&Key::Close), (vec![], true));
-        assert_eq!(presses(&Key::Caret(Dir::Left)), (vec![Press::Left], false));
+        assert_eq!(presses(&Key::Text("a".into())), [Press::Char('a')]);
+        assert_eq!(presses(&Key::Text(" ".into())), [Press::Char(' ')]);
+        assert_eq!(presses(&Key::Backspace), [Press::Backspace]);
+        assert_eq!(presses(&Key::Enter), [Press::Enter]);
+        assert_eq!(presses(&Key::Close), []);
+        assert_eq!(presses(&Key::Caret(Dir::Left)), [Press::Left]);
+        assert_eq!(presses(&Key::Control('c')), [Press::Control('c')]);
+        assert_eq!(presses(&Key::Named(Named::Escape)), [Press::Escape]);
+        assert_eq!(presses(&Key::Named(Named::PageDown)), [Press::PageDown]);
+    }
+
+    fn call(o: &mut Osk, f: &str) {
+        let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+        let call = crate::ipc::Call::new("osk", f, &[]).check().unwrap();
+        let _ = o.ipc(&call, &ctx);
+    }
+
+    fn press(o: &mut Osk, b: Button) {
+        o.keyboard.input(Input::Pressed(b));
+        o.keyboard.input(Input::Released(b));
+    }
+
+    /// Seance's: it has the `ctl` layer and Menu leaves it open. Every other way of opening gives
+    /// the text keyboard.
+    #[test]
+    fn a_terminal_gets_its_own_keyboard() {
+        let mut o = Osk::default();
+        call(&mut o, "terminal");
+        assert!(o.is_open());
+        assert_eq!(o.keyboard.model().layers(), kb::Layer::TERMINAL);
+        press(&mut o, Button::Menu);
+        assert!(o.is_open(), "enter runs a line, and the next one follows");
+        // asking again leaves it on the layer it is on
+        press(&mut o, Button::Y);
+        call(&mut o, "terminal");
+        assert_eq!(o.keyboard.model().layer(), kb::Layer::Upper);
+        press(&mut o, Button::View);
+        assert!(!o.is_open());
+
+        call(&mut o, "toggle");
+        assert_eq!(o.keyboard.model().layers(), kb::Layer::ALL);
+        press(&mut o, Button::Menu);
+        assert!(!o.is_open());
+        // one that is up changes with who asks
+        call(&mut o, "terminal");
+        call(&mut o, "open");
+        assert_eq!(o.keyboard.model().layers(), kb::Layer::ALL);
+        call(&mut o, "terminal");
+        assert_eq!(o.keyboard.model().layers(), kb::Layer::TERMINAL);
+        call(&mut o, "toggle");
+        assert!(!o.is_open());
     }
 
     #[test]

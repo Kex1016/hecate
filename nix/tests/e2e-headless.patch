@@ -1,8 +1,8 @@
 diff --git a/crates/hecate/src/cli.rs b/crates/hecate/src/cli.rs
-index ab3cde0..cdaa8c1 100644
+index f7572b20..0c6f8b7e 100644
 --- a/crates/hecate/src/cli.rs
 +++ b/crates/hecate/src/cli.rs
-@@ -185,7 +185,96 @@ fn run_compositor(
+@@ -188,7 +188,130 @@ fn run_compositor(
          hecate,
      } = &mut state
      {
@@ -27,6 +27,8 @@ index ab3cde0..cdaa8c1 100644
 +
 +    // Lines: "<xkb keycode> <1|0>" a key, "B <button> <1|0>" a pointer button,
 +    // "M <x> <y>" move the pointer (global logical coordinates), "R <dx> <dy>" move it by that.
++    // As a mouse and a touchpad do it, through the binds, hot corners and grabs: "P <dx> <dy>"
++    // moves the pointer, "C <button> <1|0>" is a button, "G <fingers> <dx> <dy>" a whole swipe.
 +    if let Ok(path) = std::env::var("HECATE_E2E_KEYS") {
 +        use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 +        use std::io::Read as _;
@@ -74,6 +76,38 @@ index ab3cde0..cdaa8c1 100644
 +                                state.warp_pointer((x, y).into());
 +                            }
 +                        }
++                        Some("P") => {
++                            if let (Some(Ok(dx)), Some(Ok(dy))) =
++                                (it.next().map(str::parse::<f64>), it.next().map(str::parse::<f64>))
++                            {
++                                let by = (dx, dy).into();
++                                state.pointer_motion(by, by, smithay::backend::input::InputTime::now());
++                            }
++                        }
++                        Some("C") => {
++                            if let (Some(Ok(b)), Some(st)) = (it.next().map(str::parse::<u32>), it.next()) {
++                                let st = if st == "1" {
++                                    smithay::backend::input::ButtonState::Pressed
++                                } else {
++                                    smithay::backend::input::ButtonState::Released
++                                };
++                                state.pointer_button(b, st, smithay::backend::input::InputTime::now());
++                            }
++                        }
++                        Some("G") => {
++                            if let (Some(Ok(n)), Some(Ok(dx)), Some(Ok(dy))) = (
++                                it.next().map(str::parse::<u32>),
++                                it.next().map(str::parse::<f64>),
++                                it.next().map(str::parse::<f64>),
++                            ) {
++                                let now = smithay::backend::input::InputTime::now;
++                                state.swipe_begin(n, now());
++                                for _ in 0..10 {
++                                    state.swipe_update((dx / 10., dy / 10.).into(), now());
++                                }
++                                state.swipe_end(false, now());
++                            }
++                        }
 +                        Some(code) => {
 +                            if let (Ok(code), Some(st)) = (code.parse::<u32>(), it.next()) {
 +                                let st = if st == "1" {
@@ -85,7 +119,7 @@ index ab3cde0..cdaa8c1 100644
 +                                let seen = crate::ipc::activity::Seen::KeyPress;
 +                                let private = state.activity_is_private(seen);
 +                                let before = state.hecate.pointer_location;
-+                                state.handle_key(code.into(), st, smithay::backend::input::InputTime::now());
++                                state.on_key(code.into(), st, smithay::backend::input::InputTime::now());
 +                                if st == smithay::backend::input::KeyState::Pressed && !private {
 +                                    state.note_input_activity(seen, before);
 +                                }
@@ -101,10 +135,10 @@ index ab3cde0..cdaa8c1 100644
  
      if let Err(err) = crate::ipc::IpcServer::start(&mut state) {
 diff --git a/crates/hecate/src/input/mod.rs b/crates/hecate/src/input/mod.rs
-index fed055b..76fedcd 100644
+index d4ef301d..47204101 100644
 --- a/crates/hecate/src/input/mod.rs
 +++ b/crates/hecate/src/input/mod.rs
-@@ -783,6 +783,28 @@ impl State {
+@@ -1337,6 +1337,28 @@ impl State {
          pointer.frame(self);
      }
  

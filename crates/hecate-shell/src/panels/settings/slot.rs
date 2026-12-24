@@ -313,6 +313,7 @@ slots! {
     Region: region => super::region::State,
     Privacy: privacy => super::privacy::State,
     Accessibility: accessibility => super::accessibility::State,
+    Terminal: terminal => super::terminal::State,
     #[cfg(test)]
     Probe: probe => super::tests::Probe,
 }

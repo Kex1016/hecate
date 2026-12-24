@@ -931,6 +931,7 @@ pub const PAGES: &[Page] = &[
         "claude weather updates music",
         Body::Columns(SERVICES),
     ),
+    super::terminal::PAGE,
     page(
         "gamepad",
         Group::Shell,
@@ -1061,6 +1062,7 @@ pub const RAIL: [(&str, &[&str]); 4] = [
             "calendars",
             "recording",
             "services",
+            "terminal",
         ],
     ),
     (

@@ -17,6 +17,7 @@ use super::list::{self, Col};
 use super::model::{Folder, Listing, Row};
 use super::prompt::{InputFor, Prompt};
 use super::{App, Event, Listed, Message};
+use crate::preview::pages::{PDF, Pages};
 use crate::preview::{self, Plan, Shown};
 
 /// Pixels of the header line and the status line.
@@ -646,7 +647,11 @@ impl App {
             }
         }
         if self.preview.loc.as_ref() == Some(&loc) {
-            return Task::none();
+            let density = self.density();
+            return match &mut self.preview.shown {
+                Shown::Pdf(pages) => pages.settle(density),
+                _ => Task::none(),
+            };
         }
         if self.scry.is_playing() {
             self.scry.stop();
@@ -679,6 +684,15 @@ impl App {
                     Task::none()
                 }
             },
+            Plan::Pdf => match &loc {
+                Loc::Local(p) if self.preview.may_open(&loc, p) => self.open_pages(p.clone(), &row),
+                Loc::Local(_) => Task::none(),
+                _ => {
+                    let size = row.entry.size;
+                    self.preview.spool(&self.vfs, loc, size);
+                    Task::none()
+                }
+            },
             Plan::Info => {
                 self.preview.generation += 1;
                 self.preview.loc = Some(loc);
@@ -690,6 +704,21 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    fn density(&self) -> f32 {
+        self.scale * haiiro_iced::access::scale()
+    }
+
+    /// Shows a PDF file, which `row` is about.
+    pub fn open_pages(&mut self, path: PathBuf, row: &Row) -> Task<Message> {
+        let opens = self.opener.as_ref().and_then(|o| {
+            let id = o.candidates(PDF).defaults.into_iter().next()?;
+            Some(o.apps.get(&id)?.name.to_lowercase())
+        });
+        let (pages, task) = Pages::open(path, row.shown.to_string(), opens, self.density());
+        self.preview.shown = Shown::Pdf(Box::new(pages));
+        task
     }
 
     /// The info card of the folder the cursor is in, when it shows nothing: the row its parent

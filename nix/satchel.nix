@@ -12,6 +12,8 @@
   wayland,
   libxkbcommon,
   mpv-unwrapped,
+  # Reads PDF files for the previews, in a process of its own (flake.nix passes the package).
+  hecate-lectern-helper,
   # The faces it draws in (flake.nix passes packages.haiiro-fonts).
   haiiro-fonts,
 }:
@@ -34,6 +36,8 @@ craneLib.buildPackage (
     HAIIRO_FONTS_DIR = "${haiiro-fonts}";
     # libmpv for video and audio previews, opened only when one plays (hecate-mpv's dlopen).
     HECATE_LIBMPV = "${lib.getLib mpv-unwrapped}/lib/libmpv.so.2";
+    # What draws the previews of PDF files.
+    HECATE_LECTERN_HELPER = lib.getExe hecate-lectern-helper;
     # Tests run in the separate `checks.test` derivation.
     doCheck = false;
     # The fixup phase shrinks RPATHs to what's linked; the dlopen libraries must stay.

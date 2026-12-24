@@ -227,7 +227,9 @@ Switch name in brackets where it differs from the panel's module.
 - **osk** (`osk`): the pad's dual-stick on-screen keyboard for other programs, typing into the
   focused window through `zwp_virtual_keyboard_v1` (its own keymap, so the layout doesn't
   matter). The pad chord `keyboard` (View+Menu+X) or `osk toggle` opens it; View closes it,
-  Menu sends Enter and closes it. It never takes the keyboard focus.
+  Menu sends Enter and closes it. It never takes the keyboard focus. `osk terminal` opens the one
+  for a terminal: a fourth layer, `ctl`, with esc, tab, ctrl and a letter and the arrows, and Menu
+  leaves it open.
 - **quick** (`quickPanel`, `sidebarRight`): the quick panel (Mod+N): toggles, sliders,
   notifications, calendar, to-do and timer.
 - **media** (`mediaControls`): the media panel (Mod+M). Its visualiser (and the bar's media
@@ -340,6 +342,46 @@ not every minute.
 A notification that only updates its progress never counts as unread again. Replies follow KDE's
 `inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
 asked and to no one else.
+
+## Terminal: Seance
+
+Seance is hecate's own terminal, `hecate-seance`. It is installed beside kitty and does not replace it:
+kitty stays the default terminal, and Mod+Return, "open a terminal here" and xdg-terminal-exec keep
+opening kitty until you change that yourself.
+
+Its settings are in Settings › terminal, which writes `~/.config/hecate-seance/config.toml`. The same
+keys can be set from Nix with `programs.hecate.seance.settings` (written to `defaults.toml`; the
+config file wins over it). The full key list, with its values and defaults, is in
+[config.md](config.md#seances-own-settings). Defaults: the margin command marks are on, and the status line shows only when a mode or a question
+needs it (`status_line = "needed"`).
+
+Seance sends a desktop notice only for a tab nobody is looking at, and at most one per tab and kind,
+at most one every two seconds. There are three kinds:
+
+- a command that ran for `toast_after` seconds (10 by default) or more, when `toast` is on;
+- a command tab that stays open after its program ended, with the same time rule;
+- a program's own notification, when `notifications = "away"` (the default; `"never"` turns it off).
+
+"show" in the notice brings the tab to the front.
+
+Seance asks before a program reads the clipboard (`read_clipboard = "ask"`), and a multi-line paste
+asks first when its lines would run (`paste_lines = "run"`).
+
+## Document viewer: Lectern
+
+Lectern, `hecate-lectern`, is the PDF viewer. It opens PDF files and nothing else. It is installed beside
+Okular and is not the default for PDF: Okular is (see [apps.md](apps.md)). CakeOS can make Lectern the
+PDF default with its `cakeos.hecate.portal.defaults.enable` option, which is off.
+
+## Off by default
+
+These are features that exist but do not run until you turn them on:
+
+- **Window list in the bar**: `window_list.enable`, default `false`.
+- **Reopen apps at login**: Settings › startup, `startupApps.reopen`, default `false`. It is a setting only;
+  there is no logout prompt.
+- **Notification sounds**: `notifications.sound.enable`, default `false`. Settings › notifications sets it; an app's own rule can turn it on or off for that app.
+- **fcitx5 input method**: `cakeos.inputMethod.fcitx5.enable`, off in CakeOS and not asked by the installer.
 
 ## Scripts
 

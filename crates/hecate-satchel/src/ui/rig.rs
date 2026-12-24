@@ -28,6 +28,7 @@ impl MimeLookup for Types {
         let mime = match ending {
             Some("txt") => "text/plain",
             Some("png") => "image/png",
+            Some("pdf") => "application/pdf",
             Some("zip") => "application/zip",
             Some("7z") => "application/x-7z-compressed",
             _ => return NameGuess::default(),
@@ -88,6 +89,11 @@ impl Rig {
     /// A path in the folder it started in.
     pub fn at(&self, p: impl AsRef<Path>) -> PathBuf {
         self.tmp.path().join("work").join(p)
+    }
+
+    /// What the workers sent so far, for a test that hands it on itself.
+    pub fn sent(&mut self) -> Vec<Event> {
+        std::iter::from_fn(|| self.events.try_recv().ok()).collect()
     }
 
     /// Hands on what the workers sent so far.

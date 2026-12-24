@@ -1068,7 +1068,7 @@ impl App {
                 self.pad.right = (x, y);
                 self.pad.panned_at.get_or_insert(now);
             }
-            Routed::Cmd(_) | Routed::Stick(..) | Routed::View => {}
+            Routed::Cmd(_) | Routed::Stick(..) | Routed::View | Routed::LetGo => {}
         }
         Task::none()
     }

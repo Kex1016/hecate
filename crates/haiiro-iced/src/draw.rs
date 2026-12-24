@@ -44,48 +44,44 @@ pub fn outline(renderer: &mut Renderer, bounds: Rectangle, width: f32, color: im
     );
 }
 
+/// The most dashes in one line, as a side of a [`dashed`] outline. At the usual 2px that is a side of 16,384px,
+/// longer than any screen.
+const MOST_DASHES: f32 = 4096.;
+
+/// Where the dashes of a line lie: their start and length, `dash` on and `dash` off. `None` when
+/// they would be more than [`MOST_DASHES`]. They are counted beforehand: far from zero, adding a
+/// dash to an `f32` changes nothing.
+pub(crate) fn dashes(start: f32, length: f32, dash: f32) -> Option<impl Iterator<Item = (f32, f32)>> {
+    let count = (length / (dash * 2.)).ceil();
+    // a dash of nothing makes this infinite or NaN
+    (count <= MOST_DASHES).then(|| {
+        (0..count.max(0.) as u32).map(move |i| {
+            let at = i as f32 * dash * 2.;
+            (start + at, dash.min(length - at))
+        })
+    })
+}
+
 /// A dashed outline: `dash` pixels on, `dash` off, `width` thick, inside the bounds. Solid
-/// under stronger contrast.
+/// under stronger contrast, and when a side is too long to draw in dashes.
 pub fn dashed(renderer: &mut Renderer, bounds: Rectangle, width: f32, dash: f32, color: Color) {
-    if access::strong() {
+    let across = dashes(bounds.x, bounds.width, dash);
+    let down = dashes(bounds.y, bounds.height, dash);
+    let (Some(across), Some(down), false) = (across, down, access::strong()) else {
         return outline(renderer, bounds, width, color);
-    }
+    };
     let width = px(width);
-    let mut x = bounds.x;
-    while x < bounds.x + bounds.width {
-        let w = dash.min(bounds.x + bounds.width - x);
-        rect(
-            renderer,
-            Rectangle::new(Point::new(x, bounds.y), Size::new(w, width)),
-            color,
-        );
-        rect(
-            renderer,
-            Rectangle::new(
-                Point::new(x, bounds.y + bounds.height - width),
-                Size::new(w, width),
-            ),
-            color,
-        );
-        x += dash * 2.;
+    for (x, w) in across {
+        for y in [bounds.y, bounds.y + bounds.height - width] {
+            let dash = Rectangle::new(Point::new(x, y), Size::new(w, width));
+            rect(renderer, dash, color);
+        }
     }
-    let mut y = bounds.y;
-    while y < bounds.y + bounds.height {
-        let h = dash.min(bounds.y + bounds.height - y);
-        rect(
-            renderer,
-            Rectangle::new(Point::new(bounds.x, y), Size::new(width, h)),
-            color,
-        );
-        rect(
-            renderer,
-            Rectangle::new(
-                Point::new(bounds.x + bounds.width - width, y),
-                Size::new(width, h),
-            ),
-            color,
-        );
-        y += dash * 2.;
+    for (y, h) in down {
+        for x in [bounds.x, bounds.x + bounds.width - width] {
+            let dash = Rectangle::new(Point::new(x, y), Size::new(width, h));
+            rect(renderer, dash, color);
+        }
     }
 }
 
@@ -197,5 +193,88 @@ pub fn overlaps(a: Rectangle, b: Rectangle) -> bool {
 pub fn style() -> renderer::Style {
     renderer::Style {
         text_color: Ink::Text.color(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::renderer::Headless as _;
+
+    use super::*;
+
+    /// `bounds` dashed in white, on 40 by 40 pixels: which are lit.
+    fn drawn(bounds: Rectangle, dash: f32) -> Vec<(usize, usize)> {
+        lit(|r| dashed(r, bounds, 1., dash, Color::WHITE))
+    }
+
+    fn lit(paint: impl FnOnce(&mut Renderer)) -> Vec<(usize, usize)> {
+        let mut r = Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::fonts::MONO, Pixels(16.)));
+        r.with_layer(Rectangle::with_size(Size::new(40., 40.)), paint);
+        let rgba = r.screenshot(Size::new(40, 40), 1., Color::BLACK);
+        let lit = (0..1600).filter(|i| rgba[i * 4] > 128);
+        lit.map(|i| (i % 40, i / 40)).collect()
+    }
+
+    fn all(start: f32, length: f32, dash: f32) -> Vec<(f32, f32)> {
+        dashes(start, length, dash).unwrap().collect()
+    }
+
+    #[test]
+    fn dashes_fill_the_line_and_the_last_is_cut() {
+        assert_eq!(all(10., 9., 2.), [(10., 2.), (14., 2.), (18., 1.)]);
+        assert_eq!(all(10., 8., 2.), [(10., 2.), (14., 2.)]);
+        assert_eq!(all(10., 0., 2.), []);
+        assert_eq!(all(10., -5., 2.), []);
+        // the widest screens still have them
+        assert_eq!(all(0., 7680., 2.).len(), 1920);
+    }
+
+    #[test]
+    fn a_dashed_line_ends_too() {
+        let line = |x, width| lit(|r| crate::dither::dashed_line(r, x, 5., width, Color::WHITE));
+        assert_eq!(line(5., 9.), [5, 6, 9, 10, 13].map(|x| (x, 5)));
+        assert_eq!(line(5., 160_000_000.).len(), 35, "solid");
+        // so far out that adding a dash to an `f32` changes nothing
+        assert_eq!(line(70_000_000., 10.), []);
+    }
+
+    #[test]
+    fn a_line_without_end_has_no_dashes() {
+        for (length, dash) in [
+            (16_385., 2.),
+            (160_000_000., 4.),
+            (f32::MAX, 4.),
+            (f32::INFINITY, 4.),
+            (f32::NAN, 4.),
+            (100., 0.),
+            (100., -1.),
+            (100., f32::NAN),
+            (100., f32::MIN_POSITIVE),
+        ] {
+            let n = dashes(0., length, dash).map(Iterator::count);
+            assert!(n.is_none_or(|n| n == 0), "{length} by {dash}: {n:?}");
+        }
+        // short, but so far out that a dash doesn't change where it is
+        assert_eq!(all(1e9, 100., 4.).len(), 13);
+    }
+
+    /// A box larger than anything is drawn at once: its edges are where they belong, and solid.
+    #[test]
+    fn a_box_without_end_is_solid() {
+        let at = |w, h| Rectangle::new(Point::new(5., 5.), Size::new(w, h));
+        let top = |lit: &[(usize, usize)]| lit.iter().filter(|(_, y)| *y == 5).count();
+        assert_eq!(
+            top(&drawn(at(20., 20.), 2.)),
+            10 + 1,
+            "dashes, and the right side's"
+        );
+        for long in [20_000., 160_000_000., 1e12, 1e30] {
+            assert_eq!(top(&drawn(at(long, 20.), 2.)), 35, "{long}");
+            let tall = drawn(at(20., long), 2.);
+            assert_eq!(tall.iter().filter(|(x, _)| *x == 5).count(), 35, "{long}");
+            // its near edges are out of sight, so nothing is
+            let around = Rectangle::new(Point::new(-long / 2., -long / 2.), Size::new(long, long));
+            assert_eq!(drawn(around, 2.), [], "{long}");
+        }
     }
 }
