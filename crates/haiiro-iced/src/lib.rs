@@ -59,6 +59,7 @@ pub use press::{Press, Ring, card, press};
 pub use prompt::PromptLine;
 pub use shell::{Day, Osd, SettingRow, Ws, bar, osd, transport};
 pub use slider::{Job, Slider, level, progress, progress_stack, slider_row};
+pub use swipe::swipes;
 pub use table::{Col, DataTable, col, pager};
 pub use text::{Line, Seg, body, caption, display, free, label, plain, rich, rich_role, seg, text};
 pub use tokens::{Ink, Role};

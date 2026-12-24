@@ -10,7 +10,7 @@ pub type Lengths = HashMap<PathBuf, f64>;
 
 use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, responsive, space, stack};
 use haiiro_iced::iced::{Alignment, Background, Border, ContentFit, Element, Length, Padding, mouse};
-use haiiro_iced::{Dith, Ink, Role, dith, rich, seg, text};
+use haiiro_iced::{Dith, Ink, Role, dith, rich, seg, swipes, text};
 use hecate_preview::gallery::Kind;
 
 use super::{Gallery, Item, Thumbs};
@@ -193,10 +193,9 @@ fn tile<'a>(
                 .align_left(Length::Fill),
         );
     }
-    mouse_area(layers)
+    haiiro_iced::card(layers)
         .on_press(Message::Pick(i))
-        .on_double_click(Message::GridOpen(i))
-        .interaction(mouse::Interaction::Pointer)
+        .on_double(Message::GridOpen(i))
         .into()
 }
 
@@ -241,7 +240,8 @@ pub fn grid<'a>(
             col = col.push(row);
         }
         let th = picture_height(w) + NAME_H + GAP;
-        mouse_area(container(col).width(Length::Fill).height(Length::Fill).clip(true))
+        let shown = container(col).width(Length::Fill).height(Length::Fill).clip(true);
+        mouse_area(swipes(shown, th, |rows| Message::GridWheel(rows as f32)))
             .on_scroll(move |d| {
                 Message::GridWheel(match d {
                     mouse::ScrollDelta::Lines { y, .. } => -y,

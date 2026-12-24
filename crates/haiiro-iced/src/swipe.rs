@@ -1,7 +1,14 @@
-//! [`Swipe`]: a finger on a part that draws rows of its own (a file list, a text) and scrolls them
-//! itself: it is a tap, or it moves the rows. Lists made of parts have [`crate::scroll`] for that.
+//! A finger on rows that the app scrolls itself, because it draws only the ones on screen: it is a
+//! tap, or it moves the rows. A list with all its rows in it has [`crate::scroll`] for that.
+//!
+//! [`swipes`] goes around rows that are parts (a table, a grid of pictures). A part that draws its
+//! rows with its own hands (a file list, a text) keeps a [`Swipe`].
 
-use iced::{Event, Point, Size, touch};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse, touch};
+
+use crate::draw::Renderer;
 
 use crate::pointer::{Act, By, Taps, act};
 use crate::scroll::SLOP;
@@ -40,6 +47,11 @@ enum Way {
 }
 
 impl Swipe {
+    /// It is moving the rows.
+    fn scrolls(&self) -> bool {
+        self.held.is_some_and(|h| h.going == Some(Way::Rows))
+    }
+
     /// `over` says whether the pointer is on the part, `cell` how large a row and a column are.
     pub fn on(&mut self, event: &Event, over: bool, cell: Size) -> Option<Swiped> {
         let (Act::Down(By::Finger(finger))
@@ -76,7 +88,8 @@ impl Swipe {
                 let all = match way {
                     Way::Rows => by.y / cell.height,
                     Way::Cols => by.x / cell.width,
-                } as i32;
+                }
+                .round() as i32;
                 let more = all - held.told;
                 held.told = all;
                 Some(match way {
@@ -101,5 +114,223 @@ impl Swipe {
                 Some(Swiped::Held)
             }
         }
+    }
+}
+
+/// Rows that are parts, one `row` high each, and what to say when a finger moved them by so many.
+/// The part under the finger loses it as soon as the rows move, so nothing is pressed.
+pub fn swipes<'a, M>(
+    content: impl Into<Element<'a, M>>,
+    row: f32,
+    on_rows: impl Fn(i32) -> M + 'a,
+) -> Swipes<'a, M> {
+    Swipes {
+        content: content.into(),
+        row,
+        on_rows: Box::new(on_rows),
+    }
+}
+
+/// See [`swipes`].
+pub struct Swipes<'a, M> {
+    content: Element<'a, M>,
+    row: f32,
+    on_rows: Box<dyn Fn(i32) -> M + 'a>,
+}
+
+impl<M> Widget<M, iced::Theme, Renderer> for Swipes<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Swipe>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Swipe::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let swipe = tree.state.downcast_mut::<Swipe>();
+        let cell = Size::new(layout.bounds().width.max(1.), self.row);
+        let scrolled = swipe.scrolls();
+        let did = swipe.on(event, cursor.is_over(layout.bounds()), cell);
+        let scrolls = swipe.scrolls();
+        let put_down = matches!(event, Event::Touch(touch::Event::FingerPressed { .. }));
+        let content = self.content.as_widget_mut();
+        let child = &mut tree.children[0];
+        if did.is_none() || !(scrolls || scrolled && !put_down) {
+            content.update(child, event, layout, cursor, renderer, clipboard, shell, viewport);
+            return;
+        }
+        if !scrolled && let Event::Touch(touch::Event::FingerMoved { id, position }) = event {
+            let lost = Event::Touch(touch::Event::FingerLost {
+                id: *id,
+                position: *position,
+            });
+            content.update(child, &lost, layout, cursor, renderer, clipboard, shell, viewport);
+        }
+        if let Some(Swiped::By { rows, .. }) = did {
+            shell.publish((self.on_rows)(rows));
+        }
+        shell.capture_event();
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+impl<'a, M: 'a> From<Swipes<'a, M>> for Element<'a, M> {
+    fn from(s: Swipes<'a, M>) -> Self {
+        Element::new(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::press::card;
+    use crate::testing::Ui;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Press,
+        Rows(i32),
+    }
+
+    #[test]
+    fn a_swipe_over_rows_moves_them_and_presses_none() {
+        let rows = || {
+            iced::widget::column((0..10).map(|_| {
+                card(iced::widget::Space::new().width(200).height(20))
+                    .on_press(Msg::Press)
+                    .into()
+            }))
+        };
+        let mut ui = Ui::new(swipes(rows(), 20., Msg::Rows));
+        assert_eq!(
+            ui.touches(0, &[('d', 9., 9.), ('m', 12., 14.), ('u', 12., 14.)]),
+            vec![Msg::Press]
+        );
+        let swipe = [
+            ('d', 9., 150.),
+            ('m', 9., 109.),
+            ('m', 9., 150.),
+            ('m', 9., 151.),
+            ('u', 9., 151.),
+        ];
+        assert_eq!(ui.touches(0, &swipe), vec![Msg::Rows(2), Msg::Rows(-2)]);
+        // no row is held down after it, nor by a finger whose lift went missing
+        assert_eq!(ui.touches(0, &[('u', 9., 150.)]), vec![]);
+        assert_eq!(
+            ui.touches(0, &[('d', 9., 150.), ('m', 9., 110.)]),
+            vec![Msg::Rows(2)]
+        );
+        assert_eq!(ui.touches(0, &[('d', 9., 9.), ('u', 9., 9.)]), vec![Msg::Press]);
+        // taken away
+        assert_eq!(
+            ui.touches(0, &[('d', 9., 9.), ('l', 9., 9.), ('m', 9., 90.), ('u', 9., 9.)]),
+            vec![]
+        );
+        // it starts beside them
+        assert_eq!(
+            ui.touches(0, &[('d', 390., 150.), ('m', 9., 50.), ('u', 9., 50.)]),
+            vec![]
+        );
+        // a mouse doesn't swipe
+        let p = Point::new(9., 9.);
+        let mouse = [
+            iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+            iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left),
+        ];
+        assert_eq!(
+            ui.send_at(iced::mouse::Cursor::Available(p), &mouse.map(Event::Mouse)),
+            vec![Msg::Press]
+        );
     }
 }

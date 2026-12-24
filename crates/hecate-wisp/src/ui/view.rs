@@ -3,7 +3,7 @@
 use haiiro_iced::iced::widget::{Row as IRow, Space, column, container, mouse_area, row, stack};
 use haiiro_iced::iced::{Alignment, Background, Element, Length, Padding};
 use haiiro_iced::tokens::{Ink, Role};
-use haiiro_iced::{Seg, badge, hint, keycap, rich, rich_role, seg, text};
+use haiiro_iced::{Seg, badge, card, hint, keycap, rich, rich_role, seg, swipes, text};
 
 use hecate_sysinfo::Process;
 
@@ -527,7 +527,7 @@ impl App {
                 if on { Ink::Overlay } else { Ink::Base },
             )
             .width(Length::Fill);
-            list = list.push(mouse_area(el).on_press(Message::Click(i)));
+            list = list.push(card(el).on_press(Message::Click(i)));
         }
         if self.lines.is_empty() {
             list = list.push(
@@ -536,11 +536,10 @@ impl App {
             );
         }
         let table = column![self.head_row(&w), list].width(Length::Fill);
-        let mut body = IRow::new().push(container(table).width(Length::Fill).height(Length::Fill).padding(
-            Padding {
-                top: 0.,
-                ..Padding::ZERO
-            },
+        let mut body = IRow::new().push(swipes(
+            container(table).width(Length::Fill).height(Length::Fill),
+            ROW,
+            Message::Swipe,
         ));
         if self.pane_width() > 0. {
             body = body.push(vrule()).push(self.pane_view());
@@ -655,4 +654,57 @@ pub struct Widths {
     pub name: usize,
     /// 0 in the tree by unit, where the groups say it.
     pub unit: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use haiiro_iced::testing::Ui;
+    use hecate_sysinfo::Snapshot;
+
+    use super::*;
+    use crate::config::Dirs;
+    use crate::ui::Start;
+
+    #[tokio::test]
+    async fn a_finger_taps_a_process_and_scrolls_the_list() {
+        let d = tempfile::tempdir().unwrap();
+        let start = Start {
+            page: Some(Page::Processes),
+            mode: Some(Mode::List),
+            filter: None,
+        };
+        let dirs = Dirs {
+            config: d.path().into(),
+            state: d.path().into(),
+        };
+        let (mut app, _) = App::with_dirs(start, dirs);
+        let processes = (1..60)
+            .map(|pid| Process {
+                pid,
+                name: format!("proc{pid}"),
+                ..Process::default()
+            })
+            .collect();
+        let _ = app.update(Message::Sampled(Some(Arc::new(Snapshot {
+            processes,
+            ..Snapshot::default()
+        }))));
+        let _ = app.update(Message::Resized(haiiro_iced::iced::Size::new(400., 200.)));
+        let said = |steps: &[(char, f32, f32)]| {
+            let mut ui = Ui::new(app.processes_view());
+            format!("{:?}", ui.touches(0, steps))
+        };
+        assert_eq!(said(&[('d', 60., 50.)]), "[]");
+        assert_eq!(said(&[('d', 60., 50.), ('u', 60., 50.)]), "[Click(1)]");
+        // 90px are five rows
+        let swipe = [
+            ('d', 60., 160.),
+            ('m', 60., 106.),
+            ('m', 60., 70.),
+            ('u', 60., 70.),
+        ];
+        assert_eq!(said(&swipe), "[Swipe(3), Swipe(2)]");
+    }
 }
