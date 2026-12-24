@@ -711,9 +711,7 @@ async fn load_art(path: String) -> Option<image::Handle> {
     services::hub::runtime()
         .spawn_blocking(move || {
             let img = ::image::open(&path).ok()?;
-            let img = img
-                .resize_to_fill(48, 48, ::image::imageops::FilterType::Nearest)
-                .to_rgba8();
+            let img = services::images::fill(&img, 48, 48, ::image::imageops::FilterType::Nearest).to_rgba8();
             Some(image::Handle::from_rgba(
                 img.width(),
                 img.height(),

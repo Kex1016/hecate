@@ -10,6 +10,8 @@ use image::imageops::FilterType;
 use image::{DynamicImage, RgbaImage};
 use tokio::process::Command;
 
+use crate::services::images;
+
 /// The bytes of a `file://` URL, a path or an `http(s)://` URL.
 pub async fn fetch(url: &str) -> Option<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
@@ -40,9 +42,9 @@ pub fn cover(bytes: &[u8], w: u32, h: u32, exact: bool) -> Option<(u32, u32, Vec
     let img = if exact && img.width() == w && img.height() == h {
         img
     } else if exact {
-        img.resize_to_fill(w.max(1), h.max(1), FilterType::Nearest)
+        images::fill(&img, w, h, FilterType::Nearest)
     } else {
-        img.resize_to_fill(w.max(1), h.max(1), FilterType::Triangle)
+        images::fill(&img, w, h, FilterType::Triangle)
     };
     let rgba = img.into_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))
@@ -66,7 +68,7 @@ pub async fn picture(path: String, w: u32, h: u32) -> Option<Handle> {
         Ok(picture) => picture,
         // AVIF: the shell doesn't link libheif, ImageMagick (which dithers) does
         Err(Error::Unsupported) => {
-            let png = avif(&path, w, h).await?;
+            let png = avif(&path).await?;
             tokio::task::spawn_blocking(move || cover(&png, w, h, false))
                 .await
                 .ok()??
@@ -93,15 +95,20 @@ fn still(path: &Path, w: u32, h: u32) -> Result<(u32, u32, Vec<u8>), Error> {
     }
     let s = decode(path, &options)?;
     let img = RgbaImage::from_raw(s.width, s.height, s.rgba).ok_or(Error::Unsupported)?;
-    let img = DynamicImage::from(img).resize_to_fill(w.max(1), h.max(1), FilterType::Triangle);
+    let img = images::fill(&DynamicImage::from(img), w, h, FilterType::Triangle);
     Ok((img.width(), img.height(), img.into_rgba8().into_raw()))
 }
 
-async fn avif(path: &str, w: u32, h: u32) -> Option<Vec<u8>> {
+async fn avif(path: &str) -> Option<Vec<u8>> {
     let file = std::fs::File::open(path).ok()?;
-    let size = format!("{w}x{h}^");
     let out = Command::new("magick")
-        .args(["avif:-[0]", "-auto-orient", "-resize", &size, "png:-"])
+        .args([
+            "avif:-[0]",
+            "-auto-orient",
+            "-define",
+            "png:compression-level=1",
+            "png:-",
+        ])
         .stdin(file)
         .output()
         .await
@@ -151,6 +158,22 @@ mod tests {
         // the same shape, then wider: the middle is kept
         for size in [(100, 200), (300, 200)] {
             assert!(red_over_blue(ends(&p, size.0, size.1).await.expect("an SVG")));
+        }
+    }
+
+    /// Scaling all of it before cutting took 93 GB and ended the shell, at every start.
+    #[tokio::test]
+    async fn a_very_thin_picture_is_cut_before_it_is_scaled() {
+        let dir = tempfile::tempdir().unwrap();
+        for (w, h) in [(60_000, 1), (1, 60_000)] {
+            let p = dir.path().join(format!("{w}.png"));
+            image::GrayImage::new(w, h).save(&p).unwrap();
+            assert!(ends(&p, 1920, 1080).await.is_some());
+            let bytes = std::fs::read(&p).unwrap();
+            for exact in [false, true] {
+                let (w, h, px) = cover(&bytes, 1920, 1080, exact).unwrap();
+                assert_eq!((w, h, px.len()), (1920, 1080, 1920 * 1080 * 4));
+            }
         }
     }
 

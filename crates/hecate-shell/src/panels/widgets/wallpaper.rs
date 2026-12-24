@@ -8,7 +8,7 @@
 //! share the copies. Once every output shows a picture, hecate is told to stop the blobs
 //! nobody sees; reduced motion makes the blobs one still frame.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tokio::process::Command;
@@ -56,7 +56,8 @@ if [ -s "$out" ]; then touch "$out"; echo "ok $out"; exit 0; fi
 mkdir -p "$dir" || { echo "error mkdir"; exit 1; }
 sw=$(( (w + cell - 1) / cell )); sh=$(( (h + cell - 1) / cell ))
 tmp="$dir/.$key.$$.png"
-if magick "$src[0]" -auto-orient -resize "${sw}x${sh}^" -gravity center -extent "${sw}x${sh}" \
+if magick "$src[0]" -auto-orient -gravity center -crop "${sw}:${sh}" +repage \
+    -resize "${sw}x${sh}^" -extent "${sw}x${sh}" \
     -colorspace Gray -auto-level -ordered-dither o4x4 -clamp \
     +level-colors "$dark,$light" -scale "$((cell * 100))%" -extent "${w}x${h}" \
     "PNG8:$tmp" 2>/dev/null; then mv -f "$tmp" "$out"; else rm -f "$tmp"; echo "error magick"; exit 1; fi
@@ -69,22 +70,27 @@ fn qml_color(ink: haiiro_iced::Ink) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
+fn script(path: &str, w: u32, h: u32, dir: &Path) -> Command {
+    let cell = (haiiro_iced::tokens::DITHER_TILE / 2.).max(1.) as u32;
+    let mut command = Command::new("sh");
+    command.args([
+        "-c",
+        DITHER,
+        "dither",
+        path,
+        &w.to_string(),
+        &h.to_string(),
+        &cell.to_string(),
+        &qml_color(haiiro_iced::Ink::Base),
+        &qml_color(haiiro_iced::Ink::Muted),
+        &dir.to_string_lossy(),
+    ]);
+    command
+}
+
 /// The dithered copy of `path` at `w` by `h` device pixels, made if it isn't there yet.
 pub async fn dither(path: String, w: u32, h: u32) -> Result<String, String> {
-    let cell = (haiiro_iced::tokens::DITHER_TILE / 2.).max(1.) as u32;
-    let out = Command::new("sh")
-        .args([
-            "-c",
-            DITHER,
-            "dither",
-            &path,
-            &w.to_string(),
-            &h.to_string(),
-            &cell.to_string(),
-            &qml_color(haiiro_iced::Ink::Base),
-            &qml_color(haiiro_iced::Ink::Muted),
-            &dither_dir().to_string_lossy(),
-        ])
+    let out = script(&path, w, h, &dither_dir())
         .output()
         .await
         .map_err(|e| e.to_string())?;
@@ -146,5 +152,31 @@ mod tests {
     fn colours_as_qml_prints_them() {
         assert_eq!(qml_color(haiiro_iced::Ink::Base), "#191724");
         assert_eq!(qml_color(haiiro_iced::Ink::Muted), "#6e6a86");
+    }
+
+    /// Needs `magick`, which the shell's package brings. Scaling all of it before cutting wrote
+    /// gigabytes of temporary files.
+    #[tokio::test]
+    async fn a_very_thin_picture_is_dithered_at_once() {
+        if std::process::Command::new("magick")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (w, h) in [(60_000, 1), (1, 60_000), (40, 20)] {
+            let p = dir.path().join(format!("{w}.png"));
+            image::GrayImage::new(w, h).save(&p).unwrap();
+            let mut command = script(p.to_str().unwrap(), 480, 300, &dir.path().join("out"));
+            let out = command.env("MAGICK_DISK_LIMIT", "0").output().await.unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            let file = said
+                .trim()
+                .strip_prefix("ok ")
+                .unwrap_or_else(|| panic!("{w}x{h}: {said}"));
+            assert_eq!(image::image_dimensions(file).unwrap(), (480, 300));
+        }
     }
 }
