@@ -1,5 +1,4 @@
-use haiiro_iced::testing::{Ui, finger};
-use iced::{Event, Point, mouse};
+use haiiro_iced::testing::press_stays;
 
 use super::*;
 use crate::panels::claude::toasts::Entry;
@@ -71,6 +70,10 @@ fn still() -> Ctx {
     Ctx::new(std::sync::Arc::new(c))
 }
 
+fn answers(m: &Message) -> bool {
+    matches!(m, Message::Answer(..))
+}
+
 fn request(i: usize) -> Request {
     Request {
         id: format!("r{i}"),
@@ -78,48 +81,6 @@ fn request(i: usize) -> Request {
         subject: format!("job {i}"),
         ..Default::default()
     }
-}
-
-/// Puts a button or a finger down on `before` and lets go on `after`, all over the window: no
-/// answer goes to another request than the one that was pressed.
-fn no_answer_moves<'a>(before: impl Fn() -> Element<'a, Message>, after: impl Fn() -> Element<'a, Message>) {
-    let answers = |said: Vec<Message>| -> Vec<String> {
-        said.iter()
-            .filter(|m| matches!(m, Message::Answer(..)))
-            .map(|m| format!("{m:?}"))
-            .collect()
-    };
-    let left = mouse::Button::Left;
-    let mut asked = 0;
-    let mut alone = Ui::new(before());
-    for y in (0..200).step_by(8) {
-        for x in (0..400).step_by(20) {
-            let p = Point::new(x as f32, y as f32);
-            let cursor = mouse::Cursor::Available(p);
-            for (down, up) in [
-                (
-                    Event::Mouse(mouse::Event::ButtonPressed(left)),
-                    Event::Mouse(mouse::Event::ButtonReleased(left)),
-                ),
-                (finger(0, 'd', p), finger(0, 'u', p)),
-            ] {
-                let pressed = answers(alone.send_at(cursor, &[down.clone(), up.clone()]));
-                if pressed.is_empty() {
-                    continue;
-                }
-                asked += 1;
-                let mut ui = Ui::new(before());
-                ui.send_at(cursor, &[down]);
-                ui.view(after());
-                let got = answers(ui.send_at(cursor, &[up]));
-                assert!(
-                    got.is_empty() || got == pressed,
-                    "pressed {pressed:?}, answered {got:?}"
-                );
-            }
-        }
-    }
-    assert!(asked > 0, "there was nothing to answer");
 }
 
 #[test]
@@ -148,7 +109,7 @@ fn a_held_answer_stays_with_its_session_when_another_asks() {
         vec![session(1, "waiting", 10), session(2, "waiting", 20)],
         vec![request(1), request(2)],
     );
-    no_answer_moves(|| one.window(&ctx), || two.window(&ctx));
+    press_stays(|| one.window(&ctx), || two.window(&ctx), answers);
 }
 
 #[test]
@@ -165,7 +126,7 @@ fn a_held_answer_stays_with_its_toast_when_another_comes_in() {
     };
     for n in [1, 3] {
         let (before, after) = (panel(n), panel(n + 1));
-        no_answer_moves(|| before.toasts_view(&ctx), || after.toasts_view(&ctx));
-        no_answer_moves(|| after.toasts_view(&ctx), || before.toasts_view(&ctx));
+        press_stays(|| before.toasts_view(&ctx), || after.toasts_view(&ctx), answers);
+        press_stays(|| after.toasts_view(&ctx), || before.toasts_view(&ctx), answers);
     }
 }

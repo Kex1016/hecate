@@ -11,7 +11,7 @@ use crate::services::casts;
 use crate::services::privacy::names;
 
 /// How a mark is stopped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Stop {
     /// A portal session: Crossroads ends it and tells the app.
     Portal(String),
