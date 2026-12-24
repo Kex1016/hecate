@@ -45,6 +45,9 @@ pkgs.testers.runNixOSTest {
 
 
     def log_in(password):
+        # The keys come from a virtio keyboard the guest sets up late in the boot: a name typed
+        # while it appears is lost in part, and login reports an unknown user.
+        machine.wait_until_succeeds("grep -q 'QEMU Virtio Keyboard' /proc/bus/input/devices")
         machine.wait_until_tty_matches("1", "login: ")
         machine.send_chars("alice\n")
         machine.wait_until_tty_matches("1", "Password: ")
