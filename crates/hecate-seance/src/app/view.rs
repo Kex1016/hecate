@@ -241,10 +241,10 @@ impl App {
         let name = tab.name(&self.dirs.home);
         let front = tab.said.front.as_ref();
         let program = front.map_or(name.short.clone(), |f| f.name.clone());
-        let mut line = Status::new("TERM").left(program, Ink::Text);
+        let mut line = Status::new("TERM").left(program.clone(), Ink::Text);
         if front.is_some_and(|f| f.first) && !tab.is_command() && tab.said.running.is_none() {
             line = line.left("at the prompt", Ink::Subtle);
-        } else {
+        } else if name.long != program {
             line = line.left(name.long, Ink::Subtle);
         }
         if win.help {

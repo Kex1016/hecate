@@ -129,7 +129,7 @@ const TOAST: Row = row(
     Kind::OnOff,
     "true",
 );
-const TOAST_AFTER: Row = row("toast_after", "and it ran for", "", Kind::Seconds, "10");
+const TOAST_AFTER: Row = row("toast_after", "that ran longer than", "", Kind::Seconds, "10");
 const READ: Row = row(
     "read_clipboard",
     "read the clipboard",
@@ -384,7 +384,7 @@ impl State {
     fn keymap(&self) -> Entry {
         let ctl = Control::Buttons {
             lead: None,
-            buttons: vec![btn("keymap.toml", Ink::Text)],
+            buttons: vec![btn("keymap.toml", Ink::C2)],
         };
         let mut s = Setting::new("own:terminal:keymap".into(), "keys", ctl, Op::Slot(KEYMAP.into()));
         s.desc = "in ~/.config/hecate-seance, as Satchel's and Scribe's · opens in Scribe".into();
