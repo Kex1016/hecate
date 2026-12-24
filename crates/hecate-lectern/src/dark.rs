@@ -16,6 +16,9 @@ const SHADES: [u32; 5] = [
 ];
 /// A picture this large a part of its page is the page: a scan, which is ink on paper too.
 const SCAN: f32 = 0.7;
+/// A picture of which this much is as white as paper is ink on paper too: a drawing, a chart, or a
+/// see-through one that only has some letters on it. As a picture it would be a bright block.
+const PAPER: f32 = 0.6;
 
 fn rgb(hex: u32) -> [u8; 3] {
     [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
@@ -65,6 +68,19 @@ pub fn pictures(
         .collect()
 }
 
+fn is_paper(image: &Image, [left, top, right, bottom]: [u32; 4]) -> bool {
+    let row = |y: u32| {
+        let from = (y * image.width + left) as usize * 4;
+        let to = (y * image.width + right) as usize * 4;
+        image.pixels.get(from..to).unwrap_or_default()
+    };
+    let white = (top..bottom)
+        .flat_map(|y| row(y).as_chunks::<4>().0)
+        .filter(|p| light(*p) >= 250)
+        .count();
+    white as f32 > ((right - left) * (bottom - top)) as f32 * PAPER
+}
+
 /// Recolours a drawn page. `cell` is how many of its pixels make one of a picture's.
 pub fn darken(image: &mut Image, pictures: &[[u32; 4]], cell: u32) {
     let (ink, paper) = (rgb(palette::TEXT), rgb(palette::SURFACE));
@@ -79,6 +95,8 @@ pub fn darken(image: &mut Image, pictures: &[[u32; 4]], cell: u32) {
     // which pixels belong to a picture; pictures may lie on each other, and are done once
     let mut covered = vec![false; image.pixels.len() / 4];
     let cell = cell.max(1);
+    // looked at before anything is recoloured, because they may lie on each other
+    let pictures: Vec<_> = pictures.iter().filter(|p| !is_paper(image, **p)).collect();
     for [left, top, right, bottom] in pictures {
         for y in (*top..*bottom).step_by(cell as usize) {
             for x in (*left..*right).step_by(cell as usize) {
@@ -137,11 +155,11 @@ mod tests {
 
     #[test]
     fn a_picture_keeps_its_light_side_light() {
-        let mut page = picture(8, 8, 255);
+        let mut page = picture(8, 8, 240);
         // the same part twice: the second time must not dither what is dithered
         darken(&mut page, &[[0, 0, 4, 8], [0, 0, 4, 4]], 2);
         assert_eq!(&page.pixels[..3], rgb(palette::TEXT));
-        assert_eq!(&page.pixels[7 * 4..7 * 4 + 3], rgb(palette::SURFACE));
+        assert!(light(&page.pixels[7 * 4..]) < 60);
         let mut grey = picture(16, 16, 90);
         darken(&mut grey, &[[0, 0, 16, 16]], 1);
         let shades: Vec<_> = SHADES.iter().map(|s| rgb(*s)).collect();
@@ -151,6 +169,14 @@ mod tests {
                 .all(|p| shades.contains(&[p[0], p[1], p[2]]))
         );
         assert!(grey.pixels.chunks(4).any(|p| p != &grey.pixels[..4]));
+    }
+
+    #[test]
+    fn a_picture_that_is_mostly_paper_turns_dark_like_the_page() {
+        let mut page = picture(8, 8, 255);
+        page.pixels[..8 * 4].fill(120);
+        darken(&mut page, &[[0, 0, 8, 8]], 2);
+        assert_eq!(&page.pixels[60 * 4..60 * 4 + 3], rgb(palette::SURFACE));
     }
 
     #[test]
