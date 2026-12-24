@@ -284,7 +284,7 @@ fn inked(pixels: &[u8], row: usize, cols: std::ops::Range<usize>) -> usize {
 fn the_grid_is_drawn_and_unsent_text_on_it() {
     let mut t = open(options("printf 'echo '; sleep 100"));
     t.frame("the text", |f| {
-        f.lines.first().is_some_and(|l| l.ink.is_some()) && f.cursor.as_ref().is_some_and(|c| c.col == 5)
+        f.lines[0].ink.is_some() && f.cursor.as_ref().is_some_and(|c| c.col == 5)
     });
     let still = drawn(&t, &[], AREA);
     assert!((0..4).all(|c| inked(&still, 0, c..c + 1) > 10));
