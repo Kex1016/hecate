@@ -63,7 +63,7 @@ pub struct Use {
 }
 
 /// The one button a use has.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum End {
     /// Silence these microphones, for every program.
     Mute(Vec<String>),

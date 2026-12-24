@@ -4,7 +4,7 @@
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{CH, LINE, Role};
-use haiiro_iced::{Ink, InkButton, caption, deco, draw, scroll, segmented, spin, text};
+use haiiro_iced::{Ink, InkButton, by_id, caption, deco, draw, scroll, segmented, spin, text};
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::{Operation, Outcome, Scrollable, scrollable::AbsoluteOffset};
 use iced::widget::{Column, Space, column, container, row, stack};
@@ -35,10 +35,11 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
     let at = s.at(uses.len(), &apps);
     let lit = |c: Cursor| at == c && has_keys(settings);
 
-    let mut all = Column::new().width(Length::Fill);
-    if let Some(e) = &s.error {
-        all = all.push(narrate(e.clone(), true));
-    }
+    // Each part has its place whatever the others show, and the lines go by id: programs come and
+    // go while a button is held down.
+    let mut all = Column::new()
+        .width(Length::Fill)
+        .push(s.error.as_ref().map(|e| narrate(e.clone(), true)));
     all = all.push(head(
         "in use now",
         Some("the bar shows the same marks".into()),
@@ -51,10 +52,13 @@ pub fn page<'a>(s: &'a State, settings: &'a Settings, ctx: &'a Ctx) -> El<'a> {
                 .wrap()
                 .width(Length::Fill),
         ));
-    }
-    for (i, line) in uses.into_iter().enumerate() {
-        let here = lit(Cursor::Use(i));
-        all = all.push(marked(at == Cursor::Use(i), here, line.view(false, Msg::End)));
+    } else {
+        let lines = uses.into_iter().enumerate().map(|(i, line)| {
+            let here = at == Cursor::Use(i);
+            let id = line.id();
+            (id, marked(here, lit(Cursor::Use(i)), line.view(false, Msg::End)))
+        });
+        all = all.push(by_id(lines).width(Length::Fill));
     }
 
     let held: El<'a> = match &s.known {
