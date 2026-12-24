@@ -139,6 +139,13 @@
         };
         hecate-lectern-helper-deps = hecate-lectern-helper.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
+        # Seance, the terminal (crates/hecate-seance).
+        hecate-seance = pkgs.callPackage ./nix/seance.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-seance-deps = hecate-seance.cargoArtifacts;
         # The terminal core Seance is built on (crates/hecate-seance), newer than nixpkgs' own.
         libghostty-vt = (common pkgs).libghosttyVt;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
@@ -225,6 +232,7 @@
           hecate-lectern = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern;
           hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
+          hecate-seance = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-seance;
           # What it does is tested through the Rust bindings, in `test` (crates/hecate-seance/tests).
           libghostty-vt = self.packages.${pkgs.stdenv.hostPlatform.system}.libghostty-vt;
           # The session wiring: portal backends and the power daemon, by evaluation only.
@@ -262,6 +270,10 @@
                     shell.enable = true;
                     gaming.steamSession.enable = true;
                     settings.binds."Mod+T".spawn = [ "foot" ];
+                  };
+                  programs.hecate.seance = {
+                    enable = true;
+                    settings.text_size = 32;
                   };
                 }
               ];

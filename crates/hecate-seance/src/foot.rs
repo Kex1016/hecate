@@ -9,7 +9,7 @@
 
 use haiiro_iced::iced::widget::{Column, Row, column, container, opaque, responsive, row, space};
 use haiiro_iced::iced::{self, Alignment, Background, Color, Element, Length, alignment, padding};
-use haiiro_iced::pad::{Actions, Kind, hints};
+use haiiro_iced::pad::{Actions, Kind, RingInk, hints, hold_ring};
 use haiiro_iced::text::{cells, width};
 use haiiro_iced::tokens::{alpha, hex, palette};
 use haiiro_iced::{Frame, Ink, Role, Seg, deco, draw, keycap, press, rich, seg, text};
@@ -89,6 +89,15 @@ impl Status {
             self.left.push(seg("  ", ink));
         }
         self.left.push(seg(words, ink));
+        self
+    }
+
+    /// Beside the mode like `left`, in pieces of their own ink with nothing between them.
+    pub fn all(mut self, words: impl IntoIterator<Item = Seg>) -> Self {
+        if !self.left.is_empty() {
+            self.left.push(seg("  ", Ink::Text));
+        }
+        self.left.extend(words);
         self
     }
 
@@ -360,10 +369,15 @@ impl<'a, M: haiiro_iced::Message + 'a> Question<'a, M> {
         for part in [self.body, self.more].into_iter().flatten() {
             all = all.push(part);
         }
-        let (mut actions, mut others) = (Actions::new(), 0);
+        let (mut actions, mut others, mut held) = (Actions::new(), 0, None);
         for answer in self.answers {
             let words = answer.pad.unwrap_or(answer.words);
             actions = match (answer.kind, others) {
+                // the ring has the A in it
+                (Kinds::Yes, _) if answer.awake.is_some() => {
+                    held = answer.awake.map(|part| (part, words));
+                    actions
+                }
                 (Kinds::Safe, _) => actions.b(words),
                 (Kinds::Yes, _) => actions.a(words),
                 (Kinds::Other, 0) => actions.x(words),
@@ -371,7 +385,18 @@ impl<'a, M: haiiro_iced::Message + 'a> Question<'a, M> {
             };
             others += usize::from(answer.kind == Kinds::Other);
         }
-        all = all.push(hints(&actions, kind));
+        let mut answers = Row::new().spacing(40).align_y(Alignment::Center);
+        if let Some((part, words)) = held {
+            let ink = if self.ink == Ink::Love {
+                RingInk::Danger
+            } else {
+                RingInk::Reboot
+            };
+            let words = text(Role::Body, words).ink(Ink::Subtle);
+            let ring = row![hold_ring(part, ink, part >= 1.), words].spacing(8);
+            answers = answers.push(ring.align_y(Alignment::Center));
+        }
+        all = all.push(answers.push(hints(&actions, kind)));
         let window = Frame::new()
             .label("seance asks")
             .tone(self.ink)

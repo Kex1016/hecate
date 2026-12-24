@@ -38,6 +38,7 @@ pub mod slot;
 pub mod sound;
 pub(crate) mod source;
 pub mod startup;
+pub mod terminal;
 pub mod user;
 mod view;
 

@@ -263,6 +263,20 @@ rec {
     cargoExtraArgs = "--locked -p hecate-wisp";
   };
   wispArtifacts = craneLib.buildDepsOnly wispArgs;
+  # Seance, the terminal (crates/hecate-seance): iced and wgpu, and its terminal core.
+  seanceArgs = withoutRev commonArgs // {
+    pname = "hecate-seance";
+    nativeBuildInputs = [ pkg-config ];
+    buildInputs = [
+      wayland
+      libxkbcommon
+      libGL
+      vulkan-loader
+      libghosttyVt
+    ];
+    cargoExtraArgs = "--locked -p hecate-seance";
+  };
+  seanceArtifacts = craneLib.buildDepsOnly seanceArgs;
   # Wisp's privileged helper (crates/hecate-wisp/helper): zbus and the sampler, no GUI libraries,
   # so it builds (and its VM test runs) without the iced stack.
   wispHelperArgs = withoutRev commonArgs // {

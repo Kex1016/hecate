@@ -323,6 +323,8 @@ pub struct Hand {
     /// How many things the other half was told.
     told: u64,
     arm: Arm,
+    /// Another tab is in front, something lies over it, or the window hasn't the keys.
+    hidden: bool,
     /// The question whose wait is being drawn.
     ticks: Option<u64>,
     /// The key that went past [`Hand::takes`] and if it was up before.
@@ -406,6 +408,7 @@ impl Hand {
             last: 0,
             told: 0,
             arm: Arm::default(),
+            hidden: false,
             ticks: None,
             fresh: None,
             down: Vec::new(),
@@ -452,6 +455,35 @@ impl Hand {
     /// Something is asked. In a tab that isn't in front it waits until that is.
     pub fn asks(&self) -> bool {
         !self.asks.is_empty()
+    }
+
+    /// The terminal goes out of sight, or something is drawn over it: nothing it asks counts as seen until
+    /// [`Hand::comes_back`].
+    pub fn hides(&mut self) {
+        self.hidden = true;
+        self.hover = None;
+        self.aimed = (0, false);
+        self.ask_anew();
+    }
+
+    /// The terminal is in sight and has the keys. A question that was there before is a new one now: its wait
+    /// begins again, and is longer when a key went down in the window just before (`typed`).
+    pub fn comes_back(&mut self, typed: Option<Instant>) {
+        self.hidden = false;
+        self.arm.typed(typed);
+        self.ask_anew();
+    }
+
+    fn ask_anew(&mut self) {
+        // an answer to what was there before isn't one to this, and it has to be drawn again
+        let id = self.id();
+        if let Some(ask) = self.asks.front_mut() {
+            ask.id = id;
+        }
+        if let Some(links) = &mut self.links {
+            links.picks += 1;
+        }
+        self.arm.asked();
     }
 
     fn id(&mut self) -> u64 {
