@@ -1,11 +1,18 @@
-//! System updates waiting, for the bar's count (the check half of `services/Updates.qml`).
+//! System updates waiting, from every source this machine has.
 //!
-//! On CakeOS (`/etc/cakeos/flake.nix` and `update-cakeos`), the updates are the upstream
-//! commits not installed yet (`update-cakeos check --json`); on Arch, `checkupdates` plus the
-//! AUR helper's list. It checks 15 s after the start on CakeOS (60 s on Arch) and once
-//! NetworkManager says the network is up, then every `updates.checkInterval` minutes, while
-//! `updates.enableCheck` is on. A check that fails is tried again sooner. The updater window
-//! reports its own checks here, so the count follows an update that was just applied.
+//! On CakeOS (`/etc/cakeos/flake.nix` and `update-cakeos`), the system's updates are the
+//! upstream commits not installed yet (`update-cakeos check --json`); on Arch, `checkupdates`
+//! plus the AUR helper's list. Flatpak apps and device firmware are asked for where `flatpak`
+//! and `fwupdmgr` are there ([`flatpak`], [`fwupd`]). It checks 15 s after the start (60 s on
+//! Arch) and once NetworkManager says the network is up, then every `updates.checkInterval`
+//! minutes, while `updates.enableCheck` is on; "check now" works either way. A check that
+//! fails is tried again sooner, and keeps the last real answer.
+
+pub mod flatpak;
+pub mod fwupd;
+pub mod notice;
+pub mod run;
+pub mod text;
 
 use std::future::Future;
 use std::time::Duration;
@@ -14,28 +21,116 @@ use futures::StreamExt;
 use zbus::Connection;
 
 use crate::config::Config;
+use crate::panels::quick::support::now_ms;
 use crate::panels::updater::{self, Status};
 use crate::services::hub::{Io, Service, bus};
 
+/// One source of updates: what the last check that worked found, and why the last one didn't.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source<T> {
+    pub found: Option<T>,
+    /// When `found` was read, unix seconds.
+    pub at: i64,
+    pub error: Option<String>,
+}
+
+impl<T> Default for Source<T> {
+    fn default() -> Source<T> {
+        Source {
+            found: None,
+            at: 0,
+            error: None,
+        }
+    }
+}
+
+impl<T> Source<T> {
+    /// Whether this machine has it: a source that isn't part of the install has no row.
+    pub fn present(&self) -> bool {
+        self.found.is_some() || self.error.is_some()
+    }
+
+    fn take(&mut self, answer: Result<Option<T>, String>) {
+        match answer {
+            Ok(Some(found)) => {
+                *self = Source {
+                    found: Some(found),
+                    at: now_ms() / 1000,
+                    error: None,
+                }
+            }
+            Ok(None) => *self = Source::default(),
+            Err(e) => self.error = Some(e),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
-    /// There is a way to check on this machine.
+    /// Something on this machine can be checked.
     pub available: bool,
-    /// The way is `update-cakeos` (else Arch's `checkupdates`).
-    pub cakeos: bool,
-    /// Updates waiting: commits on CakeOS (an unknown installed version counts as one,
-    /// updating records it), packages on Arch.
+    /// The system is checked with `update-cakeos`, found here (else empty).
+    pub tool: String,
+    /// Updates waiting in all sources: commits (an unknown installed version counts as one,
+    /// updating records it), packages, apps and runtimes, devices.
     pub count: i64,
-    /// The last CakeOS check.
-    pub status: Option<Status>,
+    pub system: Source<Status>,
+    /// Arch's packages.
+    pub packages: Source<i64>,
+    pub flatpak: Source<flatpak::Report>,
+    pub firmware: Source<fwupd::Report>,
+    pub checking: bool,
+    /// When the last check ended, unix seconds.
+    pub checked: i64,
+    /// When a failed check is tried again.
+    pub retry_at: Option<i64>,
+    /// How far an install the updater runs has got, 0 to 1.
+    pub installing: Option<f32>,
+}
+
+impl State {
+    pub fn cakeos(&self) -> bool {
+        !self.tool.is_empty()
+    }
+
+    /// The last check of some source failed.
+    pub fn failed(&self) -> bool {
+        self.system.error.is_some()
+            || self.packages.error.is_some()
+            || self.flatpak.error.is_some()
+            || self.firmware.error.is_some()
+    }
+
+    /// Commits waiting.
+    pub fn commits(&self) -> i64 {
+        self.system.found.as_ref().map_or(0, |s| s.behind.unwrap_or(1))
+    }
+
+    pub fn apps(&self) -> i64 {
+        self.flatpak.found.as_ref().map_or(0, |r| r.apps.len() as i64)
+    }
+
+    pub fn devices(&self) -> i64 {
+        self.firmware
+            .found
+            .as_ref()
+            .map_or(0, |r| r.waiting().count() as i64)
+    }
+
+    fn recount(&mut self) {
+        self.count = self.commits() + self.packages.found.unwrap_or(0) + self.apps() + self.devices();
+        self.available |= self.flatpak.present() || self.firmware.present();
+    }
 }
 
 #[derive(Debug)]
 pub enum Command {
-    /// Check now.
+    /// Someone asked: check now, with a new firmware list.
     Refresh,
-    /// A check the updater window ran.
-    Report(Status),
+    /// Look again, after an install.
+    Check,
+    /// How far the updater's install has got.
+    Installing(Option<f32>),
 }
 
 /// How this machine checks.
@@ -63,6 +158,9 @@ trait Machine: Send + Sync + 'static {
     /// Returns once the network is up, or when there is no telling.
     fn online(&self) -> impl Future<Output = ()> + Send;
     fn check(&self, way: &Way) -> impl Future<Output = Checked> + Send;
+    fn flatpak(&self) -> impl Future<Output = Result<Option<flatpak::Report>, String>> + Send;
+    /// `refresh`: fetch a new list first.
+    fn firmware(&self, refresh: bool) -> impl Future<Output = Result<Option<fwupd::Report>, String>> + Send;
 }
 
 /// What one check found.
@@ -99,6 +197,17 @@ impl Machine for Real {
             }
         }
     }
+
+    async fn flatpak(&self) -> Result<Option<flatpak::Report>, String> {
+        flatpak::check().await
+    }
+
+    async fn firmware(&self, refresh: bool) -> Result<Option<fwupd::Report>, String> {
+        if refresh {
+            fwupd::refresh().await;
+        }
+        fwupd::check().await
+    }
 }
 
 /// Wait until NetworkManager (`name` on `bus`) says it has a full connection. At once where
@@ -132,109 +241,157 @@ fn retry_after(failures: u32, every: Duration) -> Duration {
     Duration::from_secs(30 << failures.saturating_sub(1).min(16)).min(every)
 }
 
+/// Ask every source at once; each shows as soon as it answers. Whether all of them did.
+async fn check_all<M: Machine>(io: &Io<Updates>, machine: &M, way: Option<&Way>, refresh: bool) -> bool {
+    io.state.modify(|s| s.checking = true);
+    let system = async {
+        let Some(way) = way else { return };
+        match machine.check(way).await {
+            Checked::CakeOS(status) => io.state.modify(|s| fold(s, status)),
+            Checked::Arch(count) => io.state.modify(|s| {
+                s.packages.take(
+                    count
+                        .map(Some)
+                        .ok_or_else(|| "couldn't read the package list".into()),
+                );
+                s.recount();
+            }),
+        }
+    };
+    let apps = async {
+        let found = machine.flatpak().await;
+        io.state.modify(|s| {
+            s.flatpak.take(found);
+            s.recount();
+        });
+    };
+    let firmware = async {
+        let found = machine.firmware(refresh).await;
+        io.state.modify(|s| {
+            s.firmware.take(found);
+            s.recount();
+        });
+    };
+    futures::join!(system, apps, firmware);
+    io.state.modify(|s| {
+        s.checking = false;
+        s.checked = now_ms() / 1000;
+        !s.failed()
+    })
+}
+
+async fn look_up<M: Machine>(io: &Io<Updates>, machine: &M, way: &mut Option<Way>) {
+    if way.is_none() {
+        *way = machine.probe().await;
+        io.state.modify(|s| {
+            s.available |= way.is_some();
+            if let Some(Way::CakeOS(tool)) = way {
+                s.tool = tool.clone();
+            }
+        });
+    }
+}
+
 async fn serve<M: Machine>(mut io: Io<Updates>, machine: M) {
     let mut way: Option<Way> = None;
     // Whether the next check is the first since the start (or since being switched on).
     let mut first = true;
     let mut failures = 0u32;
+    // Whether checking was on the last time round.
+    let mut on = true;
     'start: loop {
         let config: std::sync::Arc<Config> = io.config.borrow_and_update().clone();
         if !config.updates.enable_check {
-            io.state.set(State::default());
-            (way, first, failures) = (None, true, 0);
-            if io.config.changed().await.is_err() {
-                return;
+            if on {
+                io.state.modify(|s| {
+                    *s = State {
+                        installing: s.installing,
+                        ..State::default()
+                    }
+                });
+                (way, first, failures, on) = (None, true, 0, false);
+            }
+            // only what is asked for by hand
+            tokio::select! {
+                c = io.commands.recv() => match c {
+                    None => return,
+                    Some(Command::Installing(at)) => io.state.modify(|s| s.installing = at),
+                    Some(c) => {
+                        look_up(&io, &machine, &mut way).await;
+                        check_all(&io, &machine, way.as_ref(), matches!(c, Command::Refresh)).await;
+                    }
+                },
+                ch = io.config.changed() => if ch.is_err() { return },
             }
             continue;
         }
-        if way.is_none() {
-            way = machine.probe().await;
-            io.state.modify(|s| {
-                s.available = way.is_some();
-                s.cakeos = matches!(way, Some(Way::CakeOS(_)));
-            });
-        }
-        let Some(found) = &way else {
-            // nothing to check with; a config change looks again
-            if io.config.changed().await.is_err() {
-                return;
-            }
-            continue;
-        };
+        on = true;
+        look_up(&io, &machine, &mut way).await;
 
         // A check is due. The first one holds off a little, and any one waits for the
         // network. A config change doesn't cut that short; "check now" does.
-        let hold = match found {
+        let hold = match way {
             _ if !first => Duration::ZERO,
-            Way::CakeOS(_) => Duration::from_secs(15),
-            Way::Arch => Duration::from_secs(60),
+            Some(Way::Arch) => Duration::from_secs(60),
+            _ => Duration::from_secs(15),
         };
         first = false;
-        let ready = async {
-            tokio::time::sleep(hold).await;
-            machine.online().await;
-        };
-        tokio::pin!(ready);
-        loop {
-            tokio::select! {
-                _ = &mut ready => break,
-                c = io.commands.recv() => match c {
-                    None => return,
-                    Some(Command::Refresh) => break,
-                    Some(Command::Report(status)) => report(&io, status),
-                },
-                ch = io.config.changed() => {
-                    if ch.is_err() { return }
-                    if !io.config.borrow().updates.enable_check {
-                        continue 'start;
+        let mut refresh = false;
+        {
+            let ready = async {
+                tokio::time::sleep(hold).await;
+                machine.online().await;
+            };
+            tokio::pin!(ready);
+            loop {
+                tokio::select! {
+                    _ = &mut ready => break,
+                    c = io.commands.recv() => match c {
+                        None => return,
+                        Some(Command::Refresh) => { refresh = true; break }
+                        Some(Command::Check) => break,
+                        Some(Command::Installing(at)) => io.state.modify(|s| s.installing = at),
+                    },
+                    ch = io.config.changed() => {
+                        if ch.is_err() { return }
+                        if !io.config.borrow().updates.enable_check {
+                            continue 'start;
+                        }
                     }
                 }
             }
         }
 
-        let ok = match machine.check(found).await {
-            Checked::CakeOS(status) => {
-                let ok = status.error.is_none();
-                report(&io, status);
-                ok
-            }
-            Checked::Arch(count) => {
-                if let Some(n) = count {
-                    io.state.modify(|s| s.count = n);
-                }
-                count.is_some()
-            }
-        };
-        // read again: the interval may have changed during the waits above
-        let config = io.config.borrow_and_update().clone();
-        let every = Duration::from_secs(config.updates.check_interval.max(1) as u64 * 60);
-        failures = if ok { 0 } else { failures.saturating_add(1) };
-        let pause = if ok { every } else { retry_after(failures, every) };
-        let wait = tokio::time::sleep(pause);
-        tokio::pin!(wait);
-        loop {
-            tokio::select! {
-                _ = &mut wait => break,
-                c = io.commands.recv() => match c {
-                    None => return,
-                    Some(Command::Refresh) => break,
-                    Some(Command::Report(status)) => {
-                        // the updater window got through: no retry is owed any more
-                        if status.error.is_none() && failures > 0 {
-                            failures = 0;
-                            wait.as_mut().reset(tokio::time::Instant::now() + every);
+        // what was asked for while waiting is answered by the check after it
+        'check: loop {
+            let ok = check_all(&io, &machine, way.as_ref(), std::mem::take(&mut refresh)).await;
+            // read again: the interval may have changed during the waits above
+            let config = io.config.borrow_and_update().clone();
+            let every = Duration::from_secs(config.updates.check_interval.max(1) as u64 * 60);
+            failures = if ok { 0 } else { failures.saturating_add(1) };
+            let pause = if ok { every } else { retry_after(failures, every) };
+            io.state
+                .modify(|s| s.retry_at = (!ok).then(|| s.checked + pause.as_secs() as i64));
+            let wait = tokio::time::sleep(pause);
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    _ = &mut wait => break 'check,
+                    c = io.commands.recv() => match c {
+                        None => return,
+                        Some(Command::Refresh) => { refresh = true; continue 'check }
+                        Some(Command::Check) => continue 'check,
+                        Some(Command::Installing(at)) => io.state.modify(|s| s.installing = at),
+                    },
+                    ch = io.config.changed() => {
+                        if ch.is_err() { return }
+                        // a new interval or the check switched off
+                        let now = io.config.borrow().clone();
+                        if !now.updates.enable_check
+                            || now.updates.check_interval != config.updates.check_interval
+                        {
+                            break 'check;
                         }
-                        report(&io, status);
-                    }
-                },
-                ch = io.config.changed() => {
-                    if ch.is_err() { return }
-                    // a new interval or the check switched off
-                    let now = io.config.borrow().clone();
-                    if !now.updates.enable_check
-                        || now.updates.check_interval != config.updates.check_interval
-                    {
-                        break;
                     }
                 }
             }
@@ -251,16 +408,13 @@ async fn probe() -> Option<Way> {
         .then_some(Way::Arch)
 }
 
-fn report(io: &Io<Updates>, status: Status) {
-    io.state.modify(|s| fold(s, status));
-}
-
-/// A CakeOS check folded into the state, as `Updates.qml` did: an error keeps the count.
+/// A CakeOS check folded into the state: an error keeps the last answer and its count.
 fn fold(s: &mut State, status: Status) {
-    if status.error.is_none() {
-        s.count = status.behind.unwrap_or(1);
-    }
-    s.status = Some(status);
+    s.system.take(match status.error.clone() {
+        Some(e) => Err(e),
+        None => Ok(Some(status)),
+    });
+    s.recount();
 }
 
 /// Arch: repository updates plus the AUR helper's.
@@ -280,7 +434,8 @@ mod tests {
         assert_eq!(s.count, 3);
         fold(&mut s, Status::parse(Some(r#"{"error":"offline"}"#)));
         assert_eq!(s.count, 3, "an error keeps the last count");
-        assert!(s.status.as_ref().is_some_and(|st| st.error.is_some()));
+        assert!(s.failed() && s.system.error.is_some());
+        assert_eq!(s.system.found.as_ref().and_then(|st| st.behind), Some(3));
         // an unknown installed version counts as one: updating records it
         fold(&mut s, Status::parse(Some(r#"{"behind":null,"commits":[]}"#)));
         assert_eq!(s.count, 1);
@@ -290,7 +445,7 @@ mod tests {
 
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use tokio::sync::{Notify, mpsc, watch};
     use tokio::time::Instant;
@@ -307,6 +462,8 @@ mod tests {
         failing: Arc<Mutex<u32>>,
         down: Arc<AtomicBool>,
         up: Arc<Notify>,
+        apps: Arc<Mutex<Option<flatpak::Report>>>,
+        refreshed: Arc<AtomicU32>,
     }
 
     impl Fake {
@@ -317,6 +474,8 @@ mod tests {
                 failing: Default::default(),
                 down: Default::default(),
                 up: Default::default(),
+                apps: Default::default(),
+                refreshed: Default::default(),
             }
         }
 
@@ -344,6 +503,17 @@ mod tests {
                 return Checked::CakeOS(Status::parse(Some(r#"{"error":"offline"}"#)));
             }
             Checked::CakeOS(Status::parse(Some(r#"{"behind":2,"commits":[]}"#)))
+        }
+
+        async fn flatpak(&self) -> Result<Option<flatpak::Report>, String> {
+            Ok(self.apps.lock().unwrap().clone())
+        }
+
+        async fn firmware(&self, refresh: bool) -> Result<Option<fwupd::Report>, String> {
+            if refresh {
+                self.refreshed.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(None)
         }
     }
 
@@ -444,6 +614,59 @@ mod tests {
         fake.up.notify_one();
         secs(605).await;
         assert_eq!(fake.checks(), [21, 621]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_source_adds_to_the_count() {
+        let fake = Fake::new();
+        let app = flatpak::App {
+            id: "org.example.App".into(),
+            name: "App".into(),
+            from: "1".into(),
+            to: "2".into(),
+            branch: "stable".into(),
+            origin: "flathub".into(),
+            reference: "app/org.example.App/x86_64/stable".into(),
+            inst: flatpak::Inst::User,
+            runtime: false,
+            size: 0,
+            running: false,
+            more: Vec::new(),
+            moved: None,
+        };
+        *fake.apps.lock().unwrap() = Some(flatpak::Report {
+            apps: vec![app],
+            installed: 1,
+            silent: Vec::new(),
+        });
+        let running = start(fake.clone());
+        secs(20).await;
+        let state = running.state.borrow().clone();
+        assert_eq!((state.count, state.commits(), state.apps()), (3, 2, 1));
+        assert!(!state.firmware.present(), "no row for what isn't there");
+        assert_eq!(fake.refreshed.load(Ordering::SeqCst), 0);
+        running.commands.send(Command::Refresh).unwrap();
+        secs(1).await;
+        assert_eq!(
+            fake.refreshed.load(Ordering::SeqCst),
+            1,
+            "asked by hand fetches a new list"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_checking_off_only_asking_checks() {
+        let fake = Fake::new();
+        let running = start(fake.clone());
+        let mut off = Config::default();
+        off.updates.enable_check = false;
+        running.config.send(Arc::new(off)).unwrap();
+        secs(8000).await;
+        assert_eq!(fake.checks(), [] as [u64; 0]);
+        running.commands.send(Command::Refresh).unwrap();
+        secs(1).await;
+        assert_eq!(fake.checks(), [8000]);
+        assert_eq!(running.state.borrow().count, 2);
     }
 
     #[test]

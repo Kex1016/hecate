@@ -60,7 +60,7 @@ pub fn view<'a>(r: &'a Reliquary, surface: &SurfaceKey, ctx: &'a Ctx) -> Element
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref())
-        .map_or(1080., |g| g.height as f32);
+        .map_or(1080., |g| haiiro_iced::access::px(g.height as f32));
     let list_max = (height
         - TOP
         - 160.
@@ -106,7 +106,7 @@ fn prompt<'a>(r: &'a Reliquary) -> Element<'a, Message> {
     .into()
 }
 
-fn window<'a>(r: &'a Reliquary, ctx: &'a Ctx, list_max: f32) -> Element<'a, Message> {
+pub(super) fn window<'a>(r: &'a Reliquary, ctx: &'a Ctx, list_max: f32) -> Element<'a, Message> {
     let rows = r.rows();
     let mut frame = Frame::new()
         .label("reliquary: ~/clipboard")
@@ -313,7 +313,7 @@ fn entry_row<'a>(
     let body = press(Row::with_children(items).spacing(12.).align_y(Alignment::Center))
         .width(Length::Fill)
         .padding(Padding::from([5., 8.]))
-        .on_press(Message::Activate(index))
+        .on_press(Message::Activate(entry.id))
         .focusable(false)
         .paint(move |rd, b, s| {
             if selected {

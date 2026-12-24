@@ -4,13 +4,10 @@
 //! and cached text buffers, kept under stable ids so a frame where nothing moved has no
 //! damage.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::time::Duration;
 
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement};
-use smithay::backend::renderer::element::solid::{SolidColorBuffer, SolidColorRenderElement};
+use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
 };
@@ -22,50 +19,19 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use super::layout::{self, Card, Geometry};
-use crate::config::{AnimStyle, Color, Config};
+use crate::config::AnimStyle;
 use crate::handlers::toplevel_icon::{self, Icon};
 use crate::overview::render::Again;
+use crate::render::pen::{self, Chrome, Inks, Kept, Pen, Seg, hints_that_fit, hints_width};
 use crate::render::{HecateElement, WindowElement, label, pixelate, snapshot};
 use crate::state::Hecate;
 use crate::wm::{WindowExt, Wm};
 
-/// Things kept from one drawing to the next, and whether this drawing used them.
-struct Kept<K, V>(RefCell<HashMap<K, (V, bool)>>);
-
-impl<K, V> Default for Kept<K, V> {
-    fn default() -> Self {
-        Self(RefCell::default())
-    }
-}
-
-impl<K: Eq + std::hash::Hash, V> Kept<K, V> {
-    /// Run `f` on the value of `key`, made by `new` if there is none yet; None if `new` fails.
-    fn with<R>(&self, key: K, new: impl FnOnce() -> Option<V>, f: impl FnOnce(&mut V) -> R) -> Option<R> {
-        use std::collections::hash_map::Entry;
-        let mut map = self.0.borrow_mut();
-        let (value, used) = match map.entry(key) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert((new()?, true)),
-        };
-        *used = true;
-        Some(f(value))
-    }
-
-    /// Drop what wasn't used since the last call.
-    fn end_drawing(&self) {
-        self.0
-            .borrow_mut()
-            .retain(|_, (_, used)| std::mem::replace(used, false));
-    }
-}
-
 /// What drawing keeps between frames.
 #[derive(Default)]
 pub struct Cache {
-    /// Fills and lines, per output and part.
-    solids: Kept<(String, Part), SolidColorBuffer>,
-    /// Text buffers by what they were drawn from.
-    texts: Kept<TextKey, (MemoryRenderBuffer, i32)>,
+    /// Fills, lines and texts.
+    pen: pen::Cache<Part>,
     /// Window icons by the icon's id and the size they were scaled to, in pixels.
     icons: Kept<(u64, i32), MemoryRenderBuffer>,
     /// Ids for the previews' surfaces: the desktop draws the same surfaces in the same
@@ -77,17 +43,15 @@ pub struct Cache {
 
 impl Cache {
     pub fn clear(&mut self) {
-        self.solids.0.get_mut().clear();
-        self.texts.0.get_mut().clear();
-        self.icons.0.get_mut().clear();
-        self.ids.0.get_mut().clear();
+        self.pen.clear();
+        self.icons.clear();
+        self.ids.clear();
         self.pixel.clear();
     }
 
     /// A drawing is over: what it didn't use (an old title, a window that closed) goes.
     fn end_drawing(&self) {
-        self.solids.end_drawing();
-        self.texts.end_drawing();
+        self.pen.end_drawing();
         self.icons.end_drawing();
         self.ids.end_drawing();
     }
@@ -95,282 +59,65 @@ impl Cache {
     /// Buffers and ids kept, all kinds together.
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.solids.0.borrow().len()
-            + self.texts.0.borrow().len()
-            + self.icons.0.borrow().len()
-            + self.ids.0.borrow().len()
+        self.pen.len() + self.icons.len() + self.ids.len()
     }
 }
 
 /// A solid part of the switcher. Cards are numbered by their place in the row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Part {
-    Fill,
-    /// The frame's outer (0) and inner (1) line, by side.
-    Frame(u8, u8),
-    Hairline,
-    /// A keycap's box, by keycap and side.
-    Keycap(u8, u8),
+    Chrome(Chrome),
     CardFill(u16),
     PreviewFill(u16),
     /// A preview's line (0 outer, 1 inner when selected), by side.
     PreviewLine(u16, u8, u8),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct TextKey {
-    text: String,
-    max_width: i32,
-    fg: String,
-    bg: String,
-    zoom: usize,
-}
-
-/// The haiiro inks, from the compositor's own colours: the frame's pine, the label's text,
-/// the frame's background as the surface, and the tints. The in-between inks are the text
-/// over the surface at the design system's opacities.
-pub(crate) struct Inks {
-    pub surface: Color,
-    pub base: Color,
-    pub text: Color,
-    pub frame: Color,
-    pub gold: Color,
-    pub foam: Color,
-    pub muted: Color,
-    pub subtle: Color,
-    pub hairline: Color,
-    pub overlay: Color,
-    pub line: Color,
-}
-
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    Color {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: 1.0,
+impl From<Chrome> for Part {
+    fn from(c: Chrome) -> Part {
+        Part::Chrome(c)
     }
 }
 
-impl Inks {
-    pub fn new(config: &Config) -> Inks {
-        let b = &config.border;
-        let surface = b.background;
-        let text = b.label.color;
-        Inks {
-            surface,
-            base: config.general.background_color,
-            text,
-            frame: b.color.active,
-            gold: b.tint.gold,
-            foam: b.tint.foam,
-            // inkMuted and inkHairline are the text at 55 % and 25 %.
-            muted: mix(surface, text, 0.55),
-            subtle: mix(surface, text, 0.65),
-            hairline: mix(surface, text, 0.25),
-            // overlay and highlightHigh sit just above the surface.
-            overlay: mix(surface, text, 0.045),
-            line: mix(surface, text, 0.27),
-        }
-    }
-}
-
-/// A piece of the footer.
-#[derive(Debug, Clone, Copy)]
-enum Seg {
-    Key(&'static str),
-    Text(&'static str),
-    Gap(i32),
-}
-
-fn footer(hold: bool) -> Vec<Seg> {
+/// The key hints, as many as fit `room`.
+fn footer(hold: bool, room: i32) -> Vec<Seg<'static>> {
     use Seg::*;
-    let mut segs = vec![
-        Key("tab"),
-        Gap(8),
-        Text("next"),
-        Gap(layout::HINT_GAP),
-        Key("shift tab"),
-        Gap(8),
-        Text("back"),
-        Gap(layout::HINT_GAP),
-    ];
-    if hold {
-        segs.extend([Text("release"), Gap(8), Key("alt"), Gap(8), Text("to switch")]);
+    let switch = if hold {
+        vec![Text("release"), Gap(8), Key("alt"), Gap(8), Text("to switch")]
     } else {
-        segs.extend([Key("enter"), Gap(8), Text("switch")]);
-    }
-    segs.extend([Gap(layout::HINT_GAP), Key("esc"), Gap(8), Text("stay")]);
-    segs
-}
-
-fn text_width(s: &str) -> i32 {
-    label::layout(s, usize::MAX).map_or(0, |l| l.width as i32)
-}
-
-fn seg_width(s: Seg) -> i32 {
-    match s {
-        Seg::Key(k) => text_width(k) + 8 + 2,
-        Seg::Text(t) => text_width(t),
-        Seg::Gap(g) => g,
-    }
+        vec![Key("enter"), Gap(8), Text("switch")]
+    };
+    let hints = vec![
+        (1, vec![Key("tab"), Gap(8), Text("next")]),
+        (3, vec![Key("shift tab"), Gap(8), Text("back")]),
+        (0, switch),
+        (2, vec![Key("esc"), Gap(8), Text("stay")]),
+    ];
+    hints_that_fit(hints, room)
 }
 
 /// The footer's width, for the widest of its two forms (so the panel doesn't change size
 /// with how it was opened).
 pub fn footer_width() -> i32 {
     [true, false]
-        .map(|hold| footer(hold).into_iter().map(seg_width).sum::<i32>())
+        .map(|hold| hints_width(&footer(hold, i32::MAX)))
         .into_iter()
         .max()
         .unwrap_or(0)
 }
 
-/// Where elements go: logical positions are relative to `origin`, at `scale`, faded by
-/// `alpha`.
-struct Pen<'a> {
-    cache: &'a Cache,
-    output: String,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
-    alpha: f32,
-}
-
-impl Pen<'_> {
-    fn zoom(&self) -> usize {
-        self.scale.x.ceil().max(1.) as usize
-    }
-
-    fn solid(&self, out: &mut Vec<HecateElement>, part: Part, rect: Rectangle<i32, Logical>, color: Color) {
-        if rect.size.w <= 0 || rect.size.h <= 0 {
-            return;
-        }
-        let element = self.cache.solids.with(
-            (self.output.clone(), part),
-            || Some(SolidColorBuffer::new(rect.size, color.premultiplied())),
-            |buffer| {
-                buffer.update(rect.size, color.premultiplied());
-                SolidColorRenderElement::from_buffer(
-                    buffer,
-                    (rect.loc - self.origin).to_physical_precise_round(self.scale),
-                    self.scale,
-                    self.alpha,
-                    Kind::Unspecified,
-                )
-            },
-        );
-        out.extend(element.map(HecateElement::Solid));
-    }
-
-    /// A `width` wide line around the inside of `rect`.
-    fn ring(
-        &self,
-        out: &mut Vec<HecateElement>,
-        part: impl Fn(u8) -> Part,
-        rect: Rectangle<i32, Logical>,
-        width: i32,
-        color: Color,
-    ) {
-        let (x, y, w, h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
-        let r = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
-        self.solid(out, part(0), r(x, y, w, width), color);
-        self.solid(out, part(1), r(x, y + h - width, w, width), color);
-        self.solid(out, part(2), r(x, y + width, width, h - 2 * width), color);
-        self.solid(
-            out,
-            part(3),
-            r(x + w - width, y + width, width, h - 2 * width),
-            color,
-        );
-    }
-
-    /// One line of text whose box (padding included) starts at `loc`, cut to `max_width`
-    /// with "…". The box is `bg`, or clear. Returns the text's width, padding left out.
-    #[allow(clippy::too_many_arguments)]
-    fn text(
-        &self,
-        out: &mut Vec<HecateElement>,
-        renderer: &mut GlesRenderer,
-        text: &str,
-        loc: Point<i32, Logical>,
-        max_width: i32,
-        fg: Color,
-        bg: Option<Color>,
-    ) -> i32 {
-        let clear = Color {
-            r: 0.,
-            g: 0.,
-            b: 0.,
-            a: 0.,
-        };
-        let key = TextKey {
-            text: text.to_string(),
-            max_width,
-            fg: fg.to_hex(),
-            bg: bg.unwrap_or(clear).to_hex(),
-            zoom: self.zoom(),
-        };
-        let zoom = key.zoom;
-        let rasterize = || {
-            let line = label::layout(text, max_width.max(0) as usize).or_else(|| {
-                let ascii: String = text.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect();
-                label::layout(&ascii, max_width.max(0) as usize)
-            })?;
-            let (pixels, w, h) = label::rasterize_line(&line, fg, bg.unwrap_or(clear), zoom);
-            let buffer = MemoryRenderBuffer::from_slice(
-                &pixels,
-                Fourcc::Argb8888,
-                (w as i32, h as i32),
-                zoom as i32,
-                Transform::Normal,
-                None,
-            );
-            Some((buffer, line.width as i32))
-        };
-        self.cache
-            .texts
-            .with(key, rasterize, |(buffer, width)| {
-                self.memory(out, renderer, buffer, loc, "an Alt+Tab label");
-                *width
-            })
-            .unwrap_or(0)
-    }
-
-    /// A buffer drawn at `loc`; `what` it is, for the log.
-    fn memory(
-        &self,
-        out: &mut Vec<HecateElement>,
-        renderer: &mut GlesRenderer,
-        buffer: &MemoryRenderBuffer,
-        loc: Point<i32, Logical>,
-        what: &str,
-    ) {
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            (loc - self.origin).to_physical_precise_round(self.scale),
-            buffer,
-            Some(self.alpha),
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(e) => out.push(HecateElement::Memory(e)),
-            Err(err) => tracing::warn!("error importing {what}: {err:?}"),
-        }
-    }
-}
-
-impl Pen<'_> {
-    /// A window's icon, `ICON` wide, at `loc`.
+impl Cache {
+    /// A window's icon at `loc`.
     fn icon(
         &self,
         out: &mut Vec<HecateElement>,
         renderer: &mut GlesRenderer,
+        pen: &Pen<Part>,
         icon: &Icon,
         loc: Point<i32, Logical>,
     ) {
-        let zoom = self.zoom() as i32;
-        let px = layout::ICON * zoom;
+        let zoom = pen.zoom() as i32;
+        let px = pen.look.px(layout::ICON) * zoom;
         let scaled = || {
             Some(MemoryRenderBuffer::from_slice(
                 &icon.scaled(px),
@@ -381,8 +128,8 @@ impl Pen<'_> {
                 None,
             ))
         };
-        self.cache.icons.with((icon.id, px), scaled, |buffer| {
-            self.memory(out, renderer, buffer, loc, "a window icon");
+        self.icons.with((icon.id, px), scaled, |buffer| {
+            pen.memory(out, renderer, buffer, loc, None, "a window icon");
         });
     }
 }
@@ -418,11 +165,12 @@ impl Hecate {
         if cell > 1 {
             // The panel drawn at its own origin, then shown in blocks.
             let pen = Pen {
-                cache: &t.cache,
+                cache: &t.cache.pen,
                 output: output.name(),
                 origin: g.panel.loc,
                 scale,
                 alpha: 1.0,
+                look: t.look,
             };
             let mut body = Vec::new();
             self.alt_tab_elements(renderer, &mut body, g, &pen);
@@ -442,11 +190,12 @@ impl Hecate {
         t.cache.pixel.clear();
         let alpha = anim.map_or(1.0, |a| a.scale_alpha(now, closing).1);
         let pen = Pen {
-            cache: &t.cache,
+            cache: &t.cache.pen,
             output: output.name(),
             origin: output_loc,
             scale,
             alpha,
+            look: t.look,
         };
         self.alt_tab_elements(renderer, out, g, &pen);
         t.cache.end_drawing();
@@ -457,10 +206,10 @@ impl Hecate {
         renderer: &mut GlesRenderer,
         out: &mut Vec<HecateElement>,
         g: &Geometry,
-        pen: &Pen,
+        pen: &Pen<Part>,
     ) {
         let t = &self.alt_tab;
-        let inks = Inks::new(&self.config);
+        let inks = Inks::new(&self.config, t.look);
         for (slot, card) in g.cards.iter().enumerate() {
             let Some(window) = t.entries.get(card.index) else {
                 continue;
@@ -477,76 +226,9 @@ impl Hecate {
             );
         }
 
-        // The footer: key hints on a hairline.
-        let f = g.footer;
-        let mut x = f.loc.x + 10;
-        let row_y = f.loc.y + 7;
-        let mut caps = 0u8;
-        for seg in footer(!t.hold.is_empty()) {
-            match seg {
-                Seg::Gap(w) => x += w,
-                Seg::Text(s) => {
-                    let pad = label::NOTCH_PAD_X as i32;
-                    x += pen.text(
-                        out,
-                        renderer,
-                        s,
-                        (x - pad, row_y + 1).into(),
-                        1000,
-                        inks.muted,
-                        None,
-                    );
-                }
-                Seg::Key(k) => {
-                    let w = seg_width(seg);
-                    let pad = label::NOTCH_PAD_X as i32;
-                    pen.text(
-                        out,
-                        renderer,
-                        k,
-                        (x + 5 - pad, row_y + 1).into(),
-                        1000,
-                        inks.subtle,
-                        None,
-                    );
-                    let rect = Rectangle::new((x, row_y).into(), (w, layout::KEYCAP_H).into());
-                    let n = caps;
-                    pen.ring(out, |side| Part::Keycap(n, side), rect, 1, inks.muted);
-                    caps += 1;
-                    x += w;
-                }
-            }
-        }
-        pen.solid(
-            out,
-            Part::Hairline,
-            Rectangle::new(f.loc, (f.size.w, 1).into()),
-            inks.hairline,
-        );
-
-        // The label in its notch, centred on the frame's inner edge.
-        let p = g.panel;
-        let notch_x = p.loc.x + layout::FRAME + layout::NOTCH_OFFSET;
-        let notch_y = p.loc.y + layout::FRAME - layout::LINE_H / 2;
-        let room = p.size.w - 2 * (layout::FRAME + layout::NOTCH_OFFSET) - 2 * label::NOTCH_PAD_X as i32;
-        pen.text(
-            out,
-            renderer,
-            "hecate: ~/windows",
-            (notch_x, notch_y).into(),
-            room,
-            inks.text,
-            Some(inks.surface),
-        );
-
-        // The double frame on the surface.
-        let inner = Rectangle::new(
-            (p.loc.x + 3, p.loc.y + 3).into(),
-            (p.size.w - 6, p.size.h - 6).into(),
-        );
-        pen.ring(out, |s| Part::Frame(1, s), inner, layout::LINE, inks.frame);
-        pen.ring(out, |s| Part::Frame(0, s), p, layout::LINE, inks.frame);
-        pen.solid(out, Part::Fill, p, inks.surface);
+        let hints = footer(!t.hold.is_empty(), t.look.units(g.footer.size.w) - 20);
+        pen.footer(out, renderer, &inks, &hints, g.footer);
+        pen.window(out, renderer, &inks, "hecate: ~/windows", g.panel);
     }
 
     /// One card: caption, preview with its frame, and the selection's overlay behind.
@@ -555,7 +237,7 @@ impl Hecate {
         &self,
         renderer: &mut GlesRenderer,
         out: &mut Vec<HecateElement>,
-        pen: &Pen,
+        pen: &Pen<Part>,
         inks: &Inks,
         slot: u16,
         card: &Card,
@@ -565,7 +247,9 @@ impl Hecate {
         // Caption: "» app: title" (the card's number instead of » when not selected), with the
         // window's icon before the app when it has set one.
         let c = card.caption;
-        let pad = label::NOTCH_PAD_X as i32;
+        let px = |length| pen.look.px(length);
+        let pad = px(label::NOTCH_PAD_X as i32);
+        let icon_w = px(layout::ICON);
         let marker = if selected {
             "» ".to_string()
         } else {
@@ -584,11 +268,11 @@ impl Hecate {
             None,
         );
         if let Some(icon) = toplevel_icon::icon_of(window.toplevel_surface().wl_surface())
-            && x + layout::ICON <= end
+            && x + icon_w <= end
         {
-            let y = c.loc.y + (c.size.h - layout::ICON) / 2;
-            pen.icon(out, renderer, &icon, (x, y).into());
-            x += layout::ICON + layout::ICON_GAP;
+            let y = c.loc.y + (c.size.h - icon_w) / 2;
+            self.alt_tab.cache.icon(out, renderer, pen, &icon, (x, y).into());
+            x += icon_w + px(layout::ICON_GAP);
         }
         let app_id = window.app_id();
         let app = label::app_name(&app_id);
@@ -627,8 +311,8 @@ impl Hecate {
                 out,
                 renderer,
                 "min",
-                (p.loc.x + 8, p.loc.y + 8).into(),
-                100,
+                (p.loc.x + px(8), p.loc.y + px(8)).into(),
+                p.size.w,
                 inks.surface,
                 Some(inks.gold),
             );
@@ -684,7 +368,7 @@ impl Hecate {
         &self,
         renderer: &mut GlesRenderer,
         out: &mut Vec<HecateElement>,
-        pen: &Pen,
+        pen: &Pen<Part>,
         window: &Window,
         content: Rectangle<i32, Logical>,
     ) {
@@ -709,7 +393,8 @@ impl Hecate {
         );
         let anchor = anchor.to_physical_precise_round(scale);
         for e in elems {
-            let id = pen
+            let id = self
+                .alt_tab
                 .cache
                 .ids
                 .with(e.id().clone(), || Some(Id::new()), |id| id.clone());

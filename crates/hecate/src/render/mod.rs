@@ -4,9 +4,13 @@ pub mod blobs;
 pub mod blur;
 pub mod border;
 pub mod capture;
+pub mod filter;
 pub mod fonts;
 pub mod label;
+pub mod look;
+pub mod pen;
 pub mod pixelate;
+pub mod plate;
 pub mod screencopy;
 pub mod zoom;
 
@@ -478,6 +482,7 @@ impl Hecate {
         if !desktop_only {
             // The Alt+Tab switcher, over the shell's overlays.
             self.push_alt_tab(renderer, &mut out, output, now);
+            self.push_window_menu(renderer, &mut out, output);
             self.push_snap_picker(renderer, &mut out, output);
             push_layer(&mut out, &mut markers, renderer, Layer::Overlay);
         }
@@ -736,7 +741,10 @@ impl Hecate {
             let cell = opening.map_or(1, |o| pixelate::cell_px(o.pixelate_cell(now, false), scale));
             (s, al, current_move(a), cell)
         };
-        let opacity = window.data().rules.opacity.unwrap_or(1.0).clamp(0., 1.);
+        let mut opacity = window.data().rules.opacity.unwrap_or(1.0).clamp(0., 1.);
+        if self.snap_layouts.holds(window) {
+            opacity *= crate::wm::snap::HELD_OPACITY;
+        }
         let alpha = opacity * anim_alpha;
         let shift = offset + move_offset;
         let rect = Rectangle::new((geo_rect.loc.to_f64() + shift).to_i32_round(), geo_rect.size);
@@ -917,8 +925,7 @@ impl Hecate {
             );
         }
 
-        // Hidden for gamepad mode until the pointer is used again (ipc::activity).
-        if self.ipc.as_ref().is_some_and(|s| s.activity.pointer_hidden()) {
+        if self.pointer_hidden() {
             return;
         }
         match &self.cursor_status {

@@ -19,21 +19,31 @@ use crate::panels::{common, distro_logo, pad};
 pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     let reduced = common::reduced_motion(ctx);
     let wallpaper_mode = s.get("background.mode").as_str() == Some("wallpaper");
+    let small = small(ctx);
     let body_ = if s.home {
         home::view(s, ctx)
     } else {
         settings_page(s, ctx)
     };
-    let nav = nav(s, wallpaper_mode);
+    let nav = nav(s, wallpaper_mode, small);
     let content = column![body_, nav]
-        .spacing(18.)
+        .spacing(if small { 8. } else { 18. })
         .width(Length::Fill)
         .height(Length::Fill);
-    let content = container(content).padding(Padding {
-        top: 32.,
-        right: 50.,
-        bottom: 24.,
-        left: 50.,
+    let content = container(content).padding(if small {
+        Padding {
+            top: 10.,
+            right: SMALL_SIDE,
+            bottom: 8.,
+            left: SMALL_SIDE,
+        }
+    } else {
+        Padding {
+            top: 32.,
+            right: 50.,
+            bottom: 24.,
+            left: 50.,
+        }
     });
     stack(vec![
         common::veil(true, None),
@@ -45,7 +55,35 @@ pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     .into()
 }
 
-fn nav<'a>(s: &'a Settings, wallpaper_mode: bool) -> Element<'a, Message> {
+/// Whether the dashboard is laid out compact: the screen is small in the panel's units, which
+/// larger text makes it. No display title, smaller margins and rail, one column.
+pub(crate) fn compact(width: f32, height: f32, scale: f32) -> bool {
+    scale > 1. && (height < 800. || width < 1400.)
+}
+
+pub(crate) fn small(ctx: &Ctx) -> bool {
+    let (width, height) = crate::panels::session::screen(ctx);
+    compact(width, height, haiiro_iced::access::scale())
+}
+
+/// The margin at the sides, the rail's width and the gap to the page, compact.
+const SMALL_SIDE: f32 = 16.;
+const SMALL_RAIL: f32 = 232.;
+const SMALL_GAP: f32 = 16.;
+
+/// The width a page's columns get.
+pub(crate) fn page_width(ctx: &Ctx) -> f32 {
+    let (width, _) = crate::panels::session::screen(ctx);
+    let around = if small(ctx) {
+        2. * SMALL_SIDE + SMALL_RAIL + SMALL_GAP
+    } else {
+        2. * 50. + 280. + 24.
+    };
+    // the page's frame and its padding
+    width - around - 40.
+}
+
+fn nav<'a>(s: &'a Settings, wallpaper_mode: bool, small: bool) -> Element<'a, Message> {
     let items: &[&str] = if wallpaper_mode {
         &["home", "settings", "wallpapers", "media"]
     } else {
@@ -60,7 +98,8 @@ fn nav<'a>(s: &'a Settings, wallpaper_mode: bool) -> Element<'a, Message> {
             "settings" => Message::Go(false),
             other => Message::OpenPanel(if other == "media" { "media" } else { "wallpapers" }),
         };
-        let word = deco(text(Role::Nav, *w).ink(if on { Ink::Text } else { Ink::Pine }))
+        let size = if small { Role::Body } else { Role::Nav };
+        let word = deco(text(size, *w).ink(if on { Ink::Text } else { Ink::Pine }))
             .padding([0., if on { CH * 2.0 * 4.0 / 4.0 * 2.0 } else { 0. }])
             .under(move |r, b| {
                 if on {
@@ -69,7 +108,9 @@ fn nav<'a>(s: &'a Settings, wallpaper_mode: bool) -> Element<'a, Message> {
             });
         words = words.push(mouse_area(word).on_press(msg));
     }
-    let right: Element<'a, Message> = if s.home {
+    let right: Element<'a, Message> = if small {
+        hint("esc", "close")
+    } else if s.home {
         row![
             hint("tab", "next page ·"),
             caption("type to search settings ·").ink(Ink::InkMuted),
@@ -100,20 +141,29 @@ fn settings_page<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     .spacing(CH)
     .align_y(Alignment::Center)
     .into();
-    let title = row![
-        container(haiiro_iced::shell::display_title("settings", 120.)).width(Length::Fill),
-        container(prompt)
-            .padding(Padding {
-                bottom: 12.,
-                ..Padding::ZERO
-            })
-            .width(Length::Fixed(420.)),
-    ]
-    .align_y(Alignment::End);
-    let panes = row![rail(s), page_window(s, ctx)]
-        .spacing(24.)
+    let small = small(ctx);
+    let title: Element<'a, Message> = if small {
+        row![Space::new().width(Length::Fill), prompt].into()
+    } else {
+        row![
+            container(haiiro_iced::shell::display_title("settings", 120.)).width(Length::Fill),
+            container(prompt)
+                .padding(Padding {
+                    bottom: 12.,
+                    ..Padding::ZERO
+                })
+                .width(Length::Fixed(420.)),
+        ]
+        .align_y(Alignment::End)
+        .into()
+    };
+    let panes = row![rail(s, small), page_window(s, ctx)]
+        .spacing(if small { SMALL_GAP } else { 24. })
         .height(Length::Fill);
-    column![title, panes].spacing(18.).height(Length::Fill).into()
+    column![title, panes]
+        .spacing(if small { 8. } else { 18. })
+        .height(Length::Fill)
+        .into()
 }
 
 /// A rail row `depth` steps in. Its marker goes in with the text, so the band of the selected
@@ -129,7 +179,7 @@ fn indented<'a>(r: ListRow<'a, Message>, depth: u8, selected: bool) -> ListRow<'
     ])
 }
 
-fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
+fn rail<'a>(s: &'a Settings, small: bool) -> Element<'a, Message> {
     let mut col = Column::new().width(Length::Fill);
     let current = s.current_page();
     for line in model::rail(s.is_hecate, current.id) {
@@ -189,7 +239,7 @@ fn rail<'a>(s: &'a Settings) -> Element<'a, Message> {
     }
     Frame::new()
         .label("ls")
-        .width(280.)
+        .width(if small { SMALL_RAIL } else { 280. })
         .height(Length::Fill)
         .push(scroll(col).id(RAIL_SCROLL).height(Length::Fill))
         .into()
@@ -205,11 +255,15 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(Length::Fill);
         if !pad_on {
-            for (k, d) in s.ley.hints(p) {
+            let hints = s.ley.hints(p);
+            for (k, d) in fitting(&hints, hint_room(ctx)) {
                 f = f.foot(hint(k, d));
             }
         }
-        f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+        // no room beside the hints for the page's note
+        if !small(ctx) {
+            f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+        }
         return f
             .push(s.ley.view(p, pad_on, pad::kind(ctx)).map(Message::Ley))
             .into();
@@ -249,13 +303,25 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
             Body::Slot(id) if s.slots.draws(id) => s.slots.hints(id),
             _ => hints,
         };
-        for (k, d) in hints {
-            f = f.foot(hint(*k, *d));
+        for (k, d) in fitting(hints, hint_room(ctx)) {
+            f = f.foot(hint(k, d));
         }
-        if s.zone == Zone::Page && s.setting(&s.cursor).is_some_and(|row| row.reset.is_some()) {
-            f = f.foot(hint("x", "back to nix"));
+        if s.zone == Zone::Page
+            && let Some(row) = s.setting(&s.cursor)
+        {
+            if row.reset.is_some() {
+                f = f.foot(hint("x", "back to nix"));
+            }
+            if row.option.is_some() {
+                f = f
+                    .foot(hint("y", "copy the option"))
+                    .foot(hint("enter", "open its file"));
+            }
         }
-        f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+        // no room beside the hints for the page's note
+        if !small(ctx) {
+            f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+        }
         f = match page.body {
             Body::Slot(id) if s.slots.draws(id) => f.push(s.slots.view(id, s, ctx).map(Message::Slot)),
             _ => f.push(page_body(s, page)),
@@ -288,12 +354,43 @@ fn results_list<'a>(s: &'a Settings, results: &[search::Hit]) -> Element<'a, Mes
     scroll(col).height(Length::Fill).into()
 }
 
+/// The row with the keys.
+pub(crate) const PAGE_CURSOR: &str = "settings-page-cursor";
+
+/// How wide a page's row of hints may be.
+fn hint_room(ctx: &Ctx) -> f32 {
+    if small(ctx) {
+        page_width(ctx) + 24.
+    } else {
+        f32::INFINITY
+    }
+}
+
+/// The first hints that fit in `room`, whole: a foot doesn't wrap.
+fn fitting<'h, K: AsRef<str>>(
+    hints: &'h [(K, &'h str)],
+    room: f32,
+) -> impl Iterator<Item = (&'h str, &'h str)> {
+    let mut used = 0.;
+    hints
+        .iter()
+        .map(|(k, d)| (k.as_ref(), *d))
+        .take_while(move |(k, d)| {
+            // about what the key's box, the word and the gap take
+            used += (k.chars().count() + d.chars().count()) as f32 * 7. + 30.;
+            used <= room
+        })
+}
+
+/// Between the columns of a page.
+pub(crate) const COLUMN_GAP: f32 = 40.;
+
 fn page_body<'a>(s: &'a Settings, page: &'static Page) -> Element<'a, Message> {
     if page.id == "displays" && s.is_hecate {
         return super::orrery::view::body(s);
     }
     let columns = s.columns();
-    let mut cols = Row::new().spacing(40.).width(Length::Fill);
+    let mut cols: Vec<(Element<'a, Message>, u16)> = Vec::new();
     for col in columns {
         let mut c = Column::new().width(Length::FillPortion(1));
         let mut first = true;
@@ -323,12 +420,13 @@ fn page_body<'a>(s: &'a Settings, page: &'static Page) -> Element<'a, Message> {
             }
             first = false;
         }
-        cols = cols.push(c);
+        cols.push((c.into(), 1));
     }
+    let cols = common::sides(cols, COLUMN_GAP);
     let body: Element<'a, Message> = if page.id == "about" {
         column![about_mark(s), cols].width(Length::Fill).into()
     } else {
-        cols.into()
+        cols
     };
     scroll(body)
         .id(PAGE_SCROLL)
@@ -353,7 +451,7 @@ fn about_mark<'a>(s: &'a Settings) -> Element<'a, Message> {
     let scale = distro_logo::scale_for(logo, 96., 4);
     let words = column![
         text(Role::Nav, name).ink(Ink::Text),
-        caption(line).ink(Ink::InkMuted)
+        caption(line).ink(Ink::InkMuted).wrap()
     ]
     .spacing(4.);
     container(
@@ -391,6 +489,7 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
     let name: Element<'a, Message> = if set.name_segs.is_empty() {
         text(Role::Body, set.name.clone())
             .ink(dimmed(Ink::Text, set.enabled))
+            .wrap()
             .into()
     } else {
         haiiro_iced::rich(set.name_segs.iter().map(|(t, i)| haiiro_iced::seg(t.clone(), *i)))
@@ -405,7 +504,27 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
                 .width(Length::Fill),
         );
     }
-    let control = control(s, &set, selected);
+    if let Some(o) = &set.option {
+        left = left.push(
+            caption(s.options.words(o, selected))
+                .ink(Ink::Iris)
+                .wrap()
+                .width(Length::Fill),
+        );
+    }
+    let control = match set.option {
+        Some(_) => body(set.says()).into(),
+        None => control(s, &set, selected),
+    };
+    let control = if set.keys.is_empty() {
+        control
+    } else {
+        let mut keys = Row::new().spacing(12.).align_y(Alignment::Center);
+        for key in &set.keys {
+            keys = keys.push(haiiro_iced::keycap(key.clone()));
+        }
+        keys.push(control).into()
+    };
     // the mark sits at the row's right end, after the control
     let control = match set.mark {
         Some(mark) => Row::new()
@@ -416,12 +535,7 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
             .into(),
         None => control,
     };
-    let r = Row::new()
-        .spacing(24.)
-        .align_y(Alignment::Center)
-        .push(left)
-        .push(control);
-    let id = set.id.clone();
+    let r = common::label_row(left, control, 24.);
     let body_ = deco(r).width(Length::Fill).padding(8.).under(move |rd, b| {
         if selected {
             draw::rect(rd, b, Ink::Overlay);
@@ -433,16 +547,20 @@ pub(crate) fn setting<'a>(s: &'a Settings, set: Setting, first: bool) -> Element
     let marker = text(Role::Body, if selected { "»" } else { "" })
         .ink(Ink::Rose)
         .width(CH);
-    let _ = id;
-    row![
+    let line = row![
         container(marker).padding(Padding {
             top: 8.,
             ..Padding::ZERO
         }),
         body_
     ]
-    .width(Length::Fill)
-    .into()
+    .width(Length::Fill);
+    // what [`common::reveal`] looks for
+    if selected {
+        container(line).id(PAGE_CURSOR).into()
+    } else {
+        line.into()
+    }
 }
 
 fn dimmed(ink: Ink, enabled: bool) -> Ink {
@@ -488,9 +606,34 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
                 segmented(labels.clone(), *sel, move |i| Message::Pick(id2.clone(), i));
             if set.enabled { el } else { mouse_area(el).into() }
         }
+        // Off with the row it belongs to: the same shape, and nothing to press.
+        Control::Spin { text: t } if !set.enabled => {
+            let word = |t: String, ink| body(t).ink(ink);
+            let width = CH * t.chars().count().max(6) as f32;
+            row![
+                word("‹".into(), Ink::Muted),
+                word(t.clone(), Ink::Subtle).width(width).center(),
+                word("›".into(), Ink::Muted)
+            ]
+            .spacing(CH)
+            .into()
+        }
         Control::Spin { text: t } => {
             let id2 = id.clone();
             spin(t.clone(), 6, move |d| Message::Step(id2.clone(), 0, d))
+        }
+        Control::Sound { name } => {
+            let id2 = id.clone();
+            let heard = name.clone();
+            row![
+                spin(name.clone(), 6, move |d| Message::Step(id2.clone(), 0, d)),
+                haiiro_iced::InkButton::new("hear it")
+                    .muted()
+                    .on_press(Message::Hear(heard)),
+            ]
+            .spacing(16.)
+            .align_y(iced::Alignment::Center)
+            .into()
         }
         Control::Pair { a, b } => {
             let (i1, i2) = (id.clone(), id);
@@ -548,6 +691,24 @@ fn control<'a>(s: &'a Settings, set: &Setting, selected: bool) -> Element<'a, Me
             }
             r.into()
         }
+        Control::Apps(ids) if ids.is_empty() => body("none").ink(Ink::Subtle).into(),
+        Control::Apps(ids) => {
+            let icon = |(i, app): (usize, &String)| {
+                let on = selected && s.sub == i;
+                let icon = deco(s.pins.pin_icon(app, set.enabled))
+                    .padding(4.)
+                    .over(move |r, b| {
+                        if on {
+                            draw::outline(r, b, 2., Ink::Foam);
+                        }
+                    });
+                mouse_area(icon).on_press(Message::Press(id.clone(), i)).into()
+            };
+            Row::with_children(ids.iter().enumerate().map(icon))
+                .spacing(4.)
+                .wrap()
+                .into()
+        }
         Control::Info { text: t } => body(if t.is_empty() { "…".to_owned() } else { t.clone() })
             .ink(Ink::Subtle)
             .truncate()
@@ -603,4 +764,27 @@ pub fn row_span(columns: &[Vec<Entry>], id: &str, width: f32) -> Option<(f32, f3
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_only_for_larger_text_on_a_small_screen() {
+        // 1366x768 and 1920x1080, in panel units at each text size
+        assert!(!compact(1366., 768., 1.));
+        assert!(compact(1366. / 1.5, 768. / 1.5, 1.5));
+        assert!(compact(683., 384., 2.));
+        assert!(compact(960., 540., 2.));
+        assert!(!compact(2560., 1440., 1.5));
+    }
+
+    #[test]
+    fn hints_are_dropped_whole() {
+        let hints = [("j k", "row"), ("enter", "up / down"), ("x", "exit node")];
+        assert_eq!(fitting(&hints, f32::INFINITY).count(), 3);
+        assert_eq!(fitting(&hints, 250.).count(), 2);
+        assert_eq!(fitting(&hints, 10.).count(), 0);
+    }
 }

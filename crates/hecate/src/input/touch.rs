@@ -20,7 +20,9 @@ impl State {
         };
         let output = self.absolute_output(&event.device().name(), kind)?;
         let geo = Wm::output_geometry(&output);
-        Some(event.position_transformed(geo.size) + geo.loc.to_f64())
+        // A finger points at what is seen there, zoomed or not.
+        let at = self.seen_to_desktop(&output, event.position_transformed(geo.size));
+        Some(at + geo.loc.to_f64())
     }
 
     pub(super) fn on_touch_down<I: InputBackend>(&mut self, event: I::TouchDownEvent) {
@@ -56,6 +58,9 @@ impl State {
                     moved: false,
                 });
             }
+            return;
+        }
+        if self.snap_touch_down(slot, pos) || self.window_menu_touch_down(slot, pos) {
             return;
         }
         // A slot the overview never saw lifted (its device went away) is a new touch now.
@@ -102,6 +107,9 @@ impl State {
             }
             return;
         }
+        if self.snap_touch_motion(slot, pos) || self.window_menu_touch_motion(slot, pos) {
+            return;
+        }
         if let Some(p) = self.hecate.touch_points.iter_mut().find(|(s, _)| *s == slot) {
             p.1 = pos;
         }
@@ -131,6 +139,9 @@ impl State {
             }
             return;
         }
+        if self.snap_touch_up(slot) || self.window_menu_touch_up(slot) {
+            return;
+        }
         self.hecate.touch_points.retain(|(s, _)| *s != slot);
         touch.up(
             self,
@@ -151,6 +162,8 @@ impl State {
     pub fn touch_cancel(&mut self) {
         self.hecate.overview.touches.clear();
         self.hecate.overview.touch = None;
+        self.snap_touch_cancel();
+        self.window_menu_touch_cancel();
         self.hecate.touch_points.clear();
         if let Some(touch) = self.hecate.seat.get_touch() {
             touch.cancel(self);

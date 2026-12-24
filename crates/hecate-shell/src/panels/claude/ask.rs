@@ -620,7 +620,7 @@ impl ClaudeAsk {
                         let code = container(code_block(lines)).width(Length::Fill);
                         let el: Element<'a, Message> = match c.command {
                             // a click chooses the command the gold button runs
-                            Some(i) => mouse_area(code).on_press(Message::Choose(i)).into(),
+                            Some(i) => haiiro_iced::card(i, code).on_press(Message::Choose(i)).into(),
                             None => code.into(),
                         };
                         col = col.push(block_row.push(el));
@@ -786,7 +786,7 @@ impl Panel for ClaudeAsk {
             .as_ref()
             .and_then(|o| ctx.compositor.outputs.get(o))
             .and_then(|o| o.logical.as_ref())
-            .map_or(1080., |g| g.height as f32);
+            .map_or(1080., |g| haiiro_iced::access::px(g.height as f32));
         // room for the answer: the screen less the top margin and some air
         let max_height = height - BAR_HEIGHT - TOP - 80.;
         let window = Pixelate::new(opaque(self.window(max_height)), self.open)

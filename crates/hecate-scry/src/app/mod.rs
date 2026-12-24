@@ -23,14 +23,13 @@ use std::time::{Duration, Instant};
 use haiiro_iced::iced::widget::image::Handle;
 use haiiro_iced::iced::{self, Size, Subscription, Task, event, keyboard, window};
 use hecate_keys::{HelpEntry, Key, Keymap};
-use hecate_preview::gallery::Kind as GKind;
 use hecate_preview::mime::MimeDb;
 use hecate_scry::{Background, Options, Scry};
 
 use self::bus::Bus;
 use self::config::{Config, Dirs};
 use self::pad::PadState;
-use crate::gallery::{self, Gallery, Item, Thumb, Thumbs};
+use crate::gallery::{self, Gallery, Item, Kind as GKind, Thumb, Thumbs};
 use crate::media::{Media, Tags, TrackKind, mpris};
 
 /// What the window starts with.
@@ -84,11 +83,14 @@ pub enum Message {
     StripPick(usize),
     /// Header choices.
     Background(usize),
+    FontBackground(usize),
     Size(usize),
     Show(usize),
     /// Seek bar.
     SeekTo(f32),
     SeekHover(Option<f32>),
+    /// The finger that looked along the bar was lifted here.
+    SeekDrop(f32),
     Volume(f64),
     Track(TrackKind, Option<i64>),
     Chapter(usize),
@@ -115,6 +117,10 @@ pub enum PromptFor {
         before: Option<String>,
     },
     Rename(PathBuf),
+    /// The sample line as it was before, for Esc.
+    Sample {
+        before: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +174,8 @@ pub struct App {
     pub size: Size,
     pub listing: bool,
     pub script: Option<script::Script>,
+    /// The folder is listed for its fonts: the file it was opened on is one.
+    pub fonts: bool,
     /// The audio files whose tags were asked for (once per folder).
     pub tags_asked: Option<PathBuf>,
 }
@@ -185,7 +193,9 @@ impl App {
         opts.background = cfg.background;
         opts.mpv.hwdec = cfg.hwdec.clone();
         opts.mpv.mpv.extend(cfg.mpv.iter().cloned());
-        let scry = Scry::with_mime_db(opts, db.clone());
+        let mut scry = Scry::with_mime_db(opts, db.clone());
+        // a file named on the command line is opened before the window is there
+        scry.will_attach();
         let bus = Bus::get();
         let thumbs = Thumbs::new(
             2,
@@ -193,6 +203,8 @@ impl App {
             scry.options().poster.clone(),
             move |p, t| bus.send(Event::Thumb(p, t)),
         );
+        let fonts = matches!(&start, Start::File(p)
+            if hecate_scry::font::is_font(p, db.guess_path(p).as_str()));
         let (screen, gallery, sorted, list_dir, first) = match start {
             Start::File(p) => {
                 let parent = p.parent().map(Path::to_path_buf);
@@ -252,6 +264,7 @@ impl App {
             listing: false,
             script,
             tags_asked: None,
+            fonts,
             cfg,
         };
         let mut warn: Vec<String> = warnings;
@@ -280,11 +293,24 @@ impl App {
         self.listing = true;
         let db = self.db.clone();
         let sort = self.cfg.sort;
+        let fonts = self.fonts;
         let bus = Bus::get();
         let _ = std::thread::Builder::new()
             .name("scry-list".into())
             .spawn(move || {
-                bus.send(match gallery::list(&dir, &db, sort) {
+                let listed = if fonts {
+                    gallery::list_fonts(&dir, &db, sort)
+                } else {
+                    // A folder with nothing to see or hear may be a folder of fonts.
+                    gallery::list(&dir, &db, sort).and_then(|items| {
+                        if items.is_empty() {
+                            gallery::list_fonts(&dir, &db, sort)
+                        } else {
+                            Ok(items)
+                        }
+                    })
+                };
+                bus.send(match listed {
                     Ok(items) => Event::Listed { dir, items },
                     Err(e) => Event::ListFailed {
                         dir,
@@ -343,6 +369,10 @@ impl App {
         )
     }
 
+    pub fn is_font(&self) -> bool {
+        self.kind() == Some(hecate_scry::Kind::Font)
+    }
+
     pub fn is_audio(&self) -> bool {
         self.kind() == Some(hecate_scry::Kind::Audio)
     }
@@ -355,6 +385,8 @@ impl App {
             "gallery"
         } else if self.is_media() {
             "media"
+        } else if self.is_font() {
+            "font"
         } else {
             "scry"
         }
@@ -366,6 +398,8 @@ impl App {
             pad::Context::Grid
         } else if self.is_media() {
             pad::Context::Media
+        } else if self.is_font() {
+            pad::Context::Font
         } else {
             pad::Context::Picture
         }

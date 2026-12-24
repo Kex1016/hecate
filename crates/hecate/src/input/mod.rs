@@ -1,10 +1,12 @@
 //! Input handling: keyboard binds, pointer focus, mouse binds.
 
 pub mod a11y;
+pub mod caret;
 pub mod chord;
 pub mod corners;
 pub mod gestures;
 pub mod grabs;
+pub mod idle_pointer;
 pub mod keyboard;
 pub mod menu;
 pub mod pointer_lock;
@@ -143,8 +145,10 @@ enum KeyResult {
     Overview(smithay::input::keyboard::Keysym, Modifiers, Option<char>),
     /// A press that drives the open Alt+Tab switcher.
     AltTab(crate::alttab::Key),
-    /// A press while the snap picker has the keyboard.
-    Snap(smithay::input::keyboard::Keysym, Modifiers),
+    /// A press while the snap picker has the keyboard: its key, the digit on it, modifiers.
+    Snap(smithay::input::keyboard::Keysym, Option<usize>, Modifiers),
+    /// A press while the window menu is out: its key, the digit on it, modifiers.
+    Menu(smithay::input::keyboard::Keysym, Option<usize>, Modifiers),
     /// A press of a client's shortcut (index into the registered list).
     ShortcutDown(usize),
     /// The release of a key whose press was a client's shortcut.
@@ -181,7 +185,16 @@ impl State {
             return;
         }
         let before = self.hecate.pointer_location;
+        let uses_pointer = crate::ipc::activity::Seen::of(&event).is_some_and(|s| {
+            !matches!(
+                s,
+                crate::ipc::activity::Seen::KeyPress | crate::ipc::activity::Seen::Touch
+            )
+        });
         self.dispatch_input_event(event);
+        if uses_pointer {
+            self.show_pointer();
+        }
         if let Some(seen) = seen {
             self.note_input_activity(seen, before);
         }
@@ -190,21 +203,46 @@ impl State {
     fn dispatch_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
-            InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),
-            InputEvent::PointerMotionAbsolute { event } => self.on_pointer_motion_absolute::<I>(event),
-            InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
-            InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
-            InputEvent::GestureSwipeBegin { event } => self.on_swipe_begin::<I>(event),
+            InputEvent::PointerMotion { event } => {
+                self.hecate.zoom.absolute = false;
+                self.on_pointer_motion::<I>(event);
+            }
+            InputEvent::PointerMotionAbsolute { event } => {
+                self.hecate.zoom.absolute = true;
+                self.on_pointer_motion_absolute::<I>(event);
+            }
+            InputEvent::PointerButton { event } => {
+                let state = event.state();
+                self.on_pointer_button::<I>(event);
+                self.a11y_button_done(state);
+            }
+            InputEvent::PointerAxis { event } => {
+                self.on_pointer_axis::<I>(event);
+                self.a11y_wheel_done();
+            }
+            InputEvent::GestureSwipeBegin { event } => {
+                self.on_swipe_begin::<I>(event);
+                self.a11y_wheel_done();
+            }
             InputEvent::GestureSwipeUpdate { event } => self.on_swipe_update::<I>(event),
             InputEvent::GestureSwipeEnd { event } => self.on_swipe_end::<I>(event),
-            InputEvent::GesturePinchBegin { event } => self.on_pinch_begin::<I>(event),
+            InputEvent::GesturePinchBegin { event } => {
+                self.on_pinch_begin::<I>(event);
+                self.a11y_wheel_done();
+            }
             InputEvent::GesturePinchUpdate { event } => self.on_pinch_update::<I>(event),
             InputEvent::GesturePinchEnd { event } => self.on_pinch_end::<I>(event),
             InputEvent::GestureHoldBegin { event } => self.on_hold_begin::<I>(event),
             InputEvent::GestureHoldEnd { event } => self.on_hold_end::<I>(event),
-            InputEvent::TouchDown { event } => self.on_touch_down::<I>(event),
+            InputEvent::TouchDown { event } => {
+                self.on_touch_down::<I>(event);
+                self.a11y_button_done(ButtonState::Pressed);
+            }
             InputEvent::TouchMotion { event } => self.on_touch_motion::<I>(event),
-            InputEvent::TouchUp { event } => self.on_touch_up::<I>(event),
+            InputEvent::TouchUp { event } => {
+                self.on_touch_up::<I>(event);
+                self.a11y_button_done(ButtonState::Released);
+            }
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::DeviceAdded { device } => {
@@ -214,8 +252,19 @@ impl State {
             InputEvent::DeviceRemoved { device } => self.on_tablet_removed(&device),
             InputEvent::TabletToolAxis { event } => self.on_tablet_axis::<I>(event),
             InputEvent::TabletToolProximity { event } => self.on_tablet_proximity::<I>(event),
-            InputEvent::TabletToolTip { event } => self.on_tablet_tip::<I>(event),
-            InputEvent::TabletToolButton { event } => self.on_tablet_button::<I>(event),
+            InputEvent::TabletToolTip { event } => {
+                let state = match event.tip_state() {
+                    TabletToolTipState::Down => ButtonState::Pressed,
+                    TabletToolTipState::Up => ButtonState::Released,
+                };
+                self.on_tablet_tip::<I>(event);
+                self.a11y_button_done(state);
+            }
+            InputEvent::TabletToolButton { event } => {
+                let state = event.button_state();
+                self.on_tablet_button::<I>(event);
+                self.a11y_button_done(state);
+            }
             _ => {}
         }
     }
@@ -340,7 +389,16 @@ impl State {
     }
 
     fn on_keyboard<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
-        let (code, state, time) = (event.key_code(), event.state(), Event::time(&event));
+        self.on_key(event.key_code(), event.state(), Event::time(&event));
+    }
+
+    /// A key of a real keyboard, through the accessibility helpers.
+    pub(crate) fn on_key(
+        &mut self,
+        code: smithay::input::keyboard::Keycode,
+        state: KeyState,
+        time: smithay::backend::input::InputTime,
+    ) {
         if !self.a11y_key(code, state, time) {
             self.handle_key(code, state, time);
         }
@@ -399,6 +457,7 @@ impl State {
         let overview = self.hecate.overview.open && !self.keyboard_on_exclusive_layer();
         let alt_tab = self.hecate.alt_tab.open && !locked && !self.keyboard_on_exclusive_layer();
         let snap_picker = self.hecate.snap_layouts.picking && !locked && !self.keyboard_on_exclusive_layer();
+        let menu_out = self.hecate.window_menu.is_open() && !locked && !self.keyboard_on_exclusive_layer();
         // Client shortcuts: only while nothing private, modal or inhibiting has the keys.
         let shortcuts = self.hecate.ipc.as_ref().map(|s| &s.shortcuts);
         let shortcut_held = !pressed && shortcuts.is_some_and(|s| s.is_held(raw_code));
@@ -407,11 +466,13 @@ impl State {
             && !overview
             && !alt_tab
             && !snap_picker
+            && !menu_out
             && keybinds_enabled
             && !inhibited
             && shortcuts.is_some_and(|s| !s.is_empty());
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
+        let mut modifier_key = false;
         let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |st, mods, handle| {
             let modifiers = Modifiers::from_xkb(mods);
             {
@@ -465,6 +526,7 @@ impl State {
                 .raw_latin_sym_or_raw_current_sym()
                 .unwrap_or_else(|| handle.modified_sym());
             let is_modifier_key = handle.modified_sym().is_modifier_key();
+            modifier_key = is_modifier_key;
 
             if !pressed {
                 // Modifier tap: the modifier released with nothing else pressed in between.
@@ -526,8 +588,16 @@ impl State {
                 return FilterResult::Intercept(KeyResult::AltTab(k));
             }
 
-            if snap_picker && !is_modifier_key {
-                return FilterResult::Intercept(KeyResult::Snap(handle.modified_sym(), modifiers));
+            let digit = || {
+                // The number row by its place: some layouts have the digits behind Shift.
+                const KEY_1: u32 = 2 + 8;
+                let typed = handle.modified_sym().key_char().and_then(|c| c.to_digit(10));
+                let row = raw_code.checked_sub(KEY_1).map(|n| n + 1).filter(|n| *n <= 9);
+                typed.or(row).map(|d| d as usize)
+            };
+            // The window menu's own keys come before a bind on the bare key.
+            if menu_out && !is_modifier_key && st.hecate.window_menu.wants(sym, modifiers) {
+                return FilterResult::Intercept(KeyResult::Menu(sym, digit(), modifiers));
             }
 
             for b in &binds {
@@ -561,10 +631,21 @@ impl State {
                 if overview && !f.allow_when_locked && !passes {
                     continue;
                 }
+                // So does the snap picker: locking and the volume keys work from everywhere.
+                if snap_picker && !is_modifier_key && !f.allow_when_locked {
+                    continue;
+                }
                 if (!keybinds_enabled || inhibited) && !f.allow_when_inhibited {
                     continue;
                 }
                 return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), true));
+            }
+            if snap_picker && !is_modifier_key {
+                return FilterResult::Intercept(KeyResult::Snap(sym, digit(), modifiers));
+            }
+            if menu_out && !is_modifier_key {
+                // With the bind's Alt still down, a letter is a letter.
+                return FilterResult::Intercept(KeyResult::Menu(sym, digit(), modifiers));
             }
             if shortcuts_live
                 && let Some(idx) = st
@@ -595,6 +676,9 @@ impl State {
             }
             FilterResult::Forward => {
                 self.send_pending_modifiers(serial);
+                if pressed && !modifier_key {
+                    self.pointer_typed_over();
+                }
                 if pressed {
                     self.note_press(keyboard.current_focus().as_ref(), serial);
                 }
@@ -632,6 +716,7 @@ impl State {
                     if !value.flags.transparent {
                         self.hecate.pending_mod_tap = None;
                     }
+                    self.window_menu_before_bind(&value);
                     let action = value.action.clone().or(value.on_press.clone());
                     if let Some(a) = action {
                         self.do_action(a, None);
@@ -671,10 +756,15 @@ impl State {
                 self.hecate.suppressed_keys.push(raw_code);
                 self.alt_tab_key(k);
             }
-            Some(KeyResult::Snap(key, modifiers)) => {
+            Some(KeyResult::Snap(key, digit, modifiers)) => {
                 // Its release is swallowed too.
                 self.hecate.suppressed_keys.push(raw_code);
-                self.snap_key(key, modifiers);
+                self.snap_key(key, digit, modifiers);
+            }
+            Some(KeyResult::Menu(key, digit, modifiers)) => {
+                // Its release is swallowed too.
+                self.hecate.suppressed_keys.push(raw_code);
+                self.window_menu_key(key, digit, modifiers);
             }
             Some(KeyResult::ShortcutDown(idx)) => {
                 self.hecate.pending_mod_tap = None;
@@ -769,6 +859,9 @@ impl State {
                     out.surface = Some((s, (loc + output_geo.loc).to_f64()));
                 }
             }
+            return out;
+        }
+        if self.hecate.snap_layouts.takes_pointer() || self.hecate.window_menu.is_open() {
             return out;
         }
 
@@ -874,7 +967,7 @@ impl State {
         if self.hecate.overview.open {
             let new_pos = self.clamp_to_outputs(pos, pos + delta);
             self.overview_motion(new_pos);
-            self.pointer_in_corner(new_pos, delta);
+            self.pointer_in_corner(new_pos);
             return;
         }
 
@@ -945,22 +1038,24 @@ impl State {
         pointer.frame(self);
         self.maybe_activate_constraint();
         self.update_focused_output_from_pointer();
-        self.pointer_in_corner(new_pos, delta);
+        self.pointer_in_corner(new_pos);
         self.hecate.queue_redraw_all();
     }
 
-    /// Tell the hot corners where the pointer went, unless it is busy or the session is locked.
-    fn pointer_in_corner(&mut self, at: Point<f64, Logical>, push: Point<f64, Logical>) {
+    /// Tell the hot corners where the pointer went, and whether it is free to use them.
+    fn pointer_in_corner(&mut self, at: Point<f64, Logical>) {
         let pointer = self.hecate.seat.get_pointer().unwrap();
-        if !self.hecate.wm.is_locked()
+        let free = !self.hecate.wm.is_locked()
+            && self.hecate.keybinds_enabled
+            // A prompt or the region tool has the input to itself, and corners are touched by
+            // accident.
+            && !self.keyboard_on_exclusive_layer()
             && !pointer.is_grabbed()
             // The overview drags without a grab, and an absolute device moves on inside a
             // pointer lock.
             && self.hecate.overview.drag.is_none()
-            && !self.pointer_constraint_active()
-        {
-            self.corner_motion(at, push);
-        }
+            && !self.pointer_constraint_active();
+        self.corner_motion(at, free);
     }
 
     /// The output an absolute pointer covers. A virtual one (Sunshine's `… (Absolute)` mouse,
@@ -997,9 +1092,8 @@ impl State {
         };
         let geo = Wm::output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
-        let push = pos - self.hecate.pointer_location;
         if self.overview_motion(pos) {
-            self.pointer_in_corner(pos, push);
+            self.pointer_in_corner(pos);
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -1018,7 +1112,7 @@ impl State {
         );
         pointer.frame(self);
         self.update_focused_output_from_pointer();
-        self.pointer_in_corner(pos, push);
+        self.pointer_in_corner(pos);
         self.hecate.queue_redraw_all();
     }
 
@@ -1117,6 +1211,12 @@ impl State {
             return;
         }
         if self.alt_tab_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
+        if self.snap_button(pointer.current_location(), button, state == ButtonState::Pressed) {
+            return;
+        }
+        if self.window_menu_button(pointer.current_location(), button, state == ButtonState::Pressed) {
             return;
         }
 
@@ -1272,7 +1372,9 @@ impl State {
             .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.) * 15. / 120.);
 
         // Wheel binds (discrete wheels only).
-        if source == AxisSource::Wheel && self.hecate.keybinds_enabled && !self.hecate.wm.is_locked() {
+        if source == AxisSource::Wheel {
+            let locked = self.hecate.wm.is_locked();
+            let enabled = self.hecate.keybinds_enabled;
             let mods = self.modifiers_now();
             let trigger = if v < 0. {
                 Some(Trigger::WheelUp)
@@ -1293,12 +1395,24 @@ impl State {
                     .binds
                     .iter()
                     .find(|b| b.combo.trigger == t && b.combo.modifiers.resolve(self.hecate.mod_key) == mods)
+                    .filter(|b| {
+                        let flags = b.value.flags;
+                        (!locked || flags.allow_when_locked) && (enabled || flags.allow_when_inhibited)
+                    })
                     .and_then(|b| b.value.action.clone());
                 if let Some(a) = bind {
                     self.do_action(a, None);
                     return;
                 }
             }
+        }
+
+        // The window menu has the wheel while it is out.
+        if self.hecate.window_menu.is_open() {
+            if source == AxisSource::Wheel && v != 0. {
+                self.window_menu_wheel(v > 0.);
+            }
+            return;
         }
 
         let factor = self.scroll_factor(&event.device(), source);

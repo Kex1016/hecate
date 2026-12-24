@@ -36,6 +36,45 @@ fn settings_globs() {
 }
 
 #[test]
+fn accessibility_settings() {
+    use settings::{TextSize, Values};
+    let read = settings::accessibility_from_json;
+    assert_eq!(
+        read(r#"{"accessibility":{"textSize":"large","strongerContrast":true}}"#),
+        (true, TextSize::Large)
+    );
+    assert_eq!(
+        read(r#"{"accessibility":{"textSize":"larger"}}"#),
+        (false, TextSize::Larger)
+    );
+    for text in [r#"{"accessibility":{"textSize":3}}"#, "{}", "not json"] {
+        assert_eq!(read(text), (false, TextSize::Normal), "{text}");
+    }
+
+    let normal = Values::default();
+    let larger = Values {
+        stronger_contrast: true,
+        text_size: TextSize::Larger,
+        ..normal
+    };
+    let told = |from: Values, to: Values| {
+        from.changed(&to)
+            .into_iter()
+            .map(|(n, k, v)| (n, k, format!("{v:?}")))
+            .collect::<Vec<_>>()
+    };
+    let up = told(normal, larger);
+    assert_eq!(up.len(), 2, "{up:?}");
+    assert_eq!(up[0].1, "contrast");
+    assert_eq!((up[1].0, up[1].1), (settings::INTERFACE_NS, settings::TEXT_SCALE));
+    assert!(up[1].2.contains("2.0"), "{up:?}");
+    let down = told(larger, normal);
+    assert_eq!(down.len(), 2, "{down:?}");
+    assert!(down[1].2.contains("1.0"), "{down:?}");
+    assert!(told(larger, larger).is_empty());
+}
+
+#[test]
 fn settings_values() {
     let s = settings::Settings::new();
     let all = s.read_all(&[]);
@@ -55,6 +94,9 @@ fn settings_values() {
     assert!(!bool::try_from(all[settings::HECATE]["game-mode"].clone()).unwrap());
     assert_eq!(s.read_all(&["moe.haiiro.*".into()]).len(), 1);
     assert!(s.read("org.freedesktop.appearance", "nope").is_none());
+
+    // At normal size the text scale is the toolkit's own.
+    assert!(!all.contains_key(settings::INTERFACE_NS));
 
     let old = settings::Values::default();
     let new = settings::Values {
@@ -77,59 +119,45 @@ fn settings_sources() {
     assert!(settings::reduced_from_json(r#"{"motion":{"reduced":true}}"#));
     assert!(!settings::reduced_from_json(r#"{"motion":{"reduced":"yes"}}"#));
     assert!(!settings::reduced_from_json("not json"));
-    assert!(settings::game_mode_from(&json!(false)));
-    assert!(!settings::game_mode_from(&json!(true)));
-    assert!(!settings::game_mode_from(&json!(null)));
-    assert!(settings::gamepad_from_state(
-        r#"{"mode":"pad","owner":{"kind":"free"}}"#
-    ));
-    assert!(!settings::gamepad_from_state(r#"{"mode":"game"}"#));
-    assert!(!settings::gamepad_from_state(""));
 }
 
-#[test]
-fn mimeapps_writes_only_its_key() {
-    use mimeapps::with_default;
-    let fresh = with_default("", "application/pdf", "org.kde.okular");
-    assert_eq!(
-        fresh,
-        "[Default Applications]\napplication/pdf=org.kde.okular.desktop;\n"
-    );
-
-    let text = "[Added Associations]\napplication/pdf=a.desktop;\n\n[Default Applications]\ntext/plain=nvim.desktop;\napplication/pdf=old.desktop;\n# kept\n";
-    let out = with_default(text, "application/pdf", "hecate-scry.desktop");
-    assert_eq!(
-        out,
-        "[Added Associations]\napplication/pdf=a.desktop;\n\n[Default Applications]\ntext/plain=nvim.desktop;\napplication/pdf=hecate-scry.desktop;\n# kept\n"
-    );
-    // A key in another group isn't touched; the group gets the key at its end.
-    let out = with_default(
-        "[Default Applications]\ntext/plain=nvim.desktop;\n[Removed Associations]\nimage/png=x.desktop;\n",
-        "image/png",
-        "scry",
-    );
-    assert_eq!(
-        out,
-        "[Default Applications]\ntext/plain=nvim.desktop;\nimage/png=scry.desktop;\n[Removed Associations]\nimage/png=x.desktop;\n"
-    );
-    assert_eq!(
-        mimeapps::values(
-            "[Default Applications]\nimage/png=a.desktop;b.desktop\n",
-            "Default Applications",
-            "image/png"
-        ),
-        ["a", "b"]
-    );
+/// Game Mode is the shell's own state, not "animations are off" (which the config may ask for).
+#[tokio::test]
+async fn game_mode_is_the_shells_own_state() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("x/hecate-mimeapps.list");
-    mimeapps::set_default_in(&path, "image/png", "scry").unwrap();
-    assert!(
-        std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("image/png=scry.desktop;")
-    );
-    assert!(mimeapps::set_default_in(&path, "a\nb", "scry").is_err());
-    assert!(mimeapps::set_default_in(&path, "image/png", "x;y").is_err());
+    let socket = dir.path().join("hecate.sock");
+    let file = dir.path().join("game-mode");
+    let animations = Arc::new(Mutex::new(false));
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let enabled = animations.clone();
+    let hecate = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let line = BufReader::new(read).lines().next_line().await.unwrap().unwrap();
+            assert!(line.contains("animations.enable"), "{line}");
+            let value = *enabled.lock().unwrap();
+            let reply =
+                serde_json::to_string(&hecate_ipc::Reply::Ok(hecate_ipc::Payload::Value(json!(value))));
+            write
+                .write_all(format!("{}\n", reply.unwrap()).as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+
+    // Animations are off, but Game Mode was never turned on.
+    assert!(!settings::read_game_mode(&file).await);
+    std::fs::write(&file, socket.as_os_str().as_encoded_bytes()).unwrap();
+    assert!(settings::read_game_mode(&file).await);
+    // `hecate msg unset` by hand: nothing is held off any more.
+    *animations.lock().unwrap() = true;
+    assert!(!settings::read_game_mode(&file).await);
+    // The state of a hecate that is gone.
+    *animations.lock().unwrap() = false;
+    std::fs::write(&file, dir.path().join("old.sock").as_os_str().as_encoded_bytes()).unwrap();
+    assert!(!settings::read_game_mode(&file).await);
+    hecate.abort();
 }
 
 #[test]
@@ -435,7 +463,8 @@ impl FakeNotify {
 type Script = Arc<Mutex<Box<dyn FnMut(&Json) -> Option<Json> + Send>>>;
 
 /// A fake shell socket: records every call; `portal ask` answers from the script (`None`:
-/// never answer, as a person who hasn't clicked yet); `gamepad state` answers `pad`.
+/// never answer, as a person who hasn't clicked yet); `gamepad waitMode` answers `pad`, and holds
+/// whoever already has that, as the shell does until the mode changes.
 fn fake_shell(path: &Path, script: Script, calls: Arc<Mutex<Vec<Json>>>) -> tokio::task::JoinHandle<()> {
     let _ = std::fs::remove_file(path);
     let listener = tokio::net::UnixListener::bind(path).unwrap();
@@ -456,7 +485,13 @@ fn fake_shell(path: &Path, script: Script, calls: Arc<Mutex<Vec<Json>>>) -> toki
                 let call = req["call"].clone();
                 calls.lock().unwrap().push(call.clone());
                 let answer = match (call["target"].as_str(), call["function"].as_str()) {
-                    (Some("gamepad"), Some("state")) => json!({"ok": r#"{"mode":"pad"}"#}),
+                    (Some("gamepad"), Some("waitMode")) => {
+                        if call["args"][0] == "pad" {
+                            let _ = lines.next_line().await;
+                            return;
+                        }
+                        json!({"ok": "pad"})
+                    }
                     (Some("portal"), Some("ask")) => {
                         let q: Json = serde_json::from_str(call["args"][0].as_str().unwrap()).unwrap();
                         let answer = (script.lock().unwrap())(&q);
@@ -1272,7 +1307,7 @@ async fn portal_walk() {
         [("remember".to_owned(), "true".to_owned())]
     );
 
-    // gamepad-mode from the shell's pad state, on the poll.
+    // gamepad-mode from the shell's pad mode.
     loop {
         let msg = next(&mut changed).await;
         let (_, key, value): (String, String, OwnedValue) = msg.body().deserialize().unwrap();

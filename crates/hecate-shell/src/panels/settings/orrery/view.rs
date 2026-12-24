@@ -194,10 +194,16 @@ fn bounds(rects: &[Rect]) -> Rect {
 
 fn canvas<'a>(o: &'a Orrery, size: Size) -> Element<'a, Message> {
     let (w, h) = (f64::from(size.width), f64::from(size.height));
+    // with larger text the canvas is narrow, and the hint under the screens takes two lines
+    let hint_h = if haiiro_iced::access::scale() > 1. {
+        2. * HINT_H
+    } else {
+        HINT_H
+    };
     let rects = layout::arrange(&o.draft);
     let fit = match &o.drag {
         Some(d) => d.fit,
-        None => Fit::new(bounds(&rects), w, h - HINT_H, 28.0),
+        None => Fit::new(bounds(&rects), w, h - hint_h, 28.0),
     };
     let mut stack = Stack::new().width(Length::Fill).height(Length::Fill);
     // the grid
@@ -291,9 +297,12 @@ fn canvas<'a>(o: &'a Orrery, size: Size) -> Element<'a, Message> {
         _ => "drag a screen to place it · it snaps to edges · drop one on another to mirror".to_owned(),
     };
     stack = stack.push(
-        pin(caption(hint).ink(Ink::Subtle))
-            .x(14.)
-            .y((h - HINT_H + 4.0) as f32),
+        pin(caption(hint)
+            .ink(Ink::Subtle)
+            .wrap()
+            .width((w - 28.).max(0.) as f32))
+        .x(14.)
+        .y((h - hint_h + 4.0) as f32),
     );
     stack = stack.push(
         pin(InkButton::new("identify i").muted().on_press(m(Msg::Identify)))

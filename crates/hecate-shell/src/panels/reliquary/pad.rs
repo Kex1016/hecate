@@ -156,8 +156,8 @@ fn results<'a>(r: &'a Reliquary) -> Element<'a, Message> {
             r.pad
                 .item(row_id(i), content)
                 .look(Look::Row)
-                .on_a(Message::Activate(i))
-                .on_x(Message::Pin(i)),
+                .on_a(Message::Activate(e.entry.id))
+                .on_x(Message::Pin(e.entry.id)),
         );
     }
     if rows.is_empty() {

@@ -251,12 +251,13 @@ pub struct Hecate {
     pub pending_lock: Option<crate::handlers::lock_confirm::PendingLock>,
     pub gestures: crate::input::gestures::GestureState,
     pub a11y_keys: crate::input::a11y::A11yKeys,
+    pub carets: crate::input::caret::Carets,
+    pub idle_pointer: crate::input::idle_pointer::IdlePointer,
     pub window_layouts: crate::input::keyboard::WindowLayouts,
     pub corners: crate::input::corners::Corners,
     pub snap_layouts: crate::wm::snap::SnapLayouts,
-    /// The calls to the empty slots, for the tests of when they come.
-    #[cfg(test)]
-    pub slot_calls: std::cell::RefCell<Vec<String>>,
+    pub window_memory: crate::wm::placement::WindowMemory,
+    pub window_menu: crate::input::menu::WindowMenu,
     pub zoom: crate::render::zoom::Zoom,
     /// A modifier went down alone; fire tap binds on release unless something else happens.
     pub pending_mod_tap: Option<Modifiers>,
@@ -339,9 +340,12 @@ impl State {
     pub fn refresh_and_flush_clients(&mut self) {
         self.hecate.popups.cleanup();
         self.on_monitors_added();
+        self.on_outputs_gone();
         self.hecate.wm.refresh();
         self.refresh_overview();
         self.refresh_alt_tab();
+        self.refresh_snap_layouts();
+        self.refresh_window_menu();
         self.update_keyboard_focus_if_needed();
         self.sync_layout();
         if self.hecate.identify_until.is_some_and(|t| Instant::now() >= t) {
@@ -349,6 +353,8 @@ impl State {
             self.hecate.queue_redraw_all();
         }
         self.refresh_mirrors();
+        self.a11y_target_changed();
+        self.refresh_zoom();
         self.hecate.confirm_lock();
         self.redraw_queued_outputs();
         crate::protocols::foreign_toplevel::refresh(self);
@@ -572,6 +578,7 @@ impl Hecate {
                 |_, _, state| {
                     state.hecate.send_fallback_frame_callbacks();
                     state.sync_fallback();
+                    state.note_windows();
                     smithay::reexports::calloop::timer::TimeoutAction::ToDuration(Duration::from_secs(1))
                 },
             )
@@ -581,6 +588,8 @@ impl Hecate {
         let binds = crate::config::load::resolved_binds(&config, mod_key);
         let mouse_binds = crate::config::load::resolved_mouse_binds(&config, mod_key);
         let cursor_manager = CursorManager::new(&config.cursor.theme, config.cursor.size);
+
+        let zoom = crate::render::zoom::Zoom::new(&config.accessibility);
 
         Ok(Hecate {
             wm: Wm::new(),
@@ -701,12 +710,14 @@ impl Hecate {
             pending_lock: None,
             gestures: Default::default(),
             a11y_keys: Default::default(),
+            carets: Default::default(),
+            idle_pointer: Default::default(),
             window_layouts: Default::default(),
-            #[cfg(test)]
-            slot_calls: Default::default(),
+            window_memory: Default::default(),
             corners: Default::default(),
             snap_layouts: Default::default(),
-            zoom: Default::default(),
+            window_menu: Default::default(),
+            zoom,
             pending_mod_tap: None,
             reload_pending: false,
             config_watcher: None,
@@ -752,7 +763,9 @@ impl Hecate {
         // After rendering: drawing a frame can start animations (moves, border fades).
         let overview_animating = {
             let now = self.wm.clock.now();
-            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now)) || self.alt_tab.animating(now)
+            self.overview.anim.as_ref().is_some_and(|a| !a.is_done(now))
+                || self.alt_tab.animating(now)
+                || self.snap_layouts.animating(now)
         };
         let running = self.wm.advance_animations(output) | self.splash_animating(output) | overview_animating;
         if let Some(state) = self.output_state.get_mut(output) {
@@ -914,6 +927,7 @@ pub fn advertised_globals() -> Vec<String> {
         "wl_output",
         "wl_data_device_manager",
         "xdg_wm_base",
+        "xdg_session_manager_v1",
         "zxdg_output_manager_v1",
         "zxdg_decoration_manager_v1",
         "org_kde_kwin_server_decoration_manager",

@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::Config;
+use haiiro_iced::iced::Size;
+use haiiro_iced::testing::held;
 
 fn ctx() -> Ctx {
     let mut c = Ctx::new(Arc::new(Config::default()));
@@ -38,6 +40,7 @@ fn press(p: &mut Portal, key: Message, c: &Ctx) -> Task<Message> {
 fn ask(p: &mut Portal, id: &str, q: &Value, c: &Ctx) -> Task<Message> {
     let t = p.portal_ask(id, q, c);
     p.arm.backdate();
+    p.seen = true;
     t
 }
 
@@ -277,6 +280,81 @@ fn wallpaper_places_and_destination() {
     );
 }
 
+/// A picture that is missing, isn't one, or is an SVG ended the whole shell.
+#[test]
+fn a_wallpaper_that_cant_be_read_is_still_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken.png");
+    std::fs::write(&broken, b"nope").unwrap();
+    let svg = dir.path().join("a.svg");
+    std::fs::write(
+        &svg,
+        b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>",
+    )
+    .unwrap();
+    let c = ctx();
+    for path in [dir.path().join("missing.png"), broken, svg] {
+        let mut p = Portal::default();
+        let _ = ask(
+            &mut p,
+            "/w/1",
+            &json!({"kind": "wallpaper", "app_name": "Zen", "path": path, "name": "a", "set_on": "background"}),
+            &c,
+        );
+        let key = SurfaceKey {
+            panel: "portal",
+            key: "main".into(),
+            output: None,
+        };
+        let mut ui = haiiro_iced::testing::Ui::sized(p.view(&key, &c), Size::new(800., 560.));
+        // twice: the first look at a picture that can't be read is quiet
+        for _ in 0..2 {
+            ui.send(&[haiiro_iced::testing::redraw()]);
+        }
+    }
+}
+
+/// The config would name a file the desktop can't read, and the app be told it worked.
+#[test]
+fn a_wallpaper_that_cant_be_shown_cant_be_set() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "wallpaper", "app_name": "Zen", "path": "/p/a.png", "name": "a", "set_on": "background"});
+    let _ = ask(&mut p, "/w/1", &q, &c);
+    for dithered in [false, true] {
+        let _ = p.update(Message::Preview("/p/a.png".into(), dithered, None), &c);
+    }
+    let _ = press(&mut p, ch("y"), &c);
+    assert!(!p.busy && p.active);
+    // with dithering off the plain one decides, whatever became of the dithered one
+    let h = Handle::from_rgba(1, 1, vec![0; 4]);
+    let _ = p.update(Message::Dither(false), &c);
+    let _ = p.update(Message::Preview("/p/a.png".into(), true, Some(h)), &c);
+    let _ = press(&mut p, ch("y"), &c);
+    assert!(!p.busy && p.active);
+    let _ = press(&mut p, ch("n"), &c);
+    assert_eq!(take(&mut p, "/w/1"), vec![json!({"response": 1})]);
+}
+
+/// A preview goes to the picture it was read from, and the one that isn't there stays empty.
+#[test]
+fn wallpaper_previews_belong_to_their_picture() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = |path: &str| json!({"kind": "wallpaper", "app_name": "Zen", "path": path, "name": "a", "set_on": "background"});
+    let _ = ask(&mut p, "/w/1", &q("/p/a.png"), &c);
+    let h = Handle::from_rgba(1, 1, vec![0; 4]);
+    let read = |p: &Portal| match &p.shown.as_ref().unwrap().kind {
+        Kind::Wallpaper(w) => (w.plain.clone(), w.dithered.clone()),
+        _ => panic!(),
+    };
+    let _ = p.update(Message::Preview("/p/old.png".into(), false, Some(h.clone())), &c);
+    assert_eq!(read(&p), (None, None));
+    let _ = p.update(Message::Preview("/p/a.png".into(), false, Some(h.clone())), &c);
+    let _ = p.update(Message::Preview("/p/a.png".into(), true, None), &c);
+    assert_eq!(read(&p), (Some(Some(h)), Some(None)));
+}
+
 /// X2 #1: an answer right after the dialog shows does nothing; keys held from before never
 /// answer until released; refusing stays live.
 #[test]
@@ -294,6 +372,7 @@ fn answers_wait_for_the_arm() {
         "a key or click at once answers nothing"
     );
     p.arm.backdate();
+    p.seen = true;
     let _ = p.update(y_down(true), &c);
     assert!(
         take(&mut p, "/k/1").is_empty(),
@@ -338,6 +417,7 @@ fn remote_desktop_gives_less_by_key_and_waits_for_the_arm() {
     assert_eq!(p.shown.as_ref().unwrap().title(), "remote: rustdesk asks");
     let _ = p.update(Message::KeyUp(ANY), &c);
     p.arm.backdate();
+    p.seen = true;
     // j to the pointer, space unticks it; s picks the other screen; r remembers
     let _ = press(&mut p, ch("j"), &c);
     let _ = press(&mut p, named(Named::Space, Modifiers::empty()), &c);
@@ -370,6 +450,7 @@ fn input_capture_allows_once_armed() {
     assert!(take(&mut p, "/ic/1").is_empty(), "too soon");
     let _ = p.update(Message::KeyUp(ANY), &c);
     p.arm.backdate();
+    p.seen = true;
     let _ = press(&mut p, ch("y"), &c);
     assert_eq!(take(&mut p, "/ic/1"), vec![json!({"response": 0})]);
     assert_eq!(p.shown.as_ref().unwrap().title(), "input: deskflow asks");
@@ -394,4 +475,96 @@ fn an_app_can_not_hide_behind_its_name() {
     let app = read("a.b", "Fire\u{202e}fox\n is safe");
     assert_eq!(app.name, "firefox is safe");
     assert!(read("a.b", &"x".repeat(900)).name.chars().count() <= 64);
+}
+
+/// What is under the screen's edge is not said yes to: the dialog scrolls instead.
+#[test]
+fn nothing_says_yes_before_the_end_was_shown() {
+    let c = ctx();
+    for (id, q) in [
+        (
+            "/s/1",
+            json!({"kind": "access", "app_name": "Fox", "title": "use the camera"}),
+        ),
+        ("/s/2", json!({"kind": "app_chooser", "apps": [{"id": "a"}]})),
+        (
+            "/s/3",
+            json!({"kind": "background", "app_name": "Fox", "comment": ""}),
+        ),
+    ] {
+        let mut p = Portal::default();
+        let _ = p.portal_ask(id, &q, &c);
+        p.arm.backdate();
+        for key in [ch("y"), named(Named::Enter, Modifiers::empty())] {
+            let _ = press(&mut p, key, &c);
+        }
+        let _ = p.update(Message::Yes, &c);
+        assert!(take(&mut p, id).is_empty(), "{id} answered unseen");
+        let _ = p.update(Message::Seen(true), &c);
+        let _ = p.update(Message::Yes, &c);
+        assert_eq!(take(&mut p, id).len(), 1, "{id}");
+    }
+    // the next question starts unseen again, and ending a program waits like a yes
+    let mut p = Portal::default();
+    let q = json!({"kind": "background", "app_name": "Fox", "comment": ""});
+    let _ = ask(&mut p, "/s/4", &q, &c);
+    let _ = ask(&mut p, "/s/5", &q, &c);
+    let _ = p.update(Message::Seen(false), &c);
+    let _ = p.update(Message::No, &c);
+    assert!(take(&mut p, "/s/5").is_empty());
+    // refusing and cancelling are always safe
+    let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
+    assert_eq!(take(&mut p, "/s/5").len(), 1);
+}
+
+/// Two programs ask, and the first takes its question back while a button is held: letting go does
+/// nothing to the second one's question, whatever kind either is.
+#[test]
+fn a_press_answers_only_the_question_it_went_down_on() {
+    let mut cfg = Config::default();
+    cfg.motion.reduced = true;
+    let mut c = Ctx::new(Arc::new(cfg));
+    c.outputs = ["DP-1".to_owned(), "HDMI-A-1".to_owned()].into_iter().collect();
+    let kinds = [
+        json!({"kind": "access", "app_name": "Zen", "title": "Use the camera?",
+            "choices": [{"id": "c", "label": "x", "options": [], "default": "false"}]}),
+        json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
+        json!({"kind": "shortcuts", "app_name": "OBS", "shortcuts": [{"id": "r", "description": "record"}]}),
+        json!({"kind": "background", "app_name": "Fox", "comment": ""}),
+        json!({"kind": "wallpaper", "app_name": "Fox", "path": "/p/a.png"}),
+        json!({"kind": "remote_desktop", "app_name": "RustDesk", "keyboard": true, "pointer": true,
+            "outputs": ["DP-1"], "persist": 2}),
+        json!({"kind": "input_capture", "app_name": "Deskflow", "keyboard": true, "pointer": true}),
+    ];
+    let key = SurfaceKey {
+        panel: "portal",
+        key: "main".into(),
+        output: None,
+    };
+    let after = |first: &Value, then: &Value| {
+        let mut p = Portal::default();
+        let _ = ask(&mut p, "/a", first, &c);
+        let _ = p.portal_close("/a", &c);
+        let _ = ask(&mut p, "/b", then, &c);
+        p
+    };
+    // its own kind, where the buttons are in the same place, and once another
+    let pairs = kinds.iter().map(|k| (k, k)).chain([(&kinds[0], &kinds[3])]);
+    for (first, then) in pairs {
+        let mut one = Portal::default();
+        let _ = ask(&mut one, "/a", first, &c);
+        let two = after(first, then);
+        let said = held(
+            Size::new(800., 560.),
+            || one.view(&key, &c),
+            || two.view(&key, &c),
+        );
+        assert!(said.len() > 10, "nothing to press on {first}");
+        for (was, got) in said {
+            assert!(
+                got.is_empty(),
+                "{first}, then {then}: pressed {was:?}, said {got:?}"
+            );
+        }
+    }
 }

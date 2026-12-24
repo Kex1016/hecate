@@ -179,9 +179,17 @@ fn a_corner_is_a_corner() {
         ("bottom-left", Anchor::Bottom | Anchor::Left),
         ("nonsense", Anchor::Top | Anchor::Right),
     ] {
-        assert_eq!(place(name, 40).0, anchor, "{name}");
+        assert_eq!(place(name, 40, 0).0, anchor, "{name}");
     }
-    assert_eq!(place("bottom-left", 40).1.top, 0);
+    assert_eq!(place("bottom-left", 40, 0).1.top, 0);
+}
+
+#[test]
+fn toasts_start_under_a_ringing_alarm_in_its_corner_only() {
+    let top = |corner, ringing| place(corner, 40, ringing).1.top;
+    assert_eq!(top("top-right", 152), top("top-right", 0) + 152);
+    assert_eq!(top("top-left", 152), top("top-left", 0));
+    assert_eq!(place("bottom-right", 40, 152).1, place("bottom-right", 40, 0).1);
 }
 
 #[test]
@@ -213,4 +221,13 @@ fn progress_adds_a_bar() {
         matches!(progress_words(40), ("progress", haiiro_iced::Job::Running(f)) if (f - 0.4).abs() < 1e-6)
     );
     assert!(matches!(progress_words(100), ("done", haiiro_iced::Job::Done)));
+}
+
+/// Scaling all of it before cutting asked for more memory than there is, and ended the shell.
+#[tokio::test]
+async fn a_very_thin_picture_is_cut_before_it_is_scaled() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("thin.png");
+    ::image::GrayImage::new(1, 10_000_000).save(&p).unwrap();
+    assert!(load_art(p.to_string_lossy().into_owned()).await.is_some());
 }

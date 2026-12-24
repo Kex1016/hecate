@@ -62,7 +62,7 @@ pub fn toast<'a>(d: &'a Devices, ctx: &'a Ctx) -> Element<'a, Message> {
         .on_closed(Message::ToastClosed);
     container(
         Column::new()
-            .push(toast_stack([pixelated.into()]))
+            .push(toast_stack([(0, pixelated.into())]))
             .width(TOAST_WIDTH),
     )
     .padding(PAD)
@@ -98,7 +98,7 @@ pub fn main<'a>(d: &'a Devices, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Mes
     stack![veil, windows].into()
 }
 
-fn list_window<'a>(d: &'a Devices, ctx: &'a Ctx) -> Element<'a, Message> {
+pub(super) fn list_window<'a>(d: &'a Devices, ctx: &'a Ctx) -> Element<'a, Message> {
     let rows = d.rows();
     let mut frame = Frame::new()
         .label("drives: removable")

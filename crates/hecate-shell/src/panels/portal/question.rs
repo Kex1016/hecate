@@ -1,6 +1,7 @@
 //! The questions Crossroads asks (contract: `crates/hecate-crossroads/src/shell.rs`), read
 //! into what the dialogs draw, and the answers they give back.
 
+use haiiro_iced::iced::advanced::image::Handle;
 use serde_json::{Value, json};
 
 fn s(v: &Value, k: &str) -> String {
@@ -148,10 +149,18 @@ pub struct Wallpaper {
     pub place: usize,
     pub outputs: Vec<String>,
     pub dither: bool,
-    /// The dithered copy for the preview, once made.
-    pub dithered: Option<String>,
+    /// The preview as it is, and dithered: `None` until it is read, `Some(None)` when it can't be.
+    pub plain: Option<Option<Handle>>,
+    pub dithered: Option<Option<Handle>>,
     /// The picture couldn't be set (the copy into the folder failed).
     pub error: String,
+}
+
+impl Wallpaper {
+    /// The picture couldn't be read as it would be shown, so the desktop couldn't show it either.
+    pub fn unreadable(&self) -> bool {
+        self.plain == Some(None) && (!self.dither || self.dithered == Some(None))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -304,6 +313,7 @@ impl Question {
                 place: 0,
                 outputs: outputs.to_vec(),
                 dither: true,
+                plain: None,
                 dithered: None,
                 error: String::new(),
             }),

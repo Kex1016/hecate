@@ -4,13 +4,30 @@
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{CH, Role};
 use haiiro_iced::{Ink, caption, deco, draw, text};
-use iced::widget::{Column, Space, container, mouse_area, row};
+use iced::widget::{Column, Space, container, row};
 use iced::{Alignment, Element, Length, Padding, Task};
 
 use super::super::PAGE_SCROLL;
+use super::super::view::PAGE_CURSOR;
 
-/// Scrolls the page so that what is `depth` of the way down (0 to 1) is on the screen.
+/// Scrolls the page so that the row with the keys, `depth` of the way down (0 to 1), is on the
+/// screen. Larger text stacks the columns, where only measuring the row says where it is.
 pub fn reveal<M: Send + 'static>(depth: f32) -> Task<M> {
+    if haiiro_iced::access::scale() > 1. {
+        return crate::panels::common::reveal(PAGE_SCROLL, PAGE_CURSOR);
+    }
+    snap(depth)
+}
+
+/// [`reveal`] for a row with a form opening under it.
+pub fn reveal_form<M: Send + 'static>(depth: f32) -> Task<M> {
+    if haiiro_iced::access::scale() > 1. {
+        return crate::panels::common::reveal_top(PAGE_SCROLL, PAGE_CURSOR);
+    }
+    snap(depth)
+}
+
+fn snap<M: Send + 'static>(depth: f32) -> Task<M> {
     iced::widget::operation::snap_to(
         iced::widget::Id::new(PAGE_SCROLL),
         iced::widget::scrollable::RelativeOffset { x: 0., y: depth },
@@ -30,7 +47,7 @@ pub struct Line<'a, M> {
     press: Option<M>,
 }
 
-impl<'a, M: Clone + 'a> Line<'a, M> {
+impl<'a, M: haiiro_iced::Message + 'a> Line<'a, M> {
     pub fn new(name: impl Into<String>, control: impl Into<Element<'a, M>>) -> Self {
         Line {
             name: name.into(),
@@ -86,8 +103,9 @@ impl<'a, M: Clone + 'a> Line<'a, M> {
     }
 }
 
-impl<'a, M: Clone + 'a> From<Line<'a, M>> for Element<'a, M> {
+impl<'a, M: haiiro_iced::Message + 'a> From<Line<'a, M>> for Element<'a, M> {
     fn from(l: Line<'a, M>) -> Self {
+        let id = l.name.clone();
         let mut left = Column::new()
             .spacing(2.)
             .width(Length::Fill)
@@ -129,9 +147,14 @@ impl<'a, M: Clone + 'a> From<Line<'a, M>> for Element<'a, M> {
             body
         ]
         .width(Length::Fill);
+        let line: Element<'a, M> = if selected {
+            container(line).id(PAGE_CURSOR).into()
+        } else {
+            line.into()
+        };
         match l.press {
-            Some(m) => mouse_area(line).on_press(m).into(),
-            None => line.into(),
+            Some(m) => haiiro_iced::card(id, line).on_press(m).into(),
+            None => line,
         }
     }
 }

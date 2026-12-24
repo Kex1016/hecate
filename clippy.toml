@@ -1,0 +1,6 @@
+# Pictures are read off the UI thread and handed to iced as pixels (`Handle::from_rgba`). iced's
+# software renderer, which also draws every pixelate, panics on a file or bytes it can't read.
+disallowed-methods = [
+    { path = "iced_core::image::Handle::from_path", reason = "a picture that can't be read ends the program: decode it first and use `Handle::from_rgba`" },
+    { path = "iced_core::image::Handle::from_bytes", reason = "a picture that can't be read ends the program: decode it first and use `Handle::from_rgba`" },
+]

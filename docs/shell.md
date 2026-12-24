@@ -119,10 +119,25 @@ Switch name in brackets where it differs from the panel's module.
 
 - **probe**: a label per output, to check the core.
 - **bar** (`bar`): the 40px bar on every output. Workspaces, the focused window, clock and date,
-  now playing, tray, the updates count, what senses you (see below), keyboard layout, Claude,
-  volume, AirPods, network, battery, unread. Resting on a segment opens its window as an xdg_popup. The updates count
+  now playing, the modifiers sticky keys hold down, tray, the updates count, what senses you (see
+  below), keyboard layout, Claude, volume, AirPods, network, battery, unread. Resting on a segment
+  opens its window as an xdg_popup. The updates count
   shows while updates wait (`updates.enableCheck`), Claude while `claude.enable` and
   `claude.bridge.enable` are on, AirPods while they are connected through librepods.
+  - **The window list** (`panels/windows/`, off by default: `windowList.enable`, Settings › bar) takes
+    the place of the focused window's title: an icon for each app, a line under it for each of its
+    windows (four at most, hollow while minimised, red when the app wants attention), and the title
+    beside the app in use (`windowList.title`). Pinned apps (`windowList.pinned`, desktop entry ids)
+    stay in the list, dimmed, while they are not open. `windowList.from` is `all` or `workspace`.
+    Windows with the rule `skip_taskbar` are left out.
+  - Click: the app's last window, again for the next one; on a pinned app that is not open, start it.
+    Middle click closes a window, scrolling goes through them, a right click has the app's own
+    actions (scrolled when the screen has no room for all), its pin and "close all". Resting on it lists its windows with their workspaces.
+  - When there is no room the title is cut first, then pins that are not open go, then apps, into
+    `+N` before the clock.
+  - hecate doesn't send icons. A window's app id finds its desktop entry (its id, `StartupWMClass`,
+    the last part of the id, the program), and the icon comes from `hicolor` or `pixmaps`, pressed
+    into the shell's colours unless `tray.monochromeIcons` is off.
 - **osd** (`osdVolume`): volume, mic, brightness and layout changes, bottom centre of the
   focused output.
 - **notify** (`notify`): notification popups, top right unless `notifications.corner` says
@@ -132,12 +147,14 @@ Switch name in brackets where it differs from the panel's module.
 - **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
   calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
   the clipboard service keeps; Enter copies the entry back, and pastes it too only with
-  `clipboard.paste`.
+  `clipboard.paste`. An app whose desktop entry has actions says how many: `→` lists them under
+  it, `←` goes back, and typing an action's name finds it.
 - **reliquary** (`reliquary`, IPC `clipboard`): the clipboard history (Mod+V): search, pinned
   entries first, thumbnails of pictures, the whole entry on Tab, "what it never keeps" on F1.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.
   Settings: `clipboard.max` (200), `clipboard.days` (7), `clipboard.ignore` (app ids whose
-  copies are skipped), `clipboard.paste` (false).
+  copies are skipped), `clipboard.paste` (false), `clipboard.keep` (true; off keeps nothing new),
+  `clipboard.skipSecrets` (true) and `clipboard.forgetOnLock` (false; pinned entries stay).
 - **lens** (`lens`, IPC `lens`): everything the capture path does, in three windows. `lens open`
   (or `toggle`) shows them; `lens capturing` opens on the second, which a right click on the bar's
   marks calls. **record**: a screen (with its live picture), a window (picked from a list) or a region
@@ -171,7 +188,8 @@ Switch name in brackets where it differs from the panel's module.
   auto-mount" (`mounts.never`, drive UUIDs); the passphrase dialog for an encrypted drive,
   with a "remember in the keyring" switch. Needs `services.udisks2`. Nothing mounts, and
   nothing is asked, while the screen is locked.
-- **session** (`session`): the session menu (log out, reboot, shut down, firmware settings).
+- **session** (`session`): the session menu (log out, reboot, shut down, firmware settings), under
+  your picture and name from Settings › you.
 - **polkit** (`polkit`): the polkit agent's dialog. While it is on, the native agent is the
   session's agent.
 - **share** (portal kind `screencast`): the screen sharing picker for Crossroads' ScreenCast
@@ -185,11 +203,22 @@ Switch name in brackets where it differs from the panel's module.
   input, hecate), and only the group of the page you are on is open. Ley is two of the pages:
   Settings › network (`network` opens wi-fi; then ethernet, vpn with Tailscale, saved connections
   and their editor) and Settings › bluetooth, on the network, Tailscale, Bluetooth and audio
-  services. The
+  services. Settings › accessibility shows the live screen zoom, so its two zoom rows follow the
+  zoom's keys (`Mod+Alt+8` and friends, see [keybinds.md](keybinds.md#screen-zoom)). The
   "Network" and "Bluetooth" launcher entries open them. Settings › sound (also the bar's volume and
   the quick settings' mixer button) has the outputs and inputs with their volume, default, card
   profile, speaker test and microphone level, the volume and output of every app, and the rules:
-  how far a volume key goes, louder than 100 %, the hearing protection. With the pad, every page walks with the
+  how far a volume key goes, louder than 100 %, the hearing protection. Settings › default apps
+  picks the app for links, mail, folders, archives, text, documents, pictures, video and music;
+  the picks go to `~/.config/hecate-mimeapps.list`, the file Satchel and Crossroads use, and only
+  where they differ from the `mimeapps.list` files under it (text is always written). Settings ›
+  startup apps lists what starts at login as XDG autostart entries, each on or off, and adds
+  installed apps as a link to their desktop file, so they follow updates; it writes only
+  `~/.config/autostart`, never over a Home Manager link, and a change applies at the next login.
+  "reopen at login" on the same page (`startupApps.reopen`, off by default) starts the
+  apps that had a window when the last session ended, once, right after login; hecate puts their
+  windows back (see [ipc.md](ipc.md#the-last-session)). It leaves out apps that start at login
+  anyway, apps with a window already, games, and apps without a desktop entry. With the pad, every page walks with the
   d-pad and A/B; on Ley's pages Menu lists every action and a text field opens the pad's
   on-screen keyboard.
   Settings › power has the power profile, what the power button and the lid do, dimming before
@@ -206,7 +235,12 @@ Switch name in brackets where it differs from the panel's module.
   Game Mode off; cava stops writing after a second of silence.
 - **eq** (`equalizer`): the equalizer, driving EasyEffects through `scripts/eq/equalizer.sh`.
   Auto mode keeps running while its window is closed.
-- **updater** (`cakeosUpdater`): what is new upstream, then apply through `update-cakeos`.
+- **updater** (`cakeosUpdater`): what is new upstream, then apply through `update-cakeos` (on
+  Arch, how many packages wait). Flatpak apps and device firmware are listed where `flatpak` and
+  `fwupdmgr` are installed, each updated on its own. An app that asks for more than it had, or
+  has been replaced by another, is asked about in its own window before anything starts, as is
+  firmware; the yes wakes half a second after the window is drawn and only once all of it has
+  been on screen (`y` or `j` scrolls on). Refs held back with `flatpak mask` are left out.
 - **widgets** (`background`): the desktop layer: the wallpaper, and the desktop widgets (free
   or in windows), the iCloud Photos widget among them.
 - **wallpapers** (`wallpapers`): the wallpaper selector (`wallpaperSelector`, one folder,
@@ -237,7 +271,8 @@ Switch name in brackets where it differs from the panel's module.
   reads (`illogical-impulse/config.json`, `~/.face`, hecate's `config.toml` and `shell.toml`),
   so the login screen shows this user's monitor layout, keyboard, input, cursor and avatar.
   The shell writes nothing itself: `hecate-greetd` reads the shell's `greeter.share`,
-  `greeter.displays` and `greeter.input` and decides what to copy. Without `hecate-greetd` on
+  `greeter.displays`, `greeter.input`, `greeter.screenOff` and `greeter.listUsers` and decides
+  what to copy. Without `hecate-greetd` on
   PATH it does nothing (`$HECATE_GREETD_BIN` overrides the command).
 
 ## Services
@@ -253,7 +288,8 @@ the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custo
 `greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
 check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below), `privacy` (who
 uses the microphone and the camera, see below),
-`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`).
+`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`),
+`health` (the notices below), `sunset` (the night light's hours).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
 
@@ -262,6 +298,25 @@ was sent to, and the names of devices seen. When an output that apps were sent t
 sends them there again (PipeWire leaves them on the output they moved to). The default is
 WirePlumber's to keep. The shell's own streams (meters, the speaker test, sounds) carry the
 property `hecate.shell`, and the service leaves them out of its lists.
+
+### Notices and the night light's hours
+
+`services/health` tells of four things through the notification service, each behind its own key
+in `health` (all on; Settings › general › notices):
+
+| key | sent as | when |
+| --- | --- | --- |
+| `disk` | `storage` | a local disk has less than a tenth free, or less than 5 GiB; looked at every ten minutes, said again only after it had twice that |
+| `drives` | `storage` | udisks2 reads a failing SMART state (needs `services.udisks2`) |
+| `crashes` | `crashes` | systemd-coredump puts a new file of yours in `/var/lib/systemd/coredump`; the notice holds the program's name only |
+| `portal` | `network` | NetworkManager finds a sign-in page (its connectivity check has to be on). A click on the notice opens the check's address in your browser; nothing opens by itself |
+
+`services/sunset` gives the night light its hours. With `sunset.follow` (off by default) and the
+night light automatic, they are sunset and sunrise where `bar.weather.city` is, while
+`bar.weather.enable` is on: the city goes to the weather service once and its place is kept in the
+state directory (`quickshell/user/sunset.json`). Otherwise they are `light.night.from` and `.to`.
+The night light is looked at at those two moments, when the clock is set and on a new time zone,
+not every minute.
 
 ### Notifications
 
@@ -342,6 +397,28 @@ draws them next to who sees the screen. No setting hides them.
   (`hecate-shell:senses`). A muted microphone or your own recording alone doesn't bring them up.
 - **On the lock screen** they stay in the corner. A click or Alt+M mutes; nothing there unmutes.
 
+## Settings › privacy
+
+`panels/settings/privacy.rs`. "In use now" is the senses window's list with the same buttons.
+`m` and `s` act on the line under the cursor, or on an app on that app's own line, and on nothing
+else. Enter does what a line offers, which is all a pad has.
+
+The apps are put together from the portal's permission store
+(`org.freedesktop.impl.portal.PermissionStore`, the tables in `privacy/grants.rs`), Crossroads'
+remembered shares (`moe.haiiro.hecate.ScreenCasts1.Remembered`) and its shortcuts
+(`Shortcuts1.List`), and who senses something right now. The store is the truth: "forget" deletes
+the entry there (and the token in Crossroads), then reads it all again and says so if the entry
+is still held. A remembered share is one entry in `screencast` or `remote-desktop` whose data is
+Crossroads' `("hecate", 1, token)`. Every forget asks first, and a held key doesn't answer.
+Documents an app was handed through the file chooser are not listed.
+
+The clipboard rows are the `clipboard` settings above. The recent files are
+`~/.local/share/recently-used.xbel`; "remember" writes GTK's
+`org.gnome.desktop.privacy remember-recent-files` through `dconf` and KDE's
+`[RecentDocuments] UseRecent` in `kdeglobals` (through your own links; where they end in the Nix
+store it is left alone and the page says so), "keep them for" writes `recent-files-max-age`, which
+KDE has no like of.
+
 ## Lock screen
 
 `panels/lock/`:
@@ -357,6 +434,20 @@ draws them next to who sees the screen. No setting hides them.
 - **Fingerprint**: a second PAM conversation through fprintd, five tries.
 - **Keys**: `view::KeyTrap` takes every key on a lock surface, so the field needs no focus.
   While the session is locked, only the lock panel hears the keyboard.
+- **Who**: the picture from `~/.face` and the name from `profile.displayName`.
+- **Caps lock**: hecate says when it is on (`CapsLockChanged`), and a line under the password
+  warns.
+- **Touch**: a finger on the password opens the two-stick keyboard (the kit's
+  `pad::keyboard::touch_view`). A mouse click there does nothing.
+- **Pad** (`entry.rs`): the first press shows the pad's layout, the D-pad walks the screen, A on
+  the password opens the keyboard and Menu submits. The presses come from
+  `gamepad::lock_events`, a stream only `panels/lock` may listen to and that carries nothing
+  while anything but the lock blocks the pad. No other panel, the shell menu or Steam hears it.
+- **Questions**: whatever else PAM asks replaces the password line (`words.rs`). Esc ends the
+  conversation. The lock runs as the user and never asks for a new password when the old one
+  has expired; the login screen does.
+- **Layout** (`arrange.rs`): the parts are measured, and on a small screen or with larger text
+  the clock shrinks, then goes, before anything covers the login window.
 - **Sleep**: a delay inhibitor locks before suspend, and logind's `Lock` signal locks.
   `Unlock` is ignored on purpose. The inhibitor is let go only while a sleep waits on it.
   The shell's own ways to sleep go through `sleep::suspend`, which locks and waits for hecate
@@ -416,6 +507,14 @@ The rules of the portal plan's part 3, in `services/idle/` and `panels/lock/{idl
   (`HECATE_GREETD_FD=3`). `link.rs` has the messages.
 - The screen is the lock screen's view with the greeter's parts: users and sessions as chips
   (Tab and Ctrl+S cycle them), no media and no notifications. Power buttons need no password.
+- "other…", the last chip, takes a typed name. With `greeter.listUsers` off, every login starts
+  there. The screen never says whether a typed name exists.
+- An expired password is changed here, when greetd can (hecate-greetd's module patches 0.10.3):
+  the screen asks for the new one twice. Esc, or two that differ, opens no session.
+- The accessibility list (`access.rs`), bottom left, by Tab, click or tap. The supervisor
+  carries it out and keeps it.
+- The screens turn off after `greeter.screenOff` seconds (default 300, 0 never). The key, touch
+  or press that wakes them does nothing else, and a typed name is gone.
 - Enter opens a conversation for the selected user. Greetd's prompts and errors come back
   through the supervisor. A wrong password is shown as a failure.
 - Surfaces are the session lock, so the blobs show behind the screen. If hecate refuses the

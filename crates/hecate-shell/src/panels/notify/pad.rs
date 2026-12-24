@@ -137,7 +137,7 @@ pub fn view<'a>(n: &'a Notify, ctx: &'a Ctx) -> Element<'a, Message> {
         .into()
     } else {
         // the » of a focused card sits 32px left of it, outside the card
-        let cards = Column::with_children(notes.into_iter().take(30).map(|note| card(n, note)))
+        let cards = haiiro_iced::by_id(notes.into_iter().take(30).map(|note| (note.id, card(n, note))))
             .spacing(18.)
             .padding(Padding {
                 left: 44.,

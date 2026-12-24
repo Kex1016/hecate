@@ -14,12 +14,12 @@ use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
 use super::geometry;
 use super::window::{Maximized, WindowData};
 use super::{WindowExt, Wm};
-use crate::config::{WorkspaceKind, WorkspaceScope};
+use crate::config::{Config, WorkspaceKind, WorkspaceScope};
 use crate::state::{Hecate, State};
-use crate::virtual_output::{Away, Home, Parked, Takeover, is_virtual};
+use crate::virtual_output::{Home, Parked, Takeover, is_virtual};
 
 /// Its rect comes from the output (maximized, fullscreen, snapped), not from the user.
-fn is_fitted(d: &WindowData) -> bool {
+pub(super) fn is_fitted(d: &WindowData) -> bool {
     d.fullscreen || d.maximized != Maximized::No || d.snapped.is_some()
 }
 
@@ -47,7 +47,7 @@ pub(super) fn place(
     (x, y).into()
 }
 
-fn move_rect(
+pub(super) fn move_rect(
     r: Rectangle<i32, Logical>,
     from: Option<Rectangle<i32, Logical>>,
     to: Rectangle<i32, Logical>,
@@ -123,7 +123,7 @@ impl Wm {
 
     /// The workspace at 1-based `index` of an output's group, created in `auto` kind; the
     /// last one when there are fewer.
-    pub(super) fn workspace_at_index(&mut self, output: &Output, index: usize) -> Option<u64> {
+    pub(crate) fn workspace_at_index(&mut self, output: &Output, index: usize) -> Option<u64> {
         self.nth_workspace(output, index.max(1) as u32).or_else(|| {
             let group = self.group_of_output(output);
             self.group_ids(group.as_deref()).last().copied()
@@ -147,7 +147,7 @@ impl Wm {
         }
     }
 
-    pub(super) fn all_workspace_windows(&self) -> Vec<Window> {
+    pub(crate) fn all_workspace_windows(&self) -> Vec<Window> {
         self.workspaces
             .iter()
             .flat_map(|ws| ws.windows.iter().chain(ws.minimized.iter()))
@@ -160,6 +160,8 @@ impl Wm {
 pub(super) fn settle(d: &mut WindowData) {
     d.anims.last_target = None;
     d.anims.moving = None;
+    let loc = d.loc;
+    d.place(loc);
 }
 
 /// Move a rect by `delta`.
@@ -170,14 +172,27 @@ fn shifted(r: Rectangle<i32, Logical>, delta: Point<i32, Logical>) -> Rectangle<
 /// Put a window back where `home` says, on `out` (its home output, None for a `global`
 /// window that was on no output), relative to where that output is now. `from` is the area
 /// it sits on now, for a restore rect it got there.
-fn put_home(wm: &mut Wm, w: &Window, home: &Home, out: Option<&Output>, from: Rectangle<i32, Logical>) {
-    if let (Some(o), Some(i)) = (out, home.ws_index)
+pub(super) fn put_home(
+    wm: &mut Wm,
+    config: &Config,
+    w: &Window,
+    home: &Home,
+    out: Option<&Output>,
+    from: Rectangle<i32, Logical>,
+) {
+    // No index from `global` workspaces: when the scope changed since, the one it is in now.
+    let index = home.ws_index.or_else(|| match wm.scope {
+        WorkspaceScope::PerOutput => wm.workspace_index(w.data().workspace),
+        WorkspaceScope::Global => None,
+    });
+    if let (Some(o), Some(i)) = (out, index)
         && let Some(id) = wm.workspace_at_index(o, i)
     {
         wm.move_window_to_workspace_raw(w, id);
     }
     let ogeo = out.map(Wm::output_geometry);
-    let delta = ogeo.map_or_else(|| Point::from((0, 0)), |g| g.loc - home.origin);
+    let delta = ogeo.map_or_else(|| Point::from((0, 0)), |g| g.loc - home.area.loc);
+    let size = w.geometry().size;
     let mut d = w.data();
     let fitted = is_fitted(&d);
     if fitted && !home.fitted {
@@ -194,7 +209,18 @@ fn put_home(wm: &mut Wm, w: &Window, home: &Home, out: Option<&Output>, from: Re
         d.loc = home.loc + delta;
         d.restore = home.restore.map(|r| shifted(r, delta));
     }
+    // Another monitor on the same port, or another mode: what was in view may not be.
+    if let Some(o) = out.filter(|o| Wm::output_geometry(o).size != home.area.size) {
+        let room = room(o, config);
+        d.loc = place(d.loc, size, None, room);
+        d.restore = d.restore.map(|r| move_rect(r, None, room));
+    }
     settle(&mut d);
+}
+
+/// The part of `output` a window can fill without its frame leaving it or the bar covering it.
+pub(super) fn room(output: &Output, config: &Config) -> Rectangle<i32, Logical> {
+    crate::render::border::default_extents(config).inside(Wm::usable_area(output, config))
 }
 
 impl Hecate {
@@ -247,6 +273,13 @@ impl State {
         if let Some(p) = &parked {
             known.extend(p.takeover.homes.iter().cloned());
         }
+        // Windows whose monitor went away with none left to go to.
+        let stranded = std::mem::take(&mut self.hecate.virtual_outputs.stranded);
+        known.extend(
+            stranded
+                .iter()
+                .filter_map(|s| Some((s.window.clone(), s.home.clone()?))),
+        );
         known.retain(|(w, _)| w.alive());
 
         let wm = &mut self.hecate.wm;
@@ -302,7 +335,9 @@ impl State {
             // Moved from: its physical output, else the area a parked takeover left it on.
             let from: Option<Rectangle<i32, Logical>> = match &source {
                 Some(Some(o)) => Some(Wm::output_geometry(o)),
-                _ => left_parked,
+                // (`per_output`: those are on this one already.)
+                _ if on_virt => None,
+                _ => left_parked.or_else(|| stranded.iter().find(|s| s.window == w).map(|s| s.area)),
             };
             let home = match (known_home, &source) {
                 (Some(h), _) => Some(h),
@@ -314,9 +349,9 @@ impl State {
                     let d = w.data();
                     Some(Home {
                         output: from_output.as_ref().map(|o| o.name()),
-                        origin: from_output
+                        area: from_output
                             .as_ref()
-                            .map_or_else(|| Point::from((0, 0)), |o| Wm::output_geometry(o).loc),
+                            .map_or_else(Rectangle::default, Wm::output_geometry),
                         loc: d.loc,
                         restore: d.restore,
                         fitted: is_fitted(&d),
@@ -464,7 +499,7 @@ impl State {
                 None if per_output => continue,
                 None => None,
             };
-            put_home(wm, &w, &home, out.as_ref(), area);
+            put_home(wm, &self.hecate.config, &w, &home, out.as_ref(), area);
             placed.push((w, out));
         }
 
@@ -523,10 +558,7 @@ impl State {
         self.hecate
             .virtual_outputs
             .away
-            .extend(away.into_iter().map(|(window, home)| {
-                let put = window.data().loc;
-                Away { window, home, put }
-            }));
+            .extend(away.into_iter().map(|(w, home)| self.hecate.wm.away(w, home)));
         self.hecate.update_pointer_bars();
         let wm = &self.hecate.wm;
         // The pointer goes back to the same spot of its output, wherever that is now.
@@ -631,7 +663,7 @@ impl State {
         self.hecate.queue_redraw_all();
     }
 
-    /// Windows a restore put elsewhere go back to their monitor once it exists again,
+    /// Windows put elsewhere go back to their monitor once it exists again,
     /// unless they were moved since. Dead windows are forgotten.
     fn bring_away_windows_home(&mut self) {
         let away = std::mem::take(&mut self.hecate.virtual_outputs.away);
@@ -639,7 +671,7 @@ impl State {
         let mut placed = Vec::new();
         for a in away {
             let wm = &mut self.hecate.wm;
-            if !a.window.alive() || wm.workspace_of(&a.window).is_none() || a.window.data().loc != a.put {
+            if !a.window.alive() || wm.workspace_of(&a.window).is_none() || !wm.is_where_put(&a) {
                 continue;
             }
             let Some(out) = a
@@ -656,7 +688,7 @@ impl State {
                 .output_for_window(&a.window)
                 .map(Wm::output_geometry)
                 .unwrap_or_else(|| Wm::output_geometry(&out));
-            put_home(wm, &a.window, &a.home, Some(&out), from);
+            put_home(wm, &self.hecate.config, &a.window, &a.home, Some(&out), from);
             placed.push((a.window, out));
         }
         self.hecate.virtual_outputs.away = waiting;

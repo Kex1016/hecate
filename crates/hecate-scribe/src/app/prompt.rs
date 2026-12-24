@@ -8,7 +8,13 @@ use crate::widget::Query;
 
 /// How long a question ignores answers after it appears: the Enter or `d` that was already on
 /// its way (held, or pressed twice) must not answer it unread (X2 #1/#14).
-pub const ARM: Duration = Duration::from_millis(400);
+const ARM: Duration = Duration::from_millis(400);
+
+/// When a question that comes up now takes answers. A slow key arrives later than it was pressed,
+/// so the wait is longer by as much.
+pub fn armed_at() -> Instant {
+    Instant::now() + ARM + hecate_ipc::slow_keys_delay()
+}
 
 /// A line being typed: the text and a cursor (a byte offset on a char boundary).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

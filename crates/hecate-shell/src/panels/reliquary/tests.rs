@@ -176,3 +176,27 @@ fn escape_steps_back_before_it_closes() {
     let _ = r.key(esc(), Modifiers::empty(), false, &ctx());
     assert!(!r.open);
 }
+
+/// Something is copied while a row is held: everything moves down, and nothing is picked.
+#[test]
+fn a_held_entry_stays_itself_when_something_is_copied() {
+    let list = |n: u64| {
+        let all = (1..=n).map(|i| entry(i, Kind::Text, &format!("entry {i}"), i, false));
+        Reliquary {
+            open: true,
+            state: state(all.collect()),
+            ..Default::default()
+        }
+    };
+    let (before, after, c) = (list(3), list(4), ctx());
+    let said = haiiro_iced::testing::held(
+        haiiro_iced::iced::Size::new(760., 420.),
+        || view::window(&before, &c, 400.),
+        || view::window(&after, &c, 400.),
+    );
+    let picks = |m: &[Message]| m.iter().any(|m| matches!(m, Message::Activate(_)));
+    assert!(said.iter().any(|(was, _)| picks(was)));
+    for (was, got) in said {
+        assert!(!picks(&got), "pressed {was:?}, picked {got:?}");
+    }
+}

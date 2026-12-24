@@ -7,6 +7,7 @@ use zbus::zvariant::{OwnedValue, Value};
 use super::rules::{FOREVER, Hours, OnLock, Switch, Why};
 use super::store::{CloseReason, Incoming, Outgoing, Store, Urgency, parse};
 use super::*;
+use crate::panels::widgets::time::Local;
 use crate::services::hub::Handle;
 use crate::services::testing;
 
@@ -644,6 +645,10 @@ fn pixels_become_rgba() {
         store::to_rgba(1, 1, 4, true, 8, 3, &data).is_none(),
         "alpha/channels mismatch"
     );
+    assert!(
+        store::to_rgba(4, 2, -1, false, 8, 3, &data).is_none(),
+        "rows that run backwards"
+    );
 }
 
 #[test]
@@ -1015,4 +1020,78 @@ async fn serves_the_bus() {
     }
     assert!(gone, "name released when the last handle dropped");
     let _ = OwnedValue::from(0u32);
+}
+
+const OWN_PROCESS: &str = "HECATE_NOTIFICATIONS_OWN_PROCESS";
+
+/// The timer sleeps until a time of day, which the zone decides as much as the clock does. Run
+/// in a process of its own: changing `TZ` here would change it under every other test.
+#[test]
+fn quiet_hours_follow_a_new_time_zone() {
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let zone = dir.path().join("localtime");
+    std::fs::write(&zone, "UTC0").unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "services::notifications::tests::quiet_hours_follow_a_new_time_zone_child",
+            "--test-threads=1",
+        ])
+        .env(OWN_PROCESS, "1")
+        .env("TZ", "UTC0")
+        .env("HECATE_SHELL_LOCALTIME", &zone)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// Does nothing unless [`quiet_hours_follow_a_new_time_zone`] started it.
+#[tokio::test(flavor = "multi_thread")]
+async fn quiet_hours_follow_a_new_time_zone_child() {
+    if std::env::var_os(OWN_PROCESS).is_none() || testing::bus().is_none() {
+        return;
+    }
+    let zone = PathBuf::from(std::env::var_os("HECATE_SHELL_LOCALTIME").unwrap());
+    // quiet for an hour, two hours from now: not yet here, but half way through it two and a
+    // half hours further east
+    let hhmm = |t: i64| {
+        let t = Local::at(t);
+        format!("{:02}:{:02}", t.hour, t.minute)
+    };
+    let mut config = crate::config::Config::default();
+    config.notifications.quiet.enable = true;
+    config.notifications.quiet.from = hhmm(now_ms() + 2 * 3_600_000);
+    config.notifications.quiet.to = hhmm(now_ms() + 3 * 3_600_000);
+
+    let (tx, mut state) = tokio::sync::watch::channel(Arc::new(State::default()));
+    let (_commands, inbox) = tokio::sync::mpsc::unbounded_channel();
+    let (_config, config) = tokio::sync::watch::channel(Arc::new(config));
+    let mut io = Io::<Notifications> {
+        state: Publisher::new(tx),
+        commands: inbox,
+        config,
+    };
+    let task = tokio::spawn(async move { serve(&mut io).await });
+    let t = Duration::from_secs(20);
+    tokio::time::timeout(t, state.wait_for(|s| s.status == Status::Ready))
+        .await
+        .expect("the service never started")
+        .unwrap();
+    assert!(!state.borrow().silent);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // SAFETY: the only test in this process
+    unsafe { std::env::set_var("TZ", "<+02>-2:30") };
+    let new = zone.with_extension("new");
+    std::fs::write(&new, "<+02>-2:30").unwrap();
+    std::fs::rename(&new, &zone).unwrap();
+    tokio::time::timeout(t, state.wait_for(|s| s.silent))
+        .await
+        .expect("the new zone was not seen")
+        .unwrap();
+    task.abort();
 }

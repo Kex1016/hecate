@@ -30,6 +30,8 @@
   lz4,
   # Memento, the screen recorder (crates/hecate-memento), links GStreamer.
   gst_all_1,
+  # Lectern's PDF reader (crates/hecate-lectern/helper) links it; its bindings come from its headers.
+  pdfium,
 }:
 let
   # nixpkgs builds libarchive without liblz4, which leaves .tar.lz4 to an external `lz4`
@@ -51,9 +53,10 @@ let
     # The globals test compares its tables with the registry.
     ../docs/protocols.md
   ];
-  # Files only the test targets read (`include_str!`), so clippy's `--all-targets` needs them
-  # too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.
+  # Clippy's own settings, and files only the test targets read (`include_str!`), so clippy's
+  # `--all-targets` needs them too; kept out of `src` so editing them doesn't rebuild the compositor or the shell.
   testFiles = [
+    ../clippy.toml
     # The Alt+Tab test checks every signal the binds send is forwarded to hecate.
     ../nix/shell-binds.nix
   ];
@@ -255,6 +258,16 @@ rec {
   };
   wispHelperArtifacts = craneLib.buildDepsOnly wispHelperArgs;
 
+  # Lectern's PDF reader (crates/hecate-lectern/helper): PDFium and nothing of the GUI stack. The
+  # apps that show PDFs only need its path (HECATE_LECTERN_HELPER).
+  lecternHelperArgs = withoutRev commonArgs // {
+    pname = "hecate-lectern-helper";
+    nativeBuildInputs = [ rustPlatform.bindgenHook ];
+    buildInputs = [ pdfium ];
+    cargoExtraArgs = "--locked -p hecate-lectern-helper";
+  };
+  lecternHelperArtifacts = craneLib.buildDepsOnly lecternHelperArgs;
+
   # The whole workspace, for clippy and the tests, which run on every member. `--workspace` is
   # spelled out: crane runs plain `cargo clippy/test`, which covers only a manifest's
   # `default-members` when it sets them, and the shell's tests would silently stop running.
@@ -271,6 +284,7 @@ rec {
         libarchiveLz4
         gst_all_1.gstreamer
         gst_all_1.gst-plugins-base
+        pdfium
       ];
       cargoExtraArgs = "--locked --workspace";
     };

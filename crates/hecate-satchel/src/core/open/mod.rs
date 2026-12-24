@@ -7,7 +7,6 @@
 
 pub mod actions;
 pub mod desktop;
-pub mod ini;
 pub mod mimeapps;
 pub mod terminal;
 pub mod uri;
@@ -23,6 +22,7 @@ pub use mimeapps::{Candidates, MimeApps, Writer};
 pub use terminal::Terminal;
 
 use crate::core::config::Dirs;
+pub use hecate_mimeapps::ini;
 
 /// A file to open: where it is, what it is, and the bits of its mode that matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,7 +326,7 @@ impl Opener {
 
     /// "Always open with": writes `hecate-mimeapps.list`.
     pub fn set_default(&self, dirs: &Dirs, mime: &str, app_id: &str) -> Result<(), mimeapps::WriteError> {
-        Writer::new(dirs).set_default(mime, app_id)
+        Writer::new(&dirs.config).set_default(mime, app_id)
     }
 }
 

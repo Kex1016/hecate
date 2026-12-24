@@ -139,8 +139,6 @@ section! {
             Default::default(),
         window_list: crate::panels::windows::Config =
             Default::default(),
-        window_menu: crate::panels::window_menu::Config =
-            Default::default(),
         capture_dots: crate::services::privacy::Config =
             Default::default(),
         schedule: crate::services::schedule::Config =
@@ -164,6 +162,12 @@ section! {
         ignore: Vec<String> = crate::services::clipboard::default_ignore(),
         /// Enter in Reliquary also sends Ctrl+V to the window that had the focus.
         paste: bool = false,
+        /// Whether what is copied is kept at all.
+        keep: bool = true,
+        /// Leave out what an app marks as secret, as password managers do.
+        skip_secrets: bool = true,
+        /// Forget what isn't pinned when the screen locks.
+        forget_on_lock: bool = false,
     }
 }
 
@@ -664,6 +668,10 @@ section! {
         share: bool = true,
         displays: bool = true,
         input: bool = true,
+        /// Seconds without input before the login screen turns the monitors off; 0 never.
+        screen_off: i64 = 300,
+        /// Off, a login starts at a typed name and nobody is shown.
+        list_users: bool = true,
     }
 }
 

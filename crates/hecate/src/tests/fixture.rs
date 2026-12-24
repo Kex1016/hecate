@@ -180,6 +180,23 @@ impl Fixture {
         })
     }
 
+    /// A client from inside the Flatpak app `app_id`.
+    pub fn add_flatpak_client(&mut self, app_id: &str) -> ClientId {
+        let (end, _) = UnixStream::pair().unwrap();
+        let dh = &mut self.hecate().hecate.display_handle;
+        let flatpak = dh.insert_client(end, Arc::new(ClientState::default())).unwrap();
+        self.add_client_with(ClientState {
+            restricted: true,
+            security_context: Some(smithay::wayland::security_context::SecurityContext {
+                sandbox_engine: Some("org.flatpak".into()),
+                app_id: Some(app_id.into()),
+                instance_id: None,
+                creator_client_id: flatpak.id(),
+            }),
+            ..Default::default()
+        })
+    }
+
     fn add_client_with(&mut self, data: ClientState) -> ClientId {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         self.hecate()

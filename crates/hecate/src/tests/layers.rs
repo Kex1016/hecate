@@ -105,7 +105,7 @@ fn exclusive_keyboard_layer_takes_focus() {
 }
 
 /// A mapped layer that asks for the whole keyboard.
-fn exclusive_layer(f: &mut Fixture, id: super::client::ClientId, namespace: &str) -> WlSurface {
+pub(super) fn exclusive_layer(f: &mut Fixture, id: super::client::ClientId, namespace: &str) -> WlSurface {
     let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
     let surface = layer.surface.clone();
     layer.set_configure_props(LayerConfigureProps {

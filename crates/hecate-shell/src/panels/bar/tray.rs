@@ -18,7 +18,7 @@ const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 
 /// an ordered dither. Transparent stays transparent. RGBA out.
 pub fn dither(p: &Pixmap, light: [u8; 3], dark: [u8; 3]) -> Vec<u8> {
     let mut out = vec![0u8; (SIDE * SIDE * 4) as usize];
-    if p.width == 0 || p.height == 0 || p.rgba.len() < (p.width * p.height * 4) as usize {
+    if p.width == 0 || p.height == 0 || p.rgba.len() / 4 < p.width as usize * p.height as usize {
         return out;
     }
     for y in 0..SIDE {

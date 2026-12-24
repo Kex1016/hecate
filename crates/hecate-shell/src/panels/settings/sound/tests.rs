@@ -465,3 +465,37 @@ fn every_state_draws() {
         }
     }
 }
+
+/// An output comes or goes while a line of the open list is held.
+#[test]
+fn a_held_line_of_the_open_list_stays_itself() {
+    let open = |rig: &mut Rig| {
+        rig.page.cursor = Some(Row::App(10));
+        rig.typed("o");
+        assert!(rig.page.picker.is_some());
+    };
+    let mut before = Rig::new(desk());
+    open(&mut before);
+    let mut after = Rig::new(desk());
+    after.change(|a| a.sinks.insert(0, node(9, "aa", "A new one", Bus::Usb)));
+    open(&mut after);
+    fn list(r: &Rig) -> haiiro_iced::iced::Element<'_, Msg> {
+        let (picker, at) = r.page.picker.as_ref().unwrap();
+        view::list(&r.page, &Row::App(10), picker, *at)
+    }
+    let said = haiiro_iced::testing::held(
+        haiiro_iced::iced::Size::new(400., 200.),
+        || list(&before),
+        || list(&after),
+    );
+    assert!(said.len() > 10);
+    let id = |m: &[Msg]| match m {
+        [] => None,
+        [Msg::Pick(id)] => Some(id.clone()),
+        m => panic!("{m:?}"),
+    };
+    for (was, got) in said {
+        let (was, got) = (id(&was), id(&got));
+        assert!(got.is_none() || got == was, "pressed {was:?}, picked {got:?}");
+    }
+}

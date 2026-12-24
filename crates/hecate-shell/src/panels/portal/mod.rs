@@ -25,6 +25,7 @@ mod view;
 use std::path::{Path, PathBuf};
 
 use haiiro_iced::iced;
+use iced::advanced::image::Handle;
 use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{container, stack};
 use iced::{Element, Length, Subscription, Task, event};
@@ -49,6 +50,10 @@ pub enum Message {
     Cancel,
     /// A key went down: key, modifiers, captured, physical key, repeat.
     Key(Key, Modifiers, bool, Physical, bool),
+    /// The end of the dialog's words came on screen, or left it.
+    Seen(bool),
+    /// The question is on screen.
+    Drawn,
     /// A key went up.
     KeyUp(Physical),
     /// access: a choice's new value.
@@ -62,15 +67,22 @@ pub enum Message {
     Unbind(usize),
     /// background: remember the answer.
     Remember(bool),
-    /// wallpaper: where (0 every screen, then the outputs), dither, the dithered preview, set.
+    /// wallpaper: where (0 every screen, then the outputs), dither, a preview of a picture
+    /// (dithered or not, nothing when it can't be read), set.
     Place(usize),
     Dither(bool),
-    Dithered(String, Result<String, String>),
+    Preview(String, bool, Option<Handle>),
     Applied(String, Result<(), String>),
     /// remote: tick or untick a row (and put the cursor on it).
     Tick(usize),
     Closed,
 }
+
+/// The dialog's scrolling body, and the list inside it.
+const MIDDLE: &str = "portal-middle";
+const LIST: &str = "portal-list";
+/// A row of the lists (chooser, shortcuts).
+const ROW: f32 = 28.;
 
 #[derive(Default)]
 pub struct Portal {
@@ -83,6 +95,10 @@ pub struct Portal {
     busy: bool,
     /// Answers wait until the person can have read the dialog (X2 #1).
     pub arm: crate::core::arm::Arm,
+    /// The end of the dialog's words is on screen; until it is, nothing says yes.
+    pub seen: bool,
+    /// Counts the questions, so each one is looked at afresh.
+    asked: u64,
     /// Answers given, for the tests (the core's list is shared by every test).
     #[cfg(test)]
     pub sent: Vec<(String, Value)>,
@@ -111,6 +127,11 @@ impl Portal {
             return Task::none();
         }
         let Some(q) = &self.shown else { return Task::none() };
+        // Nor is what wasn't shown said yes to. "close it" ends a program, so it waits too.
+        let says = yes == Some(true) || (yes == Some(false) && matches!(q.kind, Kind::Background(_)));
+        if says && !self.seen {
+            return crate::panels::common::more(MIDDLE);
+        }
         let answer = match &q.kind {
             Kind::Access(a) => question::access_answer(a, yes == Some(true)),
             Kind::Chooser(c) => question::chooser_answer(c, yes == Some(true)),
@@ -125,6 +146,9 @@ impl Portal {
             }
             Kind::Capture(c) => c.answer(yes == Some(true)),
             Kind::Wallpaper(w) => {
+                if yes == Some(true) && w.unreadable() {
+                    return Task::none();
+                }
                 if yes == Some(true) {
                     self.busy = true;
                     let id = q.id.clone();
@@ -139,6 +163,14 @@ impl Portal {
 
     fn handle(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
+            Message::Seen(seen) => {
+                self.seen = seen;
+                Task::none()
+            }
+            Message::Drawn => {
+                self.arm.drawn();
+                Task::none()
+            }
             Message::Yes if !self.arm.may_click() => Task::none(),
             Message::Yes => self.decide(Some(true), ctx),
             Message::No => self.decide(Some(false), ctx),
@@ -181,16 +213,17 @@ impl Portal {
                     }
                 }
             }
-            Message::Dithered(path, r) => {
+            Message::Preview(path, dithered, picture) => {
                 if let Some(Question {
                     kind: Kind::Wallpaper(w),
                     ..
                 }) = &mut self.shown
                     && w.path == path
                 {
-                    match r {
-                        Ok(file) => w.dithered = Some(file),
-                        Err(e) => tracing::debug!("portal: dither {path}: {e}"),
+                    if dithered {
+                        w.dithered = Some(picture);
+                    } else {
+                        w.plain = Some(picture);
                     }
                 }
                 Task::none()
@@ -299,8 +332,10 @@ impl Portal {
             Kind::Shortcuts(s) if plain => {
                 if down {
                     s.cursor = (s.cursor + 1).min(s.rows.len().saturating_sub(1));
+                    return follow(MIDDLE, s.cursor);
                 } else if up {
                     s.cursor = s.cursor.saturating_sub(1);
+                    return follow(MIDDLE, s.cursor);
                 } else if enter && !s.rows.is_empty() {
                     s.listening = true;
                 } else if matches!(key, Key::Named(Named::Delete | Named::Backspace)) {
@@ -320,11 +355,14 @@ impl Portal {
             Kind::Chooser(c) if plain => {
                 if down {
                     c.cursor = (c.cursor + 1).min(c.apps.len().saturating_sub(1));
+                    return follow(LIST, c.cursor);
                 } else if up {
                     c.cursor = c.cursor.saturating_sub(1);
+                    return follow(LIST, c.cursor);
                 } else if let Some(n) = ch.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) {
                     if n <= c.apps.len() {
                         c.cursor = n - 1;
+                        return follow(LIST, c.cursor);
                     }
                 } else if ch == "a" {
                     c.always = !c.always;
@@ -401,14 +439,18 @@ impl Portal {
         let mut task = Task::none();
         if let Kind::Wallpaper(w) = &mut question.kind {
             w.dither = ctx.config.background.dither;
-            let path = w.path.clone();
             let (pw, ph) = (PREVIEW.0 as u32 * 2, PREVIEW.1 as u32 * 2);
-            let p = path.clone();
-            task = Task::perform(crate::panels::widgets::wallpaper::dither(p, pw, ph), move |r| {
-                Message::Dithered(path.clone(), r)
-            });
+            task = Task::batch([false, true].map(|dithered| {
+                let path = w.path.clone();
+                Task::perform(
+                    crate::panels::wallpapers::preview(path.clone(), dithered, pw, ph),
+                    move |picture| Message::Preview(path.clone(), dithered, picture),
+                )
+            }));
         }
         self.shown = Some(question);
+        self.seen = false;
+        self.asked += 1;
         self.active = true;
         self.mapped = true;
         self.busy = false;
@@ -416,6 +458,18 @@ impl Portal {
         self.arm.start();
         task
     }
+}
+
+/// Scrolls `id` so the row `cursor` is in view, a row above where there is one. In the
+/// dialog's body the rows start a few lines down, so the row lands that much lower.
+fn follow<M: 'static>(id: &'static str, cursor: usize) -> Task<M> {
+    iced::widget::operation::scroll_to(
+        iced::widget::Id::new(id),
+        iced::widget::operation::AbsoluteOffset {
+            x: 0.,
+            y: cursor.saturating_sub(1) as f32 * ROW,
+        },
+    )
 }
 
 fn is_modifier(key: &Key) -> bool {
@@ -558,11 +612,13 @@ impl Panel for Portal {
         let Some(q) = &self.shown else {
             return iced::widget::Space::new().into();
         };
-        let window = view::dialog(q, ctx, self.busy);
+        // each question's own buttons: one held down on the question before doesn't answer this one
+        let window =
+            haiiro_iced::by_id([(self.asked, view::dialog(q, ctx, self.busy, self.asked, self.seen))]);
         stack([
             common::veil(true, None),
             container(
-                haiiro_iced::Pixelate::new(window, self.active)
+                haiiro_iced::Pixelate::new(common::drawn(window, self.asked, Message::Drawn), self.active)
                     .reduced_motion(common::reduced_motion(ctx))
                     .on_closed(Message::Closed),
             )

@@ -202,8 +202,11 @@ fn every_key_a_page_writes_has_a_default() {
     let mut p = Settings::new(ctx.config.clone());
     let _ = p.set_open(true, &ctx);
     let mut built = 0;
+    // hecate's keys can start like a section of the shell's
+    let mut compositor = BTreeSet::new();
     for page in model::PAGES {
         for s in items::walk(&p.columns_of(page)) {
+            compositor.extend(s.id.strip_prefix("hecate:").map(str::to_owned));
             if let items::Op::Cfg(k) = &s.op {
                 assert!(
                     hecate::lookup(&defaults, k).is_some(),
@@ -229,6 +232,7 @@ fn every_key_a_page_writes_has_a_default() {
                     .get(head)
                     .and_then(Value::as_object)
                     .is_some_and(|o| !o.is_empty())
+                && !compositor.contains(literal)
                 // `calendars.toml` and `keyboard.rs` are files
                 && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
                 // a NixOS option the region page names
@@ -382,10 +386,54 @@ const INDIRECT: &[(&str, &str, &str)] = &[
         "cfg.save_path",
     ),
     ("tray.filterPassive", "services/tray/mod.rs", "c.filter_passive"),
+    (
+        "schedule.allDayAt",
+        "services/schedule/reminders.rs",
+        "cfg.all_day_at",
+    ),
+    (
+        "schedule.calendarLeads",
+        "services/schedule/reminders.rs",
+        "cfg.calendar_leads",
+    ),
+    (
+        "schedule.eventAlarms",
+        "services/schedule/reminders.rs",
+        "cfg.event_alarms",
+    ),
+    (
+        "schedule.reminderSnooze",
+        "services/schedule/engine.rs",
+        "cfg.reminder_snooze",
+    ),
+    (
+        "schedule.reminderSound",
+        "services/schedule/mod.rs",
+        "cfg.reminder_sound",
+    ),
+    (
+        "schedule.ringMinutes",
+        "services/schedule/engine.rs",
+        "cfg.ring_minutes",
+    ),
+    (
+        "schedule.throughDnd",
+        "services/schedule/mod.rs",
+        "cfg.through_dnd",
+    ),
 ];
 
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
-const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
+const READ_BY_GREETD: &[&str] = &[
+    "greeter.displays",
+    "greeter.input",
+    "greeter.listUsers",
+    "greeter.screenOff",
+    "greeter.share",
+];
+
+/// Read by the kit (crates/haiiro-iced/src/access.rs), which every haiiro app shares.
+const READ_BY_KIT: &[&str] = &["accessibility.strongerContrast", "accessibility.textSize"];
 
 /// A row nothing reads does nothing. (The compositor's rows are read by the compositor.)
 #[test]
@@ -434,7 +482,12 @@ fn every_rows_key_is_read_outside_the_config_and_the_settings() {
             "{key}: {file} no longer has `{expr}`"
         );
     }
-    let known: BTreeSet<&str> = READ_BY_GREETD.iter().copied().chain(indirect).collect();
+    let known: BTreeSet<&str> = READ_BY_GREETD
+        .iter()
+        .chain(READ_BY_KIT)
+        .copied()
+        .chain(indirect)
+        .collect();
     let new: Vec<_> = unread.difference(&known).collect();
     let stale: Vec<_> = known.difference(&unread).collect();
     assert!(new.is_empty(), "rows nothing reads: {new:?}");
@@ -1164,4 +1217,164 @@ fn a_held_d_is_one_d() {
         };
         assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
     }
+}
+
+/// Settings › bar › pinned: ← → walk the icons, and past the first one back to the rail.
+#[test]
+fn the_pinned_apps_are_walked_with_the_arrows() {
+    let mut cfg = Config::default();
+    cfg.window_list.enable = true;
+    cfg.window_list.pinned = ["kitty", "steam", "firefox"].map(String::from).into();
+    let ctx = Ctx::new(Arc::new(cfg));
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    p.home = false;
+    let _ = p.select("bar", &ctx);
+    let _ = p.enter_page(&ctx);
+    let row = p
+        .columns()
+        .iter()
+        .flatten()
+        .find_map(|e| match e {
+            items::Entry::Setting(s) if s.name == "pinned" => Some((**s).clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(row.enabled);
+    assert!(matches!(&row.ctl, items::Control::Apps(ids) if ids.len() == 3));
+    p.cursor = row.id.clone();
+    let press = |p: &mut Settings, arrow| {
+        let _ = p.key(Key::Named(arrow), keyboard::Modifiers::empty(), false, &ctx);
+        p.sub
+    };
+    assert_eq!(press(&mut p, Named::ArrowRight), 1);
+    assert_eq!(press(&mut p, Named::ArrowRight), 2);
+    assert_eq!(press(&mut p, Named::ArrowRight), 2);
+    let _ = p.press(&row.id, 0, &ctx);
+    assert_eq!((p.sub, p.zone), (0, Zone::Page), "a click picks one");
+    press(&mut p, Named::ArrowLeft);
+    assert_eq!(p.zone, Zone::Rail);
+}
+
+/// The pin of an app that is gone has no menu to unpin it from.
+#[test]
+fn delete_takes_out_a_pin() {
+    let mut cfg = Config::default();
+    cfg.window_list.enable = true;
+    cfg.window_list.pinned = ["kitty", "gone", "firefox"].map(String::from).into();
+    let ctx = Ctx::new(Arc::new(cfg));
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    p.home = false;
+    let _ = p.select("bar", &ctx);
+    let _ = p.enter_page(&ctx);
+    p.cursor = items::walk(&p.columns())
+        .into_iter()
+        .find(|s| s.name == "pinned")
+        .unwrap()
+        .id
+        .clone();
+    let left = |p: &mut Settings, key| {
+        let _ = p.key(Key::Named(key), keyboard::Modifiers::empty(), false, &ctx);
+        (p.get("windowList.pinned"), p.sub)
+    };
+    left(&mut p, Named::ArrowRight);
+    assert_eq!(left(&mut p, Named::Delete), (json!(["kitty", "firefox"]), 1));
+    assert_eq!(left(&mut p, Named::Delete), (json!(["kitty"]), 0));
+    assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
+    assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
+}
+
+#[test]
+fn a_held_key_is_one_press_where_the_page_says_so() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let x = Key::Character("x".into());
+    let f = Physical::Code(Code::KeyX);
+    let on = |page: &str, zone: Zone| {
+        let mut s = Settings::new(Arc::new(Config::default()));
+        (s.open, s.home, s.zone, s.page) = (true, false, zone, page.into());
+        assert!(s.new_press(&x, false, &f, false), "the first press");
+        s.new_press(&x, false, &f, false)
+    };
+    assert!(
+        !on("privacy", Zone::Page),
+        "x asks: holding it isn't asking twice"
+    );
+    assert!(on("privacy", Zone::Rail), "not while the rail has the keys");
+    assert!(on("sound", Zone::Page), "other pages are as before");
+}
+
+/// Mouse, keyboard and tablet rows whose value Nix sets after the page's own file.
+#[test]
+fn a_row_only_nix_can_change_takes_y_and_enter() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.hecate = hecate::Settings::new(dir.path().to_owned());
+    p.hecate.load();
+    let _ = p.set_open(true, &ctx);
+    p.is_hecate = true;
+    p.home = false;
+    p.page = "keyboard".into();
+    p.zone = Zone::Page;
+    p.hecate.nix = source::Nix::after("[keyboard]\nrepeat_rate = 40\n");
+    p.options.root = dir.path().to_owned();
+    let file = dir.path().join("etc/nixos/configuration.nix");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let row = items::walk(&p.columns())
+        .into_iter()
+        .find(|r| r.option.is_some())
+        .expect("a dashed row")
+        .clone();
+    p.cursor = row.id.clone();
+
+    // `page_key`, not `key`, which would look for a hecate and drop its pages
+    let on_page = |p: &mut Settings, key| {
+        let _ = p.page_key(key, keyboard::Modifiers::empty(), false, &ctx);
+    };
+    on_page(&mut p, Key::Character("y".into()));
+    assert_eq!(
+        p.options.words("extraConfigFiles", true),
+        "extraConfigFiles · copied"
+    );
+    // its control stays as it is
+    on_page(&mut p, Key::Named(Named::ArrowRight));
+    assert!(p.hecate.edits.is_empty());
+
+    // held, Enter opens one window; the toolkit's own repeats say `repeat: false`
+    let enter = Key::Named(Named::Enter);
+    let code = keyboard::key::Physical::Code(keyboard::key::Code::Enter);
+    for _ in 0..3 {
+        p.new_press(&enter, false, &code, false);
+        on_page(&mut p, enter.clone());
+    }
+    let open = vec!["hecate-scribe".to_owned(), file.to_string_lossy().into_owned()];
+    assert_eq!(
+        p.options.did,
+        [vec!["copy".to_owned(), "extraConfigFiles".to_owned()], open]
+    );
+
+    on_page(&mut p, Key::Named(Named::ArrowLeft));
+    assert_eq!(p.zone, Zone::Rail);
+}
+
+#[test]
+fn a_text_row_only_nix_can_change_is_not_typed_into() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.hecate = hecate::Settings::new(dir.path().to_owned());
+    p.hecate.load();
+    let _ = p.set_open(true, &ctx);
+    p.is_hecate = true;
+    p.home = false;
+    p.page = "keyboard".into();
+    p.zone = Zone::Page;
+    let _ = p.focus_row("keyboard:other", &ctx);
+    assert!(p.edit.is_some(), "a row of the page's own is");
+    p.edit = None;
+    p.hecate.nix = source::Nix::after("[keyboard]\noptions = \"altwin:swap_lalt_lwin\"\n");
+    let _ = p.focus_row("keyboard:other", &ctx);
+    assert_eq!(p.edit, None);
 }

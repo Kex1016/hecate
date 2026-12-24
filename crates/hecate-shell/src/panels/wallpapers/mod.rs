@@ -13,7 +13,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, Pixelate, Toggle, body, caption, draw, hint, label, scroll, segmented, text};
+use haiiro_iced::{
+    Frame, Ink, Pixelate, Toggle, body, caption, card, draw, hint, label, scroll, segmented, text,
+};
 use iced::advanced::image::Handle;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Column, Row, Space, container, image, mouse_area, stack};
@@ -105,7 +107,7 @@ fn list_task<T: Send + 'static>(
 
 /// A preview at the cell's size: the dithered copy (exact pixels), else the freedesktop
 /// thumbnail (or the picture itself when there is none), cut to cover.
-async fn preview(path: String, dither: bool, w: u32, h: u32) -> Option<Handle> {
+pub async fn preview(path: String, dither: bool, w: u32, h: u32) -> Option<Handle> {
     if dither {
         let file = wallpaper::dither(path, w, h).await.ok()?;
         return art::load(file, w, h, true).await;
@@ -129,7 +131,7 @@ async fn preview(path: String, dither: bool, w: u32, h: u32) -> Option<Handle> {
     .flatten();
     match thumb {
         Some(t) => art::load(t, w, h, false).await,
-        None => art::load(path, w, h, false).await,
+        None => art::picture(path, w, h).await,
     }
 }
 
@@ -422,7 +424,7 @@ impl Wallpapers {
             .width(Length::Fill)
             .push(frame)
             .push(caption(name).ink(Ink::Subtle));
-        mouse_area(col).on_press(Message::Pick(i)).into()
+        card(&it.path, col).on_press(Message::Pick(i)).into()
     }
 }
 

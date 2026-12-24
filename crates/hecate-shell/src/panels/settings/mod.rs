@@ -62,6 +62,7 @@ use crate::core::surfaces::{
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::pad as pp;
+use crate::panels::windows;
 use items::{Control, Field, Op, Setting};
 use model::{Act, Body, Page};
 use network::{LeyMsg, LeyPage, Outcome};
@@ -75,6 +76,16 @@ pub const GREP_ID: &str = "settings-grep";
 /// No widget has this id, so focusing it takes the focus from whatever has it.
 const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
+/// The home page, where it scrolls (a small screen).
+pub const HOME_SCROLL: &str = "settings-home";
+
+/// Scrolls the page by `y`.
+fn scroll_page(y: f32) -> Task<Message> {
+    iced::widget::operation::scroll_by(
+        iced::widget::Id::new(PAGE_SCROLL),
+        iced::widget::scrollable::AbsoluteOffset { x: 0., y },
+    )
+}
 pub const RAIL_SCROLL: &str = "settings-rail";
 
 /// Where the keys go.
@@ -109,6 +120,8 @@ pub struct Form {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// The icons of the pinned apps.
+    Pins(windows::Message),
     Key(Key, keyboard::Modifiers, bool),
     /// A key went down: a [`Message::Key`], unless it is a held D.
     KeyDown(Key, keyboard::Modifiers, bool, keyboard::key::Physical, bool),
@@ -124,6 +137,8 @@ pub enum Message {
     Toggle(String),
     Pick(String, usize),
     Step(String, u8, i32),
+    /// "hear it" beside a sound.
+    Hear(String),
     Press(String, usize),
     Input(String, String),
     Commit(String),
@@ -168,6 +183,8 @@ pub struct Settings {
     pub home: bool,
     pub page: String,
     pub zone: Zone,
+    /// The width a page's columns get ([`view::page_width`]), for finding a row on it.
+    page_width: f32,
     /// The id of the row under the cursor, on the page.
     pub cursor: String,
     /// Which button of a row of buttons.
@@ -205,10 +222,14 @@ pub struct Settings {
     pub ley: network::Ley,
     /// The keys that are down, for D twice.
     held: Held,
+    /// `y` and Enter on rows only the Nix config can change.
+    pub options: source::Options,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
     /// The pages that live in their own modules.
     pub slots: Slots,
+    /// The icons of the pinned apps, while the bar's page is up.
+    pub pins: windows::List,
     /// Work a slot asked for where there was no task to add it to.
     pending: Vec<Task<Message>>,
 }
@@ -227,6 +248,7 @@ impl Settings {
             mapped: false,
             home: true,
             page: "general".into(),
+            page_width: f32::INFINITY,
             zone: Zone::Rail,
             cursor: String::new(),
             sub: 0,
@@ -257,8 +279,10 @@ impl Settings {
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
             held: Held::default(),
+            options: source::Options::default(),
             orrery: orrery::Orrery::default(),
             slots: Slots::default(),
+            pins: windows::List::default(),
             pending: Vec::new(),
         }
     }
@@ -282,6 +306,7 @@ impl Settings {
         }
         self.outputs = ctx.outputs.iter().cloned().collect();
         self.is_hecate = crate::ipc::compositor::socket().is_some();
+        self.page_width = view::page_width(ctx);
     }
 
     fn write_cfg(&mut self, key: &str, value: Value) {
@@ -656,6 +681,9 @@ impl Settings {
         {
             self.slot_hidden(was, ctx);
         }
+        let pins = self.open && !self.home && self.page == "bar";
+        let task = self.pins.sync(ctx, pins).map(Message::Pins);
+        self.pending.push(task);
     }
 
     fn ley(&mut self, msg: LeyMsg, ctx: &Ctx) -> Task<Message> {
@@ -805,7 +833,8 @@ impl Settings {
     fn enter_page(&mut self, ctx: &Ctx) -> Task<Message> {
         if self.ley_page().is_some() || self.slot_page().is_some_and(|id| self.slots.draws(id)) {
             self.zone = Zone::Page;
-            return Task::none();
+            // the page was put at its top; the row it kept may be further down
+            return common::reveal(PAGE_SCROLL, view::PAGE_CURSOR);
         }
         let ids = self.walk_ids();
         let Some(first) = ids.first().cloned() else {
@@ -888,8 +917,9 @@ impl Settings {
             self.sub = 0;
         }
         self.cursor = id.to_owned();
+        self.options.forget();
         tasks.push(self.ensure_visible(id));
-        if let Some(s) = self.setting(id)
+        if let Some(s) = self.setting(id).filter(|s| s.enabled)
             && let Control::Text { value, .. } = &s.ctl
         {
             if !matches!(&self.edit, Some((e, _)) if e == id) {
@@ -936,10 +966,16 @@ impl Settings {
 
     /// What was done to a row of the slot on screen.
     fn use_slot_row(&mut self, key: &str, what: Use, ctx: &Ctx) -> Task<Message> {
-        match self.slot_page() {
-            Some(id) => self.slot_used(id, key, what, ctx).map(Message::Slot),
-            None => Task::none(),
+        let Some(id) = self.slot_page() else {
+            return Task::none();
+        };
+        let before = self.hecate.edits.clone();
+        let task = self.slot_used(id, key, what, ctx).map(Message::Slot);
+        if self.hecate.edits == before {
+            return task;
         }
+        // The page changed hecate's settings: hecate reads them, as after any other row.
+        Task::batch([task, self.schedule_reload()])
     }
 
     fn commit_text(&mut self, id: &str, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -989,6 +1025,12 @@ impl Settings {
 
     fn ensure_visible(&self, id: &str) -> Task<Message> {
         let cols = self.columns();
+        // rows that stack or wrap are measured, not guessed
+        if haiiro_iced::access::scale() > 1.
+            || crate::panels::common::stacks(self.page_width, cols.len(), view::COLUMN_GAP)
+        {
+            return common::reveal(PAGE_SCROLL, view::PAGE_CURSOR);
+        }
         let width = (self.scroll.0.max(600.0) / cols.len().max(1) as f32 - 40.0).max(200.0);
         let Some((top, bottom)) = view::row_span(&cols, id, width) else {
             return Task::none();
@@ -1139,6 +1181,15 @@ impl Settings {
                 }
                 tail
             }
+            // a spin over its own list of values
+            Op::Cfg(_) if s.num.is_none() && !s.values.is_empty() => {
+                let at = s.fallback.as_u64().unwrap_or(0) as f64;
+                let next = (at + d).clamp(from, to) as usize;
+                match s.values.get(next).cloned() {
+                    Some(v) => Task::batch([tail, self.write(&s, v, ctx)]),
+                    None => tail,
+                }
+            }
             Op::CalTarget => {
                 let at = s.fallback.as_u64().unwrap_or(0) as f64;
                 let next = (at + d).clamp(from, to) as usize;
@@ -1178,6 +1229,10 @@ impl Settings {
             return Task::none();
         }
         let tail = self.focus_row(id, ctx);
+        if matches!(s.ctl, Control::Apps(_)) {
+            self.sub = button;
+            return tail;
+        }
         match s.op.clone() {
             Op::Slot(key) => Task::batch([tail, self.use_slot_row(&key, Use::Press(button), ctx)]),
             Op::Act(act) => {
@@ -1386,7 +1441,7 @@ impl Settings {
     }
 
     /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
-    /// it isn't pressing it twice.
+    /// it isn't pressing it twice. A page on screen names such keys of its own ([`Slot::once`]).
     fn new_press(
         &mut self,
         key: &Key,
@@ -1395,7 +1450,10 @@ impl Settings {
         repeat: bool,
     ) -> bool {
         let new = self.held.press(physical, repeat);
-        new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+        self.options.held = !new;
+        let once = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+            || (self.zone == Zone::Page && self.slot_shown_now().is_some_and(|id| self.slots.once(id, key)));
+        new || captured || !once
     }
 
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
@@ -1403,6 +1461,7 @@ impl Settings {
             return Task::none();
         }
         self.sync(ctx);
+        self.options.forget();
         // "keep these settings?" has every key until it is answered
         if self.orrery.pending.is_some() {
             return match key.as_ref() {
@@ -1437,6 +1496,13 @@ impl Settings {
             && self.slots.draws(id)
         {
             match self.slot_key(id, &key, mods, captured, ctx) {
+                // with larger text the page follows the row with the keys, whatever the key did
+                Keyed::Done(t) if !captured && haiiro_iced::access::scale() > 1. => {
+                    return Task::batch([
+                        t.map(Message::Slot),
+                        common::reveal(PAGE_SCROLL, view::PAGE_CURSOR),
+                    ]);
+                }
                 Keyed::Done(t) => return t.map(Message::Slot),
                 Keyed::Back => return self.back_to_rail(ctx),
                 Keyed::Pass => {}
@@ -1464,7 +1530,16 @@ impl Settings {
             if matches!(key.as_ref(), Key::Character("/")) {
                 return self.start_search("", ctx);
             }
-            return Task::none();
+            // a compact home is longer than the screen
+            let step = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => 96.,
+                Key::Named(Named::ArrowUp) => -96.,
+                _ => return Task::none(),
+            };
+            return iced::widget::operation::scroll_by(
+                iced::widget::Id::new(HOME_SCROLL),
+                iced::widget::scrollable::AbsoluteOffset { x: 0., y: step },
+            );
         }
         match self.zone {
             Zone::Search => {
@@ -1483,6 +1558,9 @@ impl Settings {
                 Task::none()
             }
             Zone::Rail => match key.as_ref() {
+                // about has no rows to walk: the arrows that reach it go on to scroll it
+                Key::Named(Named::ArrowUp) if self.page == "about" && self.scroll.0 > 0. => scroll_page(-96.),
+                Key::Named(Named::ArrowDown) if self.page == "about" => scroll_page(96.),
                 Key::Named(Named::ArrowUp) => self.move_rail(-1, ctx),
                 Key::Named(Named::ArrowDown) => self.move_rail(1, ctx),
                 Key::Named(Named::ArrowRight | Named::Enter) => self.enter_page(ctx),
@@ -1579,6 +1657,16 @@ impl Settings {
         {
             return self.update(Message::Action(op), ctx);
         }
+        if let Some(option) = &s.option {
+            if mods.control() || mods.alt() || mods.logo() || self.options.key(option, &key) {
+                return Task::none();
+            }
+            // nothing here to turn, so ← leaves
+            if matches!(key.as_ref(), Key::Named(Named::ArrowLeft)) {
+                return self.back_to_rail(ctx);
+            }
+            return Task::none();
+        }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
         match (&s.ctl, key.as_ref()) {
@@ -1587,8 +1675,10 @@ impl Settings {
                     s.ctl,
                     Control::Segments { .. }
                         | Control::Spin { .. }
+                        | Control::Sound { .. }
                         | Control::Pair { .. }
                         | Control::Buttons { .. }
+                        | Control::Apps(_)
                 ) =>
             {
                 self.back_to_rail(ctx)
@@ -1615,8 +1705,17 @@ impl Settings {
                 }
                 Task::none()
             }
-            (Control::Spin { .. }, Key::Named(Named::ArrowLeft)) => self.step(&id, 0, -1, ctx),
-            (Control::Spin { .. }, Key::Named(Named::ArrowRight)) => self.step(&id, 0, 1, ctx),
+            (Control::Spin { .. } | Control::Sound { .. }, Key::Named(Named::ArrowLeft)) => {
+                self.step(&id, 0, -1, ctx)
+            }
+            (Control::Spin { .. } | Control::Sound { .. }, Key::Named(Named::ArrowRight)) => {
+                self.step(&id, 0, 1, ctx)
+            }
+            // Enter plays it, as "hear it" does
+            (Control::Sound { name }, _) if space_or_enter => {
+                crate::services::schedule::sound::play(name, &ctx.config);
+                Task::none()
+            }
             (Control::Pair { .. }, Key::Named(Named::ArrowLeft)) => {
                 if self.sub == 0 {
                     self.step(&id, 0, -1, ctx)
@@ -1649,6 +1748,35 @@ impl Settings {
             (Control::Buttons { .. }, _) if space_or_enter => {
                 let b = self.sub;
                 self.press(&id, b, ctx)
+            }
+            (Control::Apps(ids), Key::Named(Named::Delete)) if s.enabled => {
+                let mut ids = ids.clone();
+                if self.sub < ids.len() {
+                    ids.remove(self.sub);
+                }
+                self.sub = self.sub.min(ids.len().saturating_sub(1));
+                self.write(&s, json!(ids), ctx)
+            }
+            (Control::Apps(ids), Key::Named(arrow @ (Named::ArrowLeft | Named::ArrowRight))) => {
+                let at = self.sub.min(ids.len().saturating_sub(1));
+                let to = if arrow == Named::ArrowLeft {
+                    at.checked_sub(1)
+                } else {
+                    Some(at + 1).filter(|to| *to < ids.len())
+                };
+                match to {
+                    Some(to) => {
+                        self.sub = to;
+                        if mods.shift() && s.enabled {
+                            let mut ids = ids.clone();
+                            ids.swap(at, to);
+                            return self.write(&s, json!(ids), ctx);
+                        }
+                        Task::none()
+                    }
+                    None if arrow == Named::ArrowLeft && !mods.shift() => self.back_to_rail(ctx),
+                    None => Task::none(),
+                }
             }
             _ => Task::none(),
         }
@@ -1769,7 +1897,8 @@ impl Panel for Settings {
             }
             Event::Config => {
                 self.sync(ctx);
-                Task::none()
+                self.slot_follow(ctx);
+                self.with_pending(Task::none())
             }
             Event::Outputs => {
                 self.sync(ctx);
@@ -1921,6 +2050,7 @@ impl Settings {
             self.pad_locked();
         }
         match message {
+            Message::Pins(m) => self.pins.update(m, ctx).map(Message::Pins),
             // The forget button, focused, with Enter held: one press, not two.
             Message::Ley(LeyMsg::Act('D')) if self.held.presses_buttons() => Task::none(),
             Message::Ley(msg) => self.ley(msg, ctx),
@@ -1997,6 +2127,10 @@ impl Settings {
             Message::Pick(id, i) => {
                 self.zone = Zone::Page;
                 self.pick(&id, i, ctx)
+            }
+            Message::Hear(name) => {
+                crate::services::schedule::sound::play(&name, &ctx.config);
+                Task::none()
             }
             Message::Step(id, sub, dir) => {
                 self.zone = Zone::Page;

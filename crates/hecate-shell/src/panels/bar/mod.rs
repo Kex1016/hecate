@@ -1,6 +1,7 @@
 //! `bar`: the 40px bar at the top of every output (`modules/ii/bar/`), on the haiiro kit.
 //!
-//! Left: the ☼ mark, the workspaces, the focused window. Centre: the clock and the date.
+//! Left: the ☼ mark, the workspaces, the focused window or the window list ([`crate::panels::windows`]).
+//! Centre: the clock and the date.
 //! Right: now playing, the tray, the updates count, what senses you, the keyboard layout, Claude,
 //! volume, AirPods, network, battery, unread notifications. Resting the pointer on a segment opens its window under it after 250 ms
 //! (an xdg_popup on the bar); once one is open, moving along the bar swaps it at once; it closes
@@ -24,6 +25,7 @@
 
 pub mod captures;
 pub mod fmt;
+mod held;
 pub mod pad;
 pub mod resources;
 pub mod senses;
@@ -47,6 +49,7 @@ use crate::ipc::Checked;
 use crate::ipc::compositor;
 use crate::panels::pad as pp;
 use crate::panels::widgets::sources::{self as widget_sources, Profiles};
+use crate::panels::windows;
 use crate::services::apple::{AirPods, airpods};
 use crate::services::casts::{self, Casts};
 use crate::services::cava;
@@ -86,10 +89,18 @@ pub enum Seg {
     Network,
     Battery,
     Notify,
+    /// The next alarm, next to the tray.
+    Alarm,
     /// Who hears you, sees you or sees the screen (board BarSenses).
     Senses,
     /// Memento: your recording, or the replay buffer armed (board CaptureMarks).
     Memento,
+    /// An app in the window list, by its entry's key.
+    App(String),
+    /// Its menu (right click).
+    AppMenu(String),
+    /// The window list's `+N`.
+    MoreApps,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +135,8 @@ pub enum Message {
     ShowHeld,
     /// Memento's mark: stop, pause or save.
     Memento(MementoAct),
+    /// The scheduler's next alarm.
+    Schedule(crate::services::schedule::face::Face),
     /// An AirPods noise mode chip.
     Noise(String),
     /// power-profiles-daemon's state, read when the battery window opens and after a set.
@@ -143,6 +156,11 @@ pub enum Message {
     Spell(u64),
     Click(Seg, mouse::Button),
     Wheel(Seg, bool),
+    /// Scrolled over an app in the window list, in steps.
+    Turn(Seg, f32),
+    List(windows::Message),
+    /// From an app's menu, which closes.
+    ListMenu(windows::Message),
     Workspace(u64, Option<String>),
     WorkspaceStep(bool),
     Layout(usize),
@@ -171,6 +189,8 @@ pub struct Bar {
     notes: Arc<notifications::State>,
     mpris: Arc<mpris::State>,
     tray: Arc<tray_svc::State>,
+    /// When the next alarm rings, and its label.
+    next_alarm: Option<(i64, String)>,
     updates: Arc<updates::State>,
     bridge: Arc<bridge::State>,
     pods: Arc<airpods::State>,
@@ -201,8 +221,10 @@ pub struct Bar {
     bars: cava::Frame,
     /// The senses window's height, as last drawn.
     sense_height: std::cell::Cell<f32>,
-    /// When a new line last made that window taller while it was open.
-    sense_grew: std::cell::Cell<Option<std::time::Instant>>,
+    /// When a new line last made the open hover window taller.
+    grew: std::cell::Cell<Option<std::time::Instant>>,
+    /// The window list.
+    list: windows::List,
 }
 
 struct Handles {
@@ -226,6 +248,7 @@ impl Default for Bar {
             notes: Default::default(),
             mpris: Default::default(),
             tray: Default::default(),
+            next_alarm: None,
             updates: Default::default(),
             bridge: Default::default(),
             pods: Default::default(),
@@ -249,7 +272,8 @@ impl Default for Bar {
             pad_crumb: pp::crumb(),
             pad_flash: None,
             sense_height: Default::default(),
-            sense_grew: Default::default(),
+            grew: Default::default(),
+            list: Default::default(),
         }
     }
 }
@@ -349,6 +373,16 @@ pub fn memento_popup(
         lines,
         Some(("save the clip", MementoAct::Save)),
     )
+}
+
+/// `07:00`, with the weekday when that is more than a day away.
+fn alarm_words(at: i64, now: i64) -> String {
+    let l = crate::panels::widgets::time::Local::at(at);
+    if at - now < crate::panels::widgets::time::DAY {
+        l.hhmm(false)
+    } else {
+        format!("{} {}", &l.weekday_name()[..2], l.hhmm(false))
+    }
 }
 
 /// `hecate-shell msg target function args…`.
@@ -503,6 +537,34 @@ fn stop_capture(stop: captures::Stop) -> Task<Message> {
     }
 }
 
+/// How wide the bar of `output` is.
+fn screen_width(output: &Option<String>, ctx: &Ctx) -> Option<f32> {
+    let logical = ctx.compositor.outputs.get(output.as_ref()?)?.logical.as_ref()?;
+    Some(haiiro_iced::access::px(logical.width as f32))
+}
+
+/// How high a menu under the bar of `output` can be.
+fn menu_room(output: &Option<String>, ctx: &Ctx) -> f32 {
+    let screen = output.as_ref().and_then(|o| ctx.compositor.outputs.get(o));
+    let logical = screen.and_then(|o| o.logical.as_ref());
+    logical.map_or(f32::INFINITY, |l| {
+        haiiro_iced::access::px(l.height as f32) - HEIGHT as f32 - GAP - NOTCH
+    })
+}
+
+/// Leaves out empty workspaces, from the end, until the strip is at most `width` wide: on a small
+/// screen with larger text the window list had no room left at all.
+fn make_room(cells: &mut Vec<(u64, u8, String, kit::Ws)>, width: f32) {
+    let wide = |cells: &[(u64, u8, String, kit::Ws)]| -> f32 {
+        cells.iter().map(|c| 8. * (c.2.chars().count() + 2) as f32).sum()
+    };
+    while wide(cells) > width
+        && let Some(empty) = cells.iter().rposition(|c| c.3 == kit::Ws::Empty)
+    {
+        cells.remove(empty);
+    }
+}
+
 /// Where a hover window `full_w` wide (its notch margins included) starts on a bar `screen` wide:
 /// centred under the pointer, with the usual gap kept at both ends.
 fn popup_x(at: f32, full_w: f32, screen: Option<f32>) -> i32 {
@@ -625,19 +687,26 @@ impl Bar {
         if matches!(self.popup, Some(Open { seg: Seg::Senses, .. })) {
             let was = self.sense_height.get();
             if h > was {
-                self.sense_grew.set(Some(std::time::Instant::now()));
+                self.grew.set(Some(std::time::Instant::now()));
             }
             h = h.max(was);
         }
         self.sense_height.set(h);
     }
 
-    /// How long a hover window outlives the pointer, in ms. The senses window that just grew
-    /// stays for the pointer's next move, which finds the new surface under it.
+    /// How long a hover window outlives the pointer, in ms. One that just grew stays for the
+    /// pointer's next move, which finds the new surface under it.
     fn linger(&self) -> u64 {
-        let grew = matches!(self.popup, Some(Open { seg: Seg::Senses, .. }))
+        let growing = matches!(
+            self.popup,
+            Some(Open {
+                seg: Seg::Senses | Seg::App(_) | Seg::MoreApps,
+                ..
+            })
+        );
+        let grew = growing
             && self
-                .sense_grew
+                .grew
                 .get()
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         if grew { 5000 } else { 200 }
@@ -651,6 +720,61 @@ impl Bar {
         }
         // before the surfaces are asked for: a view would be one change late
         self.fit_senses(&lines);
+    }
+
+    /// The rows of a hover window of the window list. None when what it is about has left.
+    fn list_rows(&self, seg: &Seg, output: &Option<String>, ctx: &Ctx) -> Option<usize> {
+        match seg {
+            Seg::App(key) | Seg::AppMenu(key) => {
+                let e = self.list.entry(ctx, output.as_deref(), key)?;
+                Some(e.windows.len())
+            }
+            _ => {
+                let rows = |e: &windows::model::Entry| e.windows.len().max(1);
+                let folded = self.list.folded(ctx, output);
+                (!folded.is_empty()).then(|| folded.iter().map(rows).sum())
+            }
+        }
+    }
+
+    /// The window list's open window follows the windows: it closes with its app, and only grows
+    /// (see [`Self::fit_senses`]).
+    fn list_changed(&mut self, ctx: &Ctx) {
+        let Some(open) = &self.popup else {
+            return;
+        };
+        if !matches!(open.seg, Seg::App(_) | Seg::AppMenu(_) | Seg::MoreApps) {
+            return;
+        }
+        match self.list_rows(&open.seg, &open.output, ctx) {
+            Some(rows) if ctx.config.window_list.enable => {
+                if rows > self.list.rows.get() {
+                    self.list.rows.set(rows);
+                    self.grew.set(Some(std::time::Instant::now()));
+                }
+            }
+            _ => self.close_popup(),
+        }
+    }
+
+    fn list_view<'a>(&'a self, output: &Option<String>, ctx: &'a Ctx) -> Element<'a, Message> {
+        let entries = self.list.entries(ctx, output.as_deref());
+        let unread = windows::List::unread(&entries, &self.notes);
+        let on = |o: &Option<String>| o == output;
+        let menu = self.popup.as_ref().filter(|p| on(&p.output)).map(|p| &p.seg);
+        let hot = menu
+            .filter(|s| matches!(s, Seg::AppMenu(_)))
+            .or_else(|| self.hovered.as_ref().filter(|(o, _)| on(o)).map(|(_, s)| s))
+            .cloned();
+        let o = output.clone();
+        self.list.bar(
+            entries,
+            unread,
+            ctx.config.window_list.title,
+            output.clone(),
+            hot,
+            Box::new(move |seg, content| self.segment(&o, seg, content)),
+        )
     }
 
     fn is_low(&self, d: &upower::Device, cfg: &crate::config::Config) -> bool {
@@ -679,10 +803,14 @@ impl Bar {
         .on_right_press(Message::Click(s2, mouse::Button::Right))
         .on_middle_press(Message::Click(s3, mouse::Button::Middle))
         .on_scroll(move |d| {
-            let y = match d {
-                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            let (y, steps) = match d {
+                mouse::ScrollDelta::Lines { y, .. } => (y, y),
+                mouse::ScrollDelta::Pixels { y, .. } => (y, y / 40.),
             };
-            Message::Wheel(s4.clone(), y > 0.)
+            match &s4 {
+                Seg::App(_) => Message::Turn(s4.clone(), steps),
+                _ => Message::Wheel(s4.clone(), y > 0.),
+            }
         })
         .interaction(mouse::Interaction::Pointer)
         .into()
@@ -691,12 +819,23 @@ impl Bar {
     fn bar_view<'a>(&'a self, output: &Option<String>, ctx: &'a Ctx) -> Element<'a, Message> {
         let cfg = &ctx.config;
         // left
-        let cells = workspace_cells(
+        let format = fmt::clock_format(&cfg.time.format, cfg.time.second_precision);
+        let time = fmt::qt_format(&self.now, &format).to_lowercase();
+        let date = fmt::qt_format(&self.now, "ddd d MMM").to_lowercase();
+        let mut cells = workspace_cells(
             &ctx.compositor,
             output.as_deref(),
             cfg.bar.workspaces.shown.max(1) as usize,
             self.spelled,
         );
+        if cfg.window_list.enable
+            && let Some(screen) = screen_width(output, ctx)
+        {
+            let centre = 16. + 8. * (time.chars().count() + date.chars().count()) as f32;
+            // both ends of the bar, the gaps round the centre, and the mark's room
+            let left = (screen - 2. * 16. - 2. * 24. - centre) / 2. - 8. - 2. * 16.;
+            make_room(&mut cells, left - windows::view::LEAST);
+        }
         let ids: Vec<(u64, Option<String>)> = cells
             .iter()
             .map(|(id, ..)| {
@@ -731,14 +870,13 @@ impl Bar {
             .unwrap_or_default();
         let mut left: Vec<Element<'a, Message>> =
             vec![self.segment(output, Seg::Logo, kit::bar_mark()), strip.into()];
-        if !title.is_empty() {
+        if cfg.window_list.enable {
+            left.push(self.list_view(output, ctx));
+        } else if !title.is_empty() {
             left.push(kit::bar_title(title));
         }
 
         // centre
-        let format = fmt::clock_format(&cfg.time.format, cfg.time.second_precision);
-        let time = fmt::qt_format(&self.now, &format).to_lowercase();
-        let date = fmt::qt_format(&self.now, "ddd d MMM").to_lowercase();
         let mut centre = vec![self.segment(
             output,
             Seg::Clock,
@@ -766,6 +904,22 @@ impl Bar {
             }
             right.push(self.segment(output, Seg::Media, kit::bar_playing(words)));
         }
+        right.extend(held::view(&ctx.compositor.accessibility.modifiers));
+        if cfg.schedule.bar_alarm
+            && let Some((at, _)) = &self.next_alarm
+        {
+            let r = row![
+                haiiro_iced::pixel::glyph_in(haiiro_iced::Glyph::Bell, 1., Ink::Gold.color()),
+                text(
+                    Role::Body,
+                    alarm_words(*at, crate::panels::widgets::time::now_ms())
+                )
+                .ink(Ink::Gold),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+            right.push(self.segment(output, Seg::Alarm, r));
+        }
         let items = self.tray.pinned(&cfg.tray);
         if !items.is_empty() {
             let mut icons = self.icons.borrow_mut();
@@ -786,12 +940,8 @@ impl Bar {
                 .collect();
             right.push(kit::tray(slots));
         }
-        if self.updates.count > 0 {
-            right.push(self.segment(
-                output,
-                Seg::Updates,
-                text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
-            ));
+        if let Some((mark, ink)) = updates_mark(&self.updates) {
+            right.push(self.segment(output, Seg::Updates, text(Role::Body, mark).ink(ink)));
         }
         self.fit_senses(&self.sense_window(ctx));
         let entries = self.sense_entries(ctx);
@@ -904,7 +1054,8 @@ impl Bar {
     }
 
     /// The hover window's width and an estimate of its height (the popup surface's size).
-    fn popup_size(&self, seg: &Seg) -> (f32, f32) {
+    fn popup_size(&self, open: &Open, ctx: &Ctx) -> (f32, f32) {
+        let seg = &open.seg;
         let line = 18.;
         let lines = |n: usize| n as f32 * line;
         let (w, h) = match seg {
@@ -928,12 +1079,23 @@ impl Bar {
                 (280., n as f32 * 26.)
             }
             Seg::Updates => {
-                let n = self.updates.status.as_ref().map_or(0, |s| s.commits.len().min(6));
-                (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
+                let n = updates_commits(&self.updates).len().min(6);
+                let more = updates_sources(&self.updates).len();
+                let n_lines = lines(n) + lines(more);
+                (360., n_lines + if n + more > 0 { 8. } else { 0. } + 16.)
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
             Seg::Senses => (senses::WIDTH, self.sense_height.get()),
             Seg::Memento => (380., lines(4) + 30.),
+            Seg::App(_) => (windows::view::WIDTH, self.list.window_height()),
+            Seg::MoreApps => (300., self.list.window_height()),
+            Seg::AppMenu(key) => {
+                let e = self.list.entry(ctx, open.output.as_deref(), key);
+                // no frame around it, so none of its 40 px
+                let room = menu_room(&open.output, ctx);
+                let h = e.map_or(0., |e| windows::view::menu_height(&e, room)) - 40.;
+                (windows::view::MENU, h.max(0.))
+            }
             Seg::Volume => (320., lines(2) + 2. * 24. + 16.),
             Seg::Pods => (340., 26. + 10. + 2. * 26.),
             Seg::Network => (320., 4. * 40.),
@@ -946,13 +1108,45 @@ impl Bar {
                 let n = self.notes.list.len().min(3);
                 (360., n as f32 * 44. + line)
             }
+            Seg::Alarm => (320., lines(2) + 4.),
         };
         // the frame's chrome: 2 x 20px
         (w, h + 40.)
     }
 
-    fn popup_body<'a>(&'a self, seg: &Seg, ctx: &'a Ctx) -> (String, Ink, Element<'a, Message>) {
-        match seg {
+    fn popup_body<'a>(&'a self, open: &Open, ctx: &'a Ctx) -> (String, Ink, Element<'a, Message>) {
+        match &open.seg {
+            Seg::App(key) | Seg::AppMenu(key) => match self.list.entry(ctx, open.output.as_deref(), key) {
+                Some(e) => {
+                    let body = self.list.windows(&e);
+                    (e.name, Ink::Pine, body)
+                }
+                None => (String::new(), Ink::Pine, Space::new().into()),
+            },
+            Seg::MoreApps => {
+                let folded = self.list.folded(ctx, &open.output);
+                (format!("+{}", folded.len()), Ink::Pine, self.list.more(&folded))
+            }
+            Seg::Alarm => {
+                let now = crate::panels::widgets::time::now_ms();
+                let body: Element<'a, Message> = match &self.next_alarm {
+                    Some((at, label)) => {
+                        use crate::services::schedule::alarms::{day_word, in_words};
+                        let what = if label.is_empty() { "alarm" } else { label.as_str() };
+                        column![
+                            text(Role::Body, what.to_owned()).truncate().width(Length::Fill),
+                            text(
+                                Role::Caption,
+                                format!("{}, {}", day_word(*at, now), in_words(now, *at))
+                            )
+                            .ink(Ink::InkMuted),
+                        ]
+                        .into()
+                    }
+                    None => Space::new().into(),
+                };
+                ("alarm".into(), Ink::Gold, body)
+            }
             Seg::Logo => {
                 let u = self.usage.unwrap_or_default();
                 let warn = &ctx.config.bar.resources;
@@ -1178,7 +1372,7 @@ impl Bar {
             Seg::Updates => {
                 let u = &self.updates;
                 let mut c = Column::new();
-                let commits = u.status.as_ref().map(|s| &s.commits[..]).unwrap_or(&[]);
+                let commits = updates_commits(u);
                 for commit in commits.iter().take(6) {
                     c = c.push(
                         row![
@@ -1190,15 +1384,24 @@ impl Bar {
                         .spacing(8),
                     );
                 }
-                if !commits.is_empty() {
+                let sources = updates_sources(u);
+                for (line, ink) in &sources {
+                    c = c.push(
+                        text(Role::Body, line.clone())
+                            .ink(*ink)
+                            .truncate()
+                            .width(Length::Fill),
+                    );
+                }
+                if !commits.is_empty() || !sources.is_empty() {
                     c = c.push(Space::new().height(8));
                 }
                 c = c.push(
-                    text(Role::Caption, updates_words(u.count, u.cakeos))
+                    text(Role::Caption, updates_caption(u))
                         .ink(Ink::InkMuted)
                         .width(Length::Fill),
                 );
-                let label = if u.cakeos { "git log" } else { "updates" };
+                let label = if commits.is_empty() { "updates" } else { "git log" };
                 (label.into(), Ink::Gold, c.into())
             }
             Seg::Claude => {
@@ -1263,14 +1466,18 @@ impl Bar {
                 let mut c = Column::new();
                 if lines.is_empty() {
                     c = c.push(text(Role::Body, "nothing senses you now").ink(Ink::Muted));
-                }
-                for l in lines.into_iter().take(senses::LINES) {
-                    let sure = l
-                        .act
-                        .as_ref()
-                        .and_then(senses::Act::quits)
-                        .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
-                    c = c.push(l.view(sure, Message::Sense));
+                } else {
+                    // programs come and go while a button is held down
+                    c = c.push(haiiro_iced::by_id(lines.into_iter().take(senses::LINES).map(
+                        |l| {
+                            let sure = l
+                                .act
+                                .as_ref()
+                                .and_then(senses::Act::quits)
+                                .is_some_and(|p| self.quitting.as_ref().is_some_and(|(q, _)| q == p));
+                            (l.id(), l.view(sure, Message::Sense))
+                        },
+                    )));
                 }
                 if more > 0 {
                     c = c.push(text(Role::Caption, format!("and {more} more")).ink(Ink::Muted));
@@ -1452,9 +1659,17 @@ impl Bar {
         let Some(open) = &self.popup else {
             return Space::new().into();
         };
-        let (w, _) = self.popup_size(&open.seg);
-        let (label, tone, body) = self.popup_body(&open.seg, ctx);
-        let frame = Frame::new().label(label).tone(tone).width(w).push(body);
+        let menu = match &open.seg {
+            Seg::AppMenu(key) => self.list.entry(ctx, open.output.as_deref(), key),
+            _ => None,
+        };
+        let frame: Element<'a, Message> = if let Some(e) = menu {
+            self.list.menu(&e, menu_room(&open.output, ctx))
+        } else {
+            let (w, _) = self.popup_size(open, ctx);
+            let (label, tone, body) = self.popup_body(open, ctx);
+            Frame::new().label(label).tone(tone).width(w).push(body).into()
+        };
         mouse_area(container(frame).padding(iced::Padding {
             top: GAP,
             right: NOTCH,
@@ -1590,6 +1805,58 @@ pub fn updates_words(count: i64, cakeos: bool) -> String {
     format!("{count} {unit} to install")
 }
 
+/// The updates segment: how many wait, how far an install is, or `!` when a check failed.
+pub fn updates_mark(u: &updates::State) -> Option<(String, Ink)> {
+    if let Some(at) = u.installing {
+        Some((format!("↑{:.0}%", at.clamp(0., 1.) * 100.), Ink::Foam))
+    } else if u.failed() {
+        Some(("↑!".into(), Ink::Love))
+    } else {
+        (u.count > 0).then(|| (format!("↑{}", u.count), Ink::Gold))
+    }
+}
+
+/// The commits of the last check that worked.
+fn updates_commits(u: &updates::State) -> &[crate::panels::updater::Commit] {
+    u.system.found.as_ref().map_or(&[], |s| &s.commits)
+}
+
+/// The hover window's lines beside the commits: the other sources, and what couldn't be checked.
+fn updates_sources(u: &updates::State) -> Vec<(String, Ink)> {
+    let mut lines = Vec::new();
+    for (name, n) in [("apps", u.apps()), ("firmware", u.devices())] {
+        if n > 0 {
+            lines.push((format!("{name} {n}"), Ink::Text));
+        }
+    }
+    let errors = [
+        ("cakeos", &u.system.error),
+        ("packages", &u.packages.error),
+        ("apps", &u.flatpak.error),
+        ("firmware", &u.firmware.error),
+    ];
+    for (name, error) in errors {
+        if let Some(e) = error {
+            lines.push((format!("couldn't check {name} · {e}"), Ink::Love));
+        }
+    }
+    lines
+}
+
+fn updates_caption(u: &updates::State) -> String {
+    if u.count == u.commits() && u.cakeos() {
+        updates_words(u.count, true)
+    } else if u.packages.found == Some(u.count) {
+        updates_words(u.count, false)
+    } else {
+        format!(
+            "{} update{} to install",
+            u.count,
+            if u.count == 1 { "" } else { "s" }
+        )
+    }
+}
+
 fn slider_line<'a>(name: &str, v: f32, muted: bool, target: audio::Target) -> Element<'a, Message> {
     let number = if muted {
         "mute".to_owned()
@@ -1648,15 +1915,9 @@ impl Panel for Bar {
             },
         ));
         if let Some(open) = &self.popup {
-            let (w, h) = self.popup_size(&open.seg);
+            let (w, h) = self.popup_size(open, ctx);
             let full_w = w + 2. * NOTCH;
-            let screen = open
-                .output
-                .as_ref()
-                .and_then(|o| ctx.compositor.outputs.get(o))
-                .and_then(|o| o.logical.as_ref())
-                .map(|g| g.width as f32);
-            let x = popup_x(open.x, full_w, screen);
+            let x = popup_x(open.x, full_w, screen_width(&open.output, ctx));
             let mut s = Surface::popup(
                 "hover",
                 "main",
@@ -1690,6 +1951,25 @@ impl Panel for Bar {
             Message::Audio(s) => self.audio = s,
             Message::Network(s) => self.network = s,
             Message::Power(s) => self.power = s,
+            Message::List(m) => {
+                if matches!(m, windows::Message::Focus(_) | windows::Message::Start(..)) {
+                    self.close_popup();
+                }
+                return self.list.update(m, ctx).map(Message::List);
+            }
+            Message::ListMenu(m) => {
+                self.close_popup();
+                return self.list.update(m, ctx).map(Message::List);
+            }
+            Message::Turn(Seg::App(key), steps) => {
+                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
+                if let Some(e) = self.list.entry(ctx, output.as_deref(), &key)
+                    && let Some(m) = self.list.turn(&e, steps)
+                {
+                    return self.list.update(m, ctx).map(Message::List);
+                }
+            }
+            Message::Turn(..) => {}
             Message::Notes(s) => {
                 let empty = |s: &notifications::State| s.unread == 0 && s.quiet.is_none();
                 if empty(&self.notes)
@@ -1732,6 +2012,7 @@ impl Panel for Bar {
             }
             Message::Mpris(s) => self.mpris = s,
             Message::Tray(s) => self.tray = s,
+            Message::Schedule(face) => self.next_alarm = face.next,
             Message::Updates(s) => {
                 if s.count == 0
                     && matches!(
@@ -1819,7 +2100,7 @@ impl Panel for Bar {
                 if matches!(
                     self.popup,
                     Some(Open {
-                        seg: Seg::Menu(_),
+                        seg: Seg::Menu(_) | Seg::AppMenu(_),
                         ..
                     })
                 ) {
@@ -1857,6 +2138,12 @@ impl Panel for Bar {
                 if g == self.hover_gen
                     && let Some((o, seg)) = self.hovered.clone()
                 {
+                    if matches!(seg, Seg::App(_) | Seg::MoreApps) {
+                        let Some(rows) = self.list_rows(&seg, &o, ctx) else {
+                            return Task::none();
+                        };
+                        self.list.rows.set(rows);
+                    }
                     return self.open_popup(o, seg);
                 }
             }
@@ -1935,8 +2222,15 @@ impl Panel for Bar {
         Task::none()
     }
 
-    fn event(&mut self, event: &Event, _ctx: &Ctx) -> Task<Message> {
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
         match event {
+            Event::Config => {
+                self.list_changed(ctx);
+                return self
+                    .list
+                    .sync(ctx, ctx.config.window_list.enable)
+                    .map(Message::List);
+            }
             Event::Enabled(on) => {
                 // The battery warnings move with the bar: Battery.qml stops sending them while
                 // `bar` is native.
@@ -1949,8 +2243,22 @@ impl Panel for Bar {
                     self.popup = None;
                     self.hovered = None;
                 }
+                return self
+                    .list
+                    .sync(ctx, ctx.config.window_list.enable)
+                    .map(Message::List);
             }
             Event::Compositor(e) => match &**e {
+                hecate_ipc::Event::WindowsChanged { .. }
+                | hecate_ipc::Event::WindowFocusChanged { .. }
+                | hecate_ipc::Event::WorkspacesChanged { .. }
+                | hecate_ipc::Event::WorkspaceActivated { .. } => {
+                    self.list_changed(ctx);
+                    return self
+                        .list
+                        .sync(ctx, ctx.config.window_list.enable)
+                        .map(Message::List);
+                }
                 hecate_ipc::Event::KeyboardLayoutsChanged { keyboard_layouts } => {
                     self.layouts = Some(keyboard_layouts.clone());
                 }
@@ -1982,6 +2290,8 @@ impl Panel for Bar {
             services::watch::<notifications::Notifications>(ctx).map(Message::Notes),
             services::watch::<mpris::Mpris>(ctx).map(Message::Mpris),
             services::watch::<tray_svc::Tray>(ctx).map(Message::Tray),
+            // the scheduler's face only: the bar doesn't start it
+            crate::services::schedule::face::watch().map(Message::Schedule),
             services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
             pp::crumbs().map(Message::Crumb),
         ];
@@ -2134,7 +2444,7 @@ fn quiet_body<'a>(notes: &notifications::State) -> Element<'a, Message> {
 
 impl Bar {
     fn click(&mut self, seg: Seg, button: mouse::Button, ctx: &Ctx) -> Task<Message> {
-        let _ = ctx;
+        let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
         let quick = || call_shell("sidebarRight", "toggle", &[]);
         match (seg, button) {
             (Seg::Logo, mouse::Button::Left) => call_shell("search", "toggle", &[]),
@@ -2146,14 +2456,13 @@ impl Bar {
                 Task::none()
             }
             (Seg::Volume, mouse::Button::Left) => call_shell("settings", "open", &["sound"]),
+            (Seg::Alarm, mouse::Button::Left) => call_shell("quickPanel", "tab", &["alarm"]),
             (Seg::Media, mouse::Button::Middle) => {
                 self.handles().mpris.send(mpris::Command::PlayPause(None));
                 Task::none()
             }
             (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle", &[]),
-            (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => {
-                call_shell("cakeosUpdater", "open", &[])
-            }
+            (Seg::Updates, mouse::Button::Left) => call_shell("cakeosUpdater", "open", &[]),
             (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle", &[]),
             // board CaptureMarks: a click stops your recording, a right click pauses it; on
             // the armed replay buffer a click saves the last moments
@@ -2174,9 +2483,28 @@ impl Bar {
             }
             // board BarSenses: a click opens the window without the wait. Lens has more on who
             // sees the screen
-            (Seg::Senses, mouse::Button::Left) => {
-                let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
-                self.open_popup(output, Seg::Senses)
+            (Seg::Senses, mouse::Button::Left) => self.open_popup(output, Seg::Senses),
+            (Seg::App(key), button) => {
+                let Some(e) = self.list.entry(ctx, output.as_deref(), &key) else {
+                    return Task::none();
+                };
+                let message = match button {
+                    mouse::Button::Left => self.list.clicked(&e),
+                    mouse::Button::Middle => windows::List::middle_clicked(&e),
+                    // nothing to say about a window that names no app, but it can be closed
+                    _ => return self.open_popup(output, Seg::AppMenu(key)),
+                };
+                match message {
+                    Some(m) => self.list.update(m, ctx).map(Message::List),
+                    None => Task::none(),
+                }
+            }
+            (Seg::MoreApps, mouse::Button::Left) => {
+                let Some(rows) = self.list_rows(&Seg::MoreApps, &output, ctx) else {
+                    return Task::none();
+                };
+                self.list.rows.set(rows);
+                self.open_popup(output, Seg::MoreApps)
             }
             (Seg::Senses, mouse::Button::Right) => call_shell("lens", "capturing", &[]),
             (Seg::Pods, mouse::Button::Left) => {
@@ -2206,7 +2534,6 @@ impl Bar {
                     }),
                     _ if has_menu => {
                         self.handles().tray.send(tray_svc::Command::OpenMenu(key.clone()));
-                        let output = self.hovered.as_ref().and_then(|(o, _)| o.clone());
                         return self.open_popup(output, Seg::Menu(key));
                     }
                     _ => self.handles().tray.send(tray_svc::Command::ContextMenu {

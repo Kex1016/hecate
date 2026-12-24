@@ -17,17 +17,23 @@ libc = "0.2"
 image = { version = "0.25", default-features = false }
 # audio tags and embedded cover art, without starting mpv
 lofty = "0.26"
+# font files: what a face says about itself, and its letters drawn by that file alone
+ttf-parser = "0.25"
+cosmic-text = "0.15"
 # The app (src/main.rs, app/, gallery/, media/): keys in yazi's format, its settings, MPRIS and
 # the portals on the session bus.
 hecate-keys = { path = "../hecate-keys" }
 # the trash Satchel uses too (checks for planted trash folders)
 hecate-trash = { path = "../hecate-trash" }
 serde.workspace = true
+# what goes between the viewer and its font helper
+serde_json.workspace = true
 toml = "0.9"
 zbus = "5"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
 tempfile = "3"
 
 [[bin]]

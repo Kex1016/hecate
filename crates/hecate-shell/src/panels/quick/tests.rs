@@ -66,3 +66,121 @@ fn night_schedule_follows_the_clock() {
     s.reset();
     assert_eq!(s.tick(721, true, true, "19:00", "06:30"), Some(false));
 }
+
+#[test]
+fn a_choice_by_hand_holds_until_the_next_change_is_past() {
+    use super::toggles::Schedule;
+    // "to" still counts as night, so the change comes the minute after it
+    let mut s = Schedule::default();
+    s.manual(1380);
+    assert_eq!(s.tick(390, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(391, false, true, "19:00", "06:30"), None);
+    assert_eq!(s.tick(1140, false, true, "19:00", "06:30"), Some(true));
+    // flipped in the very minute of a change, that change is already made
+    s.manual(391);
+    assert_eq!(s.tick(500, true, true, "19:00", "06:30"), None);
+    s.manual(1140);
+    assert_eq!(s.tick(1200, false, true, "19:00", "06:30"), None);
+}
+
+#[test]
+fn the_night_light_goes_by_the_hours_the_sunset_service_says() {
+    use crate::services::sunset;
+    let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+    let now = Now::local();
+    let at = |ahead: u32| {
+        let m = (now.hour * 60 + now.minute + ahead) % (24 * 60);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    // whatever the configured hours say about this moment, the service's decide
+    for (from, to, on) in [(at(24 * 60 - 60), at(60), true), (at(60), at(120), false)] {
+        let mut quick = Quick::default();
+        let times = sunset::State {
+            from,
+            to,
+            by_sun: true,
+            turn: 0,
+        };
+        let _ = quick.update(Message::NightTimes(std::sync::Arc::new(times)), &ctx);
+        let _ = quick.update(Message::NightCheck(!on), &ctx);
+        assert_eq!(quick.night, on);
+    }
+}
+
+/// A reminder's "open" asks for a day and then for the calendar tab, whether or not the panel
+/// is up already.
+#[test]
+fn a_day_asked_for_is_shown_when_the_panel_is_open_already() {
+    use crate::core::panel::{Ctx, Panel};
+
+    let mut panel = Quick {
+        open: true,
+        ..Quick::default()
+    };
+    let ctx = Ctx::new(Default::default());
+    crate::services::schedule::face::ask_for_day(crate::panels::widgets::time::Local::make(
+        2027, 2, 14, 12, 0,
+    ));
+    let call = crate::ipc::Call::new("quickPanel", "tab", &["calendar"])
+        .check()
+        .unwrap();
+    let _ = panel.ipc(&call, &ctx);
+    assert_eq!(panel.asked_day, Some((2027, 2, 14)));
+    assert_eq!(panel.cal, (2027, 2));
+}
+
+#[test]
+fn closing_the_panel_gives_the_ringing_window_its_corner_back() {
+    use crate::core::panel::{Ctx, Panel};
+    use crate::services::schedule::face;
+
+    let mut panel = Quick {
+        open: true,
+        ..Quick::default()
+    };
+    face::quick_panel(true);
+    let call = crate::ipc::Call::new("sidebarRight", "close", &[])
+        .check()
+        .unwrap();
+    let _ = panel.ipc(&call, &Ctx::new(Default::default()));
+    assert!(!face::face().panel);
+}
+
+/// With larger text the panel scrolls at a fixed height: a ringing alarm on top must not take it
+/// from the rest.
+#[test]
+fn a_ringing_alarm_has_room_of_its_own_in_a_panel_that_scrolls() {
+    use crate::services::schedule::{Config, engine::Ring, ringing_window};
+    use haiiro_iced::iced::advanced::{layout::Limits, renderer::Headless, widget::Tree};
+    use haiiro_iced::iced::{self, Size};
+
+    let new = <iced::Renderer as Headless>::new(Default::default(), 16.into(), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let ring = Ring {
+        id: 1,
+        label: "take the bread out".into(),
+        hour: 7,
+        minute: 0,
+        sound: String::new(),
+        at: 0,
+    };
+    let mut window = ringing_window(&ring, 2, 5000, &Config::default(), (), ());
+    let mut tree = Tree::new(&window);
+    let limits = Limits::new(Size::ZERO, Size::new(view::WIDTH - 40., f32::INFINITY));
+    let node = window.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let height = node.size().height;
+    assert!(height + 14. <= view::RINGING, "{height}");
+}
+
+/// A resident note stays after its action, so "dismiss" takes it away itself.
+#[test]
+fn a_notes_own_dismiss_tells_the_app_and_takes_the_note_away() {
+    use notifications::Command;
+    assert!(matches!(
+        dismissal(7, "dismiss".into()),
+        [
+            Command::Invoke { id: 7, ref action, activation_token: None },
+            Command::Discard(ref ids),
+        ] if action == "dismiss" && ids == &[7]
+    ));
+}

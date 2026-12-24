@@ -9,6 +9,7 @@ use haiiro_iced::Ink;
 
 use super::network::LeyPage;
 use super::slot::SlotId;
+use crate::panels::windows;
 use serde_json::{Value, json};
 
 /// Where a row's value lives.
@@ -194,6 +195,8 @@ pub enum Kind {
     },
     /// The monitor desktop widgets stay on.
     WidgetsMonitor,
+    /// The apps pinned to the window list, by their icons.
+    Pinned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -412,6 +415,9 @@ const GENERAL: [&[Item]; 2] = [
     &[
         section("night light"),
         toggle("automatic", "light.night.automatic").desc("Warm the screens between the two times below."),
+        toggle("sunset to sunrise", "sunset.follow")
+            .desc("By the sun where the weather city is. With the weather off, the times below stand in.")
+            .when(&[When::On("light.night.automatic")]),
         text("from", "light.night.from", "", 6).when(&[When::On("light.night.automatic")]),
         text("to", "light.night.to", "", 6).when(&[When::On("light.night.automatic")]),
         number(
@@ -425,8 +431,16 @@ const GENERAL: [&[Item]; 2] = [
         number("low", "battery.low", Num::new(5.0, 50.0).unit("%")).desc("A warning at this charge."),
         number("critical", "battery.critical", Num::new(1.0, 25.0).unit("%")),
         toggle("suspend when critical", "battery.automaticSuspend"),
+        section("notices"),
+        toggle("disk nearly full", "health.disk"),
+        toggle("failing drive", "health.drives"),
+        toggle("crashed programs", "health.crashes"),
+        toggle("network sign-in", "health.portal")
+            .desc("A click on the notice opens the sign-in page in your browser."),
     ],
 ];
+
+const WINDOW_LIST: &[When] = &[When::On("windowList.enable")];
 
 const BAR: [&[Item]; 2] = [
     &[
@@ -438,6 +452,23 @@ const BAR: [&[Item]; 2] = [
             Num::new(0.0, 1000.0).step(50.0).unit("ms"),
         )
         .desc("Holding Super names each workspace by its top app after this long."),
+        section("window list"),
+        toggle("window list", "windowList.enable")
+            .desc("In the bar, in place of the focused window's title."),
+        choice_l(
+            "windows from",
+            "windowList.from",
+            &[windows::EVERY_WORKSPACE, windows::THIS_WORKSPACE],
+            &["every workspace", "this workspace"],
+        )
+        .desc("This workspace: the list changes as you switch.")
+        .when(WINDOW_LIST),
+        toggle("title of the app in use", "windowList.title")
+            .desc("Off: icons only.")
+            .when(WINDOW_LIST),
+        row("pinned", Src::Config("windowList.pinned"), Kind::Pinned)
+            .desc("Pin and unpin from an app's menu. Shift + ← → moves the one you are on, Delete unpins it.")
+            .when(WINDOW_LIST),
     ],
     &[
         section("warnings"),
@@ -447,7 +478,7 @@ const BAR: [&[Item]; 2] = [
         number("swap", "bar.resources.swapWarningThreshold", PCT),
         section("tray"),
         toggle("monochrome icons", "tray.monochromeIcons")
-            .desc("Dithered into the bar's two inks. Off: icons keep their own colours."),
+            .desc("The bar's own inks. Off: icons keep their own colours, in the window list too."),
         toggle("hide passive items", "tray.filterPassive")
             .desc("Apps that only sit there idle stay out of the tray."),
     ],
@@ -673,8 +704,13 @@ const SERVICES: [&[Item]; 2] = [
 const WINDOWS: [&[Item]; 2] = [
     &[
         section("windows"),
-        hnumber("gaps", "general.gaps", Fb::Int(0), Num::new(0.0, 64.0).unit("px"))
-            .desc("Between windows when snapping and maximising."),
+        hnumber(
+            "gap between snapped windows",
+            "general.gaps",
+            Fb::Int(0),
+            Num::new(0.0, 64.0).unit("px"),
+        )
+        .desc("Also the gap to the screen's edges and the bar."),
         hchoice_l(
             "new windows open",
             "placement.policy",
@@ -693,6 +729,11 @@ const WINDOWS: [&[Item]; 2] = [
     ],
     &[
         section("snapping"),
+        htoggle("snap layouts", "snapping.layouts", true).desc("The picker at the top edge and on Mod+S."),
+        htoggle("edges snap", "snapping.edges", true)
+            .desc("Left and right edge: that half. Corners: that quarter."),
+        htoggle("neighbours resize together", "snapping.resize_together", true)
+            .desc("Off: each snapped window resizes alone."),
         htoggle("drag to the top to maximise", "snapping.top_maximize", true),
         hnumber(
             "snap distance",
@@ -787,7 +828,13 @@ const LOGIN: [&[Item]; 2] = [
         toggle("monitor layout", "greeter.displays").when(&[When::On("greeter.share")]),
         toggle("keyboard and mouse", "greeter.input").when(&[When::On("greeter.share")]),
     ],
-    &[],
+    &[
+        section("before login"),
+        toggle("list the users", "greeter.listUsers")
+            .desc("Off, everybody types their name. The system can turn the list off too.")
+            .when(&[When::On("greeter.share")]),
+        number("turn the screens off after", "greeter.screenOff", MINUTES).when(&[When::On("greeter.share")]),
+    ],
 ];
 
 /// Settings › about's CakeOS section (branch, revision, updates): hidden off CakeOS.

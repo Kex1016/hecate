@@ -65,6 +65,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             let mut config = crate::config::Config::default();
             config.binds = crate::config::defaults::base_binds().clone();
             config.mouse_binds = crate::config::defaults::base_mouse_binds().clone();
+            config.gesture_binds = crate::config::defaults::base_gesture_binds().clone();
             print!("{}", toml::to_string_pretty(&config)?);
             Ok(())
         }
@@ -193,6 +194,12 @@ fn run_compositor(
     if let Err(err) = crate::ipc::IpcServer::start(&mut state) {
         tracing::warn!("IPC disabled: {err}");
     }
+    // A nested hecate is a try-out beside the session, whose memory this is.
+    if !matches!(kind, BackendKind::Winit)
+        && let Some(path) = crate::wm::placement::memory::default_path()
+    {
+        state.hecate.window_memory.open(&path);
+    }
     let socket = state.hecate.socket_name.clone().unwrap_or_default();
     tracing::info!("listening on WAYLAND_DISPLAY={socket}");
     // SAFETY: set before spawning any threads that read the environment.
@@ -227,6 +234,7 @@ fn run_compositor(
     }
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush_clients())?;
+    state.save_windows();
     state.hecate.save_blobs();
     let snapshots = state
         .backend

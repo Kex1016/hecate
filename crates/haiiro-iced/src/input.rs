@@ -32,6 +32,8 @@ use zeroize::Zeroizing;
 use crate::draw::{self, Renderer};
 use crate::edit::{self, Edit, Filter};
 use crate::fonts;
+use crate::pointer::{self, Act, By};
+use crate::press::Message;
 use crate::text::{Seg, caption, cells, draw_segs};
 use crate::tokens::{CH, DISABLED, Ink, Role, alpha};
 
@@ -72,6 +74,8 @@ pub struct TextInput<'a, M> {
     read_only: bool,
     bad: bool,
     forced_focus: bool,
+    /// The arrows are not all its own ([`Self::share_arrows`]).
+    shared: Option<bool>,
     look: Look,
     role: Role,
     width: Length,
@@ -80,7 +84,7 @@ pub struct TextInput<'a, M> {
 /// A many-line field: the same machinery as [`TextInput`], drawn as the design system's TextArea.
 pub type TextArea<'a, M> = TextInput<'a, M>;
 
-impl<'a, M: Clone + 'a> TextInput<'a, M> {
+impl<'a, M: Message + 'a> TextInput<'a, M> {
     /// A bare one-line field showing `value`.
     pub fn new(value: &str) -> Self {
         Self {
@@ -97,6 +101,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
             read_only: false,
             bad: false,
             forced_focus: false,
+            shared: None,
             look: Look::Bare,
             role: Role::Body,
             width: Length::Fill,
@@ -221,6 +226,13 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
     /// Something is wrong with the value: it turns love (and a box's border).
     pub fn bad(mut self, bad: bool) -> Self {
         self.bad = bad;
+        self
+    }
+
+    /// Leaves arrows to what the field searches: `→` once there is nothing right of the caret, and
+    /// with `back` `←` as well.
+    pub fn share_arrows(mut self, back: bool) -> Self {
+        self.shared = Some(back);
         self
     }
 
@@ -372,7 +384,7 @@ pub struct State {
     edit: Edit,
     scroll_x: f32,
     scroll_rows: usize,
-    dragging: bool,
+    dragging: Option<By>,
     preedit: Option<(Zeroizing<String>, Option<Range<usize>>)>,
     last_value_len: usize,
 }
@@ -424,7 +436,7 @@ impl widget::operation::TextInput for State {
     }
 }
 
-impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
+impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -480,6 +492,11 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         let state = tree.state.downcast_mut::<State>();
         state.last_value_len = self.value.len();
         state.edit.clamp(&self.value);
+        let act = pointer::act(event);
+        if let Some(Act::Down(by)) = act {
+            // it may never have come up
+            state.dragging.take_if(|b| *b == by);
+        }
         if self.disabled {
             state.focused = false;
             return;
@@ -489,14 +506,14 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
         let mut value = self.value.clone();
         let mut changed = false;
         let mut moved = false;
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        match act {
+            Some(Act::Down(by)) => {
                 if let Some(at) = cursor.position_over(bounds) {
                     let was = state.focused;
                     state.focused = true;
                     let offset = self.offset_for(state, text, at);
                     state.edit = Edit::at(offset);
-                    state.dragging = true;
+                    state.dragging = Some(by);
                     if !was {
                         state.preedit = None;
                     }
@@ -508,16 +525,23 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let offset = self.offset_for(state, text, *position);
+            Some(Act::Moved(by, position)) if state.dragging == Some(by) => {
+                let offset = self.offset_for(state, text, position);
                 if offset != state.edit.cursor {
                     state.edit.move_to(offset, true);
                     moved = true;
                 }
+                if by != By::Mouse {
+                    // the finger selects; the list around the field stays
+                    shell.capture_event();
+                }
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.dragging = false;
+            Some(Act::Up(by) | Act::Lost(by)) if state.dragging == Some(by) => {
+                state.dragging = None;
             }
+            _ => {}
+        }
+        match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.multiline() => {
                 if cursor.is_over(bounds) {
                     let dy = match delta {
@@ -547,8 +571,17 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 let word = modifiers.control() || modifiers.alt();
                 let cols = self.cols(text);
                 let e = &mut state.edit;
+                let at_end = e.cursor == value.len() && !e.has_selection();
                 let mut handled = true;
                 match key.as_ref() {
+                    Key::Named(Named::ArrowRight)
+                        if self.shared.is_some() && at_end && modifiers.is_empty() =>
+                    {
+                        handled = false;
+                    }
+                    Key::Named(Named::ArrowLeft) if self.shared == Some(true) && modifiers.is_empty() => {
+                        handled = false;
+                    }
                     Key::Named(Named::ArrowLeft) => {
                         let to = if e.has_selection() && !select {
                             e.selection().start
@@ -724,7 +757,10 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                         + self.x_cells(&rows[r], state.edit.cursor) as f32 * self.cell_width();
                     let y = text.y + (r as f32 - state.scroll_rows as f32) * self.line();
                     shell.request_input_method(&InputMethod::<&str>::Enabled {
-                        cursor: Rectangle::new(Point::new(x, y), Size::new(self.ch(), self.line())),
+                        cursor: crate::access::in_window(Rectangle::new(
+                            Point::new(x, y),
+                            Size::new(self.ch(), self.line()),
+                        )),
                         purpose: if self.secret {
                             input_method::Purpose::Secure
                         } else {
@@ -994,7 +1030,7 @@ fn caret(renderer: &mut Renderer, role: Role, at: Point, width: f32, under: Opti
     }
 }
 
-impl<'a, M: Clone + 'a> From<TextInput<'a, M>> for Element<'a, M> {
+impl<'a, M: Message + 'a> From<TextInput<'a, M>> for Element<'a, M> {
     fn from(t: TextInput<'a, M>) -> Self {
         Element::new(t)
     }
@@ -1006,7 +1042,7 @@ impl<'a, M: Clone + 'a> From<TextInput<'a, M>> for Element<'a, M> {
 /// field_with_note(TextInput::new(&self.port).prompt("attic", "port").on_input(Message::Port),
 ///                 Some("1-65535"), self.port_error.as_deref())
 /// ```
-pub fn field_with_note<'a, M: Clone + 'a>(
+pub fn field_with_note<'a, M: Message + 'a>(
     field: TextInput<'a, M>,
     hint: Option<&str>,
     error: Option<&str>,
@@ -1042,7 +1078,7 @@ pub fn field_with_note<'a, M: Clone + 'a>(
 
 /// A TextArea with its meta line under it: `N lines` on the left and, with a limit, `n / max`
 /// on the right in 12px subtle (love once the limit is reached).
-pub fn area_with_meta<'a, M: Clone + 'a>(
+pub fn area_with_meta<'a, M: Message + 'a>(
     field: TextInput<'a, M>,
     value: &str,
     max: Option<usize>,
@@ -1086,6 +1122,32 @@ mod tests {
 
     fn cursor(ui: &Ui<'_, Msg>) -> usize {
         ui.tree.state.downcast_ref::<State>().edit.cursor
+    }
+
+    /// `→` in the middle of a word is the caret's, and at its end the list's below.
+    #[test]
+    fn arrows_are_shared_with_a_list() {
+        let field = |back| TextInput::new("fire").on_input(Msg::Input).share_arrows(back);
+        let mut ui = focused(field(false));
+        let takes = |ui: &mut Ui<'_, Msg>, key| {
+            ui.send(&[named(key)]);
+            ui.captured
+        };
+        assert!(!takes(&mut ui, Named::ArrowRight), "the caret is at the end");
+        assert!(takes(&mut ui, Named::ArrowLeft));
+        assert_eq!(cursor(&ui), 3);
+        assert!(takes(&mut ui, Named::ArrowRight));
+        assert_eq!(cursor(&ui), 4);
+        assert!(!takes(&mut ui, Named::ArrowRight));
+        ui.view(field(true).id("field"));
+        assert!(
+            !takes(&mut ui, Named::ArrowLeft),
+            "back out of what the list opened"
+        );
+        assert_eq!(cursor(&ui), 4);
+        // on its own a field keeps them
+        let mut ui = focused(TextInput::new("fire").on_input(Msg::Input));
+        assert!(takes(&mut ui, Named::ArrowRight));
     }
 
     fn ime(event: input_method::Event) -> Event {
@@ -1143,6 +1205,25 @@ mod tests {
         assert_eq!(
             ui.ime,
             Some(Rectangle::new(Point::new(9. + 5. * CH, 5.), Size::new(CH, 18.)))
+        );
+    }
+
+    /// With larger text the runtime draws at that factor, but hands the caret on in its own
+    /// units: the field gives it in the window's.
+    #[test]
+    fn the_input_method_gets_the_cell_where_larger_text_draws_it() {
+        crate::access::set(crate::access::Access {
+            text: crate::access::TextSize::Larger,
+            strong: false,
+        });
+        let mut ui = focused(TextInput::new("ab").on_input(Msg::Input).boxed());
+        ui.send(&[named(Named::End), redraw()]);
+        assert_eq!(
+            ui.ime,
+            Some(Rectangle::new(
+                Point::new((9. + 2. * CH) * 2., 10.),
+                Size::new(2. * CH, 36.)
+            ))
         );
     }
 

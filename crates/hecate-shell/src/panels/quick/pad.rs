@@ -152,7 +152,7 @@ fn main<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
     });
     let mic_muted = q.audio.source().is_some_and(|s| s.mute);
     let sink = q.audio.sink();
-    column![
+    let toggles = column![
         toggle(q, WIFI, Icon::Wifi, "wifi", net_name, on_off(wifi_on), Chip::Wifi),
         toggle(
             q,
@@ -208,8 +208,18 @@ fn main<'a>(q: &'a Quick, ctx: &Ctx) -> Element<'a, Message> {
             Knob::Brightness,
         ),
     ]
-    .spacing(8.)
-    .into()
+    .spacing(8.);
+    toggles.into()
+}
+
+/// A ringing alarm on top: its window takes only the pointer, so the pad answers it here.
+fn under_ringing<'a>(q: &'a Quick, ctx: &'a Ctx, body: Element<'a, Message>) -> Element<'a, Message> {
+    let window = q.alarms.ringing(&ctx.config, q.now_ms);
+    iced::widget::Column::new()
+        .push(window.map(|w| w.map(Message::Alarm)))
+        .push(body)
+        .spacing(8.)
+        .into()
 }
 
 fn wifi_list<'a>(q: &'a Quick) -> Element<'a, Message> {
@@ -325,8 +335,11 @@ fn bluetooth_list<'a>(q: &'a Quick) -> Element<'a, Message> {
 /// The quick panel in pad layout, on the right under the pad bar.
 pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
     let (label, body): (&str, Element<'a, Message>) = match q.list {
-        Some(ListKind::Wifi) => ("hecate: ~/quick/wifi", wifi_list(q)),
-        Some(ListKind::Bluetooth) => ("hecate: ~/quick/bluetooth", bluetooth_list(q)),
+        Some(ListKind::Wifi) => ("hecate: ~/quick/wifi", under_ringing(q, ctx, wifi_list(q))),
+        Some(ListKind::Bluetooth) => (
+            "hecate: ~/quick/bluetooth",
+            under_ringing(q, ctx, bluetooth_list(q)),
+        ),
         // the other lists have no pad layout; B goes back from them
         Some(kind) => (
             "hecate: ~/quick",
@@ -334,14 +347,20 @@ pub fn view<'a>(q: &'a Quick, ctx: &'a Ctx) -> Element<'a, Message> {
                 .ink(Ink::Muted)
                 .into(),
         ),
-        None => ("hecate: ~/quick", main(q, ctx)),
+        None => ("hecate: ~/quick", under_ringing(q, ctx, main(q, ctx))),
     };
     let keys: &[(&str, &str)] = if typing(q) {
         &[pp::TYPE_HINT, ("enter", "connect")]
     } else {
         &[]
     };
-    let panel = pp::frame(label, WIDTH, body, keys, &actions(q), pp::kind(ctx));
+    let mut panel = pp::frame(label, WIDTH, body, keys, &actions(q), pp::kind(ctx));
+    if haiiro_iced::access::scale() > 1. {
+        panel = haiiro_iced::scroll(panel)
+            .height(Length::Shrink)
+            .width(WIDTH)
+            .into();
+    }
     let shown = Pixelate::new(panel, q.open)
         .reduced_motion(common::reduced_motion(ctx))
         .on_closed(Message::Closed);

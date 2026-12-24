@@ -20,10 +20,10 @@ use std::hash::Hash;
 use haiiro_iced::iced;
 use haiiro_iced::tokens::BAR_HEIGHT;
 use haiiro_iced::{
-    Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, dith, hint, hr, rich, seg, segmented,
+    Dith, Frame, Ink, InkButton, Pixelate, SettingRow, badge, card, dith, hr, rich, seg, segmented,
 };
 use iced::keyboard::{self, Key, key::Named, key::Physical};
-use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, scrollable, stack};
+use iced::widget::{Column, Row, Space, column, container, image, row, stack};
 use iced::{Border, Color, Element, Length, Subscription, Task, event};
 use serde_json::{Value, json};
 
@@ -120,6 +120,10 @@ pub enum Message {
     /// A key went down, but a focused button already acted on it.
     Taken(Physical, bool),
     KeyUp(Physical),
+    /// The end of the dialog's words came on screen, or left it.
+    Seen(bool),
+    /// The dialog is on screen.
+    Drawn,
     Tab(Category),
     Select(String),
     Share(String),
@@ -149,6 +153,12 @@ pub struct Share {
     previews: HashMap<String, image::Handle>,
     /// Bumped each time the picker opens, so its previews start fresh.
     generation: u64,
+    /// The end of the picker's words and switches is on screen; until it is, nothing shares.
+    pub seen: bool,
+    /// A share that was held back for that: the dialog scrolls on.
+    held_back: bool,
+    /// [`pictures`] for the screen the picker is on.
+    picture: (f32, f32, f32),
     /// What was offered when the picker opened.
     pub screens: Vec<Choice>,
     pub windows: Vec<Choice>,
@@ -220,6 +230,21 @@ pub fn window_choices(ctx: &Ctx) -> Vec<Choice> {
 }
 
 impl Share {
+    /// Counts the questions; "asks again" and the picker after it are two.
+    fn question(&self) -> u64 {
+        2 * self.generation + u64::from(self.again)
+    }
+
+    /// Each question has its own buttons: one held down on the question before doesn't answer this one.
+    fn dialog(&self) -> Element<'_, Message> {
+        let window = if self.again {
+            again_window(self)
+        } else {
+            window(self)
+        };
+        haiiro_iced::by_id([(self.question(), window)]).into()
+    }
+
     pub fn open(&self) -> bool {
         self.ask.is_some()
     }
@@ -250,6 +275,7 @@ impl Share {
     /// Open on a question.
     pub fn begin(&mut self, ask: Ask, ctx: &Ctx) {
         self.arm.start();
+        self.picture = pictures(crate::panels::session::screen(ctx).1);
         self.screens = if ask.monitors {
             screen_choices(ctx)
         } else {
@@ -261,6 +287,7 @@ impl Share {
             Vec::new()
         };
         self.preselect(&ask);
+        self.seen = false;
         self.pointer_shown = ask.pointer_asked();
         self.remember = false;
         self.again = !ask.again.is_empty();
@@ -307,6 +334,7 @@ impl Share {
     /// From "asks again" to the picker. The key that did it doesn't share as well.
     fn pick_again(&mut self) {
         self.again = false;
+        self.seen = false;
         self.arm.start();
     }
 
@@ -321,6 +349,10 @@ impl Share {
 
     fn share(&mut self, only: Option<&str>) {
         if !self.arm.ready() {
+            return;
+        }
+        if !self.seen {
+            self.held_back = true;
             return;
         }
         let sources: Vec<Value> = match only {
@@ -436,6 +468,44 @@ impl Share {
     }
 }
 
+/// The dialog's scrolling body, and the pictures' own list inside it.
+const MIDDLE: &str = "share-middle";
+const LIST: &str = "share-list";
+
+/// How tall the pictures' list gets on a screen `screen` units high, and a screen's and a
+/// window's picture in it.
+fn pictures(screen: f32) -> (f32, f32, f32) {
+    let list = (screen - 460.).max(120.);
+    let fits = (list - 40.).max(60.);
+    (list, fits.min(240.), fits.min(120.))
+}
+
+impl Share {
+    /// Scrolls the pictures so the selected one's row is in view. The rows are as tall as on
+    /// the screen the sizes come from; on a low one the offset errs towards the row above.
+    fn follow(&self) -> Task<Message> {
+        let columns = self.columns() as usize;
+        let Some(at) = self.current().iter().position(|c| c.key == self.selected) else {
+            return Task::none();
+        };
+        let (row, above) = match self.category {
+            Category::Screens => (self.picture.1, 0.),
+            // the screens' rows and the "windows" heading come first
+            Category::Windows => (
+                self.picture.2,
+                self.screens.len().div_ceil(2) as f32 * (self.picture.1 + 40.) + 30.,
+            ),
+        };
+        iced::widget::operation::scroll_to(
+            iced::widget::Id::new(LIST),
+            iced::widget::operation::AbsoluteOffset {
+                x: 0.,
+                y: above + (at / columns) as f32 * (row + 40.),
+            },
+        )
+    }
+}
+
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -544,17 +614,15 @@ impl Panel for Share {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        let window = if self.again {
-            again_window(self)
-        } else {
-            window(self)
-        };
         stack([
             common::veil(true, self.open().then_some(Message::Cancel)),
             container(
-                Pixelate::new(window, self.open())
-                    .reduced_motion(common::reduced_motion(ctx))
-                    .on_closed(Message::Closed),
+                Pixelate::new(
+                    common::drawn(self.dialog(), self.question(), Message::Drawn),
+                    self.open(),
+                )
+                .reduced_motion(common::reduced_motion(ctx))
+                .on_closed(Message::Closed),
             )
             .center(Length::Fill)
             .into(),
@@ -566,7 +634,10 @@ impl Panel for Share {
         if !self.open() && !matches!(message, Message::Closed) {
             return Task::none();
         }
+        let was = self.selected.clone();
         match message {
+            Message::Seen(seen) => self.seen = seen,
+            Message::Drawn => self.arm.drawn(),
             // The share button, when several are chosen.
             Message::Key(Key::Named(Named::Enter)) if !self.arm.may_click() => {}
             Message::Key(key) => self.key(key),
@@ -604,6 +675,12 @@ impl Panel for Share {
                     self.previews.clear();
                 }
             }
+        }
+        if std::mem::take(&mut self.held_back) {
+            return common::more(MIDDLE);
+        }
+        if self.selected != was {
+            return self.follow();
         }
         Task::none()
     }
@@ -727,10 +804,9 @@ fn source<'a>(s: &'a Share, c: &'a Choice, preview_height: f32) -> Element<'a, M
             },
             ..container::Style::default()
         });
-    mouse_area(body)
+    card(&c.key, body)
         .on_press(Message::Select(c.key.clone()))
-        .on_double_click(Message::Share(c.key.clone()))
-        .interaction(iced::mouse::Interaction::Pointer)
+        .on_double(Message::Share(c.key.clone()))
         .into()
 }
 
@@ -774,6 +850,7 @@ fn wants(ask: &Ask) -> (&'static str, &'static str) {
 }
 
 fn window(s: &Share) -> Element<'_, Message> {
+    let (list, screen_picture, window_picture) = s.picture;
     let Some(ask) = &s.ask else {
         return Space::new().into();
     };
@@ -807,7 +884,7 @@ fn window(s: &Share) -> Element<'_, Message> {
 
     let mut sections = Column::new().spacing(12.).width(Length::Fill);
     if !s.screens.is_empty() {
-        sections = sections.push(grid(s, &s.screens, 2, 240.));
+        sections = sections.push(grid(s, &s.screens, 2, screen_picture));
     }
     if ask.windows {
         if !s.screens.is_empty() {
@@ -816,10 +893,13 @@ fn window(s: &Share) -> Element<'_, Message> {
         if s.windows.is_empty() {
             sections = sections.push(haiiro_iced::body("No windows to share.").ink(Ink::Muted));
         } else {
-            sections = sections.push(grid(s, &s.windows, 4, 120.));
+            sections = sections.push(grid(s, &s.windows, 4, window_picture));
         }
     }
-    body = body.push(scrollable(sections).height(Length::Shrink).width(Length::Fill));
+    let sections = haiiro_iced::scroll(sections)
+        .id(iced::widget::Id::new(LIST))
+        .height(Length::Shrink);
+    body = body.push(container(sections).max_height(list).width(Length::Fill));
 
     if ask.pointer_asked() {
         body = body.push(hr());
@@ -878,28 +958,38 @@ fn window(s: &Share) -> Element<'_, Message> {
         Some(_) => share.on_press(Message::Key(Key::Named(Named::Enter))),
         None => share.disabled(true),
     });
-    body = body.push(buttons);
+    let mut hints = Vec::new();
+    let mut key = |k: &str, does: &str| hints.push((k.to_owned(), does.to_owned()));
+    if !s.screens.is_empty() && !s.windows.is_empty() {
+        key("tab", "screens / windows");
+    }
+    key("h j k l", "move");
+    if ask.multiple {
+        key("space", "choose");
+    }
+    if ask.pointer_asked() {
+        key("p", "pointer");
+    }
+    if ask.persist > 0 {
+        key("r", "remember");
+    }
+    key("enter", "share");
 
-    let mut frame = Frame::new()
+    Frame::new()
         .gold()
         .label(format!("share: {app} wants your screen"))
         .width(1080.)
-        .gap(12.)
-        .push(body);
-    if !s.screens.is_empty() && !s.windows.is_empty() {
-        frame = frame.foot(hint("tab", "screens / windows"));
-    }
-    frame = frame.foot(hint("h j k l", "move"));
-    if ask.multiple {
-        frame = frame.foot(hint("space", "choose"));
-    }
-    if ask.pointer_asked() {
-        frame = frame.foot(hint("p", "pointer"));
-    }
-    if ask.persist > 0 {
-        frame = frame.foot(hint("r", "remember"));
-    }
-    frame.foot(hint("enter", "share")).into()
+        .padding(0.)
+        .push(common::asking(
+            body,
+            buttons,
+            hints,
+            MIDDLE,
+            2 * s.generation,
+            s.seen,
+            Message::Seen,
+        ))
+        .into()
 }
 
 /// Who asks, whatever it calls itself.
@@ -928,15 +1018,11 @@ fn again_window(s: &Share) -> Element<'_, Message> {
     } else {
         format!(" before. That {what} is gone.")
     };
-    let mut frame = Frame::new()
-        .gold()
-        .label(format!("share: {app} asks again"))
-        .width(640.)
-        .gap(12.);
+    let mut body = Column::new().spacing(12.).width(Length::Fill);
     if !ask.app_id.is_empty() {
-        frame = frame.push(app_id(ask));
+        body = body.push(app_id(ask));
     }
-    frame
+    let body = body
         .push(rich([
             seg(app, Ink::Iris),
             seg(" shared ", Ink::Text),
@@ -950,16 +1036,28 @@ fn again_window(s: &Share) -> Element<'_, Message> {
             )
             .ink(Ink::Muted)
             .wrap(),
-        )
-        .push(
-            row![
-                InkButton::new("pick again enter")
-                    .gold()
-                    .on_press(Message::PickAgain),
-                InkButton::new("cancel esc").muted().on_press(Message::Cancel),
-            ]
-            .spacing(8.),
-        )
+        );
+    let answers = row![
+        InkButton::new("pick again enter")
+            .gold()
+            .on_press(Message::PickAgain),
+        InkButton::new("cancel esc").muted().on_press(Message::Cancel),
+    ]
+    .spacing(8.);
+    Frame::new()
+        .gold()
+        .label(format!("share: {app} asks again"))
+        .width(640.)
+        .padding(0.)
+        .push(common::asking(
+            body,
+            answers,
+            Vec::new(),
+            MIDDLE,
+            2 * s.generation + 1,
+            true,
+            |_| Message::Seen(false),
+        ))
         .into()
 }
 

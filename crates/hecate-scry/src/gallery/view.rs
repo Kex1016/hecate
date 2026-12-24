@@ -8,10 +8,10 @@ use std::path::PathBuf;
 /// Lengths of the videos and tracks played this session (a video's poster has none).
 pub type Lengths = HashMap<PathBuf, f64>;
 
+use crate::gallery::Kind;
 use haiiro_iced::iced::widget::{Column, Row, container, image, mouse_area, responsive, space, stack};
 use haiiro_iced::iced::{Alignment, Background, Border, ContentFit, Element, Length, Padding, mouse};
-use haiiro_iced::{Dith, Ink, Role, dith, rich, seg, text};
-use hecate_preview::gallery::Kind;
+use haiiro_iced::{Dith, Ink, Role, dith, rich, seg, swipes, text};
 
 use super::{Gallery, Item, Thumbs};
 use crate::app::Message;
@@ -24,6 +24,9 @@ pub const NAME_H: f32 = 24.;
 /// The strip's tiles.
 pub const STRIP_W: f32 = 112.;
 pub const STRIP_H: f32 = 64.;
+/// A font's tile: every one reads "Ag", so its name goes under it.
+pub const FONT_STRIP_W: f32 = 150.;
+const FONT_NAME_H: f32 = 16.;
 /// The strip's height, words included.
 pub const STRIP: f32 = STRIP_H + 16.;
 
@@ -40,6 +43,7 @@ pub fn glyph(k: Kind) -> &'static str {
         Kind::Image => "▣",
         Kind::Video => "▷",
         Kind::Audio => "♪",
+        Kind::Font => "A",
     }
 }
 
@@ -75,6 +79,7 @@ fn card<'a>(it: &Item, pending: bool, w: f32, h: f32) -> Element<'a, Message> {
         Kind::Image => "picture",
         Kind::Video => "video",
         Kind::Audio => "audio",
+        Kind::Font => "font",
     };
     let label: Element<'a, Message> = if pending {
         space::horizontal().into()
@@ -193,10 +198,9 @@ fn tile<'a>(
                 .align_left(Length::Fill),
         );
     }
-    mouse_area(layers)
+    haiiro_iced::card(&it.path, layers)
         .on_press(Message::Pick(i))
-        .on_double_click(Message::GridOpen(i))
-        .interaction(mouse::Interaction::Pointer)
+        .on_double(Message::GridOpen(i))
         .into()
 }
 
@@ -241,7 +245,8 @@ pub fn grid<'a>(
             col = col.push(row);
         }
         let th = picture_height(w) + NAME_H + GAP;
-        mouse_area(container(col).width(Length::Fill).height(Length::Fill).clip(true))
+        let shown = container(col).width(Length::Fill).height(Length::Fill).clip(true);
+        mouse_area(swipes(shown, th, |rows| Message::GridWheel(rows as f32)))
             .on_scroll(move |d| {
                 Message::GridWheel(match d {
                     mouse::ScrollDelta::Lines { y, .. } => -y,
@@ -254,8 +259,8 @@ pub fn grid<'a>(
 }
 
 /// The files that fit in a strip `width` wide, centred on the cursor: `(first, count)`.
-pub fn strip_window(len: usize, cursor: usize, width: f32, words: f32) -> (usize, usize) {
-    let n = (((width - words - 2. * PAD + 8.) / (STRIP_W + 8.)).floor().max(1.) as usize).min(len);
+pub fn strip_window(len: usize, cursor: usize, width: f32, words: f32, tile: f32) -> (usize, usize) {
+    let n = (((width - words - 2. * PAD + 8.) / (tile + 8.)).floor().max(1.) as usize).min(len);
     let first = cursor.saturating_sub(n / 2).min(len.saturating_sub(n));
     (first, n)
 }
@@ -266,25 +271,42 @@ pub fn strip<'a>(g: &'a Gallery, thumbs: &'a Thumbs, sorted_like_satchel: bool) 
     // `responsive` fills what it is given: the container keeps it to the strip's height.
     container(responsive(move |size| {
         let words_w = 240.;
-        let (first, n) = strip_window(g.len(), g.cursor(), size.width, words_w);
+        let fonts = g.fonts_only();
+        let tile = if fonts { FONT_STRIP_W } else { STRIP_W };
+        let (first, n) = strip_window(g.len(), g.cursor(), size.width, words_w, tile);
         let mut row = Row::new().spacing(8).align_y(Alignment::Center);
         for i in first..first + n {
             let Some(it) = g.get(i) else { break };
             let on = i == g.cursor();
-            let pic = container(picture(it, thumbs, None, STRIP_W, STRIP_H, true))
-                .padding(2)
-                .style(move |_| container::Style {
-                    border: Border {
-                        color: if on {
-                            Ink::Rose.color()
-                        } else {
-                            haiiro_iced::iced::Color::TRANSPARENT
-                        },
-                        width: 2.,
-                        radius: 0.into(),
+            let art: Element<'a, Message> = if fonts {
+                Column::new()
+                    .push(picture(it, thumbs, None, tile, STRIP_H - FONT_NAME_H, false))
+                    .push(
+                        container(
+                            text(Role::Caption, it.name())
+                                .ink(if on { Ink::Text } else { Ink::InkMuted })
+                                .truncate(),
+                        )
+                        .center_x(tile)
+                        .height(FONT_NAME_H)
+                        .clip(true),
+                    )
+                    .into()
+            } else {
+                picture(it, thumbs, None, tile, STRIP_H, true)
+            };
+            let pic = container(art).padding(2).style(move |_| container::Style {
+                border: Border {
+                    color: if on {
+                        Ink::Rose.color()
+                    } else {
+                        haiiro_iced::iced::Color::TRANSPARENT
                     },
-                    ..container::Style::default()
-                });
+                    width: 2.,
+                    radius: 0.into(),
+                },
+                ..container::Style::default()
+            });
             let mut layers = stack![pic];
             if g.marks.contains(&it.path) {
                 layers = layers.push(
@@ -304,8 +326,13 @@ pub fn strip<'a>(g: &'a Gallery, thumbs: &'a Thumbs, sorted_like_satchel: bool) 
         } else {
             "in the order given"
         };
+        let count = if g.fonts_only() {
+            format!("{} font{} here", g.len(), if g.len() == 1 { "" } else { "s" })
+        } else {
+            format!("{n} of {} shown", g.len())
+        };
         let words = Column::new()
-            .push(text(Role::Caption, format!("{n} of {} shown", g.len())).ink(Ink::Subtle))
+            .push(text(Role::Caption, count).ink(Ink::Subtle))
             .push(text(Role::Caption, how).ink(Ink::InkMuted))
             .width(words_w)
             .align_x(Alignment::End);
@@ -341,9 +368,11 @@ mod tests {
 
     #[test]
     fn the_strip_centres_the_cursor() {
-        assert_eq!(strip_window(22, 10, 1280., 240.), (6, 8));
-        assert_eq!(strip_window(22, 0, 1280., 240.), (0, 8));
-        assert_eq!(strip_window(22, 21, 1280., 240.), (14, 8));
-        assert_eq!(strip_window(3, 1, 1280., 240.), (0, 3));
+        assert_eq!(strip_window(22, 10, 1280., 240., STRIP_W), (6, 8));
+        assert_eq!(strip_window(22, 0, 1280., 240., STRIP_W), (0, 8));
+        assert_eq!(strip_window(22, 21, 1280., 240., STRIP_W), (14, 8));
+        assert_eq!(strip_window(3, 1, 1280., 240., STRIP_W), (0, 3));
+        // Fonts have wider tiles, for their names.
+        assert_eq!(strip_window(22, 10, 1280., 240., FONT_STRIP_W), (7, 6));
     }
 }

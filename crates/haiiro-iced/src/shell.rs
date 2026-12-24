@@ -9,6 +9,7 @@ use crate::dither::{Dith, dith};
 use crate::draw;
 use crate::frame::Frame;
 use crate::pixel::{Glyph, paint_glyph};
+use crate::press::Message;
 use crate::press::{Ring, Status, press};
 use crate::slider::level;
 use crate::text::{Seg, display, rich, rich_role, seg, text};
@@ -86,7 +87,7 @@ pub enum Ws {
 }
 
 /// The workspaces: each number 1ch in from either side, no gaps; a click sends its index.
-pub fn workspaces<'a, M: Clone + 'a>(
+pub fn workspaces<'a, M: Message + 'a>(
     spaces: impl IntoIterator<Item = (String, Ws)>,
     on_press: impl Fn(usize) -> M + 'a,
 ) -> Element<'a, M> {
@@ -230,7 +231,7 @@ pub fn osd<'a, M: 'a>(what: Osd) -> Element<'a, M> {
 /// Transport: previous, play/pause (pine, wider), next, as one hairline strip of square cells.
 /// `small` is the 36x28 strip of the bar hover, dashboard tile and lock screen. A side with no
 /// message is disabled.
-pub fn transport<'a, M: Clone + 'a>(
+pub fn transport<'a, M: Message + 'a>(
     playing: bool,
     prev: Option<M>,
     toggle: Option<M>,
@@ -272,8 +273,8 @@ pub fn transport<'a, M: Clone + 'a>(
                     draw::rect(
                         r,
                         iced::Rectangle {
-                            x: b.x + b.width - 1.,
-                            width: 1.,
+                            x: b.x + b.width - crate::access::px(1.),
+                            width: crate::access::px(1.),
                             ..b
                         },
                         Ink::InkHairline,
@@ -582,7 +583,7 @@ pub fn stat_panel<'a, M: 'a>(per_row: usize, tiles: Vec<Element<'a, M>>) -> Elem
 /// A preview card (`.pcard`, window and workspace previews): 220px, the picture 130px high in a
 /// 2px highlight-high line, the title in 12px under it. The current one sits on overlay with
 /// the pine double line.
-pub fn preview_card<'a, M: Clone + 'a>(
+pub fn preview_card<'a, M: Message + 'a>(
     picture: impl Into<Element<'a, M>>,
     title: impl Into<String>,
     on: bool,

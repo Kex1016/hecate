@@ -1208,6 +1208,65 @@ fn blockers_are_counted() {
     assert_eq!(count("b", false), (false, false));
 }
 
+/// The lock's screen has the pad while the lock alone blocks it: never under a dialog, and never
+/// the end of a press it did not see begin.
+#[test]
+fn the_lock_gets_whole_presses_whatever_else_is_open() {
+    use super::{Button, Input, LockPad, PadEvent, the_lock_has_it};
+    // a dialog that is open is behind the lock, and can't be answered from there
+    for (blockers, has) in [
+        (&["lock"][..], true),
+        (&["lock", "polkit"], true),
+        (&["polkit", "lock"], true),
+        (&["polkit"], false),
+        (&[], false),
+    ] {
+        assert_eq!(the_lock_has_it(blockers), has, "{blockers:?}");
+    }
+    let ev = |input| PadEvent {
+        pad: PadId(1),
+        input,
+        at: std::time::Instant::now(),
+    };
+    let mut pad = LockPad::default();
+    let mut passes = |input, open| pad.pass(ev(input), open).is_some();
+    assert!(
+        !passes(Input::Released(Button::A), true),
+        "pressed before the lock"
+    );
+    assert!(passes(Input::Pressed(Button::A), true));
+    assert!(passes(Input::Axis(super::Axis::LeftX, 1.), true));
+    assert!(passes(Input::Released(Button::A), true));
+    assert!(passes(Input::Pressed(Button::A), true));
+    assert!(!passes(Input::Axis(super::Axis::LeftX, 0.), false), "unlocked");
+    assert!(!passes(Input::Released(Button::A), true), "a press from before");
+}
+
+/// Everything else that takes the pad goes through `events`, which is silent under the lock.
+#[test]
+fn only_the_lock_and_login_screens_listen_to_the_lock_s_pad() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let named: Vec<_> = files
+        .iter()
+        .filter(|f| std::fs::read_to_string(f).unwrap().contains("lock_events"))
+        .map(|f| f.strip_prefix(&src).unwrap())
+        .filter(|f| !f.starts_with("services/gamepad") && !f.starts_with("panels/lock"))
+        .collect();
+    assert!(named.is_empty(), "{named:?}");
+}
+
 #[test]
 fn service_runs_without_pads() {
     use super::{Command, Gamepad, State};
@@ -1305,8 +1364,6 @@ fn state_json_lists_the_held_buttons() {
 #[test]
 fn uinput_dpad_hat_press_and_release() {
     use super::pads::{Button, FromPads, RawInput};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     if fs::OpenOptions::new().write(true).open("/dev/uinput").is_err() {
@@ -1315,9 +1372,7 @@ fn uinput_dpad_hat_press_and_release() {
     }
     let mut pad = testpad::TestPad::new(testpad::Model::X360).unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let (_commands, commands_rx) = std::sync::mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
-    pads::spawn(tx, commands_rx, stop.clone());
+    pads::spawn(tx);
     let next = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<FromPads>, until: Instant| loop {
         match rx.try_recv() {
             Ok(m) => return Some(m),
@@ -1361,5 +1416,85 @@ fn uinput_dpad_hat_press_and_release() {
         };
         assert_eq!(got, vec![is(true), is(false)], "{b:?}");
     }
-    stop.store(true, Ordering::Relaxed);
+}
+
+/// The pad threads wait for something to happen, they don't look every 50 ms
+/// (pad-threads-wake-without-a-pad). Counts how often each one woke in a second; a machine whose
+/// udev can't be watched has none to count.
+#[test]
+fn the_pad_threads_sleep_without_a_pad() {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    /// Thread id -> times it went to sleep, for the pad threads of this process.
+    fn sleeps() -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+            let read = |f: &str| std::fs::read_to_string(task.path().join(f)).unwrap_or_default();
+            if !matches!(read("comm").trim(), "hecate-pads" | "gilrs") {
+                continue;
+            }
+            if let Some(n) = read("status")
+                .lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")?.trim().parse().ok())
+            {
+                out.insert(task.file_name().to_string_lossy().into_owned(), n);
+            }
+        }
+        out
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    pads::spawn(tx);
+    // the first list comes once gilrs is up
+    assert!(rx.blocking_recv().is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    let before = sleeps();
+    std::thread::sleep(Duration::from_secs(1));
+    for (thread, n) in sleeps() {
+        let woke = n - before.get(&thread).copied().unwrap_or(n);
+        assert!(woke < 10, "pad thread {thread} woke {woke} times in a second");
+    }
+}
+
+/// How long the pad thread waits: until the next battery check, or a while when there is no pad.
+#[test]
+fn the_pad_thread_waits_for_the_battery_check() {
+    use std::time::Duration;
+    let s = Duration::from_secs;
+    assert_eq!(pads::wait(s(0)), pads::BATTERY);
+    assert_eq!(pads::wait(s(12)), pads::BATTERY - s(12));
+    assert!(!pads::wait(pads::BATTERY * 2).is_zero(), "never a busy loop");
+}
+
+#[test]
+fn a_rumble_goes_to_the_pads_that_can() {
+    let pad = |id: usize, rumble: bool, node: Option<&str>| pads::Pad {
+        id: PadId(id),
+        name: String::new(),
+        kind: Kind::X360,
+        connection: Connection::Wired,
+        player: 1,
+        battery: Battery::Unknown,
+        vendor: 0,
+        product: 0,
+        nodes: node.map(PathBuf::from).into_iter().collect(),
+        steam_virtual: false,
+        rumble,
+    };
+    let all = [
+        pad(0, true, Some("/dev/input/event3")),
+        pad(1, false, Some("/dev/input/event4")),
+        pad(2, true, Some("/dev/input/event5")),
+        pad(3, true, None),
+    ];
+    let nodes = |id: Option<usize>| -> Vec<String> {
+        pads::rumble_nodes(&all, id.map(PadId))
+            .map(|p| p.display().to_string())
+            .collect()
+    };
+    assert_eq!(nodes(None), ["/dev/input/event3", "/dev/input/event5"]);
+    assert_eq!(nodes(Some(2)), ["/dev/input/event5"]);
+    assert!(nodes(Some(1)).is_empty());
+    assert!(nodes(Some(9)).is_empty());
 }

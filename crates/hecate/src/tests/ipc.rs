@@ -133,6 +133,33 @@ fn runtime_overrides() {
     assert_eq!(f.hecate().hecate.config.border.width, 2.0);
 }
 
+/// Game Mode is an override: whoever follows a setting hears of it on the event stream, as after a
+/// reload of the file, and needs no poll.
+#[test]
+fn the_event_stream_says_when_an_override_changes_the_config() {
+    let (mut f, _) = setup();
+    let mut events = KeyStream::open_request(&mut f, "override-events", "event_stream");
+    while events.next(&mut f).is_some() {}
+    let reloaded = Some(json!({"ConfigReloaded": {"failed": false}}));
+
+    f.hecate()
+        .set_override("animations.enable", json!(false))
+        .unwrap();
+    assert_eq!(events.next(&mut f), reloaded);
+    // Refused, so nothing changed.
+    assert!(
+        f.hecate()
+            .set_override("animations.enable", json!("maybe"))
+            .is_err()
+    );
+    assert_eq!(events.next(&mut f), None);
+    f.hecate()
+        .unset_override(hecate_ipc::Unset::Path("animations.enable".into()))
+        .unwrap();
+    assert_eq!(events.next(&mut f), reloaded);
+    assert_eq!(events.next(&mut f), None);
+}
+
 #[test]
 fn binds_and_layers() {
     let (mut f, _) = setup();
@@ -210,7 +237,7 @@ fn real_socket_roundtrip_and_event_stream() {
     // A new window produces change events.
     f.map_window(id, (200, 200), RED, Some("second"));
     let mut saw_windows = false;
-    for _ in 0..6 {
+    for _ in 0..8 {
         let e = read_line(&mut f, &mut sock);
         if e.get("WindowsChanged").is_some() {
             saw_windows = true;
@@ -711,4 +738,44 @@ fn input_activity_skips_keys_while_locked_or_an_exclusive_layer_has_the_keyboard
         act.next(&mut f),
         Some(json!({"InputActivity": {"source": "keyboard"}}))
     );
+}
+
+/// The next `CapsLockChanged` on an event stream, if one comes.
+fn next_caps_lock(f: &mut Fixture, events: &mut KeyStream) -> Option<bool> {
+    while let Some(e) = events.next(f) {
+        if let Some(c) = e.get("CapsLockChanged") {
+            return c["on"].as_bool();
+        }
+    }
+    None
+}
+
+/// The login and the lock screen warn while Caps Lock is on, before the first key: the state is
+/// in the full state, and it is told under the lock too. The key itself never is.
+#[test]
+fn the_event_stream_says_whether_caps_lock_is_on() {
+    use smithay::backend::input::{InputTime, KeyState};
+    let (mut f, _) = setup();
+    let mut events = KeyStream::open_request(&mut f, "caps-events", "event_stream");
+    assert_eq!(next_caps_lock(&mut f, &mut events), Some(false), "the full state");
+
+    let locker = f.add_client();
+    f.double_roundtrip(locker);
+    f.client(locker).lock_session();
+    f.double_roundtrip(locker);
+    let caps: u32 = 58 + 8;
+    let tap = |f: &mut Fixture| {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            f.hecate().handle_key(caps.into(), state, InputTime::now());
+        }
+    };
+    tap(&mut f);
+    // A stream that starts before the first diff may hear `false` twice.
+    let mut now = next_caps_lock(&mut f, &mut events);
+    while now == Some(false) {
+        now = next_caps_lock(&mut f, &mut events);
+    }
+    assert_eq!(now, Some(true), "on, under the lock");
+    tap(&mut f);
+    assert_eq!(next_caps_lock(&mut f, &mut events), Some(false), "off again");
 }

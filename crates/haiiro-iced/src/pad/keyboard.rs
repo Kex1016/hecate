@@ -11,6 +11,10 @@
 //! - [`apply`] edits a field's value and caret with a [`Key`]; [`view`] draws the keyboard (D0's
 //!   PadKeyboard board).
 //!
+//! **By touch** the same keyboard is drawn with every key a tap ([`touch_view`]): larger keys, and
+//! space, delete, enter and close in the middle. Its [`Tap`]s go to [`Keyboard::tap`], which gives
+//! the same [`Key`]s.
+//!
 //! The default map is CakeTV's: LT or LB types the left half's key, RT, RB or A the right half's
 //! (triggers on the press edge, so a held trigger types once), B backspace, X space, Y cycles
 //! `abc → ABC → #+=`, Menu is Enter (submit and close), View closes without submitting, the D-pad
@@ -41,13 +45,15 @@
 //! column![panel, keyboard::view(&self.keyboard, self.pad.kind())]
 //! ```
 
-use iced::widget::{Column, Row, Space, column, container, row};
+use iced::widget::{Column, Row, Space, column, container, responsive, row};
 use iced::{Alignment, Element, Length, Padding, Point, Rectangle, Size, Task};
 
 use super::glyph::{Glyph, Scale, glyph_ink};
 use super::input::{Axis, Button, Dir, Input, Kind};
+use super::tap::{Face, tap_key};
 use crate::deco::deco;
 use crate::draw;
+use crate::press::Message;
 use crate::text::{body, caption, text};
 use crate::tokens::{Ink, Role};
 
@@ -272,6 +278,21 @@ pub enum Does {
     Close,
 }
 
+/// One part of the keyboard under a finger ([`touch_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    /// A key of a half, by its index (row by row).
+    Key(Half, usize),
+    /// A layer's tab.
+    Layer(Layer),
+    Space,
+    Backspace,
+    /// Enter: submit and close.
+    Enter,
+    /// Close without submitting.
+    Close,
+}
+
 /// Which pad buttons do what. The default is CakeTV's; a controller whose labels differ (G12's
 /// per-controller maps) gets its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -450,6 +471,36 @@ impl Keyboard {
         out
     }
 
+    /// A finger on one part of it. Returns the key it typed, if any (none while closed).
+    pub fn tap(&mut self, tap: Tap) -> Option<Key> {
+        if !self.open {
+            return None;
+        }
+        match tap {
+            Tap::Key(half, index) => {
+                let label = self.model.key_at(half, index);
+                if self.model.layer == Layer::Upper {
+                    self.model.layer = Layer::Lower;
+                }
+                (!label.is_empty()).then(|| Key::Text(label.into()))
+            }
+            Tap::Layer(layer) => {
+                self.model.layer = layer;
+                None
+            }
+            Tap::Space => Some(Key::Text(" ".into())),
+            Tap::Backspace => Some(Key::Backspace),
+            Tap::Enter => {
+                self.close();
+                Some(Key::Enter)
+            }
+            Tap::Close => {
+                self.close();
+                Some(Key::Close)
+            }
+        }
+    }
+
     fn trigger(&mut self, i: usize, v: f32, out: &mut Vec<Key>) {
         if !self.triggers[i] && v >= TRIGGER_ON {
             self.triggers[i] = true;
@@ -604,6 +655,12 @@ pub const KEY_GAP: f32 = 8.;
 /// The keyboard strip's height, padding included.
 pub const HEIGHT: f32 = ROWS as f32 * KEY_H + (ROWS - 1) as f32 * KEY_GAP + 2. * PAD;
 const PAD: f32 = 16.;
+/// A stick column's width.
+const SIDE_W: f32 = 88.;
+/// The layers and hints in the middle.
+const CENTRE_W: f32 = 180.;
+/// The narrowest key that still leaves the hints in.
+const NARROW_KEY_W: f32 = 32.;
 /// The lit key grows this much on each side.
 const LIT_GROW: f32 = 3.;
 
@@ -614,14 +671,49 @@ fn half_ink(half: Half) -> Ink {
     }
 }
 
-fn key<'a, M: 'a>(label: &'static str, lit: Option<Half>) -> Element<'a, M> {
+/// How the strip fits a width: at [`KEY_W`] with room between its parts where it can, closer
+/// and with narrower keys where it can't, and without the middle column when even that is too
+/// wide (larger text on a small screen).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fit {
+    key_w: f32,
+    spacing: f32,
+    hints: bool,
+}
+
+impl Fit {
+    fn within(width: f32) -> Self {
+        // the ten keys get what the rest leaves
+        let key_w = |spacing: f32, hints: bool| {
+            let middle = if hints {
+                CENTRE_W + 4. * spacing
+            } else {
+                3. * spacing
+            };
+            let rest = 2. * SIDE_W + 2. * (COLS - 1) as f32 * KEY_GAP + middle;
+            ((width - rest) / (2 * COLS) as f32).floor().clamp(0., KEY_W)
+        };
+        let (spacing, hints) = if key_w(36., true) >= KEY_W {
+            (36., true)
+        } else {
+            (12., key_w(12., true) >= NARROW_KEY_W)
+        };
+        Self {
+            key_w: key_w(spacing, hints),
+            spacing,
+            hints,
+        }
+    }
+}
+
+fn key<'a, M: 'a>(label: &'static str, width: f32, lit: Option<Half>) -> Element<'a, M> {
     let face = text(Role::Body, label).size(24.).center().width(Length::Fill);
     let face = match lit {
         Some(h) => face.bold().ink(half_ink(h)),
         None => face.ink(Ink::Text),
     };
     deco(container(face).center(Length::Fill))
-        .width(KEY_W)
+        .width(width)
         .height(KEY_H)
         .under(move |r, b| match lit {
             Some(h) => {
@@ -635,13 +727,13 @@ fn key<'a, M: 'a>(label: &'static str, lit: Option<Half>) -> Element<'a, M> {
         .into()
 }
 
-fn half<'a, M: 'a>(model: &Model, h: Half) -> Element<'a, M> {
+fn half<'a, M: 'a>(model: &Model, h: Half, key_w: f32) -> Element<'a, M> {
     let keys = model.keys(h);
     let lit = model.index(h);
     let rows = (0..ROWS).map(|r| {
         Row::with_children((0..COLS).map(|c| {
             let i = r * COLS + c;
-            key(keys[i], (i == lit).then_some(h))
+            key(keys[i], key_w, (i == lit).then_some(h))
         }))
         .spacing(KEY_GAP)
         .into()
@@ -724,7 +816,7 @@ fn side<'a, M: 'a>(kb: &Keyboard, h: Half, kind: Kind) -> Element<'a, M> {
     ]
     .spacing(8)
     .align_x(Alignment::Center)
-    .width(88)
+    .width(SIDE_W)
     .into()
 }
 
@@ -768,7 +860,7 @@ fn centre<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
         hint(glyphs_for(map.buttons(Does::Close), kind), "close"),
     ]
     .spacing(4)
-    .width(180)
+    .width(CENTRE_W)
     .into()
 }
 
@@ -779,16 +871,24 @@ pub fn view<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
     if !kb.open {
         return Space::new().height(0).into();
     }
-    let strip = row![
-        side(kb, Half::Left, kind),
-        half(&kb.model, Half::Left),
-        centre(kb, kind),
-        half(&kb.model, Half::Right),
-        side(kb, Half::Right, kind),
-    ]
-    .spacing(36)
-    .align_y(Alignment::Center);
-    deco(container(strip).center_x(Length::Fill).padding(PAD))
+    let kb = kb.clone();
+    let strip = responsive(move |size| {
+        let fit = Fit::within(size.width);
+        let mut strip = row![
+            side(&kb, Half::Left, kind),
+            half(&kb.model, Half::Left, fit.key_w)
+        ]
+        .spacing(fit.spacing)
+        .align_y(Alignment::Center);
+        if fit.hints {
+            strip = strip.push(centre(&kb, kind));
+        }
+        let strip = strip
+            .push(half(&kb.model, Half::Right, fit.key_w))
+            .push(side(&kb, Half::Right, kind));
+        container(strip).center(Length::Fill).into()
+    });
+    deco(container(strip).padding(PAD))
         .width(Length::Fill)
         .height(HEIGHT)
         .under(|r, b| {
@@ -798,9 +898,135 @@ pub fn view<'a, M: 'a>(kb: &Keyboard, kind: Kind) -> Element<'a, M> {
         .into()
 }
 
+/// A key's width under a finger.
+pub const TOUCH_W: f32 = 88.;
+/// A key's height under a finger.
+pub const TOUCH_H: f32 = 60.;
+/// Between two of them.
+const TOUCH_GAP: f32 = 10.;
+/// The middle of the touch keyboard.
+const TOUCH_CENTRE: f32 = 260.;
+/// The touch strip's height, padding included.
+pub const TOUCH_HEIGHT: f32 = ROWS as f32 * TOUCH_H + (ROWS - 1) as f32 * TOUCH_GAP + 2. * PAD;
+
+/// The touch keys' width and the space beside the middle, for a strip this wide.
+fn touch_fit(width: f32) -> (f32, f32) {
+    let gaps = 2. * (COLS - 1) as f32 * TOUCH_GAP;
+    let key_w = |beside: f32| ((width - TOUCH_CENTRE - gaps - 2. * beside) / (2 * COLS) as f32).floor();
+    if key_w(40.) >= TOUCH_W {
+        (TOUCH_W, 40.)
+    } else {
+        (key_w(TOUCH_GAP).clamp(0., TOUCH_W), TOUCH_GAP)
+    }
+}
+
+/// The keyboard by touch: the same halves and layers, every key a tap that lights while the finger
+/// is on it, and no sticks. Full width, [`TOUCH_HEIGHT`] tall. Nothing when closed.
+pub fn touch_view<'a, M: Message + 'a>(
+    kb: &Keyboard,
+    on_tap: impl Fn(Tap) -> M + Clone + 'a,
+) -> Element<'a, M> {
+    if !kb.open {
+        return Space::new().height(0).into();
+    }
+    let model = kb.model.clone();
+    let strip = responsive(move |size| {
+        let (key_w, beside) = touch_fit(size.width);
+        let half = |h: Half| -> Element<'a, M> {
+            Column::with_children((0..ROWS).map(|r| {
+                Row::with_children((0..COLS).map(|c| {
+                    let i = r * COLS + c;
+                    let face = text(Role::Body, model.key_at(h, i)).size(24.);
+                    tap_key(face, Face::Outline, key_w, TOUCH_H, on_tap(Tap::Key(h, i))).into()
+                }))
+                .spacing(TOUCH_GAP)
+                .into()
+            }))
+            .spacing(TOUCH_GAP)
+            .into()
+        };
+        let word = |w: &'static str, face, width: Length, tap| {
+            tap_key(text(Role::Body, w), face, width, TOUCH_CENTRE_KEY, on_tap(tap))
+        };
+        let layers = Row::with_children(Layer::ALL.into_iter().map(|l| {
+            let face = if l == model.layer {
+                Face::Filled(Ink::Gold)
+            } else {
+                Face::Plain
+            };
+            word(l.name(), face, Length::Fill, Tap::Layer(l)).into()
+        }))
+        .spacing(4);
+        let centre = column![
+            layers,
+            word("space", Face::Outline, Length::Fill, Tap::Space),
+            row![
+                word("← delete", Face::Outline, Length::Fill, Tap::Backspace),
+                word("enter", Face::Filled(Ink::Pine), Length::Fill, Tap::Enter),
+            ]
+            .spacing(TOUCH_GAP),
+            word("close", Face::Outline, Length::Fill, Tap::Close),
+        ]
+        .spacing(TOUCH_GAP)
+        .width(TOUCH_CENTRE);
+        let strip = row![half(Half::Left), centre, half(Half::Right)]
+            .spacing(beside)
+            .align_y(Alignment::Center);
+        container(strip).center(Length::Fill).into()
+    });
+    deco(container(strip).padding(PAD))
+        .width(Length::Fill)
+        .height(TOUCH_HEIGHT)
+        .under(|r, b| {
+            draw::rect(r, b, Ink::Surface);
+            draw::hline(r, b.x, b.y, b.width, Ink::HighlightMed);
+        })
+        .into()
+}
+
+/// The middle's keys: as tall as they can be with four of them beside the letters.
+const TOUCH_CENTRE_KEY: f32 = 52.;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Taps give the same keys the pad does, a capital is one letter long, and enter and close
+    /// close it.
+    #[test]
+    fn a_finger_types_what_the_pad_would() {
+        let mut k = Keyboard::new();
+        assert_eq!(k.tap(Tap::Space), None, "closed");
+        k.open();
+        // q is the first key of the left half, y of the right
+        assert_eq!(k.tap(Tap::Key(Half::Left, 0)), Some(Key::Text("q".into())));
+        assert_eq!(k.tap(Tap::Layer(Layer::Upper)), None);
+        assert_eq!(k.tap(Tap::Key(Half::Right, 0)), Some(Key::Text("Y".into())));
+        assert_eq!(k.model().layer(), Layer::Lower);
+        assert_eq!(k.tap(Tap::Layer(Layer::Symbols)), None);
+        assert_eq!(k.tap(Tap::Key(Half::Left, 1)), Some(Key::Text("@".into())));
+        assert_eq!(k.model().layer(), Layer::Symbols, "symbols stay");
+        assert_eq!(k.tap(Tap::Key(Half::Left, KEYS)), None);
+        assert_eq!(k.tap(Tap::Space), Some(Key::Text(" ".into())));
+        assert_eq!(k.tap(Tap::Backspace), Some(Key::Backspace));
+        assert_eq!(k.tap(Tap::Enter), Some(Key::Enter));
+        assert!(!k.is_open());
+        k.open();
+        assert_eq!(k.model().layer(), Layer::Lower, "opens on abc");
+        assert_eq!(k.tap(Tap::Close), Some(Key::Close));
+        assert!(!k.is_open());
+    }
+
+    #[test]
+    fn the_touch_keys_fit_the_width_they_have() {
+        assert_eq!(touch_fit(1888.), (TOUCH_W, 40.));
+        for width in [1248., 992., 768.] {
+            let (key_w, beside) = touch_fit(width);
+            assert!((40. ..=TOUCH_W).contains(&key_w), "{width}: {key_w}");
+            let used = 10. * key_w + 8. * TOUCH_GAP + TOUCH_CENTRE + 2. * beside;
+            assert!(used <= width, "{width}: {used}");
+        }
+    }
 
     fn kb() -> Keyboard {
         let mut k = Keyboard::new();
@@ -818,6 +1044,29 @@ mod tests {
     }
 
     // CakeTV's tests, ported.
+
+    #[test]
+    fn the_strip_fits_the_width_it_has() {
+        // normal text on a full-width screen: the board's sizes
+        let full = Fit {
+            key_w: KEY_W,
+            spacing: 36.,
+            hints: true,
+        };
+        assert_eq!(Fit::within(1888.), full);
+        assert_eq!(Fit::within(1204.), full);
+        // larger text on 1920 wide, then on 1280 wide
+        for (width, hints) in [(928., true), (608., false)] {
+            let fit = Fit::within(width);
+            assert_eq!(fit.hints, hints, "{width}");
+            let parts = if fit.hints { 5. } else { 4. };
+            let used = 2. * SIDE_W
+                + if fit.hints { CENTRE_W } else { 0. }
+                + 2. * (5. * fit.key_w + 4. * KEY_GAP)
+                + (parts - 1.) * fit.spacing;
+            assert!(used <= width && fit.key_w >= 24., "{width}: {fit:?} {used}");
+        }
+    }
 
     #[test]
     fn resting_stick_selects_the_home_row() {

@@ -13,7 +13,7 @@ use hecate_keys::{Action, CommandSet, Key, KeyCode, Keymap, Loader, Mods, Suppor
 pub const DEFAULT_KEYMAP: &str = include_str!("keys.toml");
 
 /// The sections Scry has commands for.
-pub const SECTIONS: &[&str] = &["scry", "media", "gallery", "prompt"];
+pub const SECTIONS: &[&str] = &["scry", "media", "font", "gallery", "prompt"];
 
 /// Where `arrow` goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +96,11 @@ pub enum Command {
     Screenshot,
     Shuffle,
     Repeat,
+    // font
+    /// Type your own sample line.
+    Sample,
+    /// Every glyph in the file, or back to the samples.
+    Glyphs,
     // gallery
     Open,
     Toggle,
@@ -191,7 +196,7 @@ impl Command {
         if let Some(c) = common {
             return Ok(c);
         }
-        let viewer = matches!(section, "scry" | "media");
+        let viewer = matches!(section, "scry" | "media" | "font");
         let c = match (a.name.as_str(), section) {
             ("zoom", _) if viewer => C::Zoom(int(a, 0)?.signum() as i32),
             ("fit", _) if viewer => C::Fit {
@@ -246,6 +251,8 @@ impl Command {
             ("screenshot", "media") => C::Screenshot,
             ("shuffle", "media") => C::Shuffle,
             ("repeat", "media") => C::Repeat,
+            ("sample", "font") => C::Sample,
+            ("glyphs", "font") => C::Glyphs,
             ("open", "gallery") => C::Open,
             ("toggle", "gallery") => C::Toggle,
             ("toggle_all", "gallery") => C::ToggleAll {
@@ -444,6 +451,15 @@ mod tests {
             assert_eq!(run(section, &["O"]), [Command::OpenWith]);
         }
         assert_eq!(run("gallery", &["o"]), [Command::Open]);
+        // A font: the ScryFont board's keys.
+        assert_eq!(run("font", &["h"]), [Command::Arrow(Arrow::By(-1))]);
+        assert_eq!(run("font", &["j"]), [Command::Arrow(Arrow::Down)]);
+        assert_eq!(run("font", &["+"]), [Command::Zoom(1)]);
+        assert_eq!(run("font", &["0"]), [Command::Fit { toggle: false }]);
+        assert_eq!(run("font", &["t"]), [Command::Sample]);
+        assert_eq!(run("font", &["g"]), [Command::Glyphs]);
+        assert_eq!(run("font", &["b"]), [Command::Background(None)]);
+        assert_eq!(run("font", &["i"]), [Command::Info]);
         // `g` alone waits for a second `g`, and is the way back to the picture when none comes.
         assert!(matches!(km.step("gallery", &[k("g")]), Outcome::Pending(_)));
         let alone = km.resolve_pending("gallery", &[k("g")]).unwrap();

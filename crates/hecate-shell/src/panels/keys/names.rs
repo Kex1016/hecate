@@ -98,6 +98,8 @@ const WINDOWS: &[Line] = &[
     (r#"{"snap_to_edge":"top_right"}"#, "snap to the top right"),
     (r#"{"snap_to_edge":"bottom_left"}"#, "snap to the bottom left"),
     (r#"{"snap_to_edge":"bottom_right"}"#, "snap to the bottom right"),
+    (r#""snap_picker""#, "snap layouts"),
+    (r#""window_menu""#, "the window's menu"),
     (r#""unsnap""#, "unsnap"),
     (r#"{"focus_output":"left"}"#, "focus the screen to the left"),
     (r#"{"focus_output":"right"}"#, "focus the screen to the right"),
@@ -172,6 +174,9 @@ const SESSION: &[Line] = &[
     (r#""release_pointer_lock""#, "let go of the pointer"),
     (r#""power_off_outputs""#, "screens off"),
     (r#""power_on_outputs""#, "screens on"),
+    (r#""toggle_zoom""#, "screen zoom on or off"),
+    (r#""zoom_in""#, "zoom in"),
+    (r#""zoom_out""#, "zoom out"),
     (r#"{"switch_keyboard_layout":"next"}"#, "next keyboard layout"),
     (r#"{"switch_keyboard_layout":"prev"}"#, "previous keyboard layout"),
     (
@@ -264,6 +269,7 @@ pub const UNLISTED: &[&str] = &[
     "resize_to",
     "move_cursor",
     "set_cursor_theme",
+    "zoom_to",
 ];
 
 /// The value that runs one of the shell's shortcuts.

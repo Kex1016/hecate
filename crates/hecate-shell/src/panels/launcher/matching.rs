@@ -175,6 +175,8 @@ pub struct Searchable {
     pub name: String,
     pub generic_name: String,
     pub keywords: Vec<String>,
+    /// The names of its own actions.
+    pub actions: Vec<String>,
 }
 
 /// Does an alias target name this app? By desktop id (with or without .desktop, or its last
@@ -283,6 +285,41 @@ pub fn rank(apps: &[Searchable], query: &str, aliases: &Aliases) -> Vec<Ranked> 
             .then(norm(&a.name).cmp(&norm(&b.name)))
     });
     out
+}
+
+/// The apps' own actions a query names, best first: `(app, action)`. Every word of the query
+/// starts a word of the action or of its app, one of them of the action ("private",
+/// "zen private").
+pub fn rank_actions(apps: &[Searchable], query: &str) -> Vec<(usize, usize)> {
+    let q = norm(query);
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if q.chars().count() < 3 {
+        return Vec::new();
+    }
+    let starts = |text: &str, w: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|t| t.starts_with(w))
+    };
+    let mut out: Vec<(u32, usize, usize)> = Vec::new();
+    for (i, app) in apps.iter().enumerate() {
+        let name = norm(&app.name);
+        for (k, action) in app.actions.iter().enumerate() {
+            let action = norm(action);
+            let of_action = words.iter().filter(|w| starts(&action, w)).count();
+            if of_action == 0 || !words.iter().all(|w| starts(&action, w) || starts(&name, w)) {
+                continue;
+            }
+            // the whole query in the action's name goes before words found here and there
+            let whole = if of_action == words.len() {
+                score(&action, &q)
+            } else {
+                0
+            };
+            out.push((whole, i, k));
+        }
+    }
+    out.sort_by_key(|(s, i, k)| (std::cmp::Reverse(*s), *i, *k));
+    out.into_iter().map(|(_, i, k)| (i, k)).collect()
 }
 
 /// Aliases whose targets are not apps: an exact match runs the target as a command.
@@ -411,6 +448,7 @@ mod tests {
             name: name.into(),
             generic_name: generic.into(),
             keywords: keywords.iter().map(|s| s.to_string()).collect(),
+            actions: Vec::new(),
         }
     }
 

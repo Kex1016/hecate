@@ -2,14 +2,16 @@
 //! (gold), a rose line saying what kind of question it is, the choices, and two answers.
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, InkButton, ListRow, SettingRow, Toggle, hint, hr, seg};
-use iced::widget::{Space, column, container, row};
+use haiiro_iced::{Frame, Ink, InkButton, ListRow, SettingRow, Toggle, hr, seg};
+use iced::widget::image::FilterMethod;
+use iced::widget::{Space, column, container, image, row};
 use iced::{Element, Length};
 
 use super::chord::words;
 use super::question::{Access, Chooser, Kind, Question, Shortcuts, Wallpaper};
 use super::{Message, PREVIEW};
 use crate::core::panel::Ctx;
+use crate::panels::common;
 
 fn say<'a>(words: impl Into<String>, ink: Ink) -> Element<'a, Message> {
     haiiro_iced::body(words)
@@ -69,17 +71,44 @@ fn buttons<'a>(yes: InkButton<'a, Message>, no: InkButton<'a, Message>, busy: bo
     row![yes, no].spacing(8.).into()
 }
 
-pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool) -> Element<'a, Message> {
-    let mut frame = Frame::new().label(q.title()).gold();
+/// The body that scrolls and what stays under it, and how wide the dialog is.
+pub(super) struct Parts<'a> {
+    pub width: f32,
+    pub body: Element<'a, Message>,
+    pub answers: Element<'a, Message>,
+    pub hints: Vec<(String, String)>,
+}
+
+pub(super) fn keys(hints: &[(&str, &str)]) -> Vec<(String, String)> {
+    hints
+        .iter()
+        .map(|(k, d)| ((*k).to_owned(), (*d).to_owned()))
+        .collect()
+}
+
+/// A list that scrolls in a dialog of its own once it is as tall as `tallest`.
+fn capped<'a>(list: impl Into<Element<'a, Message>>, id: &'static str, tallest: f32) -> Element<'a, Message> {
+    container(
+        haiiro_iced::scroll(list)
+            .id(iced::widget::Id::new(id))
+            .height(Length::Shrink),
+    )
+    .max_height(tallest)
+    .into()
+}
+
+pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool, asked: u64, seen: bool) -> Element<'a, Message> {
     // Who it really is, first: the name in the words below is the program's own choice.
+    let mut top = column![];
     let id = q.app.true_id();
     if !id.is_empty() {
-        frame = frame.push(note(format!("app id {id}")));
+        top = top.push(note(format!("app id {id}")));
     }
-    match &q.kind {
-        Kind::Access(a) => access(q, a, frame),
-        Kind::Chooser(c) => chooser(q, c, frame),
-        Kind::Shortcuts(s) => shortcuts(q, s, frame),
+    let tallest = list_max(crate::panels::session::screen(ctx).1);
+    let parts = match &q.kind {
+        Kind::Access(a) => access(q, a),
+        Kind::Chooser(c) => chooser(q, c, tallest),
+        Kind::Shortcuts(s) => shortcuts(q, s),
         Kind::Background(b) => {
             let body = column![
                 say("A program is still running with no window.", Ink::Rose),
@@ -98,28 +127,46 @@ pub fn dialog<'a>(q: &'a Question, ctx: &'a Ctx, busy: bool) -> Element<'a, Mess
                         "only this time: asked again next time"
                     })
                     .control(on_off(b.remember, Message::Remember)),
-                buttons(
-                    InkButton::new("let it run").gold().on_press(Message::Yes),
-                    InkButton::new("close it").love().on_press(Message::No),
-                    busy
-                ),
             ]
             .spacing(12.);
-            frame
-                .width(600.)
-                .push(body)
-                .foot(hint("y", "let it run"))
-                .foot(hint("n", "close it"))
-                .foot(hint("r", "remember"))
-                .into()
+            Parts {
+                width: 600.,
+                body: body.into(),
+                answers: buttons(
+                    InkButton::new("let it run").gold().on_press(Message::Yes),
+                    InkButton::new("close it").love().on_press(Message::No),
+                    busy,
+                ),
+                hints: keys(&[("y", "let it run"), ("n", "close it"), ("r", "remember")]),
+            }
         }
-        Kind::Wallpaper(w) => wallpaper(q, w, ctx, frame, busy),
-        Kind::Remote(r) => super::remote::remote(q, r, frame),
-        Kind::Capture(c) => super::remote::capture(q, c, frame),
-    }
+        Kind::Wallpaper(w) => wallpaper(q, w, ctx, busy),
+        Kind::Remote(r) => super::remote::remote(q, r),
+        Kind::Capture(c) => super::remote::capture(q, c),
+    };
+    Frame::new()
+        .label(q.title())
+        .gold()
+        .width(parts.width)
+        .padding(0.)
+        .push(common::asking(
+            top.push(parts.body),
+            parts.answers,
+            parts.hints,
+            super::MIDDLE,
+            asked,
+            seen,
+            Message::Seen,
+        ))
+        .into()
 }
 
-fn access<'a>(q: &'a Question, a: &'a Access, frame: Frame<'a, Message>) -> Element<'a, Message> {
+/// The height a list in a dialog gets on a screen `screen` units high: three rows at least.
+fn list_max(screen: f32) -> f32 {
+    (screen - 330.).max(3. * 28.)
+}
+
+fn access<'a>(q: &'a Question, a: &'a Access) -> Parts<'a> {
     let mut body = column![say("A program asks for something only you can give.", Ink::Rose)].spacing(12.);
     let mut what = column![haiiro_iced::rich([
         seg(q.app.name.clone(), Ink::Iris),
@@ -151,20 +198,19 @@ fn access<'a>(q: &'a Question, a: &'a Access, frame: Frame<'a, Message>) -> Elem
             body = body.push(SettingRow::new(c.label.to_lowercase()).first().control(control));
         }
     }
-    body = body.push(buttons(
-        InkButton::new(a.grant.clone()).gold().on_press(Message::Yes),
-        InkButton::new(a.deny.clone()).love().on_press(Message::No),
-        false,
-    ));
-    frame
-        .width(600.)
-        .push(body)
-        .foot(hint("y", a.grant.clone()))
-        .foot(hint("n", a.deny.clone()))
-        .into()
+    Parts {
+        width: 600.,
+        body: body.into(),
+        answers: buttons(
+            InkButton::new(a.grant.clone()).gold().on_press(Message::Yes),
+            InkButton::new(a.deny.clone()).love().on_press(Message::No),
+            false,
+        ),
+        hints: keys(&[("y", &a.grant), ("n", &a.deny)]),
+    }
 }
 
-fn chooser<'a>(q: &'a Question, c: &'a Chooser, frame: Frame<'a, Message>) -> Element<'a, Message> {
+fn chooser<'a>(q: &'a Question, c: &'a Chooser, tallest: f32) -> Parts<'a> {
     let kind = c
         .filename
         .rsplit_once('.')
@@ -209,40 +255,41 @@ fn chooser<'a>(q: &'a Question, c: &'a Chooser, frame: Frame<'a, Message>) -> El
             }
             r.into()
         });
-        body = body.push(haiiro_iced::list(rows));
+        body = body.push(capped(haiiro_iced::list(rows), super::LIST, tallest));
     }
-    body = body
-        .push(hr())
-        .push(
-            SettingRow::new(format!("always use this for {kind}"))
-                .first()
-                .description("kept in ~/.config/hecate-mimeapps.list; the Nix defaults stay as they are")
-                .control(on_off(c.always, Message::Always)),
-        )
-        .push(row![
-            InkButton::new("open")
-                .gold()
-                .disabled(c.apps.is_empty())
-                .on_press(Message::Yes),
-            Space::new().width(8.),
-            InkButton::new("cancel").muted().on_press(Message::Cancel),
-        ]);
-    frame
-        .width(660.)
-        .push(body)
-        .foot(hint("j k", "row"))
-        .foot(hint("1-9", "pick"))
-        .foot(hint("a", "always"))
-        .foot(hint("enter", "open"))
-        .foot(hint("esc", "cancel"))
-        .into()
+    body = body.push(hr()).push(
+        SettingRow::new(format!("always use this for {kind}"))
+            .first()
+            .description("kept in ~/.config/hecate-mimeapps.list; the Nix defaults stay as they are")
+            .control(on_off(c.always, Message::Always)),
+    );
+    let answers = row![
+        InkButton::new("open")
+            .gold()
+            .disabled(c.apps.is_empty())
+            .on_press(Message::Yes),
+        Space::new().width(8.),
+        InkButton::new("cancel").muted().on_press(Message::Cancel),
+    ];
+    Parts {
+        width: 660.,
+        body: body.into(),
+        answers: answers.into(),
+        hints: keys(&[
+            ("j k", "row"),
+            ("1-9", "pick"),
+            ("a", "always"),
+            ("enter", "open"),
+            ("esc", "cancel"),
+        ]),
+    }
 }
 
 fn cell<'a>(e: impl Into<Element<'a, Message>>, width: f32) -> Element<'a, Message> {
     container(e).width(width).into()
 }
 
-fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, frame: Frame<'a, Message>) -> Element<'a, Message> {
+fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts) -> Parts<'a> {
     let n = s.rows.len();
     let mut body = column![].spacing(12.);
     if s.configure {
@@ -269,7 +316,7 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, frame: Frame<'a, Message>) -
         cell(haiiro_iced::label("YOU GIVE").ink(Ink::Subtle), 160.),
     ]
     .spacing(8.);
-    let mut table = column![head].spacing(2.);
+    let mut table = column![].spacing(2.);
     for (i, r) in s.rows.iter().enumerate() {
         let here = i == s.cursor;
         let listening = here && s.listening;
@@ -313,14 +360,15 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, frame: Frame<'a, Message>) -
             .on_press(Message::Row(i));
         let line: Element<'a, Message> = if here {
             haiiro_iced::deco(line)
-                .under(|rd, b| haiiro_iced::draw::rect(rd, b, Ink::Surface.color()))
+                .under(|rd, b| haiiro_iced::draw::rect(rd, b, Ink::Overlay.color()))
                 .into()
         } else {
             line.into()
         };
         table = table.push(line);
     }
-    body = body.push(table);
+    // no scroll of their own: a yes binds every row, so the end of the body waits for them all
+    body = body.push(column![head, table].spacing(2.));
     if let Some(r) = s.rows.get(s.cursor).filter(|r| !r.error.is_empty()) {
         body = body.push(info(
             r.error.clone(),
@@ -334,53 +382,57 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts, frame: Frame<'a, Message>) -
     } else {
         format!("bind {bound}")
     };
-    body = body.push(
-        row![
-            InkButton::new(bind).gold().on_press(Message::Yes),
-            InkButton::new(if s.configure {
-                "drop them all"
-            } else {
-                "none of them"
-            })
-            .love()
-            .on_press(Message::No),
-            container(note("change them later in Settings › shortcuts")).align_right(Length::Fill),
-        ]
-        .spacing(8.)
-        .align_y(iced::Alignment::Center),
-    );
-    frame
-        .width(700.)
-        .push(body)
-        .foot(hint("j k", "row"))
-        .foot(hint("enter", "then press the chord"))
-        .foot(hint("del", "leave unbound"))
-        .foot(hint("y", "bind"))
-        .foot(hint("n", "none"))
-        .into()
+    let answers = row![
+        InkButton::new(bind).gold().on_press(Message::Yes),
+        InkButton::new(if s.configure {
+            "drop them all"
+        } else {
+            "none of them"
+        })
+        .love()
+        .on_press(Message::No),
+        container(note("change them later in Settings › shortcuts")).align_right(Length::Fill),
+    ]
+    .spacing(8.)
+    .align_y(iced::Alignment::Center);
+    Parts {
+        width: 700.,
+        body: body.into(),
+        answers: answers.into(),
+        hints: keys(&[
+            ("j k", "row"),
+            ("enter", "then press the chord"),
+            ("del", "leave unbound"),
+            ("y", "bind"),
+            ("n", "none"),
+        ]),
+    }
 }
 
-fn wallpaper<'a>(
-    q: &'a Question,
-    w: &'a Wallpaper,
-    ctx: &'a Ctx,
-    frame: Frame<'a, Message>,
-    busy: bool,
-) -> Element<'a, Message> {
-    let shown = if w.dither {
-        w.dithered.as_deref().unwrap_or(&w.path)
-    } else {
-        &w.path
-    };
-    let picture = iced::widget::image(iced::advanced::image::Handle::from_path(shown))
+fn wallpaper<'a>(q: &'a Question, w: &'a Wallpaper, ctx: &'a Ctx, busy: bool) -> Parts<'a> {
+    // the picture as it is stands in until the dithered one is there
+    let dithered = w.dithered.as_ref().and_then(Option::as_ref).filter(|_| w.dither);
+    let plain = w.plain.as_ref().and_then(Option::as_ref);
+    let shown = dithered
+        .map(|h| (h, FilterMethod::Nearest))
+        .or_else(|| plain.map(|h| (h, FilterMethod::Linear)));
+    let picture: Element<'a, Message> = match shown {
+        Some((h, filter)) => image(h.clone())
+            .width(PREVIEW.0)
+            .height(PREVIEW.1)
+            .content_fit(iced::ContentFit::Cover)
+            .filter_method(filter)
+            .into(),
+        None => container(note(if w.unreadable() {
+            "can't show this picture"
+        } else {
+            ""
+        }))
         .width(PREVIEW.0)
         .height(PREVIEW.1)
-        .content_fit(iced::ContentFit::Cover)
-        .filter_method(if w.dither {
-            iced::widget::image::FilterMethod::Nearest
-        } else {
-            iced::widget::image::FilterMethod::Linear
-        });
+        .padding(8.)
+        .into(),
+    };
     let picture = haiiro_iced::deco(container(picture).padding(1.))
         .under(|r, b| haiiro_iced::draw::outline(r, b, 1., Ink::InkHairline.color()));
     let mut places: Vec<String> = vec!["every screen".into()];
@@ -427,19 +479,22 @@ fn wallpaper<'a>(
     if !w.error.is_empty() {
         body = body.push(info("couldn't set it", w.error.clone(), Ink::Love));
     }
-    body = body.push(buttons(
-        InkButton::new(if busy { "setting…" } else { "set it" })
-            .gold()
-            .on_press(Message::Yes),
-        InkButton::new("keep mine").muted().on_press(Message::No),
-        busy,
-    ));
-    frame
-        .width(660.)
-        .push(body)
-        .foot(hint("y", "set it"))
-        .foot(hint("n", "keep mine"))
-        .foot(hint("s", "screen"))
-        .foot(hint("d", "dither"))
-        .into()
+    Parts {
+        width: 660.,
+        body: body.into(),
+        answers: buttons(
+            InkButton::new(if busy { "setting…" } else { "set it" })
+                .gold()
+                .disabled(w.unreadable())
+                .on_press(Message::Yes),
+            InkButton::new("keep mine").muted().on_press(Message::No),
+            busy,
+        ),
+        hints: keys(&[
+            ("y", "set it"),
+            ("n", "keep mine"),
+            ("s", "screen"),
+            ("d", "dither"),
+        ]),
+    }
 }

@@ -17,13 +17,14 @@ use haiiro_iced::tokens::{BAR_HEIGHT, CH, TOAST_GAP, TOAST_WIDTH};
 use haiiro_iced::{
     Frame, Ink, InkButton, Pixelate, Role, Toast, Urgency, caption, deco, hint, level, text, toast_stack,
 };
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, row, stack};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 
 use super::format;
 use super::tint::{self, Target, Tint};
 use super::toasts::{self, Kind, Toasts};
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -39,6 +40,8 @@ use crate::services::{self, Handle};
 const LEFT: f32 = 60.;
 const TOP: f32 = 30.;
 const WIDTH: f32 = 620.;
+/// Between the parts of the window, the cards among them.
+const CARD_GAP: f32 = 12.;
 /// How tall the Claude toast stack is now, for the failed-command toast to sit under.
 pub static TOASTS_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Room around each toast for the pixelate margin.
@@ -58,7 +61,10 @@ pub enum Decision {
 pub enum Message {
     Bridge(Arc<bridge::State>),
     Usage(Arc<usage::State>),
-    Key(Key, Modifiers, bool),
+    /// A key went down: key, modifiers, captured, physical key, repeat.
+    Key(Key, Modifiers, bool, Physical, bool),
+    /// A key went up.
+    KeyUp(Physical),
     Select(String),
     /// A press on a button: the session, the request on screen when it happened, the answer.
     Answer(String, String, Decision),
@@ -87,6 +93,8 @@ pub struct ClaudeSessions {
     usage_handle: Option<Handle<Usage>>,
     selected: String,
     armed: bool,
+    /// A held letter answers one request, not the next one too.
+    held: Held,
     arm_generation: u64,
     /// The request the selected session waits on, to notice it changing.
     shown_request: String,
@@ -95,6 +103,9 @@ pub struct ClaudeSessions {
     toasts: Toasts,
     tint: Tint,
     looks_seen: u64,
+    /// Answers given, for the tests.
+    #[cfg(test)]
+    sent: Vec<bridge::Command>,
 }
 
 /// A session with the request it waits on.
@@ -262,6 +273,9 @@ impl ClaudeSessions {
                 stop: false,
             },
         };
+        #[cfg(test)]
+        self.sent.push(command);
+        #[cfg(not(test))]
         Handle::<Bridge>::get().send(command);
     }
 
@@ -329,7 +343,8 @@ impl ClaudeSessions {
         self.open = false;
     }
 
-    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
+    /// `fresh`: pressed anew, not the repeat of a held key.
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, fresh: bool, ctx: &Ctx) -> Task<Message> {
         if captured || mods.control() || mods.alt() || mods.logo() {
             return Task::none();
         }
@@ -343,6 +358,7 @@ impl ClaudeSessions {
             })
             .unwrap_or_default();
         let selected = self.selected_card().map(|c| c.session.id.clone());
+        let answers = self.armed && fresh && !sid.is_empty();
         match key {
             Key::Named(Named::Escape) => {
                 self.open = false;
@@ -354,10 +370,10 @@ impl ClaudeSessions {
                     return self.go_to_terminal(&id, ctx).unwrap_or_else(Task::none);
                 }
             }
-            Key::Character(c) if c.as_str().eq_ignore_ascii_case("a") && self.armed && !sid.is_empty() => {
+            Key::Character(c) if c.as_str().eq_ignore_ascii_case("a") && answers => {
                 self.answer(&sid, &rid, Decision::Allow);
             }
-            Key::Character(c) if c.as_str().eq_ignore_ascii_case("d") && self.armed && !sid.is_empty() => {
+            Key::Character(c) if c.as_str().eq_ignore_ascii_case("d") && answers => {
                 self.answer(&sid, &rid, Decision::Deny);
             }
             _ => {}
@@ -400,8 +416,21 @@ fn send_tint(calls: Vec<tint::Call>) -> Task<Message> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            modifiers,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -622,7 +651,9 @@ fn session_card<'a>(
         .width(Length::Fill)
         .padding([8., 10.])
         .over(move |r, b| haiiro_iced::draw::outline(r, b, 1., border));
-    mouse_area(card).on_press(Message::Select(sid)).into()
+    haiiro_iced::card(&s.id, card)
+        .on_press(Message::Select(sid))
+        .into()
 }
 
 impl ClaudeSessions {
@@ -632,7 +663,7 @@ impl ClaudeSessions {
         let mut frame = Frame::new()
             .label("claude: ~/sessions")
             .width(WIDTH)
-            .gap(12.)
+            .gap(CARD_GAP)
             .push(Space::new().height(0));
         if self.usage.shown() {
             let percent = (self.usage.fraction() * 100.).round() as i64;
@@ -668,10 +699,15 @@ impl ClaudeSessions {
                     .width(Length::Fill),
                 );
         }
-        for c in cards {
-            let place = self.place_of(c.session, ctx);
-            let on = selected.as_deref() == Some(c.session.id.as_str());
-            frame = frame.push(session_card(c, on, self.now_ms, self.tick, place));
+        if !cards.is_empty() {
+            // by session and request, so a button held down never answers another one
+            let cards = cards.into_iter().map(|c| {
+                let place = self.place_of(c.session, ctx);
+                let on = selected.as_deref() == Some(c.session.id.as_str());
+                let id = (c.session.id.clone(), c.request.map(|r| r.id.clone()));
+                (id, session_card(c, on, self.now_ms, self.tick, place))
+            });
+            frame = frame.push(haiiro_iced::by_id(cards).spacing(CARD_GAP).width(Length::Fill));
         }
         frame
             .foot(hint("enter", "go to session"))
@@ -765,7 +801,9 @@ impl ClaudeSessions {
                     };
                     t = t.push(text(Role::Code, words).ink(ink).wrap().width(Length::Fill));
                 }
-                mouse_area(t).on_press(Message::ToastDismiss(key)).into()
+                haiiro_iced::card(&e.key, t)
+                    .on_press(Message::ToastDismiss(key))
+                    .into()
             }
         }
     }
@@ -774,11 +812,11 @@ impl ClaudeSessions {
         let reduced = common::reduced_motion(ctx);
         let list = self.toasts.visible();
         let items = list.iter().enumerate().map(|(i, e)| {
-            Pixelate::new(self.toast(e), e.shown)
+            let toast = Pixelate::new(self.toast(e), e.shown)
                 .index(i)
                 .reduced_motion(reduced)
-                .on_closed(Message::ToastClosed(e.key.clone()))
-                .into()
+                .on_closed(Message::ToastClosed(e.key.clone()));
+            (&e.key, toast.into())
         });
         container(Column::new().push(toast_stack(items)).width(TOAST_WIDTH))
             .padding(PAD)
@@ -907,7 +945,11 @@ impl Panel for ClaudeSessions {
         match message {
             Message::Bridge(s) => return self.on_bridge(s, ctx),
             Message::Usage(u) => self.usage = u,
-            Message::Key(key, mods, captured) => return self.key(key, mods, captured, ctx),
+            Message::Key(key, mods, captured, physical, repeat) => {
+                let fresh = self.held.press(&physical, repeat);
+                return self.key(key, mods, captured, fresh, ctx);
+            }
+            Message::KeyUp(physical) => self.held.release(&physical),
             Message::Select(id) => {
                 self.selected = id;
                 return self.refresh_arm();

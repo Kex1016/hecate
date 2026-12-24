@@ -8,6 +8,7 @@
 
 use haiiro_iced::draw::Renderer;
 use haiiro_iced::iced;
+use haiiro_iced::pointer::{self, Act, By};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
@@ -48,6 +49,7 @@ pub struct Desk<'a, M> {
     on_raise: Box<dyn Fn(usize) -> M + 'a>,
     on_menu: Option<OnMenu<'a, M>>,
     on_dismiss: Option<M>,
+    tight: bool,
 }
 
 impl<'a, M: Clone + 'a> Desk<'a, M> {
@@ -63,7 +65,15 @@ impl<'a, M: Clone + 'a> Desk<'a, M> {
             on_raise: Box::new(on_raise),
             on_menu: None,
             on_dismiss: None,
+            tight: false,
         }
+    }
+
+    /// The desk is smaller than the places were drawn for (larger text): widgets are kept
+    /// off one another ([`arrange`]).
+    pub fn tight(mut self, tight: bool) -> Self {
+        self.tight = tight;
+        self
     }
 
     /// Right-clicks open menus (off while locked).
@@ -89,6 +99,7 @@ struct State {
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     index: usize,
+    by: By,
     /// From the widget's top left to the pointer.
     grab: Vector,
     /// The widget's top left now.
@@ -113,6 +124,46 @@ pub fn drag_to(pointer: Point, grab: Vector, size: Size, desk: Size) -> Point {
         .min((desk.height - size.height).max(0.))
         .max(0.);
     Point::new(x, y)
+}
+
+/// Between two widgets on a tight desk.
+const APART: f32 = 8.;
+
+/// Positions that keep the `wanted` rectangles off one another, first come first served:
+/// whatever is clear where it is stays there, the rest go to the nearest free spot, and
+/// `None` when there is no room.
+pub fn arrange(wanted: &[Rectangle], desk: Size) -> Vec<Option<Point>> {
+    let mut taken: Vec<Rectangle> = Vec::new();
+    let free = |taken: &[Rectangle], at: Point, size: Size| {
+        taken.iter().all(|t| {
+            at.x >= t.x + t.width + APART
+                || t.x >= at.x + size.width + APART
+                || at.y >= t.y + t.height + APART
+                || t.y >= at.y + size.height + APART
+        })
+    };
+    let mut at: Vec<Option<Point>> = wanted
+        .iter()
+        .map(|w| {
+            free(&taken, w.position(), w.size()).then(|| {
+                taken.push(*w);
+                w.position()
+            })
+        })
+        .collect();
+    for (w, at) in wanted.iter().zip(&mut at).filter(|(_, at)| at.is_none()) {
+        let columns = ((desk.width - w.width) / GRID).floor() as i32;
+        let rows = ((desk.height - w.height) / GRID).floor() as i32;
+        *at = (0..=rows.max(-1))
+            .flat_map(|r| (0..=columns.max(-1)).map(move |c| (c, r)))
+            .map(|(c, r)| Point::new(c as f32 * GRID, r as f32 * GRID))
+            .filter(|p| free(&taken, *p, w.size()))
+            .min_by(|a, b| a.distance(w.position()).total_cmp(&b.distance(w.position())));
+        if let Some(p) = *at {
+            taken.push(Rectangle::new(p, w.size()));
+        }
+    }
+    at
 }
 
 /// The grab strip of a widget at `bounds`.
@@ -188,6 +239,19 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
             };
             nodes.push(node.move_to(at));
         }
+        if self.tight {
+            // the raised ones first, then as the catalog has them; the dragged one is free
+            let mut order: Vec<usize> = (0..nodes.len())
+                .filter(|i| nodes[*i].size().width > 0. && drag.is_none_or(|d| d.index != *i))
+                .collect();
+            order.sort_by(|a, b| self.items[*b].z.cmp(&self.items[*a].z).then(a.cmp(b)));
+            let wanted: Vec<Rectangle> = order.iter().map(|i| nodes[*i].bounds()).collect();
+            for (i, at) in order.into_iter().zip(arrange(&wanted, desk)) {
+                // no room: off the desk, where nothing draws or hits it
+                let at = at.unwrap_or(Point::new(desk.width * 2., 0.));
+                nodes[i].move_to_mut(at);
+            }
+        }
         if let Some((at, menu)) = &mut self.menu {
             let i = self.items.len();
             let node = menu
@@ -238,39 +302,53 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
         let desk = layout.bounds();
         let bounds: Vec<Rectangle> = layout.children().map(|c| c.bounds()).collect();
 
+        let act = pointer::act(event);
         // A drag in progress takes the pointer.
         let drag = tree.state.downcast_ref::<State>().drag;
         if let Some(d) = drag {
-            match event {
-                Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                    let size = bounds[d.index].size();
-                    let at = drag_to(*position, d.grab, size, desk.size());
+            let state = tree.state.downcast_mut::<State>();
+            match (event, act) {
+                (_, Some(Act::Moved(by, position))) if by == d.by => {
+                    let at = drag_to(position, d.grab, bounds[d.index].size(), desk.size());
                     if at != d.at {
-                        tree.state.downcast_mut::<State>().drag = Some(Drag { at, ..d });
+                        state.drag = Some(Drag { at, ..d });
                         shell.invalidate_layout();
                         shell.request_redraw();
                     }
-                    shell.capture_event();
-                    return;
                 }
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                | Event::Mouse(mouse::Event::CursorLeft) => {
-                    tree.state.downcast_mut::<State>().drag = None;
+                (_, Some(Act::Up(by))) if by == d.by => {
+                    state.drag = None;
                     shell.publish((self.on_drop)(d.index, snap(d.at.x), snap(d.at.y)));
                     shell.invalidate_layout();
-                    shell.capture_event();
-                    return;
                 }
-                Event::Mouse(_) => {
-                    shell.capture_event();
-                    return;
+                (Event::Mouse(mouse::Event::CursorLeft), _) if d.by == By::Mouse => {
+                    state.drag = None;
+                    shell.publish((self.on_drop)(d.index, snap(d.at.x), snap(d.at.y)));
+                    shell.invalidate_layout();
+                }
+                // the finger was taken away: the widget goes back
+                (_, Some(Act::Lost(by))) if by == d.by => {
+                    state.drag = None;
+                    shell.invalidate_layout();
+                }
+                // and so it does when the lift never came
+                (Event::Touch(_), Some(Act::Down(by))) if by == d.by => {
+                    state.drag = None;
+                    shell.invalidate_layout();
                 }
                 _ => {}
             }
+            let again = matches!((event, act), (Event::Touch(_), Some(Act::Down(by))) if by == d.by);
+            if matches!(event, Event::Mouse(_) | Event::Touch(_)) && !again {
+                shell.capture_event();
+                return;
+            }
         }
 
-        let pressed = match event {
-            Event::Mouse(mouse::Event::ButtonPressed(b)) => Some(*b),
+        // A finger does what the left button does.
+        let pressed = match (event, act) {
+            (_, Some(Act::Down(by))) => Some((mouse::Button::Left, by)),
+            (Event::Mouse(mouse::Event::ButtonPressed(b)), _) => Some((*b, By::Mouse)),
             _ => None,
         };
         let pointer = cursor.position();
@@ -296,7 +374,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
         }
 
         // Presses on a handle pick the widget up (left) or open its menu (right).
-        if let (Some(button), Some(p)) = (pressed, pointer)
+        if let (Some((button, by)), Some(p)) = (pressed, pointer)
             && (self.menu.is_none() || dismissed)
             && let Some(i) = self.hit(layout, p)
             && handle(self.items[i].grab, bounds[i]).is_some_and(|h| h.contains(p))
@@ -306,6 +384,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
                     let origin = bounds[i].position();
                     tree.state.downcast_mut::<State>().drag = Some(Drag {
                         index: i,
+                        by,
                         grab: p - origin,
                         at: origin,
                     });
@@ -372,7 +451,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Desk<'a, M> {
         }
 
         // A press on the bare desk.
-        if let (Some(mouse::Button::Right), Some(p), None) = (pressed, pointer, top)
+        if let (Some((mouse::Button::Right, _)), Some(p), None) = (pressed, pointer, top)
             && let Some(f) = &self.on_menu
         {
             shell.publish(f(None, p));
@@ -565,7 +644,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Tap<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
+        if let Some(Act::Down(_)) = pointer::act(event)
             && cursor.is_over(layout.bounds())
         {
             shell.publish(self.message.clone());
@@ -630,7 +709,33 @@ pub fn on_grid(v: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use haiiro_iced::testing::Ui;
+
     use super::*;
+
+    #[test]
+    fn a_tight_desk_keeps_widgets_off_one_another() {
+        let desk = Size::new(960., 540.);
+        let at = |x, y, w, h| Rectangle::new(Point::new(x, y), Size::new(w, h));
+        let wanted = [
+            at(48., 70., 400., 300.),
+            at(48., 180., 400., 200.),
+            at(600., 70., 300., 200.),
+            at(0., 0., 900., 500.),
+        ];
+        let got = arrange(&wanted, desk);
+        // the first and the one in clear space stay
+        assert_eq!(got[0], Some(Point::new(48., 70.)));
+        assert_eq!(got[2], Some(Point::new(600., 70.)));
+        // the second moves clear of both, inside the desk
+        let moved = Rectangle::new(got[1].unwrap(), wanted[1].size());
+        for other in [wanted[0], wanted[2]] {
+            assert!(moved.intersection(&other).is_none(), "{moved:?} {other:?}");
+        }
+        assert!(moved.x + moved.width <= 960. && moved.y + moved.height <= 540.);
+        // no room left for the large one
+        assert_eq!(got[3], None);
+    }
 
     #[test]
     fn presses_go_to_the_top_widget_first() {
@@ -663,5 +768,81 @@ mod tests {
         assert_eq!(handle(Grab::All, b), Some(b));
         assert_eq!(handle(Grab::Top(22.), b).unwrap().height, 22.);
         assert_eq!(handle(Grab::Top(80.), b).unwrap().height, 50.);
+    }
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Drop(usize, f32, f32),
+        Raise(usize),
+        Dismiss,
+        In,
+    }
+
+    fn a_desk<'a>() -> Desk<'a, Msg> {
+        let content = haiiro_iced::press(iced::widget::Space::new().width(100).height(80)).on_press(Msg::In);
+        let item = Item {
+            content: content.into(),
+            place: Place::At(40., 40.),
+            z: 0,
+            grab: Grab::Top(20.),
+            clearing: false,
+        };
+        Desk::new(vec![item], Msg::Drop, Msg::Raise)
+    }
+
+    #[test]
+    fn a_finger_moves_a_widget_by_its_handle() {
+        let mut ui = Ui::new(a_desk());
+        let moved = [
+            ('d', 50., 50.),
+            ('m', 90., 70.),
+            ('m', 130., 90.),
+            ('u', 130., 90.),
+        ];
+        assert_eq!(
+            ui.touches(0, &moved),
+            vec![Msg::Raise(0), Msg::Drop(0, snap(120.), snap(80.))]
+        );
+        // below the handle it is the widget's
+        let mut ui = Ui::new(a_desk());
+        assert_eq!(ui.touches(0, &[('d', 50., 80.), ('u', 50., 80.)]), vec![Msg::In]);
+        // taken away: it goes back
+        let lost = [
+            ('d', 50., 50.),
+            ('m', 90., 70.),
+            ('l', 90., 70.),
+            ('m', 130., 90.),
+            ('u', 130., 90.),
+        ];
+        assert_eq!(ui.touches(0, &lost), vec![Msg::Raise(0)]);
+        // the lift went missing
+        assert_eq!(
+            ui.touches(0, &[('d', 50., 50.), ('m', 90., 70.)]),
+            vec![Msg::Raise(0)]
+        );
+        assert_eq!(
+            ui.touches(0, &[('d', 300., 180.), ('m', 310., 180.), ('u', 310., 180.)]),
+            vec![]
+        );
+        // another finger neither moves nor drops it
+        assert_eq!(ui.touches(0, &[('d', 50., 50.)]), vec![Msg::Raise(0)]);
+        assert_eq!(
+            ui.touches(1, &[('d', 50., 80.), ('m', 90., 70.), ('u', 90., 70.)]),
+            vec![]
+        );
+        assert_eq!(
+            ui.touches(0, &[('u', 50., 50.)]),
+            vec![Msg::Drop(0, snap(40.), snap(40.))]
+        );
+    }
+
+    #[test]
+    fn a_tap_beside_the_menu_closes_it() {
+        let menu = iced::widget::Space::new().width(60).height(60);
+        let mut ui = Ui::new(a_desk().menu(Point::new(200., 100.), menu, Msg::Dismiss));
+        assert_eq!(ui.touches(0, &[('d', 210., 110.), ('u', 210., 110.)]), vec![]);
+        assert_eq!(
+            ui.touches(0, &[('d', 350., 20.), ('u', 350., 20.)]),
+            vec![Msg::Dismiss]
+        );
     }
 }

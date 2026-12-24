@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use super::action::MaybeAction;
 use super::{BindValue, MouseBind};
 
 pub const BASE_BINDS_TOML: &str = r#"
@@ -25,6 +26,7 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Ctrl+Right" = { snap_to_edge = "right" }
 "Mod+Ctrl+Up" = "toggle_maximize"
 "Mod+Ctrl+Down" = "unsnap"
+"Mod+S" = "snap_picker"
 
 "Mod+Shift+Left" = { focus_output = "left" }
 "Mod+Shift+Right" = { focus_output = "right" }
@@ -48,6 +50,7 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Shift+KP_6" = { resize_relative = { height = "10%" } }
 "Mod+P" = "toggle_omnipresent"
 "Mod+Alt+Space" = "toggle_always_on_top"
+"Alt+Space" = "window_menu"
 "Alt+Tab" = "alt_tab_next"
 "Alt+Shift+Tab" = "alt_tab_prev"
 "Mod+Shift+Escape" = { action = "toggle_keybinds", allow_when_inhibited = true }
@@ -90,6 +93,12 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+Ctrl+Alt+R" = "reload"
 "Mod+Shift+L" = { spawn = ["systemctl", "suspend"] }
 
+"Mod+Alt+8" = { action = "toggle_zoom", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+Equal" = { action = "zoom_in", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+Minus" = { action = "zoom_out", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+WheelScrollUp" = { action = "zoom_in", allow_when_locked = true, allow_when_inhibited = true }
+"Mod+Alt+WheelScrollDown" = { action = "zoom_out", allow_when_locked = true, allow_when_inhibited = true }
+
 "XF86AudioRaiseVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+", "-l", "1.5"], allow_when_locked = true }
 "XF86AudioLowerVolume" = { spawn = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], allow_when_locked = true }
 "XF86AudioMute" = { spawn = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], allow_when_locked = true }
@@ -106,12 +115,16 @@ pub const BASE_BINDS_TOML: &str = r#"
 "Mod+BTN_MIDDLE" = { action = "move", context = "window" }
 "Mod+BTN_RIGHT" = { action = "resize", context = "window" }
 "BTN_LEFT" = { action = "resize", context = "border" }
+
+[gesture_binds]
+"swipe:4:up" = "toggle_overview"
 "#;
 
 #[derive(serde::Deserialize)]
 struct BaseBinds {
     binds: BTreeMap<String, BindValue>,
     mouse_binds: BTreeMap<String, MouseBind>,
+    gesture_binds: BTreeMap<String, MaybeAction>,
 }
 
 static BASE: LazyLock<BaseBinds> =
@@ -119,6 +132,10 @@ static BASE: LazyLock<BaseBinds> =
 
 pub fn base_binds() -> &'static BTreeMap<String, BindValue> {
     &BASE.binds
+}
+
+pub fn base_gesture_binds() -> &'static BTreeMap<String, MaybeAction> {
+    &BASE.gesture_binds
 }
 
 pub fn base_mouse_binds() -> &'static BTreeMap<String, MouseBind> {
@@ -135,6 +152,10 @@ mod tests {
         assert!(base_binds().len() > 50);
         for k in base_binds().keys().chain(base_mouse_binds().keys()) {
             k.parse::<KeyCombo>().unwrap_or_else(|e| panic!("{k}: {e}"));
+        }
+        for k in base_gesture_binds().keys() {
+            k.parse::<crate::config::gesture::Gesture>()
+                .unwrap_or_else(|e| panic!("{k}: {e}"));
         }
     }
 

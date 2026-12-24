@@ -6,21 +6,21 @@
 
 use haiiro_iced::iced;
 use haiiro_iced::tokens::{CH, Role};
-use haiiro_iced::{Ink, keycap, scroll, segmented, text};
+use haiiro_iced::{Ink, Toggle, keycap, scroll, segmented, text};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Column, container, row};
 use iced::{Alignment, Element, Length, Task};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::borrow::Cow;
 
 use super::model::{Body, Group, Page};
 use super::slot::{Keyed, Slot, SlotId};
-use super::source::{self, Mark};
+use super::source::{self, Mark, option::nix_name};
 use super::user::parts::{self, Line, heading, value};
 use super::{PAGE_SCROLL, Settings};
 use crate::config::schema::section;
 use crate::core::panel::Ctx;
-use crate::panels::{common, launcher::apps};
+use crate::panels::launcher::apps;
 
 pub mod facts;
 use facts::{Facts, Os};
@@ -45,6 +45,8 @@ const SIZES: [i64; 3] = [24, 32, 48];
 /// hecate's own default.
 const PLAIN_SIZE: i64 = 24;
 
+const TYPING: &str = "cursor.hide_while_typing";
+
 const FORMAT: &str = "time.format";
 const CLOCKS: [&str; 2] = ["hh:mm", "h:mm ap"];
 
@@ -62,9 +64,10 @@ pub enum Row {
     Serif,
     Theme,
     Size,
+    Typing,
 }
 
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 11] = [
     Row::Zone,
     Row::Language,
     Row::Formats,
@@ -75,14 +78,24 @@ const ROWS: [Row; 10] = [
     Row::Serif,
     Row::Theme,
     Row::Size,
+    Row::Typing,
 ];
 
 impl Row {
+    /// The key of hecate's config a row changes.
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Row::Size => Some(SIZE),
+            Row::Typing => Some(TYPING),
+            _ => None,
+        }
+    }
+
     /// How far down its column the row is, 0 to 1.
     fn depth(self) -> f32 {
         match self {
             // the short second column
-            Row::Theme | Row::Size => 0.,
+            Row::Theme | Row::Size | Row::Typing => 0.,
             r => r as u8 as f32 / Row::Serif as u8 as f32,
         }
     }
@@ -92,8 +105,6 @@ impl Row {
 pub struct State {
     facts: Facts,
     row: Row,
-    /// The option `y` just copied.
-    copied: Option<Row>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,31 +113,27 @@ pub enum Msg {
     Row(Row),
     Clock(usize),
     Size(usize),
+    Typing(bool),
 }
 
-/// An attribute's name as Nix takes it: quoted when it is not a plain word.
-fn nix_name(name: &str) -> Cow<'_, str> {
-    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-'".contains(c));
-    if plain {
-        name.into()
-    } else {
-        format!("\"{name}\"").into()
-    }
+/// The value of a cursor key in use, or about to be.
+fn now(s: &Settings, key: &str) -> Value {
+    // what hecate reports lags behind a change until it has reloaded, the Nix config doesn't
+    let nix = s.hecate.nix.value(key);
+    let set = match mark_of(s, key) {
+        Some(Mark::NixOnly) => nix,
+        _ => s.hecate.edits.get(key).or(nix),
+    };
+    set.cloned().unwrap_or_else(|| s.hecate.value(key, &Value::Null))
 }
 
-/// The cursor size in use, or about to be.
+fn mark_of(s: &Settings, key: &str) -> Option<Mark> {
+    s.hecate.nix.mark(key, s.hecate.edits.get(key))
+}
+
+/// The cursor size.
 fn size(s: &Settings) -> i64 {
-    s.hecate
-        .edits
-        .get(SIZE)
-        // what hecate reports lags behind a change until it has reloaded, the Nix config doesn't
-        .or_else(|| s.hecate.nix.value(SIZE))
-        .and_then(serde_json::Value::as_i64)
-        .or_else(|| s.hecate.value(SIZE, &json!(PLAIN_SIZE)).as_i64())
-        .unwrap_or(PLAIN_SIZE)
+    now(s, SIZE).as_i64().unwrap_or(PLAIN_SIZE)
 }
 
 /// The size one step along; a size between two goes to its neighbour.
@@ -139,8 +146,9 @@ fn next_size(now: i64, by: i32) -> i64 {
     next.copied().unwrap_or(now)
 }
 
-fn size_mark(s: &Settings) -> Option<Mark> {
-    s.hecate.nix.mark(SIZE, s.hecate.edits.get(SIZE))
+/// Whether the pointer hides while typing.
+fn hides(s: &Settings) -> bool {
+    now(s, TYPING).as_bool().unwrap_or(false)
 }
 
 /// Whether the shell's clocks show 12 hours.
@@ -185,15 +193,22 @@ impl State {
                 return Some(format!("home-manager.users.{user}.cakeos.cursor.enable").into());
             }
             Row::Theme => "wayland.windowManager.hecate.settings.cursor.theme",
-            Row::Clock | Row::Interface | Row::Size => return None,
+            Row::Clock | Row::Interface | Row::Size | Row::Typing => return None,
         };
         Some(name.into())
+    }
+
+    /// The option of a row that only the Nix config can change now.
+    fn option_now(&self, s: &Settings, row: Row) -> Option<Cow<'static, str>> {
+        if row.key().and_then(|k| mark_of(s, k)) == Some(Mark::NixOnly) {
+            return Some(s.hecate.nix.only_option().to_owned().into());
+        }
+        self.option(row)
     }
 
     fn walk(&mut self, by: isize) -> Task<Msg> {
         let at = ROWS.iter().position(|r| *r == self.row).unwrap_or(0);
         self.row = ROWS[at.saturating_add_signed(by).min(ROWS.len() - 1)];
-        self.copied = None;
         parts::reveal(self.row.depth())
     }
 
@@ -202,6 +217,13 @@ impl State {
             return;
         }
         if s.hecate.set(SIZE, json!(to)) {
+            self.reload(s);
+            tell_apps(size(s));
+        }
+    }
+
+    fn set_hides(&mut self, s: &mut Settings, to: bool) {
+        if mark_of(s, TYPING) != Some(Mark::NixOnly) && s.hecate.set(TYPING, json!(to)) {
             self.reload(s);
         }
     }
@@ -214,7 +236,6 @@ impl State {
     fn reload(&self, s: &mut Settings) {
         let task = s.schedule_reload();
         s.pending.push(task);
-        tell_apps(size(s));
     }
 
     fn set_clock(&mut self, s: &mut Settings, to: usize) {
@@ -228,9 +249,10 @@ impl State {
         match self.row {
             Row::Clock => self.set_clock(s, usize::from(by > 0)),
             Row::Size => {
-                let mark = size_mark(s);
+                let mark = mark_of(s, SIZE);
                 self.step_size(s, by, mark);
             }
+            Row::Typing => self.set_hides(s, by > 0),
             _ => return false,
         }
         true
@@ -238,34 +260,33 @@ impl State {
 
     /// `x`: the row's change is dropped.
     fn back(&mut self, s: &mut Settings) {
-        if self.row == Row::Size && s.hecate.unset(SIZE) {
+        if self.row.key().is_some_and(|k| s.hecate.unset(k)) {
             self.reload(s);
-        }
-    }
-
-    /// Enter: this machine's Nix file, in Scribe.
-    fn open_file(&self) {
-        if self.option(self.row).is_some()
-            && let Some(f) = &self.facts.machine_file
-            && !cfg!(test)
-        {
-            apps::spawn(&["hecate-scribe".to_owned(), f.to_string_lossy().into_owned()]);
+            if self.row == Row::Size {
+                tell_apps(size(s));
+            }
         }
     }
 
     /// A row that only shows what the system says.
-    fn told<'a>(&self, on: bool, row: Row, name: &str, desc: &str, says: &str) -> Line<'a, Msg> {
+    fn told<'a>(
+        &self,
+        s: &Settings,
+        on: bool,
+        row: Row,
+        name: &str,
+        desc: &str,
+        says: &str,
+    ) -> Line<'a, Msg> {
         let says = if says.is_empty() { "unknown" } else { says };
         let option = self.option(row);
         let mark = option.is_some().then_some(Mark::NixOnly);
-        let words = match (option, self.copied == Some(row)) {
-            (Some(o), true) => Some(format!("{o} · copied")),
-            (o, _) => o.map(Cow::into_owned),
-        };
+        let selected = on && self.row == row;
+        let words = option.map(|o| s.options.words(&o, selected));
         Line::new(name, value(says, Ink::Text, mark))
             .desc(desc)
             .option(words)
-            .selected(on && self.row == row)
+            .selected(selected)
             .on_press(Msg::Row(row))
     }
 
@@ -276,6 +297,7 @@ impl State {
             .push(heading("region", "read from the system", true))
             .push(
                 self.told(
+                    s,
                     on,
                     Row::Zone,
                     "time zone",
@@ -284,8 +306,16 @@ impl State {
                 )
                 .first(),
             )
-            .push(self.told(on, Row::Language, "language", "the words apps use", &f.language))
             .push(self.told(
+                s,
+                on,
+                Row::Language,
+                "language",
+                "the words apps use",
+                &f.language,
+            ))
+            .push(self.told(
+                s,
                 on,
                 Row::Formats,
                 "formats",
@@ -301,6 +331,7 @@ impl State {
             .push(heading("fonts", "read from the system", false))
             .push(
                 self.told(
+                    s,
                     on,
                     Row::Interface,
                     "interface",
@@ -309,9 +340,16 @@ impl State {
                 )
                 .first(),
             )
-            .push(self.told(on, Row::Mono, "monospace", "terminals and code", &f.mono))
-            .push(self.told(on, Row::Sans, "sans-serif", "web pages and other apps", &f.sans))
-            .push(self.told(on, Row::Serif, "serif", "long texts in apps", &f.serif))
+            .push(self.told(s, on, Row::Mono, "monospace", "terminals and code", &f.mono))
+            .push(self.told(
+                s,
+                on,
+                Row::Sans,
+                "sans-serif",
+                "web pages and other apps",
+                &f.sans,
+            ))
+            .push(self.told(s, on, Row::Serif, "serif", "long texts in apps", &f.serif))
     }
 
     fn look_column<'a>(&'a self, s: &'a Settings, on: bool) -> Column<'a, Msg> {
@@ -324,10 +362,11 @@ impl State {
         let mut col = Column::new()
             .push(heading("cursor", "saved to ~/.config/hecate/shell.toml", true))
             .push(
-                self.told(on, Row::Theme, "theme", "the pointer hecate draws", theme)
+                self.told(s, on, Row::Theme, "theme", "the pointer hecate draws", theme)
                     .first(),
             )
-            .push(self.size_line(s, on));
+            .push(self.size_line(s, on))
+            .push(self.typing_line(s, on));
         if self.facts.os != Os::Other {
             col = col.push(heading("what the marks mean", "", false)).push(legend());
         }
@@ -335,35 +374,77 @@ impl State {
     }
 
     fn size_line<'a>(&self, s: &Settings, on: bool) -> Line<'a, Msg> {
-        let (now, mark) = (size(s), size_mark(s));
+        let now = size(s);
         let at = SIZES.iter().position(|z| *z == now).unwrap_or(usize::MAX);
-        let mut control = row![segmented(SIZES.map(|z| z.to_string()), at, Msg::Size)]
-            .spacing(CH * 1.5)
-            .align_y(Alignment::Center);
+        let control = match mark_of(s, SIZE) {
+            Some(Mark::NixOnly) => text(Role::Body, now.to_string()).into(),
+            _ => segmented(SIZES.map(|z| z.to_string()), at, Msg::Size),
+        };
+        let desc = if at == usize::MAX {
+            format!("it is {now} now, which these don't have")
+        } else {
+            "whole pixels per art pixel; new windows pick it up".into()
+        };
+        self.cursor_line(s, on, Row::Size, "size", control, &desc)
+    }
+
+    fn typing_line<'a>(&self, s: &Settings, on: bool) -> Line<'a, Msg> {
+        let control = match mark_of(s, TYPING) {
+            Some(Mark::NixOnly) => text(Role::Body, on_off(hides(s))).into(),
+            _ => Toggle::new(hides(s))
+                .words("on", "off")
+                .on_toggle(Msg::Typing)
+                .into(),
+        };
+        let desc = "the pointer comes back when it moves";
+        self.cursor_line(s, on, Row::Typing, "hide while typing", control, desc)
+    }
+
+    /// A row that changes hecate's config, with its mark and what goes with that.
+    fn cursor_line<'a>(
+        &self,
+        s: &Settings,
+        on: bool,
+        row: Row,
+        name: &str,
+        control: Element<'a, Msg>,
+        desc: &str,
+    ) -> Line<'a, Msg> {
+        let key = row.key().unwrap_or_default();
+        let mark = mark_of(s, key);
+        let mut control = row![control].spacing(CH * 1.5).align_y(Alignment::Center);
         if let Some(m) = mark {
             control = control.push(source::badge(m));
         }
-        let mut line = Line::new("size", control)
-            .selected(on && self.row == Row::Size)
-            .on_press(Msg::Row(Row::Size));
-        let nix = s.hecate.nix.value(SIZE).and_then(serde_json::Value::as_i64);
-        line = match (mark, nix) {
-            (Some(Mark::Yours), Some(n)) => line
-                .desc(format!("whole pixels per art pixel; your Nix config says {n}"))
-                .under(
+        let selected = on && self.row == row;
+        let line = Line::new(name, control)
+            .selected(selected)
+            .on_press(Msg::Row(row));
+        match (mark, s.hecate.nix.value(key)) {
+            (Some(Mark::Yours), Some(nix)) => {
+                let nix = nix
+                    .as_bool()
+                    .map_or_else(|| nix.to_string(), |b| on_off(b).into());
+                let what = desc.split(';').next().unwrap_or_default();
+                line.desc(format!("{what}; your Nix config says {nix}")).under(
                     row![
                         keycap("x"),
                         haiiro_iced::caption("goes back to it").ink(Ink::Subtle)
                     ]
                     .spacing(CH)
                     .align_y(Alignment::Center),
-                ),
-            (Some(Mark::NixOnly), _) => line.desc("your Nix config sets it after the shell's own file"),
-            _ if at == usize::MAX => line.desc(format!("it is {now} now, which these don't have")),
-            _ => line.desc("whole pixels per art pixel; new windows pick it up"),
-        };
-        line
+                )
+            }
+            (Some(Mark::NixOnly), _) => line
+                .desc("your Nix config sets it after the shell's own file")
+                .option(self.option_now(s, row).map(|o| s.options.words(&o, selected))),
+            _ => line.desc(desc),
+        }
     }
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// What the marks mean, for the only page that explains them.
@@ -427,6 +508,11 @@ impl Slot for State {
         ("fonts", "serif", "The font of long texts."),
         ("cursor", "cursor theme", "The pointer hecate draws."),
         ("cursor", "cursor size", "24, 32 or 48 pixels."),
+        (
+            "cursor",
+            "hide while typing",
+            "The pointer comes back when it moves.",
+        ),
     ];
 
     fn meta(&self, _: &Settings) -> Option<String> {
@@ -452,7 +538,6 @@ impl Slot for State {
     }
 
     fn shown(&mut self, _: &mut Settings, _: &Ctx) -> Task<Msg> {
-        self.copied = None;
         Task::perform(
             async {
                 crate::services::hub::runtime()
@@ -474,15 +559,19 @@ impl Slot for State {
             Msg::Facts(f) => self.facts = *f,
             Msg::Row(r) => {
                 self.row = r;
-                self.copied = None;
+                s.options.forget();
             }
             Msg::Clock(i) => {
                 self.row = Row::Clock;
                 self.set_clock(s, i);
             }
+            Msg::Typing(to) => {
+                self.row = Row::Typing;
+                self.set_hides(s, to);
+            }
             Msg::Size(i) => {
                 self.row = Row::Size;
-                let mark = size_mark(s);
+                let mark = mark_of(s, SIZE);
                 if let Some(to) = SIZES.get(i) {
                     self.set_size(s, *to, mark);
                 }
@@ -517,30 +606,29 @@ impl Slot for State {
                 self.step(s, 1);
             }
             Key::Character("x") => self.back(s),
-            Key::Character("y") => {
-                if let Some(o) = self.option(self.row) {
-                    if !cfg!(test) {
-                        common::copy_text(&o);
-                    }
-                    self.copied = Some(self.row);
+            _ => {
+                if let Some(o) = self.option_now(s, self.row) {
+                    s.options.key(&o, key);
+                } else if self.row == Row::Typing
+                    && matches!(key.as_ref(), Key::Named(Named::Space | Named::Enter))
+                {
+                    let to = !hides(s);
+                    self.set_hides(s, to);
                 }
             }
-            Key::Named(Named::Enter) => self.open_file(),
-            _ => {}
         }
         Keyed::Done(Task::none())
     }
 
     fn view<'a>(&'a self, s: &'a Settings, _: &'a Ctx) -> Element<'a, Msg> {
         let on = s.zone == super::Zone::Page;
-        scroll(
-            row![
-                self.system_column(s, on).width(Length::FillPortion(1)),
-                self.look_column(s, on).width(Length::FillPortion(1)),
-            ]
-            .spacing(40.)
-            .width(Length::Fill),
-        )
+        scroll(crate::panels::common::sides(
+            vec![
+                (self.system_column(s, on).width(Length::FillPortion(1)).into(), 1),
+                (self.look_column(s, on).width(Length::FillPortion(1)).into(), 1),
+            ],
+            40.,
+        ))
         .id(PAGE_SCROLL)
         .height(Length::Fill)
         .into()

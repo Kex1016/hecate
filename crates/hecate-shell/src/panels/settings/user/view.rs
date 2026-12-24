@@ -11,6 +11,7 @@ use iced::{Alignment, Element, Length, Rectangle};
 
 use super::super::region::facts::Os;
 use super::super::source::Mark;
+use super::super::view::PAGE_CURSOR;
 use super::super::{PAGE_SCROLL, Settings, Zone};
 use super::fingers::{self, Reader};
 use super::parts::{Line, heading, value};
@@ -54,10 +55,13 @@ pub fn page<'a>(p: &'a State, s: &'a Settings) -> Element<'a, Msg> {
         .push(heading("where it shows", "", true))
         .push(shows(p, s))
         .width(Length::FillPortion(10));
-    haiiro_iced::scroll(row![left, right].spacing(36.).width(Length::Fill))
-        .id(PAGE_SCROLL)
-        .height(Length::Fill)
-        .into()
+    haiiro_iced::scroll(crate::panels::common::sides(
+        vec![(left.into(), 11), (right.into(), 10)],
+        36.,
+    ))
+    .id(PAGE_SCROLL)
+    .height(Length::Fill)
+    .into()
 }
 
 /// A picture in its two-pixel frame, or the pine ground there is without one.
@@ -119,7 +123,14 @@ fn head<'a>(p: &'a State, s: &'a Settings, on: bool) -> Element<'a, Msg> {
                 draw::rect(r, b, Ink::Overlay);
             }
         });
-    let mut col = Column::new().push(mouse_area(row![marker, line]).on_press(Msg::Row(Row::Picture)));
+    let picture_row = haiiro_iced::card(0, row![marker, line]).on_press(Msg::Row(Row::Picture));
+    // the id the page scrolls to when the keys are on this row
+    let picture_row: Element<'a, Msg> = if selected {
+        container(picture_row).id(PAGE_CURSOR).into()
+    } else {
+        picture_row.into()
+    };
+    let mut col = Column::new().push(picture_row);
     match &p.form {
         Form::Crop(f) => col = col.push(open(crop(f))),
         Form::Remove { busy } => {
@@ -194,7 +205,7 @@ fn ask<'a>(words: &str, yes: &str, no: &str, busy: bool) -> Element<'a, Msg> {
 
 fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
     let at = |r: Row| on && p.row == r;
-    let cakeos = p.seen.os == Os::CakeOs;
+    let option = |r: Row| p.option(r).map(|o| s.options.words(&o, at(r)));
     let nix = (p.seen.os != Os::Other).then_some(Mark::NixOnly);
 
     let editing = match &p.form {
@@ -232,11 +243,7 @@ fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
         .push(
             Line::new("user name", value(p.seen.name.clone(), Ink::Text, nix))
                 .desc("never changes here")
-                .option(match p.seen.os {
-                    Os::CakeOs => Some("cakeos.primaryUser".to_owned()),
-                    Os::NixOs => Some(format!("users.users.{}", p.seen.name)),
-                    Os::Other => None,
-                })
+                .option(option(Row::UserName))
                 .selected(at(Row::UserName))
                 .on_press(Msg::Row(Row::UserName)),
         )
@@ -297,11 +304,7 @@ fn rows<'a>(p: &'a State, s: &'a Settings, on: bool) -> Column<'a, Msg> {
         };
         col = col.push(
             Line::new("log in without asking", value(words, Ink::Text, nix))
-                .option(Some(if cakeos {
-                    "cakeos.autoLogin"
-                } else {
-                    "services.displayManager.autoLogin"
-                }))
+                .option(option(Row::AutoLogin))
                 .selected(at(Row::AutoLogin))
                 .on_press(Msg::Row(Row::AutoLogin)),
         );
@@ -571,7 +574,7 @@ impl Place {
     fn shows(self) -> (bool, bool) {
         match self {
             Place::QuickPanel => (true, false),
-            Place::LoginScreen | Place::LockScreen | Place::SessionMenu => (false, false),
+            Place::LoginScreen | Place::LockScreen | Place::SessionMenu => (true, true),
         }
     }
 

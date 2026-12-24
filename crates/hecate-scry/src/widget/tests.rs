@@ -229,8 +229,8 @@ fn a_load_waits_for_the_window_handles() {
     let video = dir.path().join("v.mkv");
     std::fs::write(&video, [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]).unwrap();
     let (_db, mut s) = scry(Options::full());
-    // What `attach` does before its task answers.
-    s.attaching = true;
+    // What the app does before its window is there.
+    s.will_attach();
     open(&mut s, &video);
     assert!(
         s.player().is_none() && s.load_waiting,
@@ -239,4 +239,90 @@ fn a_load_waits_for_the_window_handles() {
     let _ = s.update(Message::Handles(None));
     assert!(!s.load_waiting);
     assert!(s.player().is_some() || s.player_error.is_some());
+}
+
+const JACQUARD: &[u8] = include_bytes!("../../../../resources/fonts/haiiro/Jacquard24-Regular.ttf");
+
+#[test]
+fn a_font_is_read_and_drawn_without_mpv() {
+    let (_d, mut s) = scry(Options::full());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("j.ttf");
+    std::fs::write(&path, JACQUARD).unwrap();
+    open(&mut s, &path);
+    assert_eq!(s.kind(), Some(Kind::Font));
+    assert!(!s.ready());
+    assert!(s.font_job().is_none());
+    // What the worker sends back.
+    let _ = s.update(Message::Font(s.generation, Arc::new(font_view::load(&path))));
+    assert_eq!(s.font_face().map(|f| f.family.as_str()), Some("Jacquard 24"));
+    let (serial, job) = s.font_job().unwrap();
+    assert_eq!(job.rows[0], (96, "Hecate at the crossroads".to_owned()));
+    let shot = job.run();
+    assert_eq!(shot.rows.len(), 5);
+    assert!(
+        shot.rows
+            .iter()
+            .all(|r| r.1.as_ref().is_some_and(|p| p.width > 0.0))
+    );
+    assert!(shot.cells.len() > 60);
+    let _ = s.update(Message::Drawn(s.generation, serial, Arc::new(shot)));
+    assert!(s.ready());
+    // A font is never mpv's: not by `p`, not by `m`.
+    let _ = s.play();
+    let _ = s.toggle_draw();
+    assert!(s.player().is_none());
+    assert_eq!(s.info().font.unwrap().face.weight, 400);
+}
+
+#[test]
+fn a_fonts_line_size_glyphs_and_paper_change_what_is_drawn() {
+    let (_d, mut s) = scry(Options::full());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("j.ttf");
+    std::fs::write(&path, JACQUARD).unwrap();
+    open(&mut s, &path);
+    let _ = s.update(Message::Font(s.generation, Arc::new(font_view::load(&path))));
+    let (first, plain) = s.font_job().unwrap();
+
+    let _ = s.set_sample(Some("hello".into()));
+    let (second, own) = s.font_job().unwrap();
+    assert!(second > first, "an older picture must not land on a newer one");
+    assert!(own.rows.iter().all(|r| r.1 == "hello"));
+    let _ = s.set_sample(None);
+
+    let _ = s.font_size(1);
+    assert!(s.font_job().unwrap().1.scale > plain.scale);
+    let _ = s.font_size(-1);
+    assert_eq!(s.font_job().unwrap().1.scale, plain.scale);
+
+    let count = s.font_face().unwrap().chars.len();
+    let _ = s.toggle_glyphs();
+    assert!(s.all_glyphs());
+    let page = s.font_job().unwrap().1;
+    assert!(page.rows.is_empty());
+    assert_eq!(page.cells.len(), count.min(font_view::PAGE));
+    let _ = s.glyph_page(1);
+    assert_ne!(s.font_job().unwrap().1.cells.first(), page.cells.first());
+    let _ = s.glyph_page(100);
+    assert_eq!(s.glyph_range().unwrap().1, count);
+    let _ = s.glyph_page(-100);
+    assert_eq!(s.glyph_range().unwrap().0, 1);
+    let _ = s.toggle_glyphs();
+
+    let _ = s.set_font_background(FontBackground::Paper);
+    assert_ne!(s.font_job().unwrap().1.ink, plain.ink);
+}
+
+#[test]
+fn a_font_that_cannot_be_read_says_so() {
+    let (_d, mut s) = scry(Options::preview());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("web.woff2");
+    std::fs::write(&path, b"wOF2 ....").unwrap();
+    open(&mut s, &path);
+    let _ = s.update(Message::Font(s.generation, Arc::new(font_view::load(&path))));
+    assert!(s.ready());
+    assert!(s.font_face().is_none() && s.font_job().is_none());
+    assert!(s.font_error().unwrap().contains("web font"));
 }

@@ -45,7 +45,9 @@ pub enum Message {
     /// A key, and whether a widget (the field) took it already.
     Key(Key, Modifiers, bool),
     Hover(usize),
-    Activate(usize, bool),
+    Activate(String, Act, bool),
+    /// The keycap on an app's row: list its actions under it, or put them away.
+    Unfold(String),
     Close,
     /// The close frames have played.
     Closed,
@@ -160,6 +162,7 @@ impl Launcher {
             matching::parse(&query).mode == Mode::Clipboard && self.mode() != Mode::Clipboard;
         self.query = query;
         self.selected = 0;
+        self.inputs.unfolded = None;
         self.generation += 1;
         let generation = self.generation;
         let mut tasks = vec![
@@ -219,6 +222,31 @@ impl Launcher {
         self.ensure_visible()
     }
 
+    /// `→` and `←` in the list: into an app's own actions, and back to the app.
+    fn unfold(&mut self, open: bool) -> Task<Message> {
+        let groups = self.groups();
+        let flat = sources::flatten(&groups);
+        let Some((_, row)) = flat.get(self.selected) else {
+            return Task::none();
+        };
+        match (&row.act, open) {
+            (Act::App(i), true) if row.actions > 0 => {
+                // the actions of an app further up go away
+                let above = flat[..self.selected].iter().filter(|(_, r)| r.nested).count();
+                self.inputs.unfolded = self.inputs.apps.get(*i).map(|a| a.id.clone());
+                self.selected = self.selected - above + 1;
+            }
+            (Act::App(_), false) if row.unfolded => self.inputs.unfolded = None,
+            (Act::Action(..), false) if row.nested => {
+                let app = flat[..self.selected].iter().rposition(|(_, r)| !r.nested);
+                self.selected = app.unwrap_or(0);
+                self.inputs.unfolded = None;
+            }
+            _ => return Task::none(),
+        }
+        self.ensure_visible()
+    }
+
     fn next_group(&mut self, dir: i64) -> Task<Message> {
         let groups = self.groups();
         let flat = sources::flatten(&groups);
@@ -261,25 +289,22 @@ impl Launcher {
         rows.iter().take(index + 1).filter(|(_, r)| !r.pinned).count()
     }
 
-    fn activate(&mut self, index: usize, alternate: bool, ctx: &Ctx) -> Task<Message> {
-        let groups = self.groups();
-        let flat = sources::flatten(&groups);
-        let Some((_, row)) = flat.get(index) else {
-            return Task::none();
-        };
-        if row.placeholder || row.act == Act::Nothing {
+    /// Do what the row `key` does, if it is still there and still does `act`.
+    fn activate(&mut self, key: &str, act: &Act, alternate: bool, ctx: &Ctx) -> Task<Message> {
+        let does = |r: &sources::Row| r.key == key && r.act == *act && !r.placeholder;
+        if *act == Act::Nothing || !self.groups().iter().flat_map(|g| &g.rows).any(does) {
             return Task::none();
         }
         let terminal = &ctx.config.apps.terminal;
-        match &row.act {
+        match act {
             Act::App(i) => {
                 if let Some(app) = self.inputs.apps.get(*i) {
-                    let argv = app.argv();
-                    if app.terminal {
-                        apps::in_terminal(terminal, &argv.join(" "));
-                    } else {
-                        apps::spawn_named(&argv, &app.id);
-                    }
+                    app.start(None, terminal);
+                }
+            }
+            Act::Action(i, k) => {
+                if let Some(app) = self.inputs.apps.get(*i) {
+                    app.start(Some(*k), terminal);
                 }
             }
             Act::Run(t) if t.starts_with("sudo ") => apps::in_terminal(terminal, t),
@@ -337,9 +362,12 @@ impl Launcher {
         let flat = sources::flatten(&groups);
         let current = flat.get(self.selected).map(|(_, r)| (*r).clone());
         match key.as_ref() {
-            // the field takes these for its caret; in the grid they move the choice too
+            // the field takes these for its caret, and leaves the list those it has no use for
+            // (`share_arrows`); in the grid they move the choice too
             Key::Named(Named::ArrowLeft) if grid => self.step(-1),
             Key::Named(Named::ArrowRight) if grid => self.step(1),
+            Key::Named(Named::ArrowRight) if mods.is_empty() && !captured => self.unfold(true),
+            Key::Named(Named::ArrowLeft) if mods.is_empty() && !captured => self.unfold(false),
             Key::Named(Named::Backspace) => {
                 // backspace on an empty field leaves the mode
                 if !edited && self.text().is_empty() && self.mode() != Mode::Search {
@@ -374,7 +402,10 @@ impl Launcher {
             Key::Named(Named::PageDown) => self.step(8),
             Key::Named(Named::PageUp) => self.step(-8),
             Key::Named(Named::Tab) => self.next_group(if mods.shift() { -1 } else { 1 }),
-            Key::Named(Named::Enter) => self.activate(self.selected, mods.shift(), ctx),
+            Key::Named(Named::Enter) => match current {
+                Some(r) => self.activate(&r.key, &r.act, mods.shift(), ctx),
+                None => Task::none(),
+            },
             Key::Character("p") if mods.control() && self.mode() == Mode::Clipboard => {
                 if let Some(Act::Clip(entry)) = current.map(|r| r.act) {
                     self.toggle_pin(&entry);
@@ -434,7 +465,7 @@ impl Launcher {
             let groups = self.groups();
             let flat = sources::flatten(&groups);
             if let Some(i) = (0..flat.len()).find(|&i| Self::clip_number(&flat, i) == want as usize) {
-                return Task::done(Message::Activate(i, false));
+                return Task::done(flat[i].1.activate());
             }
             return Task::none();
         }
@@ -668,7 +699,17 @@ impl Panel for Launcher {
                 self.selected = i;
                 Task::none()
             }
-            Message::Activate(i, alt) => self.activate(i, alt, ctx),
+            Message::Activate(key, act, alt) => self.activate(&key, &act, alt, ctx),
+            Message::Unfold(key) => {
+                let groups = self.groups();
+                let flat = sources::flatten(&groups);
+                let Some(i) = flat.iter().position(|(_, r)| r.key == key) else {
+                    return Task::none();
+                };
+                let open = flat[i].1.unfolded;
+                self.selected = i;
+                self.unfold(!open)
+            }
             Message::Pad(input) => {
                 if !self.open {
                     return Task::none();
