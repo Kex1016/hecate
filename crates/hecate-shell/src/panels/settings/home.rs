@@ -348,8 +348,11 @@ fn block<'a>(
 }
 
 pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
-    // a small screen (larger text): smaller titles, two columns or one, and the page scrolls
+    // larger text on a small screen: smaller titles
     let small = super::view::small(ctx);
+    // where the four columns don't fit, at any text size: two, or one, and the page scrolls
+    let (width, height) = crate::panels::session::screen(ctx);
+    let scrolls = small || super::view::two_column_home(width, height);
     let title = if small { 64. } else { 120. };
     let d = &s.home_data;
     let now = Now::local();
@@ -369,6 +372,14 @@ pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         if small {
             Element::from(
                 haiiro_iced::body(narration(&who, now.hour, d.notifications))
+                    .ink(Ink::Rose)
+                    .wrap()
+                    .width(Length::Fill),
+            )
+        } else if scrolls {
+            // wraps: a narrow screen would have it run under the date
+            Element::from(
+                free(Role::Nav, narration(&who, now.hour, d.notifications))
                     .ink(Ink::Rose)
                     .wrap()
                     .width(Length::Fill),
@@ -411,7 +422,7 @@ pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     };
 
     // the last block of a column takes what is left of its height, where there is a height
-    let tall = !small;
+    let tall = !scrolls;
     let system = vec![
         block(
             "fastfetch",
@@ -466,10 +477,10 @@ pub fn view<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
     )];
     let col = |parts: Vec<Element<'a, Message>>, portion: u16| -> Column<'a, Message> {
         Column::with_children(parts)
-            .spacing(if small { 16. } else { 32. })
+            .spacing(if scrolls { 16. } else { 32. })
             .width(Length::FillPortion(portion))
     };
-    if small {
+    if scrolls {
         let one = system.into_iter().chain(mine).collect();
         let two = machine.into_iter().chain(days).collect();
         let body = crate::panels::common::sides(vec![(col(one, 1).into(), 1), (col(two, 1).into(), 1)], 16.);

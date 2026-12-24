@@ -66,6 +66,12 @@ pub(crate) fn small(ctx: &Ctx) -> bool {
     compact(width, height, haiiro_iced::access::scale())
 }
 
+/// Whether the home page's four columns don't fit, at any text size: its blocks would lie over each
+/// other or be cut off at the bottom. It takes two columns then, and scrolls.
+pub(crate) fn two_column_home(width: f32, height: f32) -> bool {
+    width < 1680. || height < 1000.
+}
+
 /// The margin at the sides, the rail's width and the gap to the page, compact.
 const SMALL_SIDE: f32 = 16.;
 const SMALL_RAIL: f32 = 232.;
@@ -262,7 +268,7 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         }
         // no room beside the hints for the page's note
         if !small(ctx) {
-            f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+            f = f.foot_right(caption(page.note).ink(Ink::InkMuted).truncate());
         }
         return f
             .push(s.ley.view(p, pad_on, pad::kind(ctx)).map(Message::Ley))
@@ -320,7 +326,7 @@ fn page_window<'a>(s: &'a Settings, ctx: &'a Ctx) -> Element<'a, Message> {
         }
         // no room beside the hints for the page's note
         if !small(ctx) {
-            f = f.foot_right(caption(page.note).ink(Ink::InkMuted));
+            f = f.foot_right(caption(page.note).ink(Ink::InkMuted).truncate());
         }
         f = match page.body {
             Body::Slot(id) if s.slots.draws(id) => f.push(s.slots.view(id, s, ctx).map(Message::Slot)),
@@ -769,6 +775,16 @@ pub fn row_span(columns: &[Vec<Entry>], id: &str, width: f32) -> Option<(f32, f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_page_has_four_columns_only_where_they_fit() {
+        for (w, h) in [(1366., 768.), (1280., 1024.), (1600., 900.), (1536., 864.)] {
+            assert!(two_column_home(w, h), "{w}x{h}");
+        }
+        for (w, h) in [(1920., 1080.), (1680., 1050.), (2560., 1440.)] {
+            assert!(!two_column_home(w, h), "{w}x{h}");
+        }
+    }
 
     #[test]
     fn compact_only_for_larger_text_on_a_small_screen() {
