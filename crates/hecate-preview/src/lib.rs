@@ -20,6 +20,9 @@ pub mod thumbs;
 #[cfg(feature = "decode")]
 pub mod decode;
 
+#[cfg(feature = "svg")]
+mod svg;
+
 #[cfg(feature = "decode")]
 pub mod cache;
 

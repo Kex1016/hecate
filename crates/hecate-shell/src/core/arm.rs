@@ -111,18 +111,6 @@ mod tests {
         assert!(a.press(&y, false));
     }
 
-    /// A slow key that went down for the question before arrives after this one's 500 ms.
-    #[test]
-    fn slow_keys_make_the_wait_longer() {
-        let mut a = Arm::default();
-        a.start();
-        a.backdate();
-        assert!(a.ready_with(0));
-        assert!(!a.ready_with(1000));
-        a.since = a.since.map(|t| t - Duration::from_millis(1000));
-        assert!(a.ready_with(1000));
-    }
-
     #[test]
     fn nothing_answers_a_question_that_was_never_drawn() {
         let mut a = Arm::default();
@@ -143,6 +131,18 @@ mod tests {
         // the next question waits for its own drawing
         a.start();
         assert!(!a.ready());
+    }
+
+    /// A slow key that went down for the question before arrives after this one's 500 ms.
+    #[test]
+    fn slow_keys_make_the_wait_longer() {
+        let mut a = Arm::default();
+        a.start();
+        a.backdate();
+        assert!(a.ready_with(0));
+        assert!(!a.ready_with(1000));
+        a.since = a.since.map(|t| t - Duration::from_millis(1000));
+        assert!(a.ready_with(1000));
     }
 
     /// The toolkit's own repeats say `repeat: false`.
