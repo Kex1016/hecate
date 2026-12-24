@@ -19,12 +19,24 @@ pub const DELAY: Duration = Duration::from_millis(500);
 ///   [`Arm::release`], also while nothing is asked
 /// - [`Arm::ask`] when a question comes up, [`Arm::drawn`] when it is on the screen
 /// - a "no" doesn't wait, but asks [`Arm::press`] too, or a held escape says no to a row of questions
-#[derive(Debug, Default)]
+/// - [`Arm::left_window`] when the window loses the keyboard
+#[derive(Debug)]
 pub struct Arm {
     held: Held,
     /// Longer than [`DELAY`] with slow keys on: a key arrives that much later than it was pressed.
     delay: Duration,
     since: Option<Instant>,
+}
+
+impl Default for Arm {
+    fn default() -> Self {
+        Arm {
+            // a program can keep the window busy, so time alone doesn't end a hold
+            held: Held::until_released(),
+            delay: DELAY,
+            since: None,
+        }
+    }
 }
 
 impl Arm {

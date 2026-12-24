@@ -3936,6 +3936,7 @@ dependencies = [
  "haiiro-iced",
  "hecate-ipc",
  "hecate-keys",
+ "iced_runtime",
  "libghostty-vt",
  "notify",
  "regex",
