@@ -727,6 +727,9 @@ pub enum PlacementPolicy {
 pub struct Placement {
     pub policy: PlacementPolicy,
     pub cascade_offset: [i32; 2],
+    /// Open an app's window where it was last time, at the size it had. `policy` is for the
+    /// others.
+    pub remember: bool,
 }
 
 impl Default for Placement {
@@ -734,6 +737,7 @@ impl Default for Placement {
         Placement {
             policy: PlacementPolicy::Center,
             cascade_offset: [40, 40],
+            remember: true,
         }
     }
 }

@@ -173,6 +173,7 @@ impl State {
 
     /// Set states (maximized/fullscreen) and bounds before the initial configure.
     pub fn prepare_initial_configure(&mut self, window: &Window) {
+        self.recall_window(window);
         let output = self.target_output_for_new(window);
         let toplevel = window.toplevel_surface().clone();
         let rules = self.rules_for(window);
@@ -180,17 +181,23 @@ impl State {
             || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized));
         let fullscreen = rules.iter().rev().find_map(|r| r.fullscreen).unwrap_or(false)
             || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
+        let place = output.as_ref().and_then(|o| self.remembered_place(window, o));
+        // An X11 app sizes its windows itself.
         let size = rules
             .iter()
             .rev()
             .find_map(|r| r.size.map(|[w, h]| Size::from((w, h))))
-            .or_else(|| {
-                if toplevel.parent().is_some() {
-                    return None;
-                }
-                let place = self.remembered_place(window, output.as_ref()?)?;
-                Some(place.size)
-            });
+            .or_else(|| place.map(|p| p.size).filter(|_| !self.is_x11(window)));
+        // A rule that says how it opens leaves nothing of how it was.
+        let ruled = rules.iter().any(|r| {
+            r.size.is_some() || r.position.is_some() || r.maximized.is_some() || r.fullscreen.is_some()
+        });
+        let (how, snapped) = match self.remembered_fit(window) {
+            _ if fullscreen || ruled => (Maximized::No, None),
+            _ if maximized => (Maximized::No, None),
+            fit => fit,
+        };
+        let how = if maximized { Maximized::Both } else { how };
         let mode = self.decoration_mode_for(&toplevel);
 
         if let Some(output) = &output {
@@ -202,9 +209,13 @@ impl State {
                 if fullscreen {
                     s.states.set(xdg_toplevel::State::Fullscreen);
                     s.size = Some(full.size);
-                } else if maximized {
-                    s.states.set(xdg_toplevel::State::Maximized);
-                    s.size = Some(self.maximized_rect(output, Maximized::Both, None).size);
+                } else if how != Maximized::No {
+                    if how == Maximized::Both {
+                        s.states.set(xdg_toplevel::State::Maximized);
+                    }
+                    s.size = Some(self.maximized_rect(output, how, place).size);
+                } else if let Some(zone) = snapped {
+                    s.size = Some(self.snapped_rect(output, zone).size);
                 } else if size.is_some() {
                     s.size = size;
                 }
@@ -215,11 +226,15 @@ impl State {
                 crate::utils::send_scale_transform(toplevel.wl_surface(), states, scale, transform);
             });
         }
+        if snapped.is_some() || matches!(how, Maximized::Horizontal | Maximized::Vertical) {
+            Self::set_tiled_states(window, true);
+        }
         let mut d = window.data();
         if fullscreen {
             d.fullscreen = true;
-        } else if maximized {
-            d.maximized = Maximized::Both;
+        } else {
+            d.maximized = how;
+            d.snapped = snapped;
         }
     }
 
@@ -236,6 +251,9 @@ impl State {
             && let Some(o) = self.hecate.wm.output_for_window(&pw)
         {
             return Some(o.clone());
+        }
+        if let Some(o) = self.remembered_output(window) {
+            return Some(o);
         }
         self.hecate
             .wm
@@ -256,19 +274,27 @@ impl State {
             .rev()
             .find_map(|r| r.workspace.clone())
             .and_then(|r| self.hecate.wm.resolve_workspace(&output, &r))
+            .or_else(|| self.remembered_workspace(&window, &output))
             .unwrap_or_else(|| self.hecate.wm.active_workspace_id(&output));
 
         let size = window.geometry().size;
         let area = Wm::usable_area(&output, &self.hecate.config);
-        let (fullscreen, maximized) = {
-            let d = window.data();
-            (d.fullscreen, d.maximized)
+        let remembered = self.remembered_place(&window, &output);
+        let (fullscreen, maximized, snapped, restore) = {
+            let mut d = window.data();
+            // An app that asked for it before it had a size left an empty one.
+            if super::takeover::is_fitted(&d) && d.restore.is_none_or(|r| r.is_empty()) {
+                d.restore = remembered.or(d.restore);
+            }
+            (d.fullscreen, d.maximized, d.snapped, d.restore)
         };
         let mut placed = false;
         let loc = if fullscreen {
             Wm::output_geometry(&output).loc
         } else if maximized != Maximized::No {
-            self.maximized_rect(&output, maximized, None).loc
+            self.maximized_rect(&output, maximized, restore).loc
+        } else if let Some(zone) = snapped {
+            self.snapped_rect(&output, zone).loc
         } else if let Some([x, y]) = rules.iter().rev().find_map(|r| r.position) {
             let og = Wm::output_geometry(&output);
             (og.loc.x + x, og.loc.y + y).into()
@@ -279,11 +305,10 @@ impl State {
             placed = true;
             let pr = self.hecate.wm.window_rect(&pw);
             clamp_into(area, Rectangle::new(centered(pr, size), size))
-        } else if window.toplevel().is_none_or(|t| t.parent().is_none())
-            && let Some(place) = self.remembered_place(&window, &output)
-        {
+        } else if let Some(place) = remembered.filter(|p| p.size == size || !self.is_x11(&window)) {
             placed = true;
-            clamp_into(area, Rectangle::new(place.loc, size))
+            let loc = clamp_into(area, Rectangle::new(place.loc, size));
+            self.beside_its_own(&window, ws_id, Rectangle::new(loc, size))
         } else {
             placed = true;
             self.place(&output, size, ws_id)
@@ -299,8 +324,10 @@ impl State {
         if fullscreen {
             self.hecate.wm.restack();
         }
-        let activate = std::mem::take(&mut window.data().activate_on_map);
-        if activate {
+        let activate = std::mem::take(&mut window.data().activate_on_map) && !self.comes_back(&window);
+        if self.comes_back_minimized(&window) {
+            self.set_minimized(&window, true);
+        } else if activate {
             self.activate_window(&window);
         } else if self.hecate.wm.is_workspace_active(ws_id) {
             self.focus_window(&window);
@@ -441,12 +468,13 @@ impl State {
         }
     }
 
-    pub fn on_window_opened(&mut self, _window: &Window) {
+    pub fn on_window_opened(&mut self, window: &Window) {
+        self.note_opened_place(window);
         self.hecate.wm.workspaces_dirty = true;
     }
 
     pub fn on_window_closed(&mut self, window: &Window) {
-        self.remember_place(window);
+        self.window_state_ends(window);
         self.hecate.wm.workspaces_dirty = true;
         self.refresh_idle_inhibit();
     }

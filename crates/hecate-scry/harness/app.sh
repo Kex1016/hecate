@@ -10,9 +10,10 @@ MEDIA=$(realpath ${1:?media dir}); OUT=$(realpath -m ${2:?out dir}); FILTER=${3:
 HERE=$(dirname $(realpath $0))
 BIN=${BIN:-$HERE/../../../target/${PROFILE:-debug}/hecate-scry}
 mkdir -p $OUT; RT=$(mktemp -d /tmp/scry-rt.XXXX); chmod 700 $RT
-# A home that reads like the boards': ~/pictures/wallpapers, ~/music/field.
+# A home that reads like the boards': ~/pictures/wallpapers, ~/music/field, and fonts.
 H=$OUT/home; rm -rf $H; mkdir -p $H/pictures $H/music $H/.config
 cp -r $MEDIA/wallpapers $H/pictures/; cp -r $MEDIA/music/field $H/music/
+mkdir -p $H/.local/share/fonts; cp $HERE/../../../resources/fonts/haiiro/*.[ot]tf $H/.local/share/fonts/
 printf 'XDG_PICTURES_DIR="$HOME/pictures"\nXDG_MUSIC_DIR="$HOME/music"\n' > $H/.config/user-dirs.dirs
 # No sound device in a container: mpv would drop the sound track and end at once.
 mkdir -p $H/.config/hecate-scry; printf '[mpv]\nao = "null"\n' > $H/.config/hecate-scry/hecate-scry.toml
@@ -39,6 +40,7 @@ cases=(
   "audio|music/field/01-rain-on-pines.flac|audio.txt"
   "pad|pictures/wallpapers/ridge.jpg|pad.txt"
   "route|pictures/wallpapers/ridge.jpg|route.txt"
+  "font|.local/share/fonts/Jacquard24-Regular.ttf|font.txt"
 )
 for c in "${cases[@]}"; do
   IFS='|' read -r name start script <<<"$c"
