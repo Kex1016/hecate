@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An app's window opens where it was last time, at the size it had. `placement.remember = false`
+  turns that off. Window rules win over it.
+- Apps that support xdg-session-management get their windows back where they were, after a crash
+  also on their workspace.
 - Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
   each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
   location and the rest), with forget, which takes it out of the portal's permission store so the

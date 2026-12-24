@@ -120,6 +120,11 @@ pub enum Request {
     /// Remote control for the RemoteDesktop and InputCapture portals (Crossroads): see
     /// [`Remote`].
     Remote(Remote),
+    /// The windows that were open when the last session ended, for the shell to open their apps
+    /// again (`Payload::LastSession`). hecate then puts those windows back where they were, for
+    /// two minutes from its start. It answers once, and only within that time: later, or when
+    /// the last session didn't live through it, the list is empty.
+    LastSession,
 }
 
 /// A request about remote control: someone else's keyboard and pointer driving this desktop
@@ -459,6 +464,7 @@ pub enum Payload {
     CaptureSessions(Vec<CaptureSession>),
     BindLayers(BindLayers),
     Chord { chord: Chord },
+    LastSession { last_session: Vec<LastWindow> },
     ShortcutResults(Vec<ShortcutResult>),
     Shortcuts(Vec<ClientShortcut>),
     OutputProfiles(OutputProfilesStatus),
@@ -832,6 +838,15 @@ pub struct ClientInfo {
     pub executable: Option<String>,
     pub sandboxed: bool,
     pub sandbox_engine: Option<String>,
+}
+
+/// A window that was open when the last session ended (`last_session`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastWindow {
+    pub app_id: String,
+    /// The Flatpak app it belonged to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_app_id: Option<String>,
 }
 
 /// A live screen or window capture (`capture_sessions`), for the bar's capture dot and Lens.

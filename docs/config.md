@@ -131,6 +131,7 @@ steal = "smart"                # "never" | "smart" (needs xdg-activation token) 
 
 [placement]
 policy = "center"              # "center" | "cursor" | "cascade" | "automatic"
+remember = true                # an app's window opens where it was last time; see "Window places"
 
 [sizing]
 width_presets = [0.3333, 0.5, 0.6667]
@@ -269,6 +270,22 @@ pointer_lock = "allow"         # "allow" (default) | "deny": may the window lock
 match = { app_id = "kitty" }
 border = { radius = { top_left = 15, top_right = 15, bottom_right = 4, bottom_left = 4 } }
 ```
+
+## Window places
+
+An app's window opens where it was last time and at the size it had, on the output in use. What
+counts is where you left it: a window you never moved or resized opens by `policy`, like one that
+hecate hasn't seen. An app's second window opens there too, one step (`cascade_offset`) aside; if
+its title when it opened was another one, it has a place of its own. Dialogs open over their
+window. On a smaller screen a window keeps its spot, and shrinks if it must. Window rules win.
+
+`remember = false` opens every window by `policy`. Apps that ask for their windows back by name
+(xdg-session-management) still get them.
+
+This is kept in `$XDG_STATE_HOME/hecate/windows.json`, readable by you alone, with the windows that
+were open last (Settings › startup can open those apps again at login). Window titles are not in
+it, only a hash that tells an app's windows apart. Delete the file while logged out to forget it
+all.
 
 ## Snap layouts
 

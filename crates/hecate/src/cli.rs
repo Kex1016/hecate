@@ -191,6 +191,12 @@ fn run_compositor(
         h.add_output(hecate, "headless-1", (1920, 1080));
     }
 
+    // A nested hecate is a try-out beside the session, whose memory this is.
+    if !matches!(kind, BackendKind::Winit)
+        && let Some(path) = crate::wm::placement::memory::default_path()
+    {
+        state.hecate.window_memory.open(&path);
+    }
     if let Err(err) = crate::ipc::IpcServer::start(&mut state) {
         tracing::warn!("IPC disabled: {err}");
     }
@@ -228,6 +234,7 @@ fn run_compositor(
     }
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush_clients())?;
+    state.save_windows();
     state.hecate.save_blobs();
     let snapshots = state
         .backend

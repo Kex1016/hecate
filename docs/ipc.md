@@ -70,6 +70,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"event_stream"`          | switches the connection to an event stream (below) |
 | `"input_activity_stream"` | switches the connection to a stream of `InputActivity` events (below) |
 | `"hide_pointer"`          | hides the pointer until it next moves 8 px, clicks, scrolls or a touch lands (the shell sends it on entering gamepad mode) |
+| `"last_session"`          | the windows open when the last session ended, once (below) |
 | `"capture_sessions"`      | who is capturing the screen or a window now (below) |
 | `{"stop_capture": {"id": 7}}` | ends that capture: an ext-image-copy-capture session gets `stopped`, a wlr-screencopy client gets no more frames on that manager; an error for an unknown id |
 | `{"shortcuts": {"register": {"owner": ..., "shortcuts": [{"id": ..., "key": ..., "description": ...}]}}}` | binds shortcuts for this connection (the GlobalShortcuts portal); a result per shortcut, bound or why not. See [Client shortcuts](#client-shortcuts) |
@@ -351,6 +352,19 @@ them by `client.pid`. `"capture_sessions"` answers with the same list once.
 
 While the session is locked, window captures get no new frames and output
 captures show the lock screen, as the output does.
+
+### The last session
+
+`"last_session"` answers `{"last_session": [{"app_id": "org.gnome.Loupe", "sandbox_app_id":
+"org.gnome.Loupe"}, …]}`: one entry per window that was open when the last session ended
+(`sandbox_app_id` only for Flatpaks). It is for the shell, which opens those apps again when
+Settings › startup says so. hecate opens nothing itself. From the answer until two minutes after
+its start, a new window of a listed app goes back to its output, workspace and place, maximized,
+snapped or minimized as it was.
+
+It answers once, and only in those two minutes, so a shell that starts anew doesn't open the apps
+twice. If a session ends within 30 s of the answer without a logout, the next one gets an empty
+list: one of the apps may have brought it down.
 
 ### Input activity
 
