@@ -55,6 +55,7 @@ fn of_hecate(id: &str) -> Option<&'static Art> {
         "hecate-satchel" => Some(&SATCHEL),
         "moe.haiiro.scribe" => Some(&SCRIBE),
         "hecate-scry" => Some(&SCRY),
+        "hecate-seance" => Some(&SEANCE),
         _ => None,
     }
 }
@@ -254,6 +255,24 @@ mod art {
         "..tttttttttttt..",
         "..t..........t..",
         "..tttttttttttt..",
+    ];
+    pub const SEANCE: Art = [
+        "................",
+        "....ttttttt.....",
+        "...t.......t....",
+        "..t....i....t...",
+        "..t..t...t..t...",
+        "..t..t.i.t..t...",
+        "..t.i.i.i.i.t...",
+        "..t..i.i.i..t...",
+        "..t.i.i.i.i.t...",
+        "..t..i.i.i..t...",
+        "..t...i...i.t...",
+        "..t.t...t...t...",
+        "..tt.t.t.t.tt...",
+        "..t...t...t.....",
+        "............ggg.",
+        "................",
     ];
     pub const TERMINAL: Art = [
         "................",
