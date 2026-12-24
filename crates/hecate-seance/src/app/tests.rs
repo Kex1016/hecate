@@ -282,12 +282,14 @@ fn a_yes_by_pad_is_held_and_letting_go_takes_it_back() {
     let mut rig = Rig::new("");
     let id = rig.open(&[]);
     let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    // nothing here takes a yes, so this is enter
     let _ = rig.app.question(id, Cmd::A);
-    assert!(rig.app.pad.held() < 1.);
+    assert!(rig.app.pad.held() == 0.);
+    rig.app.pad.start_hold();
     assert!(rig.app.pad.ticking().is_some());
     let _ = rig.app.update(Message::Pad(Routed::LetGo));
     assert_eq!(rig.app.pad.held(), 0.);
-    let _ = rig.app.question(id, Cmd::A);
+    rig.app.pad.start_hold();
     std::thread::sleep(Duration::from_millis(510));
     assert_eq!(rig.app.pad.held(), 1.);
     // said once

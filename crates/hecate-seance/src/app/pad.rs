@@ -70,6 +70,10 @@ impl PadState {
         self.hints.map(|_| Duration::from_millis(250))
     }
 
+    pub fn start_hold(&mut self) {
+        self.hold = Some(Instant::now());
+    }
+
     /// How much of the hold is done, 0 to 1.
     pub fn held(&self) -> f32 {
         let since = self.hold.map_or(Duration::ZERO, |h| h.elapsed());
@@ -180,8 +184,14 @@ impl App {
         tab.and_then(Tab::hand).is_some_and(hand::Hand::asks)
     }
 
+    /// The next A is a yes that has to be held: to a question, or to a link that isn't what it says.
+    fn holds(&self, id: window::Id) -> bool {
+        let tab = self.windows.get(&id).and_then(Win::tab);
+        tab.and_then(Tab::hand).is_some_and(hand::Hand::holds)
+    }
+
     fn pad_command(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
-        if self.asks(id) {
+        if self.asks(id) || (matches!(cmd, Cmd::A | Cmd::B | Cmd::X) && self.holds(id)) {
             return self.question(id, cmd);
         }
         self.pad.hold = None;
@@ -263,10 +273,12 @@ impl App {
             Cmd::B => hand::Answered::Safe,
             Cmd::X => hand::Answered::Other(0),
             Cmd::Y => hand::Answered::Other(1),
-            Cmd::A => {
-                self.pad.hold = Some(Instant::now());
+            Cmd::A if self.holds(id) => {
+                self.pad.start_hold();
                 return Task::none();
             }
+            // there is more of the question to see first
+            Cmd::A => return self.pad_key(id, Named::Enter, Modifiers::empty()),
             _ => return Task::none(),
         };
         self.pad.hold = None;
