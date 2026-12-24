@@ -88,5 +88,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(crate::services::schedule::Target::default()),
         Box::new(crate::services::health::Target::default()),
         Box::new(crate::services::sunset::Target::default()),
+        Box::new(crate::services::reopen::Target::default()),
     ]
 }

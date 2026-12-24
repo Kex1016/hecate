@@ -3,6 +3,92 @@
 
 use serde::Deserialize;
 
+use crate::services::updates::flatpak::App;
+use crate::services::updates::{fwupd, text};
+
+/// Why an app waits for its own yes: the overview's words and the apps page's shorter ones.
+pub fn held(a: &App) -> Option<(&'static str, &'static str)> {
+    if a.moved.is_some() {
+        Some(("replaced by another app", "replaced"))
+    } else if a.asks_more() {
+        Some(("asks for more than before", "asks for more"))
+    } else {
+        None
+    }
+}
+
+/// What an app's question says: the heading, everything it may newly do (the gravest first,
+/// as they come) and the words on the yes.
+pub fn app_question(a: &App) -> (String, Vec<String>, &'static str) {
+    let mut lines: Vec<String> = a
+        .more
+        .iter()
+        .map(|m| match &m.before {
+            Some(before) => format!("+ {} · before: {before}", m.what),
+            None => format!("+ {}", m.what),
+        })
+        .collect();
+    match &a.moved {
+        Some(moved) => {
+            if lines.is_empty() {
+                lines.push("It asks for no permissions.".into());
+            }
+            let heading = format!("{} has been replaced by {}.", a.name, moved.id);
+            (heading, lines, "replace it")
+        }
+        None => (
+            format!("{} {} asks for more than {} had.", a.name, a.to, a.from),
+            lines,
+            "update it anyway",
+        ),
+    }
+}
+
+/// A line of a command's output, made safe to draw.
+pub fn said(line: &str) -> String {
+    text::plain(line, 200)
+}
+
+/// The firmware question, line by line; `true` marks a warning. These take the place of
+/// what `fwupdmgr --assume-yes` skips.
+pub fn firmware_words(d: &fwupd::Device) -> Vec<(String, bool)> {
+    let mut said = Vec::new();
+    if d.affects_fde {
+        said.push((
+            "This can lock an encrypted disk: it may ask for the volume recovery key at the next start. \
+             Have that key at hand, or say not now."
+                .to_owned(),
+            true,
+        ));
+    }
+    let mut how = if d.capsule {
+        "It is queued, and installs at the next restart, before the system starts. Don't switch the PC \
+         off while it runs."
+    } else if d.reboot {
+        "It is written now and takes over at the next restart. Don't switch the PC off while it writes."
+    } else {
+        "It is written now. Don't unplug it or switch the PC off while it writes."
+    }
+    .to_owned();
+    if !d.affects_fde {
+        how.push_str(" Your files are not touched.");
+    }
+    said.push((how, false));
+    if d.unusable && !d.capsule {
+        said.push((
+            format!(
+                "{} and what is connected to it may not work while it is written.",
+                d.name
+            ),
+            false,
+        ));
+    }
+    if !d.also.is_empty() {
+        said.push((format!("The same file also writes {}.", d.also.join(", ")), false));
+    }
+    said
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Commit {
     #[serde(default)]
@@ -81,6 +167,64 @@ pub fn ago(iso: &str, now_s: i64) -> String {
         format!("{}h", minutes / 60)
     } else {
         format!("{}d", minutes / (60 * 24))
+    }
+}
+
+/// `412 MiB`, `1.1 GiB`.
+pub fn size(bytes: u64) -> String {
+    const MIB: f64 = 1024. * 1024.;
+    let mib = bytes as f64 / MIB;
+    if bytes == 0 {
+        String::new()
+    } else if mib < 1. {
+        "< 1 MiB".into()
+    } else if mib < 1024. {
+        format!("{mib:.0} MiB")
+    } else {
+        format!("{:.1} GiB", mib / 1024.)
+    }
+}
+
+fn local(secs: i64) -> Option<libc::tm> {
+    // SAFETY: localtime_r writes the `tm` we own.
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&t, &mut tm).is_null()).then_some(tm)
+    }
+}
+
+/// `20 dec`, in the machine's time zone.
+pub fn day(secs: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    local(secs).map_or_else(String::new, |tm| {
+        format!("{} {}", tm.tm_mday, MONTHS[tm.tm_mon.clamp(0, 11) as usize])
+    })
+}
+
+/// `21:30`.
+pub fn clock(secs: i64) -> String {
+    local(secs).map_or_else(String::new, |tm| format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
+}
+
+/// `21:30` today, `20 dec 21:30` before that.
+pub fn when(secs: i64, now: i64) -> String {
+    if day(secs) == day(now) && now - secs < 24 * 60 * 60 {
+        clock(secs)
+    } else {
+        format!("{} {}", day(secs), clock(secs))
+    }
+}
+
+/// Bytes free on the file system holding `path`.
+pub fn free_space(path: &str) -> Option<u64> {
+    let path = std::ffi::CString::new(path).ok()?;
+    // SAFETY: statvfs reads the path and writes the struct we own.
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(path.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
     }
 }
 

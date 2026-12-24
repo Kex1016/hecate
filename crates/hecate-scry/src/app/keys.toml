@@ -1,7 +1,8 @@
 # Scry's keys, in yazi's keymap.toml format (hecate-keys). Sections: `scry` (one picture),
-# `media` (a video or audio file), `gallery` (the folder as a grid), `prompt` (rename, filter).
+# `media` (a video or audio file), `font` (a font file), `gallery` (the folder as a grid),
+# `prompt` (rename, filter, your own sample line).
 # The user's own keys go in $XDG_CONFIG_HOME/hecate-scry/keymap.toml; Satchel's keymap.toml is
-# read first, so a `[scry]`, `[media]` or `[gallery]` section there counts too.
+# read first, so a `[scry]`, `[media]`, `[font]` or `[gallery]` section there counts too.
 
 [scry]
 keymap = [
@@ -97,6 +98,43 @@ keymap = [
     { on = "i", run = "info", desc = "Show or hide the side pane" },
     { on = "f", run = "fullscreen", desc = "Fullscreen" },
     { on = "g", run = "gallery", desc = "The folder as a grid" },
+    { on = "y", run = "yank", desc = "Yank the file (copy)" },
+    { on = [ "c", "c" ], run = "copy path", desc = "Copy the path" },
+    { on = "d", run = "remove", desc = "Move it to the trash" },
+    { on = "O", run = "open --interactive", desc = "Open with..." },
+    { on = "e", run = "reveal", desc = "Show it in the file manager" },
+]
+
+[font]
+keymap = [
+    { on = "q", run = "quit", desc = "Quit" },
+    { on = "<Esc>", run = "escape", desc = "Leave fullscreen or the help" },
+    { on = "~", run = "help", desc = "Open the help" },
+    { on = "<F1>", run = "help", desc = "Open the help" },
+
+    { on = "l", run = "arrow 1", desc = "Next file" },
+    { on = "h", run = "arrow -1", desc = "Previous file" },
+    { on = "<Right>", run = "arrow 1", desc = "Next file" },
+    { on = "<Left>", run = "arrow -1", desc = "Previous file" },
+    { on = "j", run = "arrow down", desc = "Next page of glyphs, else the next file" },
+    { on = "k", run = "arrow up", desc = "Previous page of glyphs, else the previous file" },
+    { on = "<PageDown>", run = "arrow down", desc = "Next page of glyphs, else the next file" },
+    { on = "<PageUp>", run = "arrow up", desc = "Previous page of glyphs, else the previous file" },
+    { on = "<Home>", run = "arrow top", desc = "First file" },
+    { on = "<End>", run = "arrow bot", desc = "Last file" },
+
+    { on = "+", run = "zoom 1", desc = "Bigger lines" },
+    { on = "=", run = "zoom 1", desc = "Bigger lines" },
+    { on = "-", run = "zoom -1", desc = "Smaller lines" },
+    { on = "0", run = "fit", desc = "The usual sizes" },
+    { on = "t", run = "sample", desc = "Type your own line" },
+    { on = "g", run = "glyphs", desc = "Every glyph in the file, or the samples" },
+    { on = "b", run = "background", desc = "Black, haiiro or paper behind it" },
+
+    { on = "i", run = "info", desc = "Show or hide the facts" },
+    { on = "f", run = "fullscreen", desc = "Fullscreen" },
+    { on = "G", run = "gallery", desc = "The folder as a grid" },
+
     { on = "y", run = "yank", desc = "Yank the file (copy)" },
     { on = [ "c", "c" ], run = "copy path", desc = "Copy the path" },
     { on = "d", run = "remove", desc = "Move it to the trash" },

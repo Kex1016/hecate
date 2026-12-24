@@ -129,7 +129,11 @@ pub fn plan(loc: &Loc, row: &Row) -> Plan {
         });
     }
     let m = row.mime.as_str();
-    if m.starts_with("image/") || m.starts_with("video/") || m.starts_with("audio/") {
+    if m.starts_with("image/")
+        || m.starts_with("video/")
+        || m.starts_with("audio/")
+        || hecate_scry::font::is_font(Path::new(&e.name), m)
+    {
         if matches!(loc, Loc::Trash(_)) {
             return Plan::Info;
         }
@@ -445,6 +449,12 @@ mod tests {
             Plan::Folder(Loc::Archive { .. })
         ));
         assert_eq!(plan(&at, &row("a.png", "image/png", Kind::File)), Plan::Media);
+        // Scry shows fonts, by type or by name.
+        assert_eq!(plan(&at, &row("a.ttf", "font/ttf", Kind::File)), Plan::Media);
+        assert_eq!(
+            plan(&at, &row("a.otf", "application/octet-stream", Kind::File)),
+            Plan::Media
+        );
         assert_eq!(plan(&at, &row("a.rs", "text/rust", Kind::File)), Plan::Text);
         assert_eq!(
             plan(&at, &row("a", "application/octet-stream", Kind::File)),

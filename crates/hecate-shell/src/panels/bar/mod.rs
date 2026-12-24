@@ -940,12 +940,8 @@ impl Bar {
                 .collect();
             right.push(kit::tray(slots));
         }
-        if self.updates.count > 0 {
-            right.push(self.segment(
-                output,
-                Seg::Updates,
-                text(Role::Body, format!("↑{}", self.updates.count)).ink(Ink::Gold),
-            ));
+        if let Some((mark, ink)) = updates_mark(&self.updates) {
+            right.push(self.segment(output, Seg::Updates, text(Role::Body, mark).ink(ink)));
         }
         self.fit_senses(&self.sense_window(ctx));
         let entries = self.sense_entries(ctx);
@@ -1083,8 +1079,10 @@ impl Bar {
                 (280., n as f32 * 26.)
             }
             Seg::Updates => {
-                let n = self.updates.status.as_ref().map_or(0, |s| s.commits.len().min(6));
-                (360., lines(n) + if n > 0 { 8. } else { 0. } + 16.)
+                let n = updates_commits(&self.updates).len().min(6);
+                let more = updates_sources(&self.updates).len();
+                let n_lines = lines(n) + lines(more);
+                (360., n_lines + if n + more > 0 { 8. } else { 0. } + 16.)
             }
             Seg::Claude => (320., claude_live(&self.bridge).count().clamp(1, 5) as f32 * 26.),
             Seg::Senses => (senses::WIDTH, self.sense_height.get()),
@@ -1374,7 +1372,7 @@ impl Bar {
             Seg::Updates => {
                 let u = &self.updates;
                 let mut c = Column::new();
-                let commits = u.status.as_ref().map(|s| &s.commits[..]).unwrap_or(&[]);
+                let commits = updates_commits(u);
                 for commit in commits.iter().take(6) {
                     c = c.push(
                         row![
@@ -1386,15 +1384,24 @@ impl Bar {
                         .spacing(8),
                     );
                 }
-                if !commits.is_empty() {
+                let sources = updates_sources(u);
+                for (line, ink) in &sources {
+                    c = c.push(
+                        text(Role::Body, line.clone())
+                            .ink(*ink)
+                            .truncate()
+                            .width(Length::Fill),
+                    );
+                }
+                if !commits.is_empty() || !sources.is_empty() {
                     c = c.push(Space::new().height(8));
                 }
                 c = c.push(
-                    text(Role::Caption, updates_words(u.count, u.cakeos))
+                    text(Role::Caption, updates_caption(u))
                         .ink(Ink::InkMuted)
                         .width(Length::Fill),
                 );
-                let label = if u.cakeos { "git log" } else { "updates" };
+                let label = if commits.is_empty() { "updates" } else { "git log" };
                 (label.into(), Ink::Gold, c.into())
             }
             Seg::Claude => {
@@ -1796,6 +1803,58 @@ pub fn updates_words(count: i64, cakeos: bool) -> String {
         (false, false) => "packages",
     };
     format!("{count} {unit} to install")
+}
+
+/// The updates segment: how many wait, how far an install is, or `!` when a check failed.
+pub fn updates_mark(u: &updates::State) -> Option<(String, Ink)> {
+    if let Some(at) = u.installing {
+        Some((format!("↑{:.0}%", at.clamp(0., 1.) * 100.), Ink::Foam))
+    } else if u.failed() {
+        Some(("↑!".into(), Ink::Love))
+    } else {
+        (u.count > 0).then(|| (format!("↑{}", u.count), Ink::Gold))
+    }
+}
+
+/// The commits of the last check that worked.
+fn updates_commits(u: &updates::State) -> &[crate::panels::updater::Commit] {
+    u.system.found.as_ref().map_or(&[], |s| &s.commits)
+}
+
+/// The hover window's lines beside the commits: the other sources, and what couldn't be checked.
+fn updates_sources(u: &updates::State) -> Vec<(String, Ink)> {
+    let mut lines = Vec::new();
+    for (name, n) in [("apps", u.apps()), ("firmware", u.devices())] {
+        if n > 0 {
+            lines.push((format!("{name} {n}"), Ink::Text));
+        }
+    }
+    let errors = [
+        ("cakeos", &u.system.error),
+        ("packages", &u.packages.error),
+        ("apps", &u.flatpak.error),
+        ("firmware", &u.firmware.error),
+    ];
+    for (name, error) in errors {
+        if let Some(e) = error {
+            lines.push((format!("couldn't check {name} · {e}"), Ink::Love));
+        }
+    }
+    lines
+}
+
+fn updates_caption(u: &updates::State) -> String {
+    if u.count == u.commits() && u.cakeos() {
+        updates_words(u.count, true)
+    } else if u.packages.found == Some(u.count) {
+        updates_words(u.count, false)
+    } else {
+        format!(
+            "{} update{} to install",
+            u.count,
+            if u.count == 1 { "" } else { "s" }
+        )
+    }
 }
 
 fn slider_line<'a>(name: &str, v: f32, muted: bool, target: audio::Target) -> Element<'a, Message> {
@@ -2403,9 +2462,7 @@ impl Bar {
                 Task::none()
             }
             (Seg::Media, mouse::Button::Left) => call_shell("mediaControls", "toggle", &[]),
-            (Seg::Updates, mouse::Button::Left) if self.updates.cakeos => {
-                call_shell("cakeosUpdater", "open", &[])
-            }
+            (Seg::Updates, mouse::Button::Left) => call_shell("cakeosUpdater", "open", &[]),
             (Seg::Claude, mouse::Button::Left) => call_shell("claudeSessions", "toggle", &[]),
             // board CaptureMarks: a click stops your recording, a right click pauses it; on
             // the armed replay buffer a click saves the last moments

@@ -1,0 +1,34 @@
+# ScryFont: the lines and the letters, your own line, every glyph, paper.
+wait 3500
+mark specimen
+key t
+type The quick brown cake, 1234567890
+wait 800
+mark own-line
+key <Esc>
+key g
+wait 2000
+mark glyphs
+key j
+wait 1500
+mark glyphs-next-page
+key g
+key b
+wait 800
+mark paper
+key b
+wait 800
+mark black
+key b
+key l
+wait 2000
+mark next
+key +
+wait 800
+mark bigger
+key 0
+key ~
+wait 600
+mark help
+key <Esc>
+quit
