@@ -79,11 +79,8 @@ pub const PANELS: &[PanelName] = &[
         "schedule",
         "calendar reminders and alarms: the scheduler and the ringing window",
     ),
-    p(
-        "health",
-        "disk, drive, crash and sign-in notices, a service (not built yet)",
-    ),
-    p("sunset", "night light by sunset, a service (not built yet)"),
+    p("health", "disk, drive, crash and sign-in notices, a service"),
+    p("sunset", "night light by sunset, a service"),
 ];
 
 /// Parts with no place in a normal run, or no surface.
