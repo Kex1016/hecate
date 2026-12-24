@@ -53,6 +53,8 @@ pub struct Event {
     pub notes: String,
     pub recurring: bool,
     pub writable: bool,
+    /// The event's own alarms, in minutes before the start (negative: after it).
+    pub alarms: Vec<i64>,
 }
 
 impl Event {

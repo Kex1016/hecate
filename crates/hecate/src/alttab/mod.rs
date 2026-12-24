@@ -21,9 +21,10 @@ use smithay::utils::{Logical, Point};
 
 use crate::anim::Animation;
 use crate::config::keys::Modifiers;
+use crate::render::look::{self, Look};
 use crate::state::State;
 use crate::wm::{WindowExt, Wm};
-use layout::Geometry;
+use layout::{Geometry, Row};
 
 /// How long Alt+Tab is held before the switcher shows: a quick tap switches without it.
 pub const SHOW_DELAY: Duration = Duration::from_millis(120);
@@ -43,6 +44,8 @@ pub struct AltTab {
     pub opened_at: Duration,
     /// Past the show delay: drawn.
     pub shown: bool,
+    /// Larger text and stronger contrast, as set when it opened.
+    pub look: Look,
     /// The opening or closing transition, while it runs.
     pub anim: Option<Animation>,
     /// Where it is drawn, at the last layout. Kept through the closing transition.
@@ -158,6 +161,7 @@ impl State {
         t.hold = hold;
         t.opened_at = now;
         t.shown = false;
+        t.look = look::read();
         // A transition still closing from last time is cut.
         t.anim = None;
         t.pressed.clear();
@@ -258,10 +262,10 @@ impl State {
         };
         let geo = Wm::output_geometry(&output);
         let t = &mut self.hecate.alt_tab;
-        let fit = layout::cards_that_fit(geo.size.w);
-        t.first = layout::scroll(t.first, t.index, fit, t.entries.len());
-        let footer_w = render::footer_width();
-        let new = Geometry::new(output.name(), geo, t.entries.len(), t.first, footer_w);
+        let row = Row::new(geo.size.w, t.look);
+        t.first = layout::scroll(t.first, t.index, row.fit, t.entries.len());
+        let footer_w = t.look.px(render::footer_width());
+        let new = Geometry::new(output.name(), geo, row, t.entries.len(), t.first, footer_w);
         if let Some(old) = t.geometry.replace(new)
             && old.output != output.name()
         {

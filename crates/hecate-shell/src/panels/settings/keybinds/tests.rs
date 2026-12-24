@@ -301,13 +301,9 @@ fn an_apps_bind_goes_by_its_name() {
     let app = App {
         id: "htop.desktop".into(),
         name: "Htop".into(),
-        generic_name: String::new(),
-        keywords: vec![],
-        categories: vec![],
         exec: "htop %U".into(),
-        icon: String::new(),
         terminal: true,
-        path: PathBuf::new(),
+        ..Default::default()
     };
     assert_eq!(
         app_bind(&app, "kitty -1"),

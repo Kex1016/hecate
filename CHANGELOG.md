@@ -12,6 +12,14 @@
   glyph, your own line, three backgrounds and what the font covers. Satchel's preview shows them
   too. Font files are read and drawn in a separate process with limited memory and time, so a
   broken or hostile one can't take Scry or Satchel with it.
+- Login screen: a name that isn't on the list can be typed ("other…"), an expired password can be
+  changed, the screens turn off after a while, an accessibility list sits in the corner, and the
+  users have their pictures. Settings › login screen has the list of users and the time for the
+  screens.
+- Login and lock screen: a caps lock warning, the on-screen keyboard for a touchscreen or a pad,
+  and your picture and name. On small screens and with larger text the clock makes room for the
+  password.
+- IPC event `CapsLockChanged`.
 - Settings has a privacy page: who listens, watches or records right now, with mute and stop; what
   each app was allowed (screen sharing, remote control, the camera, shortcuts, background,
   location and the rest), with forget, which takes it out of the portal's permission store so the
@@ -28,6 +36,13 @@
   `.edges` and `.resize_together` turn each part off.
 - A window dropped at a screen's edge lands on the screen the pointer is on, not the one that
   holds most of the window.
+- Window menu: a right click on a window's frame, or `Alt+Space` (`window_menu`), lists what can be
+  done with the window and the key for each. Apps that ask for the menu get it too.
+- Alt+Tab, the snap picker and the window menu follow the shell's larger text and stronger contrast.
+- Window list in the bar (Settings › bar, off by default): an icon for each app with a line for each
+  window, pinned apps, unread counts, and a menu with the app's own actions.
+- The launcher runs an app's own actions (a new private window, say): `→` lists them under the app,
+  and typing an action's name finds it. Terminal apps keep arguments with spaces whole.
 - `gesture_binds` gives touchpad swipes and pinches an action; four fingers up open the overview.
   Four-finger swipes no longer reach apps unless that bind is `"none"`.
 - `hot_corners` runs an action when the pointer goes into a corner of the screen. Off by default.

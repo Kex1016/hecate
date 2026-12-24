@@ -386,10 +386,56 @@ const INDIRECT: &[(&str, &str, &str)] = &[
         "cfg.save_path",
     ),
     ("tray.filterPassive", "services/tray/mod.rs", "c.filter_passive"),
+    (
+        "schedule.allDayAt",
+        "services/schedule/reminders.rs",
+        "cfg.all_day_at",
+    ),
+    (
+        "schedule.calendarLeads",
+        "services/schedule/reminders.rs",
+        "cfg.calendar_leads",
+    ),
+    (
+        "schedule.eventAlarms",
+        "services/schedule/reminders.rs",
+        "cfg.event_alarms",
+    ),
+    (
+        "schedule.reminderSnooze",
+        "services/schedule/engine.rs",
+        "cfg.reminder_snooze",
+    ),
+    (
+        "schedule.reminderSound",
+        "services/schedule/mod.rs",
+        "cfg.reminder_sound",
+    ),
+    (
+        "schedule.reminders",
+        "services/schedule/engine.rs",
+        "cfg.reminders",
+    ),
+    (
+        "schedule.ringMinutes",
+        "services/schedule/engine.rs",
+        "cfg.ring_minutes",
+    ),
+    (
+        "schedule.throughDnd",
+        "services/schedule/mod.rs",
+        "cfg.through_dnd",
+    ),
 ];
 
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
-const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
+const READ_BY_GREETD: &[&str] = &[
+    "greeter.displays",
+    "greeter.input",
+    "greeter.listUsers",
+    "greeter.screenOff",
+    "greeter.share",
+];
 
 /// Read by the kit (crates/haiiro-iced/src/access.rs), which every haiiro app shares.
 const READ_BY_KIT: &[&str] = &["accessibility.strongerContrast", "accessibility.textSize"];
@@ -1176,6 +1222,72 @@ fn a_held_d_is_one_d() {
         };
         assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
     }
+}
+
+/// Settings › bar › pinned: ← → walk the icons, and past the first one back to the rail.
+#[test]
+fn the_pinned_apps_are_walked_with_the_arrows() {
+    let mut cfg = Config::default();
+    cfg.window_list.enable = true;
+    cfg.window_list.pinned = ["kitty", "steam", "firefox"].map(String::from).into();
+    let ctx = Ctx::new(Arc::new(cfg));
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    p.home = false;
+    let _ = p.select("bar", &ctx);
+    let _ = p.enter_page(&ctx);
+    let row = p
+        .columns()
+        .iter()
+        .flatten()
+        .find_map(|e| match e {
+            items::Entry::Setting(s) if s.name == "pinned" => Some((**s).clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(row.enabled);
+    assert!(matches!(&row.ctl, items::Control::Apps(ids) if ids.len() == 3));
+    p.cursor = row.id.clone();
+    let press = |p: &mut Settings, arrow| {
+        let _ = p.key(Key::Named(arrow), keyboard::Modifiers::empty(), false, &ctx);
+        p.sub
+    };
+    assert_eq!(press(&mut p, Named::ArrowRight), 1);
+    assert_eq!(press(&mut p, Named::ArrowRight), 2);
+    assert_eq!(press(&mut p, Named::ArrowRight), 2);
+    let _ = p.press(&row.id, 0, &ctx);
+    assert_eq!((p.sub, p.zone), (0, Zone::Page), "a click picks one");
+    press(&mut p, Named::ArrowLeft);
+    assert_eq!(p.zone, Zone::Rail);
+}
+
+/// The pin of an app that is gone has no menu to unpin it from.
+#[test]
+fn delete_takes_out_a_pin() {
+    let mut cfg = Config::default();
+    cfg.window_list.enable = true;
+    cfg.window_list.pinned = ["kitty", "gone", "firefox"].map(String::from).into();
+    let ctx = Ctx::new(Arc::new(cfg));
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, &ctx);
+    p.home = false;
+    let _ = p.select("bar", &ctx);
+    let _ = p.enter_page(&ctx);
+    p.cursor = items::walk(&p.columns())
+        .into_iter()
+        .find(|s| s.name == "pinned")
+        .unwrap()
+        .id
+        .clone();
+    let left = |p: &mut Settings, key| {
+        let _ = p.key(Key::Named(key), keyboard::Modifiers::empty(), false, &ctx);
+        (p.get("windowList.pinned"), p.sub)
+    };
+    left(&mut p, Named::ArrowRight);
+    assert_eq!(left(&mut p, Named::Delete), (json!(["kitty", "firefox"]), 1));
+    assert_eq!(left(&mut p, Named::Delete), (json!(["kitty"]), 0));
+    assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
+    assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
 }
 
 #[test]

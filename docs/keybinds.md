@@ -44,6 +44,7 @@ nearest stacking equivalent or dropped.
 | `Mod+Alt+Space`              | `toggle_always_on_top`         | end-4's float toggle slot; no floating/tiling split here |
 | `Mod+Shift+Alt+Q`            | `kill`                         | end-4 |
 | `Alt+Tab` / `Alt+Shift+Tab`  | `alt_tab_next` / `alt_tab_prev` (the switcher, see config.md) | labwc, GNOME |
+| `Alt+Space`                  | `window_menu` (what the window can do, see below) | Windows, KDE |
 | `Mod+Shift+Escape`           | `toggle_keybinds` (works while a game inhibits shortcuts) | labwc `ToggleKeybinds` |
 
 ### Workspaces
@@ -180,6 +181,25 @@ other binds don't. See [config.md](config.md#snap-layouts).
 | `Return`                     | put the window in the picked zone |
 | `Esc` / `Mod+S`              | close, the window stays where it is |
 | click or tap a zone / outside | put the window there / close   |
+
+## window menu
+
+A right click on a window's frame, `Alt+Space`, or an app that asks for it. Each
+row names the key that does the same without the menu. Keys without a modifier
+are the menu's while it is out; binds with one still work and close it, volume
+and commands leave it. The lock, the overview, the snap picker and a layer
+surface with the keyboard to itself close it.
+
+| key                          | does                           |
+| ---------------------------- | ------------------------------ |
+| `Up` / `Down`, `Tab`, wheel  | move                           |
+| `Home` / `End`               | first / last row               |
+| `Return` / `Space`           | do it                          |
+| `Right` / `Left`             | open / leave the list beside it (workspaces, screens) |
+| a letter                     | the next row that starts with it |
+| `1` to `9`                   | in the workspace list: that workspace |
+| `Esc` / `Alt+Space`          | back out of the list beside it (`Esc`), close |
+| click or tap a row / outside | do it / close                  |
 
 ## Conflicts
 

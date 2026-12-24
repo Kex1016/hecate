@@ -24,6 +24,7 @@ use crate::config::Config;
 use crate::config::action::{Action, Edge};
 use crate::config::keys::{BTN_LEFT, Modifiers, Trigger};
 use crate::render::label;
+use crate::render::look::{self, Look};
 use crate::state::State;
 
 /// How much of a dragged window is seen while it waits under the picker.
@@ -40,6 +41,8 @@ pub struct SnapLayouts {
     drag: Option<Drag>,
     /// The edges a resize moves along with its neighbours.
     together: Option<seam::Together>,
+    /// Larger text and stronger contrast, as set when the picker came out or the drag began.
+    look: Look,
     /// The pointer was the picker's at the last look.
     took_pointer: bool,
     /// The fingers and the pen the picker took.
@@ -161,6 +164,11 @@ impl SnapLayouts {
         geometry::center(layout::zone_in_tile(zone, p.geometry.tiles[layout])).to_f64()
     }
 
+    #[cfg(test)]
+    pub fn picker_geometry(&self) -> Geometry {
+        self.open_picker().expect("the picker is out").geometry.clone()
+    }
+
     /// Where the dragged window would land.
     #[cfg(test)]
     pub fn landing(&self) -> Option<&Landing> {
@@ -244,10 +252,14 @@ impl State {
         let edge = edge_at(&self.hecate.config, area, at);
         let at_top = edge == Some(Edge::Top);
         let s = &mut self.hecate.snap_layouts;
-        let drag = s.drag.get_or_insert_with(|| Drag {
-            window: window.clone(),
-            dismissed: false,
-            landing: None,
+        let look = &mut s.look;
+        let drag = s.drag.get_or_insert_with(|| {
+            *look = look::read();
+            Drag {
+                window: window.clone(),
+                dismissed: false,
+                landing: None,
+            }
         });
         drag.dismissed &= at_top;
         let dismissed = drag.dismissed;
@@ -353,6 +365,7 @@ impl State {
             .find_map(|(i, l)| Some((i, l.zones.iter().position(|(z, _)| Some(*z) == zone)?)))
             .unwrap_or((0, 0));
         self.alt_tab_cancel();
+        self.hecate.snap_layouts.look = look::read();
         self.open_picker(&window, &output, By::Key, Some(at));
     }
 
@@ -380,6 +393,7 @@ impl State {
         let screen = Wm::output_geometry(output);
         let area = Wm::usable_area(output, &self.hecate.config);
         let layouts = layouts_for(screen.size);
+        let look = self.hecate.snap_layouts.look;
         let picker = Picker {
             by,
             window: window.clone(),
@@ -387,7 +401,7 @@ impl State {
             screen,
             area,
             layouts,
-            geometry: Self::picker_geometry(screen, area, by, layouts),
+            geometry: Self::picker_geometry(screen, area, by, layouts, look),
             at,
             pointer: self.hecate.pointer_location,
             anim,
@@ -405,9 +419,11 @@ impl State {
         area: Rectangle<i32, Logical>,
         by: By,
         layouts: &[Layout],
+        look: Look,
     ) -> Geometry {
         let key = by == By::Key;
-        Geometry::new(screen, area, key, layouts.len(), render::footer_width(key))
+        let footer_w = look.px(render::footer_width(key));
+        Geometry::new(screen, area, key, layouts.len(), footer_w, look)
     }
 
     /// Put the picker away and leave the window alone.
@@ -501,6 +517,7 @@ impl State {
         let screen = Wm::output_geometry(&p.output);
         let area = Wm::usable_area(&p.output, &self.hecate.config);
         let pointer = self.hecate.pointer_location;
+        let look = self.hecate.snap_layouts.look;
         let Some(p) = &mut self.hecate.snap_layouts.picker else {
             return;
         };
@@ -512,7 +529,7 @@ impl State {
             }
             p.screen = screen;
             p.area = area;
-            p.geometry = Self::picker_geometry(screen, area, p.by, layouts);
+            p.geometry = Self::picker_geometry(screen, area, p.by, layouts, look);
             self.hecate.queue_redraw_all();
         }
         let Some(p) = &mut self.hecate.snap_layouts.picker else {
