@@ -563,7 +563,8 @@ impl Place {
     fn shows(self) -> (bool, bool) {
         match self {
             Place::QuickPanel => (true, false),
-            Place::LoginScreen | Place::LockScreen | Place::SessionMenu => (false, false),
+            Place::SessionMenu => (true, true),
+            Place::LoginScreen | Place::LockScreen => (false, false),
         }
     }
 

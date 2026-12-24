@@ -3,7 +3,7 @@
 
 use haiiro_iced::iced;
 use haiiro_iced::pad::{self, Actions, Icon, Look, RingInk};
-use haiiro_iced::tokens::Ink;
+use haiiro_iced::tokens::{Ink, Role};
 use iced::widget::{Column, Space, column, sensor};
 use iced::{Element, Length};
 
@@ -136,11 +136,15 @@ pub fn view<'a>(s: &'a Session, ctx: &'a Ctx) -> Element<'a, Message> {
         warning(s)
     } else {
         column![
-            haiiro_iced::body("The computer hums. It seems to be giving you a choice.")
-                .ink(Ink::Rose)
-                .size(pp::MD)
-                .wrap()
-                .width(Length::Fill),
+            s.me.beside(
+                ctx,
+                Role::Nav,
+                haiiro_iced::body(super::HUM)
+                    .ink(Ink::Rose)
+                    .size(pp::MD)
+                    .wrap()
+                    .width(Length::Fill),
+            ),
             Space::new().height(12.),
             rows(s),
         ]
