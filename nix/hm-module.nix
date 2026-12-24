@@ -132,6 +132,8 @@ let
 in
 {
   imports = [
+    # Seance, the terminal, and its settings (programs.hecate.seance).
+    (import ./seance-module.nix self)
     (lib.mkRemovedOptionModule [ "wayland" "windowManager" "hecate" "shell" "theming" "borders" ] ''
       The shell no longer colours borders from the wallpaper (matugen is gone): haiiro's frame
       colours are fixed, and `settings.border.color` overrides them.
@@ -420,7 +422,9 @@ in
           };
           Service = {
             ExecStart = "${shellCfg.finalPackage}/bin/hecate-shell";
-            Environment = lib.optional (!shellCfg.portalServices.enable) "HECATE_SHELL_PANELS_OFF=portal,pairing,devices,osk,wisp";
+            Environment = lib.optional (
+              !shellCfg.portalServices.enable
+            ) "HECATE_SHELL_PANELS_OFF=portal,pairing,devices,osk,wisp";
             Restart = "on-failure";
             RestartSec = 1;
           };

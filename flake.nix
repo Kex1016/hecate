@@ -264,6 +264,10 @@
                     gaming.steamSession.enable = true;
                     settings.binds."Mod+T".spawn = [ "foot" ];
                   };
+                  programs.hecate.seance = {
+                    enable = true;
+                    settings.text_size = 32;
+                  };
                 }
               ];
             }).activationPackage;
