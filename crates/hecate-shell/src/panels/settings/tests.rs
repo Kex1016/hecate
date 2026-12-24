@@ -70,6 +70,8 @@ const DROPPED: &[(&str, &str, &str)] = &[
     ("Desktop", "style", "background.clock.style"),
     ("Desktop", "toast timeout", "notifications.timeout"),
     ("General", "battery sounds", "sounds.battery"),
+    // on the page you
+    ("General", "name", "profile.displayName"),
     ("General", "loudest", "audio.protection.maxAllowed"),
     ("General", "volume protection", "audio.protection.enable"),
     ("LoginScreen", "status line", "greeter.showStatusText"),
@@ -200,8 +202,11 @@ fn every_key_a_page_writes_has_a_default() {
     let mut p = Settings::new(ctx.config.clone());
     let _ = p.set_open(true, &ctx);
     let mut built = 0;
+    // hecate's keys can start like a section of the shell's
+    let mut compositor = BTreeSet::new();
     for page in model::PAGES {
         for s in items::walk(&p.columns_of(page)) {
+            compositor.extend(s.id.strip_prefix("hecate:").map(str::to_owned));
             if let items::Op::Cfg(k) = &s.op {
                 assert!(
                     hecate::lookup(&defaults, k).is_some(),
@@ -222,9 +227,16 @@ fn every_key_a_page_writes_has_a_default() {
             let rest: Vec<_> = parts.collect();
             let is_key = !rest.is_empty()
                 && rest.iter().all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
-                && sections.contains_key(head)
+                // a section with no keys of its own (`keyboard`) only names hecate's
+                && sections
+                    .get(head)
+                    .and_then(Value::as_object)
+                    .is_some_and(|o| !o.is_empty())
+                && !compositor.contains(literal)
                 // `calendars.toml` and `keyboard.rs` are files
-                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")));
+                && !matches!(rest.last(), Some(&("toml" | "json" | "rs")))
+                // a NixOS option the region page names
+                && literal != "time.timeZone";
             if is_key {
                 assert!(
                     hecate::lookup(&defaults, literal).is_some(),
@@ -379,6 +391,9 @@ const INDIRECT: &[(&str, &str, &str)] = &[
 /// Read by `hecate-greetd sync` from the shell's config file, in its own repository.
 const READ_BY_GREETD: &[&str] = &["greeter.displays", "greeter.input", "greeter.share"];
 
+/// Read by the kit (crates/haiiro-iced/src/access.rs), which every haiiro app shares.
+const READ_BY_KIT: &[&str] = &["accessibility.strongerContrast", "accessibility.textSize"];
+
 /// A row nothing reads does nothing. (The compositor's rows are read by the compositor.)
 #[test]
 fn every_rows_key_is_read_outside_the_config_and_the_settings() {
@@ -426,7 +441,12 @@ fn every_rows_key_is_read_outside_the_config_and_the_settings() {
             "{key}: {file} no longer has `{expr}`"
         );
     }
-    let known: BTreeSet<&str> = READ_BY_GREETD.iter().copied().chain(indirect).collect();
+    let known: BTreeSet<&str> = READ_BY_GREETD
+        .iter()
+        .chain(READ_BY_KIT)
+        .copied()
+        .chain(indirect)
+        .collect();
     let new: Vec<_> = unread.difference(&known).collect();
     let stale: Vec<_> = known.difference(&unread).collect();
     assert!(new.is_empty(), "rows nothing reads: {new:?}");
@@ -1156,4 +1176,98 @@ fn a_held_d_is_one_d() {
         };
         assert!(s.new_press(&key, captured, &physical, repeat), "pressed again");
     }
+}
+
+#[test]
+fn a_held_key_is_one_press_where_the_page_says_so() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let x = Key::Character("x".into());
+    let f = Physical::Code(Code::KeyX);
+    let on = |page: &str, zone: Zone| {
+        let mut s = Settings::new(Arc::new(Config::default()));
+        (s.open, s.home, s.zone, s.page) = (true, false, zone, page.into());
+        assert!(s.new_press(&x, false, &f, false), "the first press");
+        s.new_press(&x, false, &f, false)
+    };
+    assert!(
+        !on("privacy", Zone::Page),
+        "x asks: holding it isn't asking twice"
+    );
+    assert!(on("privacy", Zone::Rail), "not while the rail has the keys");
+    assert!(on("sound", Zone::Page), "other pages are as before");
+}
+
+/// Mouse, keyboard and tablet rows whose value Nix sets after the page's own file.
+#[test]
+fn a_row_only_nix_can_change_takes_y_and_enter() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.hecate = hecate::Settings::new(dir.path().to_owned());
+    p.hecate.load();
+    let _ = p.set_open(true, &ctx);
+    p.is_hecate = true;
+    p.home = false;
+    p.page = "keyboard".into();
+    p.zone = Zone::Page;
+    p.hecate.nix = source::Nix::after("[keyboard]\nrepeat_rate = 40\n");
+    p.options.root = dir.path().to_owned();
+    let file = dir.path().join("etc/nixos/configuration.nix");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let row = items::walk(&p.columns())
+        .into_iter()
+        .find(|r| r.option.is_some())
+        .expect("a dashed row")
+        .clone();
+    p.cursor = row.id.clone();
+
+    // `page_key`, not `key`, which would look for a hecate and drop its pages
+    let on_page = |p: &mut Settings, key| {
+        let _ = p.page_key(key, keyboard::Modifiers::empty(), false, &ctx);
+    };
+    on_page(&mut p, Key::Character("y".into()));
+    assert_eq!(
+        p.options.words("extraConfigFiles", true),
+        "extraConfigFiles · copied"
+    );
+    // its control stays as it is
+    on_page(&mut p, Key::Named(Named::ArrowRight));
+    assert!(p.hecate.edits.is_empty());
+
+    // held, Enter opens one window; the toolkit's own repeats say `repeat: false`
+    let enter = Key::Named(Named::Enter);
+    let code = keyboard::key::Physical::Code(keyboard::key::Code::Enter);
+    for _ in 0..3 {
+        p.new_press(&enter, false, &code, false);
+        on_page(&mut p, enter.clone());
+    }
+    let open = vec!["hecate-scribe".to_owned(), file.to_string_lossy().into_owned()];
+    assert_eq!(
+        p.options.did,
+        [vec!["copy".to_owned(), "extraConfigFiles".to_owned()], open]
+    );
+
+    on_page(&mut p, Key::Named(Named::ArrowLeft));
+    assert_eq!(p.zone, Zone::Rail);
+}
+
+#[test]
+fn a_text_row_only_nix_can_change_is_not_typed_into() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.hecate = hecate::Settings::new(dir.path().to_owned());
+    p.hecate.load();
+    let _ = p.set_open(true, &ctx);
+    p.is_hecate = true;
+    p.home = false;
+    p.page = "keyboard".into();
+    p.zone = Zone::Page;
+    let _ = p.focus_row("keyboard:other", &ctx);
+    assert!(p.edit.is_some(), "a row of the page's own is");
+    p.edit = None;
+    p.hecate.nix = source::Nix::after("[keyboard]\noptions = \"altwin:swap_lalt_lwin\"\n");
+    let _ = p.focus_row("keyboard:other", &ctx);
+    assert_eq!(p.edit, None);
 }

@@ -161,51 +161,6 @@ async fn game_mode_is_the_shells_own_state() {
 }
 
 #[test]
-fn mimeapps_writes_only_its_key() {
-    use mimeapps::with_default;
-    let fresh = with_default("", "application/pdf", "org.kde.okular");
-    assert_eq!(
-        fresh,
-        "[Default Applications]\napplication/pdf=org.kde.okular.desktop;\n"
-    );
-
-    let text = "[Added Associations]\napplication/pdf=a.desktop;\n\n[Default Applications]\ntext/plain=nvim.desktop;\napplication/pdf=old.desktop;\n# kept\n";
-    let out = with_default(text, "application/pdf", "hecate-scry.desktop");
-    assert_eq!(
-        out,
-        "[Added Associations]\napplication/pdf=a.desktop;\n\n[Default Applications]\ntext/plain=nvim.desktop;\napplication/pdf=hecate-scry.desktop;\n# kept\n"
-    );
-    // A key in another group isn't touched; the group gets the key at its end.
-    let out = with_default(
-        "[Default Applications]\ntext/plain=nvim.desktop;\n[Removed Associations]\nimage/png=x.desktop;\n",
-        "image/png",
-        "scry",
-    );
-    assert_eq!(
-        out,
-        "[Default Applications]\ntext/plain=nvim.desktop;\nimage/png=scry.desktop;\n[Removed Associations]\nimage/png=x.desktop;\n"
-    );
-    assert_eq!(
-        mimeapps::values(
-            "[Default Applications]\nimage/png=a.desktop;b.desktop\n",
-            "Default Applications",
-            "image/png"
-        ),
-        ["a", "b"]
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("x/hecate-mimeapps.list");
-    mimeapps::set_default_in(&path, "image/png", "scry").unwrap();
-    assert!(
-        std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("image/png=scry.desktop;")
-    );
-    assert!(mimeapps::set_default_in(&path, "a\nb", "scry").is_err());
-    assert!(mimeapps::set_default_in(&path, "image/png", "x;y").is_err());
-}
-
-#[test]
 fn desktop_entries() {
     let e = desktop::parse(
         "[Desktop Entry]\nName=Okular\nName[de]=Okular!\nIcon=okular\nGenericName=Document Viewer\nDBusActivatable=true\n[Desktop Action new]\nName=New\n",

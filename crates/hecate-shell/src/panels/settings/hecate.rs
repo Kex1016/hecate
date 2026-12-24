@@ -111,13 +111,72 @@ impl Settings {
 
     /// Records an edit and writes the files. False when nothing changed.
     pub fn set(&mut self, path: &str, value: Value) -> bool {
+        self.set_first(&[path], value)
+    }
+
+    /// Records a change to a value hecate takes from the first of `paths` that is set, writing the
+    /// first. What the Nix config says anyway is not kept as a change, so a rebuild decides again.
+    pub fn set_first<P: AsRef<str>>(&mut self, paths: &[P], value: Value) -> bool {
+        let Some(path) = paths.first().map(AsRef::as_ref) else {
+            return false;
+        };
         if !self.loaded || !allowed(path) {
             return false;
         }
-        if self.value(path, &Value::Null) == value {
+        if self.nix.says(paths, |p| self.edits.contains_key(p), &value) {
+            if self.edits.remove(path).is_none() {
+                return false;
+            }
+            // shown at once, not only when hecate has reloaded
+            let now = if self.nix.value(path).is_some() {
+                value
+            } else {
+                Value::Null
+            };
+            place(&mut self.effective, path, now);
+        } else {
+            if self.value(path, &Value::Null) == value {
+                return false;
+            }
+            self.edits.insert(path.to_owned(), value);
+        }
+        self.save();
+        true
+    }
+
+    /// Drops the changes of these paths, showing the given values (what Nix says) until hecate
+    /// has reloaded. False when there were none.
+    pub fn give_back(&mut self, values: &[(&str, Value)]) -> bool {
+        if !self.loaded {
             return false;
         }
-        self.edits.insert(path.to_owned(), value);
+        let mut had = false;
+        for (path, value) in values {
+            had |= self.edits.remove(*path).is_some();
+            place(&mut self.effective, path, value.clone());
+        }
+        if had {
+            self.save();
+        }
+        had
+    }
+
+    /// Keeps several changes that only make sense together: all of them stay even where one is
+    /// what hecate has now, and all go once each is what the Nix config says anyway.
+    pub fn set_together(&mut self, values: &[(&str, Value)]) -> bool {
+        if !self.loaded || !values.iter().all(|(p, _)| allowed(p)) {
+            return false;
+        }
+        let nix = values.iter().all(|(p, v)| self.nix.says(&[p], |_| false, v));
+        if nix {
+            return self.give_back(values);
+        }
+        if values.iter().all(|(p, v)| self.value(p, &Value::Null) == *v) {
+            return false;
+        }
+        for (path, value) in values {
+            self.edits.insert((*path).to_owned(), value.clone());
+        }
         self.save();
         true
     }
@@ -164,7 +223,6 @@ pub fn split_path(path: &str) -> Vec<String> {
 }
 
 /// `name` as one part of a path, quoted when a dot or a quote would split it.
-#[allow(dead_code)] // for pages that write a section per device
 pub fn segment(name: &str) -> String {
     if name.contains(['.', '"']) {
         format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
@@ -189,6 +247,40 @@ fn toml_key(k: &str) -> String {
     }
 }
 
+/// Puts `value` at a dotted path, making the tables on the way.
+fn place(into: &mut Value, path: &str, value: Value) {
+    let mut at = into;
+    for part in split_path(path) {
+        if !at.is_object() {
+            *at = Value::Object(Default::default());
+        }
+        let Value::Object(table) = at else {
+            return;
+        };
+        at = table.entry(part).or_insert(Value::Null);
+    }
+    *at = value;
+}
+
+/// A value as TOML writes it: a table inline, since `{"a":1}` is not TOML.
+fn toml_value(v: &Value) -> String {
+    match v {
+        Value::Object(table) => {
+            let entries: Vec<String> = table
+                .iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| format!("{} = {}", toml_key(k), toml_value(v)))
+                .collect();
+            format!("{{ {} }}", entries.join(", "))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().filter(|v| !v.is_null()).map(toml_value).collect();
+            format!("[{}]", items.join(","))
+        }
+        other => js_json(other),
+    }
+}
+
 /// JS's `JSON.stringify` writes a whole float as an integer; serde would add `.0`.
 fn js_json(v: &Value) -> String {
     match v {
@@ -203,13 +295,14 @@ fn js_json(v: &Value) -> String {
 /// `HecateSettings.toToml`: one `[section]` per dotted prefix, `key = value` lines under it.
 pub fn to_toml(edits: &BTreeMap<String, Value>) -> String {
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (path, v) in edits {
+    // TOML has no null
+    for (path, v) in edits.iter().filter(|(_, v)| !v.is_null()) {
         let mut parts: Vec<String> = split_path(path).iter().map(|p| toml_key(p)).collect();
         let key = parts.pop().unwrap_or_default();
         sections
             .entry(parts.join("."))
             .or_default()
-            .push(format!("{key} = {}", js_json(v)));
+            .push(format!("{key} = {}", toml_value(v)));
     }
     let mut out =
         String::from("# Written by the shell's hecate settings pages. Edit there, or delete this file.\n");
@@ -407,5 +500,68 @@ mod path_tests {
         }
         let edits = BTreeMap::from([(format!("input.{}.tap", segment("2.4G Mouse")), Value::Bool(true))]);
         assert!(to_toml(&edits).contains("[input.\"2.4G Mouse\"]\ntap = true"));
+    }
+}
+
+#[cfg(test)]
+mod change_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn over_nix(nix: &str) -> (Settings, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::new(dir.path().to_owned());
+        s.load();
+        s.nix = Nix::of(nix);
+        (s, dir)
+    }
+
+    #[test]
+    fn picking_what_nix_says_drops_the_change() {
+        let (mut s, _dir) = over_nix("[cursor]\nsize = 24\n");
+        s.effective = json!({ "cursor": { "size": 24 } });
+        assert!(s.set("cursor.size", json!(48)));
+        s.effective = json!({ "cursor": { "size": 48 } });
+        assert!(s.set("cursor.size", json!(24)));
+        assert!(s.edits.is_empty(), "{:?}", s.edits);
+        // and it shows before hecate has reloaded
+        assert_eq!(s.value("cursor.size", &json!(0)), json!(24));
+        assert!(!s.set("cursor.size", json!(24)));
+    }
+
+    #[test]
+    fn what_nix_says_for_a_wider_key_is_not_kept_for_a_narrow_one() {
+        let (mut s, _dir) = over_nix("[input.\"type:pointer\"]\nleft_handed = true\n");
+        let paths = ["input.G Pro.left_handed", "input.type:pointer.left_handed"];
+        assert!(!s.set_first(&paths, json!(true)));
+        assert!(s.set_first(&paths, json!(false)));
+        assert!(s.set_first(&paths, json!(true)));
+        assert!(s.edits.is_empty(), "{:?}", s.edits);
+        // unless a change of the wider key stands between the row and Nix
+        s.set("input.type:pointer.left_handed", json!(false));
+        s.set_first(&paths, json!(true));
+        assert!(s.edits.contains_key("input.G Pro.left_handed"));
+    }
+
+    #[test]
+    fn changes_that_belong_together_go_together() {
+        let (mut s, _dir) = over_nix("[keyboard]\nlayout = \"us\"\nvariant = \"\"\n");
+        let pair = |l: &str, v: &str| [("keyboard.layout", json!(l)), ("keyboard.variant", json!(v))];
+        assert!(s.set_together(&pair("us", "dvorak")));
+        assert_eq!(s.edits.len(), 2);
+        assert!(s.set_together(&pair("us", "")));
+        assert!(s.edits.is_empty(), "{:?}", s.edits);
+    }
+
+    #[test]
+    fn a_table_is_written_as_toml() {
+        let edits = BTreeMap::from([(
+            "cursor.theme".to_owned(),
+            json!({ "name": "haiiro", "sizes": [24, 32], "none": null }),
+        )]);
+        let text = to_toml(&edits);
+        let back: toml::Value = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(back["cursor"]["theme"]["sizes"][1].as_integer(), Some(32));
     }
 }

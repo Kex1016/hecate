@@ -6,9 +6,16 @@ use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use haiiro_iced::iced;
-use iced::widget::{Id, container, mouse_area};
-use iced::{Element, Length, Task};
+use haiiro_iced::deco::deco;
+use haiiro_iced::draw::{self, Renderer};
+use haiiro_iced::{Ink, iced};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
+use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::{Id, Row, Space, column, container, mouse_area, sensor};
+use iced::{Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Task, mouse};
 use serde_json::Value;
 
 use crate::core::surfaces::{Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin};
@@ -37,6 +44,204 @@ pub fn veil<'a, M: Clone + 'a>(heavy: bool, on_click: Option<M>) -> Element<'a, 
     match on_click {
         Some(m) => mouse_area(checker).on_press(m).into(),
         None => mouse_area(checker).into(),
+    }
+}
+
+/// The middle of a dialog that asks for something and what stays under it: the answers and
+/// the key hints are always whole, and `body` scrolls where the screen is too low for it
+/// (larger text). `on_seen` says whether the end of the body is on screen, so no key and no
+/// button says yes to what was not shown; `key` is new for each question. Put it in a frame
+/// without padding.
+#[allow(clippy::too_many_arguments)]
+pub fn asking<'a, M: Clone + 'a>(
+    body: impl Into<Element<'a, M>>,
+    answers: impl Into<Element<'a, M>>,
+    hints: Vec<(String, String)>,
+    id: &'static str,
+    key: u64,
+    seen: bool,
+    on_seen: fn(bool) -> M,
+) -> Element<'a, M> {
+    let side = Padding {
+        left: 10.,
+        right: 10.,
+        ..Padding::ZERO
+    };
+    let end = sensor(Space::new().width(Length::Fill).height(1.))
+        .key(key)
+        .on_show(move |_| on_seen(true))
+        .on_hide(on_seen(false));
+    let body = column![container(body).padding(Padding { top: 10., ..side }), end];
+    let body = haiiro_iced::scroll(body).id(Id::new(id)).height(Length::Shrink);
+    let hints_none = hints.is_empty();
+    let mut foot = Row::new().spacing(16.).align_y(Alignment::Center);
+    // until the end was shown, the keys that say yes scroll: their hint says so instead
+    let says = |k: &str| k == "enter" || k == "y";
+    let mut scrolls = "enter".to_owned();
+    for (k, does) in hints {
+        if !seen && says(&k) {
+            scrolls = k;
+            continue;
+        }
+        foot = foot.push(haiiro_iced::hint(k, does));
+    }
+    if !seen {
+        foot = foot.push(haiiro_iced::hint(scrolls, "more below"));
+    }
+    // a dialog without hints of its own has no line under its answers
+    let bare = seen && hints_none;
+    let foot = deco(container(foot.wrap()).width(Length::Fill))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 6.,
+            bottom: 2.,
+            ..side
+        })
+        .fg(Ink::InkMuted)
+        .under(|r, b| draw::hline(r, b.x, b.y, b.width, Ink::InkHairline));
+    let mut tail = column![container(answers).padding(side)].spacing(10.);
+    tail = if bare {
+        tail.padding(Padding {
+            bottom: 8.,
+            ..Padding::ZERO
+        })
+    } else {
+        tail.push(foot)
+    };
+    Element::new(Pinned {
+        parts: [body.into(), tail.into()],
+        gap: 12.,
+    })
+}
+
+/// Sends `message` when `content` is first drawn, and again for a new `key`: a question's
+/// [`Arm`](crate::core::arm::Arm) counts from then.
+pub fn drawn<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, key: u64, message: M) -> Element<'a, M> {
+    sensor(content).key(key).on_show(move |_| message.clone()).into()
+}
+
+/// Scrolls the dialog's body `id` further: what a yes does while some of it is unseen.
+pub fn more<M: 'static>(id: &'static str) -> Task<M> {
+    operation::scroll_by(Id::new(id), AbsoluteOffset { x: 0., y: 96. })
+}
+
+/// A tail under a body in the height there is: the tail is laid out first and kept whole, the
+/// body gets what is left. (A column does it the other way round and squeezes what is last.)
+struct Pinned<'a, M> {
+    parts: [Element<'a, M>; 2],
+    gap: f32,
+}
+
+impl<M> Widget<M, iced::Theme, Renderer> for Pinned<'_, M> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.parts.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.parts);
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let max = limits.max();
+        let [body, tail] = &mut self.parts;
+        let loose = layout::Limits::new(Size::ZERO, max);
+        let tail = tail
+            .as_widget_mut()
+            .layout(&mut tree.children[1], renderer, &loose);
+        let under = tail.size().height;
+        let left = Size::new(max.width, (max.height - under - self.gap).max(0.));
+        let body = body.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &layout::Limits::new(Size::ZERO, left),
+        );
+        let y = body.size().height + self.gap;
+        layout::Node::with_children(
+            Size::new(max.width, y + under),
+            vec![body, tail.move_to(Point::new(0., y))],
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            for ((part, tree), layout) in self
+                .parts
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                part.as_widget_mut().operate(tree, layout, renderer, operation);
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        for ((part, tree), layout) in self
+            .parts
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            part.as_widget_mut()
+                .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.parts
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+            .map(|((part, tree), layout)| {
+                part.as_widget()
+                    .mouse_interaction(tree, layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for ((part, tree), layout) in self.parts.iter().zip(&tree.children).zip(layout.children()) {
+            part.as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
     }
 }
 

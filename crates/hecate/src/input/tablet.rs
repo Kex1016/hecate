@@ -87,6 +87,7 @@ impl State {
         );
         pointer.frame(self);
         self.hecate.pointer_location = pos;
+        self.hecate.zoom.absolute = true;
         self.hecate.queue_redraw_all();
         under
     }
@@ -173,6 +174,9 @@ impl State {
         let down = event.tip_state() == TabletToolTipState::Down;
         let pos = self.hecate.pointer_location;
         if self.overview_button(pos, crate::config::keys::BTN_LEFT, down) {
+            return;
+        }
+        if self.snap_pen(pos, down) {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();

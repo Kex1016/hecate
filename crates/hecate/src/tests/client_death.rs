@@ -37,7 +37,7 @@ fn has_keyboard(f: &mut Fixture, id: ClientId, surface: &WlSurface) -> bool {
         .is_some_and(|s| s == surface)
 }
 
-fn map_layer(f: &mut Fixture, id: ClientId, layer: Layer, keyboard: KeyboardInteractivity) -> WlSurface {
+pub fn map_layer(f: &mut Fixture, id: ClientId, layer: Layer, keyboard: KeyboardInteractivity) -> WlSurface {
     let l = f.client(id).create_layer(None, layer, "test");
     let surface = l.surface.clone();
     l.set_configure_props(LayerConfigureProps {

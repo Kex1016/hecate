@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput, hint};
+use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{column, container, row, stack};
 use iced::{Element, Length, Subscription, Task, event};
@@ -25,6 +25,8 @@ use crate::services::polkit::{Command, Polkit as Agent, Request, State};
 use haiiro_iced::tokens::BAR_HEIGHT;
 
 pub const FIELD: &str = "polkit-field";
+/// The dialog's scrolling words.
+const MIDDLE: &str = "polkit-middle";
 
 /// What the field holds after a keystroke: zeroed when dropped, never printed.
 #[derive(Clone)]
@@ -49,6 +51,8 @@ pub enum Message {
     Allow,
     Deny,
     Key(Key, Modifiers, bool),
+    /// The end of the dialog's words came on screen, or left it.
+    Seen(bool),
     Closed,
 }
 
@@ -59,6 +63,7 @@ impl std::fmt::Debug for Message {
             Message::Input(t) => f.debug_tuple("Input").field(t).finish(),
             Message::Allow => f.write_str("Allow"),
             Message::Deny => f.write_str("Deny"),
+            Message::Seen(seen) => write!(f, "Seen({seen})"),
             // A key may be a letter of the password.
             Message::Key(_, m, captured) => write!(f, "Key(…, {m:?}, {captured})"),
             Message::Closed => f.write_str("Closed"),
@@ -75,6 +80,8 @@ pub struct Polkit {
     pub typed: Secret,
     /// The last answer was refused, until the next keystroke.
     pub refused: bool,
+    /// The end of the dialog's words is on screen; until it is, nothing is allowed.
+    pub seen: bool,
 }
 
 impl Polkit {
@@ -96,6 +103,10 @@ impl Polkit {
             }
             Message::Allow => self.allow(),
             Message::Deny => self.deny(),
+            Message::Seen(seen) => {
+                self.seen = seen;
+                Task::none()
+            }
             Message::Key(key, mods, captured) => match key {
                 // the field leaves Esc alone
                 Key::Named(Named::Escape) => self.deny(),
@@ -138,6 +149,7 @@ impl Polkit {
                 // a new request
                 self.typed.clear();
                 self.refused = false;
+                self.seen = false;
                 self.mapped = true;
                 focus = true;
             }
@@ -158,6 +170,10 @@ impl Polkit {
     fn allow(&mut self) -> Task<Message> {
         if !self.ready() || self.typed.is_empty() {
             return Task::none();
+        }
+        // what wasn't shown is not agreed to: the dialog scrolls on instead
+        if !self.seen {
+            return common::more(MIDDLE);
         }
         self.refused = false;
         let answer = self.typed.take();
@@ -315,7 +331,6 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     if !req.prompt.as_ref().is_some_and(|pr| pr.echo) {
         field = field.secret();
     }
-    body = body.push(field);
     if let Some(info) = &req.info {
         body = body.push(
             haiiro_iced::body(info.as_str())
@@ -324,10 +339,12 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
                 .width(Length::Fill),
         );
     }
+    // the line, what it was refused for, and the buttons never scroll away
+    let mut answers = column![field].spacing(12.);
     if p.refused {
-        body = body.push(haiiro_iced::body("Wrong password. Try again.").ink(Ink::Love));
+        answers = answers.push(haiiro_iced::body("Wrong password. Try again.").ink(Ink::Love));
     }
-    body = body.push(
+    answers = answers.push(
         row![
             InkButton::new("allow")
                 .gold()
@@ -341,9 +358,16 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
         .label("polkit: authenticate")
         .gold()
         .width(520.)
-        .push(body)
-        .foot(hint("enter", "allow"))
-        .foot(hint("esc", "deny"))
+        .padding(0.)
+        .push(common::asking(
+            body,
+            answers,
+            vec![("enter".into(), "allow".into()), ("esc".into(), "deny".into())],
+            MIDDLE,
+            req.serial,
+            p.seen,
+            Message::Seen,
+        ))
         .into()
 }
 
@@ -433,6 +457,22 @@ mod tests {
         let _ = p.update(typed(&"x".repeat(4096)), &ctx());
         assert_eq!(p.typed.as_str(), "hunter2", "past the buffer, nothing changes");
         // answered: the pad, blocked for the whole process, is free again
+        let _ = p.update(state(None), &ctx());
+    }
+
+    #[test]
+    fn nothing_is_allowed_before_the_words_were_shown() {
+        let mut p = Polkit::default();
+        let _ = p.update(state(Some(request(1, true, 0))), &ctx());
+        let _ = p.update(typed("hunter2"), &ctx());
+        let _ = p.update(Message::Allow, &ctx());
+        assert_eq!(p.typed.as_str(), "hunter2", "not sent");
+        let _ = p.update(Message::Seen(true), &ctx());
+        let _ = p.update(Message::Allow, &ctx());
+        assert!(p.typed.is_empty(), "sent");
+        // the next request starts unseen
+        let _ = p.update(state(Some(request(2, true, 0))), &ctx());
+        assert!(!p.seen);
         let _ = p.update(state(None), &ctx());
     }
 

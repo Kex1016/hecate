@@ -72,6 +72,8 @@ pub use items::fmt_num;
 /// The one text field of the page being edited, and the grep prompt.
 pub const EDIT_ID: &str = "settings-edit";
 pub const GREP_ID: &str = "settings-grep";
+/// No widget has this id, so focusing it takes the focus from whatever has it.
+const NO_FIELD: &str = "settings-none";
 pub const PAGE_SCROLL: &str = "settings-page";
 pub const RAIL_SCROLL: &str = "settings-rail";
 
@@ -203,6 +205,8 @@ pub struct Settings {
     pub ley: network::Ley,
     /// The keys that are down, for D twice.
     held: Held,
+    /// `y` and Enter on rows only the Nix config can change.
+    pub options: source::Options,
     /// Settings › displays.
     pub orrery: orrery::Orrery,
     /// The pages that live in their own modules.
@@ -255,6 +259,7 @@ impl Settings {
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
             held: Held::default(),
+            options: source::Options::default(),
             orrery: orrery::Orrery::default(),
             slots: Slots::default(),
             pending: Vec::new(),
@@ -814,9 +819,21 @@ impl Settings {
     }
 
     fn back_to_rail(&mut self, ctx: &Ctx) -> Task<Message> {
+        let left = self.leave_field();
         self.finish_edit(ctx);
         self.zone = Zone::Rail;
-        Task::none()
+        left
+    }
+
+    /// Takes the keys back from the text field of the row the cursor is leaving: iced keeps a
+    /// field focused, and typing into it, until something else takes the focus.
+    fn leave_field(&self) -> Task<Message> {
+        match self.setting(&self.cursor) {
+            Some(s) if matches!(s.ctl, Control::Text { .. }) => {
+                iced::widget::operation::focus(iced::widget::Id::new(NO_FIELD))
+            }
+            _ => Task::none(),
+        }
     }
 
     fn start_search(&mut self, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -867,13 +884,16 @@ impl Settings {
     /// Puts the cursor on a row, committing what the last one was typing, and brings it into
     /// view.
     fn focus_row(&mut self, id: &str, ctx: &Ctx) -> Task<Message> {
+        let mut tasks = Vec::new();
         if self.cursor != id {
+            tasks.push(self.leave_field());
             self.finish_edit(ctx);
             self.sub = 0;
         }
         self.cursor = id.to_owned();
-        let mut tasks = vec![self.ensure_visible(id)];
-        if let Some(s) = self.setting(id)
+        self.options.forget();
+        tasks.push(self.ensure_visible(id));
+        if let Some(s) = self.setting(id).filter(|s| s.enabled)
             && let Control::Text { value, .. } = &s.ctl
         {
             if !matches!(&self.edit, Some((e, _)) if e == id) {
@@ -920,10 +940,16 @@ impl Settings {
 
     /// What was done to a row of the slot on screen.
     fn use_slot_row(&mut self, key: &str, what: Use, ctx: &Ctx) -> Task<Message> {
-        match self.slot_page() {
-            Some(id) => self.slot_used(id, key, what, ctx).map(Message::Slot),
-            None => Task::none(),
+        let Some(id) = self.slot_page() else {
+            return Task::none();
+        };
+        let before = self.hecate.edits.clone();
+        let task = self.slot_used(id, key, what, ctx).map(Message::Slot);
+        if self.hecate.edits == before {
+            return task;
         }
+        // The page changed hecate's settings: hecate reads them, as after any other row.
+        Task::batch([task, self.schedule_reload()])
     }
 
     fn commit_text(&mut self, id: &str, text: &str, ctx: &Ctx) -> Task<Message> {
@@ -1370,7 +1396,7 @@ impl Settings {
     }
 
     /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
-    /// it isn't pressing it twice.
+    /// it isn't pressing it twice. A page on screen names such keys of its own ([`Slot::once`]).
     fn new_press(
         &mut self,
         key: &Key,
@@ -1379,7 +1405,10 @@ impl Settings {
         repeat: bool,
     ) -> bool {
         let new = self.held.press(physical, repeat);
-        new || captured || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+        self.options.held = !new;
+        let once = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
+            || (self.zone == Zone::Page && self.slot_shown_now().is_some_and(|id| self.slots.once(id, key)));
+        new || captured || !once
     }
 
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
@@ -1387,6 +1416,7 @@ impl Settings {
             return Task::none();
         }
         self.sync(ctx);
+        self.options.forget();
         // "keep these settings?" has every key until it is answered
         if self.orrery.pending.is_some() {
             return match key.as_ref() {
@@ -1562,6 +1592,16 @@ impl Settings {
             && let Some(op) = s.reset.clone()
         {
             return self.update(Message::Action(op), ctx);
+        }
+        if let Some(option) = &s.option {
+            if mods.control() || mods.alt() || mods.logo() || self.options.key(option, &key) {
+                return Task::none();
+            }
+            // nothing here to turn, so ← leaves
+            if matches!(key.as_ref(), Key::Named(Named::ArrowLeft)) {
+                return self.back_to_rail(ctx);
+            }
+            return Task::none();
         }
         let id = s.id.clone();
         let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));

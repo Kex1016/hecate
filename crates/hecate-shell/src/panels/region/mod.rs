@@ -220,6 +220,8 @@ pub enum Message {
     Captured(u64, Vec<capture::Capture>, Vec<hecate_ipc::Layer>),
     /// The recorder service's state.
     Recorder(std::sync::Arc<recorder::State>),
+    /// The board's bar is on screen.
+    Drawn,
     Move(String, Point),
     Press(String, bool),
     Release(String, bool),
@@ -274,6 +276,8 @@ pub struct Region {
     /// In portal mode nothing is handed over in the board's first moments, nor by a key held
     /// when it opened (X2 #1).
     pub arm: crate::core::arm::Arm,
+    /// Counts the portal's questions, so each one's board is waited for.
+    asked: u64,
 }
 
 /// The portal question the board answers.
@@ -955,6 +959,10 @@ impl Panel for Region {
                 self.captured(captures, layers, ctx);
                 Task::none()
             }
+            Message::Drawn => {
+                self.arm.drawn();
+                Task::none()
+            }
             Message::Recorder(state) => {
                 let now = state.recording.is_some();
                 if now != self.recording {
@@ -1201,6 +1209,7 @@ impl Panel for Region {
         let task = self.start(Action::Copy, Target::Region, ctx);
         self.portal = Some(shot);
         self.arm.start();
+        self.asked += 1;
         task
     }
 

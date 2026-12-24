@@ -47,7 +47,10 @@ pub fn view<'a>(k: &'a Keys, surface: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, 
         .as_ref()
         .and_then(|o| ctx.compositor.outputs.get(o))
         .and_then(|o| o.logical.as_ref())
-        .map_or((1920., 1080.), |g| (g.width as f32, g.height as f32));
+        .map_or((1920., 1080.), |g| {
+            use haiiro_iced::access::px;
+            (px(g.width as f32), px(g.height as f32))
+        });
     let width = (width - 240.).clamp(WIDTH, WIDER).min(width - 48.);
     let window = Pixelate::new(window(k, width, height - TOP - AROUND), k.open)
         .reduced_motion(reduced)

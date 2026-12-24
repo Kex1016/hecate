@@ -262,8 +262,8 @@ What `hecate-shell` is (`nix/shell-package.nix`):
 - `share/hecate-shell/scripts`: the scripts it runs (`crates/hecate-shell/scripts`), also
   `passthru.scripts`.
 - Runtime `PATH` (see `nix/shell-package.nix` for the list as it is): coreutils and the usual
-  text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, pulseaudio,
-  pavucontrol and pipewire (`pw-metadata`), ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard,
+  text tools, jq, curl, libnotify, libsecret, xdg-user-dirs, Python, dconf, pulseaudio,
+  pipewire (`pw-metadata`), ddcutil, grim, swappy, hecate-ocr, hecate-memento, wl-clipboard,
   fd, translate-shell, libqalculate, upower, wtype, ydotool, NetworkManager, wlsunset, cava,
   icloudpd and rclone, plus `hecate` itself for `hecate msg` (the HM module adds it).
 - Sounds: `HECATE_SHELL_SOUNDS` is the freedesktop sound theme's `stereo` directory, for alarms

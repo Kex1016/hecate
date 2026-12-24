@@ -497,3 +497,37 @@ fn dialog_parented_after_its_first_frame_centres_over_the_parent() {
     f.double_roundtrip(id);
     assert_eq!(f.hecate().hecate.wm.window_rect(&dw).loc, (900, 500).into());
 }
+
+/// Unmaximizing a full-screen window leaves it full screen, and it still goes back to its own size
+/// after that. A snapped one goes back to its half.
+#[test]
+fn full_screen_keeps_what_was_there_before() {
+    let (mut f, id) = setup("");
+    let out = f.hecate().hecate.wm.outputs().next().unwrap().clone();
+    f.map_window(id, (400, 300), RED, None);
+    let w = f.windows()[0].clone();
+    let asked = |w: &smithay::desktop::Window| {
+        let size = w.toplevel_surface().with_pending_state(|s| s.size);
+        (w.data().loc, size.unwrap())
+    };
+    let screen = Wm::output_geometry(&out);
+    let own = f.hecate().hecate.wm.window_rect(&w);
+
+    f.hecate().set_maximized(&w, Maximized::Both);
+    f.hecate().set_fullscreen(&w, true, None);
+    f.hecate().set_maximized(&w, Maximized::No);
+    assert_eq!(asked(&w), (screen.loc, screen.size), "still full screen");
+    f.hecate().set_fullscreen(&w, false, None);
+    assert_eq!(asked(&w), (own.loc, own.size));
+
+    f.hecate().snap_to_edge(&w, Edge::Left);
+    let half = asked(&w);
+    f.hecate().set_fullscreen(&w, true, None);
+    f.hecate().set_fullscreen(&w, false, None);
+    assert_eq!(asked(&w), half, "back in its half");
+    f.hecate().set_fullscreen(&w, true, None);
+    f.hecate().unsnap(&w);
+    assert_eq!(asked(&w), (screen.loc, screen.size), "still full screen");
+    f.hecate().set_fullscreen(&w, false, None);
+    assert_eq!(asked(&w), (own.loc, own.size));
+}

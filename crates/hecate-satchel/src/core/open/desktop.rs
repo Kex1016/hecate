@@ -6,8 +6,8 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::ini::{self, Ini};
 use super::uri::path_to_uri;
+use hecate_mimeapps::ini::{self, Ini};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {

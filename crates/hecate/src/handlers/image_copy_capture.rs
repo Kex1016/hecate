@@ -335,7 +335,7 @@ fn success_after_sync(
 }
 
 /// The cursor image alone: its elements with the image's top-left at `at`, its size and its
-/// hotspot, in physical pixels. `None` while no cursor shows (hidden, or gamepad mode).
+/// hotspot, in physical pixels. `None` while no cursor shows (hidden, idle, or gamepad mode).
 pub struct CursorImage {
     pub elements: Vec<HecateElement>,
     pub size: Size<i32, Physical>,
@@ -349,7 +349,7 @@ pub fn cursor_image(
     int_scale: i32,
     at: Point<i32, Physical>,
 ) -> Option<CursorImage> {
-    if hecate.ipc.as_ref().is_some_and(|s| s.activity.pointer_hidden()) {
+    if hecate.pointer_hidden() {
         return None;
     }
     let (elements, hotspot): (Vec<HecateElement>, Point<i32, Physical>) = match &hecate.cursor_status {
