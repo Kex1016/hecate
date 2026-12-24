@@ -521,7 +521,11 @@ impl Line {
     }
 
     /// `sure`: its "quit" was pressed once.
-    pub fn view<'a, M: Clone + 'a>(self, sure: bool, press: impl Fn(Act) -> M) -> Element<'a, M> {
+    pub fn view<'a, M: haiiro_iced::Message + 'a>(
+        self,
+        sure: bool,
+        press: impl Fn(Act) -> M,
+    ) -> Element<'a, M> {
         let cell = |t: text::Line| t.truncate();
         let button: Element<'a, M> = match self.act {
             Some(act) => {
