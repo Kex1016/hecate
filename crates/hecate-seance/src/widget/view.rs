@@ -639,7 +639,11 @@ fn place(r: &mut Renderer, what: &Picture, origin: Point, clip: Rectangle) {
         picture(r, &shown.handle, moved(shown.whole), seen, FilterMethod::Linear);
         return;
     }
-    draw::dashed(r, bounds, 1., 4., hex(palette::MUTED));
+    // How far it reaches is the program's word, and a line is made dash by dash: only what is seen of it, and one
+    // dash and gap more, so that the lines outside stay there.
+    if let Some(near) = bounds.intersection(&clip.expand(8.)) {
+        draw::dashed(r, near, 1., 4., hex(palette::MUTED));
+    }
     let (width, height) = what.size;
     let why = format!(
         "not drawn: {} × {} is over the limit of {} a side",
@@ -652,7 +656,13 @@ fn place(r: &mut Renderer, what: &Picture, origin: Point, clip: Rectangle) {
         width: (bounds.width - 16.).max(0.),
         ..bounds
     };
-    if inside.width >= 60. {
+    // the words are in the middle, which can be so far away that a renderer can't count to it
+    let middle = inside.center();
+    let words_at = Rectangle::new(
+        Point::new(middle.x - 400., middle.y - 100.),
+        Area::new(800., 200.),
+    );
+    if inside.width >= 60. && words_at.intersects(&clip) {
         words(r, &why, inside, 12., palette::SUBTLE, true);
     }
 }
