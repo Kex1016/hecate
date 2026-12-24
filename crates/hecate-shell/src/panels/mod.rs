@@ -34,7 +34,6 @@ pub mod translator;
 pub mod updater;
 pub mod wallpapers;
 pub mod widgets;
-pub mod window_menu;
 pub mod windows;
 pub mod wisp;
 
@@ -85,8 +84,6 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(osk::Osk::default()),
         Box::new(wisp::Wisp::default()),
         Box::new(keys::Keys::default()),
-        Box::new(windows::Windows::default()),
-        Box::new(window_menu::WindowMenu::default()),
         Box::new(crate::services::privacy::Target::default()),
         Box::new(crate::services::schedule::Target::default()),
         Box::new(crate::services::health::Target::default()),

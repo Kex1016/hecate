@@ -7,6 +7,7 @@ pub mod capture;
 pub mod filter;
 pub mod fonts;
 pub mod label;
+pub mod look;
 pub mod pen;
 pub mod pixelate;
 pub mod plate;
@@ -481,6 +482,7 @@ impl Hecate {
         if !desktop_only {
             // The Alt+Tab switcher, over the shell's overlays.
             self.push_alt_tab(renderer, &mut out, output, now);
+            self.push_window_menu(renderer, &mut out, output);
             self.push_snap_picker(renderer, &mut out, output);
             push_layer(&mut out, &mut markers, renderer, Layer::Overlay);
         }

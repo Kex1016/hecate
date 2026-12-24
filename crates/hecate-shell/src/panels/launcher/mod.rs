@@ -46,6 +46,8 @@ pub enum Message {
     Key(Key, Modifiers, bool),
     Hover(usize),
     Activate(usize, bool),
+    /// The keycap on an app's row: list its actions under it, or put them away.
+    Unfold(usize),
     Close,
     /// The close frames have played.
     Closed,
@@ -160,6 +162,7 @@ impl Launcher {
             matching::parse(&query).mode == Mode::Clipboard && self.mode() != Mode::Clipboard;
         self.query = query;
         self.selected = 0;
+        self.inputs.unfolded = None;
         self.generation += 1;
         let generation = self.generation;
         let mut tasks = vec![
@@ -219,6 +222,31 @@ impl Launcher {
         self.ensure_visible()
     }
 
+    /// `→` and `←` in the list: into an app's own actions, and back to the app.
+    fn unfold(&mut self, open: bool) -> Task<Message> {
+        let groups = self.groups();
+        let flat = sources::flatten(&groups);
+        let Some((_, row)) = flat.get(self.selected) else {
+            return Task::none();
+        };
+        match (&row.act, open) {
+            (Act::App(i), true) if row.actions > 0 => {
+                // the actions of an app further up go away
+                let above = flat[..self.selected].iter().filter(|(_, r)| r.nested).count();
+                self.inputs.unfolded = self.inputs.apps.get(*i).map(|a| a.id.clone());
+                self.selected = self.selected - above + 1;
+            }
+            (Act::App(_), false) if row.unfolded => self.inputs.unfolded = None,
+            (Act::Action(..), false) if row.nested => {
+                let app = flat[..self.selected].iter().rposition(|(_, r)| !r.nested);
+                self.selected = app.unwrap_or(0);
+                self.inputs.unfolded = None;
+            }
+            _ => return Task::none(),
+        }
+        self.ensure_visible()
+    }
+
     fn next_group(&mut self, dir: i64) -> Task<Message> {
         let groups = self.groups();
         let flat = sources::flatten(&groups);
@@ -274,12 +302,12 @@ impl Launcher {
         match &row.act {
             Act::App(i) => {
                 if let Some(app) = self.inputs.apps.get(*i) {
-                    let argv = app.argv();
-                    if app.terminal {
-                        apps::in_terminal(terminal, &argv.join(" "));
-                    } else {
-                        apps::spawn_named(&argv, &app.id);
-                    }
+                    app.start(None, terminal);
+                }
+            }
+            Act::Action(i, k) => {
+                if let Some(app) = self.inputs.apps.get(*i) {
+                    app.start(Some(*k), terminal);
                 }
             }
             Act::Run(t) if t.starts_with("sudo ") => apps::in_terminal(terminal, t),
@@ -337,9 +365,12 @@ impl Launcher {
         let flat = sources::flatten(&groups);
         let current = flat.get(self.selected).map(|(_, r)| (*r).clone());
         match key.as_ref() {
-            // the field takes these for its caret; in the grid they move the choice too
+            // the field takes these for its caret, and leaves the list those it has no use for
+            // (`share_arrows`); in the grid they move the choice too
             Key::Named(Named::ArrowLeft) if grid => self.step(-1),
             Key::Named(Named::ArrowRight) if grid => self.step(1),
+            Key::Named(Named::ArrowRight) if mods.is_empty() && !captured => self.unfold(true),
+            Key::Named(Named::ArrowLeft) if mods.is_empty() && !captured => self.unfold(false),
             Key::Named(Named::Backspace) => {
                 // backspace on an empty field leaves the mode
                 if !edited && self.text().is_empty() && self.mode() != Mode::Search {
@@ -669,6 +700,12 @@ impl Panel for Launcher {
                 Task::none()
             }
             Message::Activate(i, alt) => self.activate(i, alt, ctx),
+            Message::Unfold(i) => {
+                self.selected = i;
+                let groups = self.groups();
+                let open = sources::flatten(&groups).get(i).is_some_and(|(_, r)| r.unfolded);
+                self.unfold(!open)
+            }
             Message::Pad(input) => {
                 if !self.open {
                     return Task::none();

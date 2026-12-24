@@ -73,6 +73,8 @@ pub struct TextInput<'a, M> {
     read_only: bool,
     bad: bool,
     forced_focus: bool,
+    /// The arrows are not all its own ([`Self::share_arrows`]).
+    shared: Option<bool>,
     look: Look,
     role: Role,
     width: Length,
@@ -98,6 +100,7 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
             read_only: false,
             bad: false,
             forced_focus: false,
+            shared: None,
             look: Look::Bare,
             role: Role::Body,
             width: Length::Fill,
@@ -222,6 +225,13 @@ impl<'a, M: Clone + 'a> TextInput<'a, M> {
     /// Something is wrong with the value: it turns love (and a box's border).
     pub fn bad(mut self, bad: bool) -> Self {
         self.bad = bad;
+        self
+    }
+
+    /// Leaves arrows to what the field searches: `→` once there is nothing right of the caret, and
+    /// with `back` `←` as well.
+    pub fn share_arrows(mut self, back: bool) -> Self {
+        self.shared = Some(back);
         self
     }
 
@@ -560,8 +570,17 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> {
                 let word = modifiers.control() || modifiers.alt();
                 let cols = self.cols(text);
                 let e = &mut state.edit;
+                let at_end = e.cursor == value.len() && !e.has_selection();
                 let mut handled = true;
                 match key.as_ref() {
+                    Key::Named(Named::ArrowRight)
+                        if self.shared.is_some() && at_end && modifiers.is_empty() =>
+                    {
+                        handled = false;
+                    }
+                    Key::Named(Named::ArrowLeft) if self.shared == Some(true) && modifiers.is_empty() => {
+                        handled = false;
+                    }
                     Key::Named(Named::ArrowLeft) => {
                         let to = if e.has_selection() && !select {
                             e.selection().start
@@ -1102,6 +1121,32 @@ mod tests {
 
     fn cursor(ui: &Ui<'_, Msg>) -> usize {
         ui.tree.state.downcast_ref::<State>().edit.cursor
+    }
+
+    /// `→` in the middle of a word is the caret's, and at its end the list's below.
+    #[test]
+    fn arrows_are_shared_with_a_list() {
+        let field = |back| TextInput::new("fire").on_input(Msg::Input).share_arrows(back);
+        let mut ui = focused(field(false));
+        let takes = |ui: &mut Ui<'_, Msg>, key| {
+            ui.send(&[named(key)]);
+            ui.captured
+        };
+        assert!(!takes(&mut ui, Named::ArrowRight), "the caret is at the end");
+        assert!(takes(&mut ui, Named::ArrowLeft));
+        assert_eq!(cursor(&ui), 3);
+        assert!(takes(&mut ui, Named::ArrowRight));
+        assert_eq!(cursor(&ui), 4);
+        assert!(!takes(&mut ui, Named::ArrowRight));
+        ui.view(field(true).id("field"));
+        assert!(
+            !takes(&mut ui, Named::ArrowLeft),
+            "back out of what the list opened"
+        );
+        assert_eq!(cursor(&ui), 4);
+        // on its own a field keeps them
+        let mut ui = focused(TextInput::new("fire").on_input(Msg::Input));
+        assert!(takes(&mut ui, Named::ArrowRight));
     }
 
     fn ime(event: input_method::Event) -> Event {

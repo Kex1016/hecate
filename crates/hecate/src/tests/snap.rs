@@ -11,8 +11,9 @@ use super::fixture::Fixture;
 use crate::config::action::{Action, Edge};
 use crate::config::keys::BTN_LEFT;
 use crate::input::touch::TouchSlot;
-use crate::wm::WindowExt;
+use crate::render::look::{Look, SET};
 use crate::wm::window::{Maximized, ResizeEdge};
+use crate::wm::{WindowExt, Wm};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 
@@ -1017,4 +1018,82 @@ fn a_window_stays_when_its_new_workspace_is_gone() {
     f.hecate().hecate.wm.move_window_to_workspace(&w, u64::MAX);
     assert!(f.windows().contains(&w));
     assert_eq!(w.data().workspace, before);
+}
+
+/// Larger text makes the picker larger, by its key and in a drag. It stays on every screen, and
+/// the pointer finds the zones where they are drawn.
+#[test]
+fn the_picker_follows_the_text_size() {
+    for (name, size) in [
+        ("wide", (1920, 1080)),
+        ("small", (1366, 768)),
+        ("tall", (1080, 1920)),
+        ("tiny", (800, 600)),
+        ("ultrawide", (3440, 1440)),
+    ] {
+        let mut f = Fixture::with_toml(NO_FRAME);
+        let output = f.add_output("headless-1", size);
+        let id = f.add_client();
+        let (_, w) = window(&mut f, id, "app");
+        let area = Wm::usable_area(&output, &f.hecate().hecate.config);
+        for drag in [false, true] {
+            let mut line = |scale: f64| {
+                SET.set(Look { scale, strong: false });
+                if drag {
+                    hold(&mut f, &w);
+                    go(&mut f, size.0 as f64 / 2., 0.);
+                } else {
+                    f.hecate().do_action(Action::SnapPicker, Some(w.clone()));
+                    f.dispatch();
+                }
+                SET.set(Look::default());
+                let g = f.hecate().hecate.snap_layouts.picker_geometry();
+                assert!(area.contains_rect(g.panel), "{name}: {:?} in {area:?}", g.panel);
+                assert!(g.tiles.iter().all(|t| g.panel.contains_rect(*t)), "{name}");
+                for (layout, zone) in [(0, 1), (4, 2)] {
+                    let at = f.hecate().hecate.snap_layouts.tile_zone(layout, zone);
+                    go_to(&mut f, at);
+                    assert_eq!(picked(&mut f).unwrap().1, zone + 1, "{name}");
+                }
+                tap(&mut f, ESC);
+                if drag {
+                    button(&mut f, ButtonState::Released);
+                }
+                assert!(!picking(&mut f));
+                g.footer.size.h
+            };
+            let (usual, larger) = (line(1.), line(2.));
+            assert_eq!(larger, 2 * usual, "{name}, drag: {drag}");
+        }
+    }
+}
+
+/// Every pixel of the text becomes four at twice the size.
+#[test]
+fn the_pickers_text_is_drawn_larger() {
+    let marks = |scale: f64| {
+        let mut f = Fixture::with_toml(&format!("{NO_FRAME}[border.tint]\nlove = \"#ff00ee\"\n"));
+        f.add_output("headless-1", (1920, 1080));
+        if !f.enable_rendering() {
+            return None;
+        }
+        let id = f.add_client();
+        let (_, w) = window(&mut f, id, "app");
+        SET.set(Look { scale, strong: false });
+        f.hecate().do_action(Action::SnapPicker, Some(w));
+        SET.set(Look::default());
+        f.dispatch();
+        let shot = f.render("headless-1");
+        // The prompt's "@".
+        let love = |x| {
+            let here = |y: &i32| shot.pixel(x, *y)[..3] == [0xff, 0, 0xee];
+            (0..1080).filter(here).count()
+        };
+        Some((0..1920).map(love).sum::<usize>())
+    };
+    let (Some(usual), Some(larger)) = (marks(1.), marks(2.)) else {
+        return;
+    };
+    assert!(usual > 0);
+    assert_eq!(larger, 4 * usual);
 }

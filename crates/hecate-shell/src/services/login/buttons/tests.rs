@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
@@ -206,4 +206,55 @@ async fn takes_and_gives_back_the_inhibitor() {
     logind.wait(&["handle-power-key:block"]).await;
     serving.abort();
     logind.wait(&[]).await;
+}
+
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_bound() -> BoxFuture<'static, bool> {
+    async {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+    .boxed()
+}
+
+/// An aborted watch ends a moment later, when the next one can already run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_that_ends_late_leaves_the_next_one_alone() {
+    const FAKE: &str = "org.freedesktop.login1.RestartTest";
+    const HELD: &str = "handle-power-key:block";
+    let Some(bus) = testing::bus() else { return };
+    let logind = Logind::default();
+    let server = testing::client(bus).await;
+    server.object_server().at(PATH, logind.clone()).await.unwrap();
+    server.request_name(FAKE).await.unwrap();
+
+    let mut config = Config::default();
+    config.power.button = "nothing".into();
+    let (_tx, rx) = watch::channel(Arc::new(config));
+    let shared: &Shared = Box::leak(Box::new(Shared::new()));
+    let start = || hub::runtime().spawn(serve(rx.clone(), FAKE, counting_bound, shared));
+    let old = start();
+    logind.wait(&[HELD]).await;
+    let new = start();
+    logind.wait(&[HELD, HELD]).await;
+
+    old.abort();
+    logind.wait(&[HELD]).await;
+    assert!(old.await.unwrap_err().is_cancelled());
+    assert!(shared.held.borrow().button, "the new one holds it");
+    let asked = ASKED.load(Ordering::SeqCst);
+    shared.event(&Event::ConfigReloaded { failed: false });
+    for _ in 0..100 {
+        if ASKED.load(Ordering::SeqCst) > asked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ASKED.load(Ordering::SeqCst) > asked, "the new one hears events");
+
+    new.abort();
+    assert!(new.await.unwrap_err().is_cancelled());
+    assert!(!shared.held.borrow().button, "nobody holds it");
+    assert!(shared.news.borrow().is_none(), "nobody listens");
 }

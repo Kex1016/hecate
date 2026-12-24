@@ -35,6 +35,8 @@ pub struct Ui<'a, M> {
     clipboard: Holds,
     /// Where the input method was last asked to put its window.
     pub ime: Option<Rectangle>,
+    /// Whether a widget kept the last event to itself.
+    pub captured: bool,
 }
 
 impl<'a, M: 'a> Ui<'a, M> {
@@ -53,6 +55,7 @@ impl<'a, M: 'a> Ui<'a, M> {
             renderer,
             clipboard: Holds(None),
             ime: None,
+            captured: false,
         }
     }
 
@@ -114,6 +117,7 @@ impl<'a, M: 'a> Ui<'a, M> {
             if let input_method::InputMethod::Enabled { cursor, .. } = shell.input_method() {
                 self.ime = Some(*cursor);
             }
+            self.captured = shell.is_event_captured();
         }
         messages
     }

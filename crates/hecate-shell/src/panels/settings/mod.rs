@@ -62,6 +62,7 @@ use crate::core::surfaces::{
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::pad as pp;
+use crate::panels::windows;
 use items::{Control, Field, Op, Setting};
 use model::{Act, Body, Page};
 use network::{LeyMsg, LeyPage, Outcome};
@@ -119,6 +120,8 @@ pub struct Form {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// The icons of the pinned apps.
+    Pins(windows::Message),
     Key(Key, keyboard::Modifiers, bool),
     /// A key went down: a [`Message::Key`], unless it is a held D.
     KeyDown(Key, keyboard::Modifiers, bool, keyboard::key::Physical, bool),
@@ -223,6 +226,8 @@ pub struct Settings {
     pub orrery: orrery::Orrery,
     /// The pages that live in their own modules.
     pub slots: Slots,
+    /// The icons of the pinned apps, while the bar's page is up.
+    pub pins: windows::List,
     /// Work a slot asked for where there was no task to add it to.
     pending: Vec<Task<Message>>,
 }
@@ -275,6 +280,7 @@ impl Settings {
             options: source::Options::default(),
             orrery: orrery::Orrery::default(),
             slots: Slots::default(),
+            pins: windows::List::default(),
             pending: Vec::new(),
         }
     }
@@ -673,6 +679,9 @@ impl Settings {
         {
             self.slot_hidden(was, ctx);
         }
+        let pins = self.open && !self.home && self.page == "bar";
+        let task = self.pins.sync(ctx, pins).map(Message::Pins);
+        self.pending.push(task);
     }
 
     fn ley(&mut self, msg: LeyMsg, ctx: &Ctx) -> Task<Message> {
@@ -1209,6 +1218,10 @@ impl Settings {
             return Task::none();
         }
         let tail = self.focus_row(id, ctx);
+        if matches!(s.ctl, Control::Apps(_)) {
+            self.sub = button;
+            return tail;
+        }
         match s.op.clone() {
             Op::Slot(key) => Task::batch([tail, self.use_slot_row(&key, Use::Press(button), ctx)]),
             Op::Act(act) => {
@@ -1653,6 +1666,7 @@ impl Settings {
                         | Control::Spin { .. }
                         | Control::Pair { .. }
                         | Control::Buttons { .. }
+                        | Control::Apps(_)
                 ) =>
             {
                 self.back_to_rail(ctx)
@@ -1713,6 +1727,35 @@ impl Settings {
             (Control::Buttons { .. }, _) if space_or_enter => {
                 let b = self.sub;
                 self.press(&id, b, ctx)
+            }
+            (Control::Apps(ids), Key::Named(Named::Delete)) if s.enabled => {
+                let mut ids = ids.clone();
+                if self.sub < ids.len() {
+                    ids.remove(self.sub);
+                }
+                self.sub = self.sub.min(ids.len().saturating_sub(1));
+                self.write(&s, json!(ids), ctx)
+            }
+            (Control::Apps(ids), Key::Named(arrow @ (Named::ArrowLeft | Named::ArrowRight))) => {
+                let at = self.sub.min(ids.len().saturating_sub(1));
+                let to = if arrow == Named::ArrowLeft {
+                    at.checked_sub(1)
+                } else {
+                    Some(at + 1).filter(|to| *to < ids.len())
+                };
+                match to {
+                    Some(to) => {
+                        self.sub = to;
+                        if mods.shift() && s.enabled {
+                            let mut ids = ids.clone();
+                            ids.swap(at, to);
+                            return self.write(&s, json!(ids), ctx);
+                        }
+                        Task::none()
+                    }
+                    None if arrow == Named::ArrowLeft && !mods.shift() => self.back_to_rail(ctx),
+                    None => Task::none(),
+                }
             }
             _ => Task::none(),
         }
@@ -1833,7 +1876,8 @@ impl Panel for Settings {
             }
             Event::Config => {
                 self.sync(ctx);
-                Task::none()
+                self.slot_follow(ctx);
+                self.with_pending(Task::none())
             }
             Event::Outputs => {
                 self.sync(ctx);
@@ -1985,6 +2029,7 @@ impl Settings {
             self.pad_locked();
         }
         match message {
+            Message::Pins(m) => self.pins.update(m, ctx).map(Message::Pins),
             // The forget button, focused, with Enter held: one press, not two.
             Message::Ley(LeyMsg::Act('D')) if self.held.presses_buttons() => Task::none(),
             Message::Ley(msg) => self.ley(msg, ctx),
