@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::mode::{Activity, Mode, Switch};
 use super::nodes::{self, Roots};
 use super::owner::{Focus, Owner, Rules, default_ignore};
-use super::pads::{self, Battery, Connection, Kind, PadId, RawPad};
+use super::pads::{self, Battery, Button, Connection, Kind, PadId, RawPad};
 use super::{Paths, activity, check, testpad};
 
 /// A fake machine.
@@ -1283,6 +1284,69 @@ fn service_runs_without_pads() {
     assert_eq!(super::mode(), Mode::Desktop);
     assert_eq!(h.state().owner, Owner::Free);
     assert!(h.state().enabled);
+}
+
+/// Steam's pad is not listened to once a real one is there, so a button's release would never come.
+#[tokio::test]
+async fn a_real_pad_lets_go_of_what_steams_held() {
+    use super::Run;
+    use crate::config::Config;
+    use crate::services::hub::{Io, Publisher};
+    use haiiro_iced::pad as kit;
+    use tokio::sync::{mpsc, watch};
+
+    let config = Arc::new(Config::default());
+    let (state, _state) = watch::channel(Arc::new(super::State::default()));
+    let (_commands, commands) = mpsc::unbounded_channel();
+    let (_config, config_rx) = watch::channel(config.clone());
+    let io = Io {
+        state: Publisher::new(state),
+        commands,
+        config: config_rx,
+    };
+    let mut r = Run::new(io, config, Machine::new().paths());
+    let mut heard = super::bus().subscribe();
+    let steam = raw(7001, "Steam", 0x28de, 0x11ff);
+    let press = |r: &mut Run, id: usize, name: Button, pressed: bool| {
+        r.input(pads::RawEvent {
+            pad: PadId(id),
+            input: pads::RawInput::Button {
+                code: None,
+                name: Some(name),
+                pressed,
+            },
+            at: Instant::now(),
+        })
+    };
+    // the bus is the whole test program's
+    let mut got = || {
+        let mut v = Vec::new();
+        while let Ok(ev) = heard.try_recv() {
+            if ev.pad.0 / 1000 == 7 {
+                v.push((ev.pad.0, crate::panels::pad::kit_input(ev.input)));
+            }
+        }
+        v
+    };
+    let (down, up) = (
+        kit::Input::Pressed(kit::Button::A),
+        kit::Input::Released(kit::Button::A),
+    );
+    r.pads_changed(vec![steam.clone()]);
+    press(&mut r, 7001, Button::A, true);
+    assert_eq!(got(), [(7001, down)]);
+    r.pads_changed(vec![steam.clone(), raw(7002, "Pad", 0x7777, 1)]);
+    assert_eq!(got(), [(7001, up)]);
+    assert!(super::held().iter().all(|(pad, _)| *pad != PadId(7001)));
+    // only the real one is heard now, and Steam's again when that is gone
+    press(&mut r, 7001, Button::A, false);
+    press(&mut r, 7001, Button::A, true);
+    press(&mut r, 7002, Button::A, true);
+    assert_eq!(got(), [(7002, down)]);
+    r.pads_changed(vec![steam]);
+    assert_eq!(got(), [(7002, up)]);
+    press(&mut r, 7001, Button::A, true);
+    assert_eq!(got(), [(7001, down)]);
 }
 
 #[test]

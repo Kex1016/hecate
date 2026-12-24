@@ -394,6 +394,35 @@ struct Run {
 }
 
 impl Run {
+    fn new(io: Io<Gamepad>, config: Arc<Config>, paths: Paths) -> Self {
+        let mut r = Run {
+            rules: rules(&config),
+            config,
+            io,
+            paths,
+            switch: mode::Switch::default(),
+            comp: compositor::State::default(),
+            raw: Vec::new(),
+            pads: Vec::new(),
+            holders_wanted: 0,
+            route: route::Router::default(),
+            last_kind: None,
+            maps: BTreeMap::new(),
+            filter: filter::Filter::default(),
+            given_back: evdev::given_back(),
+            lock_pad: LockPad::default(),
+        };
+        r.filter.configure(&r.config.gamepad, Instant::now());
+        r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
+        r
+    }
+
+    /// Whether `pad` is listened to. Steam's virtual pad mirrors a real one: its input would
+    /// come twice.
+    fn heard(&self, pad: &Pad) -> bool {
+        !pad.steam_virtual || self.pads.iter().all(|p| p.steam_virtual)
+    }
+
     /// What decides who gets the pad ([`route`]).
     fn gate(&self) -> route::Gate {
         let kind = self
@@ -474,10 +503,11 @@ impl Run {
         self.pads = pads::assemble(&self.raw, &nodes, &before);
         self.pads.sort_by_key(|p| p.player);
         if let Ok(mut held) = HELD.lock() {
-            held.retain(|(pad, _)| self.pads.iter().any(|p| p.id == *pad));
+            held.retain(|(pad, _)| self.pads.iter().any(|p| p.id == *pad && self.heard(p)));
         }
+        // a pad that is gone, or not listened to from now on, holds nothing down
         for p in &before {
-            if self.pads.iter().all(|n| n.id != p.id) {
+            if !self.pads.iter().any(|n| n.id == p.id && self.heard(n)) {
                 let gone = self.filter.forget(p.id, Instant::now());
                 self.deliver(gone);
             }
@@ -555,9 +585,7 @@ impl Run {
 
     fn input(&mut self, raw: pads::RawEvent) {
         let pads::RawEvent { pad, input, at } = raw;
-        // Steam's virtual pad mirrors a real one: its input would come twice.
-        let real = self.pads.iter().any(|p| !p.steam_virtual);
-        if real && self.pads.iter().any(|p| p.id == pad && p.steam_virtual) {
+        if self.pads.iter().any(|p| p.id == pad && !self.heard(p)) {
             return;
         }
         let button = match input {
@@ -737,25 +765,7 @@ async fn run(mut io: Io<Gamepad>) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut config_rx = io.config.clone();
     let mut commands = std::mem::replace(&mut io.commands, mpsc::unbounded_channel().1);
-    let mut r = Run {
-        rules: rules(&config),
-        config,
-        io,
-        paths: Paths::default(),
-        switch: mode::Switch::default(),
-        comp: compositor::State::default(),
-        raw: Vec::new(),
-        pads: Vec::new(),
-        holders_wanted: 0,
-        route: route::Router::default(),
-        last_kind: None,
-        maps: BTreeMap::new(),
-        filter: filter::Filter::default(),
-        given_back: evdev::given_back(),
-        lock_pad: LockPad::default(),
-    };
-    r.filter.configure(&r.config.gamepad, Instant::now());
-    r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
+    let mut r = Run::new(io, config, Paths::default());
     // Apps ask for the pad on the shell's socket ([`route`]).
     let (join_tx, mut join_rx) = mpsc::unbounded_channel();
     // unit tests never take the running shell's socket
@@ -798,7 +808,11 @@ async fn run(mut io: Io<Gamepad>) {
                 r.route.join(j, &gate);
                 r.publish(None, None, None);
             }
-            _ = route_tick.tick(), if r.route.ticking() => r.route.tick(Instant::now()),
+            _ = route_tick.tick(), if r.route.ticking() => {
+                // the gate too: a panel that starts to listen tells nobody
+                let gate = r.gate();
+                r.route.tick(&gate, Instant::now());
+            }
             _ = tick.tick(), if !r.pads.is_empty() => {
                 r.recheck();
             }
