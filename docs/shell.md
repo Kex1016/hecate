@@ -288,7 +288,8 @@ the `image` crate), `wallpapers` (the wallpaper folder, its sort modes and custo
 `greeter_sync` (`hecate-greetd sync`), `updates` (the updates the bar counts: `update-cakeos
 check` on CakeOS, `checkupdates` on Arch), `recorder` (runs Memento, see below), `privacy` (who
 uses the microphone and the camera, see below),
-`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`).
+`sounds` (the shell's own sounds by their names in the freedesktop theme, at `sound.own`),
+`health` (the notices below), `sunset` (the night light's hours).
 `hub.rs` runs them all; `dbus.rs` and `value.rs` are shared helpers; `testing/` is one private
 D-Bus daemon for the test binary.
 
@@ -297,6 +298,25 @@ was sent to, and the names of devices seen. When an output that apps were sent t
 sends them there again (PipeWire leaves them on the output they moved to). The default is
 WirePlumber's to keep. The shell's own streams (meters, the speaker test, sounds) carry the
 property `hecate.shell`, and the service leaves them out of its lists.
+
+### Notices and the night light's hours
+
+`services/health` tells of four things through the notification service, each behind its own key
+in `health` (all on; Settings › general › notices):
+
+| key | sent as | when |
+| --- | --- | --- |
+| `disk` | `storage` | a local disk has less than a tenth free, or less than 5 GiB; looked at every ten minutes, said again only after it had twice that |
+| `drives` | `storage` | udisks2 reads a failing SMART state (needs `services.udisks2`) |
+| `crashes` | `crashes` | systemd-coredump puts a new file of yours in `/var/lib/systemd/coredump`; the notice holds the program's name only |
+| `portal` | `network` | NetworkManager finds a sign-in page (its connectivity check has to be on). A click on the notice opens the check's address in your browser; nothing opens by itself |
+
+`services/sunset` gives the night light its hours. With `sunset.follow` (off by default) and the
+night light automatic, they are sunset and sunrise where `bar.weather.city` is, while
+`bar.weather.enable` is on: the city goes to the weather service once and its place is kept in the
+state directory (`quickshell/user/sunset.json`). Otherwise they are `light.night.from` and `.to`.
+The night light is looked at at those two moments, when the clock is set and on a new time zone,
+not every minute.
 
 ### Notifications
 
