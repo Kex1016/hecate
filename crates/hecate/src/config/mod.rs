@@ -140,7 +140,7 @@ pub struct General {
     pub gaps: i32,
     /// Run when a config reload fails. `{error}` is replaced with the message.
     pub error_command: Option<Vec<String>>,
-    /// Terminal for the default `Mod+Return` bind. Falls back to $TERMINAL, foot, kitty, alacritty.
+    /// Terminal for the default `Mod+Return` bind. Falls back to $TERMINAL, hecate-seance, foot, kitty, alacritty.
     pub terminal: Option<Vec<String>>,
     /// Background colour behind everything.
     pub background_color: Color,

@@ -349,9 +349,10 @@ asked and to no one else.
 
 ## Terminal: Seance
 
-Seance is hecate's own terminal, `hecate-seance`. It is installed beside kitty and does not replace it:
-kitty stays the default terminal, and Mod+Return, "open a terminal here" and xdg-terminal-exec keep
-opening kitty until you change that yourself.
+Seance is hecate's own terminal, `hecate-seance`. It is the
+default terminal: Mod+Return, "open a terminal here", terminal programs in the launcher and, on CakeOS,
+xdg-terminal-exec open it. `$TERMINAL`, hecate's `general.terminal` and the shell's `apps.terminal` name
+another one.
 
 Its settings are in Settings › terminal, which writes `~/.config/hecate-seance/config.toml`. The same
 keys can be set from Nix with `programs.hecate.seance.settings` (written to `defaults.toml`; the
@@ -373,9 +374,8 @@ asks first when its lines would run (`paste_lines = "run"`).
 
 ## Document viewer: Lectern
 
-Lectern, `hecate-lectern`, is the PDF viewer. It opens PDF files and nothing else. It is installed beside
-Okular and is not the default for PDF: Okular is (see [apps.md](apps.md)). CakeOS can make Lectern the
-PDF default with its `cakeos.hecate.portal.defaults.enable` option, which is off.
+Lectern, `hecate-lectern`, is the PDF viewer. It opens PDF files and nothing else. On CakeOS it is
+the default for PDF, and Okular opens the other documents (see [apps.md](apps.md)).
 
 ## Off by default
 
