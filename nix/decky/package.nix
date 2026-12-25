@@ -80,6 +80,7 @@ python3.pkgs.buildPythonPackage (finalAttrs: {
 
   pythonRelaxDeps = [
     "aiohttp-cors"
+    "multidict"
     "packaging"
     "watchdog"
   ];
