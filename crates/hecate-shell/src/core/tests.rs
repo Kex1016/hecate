@@ -10,6 +10,7 @@ use iced::window;
 
 use iced_exwlshell::reexport::{KeyboardInteractivity, Layer};
 
+use super::arm::Arm;
 use super::panel::{Ctx, Erased, Event, Panel};
 use super::surfaces::{On, Surface, SurfaceKey};
 use super::{KeyWindows, LockPhase, Message, hears_keys, key_subscriptions, locking_now, services_may_start};
@@ -524,4 +525,30 @@ fn a_refused_question_is_answered_and_the_next_one_opens_at_once() {
     assert!(refused.try_recv().is_ok(), "the program has its answer");
     assert!(next.try_recv().is_err(), "the next one waits for the person");
     assert_eq!(shell.open.len(), 1, "and is on screen");
+}
+
+/// A dialog stops listening once it is answered, so the answering key's release is never heard.
+/// The core hears the keyboard move, and that ends the hold.
+#[test]
+fn a_keyboard_that_moved_ends_a_hold_whose_release_nobody_heard() {
+    let enter = key::Physical::Code(key::Code::Enter);
+    let mut shell = asking_shell();
+    for moved in [window::Event::Focused, window::Event::Unfocused] {
+        let mut arm = Arm::default();
+        arm.start();
+        arm.backdate();
+        assert!(arm.press(&enter, false), "the first question");
+
+        let event = iced::Event::Window(moved);
+        let status = iced::event::Status::Ignored;
+        if let Some(message) = super::heard(event, status, window::Id::unique()) {
+            let _ = shell.update(message);
+        }
+
+        arm.start();
+        arm.backdate();
+        assert!(arm.may_click(), "nothing is held any more");
+        assert!(arm.press(&enter, false), "the next question");
+        assert!(!arm.press(&enter, false), "which is a hold again");
+    }
 }

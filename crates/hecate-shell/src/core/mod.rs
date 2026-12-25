@@ -53,6 +53,8 @@ pub enum Message {
     LockSurface(Id),
     /// A key went down on one of the shell's own surfaces (for gamepad mode's leave rule).
     KeyActivity,
+    /// The keyboard came to a window of the shell or left one.
+    KeyboardMoved,
 }
 
 /// Options for [`run`].
@@ -378,6 +380,10 @@ impl Shell {
             },
             Message::Opened(id) => self.opened(id),
             Message::LockSurface(id) => self.lock_surface(id, None),
+            Message::KeyboardMoved => {
+                arm::keyboard_moved();
+                Task::none()
+            }
             Message::KeyActivity => {
                 use crate::services::{gamepad, hub::Handle};
                 if Handle::<gamepad::Gamepad>::is_running() {
@@ -989,10 +995,7 @@ impl Shell {
             self.shell_events.listen().map(Message::Wayland),
             iced::window::open_events().map(Message::Opened),
             iced::window::close_events().map(Message::Closed),
-            iced::event::listen_with(|event, _, _| match event {
-                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => Some(Message::KeyActivity),
-                _ => None,
-            }),
+            iced::event::listen_with(heard),
         ];
         for (i, p) in self.panels.iter().enumerate() {
             if self.enabled[i] {
@@ -1167,6 +1170,17 @@ pub fn services_may_start(compositor: &compositor::State) -> bool {
 
 fn hears_keys(lock: LockPhase, owner: Option<usize>, i: usize) -> bool {
     lock == LockPhase::Idle || owner == Some(i)
+}
+
+/// What the core itself takes from any window's events.
+fn heard(event: iced::Event, _: iced::event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => Some(Message::KeyActivity),
+        iced::Event::Window(iced::window::Event::Focused | iced::window::Event::Unfocused) => {
+            Some(Message::KeyboardMoved)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
