@@ -1,7 +1,7 @@
 # NixOS VM test: install hecate with the module, start it headless as a user, check that a
 # Wayland client sees the expected globals, and that config validation works.
 { self, pkgs }:
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-vm";
   nodes.machine =
     { pkgs, ... }:

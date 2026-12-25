@@ -54,7 +54,7 @@ let
             sys.exit(2)
       '';
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-scribe-helper";
   nodes.machine =
     { pkgs, ... }:

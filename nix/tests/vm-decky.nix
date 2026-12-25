@@ -47,7 +47,7 @@ let
     http.server.HTTPServer(("127.0.0.1", 8080), H).serve_forever()
   '';
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-decky";
   nodes.machine =
     { pkgs, ... }:
