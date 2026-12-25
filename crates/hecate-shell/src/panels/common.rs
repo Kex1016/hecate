@@ -16,7 +16,7 @@ use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{Id, Row, Space, column, container, mouse_area, row, sensor};
+use iced::widget::{Id, Row, Space, column, container, mouse_area, sensor};
 use iced::{Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Task, Vector, mouse};
 use serde_json::Value;
 
@@ -275,24 +275,18 @@ impl<M> Widget<M, iced::Theme, Renderer> for Sides<'_, M> {
 const WORDS: f32 = 200.;
 const WORD: f32 = 80.;
 
-/// A row's words and its control, `gap` apart and centred on each other. With larger text a
-/// control that would squeeze the words (see [`WORDS`]) goes under them, at the right.
+/// A row's words and its control, `gap` apart and centred on each other. A control that would
+/// squeeze the words (see [`WORDS`]) goes under them, at the right: larger text, or a wide choice
+/// in a narrow column.
 pub fn label_row<'a, M: 'a>(
     words: impl Into<Element<'a, M>>,
     control: impl Into<Element<'a, M>>,
     gap: f32,
 ) -> Element<'a, M> {
-    if haiiro_iced::access::scale() > 1. {
-        Element::new(Beside {
-            parts: [words.into(), control.into()],
-            gap,
-        })
-    } else {
-        row![words.into(), control.into()]
-            .spacing(gap)
-            .align_y(Alignment::Center)
-            .into()
-    }
+    Element::new(Beside {
+        parts: [words.into(), control.into()],
+        gap,
+    })
 }
 
 struct Beside<'a, M> {
