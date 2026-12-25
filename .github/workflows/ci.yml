@@ -149,9 +149,11 @@ jobs:
       - name: Run ${{ matrix.test }}
         # bash -eo pipefail, so tee keeps the test's failure
         shell: bash
+        # The driver keeps each VM's disks and Nix store image under XDG_RUNTIME_DIR, which here
+        # is a small tmpfs that a large closure overflows. Without it, they go to TMPDIR on disk.
         run: |
           mkdir -p out
-          ./driver/bin/nixos-test-driver --output_directory "$PWD/out" 2>&1 | tee out/log.txt
+          env -u XDG_RUNTIME_DIR ./driver/bin/nixos-test-driver --output_directory "$PWD/out" 2>&1 | tee out/log.txt
       - name: Keep the failed run's screenshots and log
         if: failure()
         uses: actions/upload-artifact@v4
