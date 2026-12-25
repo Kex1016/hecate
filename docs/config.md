@@ -27,9 +27,12 @@ in the config.
   before the shell has ever written it. A bind is replaced whole, and by its
   keys: `"mod+q"` and `"Mod+Q"` in two files are the same bind. `Super+Q` and
   `Mod+Q` are not, so write `Mod`.
-- An included file with an error in it is left out when hecate starts, with
-  the error in the journal, and the rest of the config still loads: one bad
-  bind doesn't cost you the others.
+- An included file with an error in it is left out when hecate starts, and
+  the rest of the config still loads: one bad bind doesn't cost you the
+  others. hecate runs `error_command` then too, the shell shows a notification
+  as it starts, and `hecate msg config-error` prints the error. At that point
+  no notification service may be up yet, so an `error_command` that calls
+  `notify-send` can be lost.
 - `hecate validate <file>` validates without starting. The Nix modules run
   it at build time.
 - `hecate schema` prints a JSON Schema (via `schemars`). Point taplo / Even
