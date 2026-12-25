@@ -364,7 +364,10 @@ impl Wl {
                     // The compositor is gone, and winit gives up as well: it frees the
                     // connection first and the app, with `Wl` in it, after that. So this
                     // hold stays for good, and dropping `Wl` leaves the connection alone.
-                    Err(_) => std::mem::forget(queue),
+                    Err(_) => {
+                        state.line.cut();
+                        std::mem::forget(queue);
+                    }
                 }
                 drop(state);
                 drop(end);

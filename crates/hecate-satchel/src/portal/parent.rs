@@ -10,22 +10,6 @@ use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols::xdg::foreign::zv2::client::{zxdg_imported_v2, zxdg_importer_v2};
 
-/// Keeps the import alive; drop it before the window closes.
-pub struct Parent {
-    _conn: Connection,
-    _queue: EventQueue<State>,
-    imported: zxdg_imported_v2::ZxdgImportedV2,
-    importer: zxdg_importer_v2::ZxdgImporterV2,
-}
-
-impl Drop for Parent {
-    fn drop(&mut self) {
-        self.imported.destroy();
-        self.importer.destroy();
-        let _ = self._conn.flush();
-    }
-}
-
 #[derive(Default)]
 pub struct State {
     importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
@@ -76,12 +60,11 @@ impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, ()> for State {
     }
 }
 
-/// Make the window `h` a child of the toplevel exported as `handle`.
+/// Make the window `h` a child of the toplevel exported as `handle`, for as long as it is open.
 ///
 /// # Safety
-/// `h` must be the live window's handles, taken on iced's thread, and the result dropped
-/// before that window closes.
-pub unsafe fn set(h: RawHandles, handle: &str) -> Result<Parent, String> {
+/// `h` must be the live window's handles, and this must run on iced's thread.
+pub unsafe fn set(h: RawHandles, handle: &str) -> Result<(), String> {
     let fw = unsafe { ForeignWindow::new(h) }.map_err(|e| e.to_string())?;
     let conn = fw.conn;
     let mut queue: EventQueue<State> = conn.new_event_queue();
@@ -102,10 +85,10 @@ pub unsafe fn set(h: RawHandles, handle: &str) -> Result<Parent, String> {
         let _ = conn.flush();
         return Err(format!("the app's window {handle:?} isn't exported (or is gone)"));
     }
-    Ok(Parent {
-        _conn: conn,
-        _queue: queue,
-        imported,
-        importer,
-    })
+    // The import lasts as long as the window, and the compositor drops it with the connection.
+    // Letting go of it here at the end would go wrong when the compositor went first, because
+    // winit has freed the connection by then. So it is never let go of: there is one per
+    // process, and the process ends with the window.
+    std::mem::forget((conn, queue, imported));
+    Ok(())
 }
