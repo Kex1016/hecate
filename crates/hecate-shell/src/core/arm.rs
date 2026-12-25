@@ -17,14 +17,15 @@
 //! the event says ([`Held`]).
 //!
 //! A dialog stops listening once it is answered, so the key that answered it is let go unheard.
-//! The toolkit stops repeating a key when the keyboard moves, so the core says when it does
-//! ([`keyboard_moved`]) and every hold ends there.
+//! The toolkit stops repeating a key when the keyboard moves, so every hold ends there: the
+//! dialog's widgets count the moves as the events come in ([`haiiro_iced::held::moves`]), before
+//! any later key is handled.
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub use haiiro_iced::held::Held;
+use haiiro_iced::held::moves;
 use haiiro_iced::iced::keyboard::key::Physical;
 
 /// How long a new dialog ignores answers.
@@ -38,23 +39,12 @@ pub fn set_slow_keys(ms: u32) {
     SLOW_KEYS.store(ms, Ordering::Relaxed);
 }
 
-thread_local! {
-    /// How often the keyboard has come to or left a window of the shell. All panels run on one
-    /// thread.
-    static MOVED: Cell<u64> = const { Cell::new(0) };
-}
-
-/// The keyboard came to a window of the shell or left one.
-pub fn keyboard_moved() {
-    MOVED.set(MOVED.get() + 1);
-}
-
 #[derive(Debug, Default)]
 pub struct Arm {
     since: Option<Instant>,
     held: Held,
-    /// [`MOVED`] at the last key: the keys in `held` went down before the keyboard moved if it
-    /// has grown since.
+    /// [`moves`] at the last key: the keys in `held` went down before the keyboard moved if it
+    /// has changed since.
     moved: u64,
 }
 
@@ -85,13 +75,13 @@ impl Arm {
     /// May a button's press answer? A focused button also takes Enter and Space, so not while
     /// one of them is held.
     pub fn may_click(&self) -> bool {
-        self.ready() && (self.moved != MOVED.get() || !self.held.presses_buttons())
+        self.ready() && (self.moved != moves() || !self.held.presses_buttons())
     }
 
     /// A key went down: may it answer? Every press goes through here, also those that don't
     /// answer, or a key held from before isn't known.
     pub fn press(&mut self, key: &Physical, repeat: bool) -> bool {
-        let moved = MOVED.get();
+        let moved = moves();
         if std::mem::replace(&mut self.moved, moved) != moved {
             self.held.clear();
         }

@@ -5,7 +5,7 @@
 //! The kit's own widgets share one [`Held`]. A panel that listens for keys itself, or a dialog that
 //! must not be answered by a held key, keeps one of its own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -86,6 +86,17 @@ thread_local! {
     static DOWN: RefCell<Held> = RefCell::default();
 }
 
+thread_local! {
+    static MOVES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Grows each time widgets see the keyboard come to a window or leave it. A dialog that keeps a
+/// [`Held`] of its own and stops listening for a while ends its holds when this has changed. It is
+/// counted as the events come in, so before any key that followed them is handled.
+pub fn moves() -> u64 {
+    MOVES.get()
+}
+
 /// Whether a widget's key was pressed anew, and isn't the repeat of a held one. A panel whose own
 /// key opens a field asks too, or a held key goes on to type in that field. It must pass on the
 /// release with [`released`]: its messages come after the widgets have seen a whole batch of events,
@@ -107,6 +118,7 @@ pub(crate) fn watch(event: &Event) {
         // there too.
         Event::Window(window::Event::Focused | window::Event::Unfocused) => {
             DOWN.with_borrow_mut(|d| d.clear());
+            MOVES.set(MOVES.get().wrapping_add(1));
         }
         Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
             DOWN.with_borrow_mut(|d| d.release(physical_key));
