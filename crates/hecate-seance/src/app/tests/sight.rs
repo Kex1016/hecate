@@ -351,3 +351,30 @@ fn the_view_says_when_the_question_about_closing_was_drawn() {
     live.enter();
     live.until("the window is closed", |l| l.rig.app.windows.is_empty());
 }
+
+#[test]
+fn the_question_about_closing_sees_a_program_that_took_over_without_a_word() {
+    let mut live = Live::new("exec bash -c 'set -m; cat; sleep 60'");
+    let named = |live: &Live| {
+        let front = live.rig.win(live.id).tabs[0].said.front.as_ref();
+        front.map(|f| f.name.clone())
+    };
+    let cat = |live: &Live| {
+        let term = live.rig.win(live.id).tabs[0].term();
+        term.and_then(|t| t.front()).is_some_and(|f| f.name == "cat")
+    };
+    live.until("cat", cat);
+    // whatever was said as the terminal came up has been looked at
+    live.for_ms(600);
+    let task = live.rig.app.close_asked(live.id);
+    live.run(task);
+    assert_eq!(named(&live).as_deref(), Some("cat"));
+    live.rig.win(live.id).tabs[0].term().unwrap().send("\x04");
+    live.until("the question names sleep", |live| {
+        named(live).as_deref() == Some("sleep")
+    });
+    // nothing more changes, so the looks that go on don't begin its wait again
+    live.for_ms(900);
+    live.enter();
+    assert!(live.rig.app.windows.is_empty());
+}
