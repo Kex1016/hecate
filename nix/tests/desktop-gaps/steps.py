@@ -799,10 +799,12 @@ def seance():
     terminal()
     said = wait("the notice", lambda: notices("seance"), 60)[0]
     assert "finished" in said["summary"], said
-    popup = wait("its popup", lambda: layer("notificationPopup"), 20)
+    wait("its popup", lambda: layer("notificationPopup"), 20)
     pause(1.5)
     shot("seance-notice")
-    # a click on the popup is its "show"
+    # a click on the popup is its "show"; measured only now, since it has no width before its first picture
+    popup = layer("notificationPopup")
+    assert popup, "the popup went by itself"
     keys("click", popup["x"] + popup["width"] / 2, popup["y"] + 40)
     wait("its window with the focus", lambda: (focused() or {}).get("id") == second["id"], 20)
     shot("seance-shown")

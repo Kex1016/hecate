@@ -242,9 +242,13 @@ impl<M> Widget<M, iced::Theme, Renderer> for Blobs {
         _: &renderer::Style,
         layout: Layout<'_>,
         _: mouse::Cursor,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let b = layout.bounds();
+        // a layer is not cut to the list around it
+        let Some(clip) = b.intersection(viewport) else {
+            return;
+        };
         let w = (b.width / BLOB_CELL).ceil().max(1.) as usize;
         let h = (b.height / BLOB_CELL).ceil().max(1.) as usize;
         let drawn = Rectangle {
@@ -253,7 +257,7 @@ impl<M> Widget<M, iced::Theme, Renderer> for Blobs {
             width: w as f32 * BLOB_CELL,
             height: h as f32 * BLOB_CELL,
         };
-        renderer.with_layer(b, |r| {
+        renderer.with_layer(clip, |r| {
             r.draw_image(
                 image::Image {
                     filter_method: image::FilterMethod::Nearest,

@@ -313,6 +313,10 @@ in `health` (all on; Settings › general › notices):
 | `crashes` | `crashes` | systemd-coredump puts a new file of yours in `/var/lib/systemd/coredump`; the notice holds the program's name only |
 | `portal` | `network` | NetworkManager finds a sign-in page (its connectivity check has to be on). A click on the notice opens the check's address in your browser; nothing opens by itself |
 
+A fifth has no switch: once, as the shell starts, the service asks hecate whether a config file was
+left out (`config_error`, [ipc.md](ipc.md)) and says so as `hecate`, without the error itself, since
+that can hold a command line and notifications may show on the lock screen.
+
 `services/sunset` gives the night light its hours. With `sunset.follow` (off by default) and the
 night light automatic, they are sunset and sunrise where `bar.weather.city` is, while
 `bar.weather.enable` is on: the city goes to the weather service once and its place is kept in the

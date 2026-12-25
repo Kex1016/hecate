@@ -252,7 +252,7 @@ impl<'a, M: Clone + 'static> Widget<M, iced::Theme, Renderer> for Item<'a, M> {
             viewport,
         );
         if focused {
-            paint_focus(renderer, bounds, self.look);
+            paint_focus(renderer, bounds, self.look, viewport);
         }
     }
 
@@ -274,12 +274,16 @@ impl<'a, M: Clone + 'static> Widget<M, iced::Theme, Renderer> for Item<'a, M> {
     }
 }
 
-/// The rose frame and `»` for `look` around `bounds`.
-pub fn paint_focus(renderer: &mut Renderer, bounds: Rectangle, look: Look) {
+/// The rose frame and `»` for `look` around `bounds`, as far as they are inside `viewport`.
+pub fn paint_focus(renderer: &mut Renderer, bounds: Rectangle, look: Look, viewport: &Rectangle) {
     use iced::advanced::Renderer as _;
     // its own layer, so it lands over images (cover art), which iced draws after quads; the
     // tile's » is outside the bounds
-    renderer.with_layer(draw::expand(bounds, MARK_OUTSIDE + 8.), |renderer| {
+    let room = draw::expand(bounds, MARK_OUTSIDE + 8.);
+    let Some(clip) = room.intersection(viewport) else {
+        return;
+    };
+    renderer.with_layer(clip, |renderer| {
         draw::outline(renderer, bounds, FRAME, Ink::Rose.color());
         let lh = line_box(MARK_SIZE);
         let y = (bounds.center_y() - lh / 2.).round();
@@ -295,7 +299,8 @@ pub fn paint_focus(renderer: &mut Renderer, bounds: Rectangle, look: Look) {
             fonts::MONO,
             MARK_SIZE,
             Ink::Rose.color(),
-            draw::expand(bounds, MARK_OUTSIDE + 8.),
+            // not `clip`: the software renderer cuts no text whose own clip is all inside the layer
+            room,
         );
     });
 }

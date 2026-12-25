@@ -14,17 +14,24 @@
 //! 3. `set_selection` quotes the newest input serial: the copy goes through a `wl_display.sync`
 //!    on our queue, so the key event that asked for it has been seen when it is sent.
 //!
+//! 4. The connection is the window's: libwayland frees it when the window closes, and whatever
+//!    still uses it then crashes. So only [`Wl`] and its thread keep it, dropping `Wl` stops
+//!    the thread and waits for it, and everything that may outlive `Wl` (a paste still waiting
+//!    for its source, a dropped offer) goes through a [`Line`], which is cut first.
+//!
 //! Outgoing drags offer copy and ask, and move only while Shift is held (Firefox takes a
 //! drag with "move" when it may, and would ask the source to delete).
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use hecate_mpv::wl::{ForeignWindow, RawHandles};
 use hecate_satchel::core::clipboard::{self, ClipFiles, ClipOp};
+use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
     wl_data_source, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
@@ -73,32 +80,57 @@ impl Action {
     }
 }
 
+/// The connection, for those who may still be around when the window closes. [`Wl`] cuts it
+/// when it stops; after that nothing reaches Wayland through it.
+#[derive(Clone)]
+struct Line(Arc<Mutex<Option<Connection>>>);
+
+impl Line {
+    fn new(conn: Connection) -> Self {
+        Line(Arc::new(Mutex::new(Some(conn))))
+    }
+
+    /// Sends the requests `f` makes. `None`, without calling `f`, once the line is cut. Keep
+    /// `f` short: `cut` waits for it.
+    fn send<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let conn = self.0.lock().unwrap();
+        let conn = conn.as_ref()?;
+        let r = f();
+        let _ = conn.flush();
+        Some(r)
+    }
+
+    fn cut(&self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
 /// A dropped offer, kept until the app knows what to do with it.
 pub struct Dropped {
     offer: wl_data_offer::WlDataOffer,
-    conn: Connection,
+    line: Line,
 }
 
 impl Dropped {
     /// Says what was done and lets the offer go. `None`: the drop was cancelled.
     pub fn finish(self, done: Option<Action>) {
-        if let Some(a @ (Action::Copy | Action::Move)) = done
-            && self.offer.version() >= 3
-        {
-            self.offer.set_actions(a.dnd(), a.dnd());
-            self.offer.finish();
-        }
-        self.offer.destroy();
-        let _ = self.conn.flush();
+        self.line.send(|| {
+            if let Some(a @ (Action::Copy | Action::Move)) = done
+                && self.offer.version() >= 3
+            {
+                self.offer.set_actions(a.dnd(), a.dnd());
+                self.offer.finish();
+            }
+            self.offer.destroy();
+        });
     }
 }
 
 impl Drop for Dropped {
     fn drop(&mut self) {
-        // A Dropped that was never finished (the app quit mid-menu) still lets go.
+        // A Dropped that was never finished still lets go.
         if self.offer.is_alive() {
-            self.offer.destroy();
-            let _ = self.conn.flush();
+            self.line.send(|| self.offer.destroy());
         }
     }
 }
@@ -199,16 +231,78 @@ struct State {
     dnd_pos: (f64, f64),
     selection: Option<wl_data_offer::WlDataOffer>,
     shared: Arc<Mutex<Shared>>,
+    line: Line,
 }
 
 /// The handle the app keeps. Requests go out from the UI thread (proxies are thread-safe);
-/// events come back on the bus as [`Event::Wl`].
-#[derive(Clone)]
+/// events come back on the bus as [`Event::Wl`]. Dropping it stops the thread and lets go of
+/// the window's connection, so it has to go before the window does. Only when the compositor
+/// has gone away may it come after.
 pub struct Wl {
     conn: Connection,
     qh: QueueHandle<State>,
     origin: wl_surface::WlSurface,
     shared: Arc<Mutex<Shared>>,
+    line: Line,
+    /// A byte in here wakes the thread and ends it.
+    stop: OwnedFd,
+    /// Closes when the thread has let go of the connection.
+    ended: mpsc::Receiver<()>,
+}
+
+/// How long closing the window waits for the thread. It answers at once unless something else
+/// holds up reading the connection.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+impl Drop for Wl {
+    fn drop(&mut self) {
+        self.line.cut();
+        if let Err(e) = rustix::io::write(&self.stop, &[1]) {
+            tracing::debug!("the drag and drop thread has ended already: {e}");
+        }
+        if let Err(mpsc::RecvTimeoutError::Timeout) = self.ended.recv_timeout(STOP_WAIT) {
+            tracing::warn!("the drag and drop thread is still busy; closing without it");
+        }
+    }
+}
+
+/// Reads and dispatches the queue until `stop` has something to read. Not
+/// `blocking_dispatch`: nothing but the compositor can wake that.
+fn listen(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    stop: &OwnedFd,
+) -> Result<(), wayland_client::DispatchError> {
+    loop {
+        queue.dispatch_pending(state)?;
+        state.share();
+        queue.flush()?;
+        let Some(guard) = queue.prepare_read() else {
+            continue;
+        };
+        let watch = |fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut fds = [watch(guard.connection_fd().as_raw_fd()), watch(stop.as_raw_fd())];
+        // SAFETY: two valid pollfds for the call's duration.
+        while unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(WaylandError::Io(e).into());
+            }
+        }
+        if fds[1].revents != 0 {
+            return Ok(());
+        }
+        match guard.read() {
+            Ok(_) => {}
+            // Another reader of the connection was faster.
+            Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 fn send(e: WlEvent) {
@@ -226,6 +320,7 @@ impl Wl {
         let qh = queue.handle();
         conn.display().get_registry(&qh, ());
         let shared = Arc::new(Mutex::new(Shared::default()));
+        let line = Line::new(conn.clone());
         let mut state = State {
             seat: None,
             ddm: None,
@@ -240,6 +335,7 @@ impl Wl {
             dnd_pos: (0., 0.),
             selection: None,
             shared: shared.clone(),
+            line: line.clone(),
         };
         queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
         queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
@@ -254,26 +350,26 @@ impl Wl {
             s.compositor = state.compositor.clone();
             s.shm = state.shm.clone();
         }
-        let sh = shared.clone();
+        let (stopped, stop) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
+        let (end, ended) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name("satchel-wl".into())
             .spawn(move || {
                 send(WlEvent::Ready);
-                loop {
-                    if let Err(e) = queue.blocking_dispatch(&mut state) {
-                        send(WlEvent::Failed(format!("wayland: {e}")));
-                        break;
-                    }
-                    let mut s = sh.lock().unwrap();
-                    s.press_serial = state.press_serial;
-                    s.input_serial = state.input_serial;
-                    s.selection = state.selection.clone();
-                    s.selection_mimes = state
-                        .selection
-                        .as_ref()
-                        .and_then(|o| state.offers.iter().find(|(p, _)| p == o))
-                        .map(|(_, o)| o.mimes.clone())
-                        .unwrap_or_default();
+                let done = listen(&mut queue, &mut state, &stopped);
+                match &done {
+                    // The queue holds the connection: gone before `end` says so.
+                    Ok(()) => drop(queue),
+                    // The compositor is gone, and winit gives up as well: it frees the
+                    // connection first and the app, with `Wl` in it, after that. So this
+                    // hold stays for good, and dropping `Wl` leaves the connection alone.
+                    Err(_) => std::mem::forget(queue),
+                }
+                drop(state);
+                drop(end);
+                if let Err(e) = done {
+                    send(WlEvent::Failed(format!("wayland: {e}")));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -282,6 +378,9 @@ impl Wl {
             qh,
             origin,
             shared,
+            line,
+            stop,
+            ended,
         })
     }
 
@@ -374,29 +473,30 @@ impl Wl {
         self.shared.lock().unwrap().selection_mimes.clone()
     }
 
-    fn read_offer(&self, mime: &str) -> Option<Vec<u8>> {
-        let offer = self.shared.lock().unwrap().selection.clone()?;
-        read_offer(&self.conn, &offer, mime)
-    }
-
     /// Reads the clipboard's files on a worker; answers with [`WlEvent::Pasted`].
     pub fn paste(&self) {
-        let me = self.clone();
+        let (offered, offer, line) = (self.offered(), self.selection(), self.line.clone());
         std::thread::spawn(move || {
-            let offered = me.offered();
-            let files = ClipFiles::decode(&offered, |m| me.read_offer(m));
-            send(WlEvent::Pasted(files));
+            let read = |mime: &str| read_offer(&line, offer.as_ref()?, mime);
+            send(WlEvent::Pasted(ClipFiles::decode(&offered, read)));
         });
     }
 
     /// Reads one type of the clipboard on a worker; answers with [`WlEvent::Data`].
     pub fn read(&self, mime: String) {
-        let me = self.clone();
+        let Some(offer) = self.selection() else {
+            return;
+        };
+        let line = self.line.clone();
         std::thread::spawn(move || {
-            if let Some(bytes) = me.read_offer(&mime) {
+            if let Some(bytes) = read_offer(&line, &offer, &mime) {
                 send(WlEvent::Data { mime, bytes });
             }
         });
+    }
+
+    fn selection(&self) -> Option<wl_data_offer::WlDataOffer> {
+        self.shared.lock().unwrap().selection.clone()
     }
 }
 
@@ -508,11 +608,10 @@ pub fn drag_picture(n: usize, icons: &[Icon]) -> Vec<u8> {
     px
 }
 
-fn read_offer(conn: &Connection, offer: &wl_data_offer::WlDataOffer, mime: &str) -> Option<Vec<u8>> {
+fn read_offer(line: &Line, offer: &wl_data_offer::WlDataOffer, mime: &str) -> Option<Vec<u8>> {
     let (r, w) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).ok()?;
-    offer.receive(mime.into(), w.as_fd());
+    line.send(|| offer.receive(mime.into(), w.as_fd()))?;
     drop(w);
-    let _ = conn.flush();
     let got = read_pipe(std::fs::File::from(r), READ_IDLE, 64 << 20);
     if got.is_none() {
         bus::send(Event::Notice(
@@ -524,12 +623,11 @@ fn read_offer(conn: &Connection, offer: &wl_data_offer::WlDataOffer, mime: &str)
 }
 
 /// How long a source may stay silent before a paste or drop gives up on it.
-const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+const READ_IDLE: Duration = Duration::from_secs(5);
 
 /// Reads until the writer closes its end, at most `cap` bytes. `None` when it stays silent for
 /// `idle` (a hung app keeps the pipe open without writing).
-fn read_pipe(mut f: std::fs::File, idle: std::time::Duration, cap: usize) -> Option<Vec<u8>> {
-    use std::os::fd::AsRawFd;
+fn read_pipe(mut f: std::fs::File, idle: Duration, cap: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -695,6 +793,20 @@ impl State {
     fn forget_offer(&mut self, offer: &wl_data_offer::WlDataOffer) {
         self.offers.retain(|(p, _)| p != offer);
     }
+
+    /// Puts what the app reads where it reads it.
+    fn share(&self) {
+        let mut s = self.shared.lock().unwrap();
+        s.press_serial = self.press_serial;
+        s.input_serial = self.input_serial;
+        s.selection = self.selection.clone();
+        s.selection_mimes = self
+            .selection
+            .as_ref()
+            .and_then(|o| self.offers.iter().find(|(p, _)| p == o))
+            .map(|(_, o)| o.mimes.clone())
+            .unwrap_or_default();
+    }
 }
 
 impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
@@ -703,7 +815,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
         _: &wl_data_device::WlDataDevice,
         ev: wl_data_device::Event,
         _: &(),
-        conn: &Connection,
+        _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         use wl_data_device::Event as E;
@@ -753,17 +865,17 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                     .unwrap_or(Action::Copy);
                 st.forget_offer(&offer);
                 let (x, y) = st.dnd_pos;
-                let conn = conn.clone();
+                let line = st.line.clone();
                 // Read off this thread: the source may be us, answering on this queue.
                 std::thread::spawn(move || {
-                    let bytes = read_offer(&conn, &offer, URI_LIST).unwrap_or_default();
+                    let bytes = read_offer(&line, &offer, URI_LIST).unwrap_or_default();
                     let paths = clipboard::parse_uri_list(&bytes);
                     send(WlEvent::Drop {
                         paths,
                         action,
                         x,
                         y,
-                        offer: Take::new(Dropped { offer, conn }),
+                        offer: Take::new(Dropped { offer, line }),
                     });
                 });
             }
@@ -896,6 +1008,9 @@ ignore!(
 );
 
 #[cfg(test)]
+mod closing;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -903,26 +1018,19 @@ mod tests {
     fn a_silent_source_times_out_and_a_closed_one_is_read() {
         let (r, w) = rustix::pipe::pipe().unwrap();
         let t = std::time::Instant::now();
-        assert!(
-            read_pipe(
-                std::fs::File::from(r),
-                std::time::Duration::from_millis(200),
-                1 << 20
-            )
-            .is_none()
-        );
-        assert!(t.elapsed() >= std::time::Duration::from_millis(200));
+        assert!(read_pipe(std::fs::File::from(r), Duration::from_millis(200), 1 << 20).is_none());
+        assert!(t.elapsed() >= Duration::from_millis(200));
         drop(w);
         let (r, w) = rustix::pipe::pipe().unwrap();
         let mut w = std::fs::File::from(w);
         w.write_all(b"file:///tmp/a\r\n").unwrap();
         drop(w);
-        let got = read_pipe(std::fs::File::from(r), std::time::Duration::from_secs(5), 1 << 20).unwrap();
+        let got = read_pipe(std::fs::File::from(r), Duration::from_secs(5), 1 << 20).unwrap();
         assert_eq!(got, b"file:///tmp/a\r\n");
         let (r, w) = rustix::pipe::pipe().unwrap();
         let mut w = std::fs::File::from(w);
         w.write_all(&[7u8; 100]).unwrap();
-        let got = read_pipe(std::fs::File::from(r), std::time::Duration::from_secs(5), 10).unwrap();
+        let got = read_pipe(std::fs::File::from(r), Duration::from_secs(5), 10).unwrap();
         assert_eq!(got.len(), 10);
     }
 

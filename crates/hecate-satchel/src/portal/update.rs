@@ -534,8 +534,7 @@ impl App {
         // chooser is no browsing of theirs (X3 #2). Only the cleanup.
         self.sched.cancel_all();
         crate::preview::clean_spool();
-        self.scry.stop();
-        self.wl = None;
+        self.leave_window();
         haiiro_iced::iced::exit()
     }
 

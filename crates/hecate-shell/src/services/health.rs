@@ -1,10 +1,11 @@
-//! Notices for a nearly full disk, a failing drive, a crashed program and a Wi-Fi sign-in page.
+//! Notices for a nearly full disk, a failing drive, a crashed program, a Wi-Fi sign-in page and a
+//! hecate config that is not all in use.
 //!
-//! Each has a watcher of its own behind its own `health` switch. The core dump folder, udisks2
+//! The last is said once, as the shell starts, and has no switch. Each other one has a watcher of its own behind its own `health` switch. The core dump folder, udisks2
 //! and NetworkManager say when something happens, so those three sleep until then; nothing says
 //! that a disk fills up, so that one looks every ten minutes. The notices go through the
 //! notification service, so per-app rules, do not disturb and quiet hours apply to them, under
-//! the names `storage`, `crashes` and `network`.
+//! the names `storage`, `crashes`, `network` and `hecate`.
 //!
 //! A user may show notification text on the lock screen, so a notice holds a program's name, a
 //! drive's model or a mount point: never a command line, a file's name or the network's name.
@@ -27,6 +28,7 @@ use crate::core::surfaces::SurfaceKey;
 use crate::services::dbus;
 use crate::services::hub::{Handle, Io, Service, bus};
 
+pub mod config;
 pub mod crashes;
 pub mod disks;
 pub mod drives;
@@ -147,6 +149,9 @@ impl Notifier {
 /// The room on the filesystem at a path.
 pub type Room = Arc<dyn Fn(&Path) -> Option<disks::Space> + Send + Sync>;
 
+/// Asks hecate what is wrong with its config.
+pub type ConfigError = Arc<dyn Fn() -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
 /// Where the watchers look; tests point them at stand-ins.
 #[derive(Clone)]
 pub struct Sources {
@@ -161,6 +166,7 @@ pub struct Sources {
     /// Where systemd-coredump puts its files.
     pub coredumps: PathBuf,
     pub uid: u32,
+    pub config_error: ConfigError,
     /// Start a program.
     pub open: Arc<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -177,6 +183,7 @@ impl Sources {
             coredumps: "/var/lib/systemd/coredump".into(),
             // SAFETY: only reads the process's own credentials.
             uid: unsafe { libc::geteuid() },
+            config_error: Arc::new(|| Box::pin(config::error())),
             open: Arc::new(|argv| crate::panels::launcher::apps::spawn_named(&argv, "xdg-open")),
         }
     }
@@ -215,6 +222,7 @@ async fn while_on<F: Future<Output = anyhow::Result<()>>>(
 async fn watch(config: watch::Receiver<Arc<Shell>>, sources: Sources) {
     let s = &sources;
     tokio::join!(
+        config::run(s),
         while_on(
             config.clone(),
             |c| c.health.disk,

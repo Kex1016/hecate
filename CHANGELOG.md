@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Lectern, `hecate-lectern`: a PDF viewer with pages, search, notes, marks and forms. It opens PDF files only;
+  Okular stays the default for PDF.
+- Seance, `hecate-seance`: hecate's own terminal, with its settings in Settings › terminal and in
+  `programs.hecate.seance.settings`. kitty stays the default terminal.
 - Notices for a nearly full disk, a drive that reports a fault, a crashed program and a network
   that wants a sign-in first (click the notice to open its page). Each can be switched off
   (`health.disk`, `.drives`, `.crashes`, `.portal`; Settings › general).

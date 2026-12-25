@@ -229,6 +229,7 @@ fn run_compositor(
     for argv in state.hecate.config.autostart.clone() {
         state.hecate.spawn(&argv);
     }
+    state.hecate.run_error_command();
     if let Some(cmd) = session_command {
         state.hecate.spawn(&["sh".into(), "-c".into(), cmd]);
     }

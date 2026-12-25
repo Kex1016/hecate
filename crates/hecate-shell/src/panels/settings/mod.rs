@@ -46,7 +46,9 @@ mod view;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use haiiro_iced::iced;
@@ -197,6 +199,8 @@ pub struct Settings {
     cfg_arc: Arc<Config>,
     cfg: Value,
     shadow: BTreeMap<String, Value>,
+    /// The file the rows write.
+    config_path: PathBuf,
     pub hecate: hecate::Settings,
     pub displays: Vec<hecate::Display>,
     reload_gen: u64,
@@ -241,6 +245,28 @@ impl Default for Settings {
     }
 }
 
+/// Says that a change was not written. Each failure takes the place of the last one's
+/// notification, so trying again doesn't stack them.
+fn say_unsaved(why: String) -> Task<Message> {
+    static SHOWN: AtomicU32 = AtomicU32::new(0);
+    Task::future(async move {
+        let sent = crate::services::notify::send_replacing(
+            SHOWN.load(Ordering::Relaxed),
+            "Shell",
+            "Setting not saved",
+            &why,
+            true,
+            false,
+        )
+        .await;
+        match sent {
+            Ok(id) => SHOWN.store(id, Ordering::Relaxed),
+            Err(e) => tracing::warn!("settings: notification: {e}"),
+        }
+    })
+    .discard()
+}
+
 impl Settings {
     pub fn new(config: Arc<Config>) -> Settings {
         let cfg = serde_json::to_value(&*config).unwrap_or(Value::Null);
@@ -259,6 +285,7 @@ impl Settings {
             cfg_arc: config,
             cfg,
             shadow: BTreeMap::new(),
+            config_path: crate::config::path(),
             hecate: hecate::Settings::new(hecate::dir()),
             displays: Vec::new(),
             reload_gen: 0,
@@ -310,9 +337,20 @@ impl Settings {
         self.page_width = view::page_width(ctx);
     }
 
+    /// Writes one key of the config file. The row shows the value only once the file took it;
+    /// else it stays as it was and a notification says why.
     fn write_cfg(&mut self, key: &str, value: Value) {
-        self.shadow.insert(key.to_owned(), value.clone());
-        common::set_config(key, value);
+        let written =
+            crate::config::Store::load(&self.config_path).and_then(|mut store| store.set(key, value.clone()));
+        match written {
+            Ok(()) => {
+                self.shadow.insert(key.to_owned(), value);
+            }
+            Err(e) => {
+                tracing::warn!("config: {key}: {e}");
+                self.pending.push(say_unsaved(e.to_string()));
+            }
+        }
     }
 
     pub fn aliases(&self) -> Vec<(String, String)> {

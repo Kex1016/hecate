@@ -160,6 +160,53 @@ fn the_event_stream_says_when_an_override_changes_the_config() {
     assert_eq!(events.next(&mut f), None);
 }
 
+/// What the shell asks at its start, and `error_command`, which runs then as on a reload.
+#[test]
+fn a_config_that_was_not_all_used_is_told() {
+    let (mut f, _) = setup();
+    let error = |f: &mut Fixture| ok(f.hecate().ipc_request(Request::ConfigError));
+    assert_eq!(error(&mut f), json!({ "config_error": null }));
+
+    let out = std::env::temp_dir().join(format!("hecate-config-error-{}", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let part = out.with_extension("part");
+    let script = "printf %s \"$1\" > \"$2\" && mv \"$2\" \"$3\"";
+    f.hecate().hecate.config.general.error_command = Some(
+        [
+            "sh",
+            "-c",
+            script,
+            "sh",
+            "config: {error}",
+            part.to_str().unwrap(),
+            out.to_str().unwrap(),
+        ]
+        .map(String::from)
+        .to_vec(),
+    );
+    // nothing is wrong
+    f.hecate().hecate.run_error_command();
+    f.hecate().hecate.last_config_error = Some("left out \"keybinds.toml\"".into());
+    f.hecate().hecate.run_error_command();
+    let start = std::time::Instant::now();
+    while !out.exists() {
+        assert!(start.elapsed().as_secs() < 20, "error_command never ran");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "config: left out \"keybinds.toml\""
+    );
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(
+        error(&mut f),
+        json!({ "config_error": "left out \"keybinds.toml\"" })
+    );
+    // a read that goes well settles it
+    f.hecate().reload_config();
+    assert_eq!(error(&mut f), json!({ "config_error": null }));
+}
+
 #[test]
 fn binds_and_layers() {
     let (mut f, _) = setup();

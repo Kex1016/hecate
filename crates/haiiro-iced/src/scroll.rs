@@ -286,3 +286,85 @@ impl<M> Widget<M, iced::Theme, Renderer> for Swipe<'_, M> {
             .overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+    use iced::widget::{Space, column};
+
+    use super::*;
+    use crate::pad::{self, Look};
+    use crate::testing::Ui;
+    use crate::{Phase, Pixelate, TextInput};
+
+    /// The rows of a 400 by 200 window with something on them, and only the list on it, from 50 to 130.
+    /// `part` begins `down` in the list, which is scrolled by `by`.
+    fn lit(part: Element<'_, ()>, down: f32, by: f32) -> Vec<usize> {
+        let list = crate::scroll(column![
+            Space::new().height(down),
+            part,
+            Space::new().height(500.)
+        ])
+        .id("list")
+        .height(80.);
+        let mut ui = Ui::new(column![Space::new().height(50.), list]);
+        ui.operate(scroll_to::<()>(
+            "list".into(),
+            AbsoluteOffset { x: 0., y: by }.into(),
+        ));
+        let pixels = ui.draw();
+        // the list's own bar is at the right edge
+        let row = |y: usize| &pixels[y * 1600..y * 1600 + 4 * 380];
+        let on = |y: &usize| row(*y).as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]);
+        (0..200).filter(on).collect()
+    }
+
+    fn parts() -> [(&'static str, Element<'static, ()>); 4] {
+        let room = |part: Element<'static, ()>| {
+            let part = iced::widget::container(part).padding([0, 44]);
+            Element::from(part.width(Length::Fill).height(40.))
+        };
+        [
+            ("field", TextInput::new("19:00").into()),
+            (
+                "pad mark",
+                room(
+                    pad::item("a", Space::new().width(200.).height(40.))
+                        .focused(true)
+                        .look(Look::Tile)
+                        .into(),
+                ),
+            ),
+            ("blobs", room(crate::blobs::blobs().into())),
+            (
+                "pixels",
+                room(
+                    Pixelate::new(crate::text::body("19:00"), true)
+                        .freeze(Phase::Cells(4))
+                        .into(),
+                ),
+            ),
+        ]
+    }
+
+    /// A part that leaves the list is cut where the list ends, like the rows around it.
+    #[test]
+    fn nothing_is_drawn_outside_the_list() {
+        let mut wrong = vec![];
+        for (down, by, seen) in [
+            (0., 0., true),
+            (0., 12., true),
+            (65., 0., true),
+            (0., 100., false),
+            (300., 0., false),
+        ] {
+            for (name, part) in parts() {
+                let rows = lit(part, down, by);
+                if rows.is_empty() == seen || rows.iter().any(|y| !(50..130).contains(y)) {
+                    wrong.push(format!("{name}, {down} down, scrolled by {by}: {rows:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}

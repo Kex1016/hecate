@@ -900,6 +900,32 @@ fn moved_pages_still_open_by_name_and_search() {
 }
 
 #[test]
+fn a_row_the_config_file_refuses_keeps_its_value_and_says_so() {
+    let dir = std::env::temp_dir().join(format!("hecate-settings-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    for broken in ["", "{ \"bar\": "] {
+        std::fs::write(&path, broken).unwrap();
+        let mut p = Settings::new(Arc::new(Config::default()));
+        p.config_path = path.clone();
+        let before = p.get("sound.step");
+        p.write_cfg("sound.step", json!(9));
+        assert_eq!(p.get("sound.step"), before, "{broken:?}");
+        assert_eq!(p.pending.len(), 1, "{broken:?}: the person is told");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
+    // once the file is good again the change shows and nothing is said
+    std::fs::write(&path, "{}").unwrap();
+    let mut p = Settings::new(Arc::new(Config::default()));
+    p.config_path = path.clone();
+    p.write_cfg("sound.step", json!(9));
+    assert_eq!(p.get("sound.step"), json!(9));
+    assert!(p.pending.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn search_ranks_names_before_descriptions() {
     let hits = search::search("wallpaper", true, 10);
     assert!(!hits.is_empty());
