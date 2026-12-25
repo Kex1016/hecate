@@ -34,6 +34,10 @@ pub(crate) struct Helper {
     next: u32,
     /// Requests answered, so a helper that dies at its first one can be told apart.
     pub served: u32,
+    /// How many of the document's edits it has.
+    pub filled: usize,
+    /// The edits among them that it didn't take, though another helper did before.
+    pub missed: Vec<usize>,
 }
 
 /// `$HECATE_LECTERN_HELPER`, then the path set at build time (`HECATE_LECTERN_HELPER` when
@@ -83,6 +87,8 @@ impl Helper {
             canvas: None,
             next: 0,
             served: 0,
+            filled: 0,
+            missed: vec![],
         };
         let init = Request::Init {
             fonts: fonts::folders().to_vec(),
@@ -120,11 +126,25 @@ impl Helper {
         limit: Duration,
         cancel: &Cancel,
     ) -> Result<Result<Response, Fault>, Stop> {
-        self.send(id, request, None)?;
+        self.send(id, request, None, Duration::ZERO)?;
         self.answer(id, limit, cancel)
     }
 
-    /// Asks for a picture of `bytes` bytes and copies it out of the shared memory.
+    /// The same for a request larger than the socket has room for at once. It may wait as long to be
+    /// sent as for its answer, so this is only for a thread that nobody waits for.
+    pub fn ask_much(
+        &mut self,
+        id: u32,
+        request: &Request,
+        limit: Duration,
+        cancel: &Cancel,
+    ) -> Result<Result<Response, Fault>, Stop> {
+        self.send(id, request, None, limit)?;
+        self.answer(id, limit, cancel)
+    }
+
+    /// Asks for a picture, or a part of a copy, of `bytes` bytes and takes it out of the shared
+    /// memory.
     pub fn draw(
         &mut self,
         id: u32,
@@ -137,7 +157,7 @@ impl Helper {
             Some(canvas) if canvas.size >= bytes => canvas,
             _ => Canvas::new(bytes).map_err(|_| Stop::Crashed)?,
         };
-        self.send(id, request, Some(canvas.memory.as_fd()))?;
+        self.send(id, request, Some(canvas.memory.as_fd()), Duration::ZERO)?;
         let result = match self.answer(id, limit, cancel)? {
             Ok(Response::Rendered) => {
                 // read, not mapped: the helper can still write to it
@@ -156,9 +176,15 @@ impl Helper {
         Ok(result)
     }
 
-    fn send(&self, id: u32, request: &Request, fd: Option<BorrowedFd<'_>>) -> Result<(), Stop> {
+    fn send(
+        &self,
+        id: u32,
+        request: &Request,
+        fd: Option<BorrowedFd<'_>>,
+        patience: Duration,
+    ) -> Result<(), Stop> {
         self.sender
-            .send(id, request, fd, Duration::ZERO)
+            .send(id, request, fd, patience)
             .map_err(|_| Stop::Crashed)
     }
 

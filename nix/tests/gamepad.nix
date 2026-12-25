@@ -110,6 +110,7 @@ pkgs.testers.runNixOSTest {
         pkgs.acl
         pkgs.foot
         pkgs.grim
+        pkgs.imagemagick
         pkgs.jq
       ]
       ++ lib.optional withShell shell;
@@ -512,6 +513,30 @@ pkgs.testers.runNixOSTest {
 
             step("home-moves", home_moves)
 
+            def chord_over_home():
+                """View+Menu+RB takes a screenshot and doesn't turn the home's page as well."""
+
+                def differ(a, b):
+                    out = sh(f"magick compare -metric AE -fuzz 5% {a} {b} null: 2>&1 || true")
+                    return float(out.split()[0])
+
+                first = shot("pad-home-before-chord")
+                pad("tap 360 rb")
+                turned = differ(first, shot("pad-home-turned"))
+                assert turned > 20000, f"RB alone changed only {turned} pixels: is the page turned?"
+                pad("tap 360 lb")
+                first = shot("pad-home-before-chord")
+                pad("hold 360 view+menu\nwait 150\ntap 360 rb\nwait 100\nrelease 360 view+menu")
+                # alice has no `user-dirs.dirs`, so her pictures go to her home
+                machine.wait_until_succeeds("ls /home/alice/Screenshots/*.png", timeout=400)
+                # the notice of the screenshot goes by itself
+                deadline = time.monotonic() + 400
+                while (n := differ(first, shot("pad-home-after-chord"))) > turned / 4:
+                    assert time.monotonic() < deadline, f"the chord changed {n} pixels of the home, a page {turned}"
+                    time.sleep(2)
+
+            step("chord-over-home", chord_over_home)
+
             def dpad_release():
                 """A D-pad that is a hat (xpad, every XInput dongle) comes up again: tapped, then
                 held past the repeat delay, the shell has no button left down afterwards. The
@@ -740,8 +765,17 @@ pkgs.testers.runNixOSTest {
             try:
                 quiet_while_open("open")
                 wait_layer("hecate-shell:pad-menu", timeout=120)
-                pad("dpad 360 down")  # pad input keeps the menu open past its 30 s deadline
-                shot("pad-shell-menu", tries=3)
+                # Pad input keeps the menu open past its 30 s deadline. Without KVM one frame can take
+                # longer than that, so the pad is pressed all the while.
+                presses = "while test -e /tmp/pressing; do echo 'dpad 360 down' > /run/gamepad-pads; sleep 5; done"
+                machine.succeed(f"touch /tmp/pressing; systemd-run --collect --setenv=PATH --unit=presses sh -c {shlex.quote(presses)}")
+                try:
+                    # the first ones may be from before it is drawn
+                    for _ in range(3):
+                        shot("pad-shell-menu", tries=1)
+                finally:
+                    machine.succeed("rm /tmp/pressing")
+                assert any(l.get("namespace") == "hecate-shell:pad-menu" for l in layers()), "the menu closed under the pad"
                 pad("tap 360 b")
                 wait_layer("hecate-shell:pad-menu", gone=True)
                 reads_again("after B")
@@ -899,6 +933,35 @@ pkgs.testers.runNixOSTest {
 
         if ACTIVITY:
             step("leave-pad-mode", leave_pad_mode)
+
+        def terminal_server():
+            """A game started from a window of `foot --server`, one process for all its windows: the
+            game's own window is the game's, the terminal's windows are not."""
+            sh("systemd-run --user --collect --unit=one-terminal foot --server")
+            # started from the first terminal window, so the game descends from the server
+            game = "SteamAppId=400300 foot --app-id own-window -e fake-game"
+            machine.wait_until_succeeds("ls /run/user/1000/foot-*.sock", timeout=120)
+            sh(f"setsid -f footclient --app-id term-a sh -c {shlex.quote(game)} >/dev/null 2>&1 </dev/null")
+            sh("setsid -f footclient --app-id term-b >/dev/null 2>&1 </dev/null")
+            wait_log("/tmp/gamepad/game-400300.log", "open /dev/input/event")
+
+            def owner_with(app_id, kind):
+                sh(f"hecate msg focus --app-id {app_id}")
+                wait_focused(app_id, timeout=60)
+                deadline = time.monotonic() + 30
+                while (st := state())["owner"]["kind"] != kind:
+                    assert time.monotonic() < deadline, f"{app_id} focused: the shell says {st['owner']}, not {kind}"
+                    time.sleep(2)
+                return st["owner"]
+
+            for _ in range(2):
+                owner_with("term-b", "free")
+                held = owner_with("own-window", "game")
+                assert held["pid"] == int(machine.succeed("pgrep -x fake-game")), held
+            owner_with("term-a", "free")
+            sh("systemctl --user stop one-terminal; pkill -x foot; true")
+
+        step("terminal-server", terminal_server)
 
     if SHELL:
         sh("journalctl --user -u hecate-shell-gamepad --no-pager -o short-monotonic > /tmp/out/shell-journal.txt || true")

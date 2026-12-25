@@ -215,7 +215,8 @@ pub const TARGETS: &[Target] = &[
     Target {
         name: "osk",
         panel: Some("osk"),
-        functions: OPEN_CLOSE,
+        // `terminal` opens it with the keys a terminal needs
+        functions: &[f("toggle"), f("open"), f("close"), f("terminal")],
     },
     Target {
         name: "portal",

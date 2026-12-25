@@ -530,7 +530,7 @@ impl App {
                 }
                 None => {}
             },
-            Routed::Cmd(_) | Routed::Stick(..) | Routed::View => {}
+            Routed::Cmd(_) | Routed::Stick(..) | Routed::View | Routed::LetGo => {}
         }
         Task::none()
     }

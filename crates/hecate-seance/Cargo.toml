@@ -1,0 +1,53 @@
+[package]
+name = "hecate-seance"
+description = "Seance, hecate's terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "hecate_seance"
+
+[[bin]]
+name = "hecate-seance"
+path = "src/main.rs"
+
+[dependencies]
+haiiro-iced = { path = "../haiiro-iced" }
+# the keymap, in the same format as Satchel's, Scribe's and Lectern's
+hecate-keys = { path = "../hecate-keys" }
+# parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
+libghostty-vt.workspace = true
+futures = "0.3"
+# signals of a program that is started
+libc = "0.2"
+hecate-ipc = { path = "../hecate-ipc" }
+# sees the settings and the keymap change
+notify = { version = "8", default-features = false }
+regex = "1"
+rustc-hash = "2"
+serde_json.workspace = true
+rustix = { version = "1", features = ["event", "fs", "net", "param", "process", "pty", "termios"] }
+# the glyphs, one cell at a time (what iced draws text with, too)
+swash = "0.2"
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt", "time"] }
+toml = "0.9"
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+# the notices: what the desktop's notification server is told
+zbus = "5"
+
+[dev-dependencies]
+haiiro-iced = { path = "../haiiro-iced", features = ["testing"] }
+# runs the tasks a window would
+iced_runtime = "0.14"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# the tests' own notification server, over a socket pair: the Nix sandbox has no bus
+zbus = { version = "5", features = ["p2p"] }

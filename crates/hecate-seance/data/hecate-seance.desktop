@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Seance
+GenericName=Terminal
+Comment=Run programs in a terminal
+Exec=hecate-seance
+TryExec=hecate-seance
+Icon=hecate-seance
+Terminal=false
+StartupNotify=true
+StartupWMClass=hecate-seance
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;console;
+X-TerminalArgExec=-e
+X-TerminalArgTitle=--title=
+X-TerminalArgAppId=--class=
+X-TerminalArgDir=--working-directory=
+X-TerminalArgHold=--hold

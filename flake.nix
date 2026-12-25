@@ -97,7 +97,7 @@
         hecate-satchel = pkgs.callPackage ./nix/satchel.nix {
           craneLib = crane.mkLib pkgs;
           common = common pkgs;
-          inherit haiiro-fonts;
+          inherit haiiro-fonts hecate-lectern-helper;
         };
         hecate-satchel-deps = hecate-satchel.cargoArtifacts;
         # Scribe, the text editor, and its save-as-root helper (crates/hecate-scribe).
@@ -126,6 +126,12 @@
           common = common pkgs;
         };
         hecate-wisp-helper-deps = hecate-wisp-helper.cargoArtifacts;
+        # Lectern, the PDF viewer (crates/hecate-lectern).
+        hecate-lectern = pkgs.callPackage ./nix/lectern.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts hecate-lectern-helper;
+        };
         # The process that reads PDF files for Lectern (crates/hecate-lectern/helper).
         hecate-lectern-helper = pkgs.callPackage ./nix/lectern-helper.nix {
           craneLib = crane.mkLib pkgs;
@@ -133,6 +139,15 @@
         };
         hecate-lectern-helper-deps = hecate-lectern-helper.cargoArtifacts;
         hecate-ocr-deps = (common pkgs).ocrArtifacts;
+        # Seance, the terminal (crates/hecate-seance).
+        hecate-seance = pkgs.callPackage ./nix/seance.nix {
+          craneLib = crane.mkLib pkgs;
+          common = common pkgs;
+          inherit haiiro-fonts;
+        };
+        hecate-seance-deps = hecate-seance.cargoArtifacts;
+        # The terminal core Seance is built on (crates/hecate-seance), newer than nixpkgs' own.
+        libghostty-vt = (common pkgs).libghosttyVt;
         # The haiiro faces and their fontconfig fallback order, for the system, the login
         # screen and the installer.
         haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
@@ -214,8 +229,12 @@
           hecate-scry = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-scry;
           hecate-wisp = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp;
           hecate-wisp-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-wisp-helper;
+          hecate-lectern = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern;
           hecate-lectern-helper = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-lectern-helper;
           hecate-steam = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-steam;
+          hecate-seance = self.packages.${pkgs.stdenv.hostPlatform.system}.hecate-seance;
+          # What it does is tested through the Rust bindings, in `test` (crates/hecate-seance/tests).
+          libghostty-vt = self.packages.${pkgs.stdenv.hostPlatform.system}.libghostty-vt;
           # The session wiring: portal backends and the power daemon, by evaluation only.
           session-eval = import ./nix/tests/session-eval.nix { inherit self pkgs; };
           # docs/keybinds.md's shell table lists exactly the shell profile's binds (the base
@@ -252,6 +271,10 @@
                     gaming.steamSession.enable = true;
                     settings.binds."Mod+T".spawn = [ "foot" ];
                   };
+                  programs.hecate.seance = {
+                    enable = true;
+                    settings.text_size = 32;
+                  };
                 }
               ];
             }).activationPackage;
@@ -285,6 +308,8 @@
           vm-wisp-helper = import ./nix/tests/vm-wisp-helper.nix { inherit self pkgs; };
           # The portal plan end to end (T1): every portal through xdg-desktop-portal, and the apps.
           vm-portal-services = import ./nix/tests/portal-services.nix { inherit self pkgs; };
+          # The everyday desktop in a real session: logging out and in, the lock, alarms, sleep, sound.
+          vm-desktop-gaps = import ./nix/tests/vm-desktop-gaps.nix { inherit self pkgs; };
         }
       );
 

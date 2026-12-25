@@ -217,6 +217,20 @@ pkgs.testers.runNixOSTest {
         assert not unit_active("desktop-steam.service")
         assert unit_active("hecate-steam.service")
 
+    with subtest("--stop leaves a session with a game in it alone, --force ends it"):
+        machine.succeed(as_alice("systemd-run --user --unit=session-game bash -c 'sleep 600; :' 'reaper SteamLaunch AppId=620 -- game'", display=False))
+        machine.wait_until_succeeds("pgrep -f '[S]teamLaunch AppId=620'", timeout=30)
+        machine.succeed("truncate -s0 /tmp/steam.log")
+        status, out = machine.execute(as_alice("hecate-steam --stop 2>&1", display=False))
+        assert status == 3 and "620" in out, (status, out)
+        assert unit_active("hecate-steam.service"), "the session ended under a running game"
+        assert "-shutdown" not in steam_log(), steam_log()
+        machine.succeed(as_alice("hecate-steam --stop --force", display=False))
+        assert not unit_active("hecate-steam.service")
+        machine.succeed(as_alice("systemctl --user stop session-game.service", display=False))
+        machine.succeed(as_alice("hecate-steam"))
+        machine.wait_until_succeeds("systemctl --user -M alice@ is-active -q hecate-steam.service && pgrep -x steam", timeout=30)
+
     with subtest("--stop ends it"):
         machine.succeed(as_alice("hecate-steam --stop", display=False))
         assert not unit_active("hecate-steam.service")

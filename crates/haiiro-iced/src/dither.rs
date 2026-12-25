@@ -222,22 +222,15 @@ pub fn dith(kind: Dith) -> Checker {
 }
 
 /// A dashed hairline one pixel high (`.ruled` lines, the 2x2 checker at one row). Solid under
-/// stronger contrast.
+/// stronger contrast, and when it is too long to draw in dashes.
 pub fn dashed_line(renderer: &mut Renderer, x: f32, y: f32, width: f32, color: Color) {
-    if access::strong() {
-        return draw::hline(renderer, x, y, width, color);
-    }
-    let mut at = x;
-    while at < x + width {
-        draw::rect(
-            renderer,
-            Rectangle::new(
-                iced::Point::new(at, y),
-                Size::new(2f32.min(x + width - at), access::px(1.)),
-            ),
-            color,
-        );
-        at += 4.;
+    match draw::dashes(x, width, 2.) {
+        Some(dashes) if !access::strong() => {
+            for (at, long) in dashes {
+                draw::hline(renderer, at, y, long, color);
+            }
+        }
+        _ => draw::hline(renderer, x, y, width, color),
     }
 }
 

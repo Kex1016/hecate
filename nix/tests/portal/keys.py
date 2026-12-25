@@ -10,6 +10,13 @@ and the pointer the way it sees a real keyboard and mouse.
     keys.py <fifo> rel <dx> <dy>      move the pointer by that much (InputCapture's barriers see it)
     keys.py <fifo> click <x> <y> [right]
     keys.py <fifo> drag <x0> <y0> <x1> <y1> [steps]   left button down at one point, up at the other
+
+As a mouse and a touchpad do it, so that hecate's own binds, corners, menus and grabs see it too:
+
+    keys.py <fifo> push <dx> <dy>             move the pointer by that much
+    keys.py <fifo> press <x> <y> [right]      a click there
+    keys.py <fifo> pull <x> <y> <dx> <dy>     hold the left button there and move
+    keys.py <fifo> swipe <fingers> <dx> <dy>  a touchpad swipe
 """
 import sys
 import time
@@ -18,7 +25,7 @@ NAMED = {
     "escape": 1, "esc": 1, "backspace": 14, "tab": 15, "enter": 28, "ctrl": 29, "shift": 42,
     "alt": 56, "space": 57, "f1": 59, "f2": 60, "f5": 63, "home": 102, "up": 103, "pageup": 104,
     "left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109, "delete": 111,
-    "super": 125,
+    "super": 125, "mute": 113, "volumedown": 114, "volumeup": 115, "power": 116,
 }
 PLAIN = {
     **{c: k for c, k in zip("1234567890", range(2, 12))},
@@ -70,6 +77,14 @@ class Fifo:
 
     def button(self, name, pressed):
         self.line(f"B {BUTTONS[name]} {1 if pressed else 0}")
+
+    def push(self, dx, dy, steps=10):
+        for _ in range(steps):
+            self.line(f"P {dx / steps} {dy / steps}")
+            time.sleep(0.03)
+
+    def real_button(self, name, pressed):
+        self.line(f"C {BUTTONS[name]} {1 if pressed else 0}")
 
 
 def main():
@@ -126,6 +141,26 @@ def main():
         f.line(f"M {x1 + 1} {y1 + 1}")
         time.sleep(0.4)
         f.button("left", False)
+    elif cmd == "push":
+        f.push(float(args[0]), float(args[1]))
+    elif cmd == "press":
+        button = args[2] if len(args) > 2 else "left"
+        f.line(f"M {args[0]} {args[1]}")
+        time.sleep(0.1)
+        f.real_button(button, True)
+        time.sleep(0.05)
+        f.real_button(button, False)
+    elif cmd == "pull":
+        x, y, dx, dy = map(float, args)
+        f.line(f"M {x} {y}")
+        time.sleep(0.1)
+        f.real_button("left", True)
+        time.sleep(0.1)
+        f.push(dx, dy)
+        time.sleep(0.2)
+        f.real_button("left", False)
+    elif cmd == "swipe":
+        f.line(f"G {args[0]} {args[1]} {args[2]}")
     else:
         raise SystemExit(f"keys.py: unknown command {cmd}")
     time.sleep(0.05)

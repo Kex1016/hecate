@@ -7,10 +7,11 @@
 //!
 //! - [`sandbox`]: no files but the opened one and the system's fonts, no network, no programs,
 //!   limited memory
-//! - `pdf`: PDFium, made safe to call
+//! - `pdf`: PDFium, made safe to call; `form`: filling in, highlights and copies
 //! - [`serve`]: the requests, one after the other
 
 mod ffi;
+mod form;
 mod pdf;
 pub mod sandbox;
 pub mod serve;

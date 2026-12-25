@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -16,9 +16,10 @@ use futures_core::Stream;
 use rustix::fs::OFlags;
 use zeroize::Zeroizing;
 
+use crate::fields::*;
 use crate::model::*;
 use crate::process::Helper;
-use crate::proto::{Fault, MAX_SIZES, Request, Response};
+use crate::proto::{Fault, MAX_ADDED, MAX_SIZES, Request, Response};
 use crate::reply::{Answerer, Cancel, Reply, lock, reply};
 use crate::search::{Query, SearchOptions};
 use crate::text::PageText;
@@ -34,6 +35,14 @@ const GIVE_UP: u8 = 20;
 const MAX_KEPT_TEXT: usize = 32 << 20;
 /// Pages a search asks for ahead of the one it is at.
 const SEARCH_AHEAD: usize = 4;
+/// Time to write a copy. All of the file goes through the helper once.
+const SAVE: Duration = Duration::from_secs(60);
+/// And for each megabyte of highlights in it.
+const SAVE_MARKS: Duration = Duration::from_secs(10);
+/// How much of a copy is moved at once, in bytes.
+const PIECE: u64 = 4 << 20;
+/// Highlights are handed over in parts of about this size, in bytes.
+const MARKS: usize = 1 << 20;
 /// The format's own limit is 127 bytes.
 const MAX_PASSWORD: usize = 1024;
 
@@ -84,6 +93,29 @@ struct Shared {
     work: Condvar,
     /// What a search read, for the next search.
     texts: Mutex<Texts>,
+    edits: Mutex<Edits>,
+}
+
+/// What was filled in, in order. Every helper has a copy of the document of its own, so each
+/// gets the new ones before the next thing it is asked, and one that is started later gets all.
+#[derive(Default)]
+struct Edits {
+    all: Vec<Edit>,
+}
+
+#[derive(Clone)]
+struct Edit {
+    page: u32,
+    field: u32,
+    /// `None` when there is nothing to do any more: a later one took its place, or it failed.
+    fill: Option<Fill>,
+    /// A helper took it, so whoever asked was told that it is in.
+    taken: bool,
+    /// What the field was called then.
+    name: Option<String>,
+    /// How often it stopped a helper.
+    stops: u8,
+    error: Option<Error>,
 }
 
 #[derive(Default)]
@@ -134,6 +166,7 @@ enum Kind {
     Text,
     Locate,
     Render,
+    Fields,
 }
 
 struct Job {
@@ -161,9 +194,14 @@ impl Job {
             Request::Text { page } => (Kind::Text, *page),
             Request::Locate(dest) => (Kind::Locate, dest.page),
             Request::Render(request) => (Kind::Render, request.page),
-            Request::Outline | Request::Init { .. } | Request::Open { .. } | Request::Cancel => {
-                (Kind::Outline, 0)
-            }
+            Request::Fields { page } | Request::Fill { page, .. } => (Kind::Fields, *page),
+            Request::Outline
+            | Request::Init { .. }
+            | Request::Open { .. }
+            | Request::Mark(_)
+            | Request::Save { .. }
+            | Request::Take { .. }
+            | Request::Cancel => (Kind::Outline, 0),
         }
     }
 }
@@ -195,6 +233,23 @@ impl Document {
             }
         });
         reply
+    }
+
+    /// Opens another file, or this one again after it changed, with the password and the limits
+    /// this one was opened with.
+    pub fn open_again(&self, source: Source) -> Reply<Document> {
+        let options = Options {
+            password: self.0.shared.password.clone(),
+            limits: self.0.shared.limits.clone(),
+        };
+        Document::open(source, options)
+    }
+
+    /// Forgets that a page stopped the reader, so that it is tried again when it is next asked for.
+    pub fn try_again(&self, page: u32) {
+        let mut queue = lock(&self.0.shared.queue);
+        queue.failures.retain(|(_, failed), _| *failed != page);
+        queue.in_a_row = 0;
     }
 
     pub fn info(&self) -> &Info {
@@ -315,6 +370,123 @@ impl Document {
         reply
     }
 
+    /// The fields of the form on a page, with what is in them now.
+    pub fn fields(&self, page: u32, priority: Priority) -> Reply<Vec<Field>> {
+        self.ask(Request::Fields { page }, priority, take_fields)
+    }
+
+    /// Fills in a field and gives the page's fields as they are then. Pages drawn before have to
+    /// be drawn again: fields with the same name on other pages change too. The file stays as it
+    /// is; see [`Document::save`].
+    pub fn fill(&self, page: u32, field: u32, fill: Fill) -> Reply<Vec<Field>> {
+        let shared = &self.0.shared;
+        let mut edits = lock(&shared.edits);
+        let number = edits.all.len();
+        edits.all.push(Edit {
+            page,
+            field,
+            fill: Some(fill.sane()),
+            taken: false,
+            name: None,
+            stops: 0,
+            error: None,
+        });
+        drop(edits);
+        let (answerer, reply): (Answerer<Vec<Field>>, _) = reply();
+        let of = shared.clone();
+        let done = move |output| {
+            let mut edits = lock(&of.edits);
+            let edit = &mut edits.all[number];
+            let answer = match (edit.error.clone(), output) {
+                (Some(e), _) | (None, Err(e)) => Err(e),
+                (None, Ok(Output::Response(response))) => {
+                    take_fields(response).ok_or(Error::Stopped(Stop::Crashed))
+                }
+                (None, Ok(Output::Pixels(_))) => Err(Error::Stopped(Stop::Crashed)),
+            };
+            if let Ok(fields) = &answer {
+                let this = fields.iter().find(|f| f.id == field);
+                edit.name = this.map(|f| f.name.clone());
+            }
+            drop(edits);
+            answerer.answer(answer)
+        };
+        let request = Request::Fields { page };
+        self.push(request, Priority::Now, 0, reply.cancel_handle(), Box::new(done));
+        reply
+    }
+
+    /// Whether something was filled in since the document was opened.
+    pub fn is_filled(&self) -> bool {
+        lock(&self.0.shared.edits).all.iter().any(|e| e.fill.is_some())
+    }
+
+    /// Writes a copy of the document into `to`, an empty file: what was filled in is in it, and
+    /// `marks` as annotations. It is read back before this succeeds, and what was filled in has to be
+    /// in it as [`Document::fields`] shows it.
+    ///
+    /// A helper of its own does it and goes, so the others never have the marks. The beginning,
+    /// as far as it is the same, is copied from the file and not taken from the helper.
+    pub fn save(&self, marks: Vec<Highlight>, to: File) -> Reply<()> {
+        let (answerer, reply) = reply();
+        let cancel = reply.cancel_handle();
+        let doc = self.clone();
+        spawn("lectern-save", move || {
+            answerer.answer(doc.save_now(marks, to, &cancel));
+        });
+        reply
+    }
+
+    fn save_now(&self, marks: Vec<Highlight>, to: File, cancel: &Cancel) -> Result<(), Error> {
+        let pages = self.page_count();
+        if marks.len() > MAX_MARKS {
+            return Err(Error::TooLarge);
+        }
+        let marks = marks.into_iter().filter(|m| m.page < pages);
+        let mut marks: Vec<Highlight> = marks.filter_map(Highlight::sane).collect();
+        if marks.iter().map(Highlight::weight).sum::<usize>() > MAX_ALL_MARKS {
+            return Err(Error::TooLarge);
+        }
+        marks.sort_by_key(|m| m.page);
+        let filled = self.filled_now()?;
+        let shared = &self.0.shared;
+        // What is new goes after the file as it is, which keeps it small, and signatures valid.
+        // Nothing can be added so to a file whose table of contents had to be put right.
+        shared.write_copy(&marks, false, &to, cancel)?;
+        let result = match shared.check_copy(&to, pages, &filled, cancel) {
+            Err(Error::NotPdf | Error::Password { .. } | Error::Stopped(_) | Error::NotInCopy(_)) => {
+                to.set_len(0)?;
+                shared.write_copy(&marks, true, &to, cancel)?;
+                shared.check_copy(&to, pages, &filled, cancel)
+            }
+            result => result,
+        };
+        result.and_then(|()| Ok(to.sync_all()?))
+    }
+
+    /// The fields that were filled in, as they are shown now.
+    fn filled_now(&self) -> Result<Vec<(u32, Field)>, Error> {
+        let mut edits = lock(&self.0.shared.edits).all.clone();
+        edits.retain(|e| e.taken && e.fill.is_some());
+        edits.sort_by_key(|e| (e.page, e.field));
+        let mut out: Vec<(u32, Field)> = Vec::new();
+        for edits in edits.chunk_by(|a, b| a.page == b.page) {
+            let page = edits[0].page;
+            let fields = self.fields(page, Priority::Now).wait()?;
+            for edit in edits {
+                // filling in one field can hide another, which stays filled in
+                let Some(field) = fields.iter().find(|f| f.id == edit.field) else {
+                    continue;
+                };
+                match &edit.name {
+                    Some(name) if *name != field.name => return Err(Error::NotInCopy(name.clone())),
+                    _ => out.push((page, field.clone())),
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Searches every page, beginning at `from` and going around the end. Gives the pages one
     /// by one, those without a match too, so the app can show how far it is.
     pub fn search(&self, text: &str, options: SearchOptions, from: u32) -> Search {
@@ -383,6 +555,17 @@ impl Document {
     }
 }
 
+fn take_fields(response: Response) -> Option<Vec<Field>> {
+    match response {
+        Response::Fields(fields) => {
+            let fields = fields.into_iter().map(Field::sane);
+            // one without a place can't be seen, so nothing may be typed into it
+            Some(fields.filter(|f| !f.rect.is_empty()).collect())
+        }
+        _ => None,
+    }
+}
+
 impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Document({} pages)", self.page_count())
@@ -434,6 +617,7 @@ impl Shared {
             queue: Mutex::default(),
             work: Condvar::new(),
             texts: Mutex::default(),
+            edits: Mutex::default(),
         })
     }
 
@@ -470,6 +654,7 @@ impl Shared {
             Fault::NoSuchPage => Error::NoSuchPage,
             Fault::BrokenPage => Error::BrokenPage,
             Fault::TooLarge => Error::TooLarge,
+            Fault::NotAField => Error::NotAField,
             Fault::Cancelled => Error::Cancelled,
             Fault::Sandbox(why) => Error::Helper(one_line(&why, 200)),
         }
@@ -516,6 +701,179 @@ impl Shared {
         }
     }
 
+    /// Fills in what this helper doesn't have yet. After an `Err` it is of no use any more.
+    fn fill_in(&self, helper: &mut Helper, cancel: &Cancel) -> Result<(), Stop> {
+        loop {
+            let number = helper.filled;
+            let Some(edit) = lock(&self.edits).all.get(number).cloned() else {
+                return Ok(());
+            };
+            helper.filled += 1;
+            let Some(fill) = edit.fill else { continue };
+            if edit.taken && edit.stops >= TRIES {
+                helper.missed.push(number);
+                continue;
+            }
+            let id = helper.next_id();
+            let request = Request::Fill {
+                page: edit.page,
+                field: edit.field,
+                fill,
+            };
+            // not to be cancelled: the next request needs it too
+            let answer = helper.ask(id, &request, self.limits.page, &Cancel::default());
+            let mut edits = lock(&self.edits);
+            match answer {
+                Ok(Ok(Response::Filled)) => {
+                    let same = |e: &&mut Edit| (e.page, e.field) == (edit.page, edit.field);
+                    for old in edits.all[..number].iter_mut().filter(same) {
+                        old.fill = None;
+                    }
+                    helper.missed.retain(|n| edits.all[*n].fill.is_some());
+                    (edits.all[number].taken, edits.all[number].stops) = (true, 0);
+                }
+                // it was in once, and whoever asked was told so: that doesn't become untrue in silence
+                Ok(Err(_)) if edits.all[number].taken => helper.missed.push(number),
+                Ok(Err(fault)) => {
+                    let edit = &mut edits.all[number];
+                    edit.fill = None;
+                    edit.error.get_or_insert(self.error(fault));
+                }
+                Ok(Ok(_)) | Err(_) => {
+                    let stop = answer.err().unwrap_or(Stop::Crashed);
+                    let edit = &mut edits.all[number];
+                    edit.stops += 1;
+                    if edit.stops >= TRIES && !edit.taken {
+                        tracing::warn!("field {} of page {}: {stop}", edit.field, edit.page + 1);
+                        edit.fill = None;
+                        edit.error.get_or_insert(Error::Stopped(stop));
+                    }
+                    return Err(stop);
+                }
+            }
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn write_copy(&self, marks: &[Highlight], anew: bool, to: &File, cancel: &Cancel) -> Result<(), Error> {
+        let mut helper = loop {
+            let (mut helper, _) = self.connect(cancel)?;
+            match self.fill_in(&mut helper, cancel) {
+                Ok(()) => break helper,
+                // an edit is given up after a while, so this ends
+                Err(_) if !cancel.is_cancelled() => {}
+                Err(_) => return Err(Error::Cancelled),
+            }
+        };
+        if let Some(number) = helper.missed.first() {
+            let name = lock(&self.edits).all[*number].name.clone();
+            return Err(Error::NotInCopy(name.unwrap_or_else(|| "a field".into())));
+        }
+        let all: usize = marks.iter().map(Highlight::weight).sum();
+        let limit = SAVE + SAVE_MARKS * (all >> 20) as u32;
+        let mut weight = 0;
+        let mut part = vec![];
+        for (i, mark) in marks.iter().enumerate() {
+            weight += mark.weight();
+            part.push(mark.clone());
+            if weight < MARKS && i + 1 < marks.len() {
+                continue;
+            }
+            weight = 0;
+            let id = helper.next_id();
+            match helper.ask_much(id, &Request::Mark(std::mem::take(&mut part)), limit, cancel) {
+                Ok(Ok(Response::Marked)) => {}
+                Ok(Ok(_)) => return Err(Error::Stopped(Stop::Crashed)),
+                Ok(Err(fault)) => return Err(self.error(fault)),
+                Err(stop) => return Err(Error::Stopped(stop)),
+            }
+        }
+        let id = helper.next_id();
+        let answer = helper.ask(id, &Request::Save { anew }, limit, cancel);
+        let length = self.file.metadata()?.len();
+        let (same, more) = match answer.map_err(Error::Stopped)? {
+            Ok(Response::Saved { same, more })
+                if same <= length && more <= length.saturating_add(MAX_ADDED) =>
+            {
+                (same, more)
+            }
+            Ok(_) => return Err(Error::Stopped(Stop::Crashed)),
+            Err(fault) => return Err(self.error(fault)),
+        };
+        let mut at = 0;
+        let mut buffer = vec![0; PIECE.min(same) as usize];
+        while at < same {
+            let piece = PIECE.min(same - at) as usize;
+            self.file.read_exact_at(&mut buffer[..piece], at)?;
+            to.write_all_at(&buffer[..piece], at)?;
+            at += piece as u64;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+        }
+        let mut from = 0;
+        while from < more {
+            let length = PIECE.min(more - from);
+            let request = Request::Take {
+                from,
+                length: length as u32,
+            };
+            let id = helper.next_id();
+            let piece = helper
+                .draw(id, &request, length as usize, self.limits.page, cancel)
+                .map_err(Error::Stopped)?
+                .map_err(|fault| self.error(fault))?;
+            to.write_all_at(&piece, same + from)?;
+            from += length;
+        }
+        Ok(())
+    }
+
+    /// Whether a copy opens as this document did and has what was filled in.
+    fn check_copy(
+        &self,
+        copy: &File,
+        pages: u32,
+        filled: &[(u32, Field)],
+        cancel: &Cancel,
+    ) -> Result<(), Error> {
+        let copy = Shared {
+            file: read_only(copy.try_clone()?)?,
+            password: self.password.clone(),
+            limits: self.limits.clone(),
+            queue: Mutex::default(),
+            work: Condvar::new(),
+            texts: Mutex::default(),
+            edits: Mutex::default(),
+        };
+        let (mut helper, info) = copy.connect(cancel)?;
+        if info.pages != pages {
+            return Err(Error::NotPdf);
+        }
+        // Adobe's programs would show the form in XML, where nothing is filled in
+        if !filled.is_empty() && info.form == Form::Xfa {
+            return Err(Error::NotInCopy("the form".into()));
+        }
+        for wanted in filled.chunk_by(|a, b| a.0 == b.0) {
+            let id = helper.next_id();
+            let request = Request::Fields { page: wanted[0].0 };
+            let answer = helper.ask(id, &request, self.limits.page, cancel);
+            let fields = match answer.map_err(Error::Stopped)? {
+                Ok(response) => take_fields(response).ok_or(Error::Stopped(Stop::Crashed))?,
+                Err(fault) => return Err(self.error(fault)),
+            };
+            for (_, field) in wanted {
+                let same = |f: &Field| (f.id, &f.name, &f.kind) == (field.id, &field.name, &field.kind);
+                if !fields.iter().any(same) {
+                    return Err(Error::NotInCopy(field.title().into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn work(&self, slot: &mut Option<Helper>, job: &Job) -> Result<Output, Error> {
         let key = job.key();
         loop {
@@ -544,6 +902,10 @@ impl Shared {
                     slot.insert(connected?.0)
                 }
             };
+            if self.fill_in(helper, &job.cancel).is_err() {
+                *slot = None;
+                continue;
+            }
             let used = helper.served > 0;
             let id = helper.next_id();
             if !job.cancel.start(helper.sender(), id) {
