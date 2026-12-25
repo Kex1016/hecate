@@ -87,16 +87,15 @@ impl App {
         let Some(c) = &mut self.chooser else { return };
         // The window is up now: the arm counts from here (and again on every focus).
         c.arm.start();
-        if c.parent.is_some() {
+        if c.parented {
             return;
         }
         let Some(handle) = c.ask.wayland_parent().map(str::to_owned) else {
             return;
         };
-        // SAFETY: the handles are this window's, taken on iced's thread; `parent` is dropped
-        // in `chooser_finish` and `quit`, before the window closes.
+        // SAFETY: the handles are this window's, taken on iced's thread, where we are now.
         match unsafe { super::parent::set(h, &handle) } {
-            Ok(p) => c.parent = Some(p),
+            Ok(()) => c.parented = true,
             Err(e) => tracing::info!("parenting the chooser: {e}"),
         }
     }
@@ -529,7 +528,6 @@ impl App {
                 send(&a);
             }
         }
-        c.parent = None;
         // Not `quit`: it keeps the person's folder settings, session and cwd file, and the
         // chooser is no browsing of theirs (X3 #2). Only the cleanup.
         self.sched.cancel_all();

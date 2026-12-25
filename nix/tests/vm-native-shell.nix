@@ -131,7 +131,7 @@ let
   python = pkgs.python3.withPackages (p: [ p.dbus-next ]);
   password = "e2e-pass-1";
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-vm-native-shell";
   # Without KVM every step is many times slower: the timeouts below are generous.
   globalTimeout = 4 * 3600;

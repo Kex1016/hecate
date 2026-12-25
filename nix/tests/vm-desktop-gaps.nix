@@ -76,7 +76,7 @@ let
     ];
   };
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-vm-desktop-gaps";
   # Without KVM every step is many times slower: the timeouts are generous.
   globalTimeout = 4 * 3600;

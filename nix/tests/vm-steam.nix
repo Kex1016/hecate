@@ -48,7 +48,7 @@ let
 in
 assert builtins.any (p: p.name == fhsHelpers.name) steamExtra.programs.steam.extraPackages;
 assert steamExtra.programs.gamescope.enableWsi;
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-steam";
   nodes.machine =
     { pkgs, ... }:

@@ -250,7 +250,15 @@ fn a_lost_compositor_lets_drag_and_drop_come_after_the_window() {
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
         "the thread ends by itself"
     );
+    // files dropped on the window, still waiting for an answer
+    let dropped = || Dropped {
+        offer: wl.selection().unwrap(),
+        line: wl.line.clone(),
+    };
+    let (kept, answered) = (dropped(), dropped());
     drop((surface, conn));
+    answered.finish(Some(super::Action::Copy));
+    drop(kept);
     assert!(
         held_after_drop(wl),
         "a connection that is freed already isn't let go of again"

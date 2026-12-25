@@ -73,7 +73,7 @@ let
         print("done")
       '';
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-wisp-helper";
   nodes.machine =
     { pkgs, ... }:
