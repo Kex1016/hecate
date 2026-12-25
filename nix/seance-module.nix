@@ -24,8 +24,8 @@ in
 {
   options.programs.hecate.seance = {
     enable = lib.mkEnableOption ''
-      Seance, the terminal (`hecate-seance`). This only installs it: the default terminal stays
-      what it is
+      Seance, the terminal (`hecate-seance`). This only installs it. hecate and its shell open it when nothing
+      names another terminal
     '';
 
     package = lib.mkOption {

@@ -1,6 +1,6 @@
 //! `hecate-satchel [PATH...]`: Satchel, hecate's file manager.
 //!
-//! PATH is a folder to open, or a file to open its folder with the cursor on it, as a path or a
+//! PATH is a folder or an archive to open, or a file to open its folder with the cursor on it, as a path or a
 //! `file://` URI; several open a tab each. The window
 //! is `ui`; the preview column is `preview`; drag and drop and the file clipboard are `dnd`.
 
@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: hecate-satchel [OPTIONS] [PATH...]
 
-Opens Satchel at each PATH (a folder, or a file to show in its folder; a path or a file://
-URI) in a tab of its own, else where the last session left its tabs, else at home. A running
+Opens Satchel at each PATH (a folder or an archive, or a file to show in its folder; a path or
+a file:// URI) in a tab of its own, else where the last session left its tabs, else at home. A running
 Satchel opens them in new tabs instead.
 
   --chooser-file FILE  opening files writes their paths to FILE, one per line, and quits

@@ -63,7 +63,7 @@ nearest stacking equivalent or dropped.
 
 | bind                         | action                         | origin |
 | ---------------------------- | ------------------------------ | ------ |
-| `Mod+Return`                 | `spawn $TERMINAL` (fallback `foot`, `kitty`, `alacritty`) | all three |
+| `Mod+Return`                 | `spawn $TERMINAL` (fallback `hecate-seance`, `foot`, `kitty`, `alacritty`) | all three |
 | `Mod+Shift+E`                | `exit`                         | niri default |
 | `Mod+Ctrl+Alt+R`             | `reload`                       | new; `Mod+Shift+C` is end-4's colour picker |
 | `Mod+Shift+L`                | `systemctl suspend`            | end-4 |
