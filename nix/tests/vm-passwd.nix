@@ -18,7 +18,7 @@ let
         printf '[preferred]\ndefault=gtk\n' > $out/share/hecate/hecate-portals-gtk.conf
       '';
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-passwd";
 
   nodes.machine =

@@ -35,7 +35,7 @@ let
 
   homeManager = self.inputs.home-manager;
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-session";
 
   nodes.machine = {

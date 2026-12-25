@@ -80,7 +80,7 @@ let
     }
   );
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-vm-gamepad";
   globalTimeout = 2 * 3600;
   nodes.machine =

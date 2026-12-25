@@ -21,6 +21,10 @@
 //! frame is up the widget paints its hole black instead of showing what is behind the window.
 //!
 //! A mutex around the child surface keeps the two threads' commits from interleaving.
+//!
+//! All of this stands on the window's connection. When the compositor goes away, winit frees
+//! that before the app and its [`Sub`] are dropped. The render thread notices ([`Pulse`]) and
+//! leaves everything it has as it is, for destroying it would use the freed connection.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -47,7 +51,7 @@ use crate::ffi::{self, OpenglFbo, OpenglInitParams};
 use crate::player::{Event, Mpv};
 use crate::render::RenderContext;
 use crate::stats::Stats;
-use crate::wl::{ForeignWindow, RawHandles};
+use crate::wl::{ForeignWindow, Pulse, RawHandles};
 
 #[allow(non_camel_case_types)]
 type wl_egl_window = c_void;
@@ -286,6 +290,7 @@ impl Sub {
         let werr = |e: &dyn std::fmt::Display| crate::Error::Wayland(e.to_string());
         let win = unsafe { ForeignWindow::new(h) }?;
         let conn = win.conn.clone();
+        let pulse = Pulse::new(&conn).map_err(|e| werr(&e))?;
         let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| werr(&e))?;
         let qh = queue.handle();
         let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).map_err(|e| werr(&e))?;
@@ -358,8 +363,19 @@ impl Sub {
                 let (display, child_ptr) = (display, child_ptr);
                 let (tx, surf, shown, showing, stats) = ctx;
                 let _outputs = outputs;
-                match Renderer::new(display.0, child_ptr.0, mpv, surf, tx, shown, showing, sink, stats) {
-                    Ok(mut r) => {
+                match Renderer::new(
+                    display.0,
+                    child_ptr.0,
+                    mpv,
+                    surf,
+                    pulse,
+                    tx,
+                    shown,
+                    showing,
+                    sink,
+                    stats,
+                ) {
+                    Ok(r) => {
                         let _ = init_tx.send(Ok(r.renderer.clone()));
                         r.run(rx, queue, state);
                     }
@@ -503,6 +519,7 @@ impl Sub {
 
 struct Renderer {
     surf: Arc<Mutex<Surf>>,
+    pulse: Pulse,
     egl_window: *mut wl_egl_window,
     ctx: Context,
     surface: egl::Surface,
@@ -524,6 +541,7 @@ impl Renderer {
         child: *mut c_void,
         mpv: Arc<Mpv>,
         surf: Arc<Mutex<Surf>>,
+        pulse: Pulse,
         tx: Sender<Cmd>,
         shown: Shown,
         showing: Arc<AtomicBool>,
@@ -574,6 +592,7 @@ impl Renderer {
         });
         Ok(Renderer {
             surf,
+            pulse,
             egl_window,
             ctx,
             surface,
@@ -589,9 +608,13 @@ impl Renderer {
         })
     }
 
-    fn run(&mut self, rx: Receiver<Cmd>, mut queue: wayland_client::EventQueue<State>, mut state: State) {
+    fn run(mut self, rx: Receiver<Cmd>, mut queue: wayland_client::EventQueue<State>, mut state: State) {
         loop {
-            let cmd = match rx.recv_timeout(QUIET) {
+            let cmd = rx.recv_timeout(QUIET);
+            if self.pulse.lost() {
+                return self.abandon(queue);
+            }
+            let cmd = match cmd {
                 Ok(c) => c,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     self.maybe_desync();
@@ -625,6 +648,9 @@ impl Renderer {
                     }
                 }
             }
+            if self.pulse.lost() {
+                return self.abandon(queue);
+            }
             let _ = queue.dispatch_pending(&mut state);
         }
         self.rc = None;
@@ -636,6 +662,13 @@ impl Renderer {
         s.subsurface.destroy();
         s.child.destroy();
         let _ = s.conn.flush();
+    }
+
+    /// The compositor is gone. Everything stays as it is until the process ends, mpv's core
+    /// too, which may not go before its render context.
+    fn abandon(self, queue: wayland_client::EventQueue<State>) {
+        tracing::debug!("mpv: the compositor is gone, leaving the video's surface");
+        std::mem::forget((self, queue));
     }
 
     fn maybe_desync(&mut self) {
@@ -690,6 +723,10 @@ impl Renderer {
             let Some(g) = s.geom.filter(|g| !g.hidden()) else {
                 return;
             };
+            // Drawing may have waited for the frame's time.
+            if self.pulse.lost() {
+                return;
+            }
             s.set_viewport(g, size);
             if let Err(e) = self.ctx.egl.swap_buffers(self.ctx.display, self.surface) {
                 tracing::warn!("mpv swap: {e}");
