@@ -2,12 +2,13 @@
 //! feature): lay an element out, run operations on it, and hand it events in batches the way the
 //! runtime does.
 
+use iced::advanced::renderer::{Headless as _, Renderer as _};
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::advanced::widget::{self, Tree};
 use iced::advanced::{Layout, Shell, clipboard, input_method, layout};
 use iced::keyboard::key::{Code, NativeCode, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
-use iced::{Element, Event, Pixels, Point, Rectangle, Size, mouse, touch, window};
+use iced::{Color, Element, Event, Pixels, Point, Rectangle, Size, mouse, touch, window};
 
 use crate::draw::Renderer;
 
@@ -212,6 +213,23 @@ impl<'a, M: 'a> Ui<'a, M> {
             out.extend(self.send_at(mouse::Cursor::Available(p), &[finger(id, *kind, p)]));
         }
         out
+    }
+
+    /// The window as it is drawn, on black: four bytes a pixel, row after row.
+    pub fn draw(&mut self) -> Vec<u8> {
+        let window = Rectangle::with_size(self.size);
+        self.renderer.reset(window);
+        self.root.as_widget().draw(
+            &self.tree,
+            &mut self.renderer,
+            &iced::Theme::Dark,
+            &crate::draw::style(),
+            Layout::new(&self.node),
+            mouse::Cursor::Unavailable,
+            &window,
+        );
+        let size = Size::new(self.size.width as u32, self.size.height as u32);
+        self.renderer.screenshot(size, 1., Color::BLACK)
     }
 
     /// Events for what the widgets show over the others (an open list).

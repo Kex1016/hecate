@@ -811,7 +811,7 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
         _: &renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
         let bounds = layout.bounds();
@@ -875,7 +875,10 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
             width: text.width + 1.,
             height: text.height,
         };
-        renderer.with_layer(clip, |renderer| {
+        // The layer cuts the text. The software renderer leaves that out for a text whose own clip is
+        // all inside the layer, so this one is larger.
+        let room = draw::expand(clip, 1.);
+        let value = |renderer: &mut Renderer| {
             if self.value.is_empty() && state.preedit.is_none() {
                 draw::line(
                     renderer,
@@ -884,7 +887,7 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
                     fonts::MONO,
                     size,
                     fade(Ink::Muted.color()),
-                    clip,
+                    room,
                 );
                 if focused && !self.read_only {
                     caret(renderer, self.role, Point::new(text.x, text.y), self.ch(), None);
@@ -927,7 +930,7 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
                                 fonts::MONO,
                                 size,
                                 color,
-                                clip,
+                                room,
                             );
                         }
                     } else {
@@ -938,7 +941,7 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
                             fonts::MONO,
                             size,
                             color,
-                            clip,
+                            room,
                         );
                     }
                 };
@@ -959,7 +962,7 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
                     shown_row(row.start, c, ox, renderer);
                     let px = x_of(c);
                     let pw = crate::text::cells(pre) as f32 * self.ch();
-                    draw::line(renderer, pre, Point::new(px, y), fonts::MONO, size, color, clip);
+                    draw::line(renderer, pre, Point::new(px, y), fonts::MONO, size, color, room);
                     draw::hline(renderer, px, y + self.line() - 2., pw, color);
                     shown_row(c, row.end, px + pw, renderer);
                     let caret_at = caret_at.map_or(pw, |s| crate::text::cells(&s) as f32 * self.ch());
@@ -985,7 +988,11 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
                     }
                 }
             }
-        });
+        };
+        // a layer is not cut to the list around it
+        if let Some(clip) = clip.intersection(viewport) {
+            renderer.with_layer(clip, value);
+        }
 
         if focused && self.role != Role::Nav {
             draw::focus_ring(renderer, bounds);
@@ -1122,6 +1129,28 @@ mod tests {
 
     fn cursor(ui: &Ui<'_, Msg>) -> usize {
         ui.tree.state.downcast_ref::<State>().edit.cursor
+    }
+
+    /// What is longer than its field ends at the field's edge, in the software renderer too.
+    #[test]
+    fn a_long_value_stays_in_its_field() {
+        for secret in [false, true] {
+            let field = TextInput::new("a value that is much longer than its field")
+                .boxed()
+                .width(100.);
+            let pixels = Ui::<Msg>::new(if secret { field.secret() } else { field }).draw();
+            let row = |y: usize| &pixels[y * 1600..][..1600];
+            let outside: Vec<_> = (0..200)
+                .filter(|&y| {
+                    row(y)[400..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[..3] != [0, 0, 0])
+                })
+                .collect();
+            assert!(outside.is_empty(), "secret {secret}: rows {outside:?}");
+        }
     }
 
     /// `→` in the middle of a word is the caret's, and at its end the list's below.
