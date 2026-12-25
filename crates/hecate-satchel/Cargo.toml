@@ -60,6 +60,8 @@ md-5 = "0.10"
 sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["aes256", "compress", "bzip2", "deflate", "ppmd"] }
 
 [dev-dependencies]
+# A compositor to close the window's connection on (src/dnd/closing.rs).
+wayland-server = "0.31"
 # The PDF preview's test runs the tasks and draws the window (hecate-lectern's tests/rig).
 iced_runtime = "0.14"
 png = "0.18"
