@@ -15,6 +15,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hecate_lectern::engine::{Rect, Rotation};
 use hecate_lectern::viewer::Colour;
@@ -211,12 +213,22 @@ pub struct Known {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    turns: Arc<Turns>,
+}
+
+/// The order places are written in. Each write has a thread of its own, so an older one can come last.
+#[derive(Debug, Default)]
+struct Turns {
+    last: AtomicU64,
+    /// The newest turn written, by the entry's id.
+    written: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Store {
     pub fn new(state: &Path) -> Store {
         Store {
             dir: state.join("hecate-lectern"),
+            turns: Arc::default(),
         }
     }
 
@@ -306,9 +318,19 @@ impl Store {
         there.take(RECENT).collect()
     }
 
-    /// Notes where a file was left.
-    pub fn remember(&self, entry: Entry) -> io::Result<()> {
+    /// A place in the order of writes, taken when what is to be written is made.
+    pub fn turn(&self) -> u64 {
+        self.turns.last.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Notes where a file was left, unless something newer was written already.
+    pub fn remember(&self, entry: Entry, turn: u64) -> io::Result<()> {
         let _lock = self.lock()?;
+        let mut written = self.turns.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if written.get(&entry.id).is_some_and(|newest| *newest > turn) {
+            return Ok(());
+        }
+        let id = entry.id.clone();
         let path = self.places();
         let mut entries: Vec<Entry> = self.read_or_set_aside(&path)?;
         // the notes are counted where they are changed
@@ -323,7 +345,9 @@ impl Store {
             left = left.saturating_sub(1);
             left > 0 || e.notes > 0
         });
-        write(&path, &entries)
+        write(&path, &entries)?;
+        written.insert(id, turn);
+        Ok(())
     }
 
     /// Changes a file's notes and gives all of them. `entry` says which file they belong to.
@@ -531,7 +555,7 @@ mod tests {
         fs::write(&file, "one").unwrap();
         assert!(store.look_up(&file).unwrap().entry.is_none());
         let kept = entry(&file, 147);
-        store.remember(kept.clone()).unwrap();
+        store.remember(kept.clone(), store.turn()).unwrap();
         let known = store.look_up(&file).unwrap();
         assert_eq!(
             (known.entry.as_ref(), known.same, known.size),
@@ -563,7 +587,7 @@ mod tests {
             let own = known.entry.unwrap();
             assert_ne!(own.id, of.id);
             assert_eq!((&own.path, own.place.page, known.notes.len()), (&copy, 3, 1));
-            store.remember(own).unwrap();
+            store.remember(own, store.turn()).unwrap();
         }
         let own = store.look_up(&copy).unwrap().entry.unwrap();
         store
@@ -633,7 +657,7 @@ mod tests {
                 });
             }
         });
-        store.remember(entry(&file, 3)).unwrap();
+        store.remember(entry(&file, 3), store.turn()).unwrap();
         let known = store.look_up(&file).unwrap();
         assert_eq!((known.notes.len(), known.entry.unwrap().notes), (20, 20));
         assert!(known.notes.is_sorted_by_key(|n| n.page));
@@ -677,10 +701,13 @@ mod tests {
             .collect();
         write(&store.places(), &many).unwrap();
         store
-            .remember(Entry {
-                id: "ffffff".into(),
-                ..of.clone()
-            })
+            .remember(
+                Entry {
+                    id: "ffffff".into(),
+                    ..of.clone()
+                },
+                store.turn(),
+            )
             .unwrap();
         let left: Vec<Entry> = read(&store.places()).unwrap();
         assert!(left.len() <= MOST + 1);
@@ -693,10 +720,10 @@ mod tests {
         let store = Store::new(dir.path());
         let file = dir.path().join("a.pdf");
         fs::write(&file, "one").unwrap();
-        store.remember(entry(&file, 1)).unwrap();
+        store.remember(entry(&file, 1), store.turn()).unwrap();
         fs::write(store.places(), "{ not json").unwrap();
         assert!(store.look_up(&file).unwrap().entry.is_none());
-        store.remember(entry(&file, 2)).unwrap();
+        store.remember(entry(&file, 2), store.turn()).unwrap();
         assert_eq!(store.look_up(&file).unwrap().entry.unwrap().place.page, 2);
         let aside = |e: &fs::DirEntry| e.file_name().to_string_lossy().contains("broken");
         assert_eq!(
@@ -705,5 +732,19 @@ mod tests {
         );
         // an id from an edited file is no way out of the folder
         assert!(store.notes("../../x").is_none());
+    }
+
+    #[test]
+    fn an_older_place_that_is_written_late_undoes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let file = dir.path().join("a.pdf");
+        fs::write(&file, "%PDF a").unwrap();
+        let (older, newer) = (store.turn(), store.turn());
+        store.clone().remember(entry(&file, 9), newer).unwrap();
+        store.clone().remember(entry(&file, 3), older).unwrap();
+        assert_eq!(store.recent()[0].place.page, 9);
+        store.remember(entry(&file, 4), store.turn()).unwrap();
+        assert_eq!(store.recent()[0].place.page, 4);
     }
 }
