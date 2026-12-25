@@ -252,6 +252,7 @@ impl Rig {
             space: Arc::new(move |p: &Path| readings.lock().unwrap().get(p).copied()),
             coredumps: dir.path().to_path_buf(),
             uid: 1000,
+            config_error: Arc::new(|| Box::pin(async { None })),
             open: Arc::new(move |argv| {
                 let _ = tx.send(Heard::Open(argv));
             }),
@@ -316,6 +317,32 @@ async fn a_disk_is_watched_while_its_switch_is_on() {
     assert_eq!(summary(&rig.next().await), "disk nearly full");
     // another look (the config changed) says nothing new
     rig.change(|c| c.battery.low = 21);
+    rig.quiet().await;
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_hecate_does_not_use_all_of_is_said_at_the_start() {
+    let Some(bus) = testing::bus() else { return };
+    let mut rig = Rig::new(bus, "config").await;
+    let task = rig.start();
+    rig.quiet().await;
+    task.abort();
+    rig.sources.config_error =
+        Arc::new(|| Box::pin(async { Some("left out keybinds.toml: spawn [\"secret\"]".into()) }));
+    let task = rig.start();
+    let Heard::Notify {
+        app, summary, body, ..
+    } = rig.next().await
+    else {
+        panic!("not a notice");
+    };
+    assert_eq!(
+        (app.as_str(), summary.as_str()),
+        ("hecate", "some settings are not in use")
+    );
+    assert!(!body.contains("secret"), "it may show on the lock screen: {body}");
+    // once
     rig.quiet().await;
     task.abort();
 }

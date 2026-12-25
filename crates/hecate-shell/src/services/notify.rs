@@ -14,6 +14,18 @@ pub async fn send(
     critical: bool,
     transient: bool,
 ) -> zbus::Result<u32> {
+    send_replacing(0, app, summary, body, critical, transient).await
+}
+
+/// [`send`], taking the place of the notification `replaces` (0 for none).
+pub async fn send_replacing(
+    replaces: u32,
+    app: &str,
+    summary: &str,
+    body: &str,
+    critical: bool,
+    transient: bool,
+) -> zbus::Result<u32> {
     let conn = bus::session().await?;
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("urgency", Value::U8(if critical { 2 } else { 1 }));
@@ -26,7 +38,7 @@ pub async fn send(
         "/org/freedesktop/Notifications",
         Some("org.freedesktop.Notifications"),
         "Notify",
-        &(app, 0u32, "", summary, body, actions, hints, -1i32),
+        &(app, replaces, "", summary, body, actions, hints, -1i32),
     )
     .await?
     .body()

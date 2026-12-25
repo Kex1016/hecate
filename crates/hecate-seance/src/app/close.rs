@@ -15,7 +15,7 @@ use hecate_seance::widget::{Action, KeyPress};
 use super::keys::{self, Command};
 use super::sight::Held;
 use super::view::{EDGE, El, TABS, root};
-use super::{App, Message, Win, after};
+use super::{App, LOOK, Message, Win, after};
 use crate::tabs::{Name, Tab};
 use hecate_seance::foot::{self, Answer, Question, Status};
 
@@ -40,6 +40,8 @@ pub struct Closing {
     pub what: What,
     /// Its number. It changes with what is asked, and the wait for a yes begins again.
     pub serial: u64,
+    /// The number it came up with, which stays its own.
+    first: u64,
     /// The tabs that had something running when it was last looked.
     busy: Vec<u64>,
     /// What each tab was last seen to run: one for a tab, whatever its program says.
@@ -69,12 +71,16 @@ pub(super) const STEADY: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg {
     Keep,
-    Yes,
+    /// To the question with this number. The kit lets a held button answer only while what it
+    /// sends stays the same, so a yes names what it was a yes to.
+    Yes(u64),
     /// To one of the busy tabs.
     Go(u64),
     /// The question with this number is on the screen.
     Drawn(u64),
     Tick(u64),
+    /// Time to look again at what runs under the question that came up with this number.
+    Look(u64),
 }
 
 /// How much of the question fits the window.
@@ -112,8 +118,8 @@ impl App {
         }
         // a question only stands in the tab it is about
         let shown = self.show(id, at);
-        self.ask_close(id, What::Tab(tab));
-        shown
+        let looks = self.ask_close(id, What::Tab(tab));
+        Task::batch([shown, looks])
     }
 
     /// The compositor's close key, or whatever else asks a window to close.
@@ -127,20 +133,19 @@ impl App {
         if self.busy_tabs(id, What::Window).is_empty() {
             return self.close_window(id);
         }
-        self.ask_close(id, What::Window);
-        Task::none()
+        self.ask_close(id, What::Window)
     }
 
     /// Puts the question up. The same one asked again stays as it is, with its wait.
-    fn ask_close(&mut self, id: window::Id, what: What) {
+    fn ask_close(&mut self, id: window::Id, what: What) -> Task<Message> {
         let busy = self.busy_tabs(id, what);
         let last = self.run_in(id, &busy);
         let serial = self.id();
         let Some(win) = self.windows.get_mut(&id) else {
-            return;
+            return Task::none();
         };
         if win.closing.as_ref().is_some_and(|c| c.what == what) {
-            return;
+            return Task::none();
         }
         win.help = false;
         win.pending.clear();
@@ -148,6 +153,7 @@ impl App {
         win.closing = Some(Closing {
             what,
             serial,
+            first: serial,
             busy,
             last,
             anew: (0, Instant::now()),
@@ -158,6 +164,7 @@ impl App {
             self.pad.menu = None;
             self.pad.let_go();
         }
+        look_later(id, serial)
     }
 
     /// The tabs a question of this kind is about.
@@ -183,6 +190,20 @@ impl App {
             .filter(|t| busy.contains(&t.id))
             .map(runs)
             .collect()
+    }
+
+    /// A program can take over without a word, so what is in front is read again.
+    fn look_again(&mut self, id: window::Id) {
+        let Some(win) = self.windows.get_mut(&id) else {
+            return;
+        };
+        for tab in &mut win.tabs {
+            // the look that output has asked for still comes
+            let looking = tab.looking;
+            tab.look();
+            tab.looking = looking;
+        }
+        self.recheck(id);
     }
 
     /// Something may have started or ended: a question that says something else waits anew.
@@ -288,8 +309,8 @@ impl App {
             Msg::Keep => {
                 self.unask(id);
             }
-            Msg::Yes if ready && yes => return self.close_answered(id),
-            Msg::Yes => {}
+            Msg::Yes(serial) if serial == closing.serial && ready && yes => return self.close_answered(id),
+            Msg::Yes(_) => {}
             Msg::Go(tab) => return self.go_to(id, tab),
             Msg::Drawn(serial) if serial == closing.serial => {
                 // a question without a yes on it starts no wait
@@ -302,7 +323,11 @@ impl App {
                 closing.ticking = false;
                 return self.close_tick(id);
             }
-            Msg::Drawn(_) | Msg::Tick(_) => {}
+            Msg::Look(first) if first == closing.first => {
+                self.look_again(id);
+                return look_later(id, first);
+            }
+            Msg::Drawn(_) | Msg::Tick(_) | Msg::Look(_) => {}
         }
         Task::none()
     }
@@ -335,6 +360,14 @@ impl App {
 
     /// The yes was given: what was asked about closes.
     pub(super) fn close_answered(&mut self, id: window::Id) -> Task<Message> {
+        // what is about to end is read once more: a question that says something else now
+        // has not been answered
+        let serial = |app: &Self| Some(app.windows.get(&id)?.closing.as_ref()?.serial);
+        let answered = serial(self);
+        self.look_again(id);
+        if serial(self) != answered {
+            return Task::none();
+        }
         let Some(closing) = self.unask(id) else {
             return Task::none();
         };
@@ -545,7 +578,7 @@ impl App {
                 2 => "close and end both".to_owned(),
                 n => format!("close and end all {n}"),
             };
-            let yes = Answer::yes(words, "enter", say(Msg::Yes));
+            let yes = Answer::yes(words, "enter", say(Msg::Yes(closing.serial)));
             question = question.answer(yes.ink(Ink::Love).awake(awake));
         }
         if fit.goto && closing.what == What::Window && win.tabs.len() > 1 {
@@ -606,6 +639,10 @@ impl App {
         let mut busy = (win.tabs.iter()).filter(|t| closing.busy.contains(&t.id));
         busy.nth(which).map(|t| Msg::Go(t.id))
     }
+}
+
+fn look_later(id: window::Id, first: u64) -> Task<Message> {
+    after(LOOK, Message::Closing(id, Msg::Look(first)))
 }
 
 /// The busy tabs by their numbers.

@@ -8,8 +8,9 @@
 # with a software renderer and one 1280x800 output (e2e-hecate.nix: the patch is for tests only);
 # keys, the pointer and swipes go through its seat (portal/keys.py).
 #
-# The computer also sleeps for real once, with an alarm due meanwhile. That resets the devices,
-# which a store shared from the host doesn't survive, so the store is an image here.
+# The computer also goes to sleep once, with an alarm due meanwhile. That is the kernel's own test
+# of a suspend (pm_test), which stops at the frozen programs: the store shared from the host doesn't
+# survive more.
 #
 # Every step runs even when one before it failed; the failures are listed at the end.
 # Screenshots land in $out/shots.
@@ -90,7 +91,6 @@ pkgs.testers.runNixOSTest {
       virtualisation = {
         memorySize = 6144;
         cores = 2;
-        useNixStoreImage = true;
         # Home Manager puts its generation there.
         writableStore = true;
         # The disk that fills up.

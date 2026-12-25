@@ -8,6 +8,7 @@ use haiiro_iced::iced::Size;
 use haiiro_iced::iced::keyboard::Modifiers;
 use haiiro_iced::iced::keyboard::key::{Code, Named};
 use haiiro_iced::pad::{Cmd, Dir, Kind};
+use haiiro_iced::testing::held;
 use hecate_seance::widget::{Action, CommandState, Exit, Front, Notice};
 
 use super::close::{Msg, STEADY, What};
@@ -582,7 +583,8 @@ fn a_busy_tab_is_asked_about_and_a_yes_waits_until_it_was_read() {
     rig.enter(id);
     assert!(rig.asking(id).is_some(), "nobody can have read it");
     // the button is as deaf as the key
-    let _ = rig.app.update(Message::Closing(id, Msg::Yes));
+    let serial = rig.serial(id);
+    let _ = rig.app.update(Message::Closing(id, Msg::Yes(serial)));
     assert!(rig.asking(id).is_some());
     rig.read_it(id);
     // the last enter began the wait again, and it is longer for somebody who typed
@@ -802,6 +804,147 @@ fn a_question_about_another_command_line_waits_anew() {
     assert_ne!(rig.serial(id), before);
     rig.enter(id);
     assert!(rig.asking(id).is_some());
+}
+
+/// What a click on the close question's yes sends. The kit lets a held button answer only while
+/// this stays the same.
+fn click_on_yes(rig: &Rig, id: window::Id, size: Size) -> Message {
+    let said = held(size, || rig.app.view(id), || rig.app.view(id));
+    let mut said = said.into_iter().flat_map(|(was, _)| was);
+    let yes = said.find(|m| matches!(m, Message::Closing(_, msg) if !matches!(msg, Msg::Keep)));
+    yes.expect("there is a yes to press")
+}
+
+#[test]
+fn a_held_click_doesnt_answer_a_question_that_changed() {
+    let size = Size::new(1000., 600.);
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let tab = rig.tabs(id).0[0];
+    let _ = rig.app.update(Message::Window(id, window::Event::Resized(size)));
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    let before = click_on_yes(&rig, id, size);
+    rig.fronts(id, tab, "tail");
+    rig.read_it(id);
+    let after = click_on_yes(&rig, id, size);
+    assert_ne!(format!("{before:?}"), format!("{after:?}"));
+    // and the yes to what was asked before is none now
+    let _ = rig.app.update(before);
+    assert!(rig.asking(id).is_some());
+    let _ = rig.app.update(after);
+    assert!(rig.app.windows.is_empty());
+}
+
+/// A shell that gives each program the terminal for itself: `cat` first, which says nothing, and
+/// after it, when `cat` is told to end, `sleep`, which says nothing either.
+const SILENT: [&str; 4] = ["-e", "bash", "-c", "set -m; cat; sleep 60"];
+
+/// Which program the system says is in front.
+fn in_front(rig: &Rig, id: window::Id) -> Option<String> {
+    let term = rig.win(id).tabs[0].term()?;
+    term.front().map(|front| front.name)
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_yes_looks_again_at_what_runs_before_it_ends_anything() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&SILENT);
+    wait_for("cat", || in_front(&rig, id).as_deref() == Some("cat"));
+    rig.asked_to_close(id);
+    rig.read_it(id);
+    rig.win(id).tabs[0].term().unwrap().send("\x04");
+    wait_for("sleep", || in_front(&rig, id).as_deref() == Some("sleep"));
+    rig.enter(id);
+    assert!(rig.asking(id).is_some(), "nobody has read \"sleep\" yet");
+    let named = rig.win(id).tabs[0].said.front.as_ref().map(|f| f.name.clone());
+    assert_eq!(named.as_deref(), Some("sleep"));
+    rig.read_it(id);
+    std::thread::sleep(Duration::from_millis(600));
+    rig.enter(id);
+    assert!(rig.app.windows.is_empty());
+}
+
+#[test]
+fn the_menu_keeps_what_it_listed_when_a_program_ends_under_it() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&[]);
+    let tab = rig.tabs(id).0[0];
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    let front = Front {
+        pid: 1,
+        name: "make".into(),
+        uid: 1000,
+        first: false,
+    };
+    rig.app.tab_mut(tab).unwrap().said.front = Some(front);
+    rig.cmd(Cmd::Y);
+    // up from the first entry: "close", and then "new tab"
+    rig.cmd(Cmd::Move(Dir::Up));
+    rig.cmd(Cmd::Move(Dir::Up));
+    // the program ends, and "stop it" is no longer something to offer
+    rig.app.tab_mut(tab).unwrap().said.front = None;
+    rig.cmd(Cmd::A);
+    assert_eq!(
+        rig.tabs(id).0.len(),
+        2,
+        "\"new tab\" was chosen, and nothing else"
+    );
+}
+
+#[test]
+fn the_menu_goes_when_another_tab_comes_in_under_it() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&BUSY);
+    let _ = rig
+        .app
+        .add(id, BUSY[1..].iter().map(OsString::from).collect(), None);
+    let front = rig.tabs(id).0[rig.win(id).at];
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    rig.cmd(Cmd::Y);
+    rig.hears(front, Event::Exit(Exit::Code(0)));
+    assert_eq!((rig.tabs(id).0.len(), rig.app.pad.menu), (1, None));
+    // a tap that was on its way to the menu's last row, "close"
+    let _ = rig.app.update(Message::PadAct(6));
+    assert_eq!(rig.asking(id), None, "there is no menu to tap");
+}
+
+#[test]
+fn stop_it_types_nothing_once_the_program_has_ended() {
+    let mut rig = Rig::new("");
+    let id = rig.open(&[]);
+    let tab = rig.tabs(id).0[0];
+    let _ = rig.app.update(Message::Pad(Routed::On(Kind::One)));
+    let out = rig.dir.path().join("out");
+    let shell = |rig: &Rig, text: &str| rig.win(id).tabs[0].term().unwrap().send(text);
+    shell(&rig, "echo ran >out");
+    wait_for("the line", || {
+        rig.win(id).tabs[0].term().is_some_and(|t| t.front().is_some())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let front = Front {
+        pid: 1,
+        name: "make".into(),
+        uid: 1000,
+        first: false,
+    };
+    rig.app.tab_mut(tab).unwrap().said.front = Some(front);
+    rig.cmd(Cmd::Y);
+    rig.app.tab_mut(tab).unwrap().said.front = None;
+    // "stop it" is the first row, and the line typed since is nobody's program
+    rig.cmd(Cmd::A);
+    assert_eq!(rig.app.pad.menu, None);
+    std::thread::sleep(Duration::from_millis(300));
+    shell(&rig, "\r");
+    wait_for("the line was run", || out.exists());
 }
 
 #[test]

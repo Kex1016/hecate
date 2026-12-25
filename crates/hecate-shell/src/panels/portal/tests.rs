@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::config::Config;
 use haiiro_iced::iced::Size;
-use haiiro_iced::testing::held;
+use haiiro_iced::testing::{Ui, held};
 
 fn ctx() -> Ctx {
     let mut c = Ctx::new(Arc::new(Config::default()));
@@ -567,4 +567,42 @@ fn a_press_answers_only_the_question_it_went_down_on() {
             );
         }
     }
+}
+
+/// The dialog stops listening once it is answered, so the answering key's release is never heard.
+/// Its widgets see the keyboard come back before any later key is handled, and that ends the hold.
+#[test]
+fn a_new_press_answers_the_next_question_though_the_release_was_lost() {
+    let c = ctx();
+    let y = Physical::Code(Code::KeyY);
+    let down = || Message::Key(Key::Character("y".into()), Modifiers::empty(), false, y, false);
+    let q = json!({"kind": "access", "app_name": "Zen", "title": "Use the camera?"});
+    let surface = SurfaceKey {
+        panel: "portal",
+        key: "main".into(),
+        output: None,
+    };
+    let comes_back = |p: &Portal| {
+        let focused = iced::Event::Window(iced::window::Event::Focused);
+        let mut ui = Ui::sized(p.view(&surface, &c), Size::new(800., 560.));
+        ui.send(std::slice::from_ref(&focused));
+    };
+    let mut p = Portal::default();
+    let _ = ask(&mut p, "/a/1", &q, &c);
+    let _ = p.update(down(), &c);
+    assert_eq!(take(&mut p, "/a/1").len(), 1);
+
+    let _ = ask(&mut p, "/a/2", &q, &c);
+    comes_back(&p);
+    let _ = p.update(down(), &c);
+    assert_eq!(take(&mut p, "/a/2").len(), 1, "a new press answers at once");
+
+    let _ = p.portal_ask("/a/3", &q, &c);
+    p.seen = true;
+    comes_back(&p);
+    // down before the dialog is ready, and still down once it is
+    let _ = p.update(down(), &c);
+    p.arm.backdate();
+    let _ = p.update(down(), &c);
+    assert!(take(&mut p, "/a/3").is_empty(), "a held key never answers");
 }

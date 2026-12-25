@@ -49,6 +49,7 @@ the protocol. The socket covers the rest: scripting, shell integration
 | `"bind_layers"` / `{"bind_layers": {"without": "keybinds.toml"}}` | every bind of every layer, the ones a later layer wins over included, for a keybind editor: `mod_key`, `layers` (keyboard) and `mouse`, each bind with its `active`. With `without`, as the files on disk would have them without the include of that name |
 | `"chord"`                 | reads the next key combination the person presses (below) |
 | `"config"`                | effective config as JSON                     |
+| `"config_error"`          | what is wrong with the config files when not all of them are in use: `{"config_error": "left out .../keybinds.toml: ..."}` for an include left out at the start, the error of a reload that failed, or `null` |
 | `{"reload": {}}`          | ok / validation errors                       |
 | `{"validate": {"path": ...}}` | validation errors without applying       |
 | `{"set": {"path": "animations.enable", "value": false}}` | runtime override on top of the config, not persisted; validated against the schema |

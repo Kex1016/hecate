@@ -411,6 +411,10 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
                     width: (b.width + 2. * MARGIN).ceil(),
                     height: (b.height + 2. * MARGIN).ceil(),
                 };
+                // a layer is not cut to the list around it
+                let Some(clip) = cap.intersection(viewport) else {
+                    return;
+                };
                 let mut slot = state.capture.borrow_mut();
                 if slot.as_ref().is_none_or(|c| c.bounds != cap) {
                     *slot = Some(capture(
@@ -430,7 +434,7 @@ impl<'a, M: Clone + 'a> Widget<M, iced::Theme, Renderer> for Pixelate<'a, M> {
                     height: (ch * cell) as f32,
                     ..cap
                 };
-                renderer.with_layer(cap, |r| {
+                renderer.with_layer(clip, |r| {
                     r.draw_image(
                         image::Image {
                             filter_method: image::FilterMethod::Nearest,

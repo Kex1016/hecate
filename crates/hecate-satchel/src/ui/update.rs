@@ -78,7 +78,7 @@ impl App {
                 self.chooser_attach(h);
                 if self.wl.is_none() {
                     // SAFETY: the handles are this window's, taken on iced's thread; `wl` is
-                    // dropped in `quit` before the window closes.
+                    // dropped in `leave_window` before the window closes.
                     match unsafe { Wl::start(h) } {
                         Ok(wl) => self.wl = Some(wl),
                         Err(e) => self.say(format!("drag and drop is off: {e}"), true),
@@ -223,9 +223,16 @@ impl App {
         self.save_session();
         self.write_cwd_file();
         crate::preview::clean_spool();
-        self.scry.stop();
-        self.wl = None;
+        self.leave_window();
         haiiro_iced::iced::exit()
+    }
+
+    /// Lets go of everything that stands on the window's own Wayland connection, which is
+    /// gone once the window is.
+    pub(crate) fn leave_window(&mut self) {
+        self.scry.stop();
+        self.pending_drop = None;
+        self.wl = None;
     }
 
     fn close_menu(&mut self) {

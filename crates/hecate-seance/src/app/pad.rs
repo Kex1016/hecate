@@ -55,6 +55,11 @@ pub struct PadState {
     pub zoom: Zoom,
     /// The entry of the menu that has the focus.
     pub menu: Option<usize>,
+    /// The tab the menu came up over.
+    pub(super) over: u64,
+    /// The menu's rows as they were then: what runs can change under it, and a press does
+    /// what was on the screen.
+    listed: Vec<Entry>,
     /// Since when the hints are shown.
     hints: Option<Instant>,
     hold: Option<Hold>,
@@ -74,6 +79,8 @@ impl Default for PadState {
             on: None,
             zoom: Zoom::Two,
             menu: None,
+            over: 0,
+            listed: vec![],
             hints: None,
             hold: None,
             lets_go: false,
@@ -288,7 +295,7 @@ impl App {
         }
         // the menu has the buttons while it is there, and a question closes it
         if self.pad.menu.is_some() {
-            return self.menu(id, cmd);
+            return self.menu(cmd);
         }
         if self.asks(id) || (matches!(cmd, Cmd::A | Cmd::B | Cmd::X) && self.holds(id)) {
             return self.question(id, cmd);
@@ -318,7 +325,13 @@ impl App {
                 Task::none()
             }
             Cmd::Y => {
-                self.pad.menu = Some(0);
+                if let Some(win) = self.windows.get(&id)
+                    && let Some(tab) = win.tab()
+                {
+                    self.pad.over = tab.id;
+                    self.pad.listed = self.entries(win);
+                    self.pad.menu = Some(0);
+                }
                 Task::none()
             }
             Cmd::Tab(way) => self.run(id, Command::Tab(way.into())),
@@ -458,8 +471,8 @@ impl App {
                 || tab.said.front.as_ref().is_some_and(|f| !f.first))
     }
 
-    fn menu(&mut self, id: window::Id, cmd: Cmd) -> Task<Message> {
-        let entries = self.windows.get(&id).map(|w| self.entries(w)).unwrap_or_default();
+    fn menu(&mut self, cmd: Cmd) -> Task<Message> {
+        let entries = &self.pad.listed;
         let count = entries.len().max(1);
         let at = self.pad.menu.unwrap_or(0).min(count - 1);
         match cmd {
@@ -481,11 +494,12 @@ impl App {
 
     pub fn pad_act(&mut self, at: usize) -> Task<Message> {
         let Some(id) = self.front else { return Task::none() };
-        let entries = self.windows.get(&id).map(|w| self.entries(w)).unwrap_or_default();
-        let Some(entry) = entries.get(at) else {
+        // a tap can be on its way when the menu goes
+        let listed = self.pad.menu.and(self.pad.listed.get(at));
+        let Some(&entry) = listed else {
             return Task::none();
         };
-        if *entry == Entry::Size {
+        if entry == Entry::Size {
             self.pad.zoom = next_zoom(self.pad.zoom);
             return Task::none();
         }
@@ -496,6 +510,11 @@ impl App {
         };
         let command = match entry {
             Entry::Stop => {
+                // what it was to stop has ended: a ctrl c now would only take the line that is typed
+                let tab = self.windows.get(&id).and_then(Win::tab);
+                if !tab.is_some_and(|tab| self.busy(tab)) {
+                    return Task::none();
+                }
                 let keys = made(Key::Character("c".into()), Modifiers::CTRL);
                 return Task::batch(keys.map(|key| self.input(id, Input::Key(key))));
             }
@@ -642,7 +661,7 @@ impl App {
     }
 
     fn menu_view<'a>(&'a self, win: &'a Win, tab: &'a Tab, at: usize) -> El<'a> {
-        let rows = self.entries(win).into_iter().enumerate().map(|(i, entry)| {
+        let rows = self.pad.listed.iter().copied().enumerate().map(|(i, entry)| {
             let note = match entry {
                 Entry::Stop => "ctrl c".to_owned(),
                 Entry::Find => "opens the keyboard".to_owned(),

@@ -8,6 +8,27 @@ use clap::{Args, Subcommand};
 use hecate_ipc::{self as ipc, PickKind, Request, Selector};
 use serde_json::Value;
 
+/// std's `println!` panics once whoever reads the output has closed it (`| head -1`), and some
+/// commands print until they are stopped.
+macro_rules! println {
+    ($($arg:tt)*) => { put(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => { put(format_args!($($arg)*)) };
+}
+
+/// Print, or end the program when nobody reads any more: quietly, that is how a pipe is done.
+fn put(words: std::fmt::Arguments<'_>) {
+    if let Err(e) = std::io::stdout().lock().write_fmt(words) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("writing the output: {e}");
+        std::process::exit(1);
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct MsgArgs {
     /// Print raw JSON instead of human-readable output
@@ -185,6 +206,8 @@ pub enum MsgCommand {
     },
     /// The effective config as JSON
     Config,
+    /// What is wrong with the config files, when hecate isn't using all of them
+    ConfigError,
     /// VRR, tearing and direct scanout status per output
     Gaming,
     /// Frame timing per output: render time, presentation latency, missed frames
@@ -837,6 +860,9 @@ pub fn run(args: MsgArgs) -> anyhow::Result<()> {
                 }
             })
         }
+        MsgCommand::ConfigError => out(request(Request::ConfigError)?, &|v| {
+            println!("{}", v["config_error"].as_str().unwrap_or("none"))
+        }),
         MsgCommand::Chord => {
             eprintln!("press the keys (Esc cancels)…");
             let v = request(Request::Chord)?;

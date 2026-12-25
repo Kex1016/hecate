@@ -59,6 +59,9 @@ pub enum Request {
     /// dialog has the keyboard to itself, and over as soon as either happens.
     Chord,
     Config,
+    /// What is wrong with the config files, when hecate isn't using all of them
+    /// (`Payload::ConfigError`): an include left out at the start, or a reload that failed.
+    ConfigError,
     Reload,
     Validate {
         path: String,
@@ -465,6 +468,12 @@ pub enum Payload {
     BindLayers(BindLayers),
     Chord {
         chord: Chord,
+    },
+    ConfigError {
+        /// None when the files in force are the ones on disk as last read.
+        /// Has to be there: a missing one would make every other object this variant.
+        #[serde(deserialize_with = "Option::deserialize")]
+        config_error: Option<String>,
     },
     LastSession {
         last_session: Vec<LastWindow>,
@@ -1187,6 +1196,18 @@ pub fn socket_path(runtime_dir: &str, wayland_display: &str, pid: u32) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_error_replies() {
+        for config_error in [None, Some("left out shell.toml".to_owned())] {
+            let reply = Reply::ok(Payload::ConfigError { config_error });
+            let line = serde_json::to_string(&reply).unwrap();
+            assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
+        }
+        // and no other reply is taken for one
+        let empty = serde_json::from_str::<Payload>("{}");
+        assert!(!matches!(empty, Ok(Payload::ConfigError { .. })), "{empty:?}");
+    }
 
     #[test]
     fn input_activity_shapes() {
