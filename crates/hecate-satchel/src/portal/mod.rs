@@ -196,8 +196,8 @@ pub struct Chooser {
     pub name_fresh: bool,
     pub focus: Focus,
     pub places: Vec<places::Place>,
-    /// The app's window as our parent; dropped before the window closes.
-    pub parent: Option<parent::Parent>,
+    /// The app's window is our parent.
+    pub parented: bool,
     /// Answered already (the window is on its way out).
     pub done: bool,
     /// No answer until the person can have seen the chooser.
@@ -232,7 +232,7 @@ impl Chooser {
             values,
             focus,
             places,
-            parent: None,
+            parented: false,
             done: false,
             arm: arm::Arm::default(),
             key_may_answer: None,
