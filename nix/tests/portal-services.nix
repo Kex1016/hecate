@@ -191,7 +191,7 @@ let
     EOF
   '';
 in
-pkgs.testers.runNixOSTest {
+import ./vm-test.nix pkgs {
   name = "hecate-vm-portal-services";
   globalTimeout = 3 * 3600;
   nodes.machine =
