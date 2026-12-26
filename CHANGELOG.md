@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Steam in gamescope starts again. The compositor disconnected gamescope when Steam's window set its
+  icon, since gamescope frees the picture before the icon.
 - Lectern, `hecate-lectern`: a PDF viewer with pages, search, notes, marks and forms. It opens PDF files only.
 - Satchel enters an archive that another program opens with it, instead of only pointing at it.
 - Seance, `hecate-seance`: hecate's own terminal, with its settings in Settings › terminal and in

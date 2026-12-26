@@ -6,10 +6,13 @@ use std::sync::{Arc, OnceLock};
 use haiiro_iced::fonts;
 use haiiro_iced::iced::advanced::graphics::text::{cosmic_text, font_system};
 use rustc_hash::FxHashMap;
+use swash::FontRef;
+use swash::scale::image::Image;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::text::Codepoint;
-use swash::zeno::Format;
+use swash::zeno::{Format, Transform};
 
+use super::fallback::Fallback;
 use super::sprites;
 
 /// How much is kept at most: a glyph and a letter that is known count as one, and so do every sixteen bytes of
@@ -34,7 +37,8 @@ struct Face {
     ascent: i32,
 }
 
-/// The faces a letter is looked for in, in order: VGA, then Unifont's two.
+/// Seance's own faces, in order: VGA, then Unifont's two. What they don't have is looked for in
+/// [`Fallback`].
 fn faces() -> &'static [Face] {
     static FACES: OnceLock<Vec<Face>> = OnceLock::new();
     FACES.get_or_init(|| {
@@ -68,6 +72,8 @@ fn faces() -> &'static [Face] {
 }
 
 pub(super) struct Glyphs {
+    /// Instead of the computer's fonts.
+    fallback: Option<&'static Fallback>,
     scale: ScaleContext,
     single: FxHashMap<(char, Room), u32>,
     broad: FxHashMap<char, bool>,
@@ -81,6 +87,7 @@ pub(super) struct Glyphs {
 impl Glyphs {
     pub fn new() -> Glyphs {
         Glyphs {
+            fallback: None,
             scale: ScaleContext::new(),
             single: FxHashMap::default(),
             broad: FxHashMap::default(),
@@ -90,11 +97,22 @@ impl Glyphs {
         }
     }
 
+    #[cfg(test)]
+    pub fn with(fallback: &'static Fallback) -> Glyphs {
+        Glyphs {
+            fallback: Some(fallback),
+            ..Glyphs::new()
+        }
+    }
+
     /// Starts over when there are too many. Numbers given before are void then.
     pub fn tidy(&mut self) -> bool {
         let full = self.weight > MOST;
         if full {
-            *self = Glyphs::new();
+            *self = Glyphs {
+                fallback: self.fallback,
+                ..Glyphs::new()
+            };
         }
         full
     }
@@ -186,6 +204,7 @@ impl Glyphs {
         faces()
             .iter()
             .find_map(|face| self.face(face, c, room))
+            .or_else(|| self.other(c, room))
             .unwrap_or_else(|| missing(room))
     }
 
@@ -205,24 +224,96 @@ impl Glyphs {
         let image = Render::new(&[Source::Outline])
             .format(Format::Alpha)
             .render(&mut scaler, glyph)?;
-        let at = image.placement;
-        // a mark is drawn back over the letter before it
-        let left = if at.left < 0 { at.left + 8 } else { at.left };
-        let mut wide = [0u32; 16];
-        for (n, alpha) in image.data.iter().enumerate() {
-            let x = left + (n as u32 % at.width) as i32;
-            let y = face.ascent - at.top + (n as u32 / at.width) as i32;
-            if *alpha >= 128 && (0..32).contains(&x) && (0..16).contains(&y) {
-                wide[y as usize] |= 1 << (31 - x);
-            }
-        }
-        let fits = wide.iter().all(|row| row & 0x00ff_ffff == 0);
-        Some(wide.map(|row| match room {
-            Room::One if fits => (row >> 16) as u16,
-            Room::One => pressed(row),
-            Room::Two => (row >> 16) as u16,
-        }))
+        Some(roomed(bits(&image, face.ascent), room))
     }
+
+    /// A letter from the computer's fonts, made to fit the cell.
+    fn other(&mut self, c: char, room: Room) -> Option<Mask> {
+        let fallback = self.fallback.unwrap_or_else(Fallback::system);
+        fallback
+            .having(c)
+            .find_map(|font| self.fitted(font, c, room))
+            // one too thin for these pixels is no better than none
+            .filter(|mask| *mask != [0; 16])
+    }
+
+    fn fitted(&mut self, font: FontRef<'_>, c: char, room: Room) -> Option<Mask> {
+        let glyph = font.charmap().map(c);
+        let Some((across, down)) = icon_room(c, room) else {
+            // Text stands on the line as it does in its font, only smaller if that is taller than a cell.
+            let metrics = font.metrics(&[]).scale(16.);
+            let size = 16. * (16. / (metrics.ascent + metrics.descent)).min(1.);
+            let ascent = (metrics.ascent * size / 16.).round() as i32;
+            let mut scaler = self.scale.builder(font).size(size).hint(false).build();
+            let image = Render::new(&[Source::Outline])
+                .format(Format::Alpha)
+                .render(&mut scaler, glyph)?;
+            return Some(roomed(bits(&image, ascent), room));
+        };
+        // Each font has its icons at another size and height, so they are measured.
+        let mut scaler = self.scale.builder(font).size(256.).hint(false).build();
+        let from = scaler.scale_outline(glyph)?.bounds();
+        if from.is_empty() {
+            return None;
+        }
+        let (width, height) = if is_edge(c) {
+            (across, down)
+        } else {
+            let by = (across / from.width()).min(down / from.height());
+            let whole = |length: f32| (length * by).round().max(1.);
+            (whole(from.width()), whole(from.height()))
+        };
+        let cells = if across > 8. { 16. } else { 8. };
+        let place = Transform::translation(-from.min.x, -from.min.y)
+            .then_scale(width / from.width(), height / from.height())
+            .then_translate(((cells - width) / 2.).floor(), ((16. - height) / 2.).floor());
+        let image = Render::new(&[Source::Outline])
+            .format(Format::Alpha)
+            .transform(Some(place))
+            .render(&mut scaler, glyph)?;
+        Some(bits(&image, 16).map(|row| (row >> 16) as u16))
+    }
+}
+
+/// The columns and rows an icon has. `None` for text. Over two cells it keeps a pixel free at each side, for
+/// the text that is often right behind it.
+fn icon_room(c: char, room: Room) -> Option<(f32, f32)> {
+    match (c, room) {
+        _ if is_edge(c) => Some((8., 16.)),
+        // the parts of Unicode that are left to fonts
+        ('\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}', Room::One) => Some((8., 14.)),
+        ('\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}', Room::Two) => Some((14., 14.)),
+        _ => None,
+    }
+}
+
+/// The round and slanted ends of a prompt's parts, which fill their cell.
+fn is_edge(c: char) -> bool {
+    matches!(c, '\u{e0b4}'..='\u{e0bf}')
+}
+
+/// The pixels of a drawn glyph, the leftmost one topmost.
+fn bits(image: &Image, ascent: i32) -> [u32; 16] {
+    let at = image.placement;
+    // a mark is drawn back over the letter before it
+    let left = if at.left < 0 { at.left + 8 } else { at.left };
+    let mut wide = [0u32; 16];
+    for (n, alpha) in image.data.iter().enumerate() {
+        let x = left + (n as u32 % at.width) as i32;
+        let y = ascent - at.top + (n as u32 / at.width) as i32;
+        if *alpha >= 128 && (0..32).contains(&x) && (0..16).contains(&y) {
+            wide[y as usize] |= 1 << (31 - x);
+        }
+    }
+    wide
+}
+
+fn roomed(wide: [u32; 16], room: Room) -> Mask {
+    let fits = wide.iter().all(|row| row & 0x00ff_ffff == 0);
+    wide.map(|row| match room {
+        Room::One if !fits => pressed(row),
+        _ => (row >> 16) as u16,
+    })
 }
 
 /// Sixteen pixels in the room of eight: two make one.

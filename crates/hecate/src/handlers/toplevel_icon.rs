@@ -2,19 +2,30 @@
 //!
 //! Only pixels are used. An icon given by name alone is for whoever has an icon theme, and the
 //! compositor has none.
+//!
+//! The protocol is written here rather than taken from Smithay, which disconnects a client that
+//! destroys a buffer before the icon it is in, or whose icon isn't square. Both are errors by the
+//! letter, but gamescope makes the first with every icon it sets, and took Steam down with it. The
+//! pixels are copied in `set_icon`, so neither does any harm.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel;
-use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_manager_v1::{
+    self, XdgToplevelIconManagerV1,
+};
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_v1::{
+    self, XdgToplevelIconV1,
+};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm::Format;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, DataInit, DisplayHandle, New, Resource};
 use smithay::wayland::compositor::{Cacheable, with_states};
 use smithay::wayland::shm::with_buffer_contents;
-use smithay::wayland::xdg_toplevel_icon::{ToplevelIconCachedState, XdgToplevelIconHandler};
+use smithay::wayland::{Dispatch2, GlobalDispatch2};
 
+use crate::protocols::EmptyData;
 use crate::state::State;
 
 /// The sizes asked of clients: Alt+Tab's 16 px at scale 1, 2 and 3.
@@ -55,24 +66,118 @@ pub fn icon_of(surface: &WlSurface) -> Option<Arc<Icon>> {
     })
 }
 
-impl XdgToplevelIconHandler for State {
-    /// The pixels are copied now: the client may not change the buffers after this, and
-    /// may destroy them once it has destroyed the icon.
-    fn set_icon(&mut self, _toplevel: XdgToplevel, surface: WlSurface) {
-        with_states(&surface, |states| {
-            let icon = {
-                let mut state = states.cached_state.get::<ToplevelIconCachedState>();
-                best_buffer(state.pending().buffers()).and_then(Icon::read)
-            };
-            states.cached_state.get::<IconState>().pending().0 = icon.map(Arc::new);
-        });
+/// Advertise the protocol.
+pub fn create_global(display: &DisplayHandle) {
+    display.create_global::<State, XdgToplevelIconManagerV1, _>(1, EmptyData);
+}
+
+/// An icon object, while the client puts it together.
+#[derive(Default)]
+pub struct IconBuilder(Mutex<Parts>);
+
+#[derive(Default)]
+struct Parts {
+    /// The square buffers with their scale. They may be destroyed by now: their memory stays
+    /// readable as long as they are in here.
+    buffers: Vec<(WlBuffer, i32)>,
+    /// It was given to a window, so it can't be changed any more.
+    used: bool,
+}
+
+impl GlobalDispatch2<XdgToplevelIconManagerV1, State> for EmptyData {
+    fn bind(
+        &self,
+        _state: &mut State,
+        _handle: &DisplayHandle,
+        _client: &Client,
+        resource: New<XdgToplevelIconManagerV1>,
+        data_init: &mut DataInit<'_, State>,
+    ) {
+        let manager = data_init.init(resource, EmptyData);
+        for size in SIZES {
+            manager.icon_size(size);
+        }
+        manager.done();
     }
+}
+
+impl Dispatch2<XdgToplevelIconManagerV1, State> for EmptyData {
+    fn request(
+        &self,
+        state: &mut State,
+        _client: &Client,
+        _resource: &XdgToplevelIconManagerV1,
+        request: xdg_toplevel_icon_manager_v1::Request,
+        _dhandle: &DisplayHandle,
+        data_init: &mut DataInit<'_, State>,
+    ) {
+        use xdg_toplevel_icon_manager_v1::Request;
+        match request {
+            Request::CreateIcon { id } => {
+                data_init.init(id, IconBuilder::default());
+            }
+            // The pixels are copied now: the client may take its buffers back after this.
+            Request::SetIcon { toplevel, icon } => {
+                let icon = icon.and_then(|icon| {
+                    let mut parts = icon.data::<IconBuilder>()?.0.lock().unwrap();
+                    parts.used = true;
+                    best_buffer(&parts.buffers).and_then(Icon::read)
+                });
+                let Some(toplevel) = state.hecate.xdg_shell_state.get_toplevel(&toplevel) else {
+                    return;
+                };
+                with_states(toplevel.wl_surface(), |states| {
+                    states.cached_state.get::<IconState>().pending().0 = icon.map(Arc::new);
+                });
+            }
+            Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Dispatch2<XdgToplevelIconV1, State> for IconBuilder {
+    fn request(
+        &self,
+        _state: &mut State,
+        _client: &Client,
+        resource: &XdgToplevelIconV1,
+        request: xdg_toplevel_icon_v1::Request,
+        _dhandle: &DisplayHandle,
+        _data_init: &mut DataInit<'_, State>,
+    ) {
+        use xdg_toplevel_icon_v1::{Error, Request};
+        let mut parts = self.0.lock().unwrap();
+        if parts.used && !matches!(request, Request::Destroy) {
+            resource.post_error(Error::Immutable, "the icon was already given to a window");
+            return;
+        }
+        match request {
+            Request::AddBuffer { buffer, scale } => {
+                let Ok((width, height)) = with_buffer_contents(&buffer, |_, _, d| (d.width, d.height)) else {
+                    resource.post_error(Error::InvalidBuffer, "the buffer isn't from wl_shm");
+                    return;
+                };
+                if width != height {
+                    return;
+                }
+                // The last one of a size and scale counts.
+                parts.buffers.retain(|(b, s)| *s != scale || edge_of(b) != width);
+                parts.buffers.push((buffer, scale));
+            }
+            Request::SetName { .. } | Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn edge_of(buffer: &WlBuffer) -> i32 {
+    with_buffer_contents(buffer, |_, _, data| data.width).unwrap_or(0)
 }
 
 /// The smallest buffer that is big enough, or else the biggest.
 fn best_buffer(buffers: &[(WlBuffer, i32)]) -> Option<&WlBuffer> {
-    let edge = |b: &WlBuffer| with_buffer_contents(b, |_, _, data| data.width).unwrap_or(0);
-    let mut sized: Vec<_> = buffers.iter().map(|(b, _)| (edge(b), b)).collect();
+    let mut sized: Vec<_> = buffers.iter().map(|(b, _)| (edge_of(b), b)).collect();
     sized.retain(|(edge, _)| *edge > 0);
     sized.sort_by_key(|(edge, _)| *edge);
     sized

@@ -49,6 +49,7 @@
 //! [`vt::point::Point::Screen`](crate::vt::point::Point). [`Scroll`] has the difference.
 
 mod engine;
+mod fallback;
 mod frame;
 mod glyphs;
 mod heard;

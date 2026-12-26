@@ -13,6 +13,8 @@
   # links open with xdg-open.
   wl-clipboard,
   xdg-utils,
+  # fc-match says which fonts have the letters its own faces lack, such as a Nerd Font's icons.
+  fontconfig,
   # The bell's sound, for those who want one.
   pulseaudio,
   sound-theme-freedesktop,
@@ -40,6 +42,7 @@ craneLib.buildPackage (
     HECATE_SEANCE_TOOLS = lib.makeBinPath [
       wl-clipboard
       xdg-utils
+      fontconfig
       pulseaudio
     ];
     HECATE_SEANCE_SOUNDS = "${sound-theme-freedesktop}/share/sounds/freedesktop/stereo";

@@ -55,7 +55,6 @@ use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_foreign::XdgForeignState;
 use smithay::wayland::xdg_system_bell::XdgSystemBellState;
-use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
 use crate::backend::{Backend, Frame};
@@ -174,7 +173,6 @@ pub struct Hecate {
     pub tablet_state: TabletManagerState,
     pub pointer_warp_state: PointerWarpManager,
     pub alpha_modifier_state: AlphaModifierState,
-    pub toplevel_icon_state: XdgToplevelIconManager,
     pub toplevel_tag_state: XdgToplevelTagManager,
     pub dialog_state: XdgDialogState,
     pub system_bell_state: XdgSystemBellState,
@@ -502,8 +500,7 @@ impl Hecate {
         let tablet_state = TabletManagerState::new::<State>(&dh);
         let pointer_warp_state = PointerWarpManager::new::<State>(&dh);
         let alpha_modifier_state = AlphaModifierState::new::<State>(&dh);
-        let mut toplevel_icon_state = XdgToplevelIconManager::new::<State>(&dh);
-        toplevel_icon_state.replace_icon_sizes(crate::handlers::toplevel_icon::SIZES);
+        crate::handlers::toplevel_icon::create_global(&dh);
         let toplevel_tag_state = XdgToplevelTagManager::new::<State>(&dh);
         let dialog_state = XdgDialogState::new::<State>(&dh);
         let system_bell_state = XdgSystemBellState::new::<State>(&dh);
@@ -666,7 +663,6 @@ impl Hecate {
             tablet_state,
             pointer_warp_state,
             alpha_modifier_state,
-            toplevel_icon_state,
             toplevel_tag_state,
             dialog_state,
             system_bell_state,
