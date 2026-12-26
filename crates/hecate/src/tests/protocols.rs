@@ -608,6 +608,51 @@ fn an_icon_applies_with_the_commit_and_can_be_taken_back() {
     assert!(icon(&mut f).is_none());
 }
 
+/// gamescope frees things in the opposite order of the protocol's rule, the buffer before the icon.
+/// It was disconnected for that as soon as Steam's window came up.
+#[test]
+fn an_icon_whose_buffer_goes_first_keeps_the_client() {
+    use crate::handlers::toplevel_icon::icon_of;
+
+    let (mut f, id) = setup();
+    let surface = f.map_window(id, (300, 200), RED, Some("gamescope"));
+    let state = &f.client(id).state;
+    let manager: XdgToplevelIconManagerV1 = state.bind();
+    let icon = manager.create_icon(&state.qh, ());
+    let shm = state.shm.as_ref().unwrap();
+    let b = CaptureBuffer::with_format(shm, &state.qh, 32, 32, wl_shm::Format::Argb8888);
+    b.fill(0, 0, 32, 32, GREEN);
+    icon.add_buffer(&b.buffer, 1);
+    let toplevel = f.client(id).window(&surface).xdg_toplevel.clone();
+    manager.set_icon(&toplevel, Some(&icon));
+    b.buffer.destroy();
+    icon.destroy();
+    surface.commit();
+    f.double_roundtrip(id);
+    let icon = icon_of(f.windows()[0].toplevel_surface().wl_surface()).unwrap();
+    assert_eq!(icon.scaled(1), [0, 255, 0, 255]);
+}
+
+/// gamescope hands on whatever picture an X11 window set. One that isn't square isn't drawn.
+#[test]
+fn an_icon_that_is_not_square_is_left_out() {
+    use crate::handlers::toplevel_icon::icon_of;
+
+    let (mut f, id) = setup();
+    let surface = f.map_window(id, (300, 200), RED, Some("gamescope"));
+    let state = &f.client(id).state;
+    let manager: XdgToplevelIconManagerV1 = state.bind();
+    let icon = manager.create_icon(&state.qh, ());
+    let shm = state.shm.as_ref().unwrap();
+    let b = CaptureBuffer::with_format(shm, &state.qh, 32, 16, wl_shm::Format::Argb8888);
+    icon.add_buffer(&b.buffer, 1);
+    let toplevel = f.client(id).window(&surface).xdg_toplevel.clone();
+    manager.set_icon(&toplevel, Some(&icon));
+    surface.commit();
+    f.double_roundtrip(id);
+    assert!(icon_of(f.windows()[0].toplevel_surface().wl_surface()).is_none());
+}
+
 #[test]
 fn a_huge_icon_is_read_in_steps() {
     use crate::handlers::toplevel_icon::icon_of;
