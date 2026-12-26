@@ -1,5 +1,5 @@
 //! The default terminal, for "terminal here", `Terminal=true` applications and "run in
-//! terminal". `xdg-terminal-exec` (the default-terminal spec; cakeos lists kitty first), then
+//! terminal". `xdg-terminal-exec` (the default-terminal spec; cakeos lists Seance first), then
 //! `$TERMINAL`, then the first well-known terminal on `PATH`. No terminal panel and no linked
 //! terminal (decided 2026-12-12).
 
@@ -32,7 +32,15 @@ pub struct Terminal {
     prefix: Vec<OsString>,
 }
 
-const PROBE: &[&str] = &["kitty", "foot", "ghostty", "alacritty", "wezterm", "xterm"];
+const PROBE: &[&str] = &[
+    "hecate-seance",
+    "kitty",
+    "foot",
+    "ghostty",
+    "alacritty",
+    "wezterm",
+    "xterm",
+];
 
 impl Terminal {
     pub fn detect(env: &dyn Fn(&str) -> Option<OsString>) -> Option<Terminal> {
@@ -147,6 +155,17 @@ mod tests {
         // $TERMINAL naming something that isn't there: the probe list decides.
         let term = Terminal::detect(&env_with(t.path(), &[("TERMINAL", "nope")])).unwrap();
         assert!(args(&term.command(None, None))[0].ends_with("alacritty"));
+    }
+
+    #[test]
+    fn seance_is_the_first_to_be_found() {
+        let t = tempfile::tempdir().unwrap();
+        tool(t.path(), "kitty");
+        tool(t.path(), "hecate-seance");
+        let term = Terminal::detect(&env_with(t.path(), &[])).unwrap();
+        let a = args(&term.command(None, Some(&["htop".into()])));
+        assert!(a[0].ends_with("hecate-seance"));
+        assert_eq!(&a[1..], ["-e", "htop"]);
     }
 
     #[test]

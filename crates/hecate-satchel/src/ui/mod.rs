@@ -495,7 +495,13 @@ impl App {
             for p in &start.places {
                 let mut tab = Tab::new(Loc::Local(p.dir.clone()));
                 if let Some(name) = p.select.clone() {
+                    // a chooser only points at files
+                    let choosing = chooser.is_some() || start.chooser_file.is_some();
+                    let inside = session::opened_archive(&p.dir, &name).filter(|_| !choosing);
                     tab.cursors.insert(tab.cwd.clone(), name);
+                    if let Some(inside) = inside {
+                        tab.back.push(std::mem::replace(&mut tab.cwd, inside));
+                    }
                 }
                 tabs.push(tab);
             }

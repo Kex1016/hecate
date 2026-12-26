@@ -106,6 +106,7 @@ pub fn terminal_command(configured: Option<&Vec<String>>) -> Vec<String> {
         return vec![t];
     }
     for candidate in [
+        "hecate-seance",
         "foot",
         "kitty",
         "alacritty",

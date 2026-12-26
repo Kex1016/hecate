@@ -142,7 +142,11 @@ pub fn script(rel: &str) -> String {
 /// `Photos.openTerminal`: xdg-terminal-exec when there is one, else `apps.terminal` with the
 /// command after it.
 pub fn open_terminal(terminal: &str, script: &str) {
-    let terminal = if terminal.is_empty() { "kitty -1" } else { terminal };
+    let terminal = if terminal.is_empty() {
+        crate::config::TERMINAL
+    } else {
+        terminal
+    };
     apps::sh_args(
         "if command -v xdg-terminal-exec >/dev/null; then exec xdg-terminal-exec sh -c \"$1\"; else exec $2 sh -c \"$1\"; fi",
         &[script, terminal],

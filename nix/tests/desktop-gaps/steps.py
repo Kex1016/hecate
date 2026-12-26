@@ -828,6 +828,8 @@ def sleep():
     print(f"asleep for {nap} s")
     # The kernel's own test of a suspend: all of it is real up to the frozen programs, and it wakes
     # by itself. QEMU can sleep for real, but its shared folders refuse to and it doesn't wake again.
+    # Its clock goes on, so the services' watchdogs (3 min) would find them hung and kill journald.
+    machine.succeed("systemctl service-watchdogs no")
     machine.succeed(f"echo {nap} > /sys/module/suspend/parameters/pm_test_delay; echo freezer > /sys/power/pm_test")
     machine.succeed("systemctl suspend --no-block")
     wait(

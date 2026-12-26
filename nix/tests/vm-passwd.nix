@@ -48,6 +48,11 @@ import ./vm-test.nix pkgs {
         # The keys come from a virtio keyboard the guest sets up late in the boot: a name typed
         # while it appears is lost in part, and login reports an unknown user.
         machine.wait_until_succeeds("grep -q 'QEMU Virtio Keyboard' /proc/bus/input/devices")
+        # The framebuffer console appears late too, and the console is set up again when it does:
+        # keys typed meanwhile are lost, and login refuses the password.
+        machine.wait_until_succeeds("test -e /sys/class/graphics/fb0")
+        machine.succeed("udevadm settle")
+        machine.wait_until_fails("systemctl list-jobs --no-legend | grep -q vconsole")
         machine.wait_until_tty_matches("1", "login: ")
         machine.send_chars("alice\n")
         machine.wait_until_tty_matches("1", "Password: ")

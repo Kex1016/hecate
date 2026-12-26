@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use schema::Config;
+pub use schema::{Config, TERMINAL};
 use serde_json::{Map, Value};
 
 /// Environment variable naming another config file (tests, demo mode).

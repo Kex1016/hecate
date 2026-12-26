@@ -188,11 +188,30 @@ section! {
         task_manager: String = s("plasma-systemmonitor --page-name Processes"),
         /// Run as root (after a password prompt) by the session menu's Boot Windows.
         boot_windows: String = s("~/.local/bin/boot-windows"),
-        terminal: String = s("kitty -1"),
+        /// Runs terminal programs and `sudo` lines: the program and its options.
+        #[serde(deserialize_with = "terminal")]
+        terminal: String = s(TERMINAL),
         /// The quick panel's mixer button: a program, or empty for Settings › sound.
         #[serde(deserialize_with = "volume_mixer")]
         volume_mixer: String = String::new(),
     }
+}
+
+/// The terminal when the config names none.
+pub const TERMINAL: &str = "hecate-seance";
+
+/// The terminal the QML shell wrote into every config, from before hecate had its own.
+const OLD_TERMINAL: &str = "kitty -1";
+
+/// A file that still holds [`OLD_TERMINAL`] gets the default; anything else is the user's
+/// (plain `kitty` keeps kitty).
+fn terminal<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = String::deserialize(d)?;
+    Ok(if v == OLD_TERMINAL {
+        Apps::default().terminal
+    } else {
+        v
+    })
 }
 
 /// The mixer the QML shell wrote into every config: a script nothing installs.
