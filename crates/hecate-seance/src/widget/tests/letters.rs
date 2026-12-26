@@ -1,6 +1,7 @@
 //! Letters as pixels, without a terminal. The three faces have to be there: the build and the dev shell
 //! give them.
 
+use super::super::fallback::Fallback;
 use super::super::frame::Deco;
 use super::super::glyphs::{Glyphs, Mask, Room};
 use super::super::sprites;
@@ -98,6 +99,69 @@ fn every_letter_keeps_to_its_room() {
     assert!(one != [0; 16] && !right(&one) && right(&two));
     // signs that only have one cell, and are drawn wider than that
     assert!(glyphs.is_broad('✔') && !glyphs.is_broad('é') && !glyphs.is_broad('a'));
+}
+
+/// Fonts as fontconfig lists them, from `tests/fonts`. The icon U+F013 is a square in the
+/// first and a bar twice as wide as high in the second, which has the other letters alone.
+fn with_fonts(names: &[&str]) -> Glyphs {
+    haiiro_iced::fonts::load();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fonts");
+    let lines: String = names
+        .iter()
+        .map(|name| format!("{folder}/{name}.ttf\t0\n"))
+        .collect();
+    Glyphs::with(Box::leak(Box::new(Fallback::listed(&lines))))
+}
+
+/// The rows and columns a glyph covers, both ends included.
+fn covers(mask: &Mask) -> ((usize, usize), (u32, u32)) {
+    let rows = |mut ys: Box<dyn Iterator<Item = usize>>| ys.find(|y| mask[*y] != 0).unwrap();
+    let all = mask.iter().fold(0, |all, row| all | row);
+    (
+        (rows(Box::new(0..16)), rows(Box::new((0..16).rev()))),
+        (all.leading_zeros(), 15 - all.trailing_zeros()),
+    )
+}
+
+#[test]
+fn icons_come_from_the_computers_fonts() {
+    let mut none = with_fonts(&[]);
+    let boxed = mask(&mut none, '\u{f013}', Room::Two);
+    let mut glyphs = with_fonts(&["gone", "second"]);
+    // twice as wide as high: over both cells but for their edges, in the middle of their height
+    let icon = mask(&mut glyphs, '\u{f013}', Room::Two);
+    assert_ne!(icon, boxed);
+    assert_eq!(covers(&icon), ((5, 11), (1, 14)), "\n{}", picture(&icon));
+    assert!(glyphs.is_broad('\u{f013}'));
+    let small = mask(&mut glyphs, '\u{f013}', Room::One);
+    assert_eq!(covers(&small), ((6, 9), (0, 7)), "\n{}", picture(&small));
+    // a round end meets the parts of the prompt beside it
+    let end = mask(&mut glyphs, '\u{e0b4}', Room::One);
+    assert_eq!(covers(&end), ((0, 15), (0, 7)), "\n{}", picture(&end));
+    assert!(!glyphs.is_broad('\u{e0b4}'));
+    // a letter of a font that is taller than a cell isn't cut off
+    let tall = mask(&mut glyphs, '\u{17000}', Room::Two);
+    let (rows, _) = covers(&tall);
+    assert!(rows.0 <= 1 && rows.1 >= 14, "\n{}", picture(&tall));
+    // what no font has is a box still
+    assert_eq!(mask(&mut glyphs, '\u{f014}', Room::Two), boxed);
+}
+
+#[test]
+fn the_first_font_that_has_an_icon_draws_it() {
+    let icon = |names: &[&str], c| mask(&mut with_fonts(names), c, Room::Two);
+    let (first, second) = (icon(&["first"], '\u{f013}'), icon(&["second"], '\u{f013}'));
+    assert_ne!(first, second);
+    assert_eq!(icon(&["first", "second"], '\u{f013}'), first);
+    assert_eq!(icon(&["second", "first"], '\u{f013}'), second);
+    // the first one doesn't have this
+    assert_eq!(
+        icon(&["first", "second"], '\u{f111}'),
+        icon(&["second"], '\u{f111}')
+    );
+    // and Seance's own faces come before both
+    let own = |names| mask(&mut with_fonts(names), 'A', Room::One);
+    assert_eq!(own(&["second"]), own(&[]));
 }
 
 #[test]
