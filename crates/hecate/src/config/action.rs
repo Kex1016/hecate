@@ -19,7 +19,7 @@ pub enum Action {
     Signal(String),
     /// The shell is up: fade out the login splash (`splash.enable`).
     SplashDone,
-    /// Spawn the terminal from `general.terminal`, `$TERMINAL`, or the first of foot, kitty, alacritty.
+    /// Spawn the terminal from `general.terminal`, `$TERMINAL`, or the first of hecate-seance, foot, kitty, alacritty.
     Terminal,
     ToggleKeybinds,
     PowerOffOutputs,

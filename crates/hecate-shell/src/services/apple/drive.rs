@@ -210,7 +210,7 @@ fn open_terminal(script: &str, terminal: &str) {
             r#"if command -v xdg-terminal-exec >/dev/null; then exec xdg-terminal-exec sh -c "$1"; else exec $2 sh -c "$1"; fi"#.into(),
             "terminal".into(),
             script.into(),
-            if terminal.is_empty() { "kitty -1".into() } else { terminal.into() },
+            if terminal.is_empty() { crate::config::TERMINAL.into() } else { terminal.into() },
         ],
         None,
     );

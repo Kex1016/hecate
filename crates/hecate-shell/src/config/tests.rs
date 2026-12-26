@@ -166,6 +166,23 @@ fn the_qml_mixer_script_reads_as_the_sound_page() {
 }
 
 #[test]
+fn the_qml_terminal_reads_as_seance() {
+    let s = store(json!({ "apps": { "terminal": "kitty -1" } }));
+    assert_eq!(s.config().apps.terminal, "hecate-seance");
+    assert_eq!(
+        s.raw()["apps"]["terminal"],
+        "kitty -1",
+        "the file is left as it is"
+    );
+    let s = store(json!({ "apps": { "terminal": "kitty" } }));
+    assert_eq!(
+        s.config().apps.terminal,
+        "kitty",
+        "a terminal somebody chose stays"
+    );
+}
+
+#[test]
 fn written_text_is_four_space_json() {
     let s = store(json!({ "osd": { "timeout": 10 } }));
     assert_eq!(

@@ -1,11 +1,13 @@
 //! What outlives a run: the open tabs (`[session] restore`), and yazi's two files for shells
 //! and pickers: `--chooser-file` (the files opened) and `--cwd-file` (the last folder).
 
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use haiiro_iced::iced::Task;
 
+use hecate_satchel::core::archive;
 use hecate_satchel::core::state::write_atomic;
 use hecate_satchel::core::vfs::Loc;
 
@@ -31,9 +33,18 @@ pub fn chooser_bytes(paths: &[PathBuf]) -> Vec<u8> {
     out
 }
 
+/// The inside of an archive that was opened by path, as when it is double-clicked in another
+/// program. Any other file is only pointed at.
+pub fn opened_archive(dir: &Path, name: &OsStr) -> Option<Loc> {
+    archive::is_archive_name(name).then(|| Loc::Archive {
+        archive: Box::new(Loc::Local(dir.join(name))),
+        inner: PathBuf::new(),
+    })
+}
+
 impl App {
     /// Paths another program asked to show (a second `hecate-satchel`, FileManager1): each in
-    /// a new tab, then the window comes forward.
+    /// a new tab, then the window comes forward. An archive that is opened, not shown, is entered.
     pub fn show(&mut self, how: super::Show, paths: Vec<PathBuf>, token: Option<String>) -> Task<Message> {
         use super::Show;
         tracing::debug!("show {how:?} {paths:?} (activation token: {})", token.is_some());
@@ -53,6 +64,10 @@ impl App {
                 self.say(format!("{} isn't there", super::fmt::tilde(&p)), true);
                 continue;
             }
+            let inside = match (&name, how) {
+                (Some(n), Show::Open) if p.is_file() => opened_archive(&dir, n),
+                _ => None,
+            };
             let loc = Loc::Local(dir);
             // a tab already on that folder is reused when nothing in it is selected
             let reuse = self
@@ -69,6 +84,9 @@ impl App {
                     self.set_cursor(i);
                 }
                 spot |= how == Show::Properties;
+            }
+            if let Some(inside) = inside {
+                self.cd(inside);
             }
         }
         self.pending_spot = spot;
@@ -136,6 +154,29 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let odd = PathBuf::from(std::ffi::OsString::from_vec(b"/a/b\xff".to_vec()));
         assert_eq!(chooser_bytes(&[odd, "/c d".into()]), b"/a/b\xff\n/c d\n");
+    }
+
+    #[test]
+    fn an_archive_that_is_opened_is_entered_and_one_that_is_shown_is_not() {
+        use super::super::Show;
+        let mut rig = crate::ui::rig::Rig::new(|at| {
+            std::fs::write(at.join("a.zip"), "").unwrap();
+            std::fs::write(at.join("b.txt"), "").unwrap();
+        });
+        let (dir, zip, text) = (rig.at(""), rig.at("a.zip"), rig.at("b.txt"));
+        let folder = Loc::Local(hecate_satchel::core::ops::names::normalize(&dir));
+        let _ = rig.app.show(Show::Items, vec![zip.clone()], None);
+        assert_eq!(rig.app.tab().cwd, folder);
+        let _ = rig.app.show(Show::Open, vec![text], None);
+        assert_eq!(rig.app.tab().cwd, folder);
+        let _ = rig.app.show(Show::Open, vec![zip.clone()], None);
+        assert_eq!(
+            rig.app.tab().cwd,
+            Loc::Archive {
+                archive: Box::new(Loc::Local(zip)),
+                inner: PathBuf::new(),
+            }
+        );
     }
 
     #[test]

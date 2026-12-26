@@ -451,7 +451,8 @@ impl App {
         }
         let entry = doc.entry(now());
         let store = self.store.clone();
-        let write = files::beside(move || store.remember(entry).map_err(|e| e.to_string()));
+        let turn = store.turn();
+        let write = files::beside(move || store.remember(entry, turn).map_err(|e| e.to_string()));
         Task::perform(write, |r| {
             if let Err(e) = r {
                 tracing::warn!("the place in the file isn't kept: {e}");

@@ -369,7 +369,7 @@ impl State {
             ),
             None => (
                 "what is installed",
-                "the first of foot, kitty, alacritty, wezterm, konsole, gnome-terminal",
+                "the first of hecate-seance, foot, kitty, alacritty, wezterm, konsole, gnome-terminal",
                 None,
             ),
         };
