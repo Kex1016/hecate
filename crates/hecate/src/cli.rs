@@ -122,12 +122,37 @@ fn init_logging() {
         .try_init();
 }
 
+/// Write a panic to the log as well, with its backtrace. On its own it goes to stderr only, and one
+/// in a `destroyed` handler ends the session with a core dump that shows the second panic ("cannot
+/// unwind") and not where the first one was.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!("{info}\n{backtrace}");
+    }));
+}
+
 fn run_compositor(
     config_path: Option<PathBuf>,
     backend: Option<BackendKind>,
     session_command: Option<String>,
 ) -> anyhow::Result<()> {
     init_logging();
+    log_panics();
+    let res = run_session(config_path, backend, session_command);
+    if let Err(err) = &res {
+        tracing::error!("the session ended with an error: {err:#}");
+    }
+    res
+}
+
+fn run_session(
+    config_path: Option<PathBuf>,
+    backend: Option<BackendKind>,
+    session_command: Option<String>,
+) -> anyhow::Result<()> {
     let crate::config::Loaded {
         config,
         path: config_path,
