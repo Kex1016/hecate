@@ -7,13 +7,18 @@
 //!
 //! So every test here arranges the ids: the object whose destruction moves the focus comes
 //! first, the surface and the wl_keyboard after it. A failure aborts the test binary.
+//!
+//! The same goes for a protocol error posted from a `destroyed` handler or a destruction hook.
 
+use smithay::backend::input::InputTime;
+use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 use wayland_client::Proxy as _;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::protocol::{wl_pointer, wl_shm};
 
-use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
+use super::client::{CaptureBuffer, Client, ClientId, KeyboardEvent, LayerConfigureProps};
 use super::fixture::Fixture;
 use crate::wm::WindowExt;
 
@@ -288,4 +293,143 @@ fn a_living_client_still_gets_its_leave() {
             .any(|e| matches!(e, KeyboardEvent::Leave))
     );
     assert!(has_keyboard(&mut f, other, &window));
+}
+
+/// Hytale and its launcher: the window's icon is still there with its picture when the process
+/// dies. The picture goes first, and Smithay's icon handler answered that with a protocol error to
+/// the dying client.
+#[test]
+fn killing_an_app_that_kept_its_icon_moves_the_focus() {
+    let (mut f, other, window) = setup();
+    let app = f.add_client();
+    let focused = map_window_with_reused_ids(&mut f, app);
+    let state = &mut f.client(app).state;
+    state.use_ids_below(&focused);
+    let shm = state.shm.as_ref().unwrap();
+    let picture = CaptureBuffer::with_format(shm, &state.qh, 32, 32, wl_shm::Format::Argb8888);
+    let manager: XdgToplevelIconManagerV1 = state.bind();
+    let icon = manager.create_icon(&state.qh, ());
+    assert!(
+        picture.buffer.id().protocol_id() < icon.id().protocol_id(),
+        "the picture is destroyed before the icon"
+    );
+    icon.add_buffer(&picture.buffer, 1);
+    let toplevel = f.client(app).window(&focused).xdg_toplevel.clone();
+    manager.set_icon(&toplevel, Some(&icon));
+    focused.commit();
+    f.double_roundtrip(app);
+
+    f.kill_client(app);
+
+    assert_focus_moved_to(&mut f, other, &window);
+}
+
+/// Put the pointer on the window in front, and give its app a new wl_pointer with a higher id
+/// than the window's surface.
+fn point_at_front(f: &mut Fixture, app: ClientId, surface: &WlSurface) {
+    let front = f.focused().unwrap();
+    let r = f.hecate().hecate.wm.window_rect(&front);
+    let middle = (
+        f64::from(r.loc.x + r.size.w / 2),
+        f64::from(r.loc.y + r.size.h / 2),
+    );
+    f.hecate().warp_pointer(middle.into());
+    f.client(app).state.renew_pointer_after(surface);
+    f.double_roundtrip(app);
+    assert!(
+        f.hecate()
+            .hecate
+            .seat
+            .get_pointer()
+            .unwrap()
+            .current_focus()
+            .is_some()
+    );
+}
+
+/// A game that holds the pointer.
+#[test]
+fn killing_an_app_with_a_locked_pointer_moves_the_focus() {
+    let (mut f, other, window) = setup();
+    let app = f.add_client();
+    let focused = map_window_with_reused_ids(&mut f, app);
+    renew_keyboard(&mut f, app, &focused);
+    point_at_front(&mut f, app, &focused);
+    let lock = f.client(app).state.lock_pointer(&focused);
+    f.double_roundtrip(app);
+    assert_eq!(f.client(app).state.lock_events(&lock), [true]);
+
+    f.kill_client(app);
+    // The pointer is free again.
+    f.hecate()
+        .pointer_motion((5., 5.).into(), (5., 5.).into(), InputTime::now());
+
+    assert_focus_moved_to(&mut f, other, &window);
+}
+
+/// Move the mouse `n` times: 28 bytes for the client under it each time.
+fn wiggle(f: &mut Fixture, n: usize) {
+    for i in 0..n {
+        let by = if i % 2 == 0 { 1. } else { -1. };
+        f.hecate()
+            .pointer_motion((by, 0.).into(), (by, 0.).into(), InputTime::now());
+        if i % 64 == 0 {
+            f.dispatch();
+        }
+    }
+    f.dispatch();
+}
+
+/// Let a detached client read all it was sent. Returns the mouse moves among it.
+fn catch_up(f: &mut Fixture, client: &mut Client) -> usize {
+    client.state.pointer_events.clear();
+    for _ in 0..200 {
+        client.dispatch();
+        f.dispatch();
+    }
+    let moves = client.state.pointer_events.iter();
+    moves
+        .filter(|e| matches!(e, wl_pointer::Event::Motion { .. }))
+        .count()
+}
+
+/// A game that is busy for 20 s with a mouse that reports 1000 times a second (libwayland
+/// allows it a third of a second by itself).
+#[test]
+fn an_app_that_reads_the_mouse_late_gets_every_move() {
+    let (mut f, _, _) = setup();
+    let app = f.add_client();
+    let focused = map_window_with_reused_ids(&mut f, app);
+    point_at_front(&mut f, app, &focused);
+
+    let mut busy = f.detach_client(app);
+    wiggle(&mut f, 20_000);
+
+    assert_eq!(catch_up(&mut f, &mut busy), 20_000);
+    assert_eq!(f.windows().len(), 2, "the app is still there");
+}
+
+/// What it leaves unread is limited, so a client that never reads can't fill the memory: it is
+/// dropped, and the others stay.
+#[test]
+fn killing_an_app_that_stopped_reading_the_mouse_moves_the_focus() {
+    let (mut f, other, window) = setup();
+    let app = f.add_client();
+    let focused = map_window_with_reused_ids(&mut f, app);
+    renew_keyboard(&mut f, app, &focused);
+    point_at_front(&mut f, app, &focused);
+
+    let stuck = f.detach_client(app);
+    let unread = crate::state::MAX_UNREAD_EVENTS;
+    wiggle(&mut f, unread / 28 + 20_000);
+    assert!(
+        f.windows().len() == 2,
+        "libwayland drops it once its socket moves again"
+    );
+    drop(stuck);
+    for _ in 0..5 {
+        f.dispatch();
+    }
+
+    assert_focus_moved_to(&mut f, other, &window);
 }

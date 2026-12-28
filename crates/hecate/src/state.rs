@@ -395,6 +395,12 @@ impl State {
     }
 }
 
+/// The most bytes of events kept for a client that doesn't read them; past that it is
+/// disconnected. libwayland's own 4 KiB is a third of a second of mouse moves at 1000 Hz, which a
+/// game that loads something overruns. The buffer only
+/// grows when it is needed.
+pub const MAX_UNREAD_EVENTS: usize = 1024 * 1024;
+
 impl Hecate {
     fn new(
         config: Config,
@@ -406,6 +412,7 @@ impl Hecate {
         create_socket: bool,
     ) -> anyhow::Result<Self> {
         let dh = display.handle();
+        dh.set_default_max_buffer_size(MAX_UNREAD_EVENTS);
 
         let compositor_state = CompositorState::new_v6::<State>(&dh);
         let xdg_shell_state = XdgShellState::new_with_capabilities::<State>(
