@@ -15,10 +15,10 @@ use smithay::reexports::wayland_protocols::xdg::toplevel_icon::v1::client::xdg_t
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 use wayland_client::Proxy as _;
-use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::protocol::{wl_pointer, wl_shm};
 
-use super::client::{CaptureBuffer, ClientId, KeyboardEvent, LayerConfigureProps};
+use super::client::{CaptureBuffer, Client, ClientId, KeyboardEvent, LayerConfigureProps};
 use super::fixture::Fixture;
 use crate::wm::WindowExt;
 
@@ -367,8 +367,50 @@ fn killing_an_app_with_a_locked_pointer_moves_the_focus() {
     assert_focus_moved_to(&mut f, other, &window);
 }
 
-/// A client that stops reading while the mouse moves: its buffer overflows, and it is gone
-/// before it reads again.
+/// Move the mouse `n` times: 28 bytes for the client under it each time.
+fn wiggle(f: &mut Fixture, n: usize) {
+    for i in 0..n {
+        let by = if i % 2 == 0 { 1. } else { -1. };
+        f.hecate()
+            .pointer_motion((by, 0.).into(), (by, 0.).into(), InputTime::now());
+        if i % 64 == 0 {
+            f.dispatch();
+        }
+    }
+    f.dispatch();
+}
+
+/// Let a detached client read all it was sent. Returns the mouse moves among it.
+fn catch_up(f: &mut Fixture, client: &mut Client) -> usize {
+    client.state.pointer_events.clear();
+    for _ in 0..200 {
+        client.dispatch();
+        f.dispatch();
+    }
+    let moves = client.state.pointer_events.iter();
+    moves
+        .filter(|e| matches!(e, wl_pointer::Event::Motion { .. }))
+        .count()
+}
+
+/// A game that is busy for 20 s with a mouse that reports 1000 times a second (libwayland
+/// allows it a third of a second by itself).
+#[test]
+fn an_app_that_reads_the_mouse_late_gets_every_move() {
+    let (mut f, _, _) = setup();
+    let app = f.add_client();
+    let focused = map_window_with_reused_ids(&mut f, app);
+    point_at_front(&mut f, app, &focused);
+
+    let mut busy = f.detach_client(app);
+    wiggle(&mut f, 20_000);
+
+    assert_eq!(catch_up(&mut f, &mut busy), 20_000);
+    assert_eq!(f.windows().len(), 2, "the app is still there");
+}
+
+/// What it leaves unread is limited, so a client that never reads can't fill the memory: it is
+/// dropped, and the others stay.
 #[test]
 fn killing_an_app_that_stopped_reading_the_mouse_moves_the_focus() {
     let (mut f, other, window) = setup();
@@ -378,15 +420,12 @@ fn killing_an_app_that_stopped_reading_the_mouse_moves_the_focus() {
     point_at_front(&mut f, app, &focused);
 
     let stuck = f.detach_client(app);
-    // 28 bytes each: more than the socket and libwayland's buffer hold.
-    for i in 0..12_000 {
-        let by = if i % 2 == 0 { 1. } else { -1. };
-        f.hecate()
-            .pointer_motion((by, 0.).into(), (by, 0.).into(), InputTime::now());
-        if i % 64 == 0 {
-            f.dispatch();
-        }
-    }
+    let unread = crate::state::MAX_UNREAD_EVENTS;
+    wiggle(&mut f, unread / 28 + 20_000);
+    assert!(
+        f.windows().len() == 2,
+        "libwayland drops it once its socket moves again"
+    );
     drop(stuck);
     for _ in 0..5 {
         f.dispatch();

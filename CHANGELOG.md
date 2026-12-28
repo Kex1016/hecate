@@ -5,6 +5,7 @@
 - Steam in gamescope starts again. The compositor disconnected gamescope when Steam's window set its
   icon, since gamescope frees the picture before the icon.
 - An app that dies with its window icon still set, as Hytale does, no longer takes the session with it.
+- A game that is too busy to read the mouse for a while is no longer disconnected for it.
 - A crash of the compositor is written to the journal with where it happened (`journalctl -t hecate`).
 - Lectern, `hecate-lectern`: a PDF viewer with pages, search, notes, marks and forms. It opens PDF files only.
 - Satchel enters an archive that another program opens with it, instead of only pointing at it.
