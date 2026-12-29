@@ -955,10 +955,13 @@ import ./vm-test.nix pkgs {
             msg("restart", "ask")
             wait_layer("hecate-shell:restart", timeout=120)
             shot("pad-restart-desktop")
-            pad("hold 360 a")
-            try:
-                machine.wait_until_succeeds("test -e /tmp/gamepad/rebooted", timeout=60)
-            finally:
+            # A press before the question was drawn is no answer, and under TCG that takes minutes:
+            # hold it again.
+            deadline = time.monotonic() + 600
+            while machine.execute("test -e /tmp/gamepad/rebooted")[0] != 0:
+                assert time.monotonic() < deadline, "a held A didn't restart"
+                pad("hold 360 a")
+                machine.execute("for _ in $(seq 60); do test -e /tmp/gamepad/rebooted && break; sleep 1; done")
                 pad("release 360 a")
             wait_layer("hecate-shell:restart", gone=True)
 
