@@ -83,6 +83,10 @@ Does:
 - Optional `programs.hecate.gaming.enable`: `hardware.graphics.enable32Bit`,
   `programs.gamescope.enable`. Kept small; you already configure Steam and
   gamemode in `generic/system/gaming.nix`.
+- Optional `programs.hecate.gaming.steamSession.update`: what Steam's "Check for updates" in
+  `hecate-steam` runs. `check` (a program: exit 0 update, 7 none), `unit` (a oneshot system unit that
+  installs it for the next start, never into the running system; allow the user to start it with a
+  polkit rule), `log` and `begins` for the progress bar. Unset, Steam finds no updates.
 
 ## Home Manager module: `wayland.windowManager.hecate`
 

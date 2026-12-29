@@ -45,6 +45,10 @@ let
     echo $$ > /tmp/steam.pid
     while sleep 0.2; do :; done
   '';
+  # The shell's stand-in: log what it is asked.
+  hecateShell = pkgs.writeShellScriptBin "hecate-shell" ''
+    echo "$*" >> /tmp/shell.log
+  '';
 in
 assert builtins.any (p: p.name == fhsHelpers.name) steamExtra.programs.steam.extraPackages;
 assert steamExtra.programs.gamescope.enableWsi;
@@ -55,6 +59,37 @@ import ./vm-test.nix pkgs {
     {
       imports = [ self.nixosModules.default ];
       programs.hecate.enable = true;
+      # Updates from Steam: a unit of root's that alice may start, and nothing else.
+      programs.hecate.gaming.steamSession = {
+        enable = true;
+        update = {
+          check = pkgs.writeShellScript "check" "exit $(cat /tmp/check)";
+          unit = "os-update.service";
+          log = "/run/os-update.log";
+          begins = "==> Rebuilding";
+        };
+      };
+      systemd.services.os-update = {
+        serviceConfig.Type = "oneshot";
+        script = ''
+          {
+            echo "==> Rebuilding"
+            echo "these 2 paths will be fetched (1 MiB)"
+            echo "copying path 'a' from 'b'..."
+          } > /run/os-update.log
+          until [ -e /tmp/go ]; do sleep 0.2; done
+          id -u > /tmp/updated
+          exit "$(cat /tmp/go)"
+        '';
+      };
+      security.polkit.enable = true;
+      security.polkit.extraConfig = ''
+        polkit.addRule(function (action, subject) {
+          if (subject.user == "alice" && action.id == "org.freedesktop.systemd1.manage-units" &&
+              action.lookup("unit") == "os-update.service" && action.lookup("verb") == "start")
+            return polkit.Result.YES;
+        });
+      '';
       services.displayManager.enable = true;
       users.users.alice = {
         isNormalUser = true;
@@ -66,6 +101,7 @@ import ./vm-test.nix pkgs {
         hecateSteam
         gamescope
         steam
+        hecateShell
       ];
       systemd.user.services.hecate-headless = {
         description = "hecate (headless, for testing)";
@@ -165,6 +201,7 @@ import ./vm-test.nix pkgs {
         shim = "export PATH=$(cat /tmp/steam.path);"
         def code(cmd):
             return machine.execute(as_alice(f"{shim} {cmd}", display=False))
+        machine.succeed("echo 7 > /tmp/check")
         assert code("steamos-update check")[0] == 7
         assert code("steamos-update-os")[0] == 7
         assert code("pkexec --disable-internal-agent /usr/bin/steamos-polkit-helpers/steamos-update check")[0] == 7
@@ -179,8 +216,45 @@ import ./vm-test.nix pkgs {
         h = "${fhsHelpers}/bin/steamos-polkit-helpers"
         assert machine.execute(f"{h}/jupiter-biosupdate --check-only")[0] == 0
         assert machine.execute(f"{h}/jupiter-dock-updater --check")[0] == 0
-        assert machine.execute(f"{h}/steamos-update check")[0] == 7
+        assert machine.execute(as_alice(f"{h}/steamos-update check", display=False))[0] == 7
         assert machine.execute(f"{h}/steamos-format-sdcard /dev/vda")[0] == 1
+
+    with subtest("an update from Steam: checked, installed by root, then the shell asks"):
+        def update(args):
+            return machine.execute(as_alice(f"${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update {args}", display=False))
+        assert update("--supports-duplicate-detection") == (0, "")
+        machine.succeed("echo 0 > /tmp/check")
+        assert update("--enable-duplicate-detection check")[0] == 0
+        machine.fail("systemctl is-active os-update.service")
+        # Steam goes away in the middle: the update doesn't
+        machine.succeed(as_alice("systemd-run --user --unit=quits bash -c '${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update > /tmp/progress'", display=False))
+        machine.wait_until_succeeds("grep -qx 50% /tmp/progress", timeout=60)
+        machine.succeed(as_alice("systemctl --user stop quits.service", display=False))
+        assert "activating" in machine.execute("systemctl is-active os-update.service")[1]
+        machine.succeed("echo 7 > /tmp/check")
+        assert update("check")[0] == 0, "one that is being installed is still there"
+        machine.fail("test -e /tmp/shell.log")
+        # a second "install" follows the one that runs
+        machine.succeed(as_alice("systemd-run --user --unit=follows bash -c '${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update --enable-duplicate-detection > /tmp/follows; echo $? > /tmp/followed'", display=False))
+        machine.wait_until_succeeds("grep -qx 50% /tmp/follows", timeout=60)
+        machine.succeed("echo 0 > /tmp/go")
+        machine.wait_until_succeeds("grep -qx 0 /tmp/followed", timeout=60)
+        assert machine.succeed("tail -n 1 /tmp/follows") == "100%\n"
+        assert machine.succeed("cat /tmp/updated").strip() == "0"
+        machine.wait_until_succeeds("grep -qx 'msg restart ask' /tmp/shell.log", timeout=30)
+        assert machine.succeed("wc -l < /tmp/shell.log").strip() == "1"
+        # nothing left to install
+        assert update("")[0] == 7
+        assert update("check")[0] == 7
+        assert update("")[0] == 7
+        # one that fails is said, and nobody is asked
+        machine.succeed("echo 1 > /tmp/go; echo 0 > /tmp/check")
+        assert update("check")[0] == 0
+        assert update("")[0] == 1
+        assert machine.succeed("wc -l < /tmp/shell.log").strip() == "1"
+        # nothing else of root's
+        machine.fail(as_alice("systemctl stop --no-ask-password os-update.service", display=False))
+        machine.fail(as_alice("systemctl start --no-ask-password systemd-tmpfiles-clean.service", display=False))
 
     with subtest("Switch to Desktop ends the session"):
         machine.succeed(as_alice("export PATH=$(cat /tmp/steam.path); steamos-session-select plasma", display=False))

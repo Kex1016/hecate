@@ -36,6 +36,41 @@ in
       defaultText = lib.literalExpression "inputs.hecate.packages.\${system}.hecate-steam";
       description = "The hecate-steam package whose shims go into Steam's FHS environment.";
     };
+
+    update = lib.mkOption {
+      default = null;
+      description = ''
+        How Steam's own "Check for updates" (Settings › System, in the session) updates this
+        system. Steam's sandbox can't become root, so the install is a system unit, which a polkit
+        rule must let the user start. It has to leave the running system alone and set the new one
+        for the next start: the shell then asks to restart, over Steam. `null`: Steam is told there
+        is never an update.
+      '';
+      type = lib.types.nullOr (
+        lib.types.submodule {
+          options = {
+            check = lib.mkOption {
+              type = lib.types.path;
+              description = "Program run as the user: exit 0 when there is an update, 7 when there is none.";
+            };
+            unit = lib.mkOption {
+              type = lib.types.strMatching "[A-Za-z0-9_.-]+\\.service";
+              description = "The oneshot system unit that installs it.";
+            };
+            log = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "File the unit writes Nix's output to, readable by the user, for Steam's progress bar.";
+            };
+            begins = lib.mkOption {
+              type = lib.types.singleLineStr;
+              default = "";
+              description = "How the log's line that begins the build starts; what Nix fetched before it doesn't count.";
+            };
+          };
+        }
+      );
+    };
   };
 
   config = lib.mkIf (cfg.enable && cfg.gaming.steamSession.enable) {
@@ -44,5 +79,9 @@ in
     # quick access menu; without it the limit does nothing in the game. The layer only acts
     # inside gamescope. SteamOS and Jovian always have it.
     programs.gamescope.enableWsi = lib.mkDefault true;
+    # Read by steamos-update-host.sh.
+    environment.etc."hecate/steam-update" = lib.mkIf (cfg.gaming.steamSession.update != null) {
+      text = lib.generators.toKeyValue { } cfg.gaming.steamSession.update;
+    };
   };
 }
