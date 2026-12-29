@@ -462,3 +462,34 @@ fn an_app_id_is_never_a_path() {
     assert!(super::icons::load(None, "../../icon", &dirs, true).is_none());
     assert!(super::icons::load(None, "steam_app_/../../../icon", &dirs, true).is_none());
 }
+
+/// Whatever an icon's colours are, a card shows the palette, and a flat colour between two inks
+/// comes out as both.
+#[test]
+fn a_cards_icon_is_dithered_to_the_palette() {
+    use haiiro_iced::Ink;
+    let steam = image::RgbaImage::from_fn(64, 64, |x, y| {
+        let inside = (8..56).contains(&x) && (8..56).contains(&y);
+        image::Rgba(if inside { [102, 60, 140, 255] } else { [0; 4] })
+    });
+    let out = super::icons::dithered(&steam, 32);
+    assert_eq!((out.side, out.rgba.len()), (32, 32 * 32 * 4));
+    let palette = [
+        Ink::Text,
+        Ink::Subtle,
+        Ink::Muted,
+        Ink::HighlightHigh,
+        Ink::HighlightMed,
+        Ink::Love,
+        Ink::Gold,
+        Ink::Rose,
+        Ink::Pine,
+        Ink::Foam,
+        Ink::Iris,
+    ]
+    .map(|i| i.color().into_rgba8());
+    let used: std::collections::BTreeSet<&[u8]> = out.rgba.chunks(4).filter(|p| p[3] > 0).collect();
+    assert_eq!(used.len(), 2, "{used:?}");
+    assert!(used.iter().all(|p| palette.iter().any(|i| i == p)), "{used:?}");
+    assert_eq!(out.rgba[..4], [0; 4], "the corner stays empty");
+}

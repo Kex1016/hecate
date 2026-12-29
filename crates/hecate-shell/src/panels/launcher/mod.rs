@@ -1,23 +1,29 @@
-//! `launcher`: the launcher (Mod+A, `searchToggle`), the QML shell's `Overview` +
-//! `Launcher` + `LauncherSearch`. A veil over the desktop under the bar, the launcher window
-//! 160px from the top, and `man launch` under it while no prefix is in use. Mod+V and Mod+.
-//! open it in the clipboard and emoji modes.
+//! `launcher`: the launcher (Mod+A, `searchToggle`): tarot cards on a veil over the desktop. The
+//! prompt stands over them, the answers are dealt side by side with the chosen one large, and the
+//! prefixes lie along the foot ([`deck`] has the places, [`view`] the look). Mod+V and Mod+. open
+//! it in the clipboard and emoji modes.
 //!
 //! The query keeps its prefix (`v foo`); the field holds only what follows it. Results come in
-//! labelled groups ([`sources`]); the slow sources (qalc, trans, file search) answer after a
-//! pause in typing, like the QML timers.
+//! groups ([`sources`]); the slow sources (qalc, trans, file search) answer after a pause in
+//! typing.
 
 pub mod apps;
+mod art;
+mod deck;
 pub mod matching;
 pub mod pad;
+mod recent;
 pub mod sources;
 mod view;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use haiiro_iced::iced;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::widget::image::Handle;
 use iced::{Element, Subscription, Task, event};
 
 use crate::core::panel::{Answer, Ctx, Event, Panel};
@@ -33,10 +39,10 @@ use std::time::Instant;
 
 /// The field's widget id.
 pub const FIELD: &str = "launcher-field";
-/// The result list's scrollable.
+/// The emoji's scrollable.
 pub const LIST: &str = "launcher-list";
-/// Emoji per grid row.
-pub const GRID_COLUMNS: usize = 10;
+/// A copied picture on its card is decoded to at most this many pixels.
+const THUMB: (u32, u32) = (320, 320);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -44,17 +50,28 @@ pub enum Message {
     Input(String),
     /// A key, and whether a widget (the field) took it already.
     Key(Key, Modifiers, bool),
-    Hover(usize),
+    /// The pointer is on this row's emoji.
+    Hover(String),
+    /// Bring the card of this row into the middle.
+    Choose(String),
+    /// The wheel over the cards, in lines.
+    Wheel(f32),
+    /// A prefix's card: into that mode with what is typed, or out of it.
+    Mode(Mode),
     Activate(String, Act, bool),
-    /// The keycap on an app's row: list its actions under it, or put them away.
+    /// The keycap under an app's card: deal its actions beside it, or put them away.
     Unfold(String),
     Close,
     /// The close frames have played.
     Closed,
     Apps(Arc<Vec<App>>),
-    /// The clipboard history's entries in the launcher's list format, and the pinned ones.
-    Clips(Vec<String>, Vec<(String, String)>),
-    /// The clipboard service's state changed while the clipboard list is open.
+    /// The apps opened last, and the file they are kept in.
+    Recent(PathBuf, Vec<String>),
+    /// An app's icon was read, by [`icon_key`].
+    Icon(String, Handle),
+    /// A copied picture was decoded (`None`: it can't be).
+    Thumb(u64, Option<Handle>),
+    /// The clipboard service's state, as the launcher opens and while the clipboard is on the table.
     ClipState(Arc<crate::services::clipboard::State>),
     Contacts(Arc<Vec<crate::services::apple::contacts::Contact>>),
     /// The pause after typing is over.
@@ -87,15 +104,33 @@ pub struct Launcher {
     /// Mapped from the open until the close frames have played.
     mapped: bool,
     query: String,
-    selected: usize,
+    /// The row in hand, by its key, once one was chosen: the list changes by itself.
+    chosen: Option<String>,
+    /// Lines the wheel turned, short of a card.
+    wheel: f32,
+    /// Apps' icons, by [`icon_key`]; `None` while one is read.
+    icons: HashMap<String, Option<Handle>>,
+    /// Copied pictures, by entry; `None` while one is decoded, and when it can't be.
+    thumbs: HashMap<u64, Option<Handle>>,
+    /// The history behind the clipboard's cards.
+    history: Arc<crate::services::clipboard::State>,
+    /// Where the apps opened last are kept, once they were read.
+    recent_file: Option<PathBuf>,
     inputs: Inputs,
     /// Bumped on every query change: a slow answer for an old query is dropped.
     generation: u64,
     /// The field just took an edit (Backspace then removed a character, not the mode).
     edited: bool,
-    /// The list's scroll offset and height, to keep the selection in view.
+    /// The emoji's scroll offset and height, to keep the chosen one in view.
     scroll: (f32, f32),
+    /// The sizes on the screen it is on.
+    fit: deck::Fit,
     pub(crate) pad: kit::Pad,
+}
+
+/// What an app's icon is kept under. Its inks change with the stronger contrast.
+fn icon_key(app: &App) -> String {
+    format!("{}\n{}\n{}", app.id, app.icon, haiiro_iced::access::strong())
 }
 
 impl Launcher {
@@ -109,6 +144,33 @@ impl Launcher {
 
     pub fn groups(&self) -> Vec<sources::Group> {
         sources::groups(&self.query, &self.inputs)
+    }
+
+    /// The entry `id` of the clipboard history.
+    fn clip(&self, id: u64) -> Option<&crate::services::clipboard::EntryInfo> {
+        self.history.entries.iter().find(|e| e.id == id)
+    }
+
+    /// The chosen row's index: the one picked, else the first on the table.
+    fn selected_in(&self, groups: &[sources::Group], table: &deck::Table) -> usize {
+        let flat = sources::flatten(groups);
+        let chosen = self.chosen.as_deref();
+        chosen
+            .and_then(|key| flat.iter().position(|(_, r)| r.key == key))
+            .or(table.first.filter(|_| !self.inputs.pad))
+            .unwrap_or(0)
+    }
+
+    fn selected(&self) -> usize {
+        let groups = self.groups();
+        self.selected_in(&groups, &deck::table(self.mode(), &groups))
+    }
+
+    /// Take the row at `index` in hand.
+    fn choose(&mut self, index: usize) -> Task<Message> {
+        let groups = self.groups();
+        self.chosen = sources::flatten(&groups).get(index).map(|(_, r)| r.key.clone());
+        self.ensure_visible()
     }
 
     fn sync_inputs(&mut self, ctx: &Ctx) {
@@ -146,6 +208,7 @@ impl Launcher {
         self.pad.set_focus(Some(pad::FIELD_ID.into()));
         if opening {
             tasks.push(load_apps());
+            tasks.push(load_recent());
             tasks.push(load_clips());
             tasks.push(load_contacts());
         }
@@ -161,7 +224,8 @@ impl Launcher {
         let entering_clipboard =
             matching::parse(&query).mode == Mode::Clipboard && self.mode() != Mode::Clipboard;
         self.query = query;
-        self.selected = 0;
+        self.chosen = None;
+        self.wheel = 0.;
         self.inputs.unfolded = None;
         self.generation += 1;
         let generation = self.generation;
@@ -213,33 +277,103 @@ impl Launcher {
         self.mode() == Mode::Emoji
     }
 
+    /// Along the list, however it lies.
     fn step(&mut self, delta: i64) -> Task<Message> {
         let n = self.rows_len();
         if n == 0 {
             return Task::none();
         }
-        self.selected = (self.selected as i64 + delta).clamp(0, n as i64 - 1) as usize;
-        self.ensure_visible()
+        let to = (self.selected() as i64 + delta).clamp(0, n as i64 - 1) as usize;
+        self.choose(to)
     }
 
-    /// `→` and `←` in the list: into an app's own actions, and back to the app.
+    /// Along the cards, or along the line while the choice is there.
+    fn along(&mut self, delta: i64) -> Task<Message> {
+        let groups = self.groups();
+        let table = deck::table(self.mode(), &groups);
+        let now = self.selected_in(&groups, &table);
+        let (rows, at) = match (table.seat(now), table.line.iter().position(|r| *r == now)) {
+            (Some(seat), _) => (&table.cards, seat),
+            (None, Some(at)) => (&table.line, at),
+            _ => return Task::none(),
+        };
+        let to = (at as i64 + delta).clamp(0, rows.len() as i64 - 1) as usize;
+        self.choose(rows[to])
+    }
+
+    /// An arrow, Tab or a page key on the table.
+    fn walk(&mut self, key: Named, back: bool) -> Task<Message> {
+        let groups = self.groups();
+        let table = deck::table(self.mode(), &groups);
+        let now = self.selected_in(&groups, &table);
+        if self.grid_mode() {
+            let lines = deck::lines(&groups);
+            let to = |by| deck::over(&lines, now, by);
+            return match key {
+                Named::ArrowLeft => self.step(-1),
+                Named::ArrowRight => self.step(1),
+                Named::ArrowUp => self.choose(to(-1)),
+                Named::ArrowDown => self.choose(to(1)),
+                Named::PageUp => self.choose(to(-3)),
+                Named::PageDown => self.choose(to(3)),
+                _ => self.next_group(if back { -1 } else { 1 }),
+            };
+        }
+        let flat = sources::flatten(&groups);
+        let Some((_, row)) = flat.get(now) else {
+            return Task::none();
+        };
+        let in_line = table.seat(now).is_none();
+        let first_action = row.nested && table.seat(now) == Some(1);
+        let to_line = table.line.first().copied().filter(|_| !in_line);
+        match key {
+            Named::ArrowLeft if row.unfolded || first_action => self.unfold(false),
+            Named::ArrowLeft => self.along(-1),
+            Named::ArrowRight => self.along(1),
+            Named::ArrowDown if row.unfolded => self.along(1),
+            Named::ArrowDown if row.actions > 0 => self.unfold(true),
+            Named::ArrowDown => match to_line {
+                Some(row) => self.choose(row),
+                None => self.along(1),
+            },
+            Named::ArrowUp if row.unfolded || row.nested => self.unfold(false),
+            Named::ArrowUp => match table.first.filter(|_| in_line) {
+                Some(row) => self.choose(row),
+                None => self.along(-1),
+            },
+            Named::PageUp => self.along(-5),
+            Named::PageDown => self.along(5),
+            Named::Tab => match to_line.or(table.first.filter(|_| in_line)) {
+                Some(row) => self.choose(row),
+                None => Task::none(),
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// Deal the chosen app's own actions beside it, or put them away.
     fn unfold(&mut self, open: bool) -> Task<Message> {
         let groups = self.groups();
         let flat = sources::flatten(&groups);
-        let Some((_, row)) = flat.get(self.selected) else {
+        let now = self.selected_in(&groups, &deck::table(self.mode(), &groups));
+        let Some((_, row)) = flat.get(now) else {
             return Task::none();
         };
         match (&row.act, open) {
             (Act::App(i), true) if row.actions > 0 => {
-                // the actions of an app further up go away
-                let above = flat[..self.selected].iter().filter(|(_, r)| r.nested).count();
-                self.inputs.unfolded = self.inputs.apps.get(*i).map(|a| a.id.clone());
-                self.selected = self.selected - above + 1;
+                let Some(app) = self.inputs.apps.get(*i) else {
+                    return Task::none();
+                };
+                self.chosen = app.actions.first().map(|a| format!("action:{}:{}", app.id, a.id));
+                self.inputs.unfolded = Some(app.id.clone());
             }
-            (Act::App(_), false) if row.unfolded => self.inputs.unfolded = None,
+            (Act::App(_), false) if row.unfolded => {
+                self.chosen = Some(row.key.clone());
+                self.inputs.unfolded = None;
+            }
             (Act::Action(..), false) if row.nested => {
-                let app = flat[..self.selected].iter().rposition(|(_, r)| !r.nested);
-                self.selected = app.unwrap_or(0);
+                let app = flat[..now].iter().rfind(|(_, r)| !r.nested);
+                self.chosen = app.map(|(_, r)| r.key.clone());
                 self.inputs.unfolded = None;
             }
             _ => return Task::none(),
@@ -250,7 +384,8 @@ impl Launcher {
     fn next_group(&mut self, dir: i64) -> Task<Message> {
         let groups = self.groups();
         let flat = sources::flatten(&groups);
-        let Some(&(gi, _)) = flat.get(self.selected) else {
+        let now = self.selected();
+        let Some(&(gi, _)) = flat.get(now) else {
             return Task::none();
         };
         let n = groups.len() as i64;
@@ -258,19 +393,22 @@ impl Launcher {
             return Task::none();
         }
         let target = ((gi as i64 + dir + n) % n) as usize;
-        self.selected = flat.iter().position(|(g, _)| *g == target).unwrap_or(0);
-        self.ensure_visible()
+        self.choose(flat.iter().position(|(g, _)| *g == target).unwrap_or(0))
     }
 
+    /// Scroll the emoji to the chosen one. The cards always have theirs in view.
     fn ensure_visible(&self) -> Task<Message> {
+        if !self.grid_mode() || self.inputs.pad {
+            return Task::none();
+        }
         let groups = self.groups();
-        let Some((y, h)) = view::row_box(self, &groups, self.selected) else {
+        let Some((y, h)) = view::tile_box(&groups, self.selected(), &self.fit) else {
             return Task::none();
         };
-        let (offset, height) = self.scroll;
+        let (offset, height) = (self.scroll.0, self.fit.big.1);
         let to = if y < offset {
             y
-        } else if height > 0. && y + h > offset + height {
+        } else if y + h > offset + height {
             y + h - height
         } else {
             return Task::none();
@@ -279,6 +417,72 @@ impl Launcher {
             iced::widget::Id::new(LIST),
             iced::widget::scrollable::AbsoluteOffset { x: 0., y: to },
         )
+    }
+
+    /// Read the icons and pictures of the cards that have none yet, off the main loop.
+    fn load_pictures(&mut self) -> Task<Message> {
+        if !self.open || self.inputs.pad {
+            return Task::none();
+        }
+        let groups = self.groups();
+        let table = deck::table(self.mode(), &groups);
+        let flat = sources::flatten(&groups);
+        // the cards in view, and what a step or two brings in
+        let seat = table.seat(self.selected_in(&groups, &table)).unwrap_or(0);
+        let near = deck::in_view(table.cards.len(), seat, 15);
+        let mut tasks = vec![];
+        for (_, row) in table.cards[near].iter().filter_map(|i| flat.get(*i)) {
+            match &row.act {
+                Act::App(i) | Act::Action(i, _) => {
+                    let Some(app) = self.inputs.apps.get(*i) else {
+                        continue;
+                    };
+                    let key = icon_key(app);
+                    if self.icons.contains_key(&key) {
+                        continue;
+                    }
+                    self.icons.insert(key.clone(), None);
+                    let app = app.clone();
+                    let read = crate::services::hub::runtime().spawn_blocking(move || {
+                        let p = crate::panels::windows::icons::card(&app, &apps::data_dirs());
+                        Handle::from_rgba(p.side, p.side, p.rgba)
+                    });
+                    tasks.push(Task::future(read).then(move |read| match read {
+                        Ok(handle) => Task::done(Message::Icon(key.clone(), handle)),
+                        Err(_) => Task::none(),
+                    }));
+                }
+                Act::Clip(entry) if row.image.is_some() => {
+                    let Some(e) = sources::clip_number_id(entry).and_then(|id| self.clip(id)) else {
+                        continue;
+                    };
+                    let (id, path) = (e.id, e.path.clone());
+                    if self.thumbs.contains_key(&id) {
+                        continue;
+                    }
+                    self.thumbs.insert(id, None);
+                    let read = crate::panels::reliquary::thumbnail(path, THUMB);
+                    tasks.push(Task::perform(read, move |h| Message::Thumb(id, h)));
+                }
+                _ => {}
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// An app was opened: it lies on the table next time.
+    fn remember(&mut self, app: usize) {
+        let Some(app) = self.inputs.apps.get(app) else {
+            return;
+        };
+        recent::opened(&mut self.inputs.recent, &app.id);
+        if let Some(file) = self.recent_file.clone() {
+            let ids = self.inputs.recent.clone();
+            // in order: two quick ones must not end the wrong way round
+            if let Err(e) = recent::save(&file, &ids) {
+                tracing::warn!("launcher: can't keep the last apps in {}: {e}", file.display());
+            }
+        }
     }
 
     /// Clipboard numbers: the n-th unpinned entry, 1-based; 0 for a pinned one.
@@ -296,6 +500,9 @@ impl Launcher {
             return Task::none();
         }
         let terminal = &ctx.config.apps.terminal;
+        if let Act::App(i) | Act::Action(i, _) = act {
+            self.remember(*i);
+        }
         match act {
             Act::App(i) => {
                 if let Some(app) = self.inputs.apps.get(*i) {
@@ -360,10 +567,27 @@ impl Launcher {
         let grid = self.grid_mode();
         let groups = self.groups();
         let flat = sources::flatten(&groups);
-        let current = flat.get(self.selected).map(|(_, r)| (*r).clone());
+        let now = self.selected();
+        let current = flat.get(now).map(|(_, r)| (*r).clone());
+        let pad = self.inputs.pad;
         match key.as_ref() {
-            // the field takes these for its caret, and leaves the list those it has no use for
-            // (`share_arrows`); in the grid they move the choice too
+            // the field leaves these to the cards (`yield_arrows`)
+            Key::Named(
+                n @ (Named::ArrowLeft
+                | Named::ArrowRight
+                | Named::ArrowUp
+                | Named::ArrowDown
+                | Named::PageUp
+                | Named::PageDown
+                | Named::Tab),
+            ) if !pad => {
+                if captured || !(mods - Modifiers::SHIFT).is_empty() {
+                    return Task::none();
+                }
+                self.walk(n, mods.shift())
+            }
+            // gamepad mode's list: the field takes these for its caret, and leaves the list those
+            // it has no use for (`share_arrows`)
             Key::Named(Named::ArrowLeft) if grid => self.step(-1),
             Key::Named(Named::ArrowRight) if grid => self.step(1),
             Key::Named(Named::ArrowRight) if mods.is_empty() && !captured => self.unfold(true),
@@ -379,6 +603,9 @@ impl Launcher {
             Key::Named(Named::Delete) if self.mode() == Mode::Clipboard => match current.map(|r| r.act) {
                 Some(Act::Clip(entry)) => {
                     if let Some(id) = sources::clip_number_id(&entry) {
+                        // the next one takes its place in hand
+                        let next = flat.get(now + 1).or(now.checked_sub(1).and_then(|i| flat.get(i)));
+                        self.chosen = next.map(|(_, r)| r.key.clone());
                         send_clip(crate::services::clipboard::Command::Delete(id));
                     }
                     Task::none()
@@ -397,8 +624,8 @@ impl Launcher {
                 Task::batch([self.input(text), common::focus(FIELD)])
             }
             Key::Named(Named::Escape) => self.close(),
-            Key::Named(Named::ArrowDown) => self.step(if grid { GRID_COLUMNS as i64 } else { 1 }),
-            Key::Named(Named::ArrowUp) => self.step(if grid { -(GRID_COLUMNS as i64) } else { -1 }),
+            Key::Named(Named::ArrowDown) => self.step(1),
+            Key::Named(Named::ArrowUp) => self.step(-1),
             Key::Named(Named::PageDown) => self.step(8),
             Key::Named(Named::PageUp) => self.step(-8),
             Key::Named(Named::Tab) => self.next_group(if mods.shift() { -1 } else { 1 }),
@@ -448,6 +675,177 @@ impl Launcher {
         if let Some(id) = sources::clip_number_id(entry) {
             let pinned = sources::is_pinned(&self.inputs.pins, entry);
             send_clip(crate::services::clipboard::Command::Pin(id, !pinned));
+        }
+    }
+
+    fn handle(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Input(text) => self.input(text),
+            Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::Hover(key) => {
+                self.chosen = Some(key);
+                Task::none()
+            }
+            Message::Choose(key) => {
+                self.chosen = Some(key);
+                common::focus(FIELD)
+            }
+            Message::Wheel(lines) => {
+                self.wheel += lines;
+                let whole = self.wheel.trunc();
+                self.wheel -= whole;
+                if whole == 0. {
+                    return Task::none();
+                }
+                self.along(whole.clamp(-3., 3.) as i64)
+            }
+            Message::Mode(mode) => {
+                let text = self.text().to_owned();
+                let prefix = if self.mode() == mode {
+                    ""
+                } else {
+                    matching::prefix_for(mode)
+                };
+                let set = self.set_query(format!("{prefix}{text}"));
+                Task::batch([set, common::focus(FIELD)])
+            }
+            Message::Activate(key, act, alt) => self.activate(&key, &act, alt, ctx),
+            Message::Unfold(key) => {
+                let groups = self.groups();
+                let flat = sources::flatten(&groups);
+                let Some((_, row)) = flat.iter().find(|(_, r)| r.key == key) else {
+                    return Task::none();
+                };
+                let open = row.unfolded;
+                self.chosen = Some(key);
+                self.unfold(!open)
+            }
+            Message::Pad(input) => {
+                if !self.open {
+                    return Task::none();
+                }
+                let cmds = self.pad.input(input, Instant::now());
+                self.pad_cmds(cmds)
+            }
+            Message::PadTick(now) => {
+                let cmds = self.pad.tick(now);
+                self.pad_cmds(cmds)
+            }
+            Message::PadEvent(e) => {
+                let was = pad::typing(self);
+                self.pad.apply(e, Instant::now());
+                if let Some(i) = self.pad.focused().and_then(pad::row_index) {
+                    let _ = self.choose(i);
+                }
+                match (was, pad::typing(self)) {
+                    (true, false) => unfocus_field(),
+                    // the D-pad moved back up onto the field: the caret goes with it
+                    (false, true) => common::focus(FIELD),
+                    _ => Task::none(),
+                }
+            }
+            Message::PadField => {
+                self.pad.set_focus(Some(pad::FIELD_ID.into()));
+                common::focus(FIELD)
+            }
+            Message::PadLeaveField => self.leave_field(),
+            Message::PadB => {
+                tracing::debug!("launcher: pad B in the field, asking for the caret");
+                field_has_caret().map(Message::PadBack)
+            }
+            // One answer per B. An earlier B may have left the field while this one waited
+            // (two quick presses): then this B is one on the results, and closes.
+            Message::PadBack(caret) => {
+                tracing::debug!(
+                    "launcher: pad B, caret {caret}, open {}, typing {}",
+                    self.open,
+                    pad::typing(self)
+                );
+                if !self.open {
+                    Task::none()
+                } else if caret && pad::typing(self) {
+                    self.leave_field()
+                } else {
+                    self.close()
+                }
+            }
+            Message::Gamepad(_) => {
+                if !(self.open && pp::on(ctx)) {
+                    self.pad.release_all();
+                }
+                Task::none()
+            }
+            Message::Close => self.close(),
+            Message::Closed => {
+                if !self.open {
+                    self.mapped = false;
+                }
+                Task::none()
+            }
+            Message::Apps(apps) => {
+                self.inputs.searchable = Arc::new(apps.iter().map(App::searchable).collect());
+                self.inputs.apps = apps;
+                Task::none()
+            }
+            Message::Contacts(list) => {
+                self.inputs.contacts = list;
+                Task::none()
+            }
+            Message::Recent(file, ids) => {
+                // what was opened since is newer than the file
+                if self.recent_file.is_none() {
+                    self.inputs.recent = ids;
+                    self.recent_file = Some(file).filter(|f| !f.as_os_str().is_empty());
+                }
+                Task::none()
+            }
+            Message::Icon(key, handle) => {
+                self.icons.insert(key, Some(handle));
+                Task::none()
+            }
+            Message::Thumb(id, handle) => {
+                self.thumbs.insert(id, handle);
+                Task::none()
+            }
+            Message::ClipState(state) => {
+                let (clips, pins) = sources::clips_from_state(&state);
+                self.inputs.clips = clips;
+                self.inputs.pins = pins;
+                self.history = state;
+                Task::none()
+            }
+            Message::Typed(g) if g == self.generation => self.start_async(),
+            Message::Translate(g) if g == self.generation => {
+                let source = self.text().trim().to_owned();
+                self.inputs.translating = true;
+                let argv = translate_argv(ctx, &source);
+                Task::perform(output(argv), move |out| {
+                    Message::Translated(source.clone(), out.trim().to_owned())
+                })
+            }
+            Message::Files(g) if g == self.generation => {
+                let needle = self.text().trim().to_owned();
+                let limit = if self.mode() == Mode::Files { 40 } else { 12 };
+                Task::perform(find_files(needle, limit), |(n, h)| Message::FileHits(n, h))
+            }
+            Message::Typed(_) | Message::Translate(_) | Message::Files(_) => Task::none(),
+            Message::Math(expr, result) => {
+                self.inputs.math = Some((expr, result));
+                Task::none()
+            }
+            Message::Translated(source, result) => {
+                self.inputs.translating = false;
+                self.inputs.translation = Some((source, result));
+                Task::none()
+            }
+            Message::FileHits(needle, hits) => {
+                self.inputs.files = Some((needle, hits));
+                Task::none()
+            }
+            Message::Scrolled(offset, height) => {
+                self.scroll = (offset, height);
+                Task::none()
+            }
         }
     }
 
@@ -533,13 +931,32 @@ fn load_apps() -> Task<Message> {
     )
 }
 
-/// The clipboard history as the list shows it: from Reliquary's service, when it is running.
+/// The apps opened last.
+fn load_recent() -> Task<Message> {
+    Task::perform(
+        async {
+            crate::services::hub::runtime()
+                .spawn_blocking(|| {
+                    let path = recent::path();
+                    let ids = recent::load(&path);
+                    (path, ids)
+                })
+                .await
+                .unwrap_or_default()
+        },
+        |(path, ids)| Message::Recent(path, ids),
+    )
+}
+
+/// The clipboard history, from Reliquary's service when it is running.
 fn load_clips() -> Task<Message> {
-    let (clips, pins) = crate::services::Handle::<crate::services::clipboard::Clipboard>::is_running()
-        .then(|| crate::services::Handle::<crate::services::clipboard::Clipboard>::get().state())
-        .map(|state| sources::clips_from_state(&state))
-        .unwrap_or_default();
-    Task::done(Message::Clips(clips, pins))
+    use crate::services::{Handle, clipboard::Clipboard};
+    let state = if Handle::<Clipboard>::is_running() {
+        Handle::<Clipboard>::get().state()
+    } else {
+        Arc::default()
+    };
+    Task::done(Message::ClipState(state))
 }
 
 /// A command for the clipboard service, if it is running (it isn't before hecate has said
@@ -692,139 +1109,11 @@ impl Panel for Launcher {
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
-        match message {
-            Message::Input(text) => self.input(text),
-            Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
-            Message::Hover(i) => {
-                self.selected = i;
-                Task::none()
-            }
-            Message::Activate(key, act, alt) => self.activate(&key, &act, alt, ctx),
-            Message::Unfold(key) => {
-                let groups = self.groups();
-                let flat = sources::flatten(&groups);
-                let Some(i) = flat.iter().position(|(_, r)| r.key == key) else {
-                    return Task::none();
-                };
-                let open = flat[i].1.unfolded;
-                self.selected = i;
-                self.unfold(!open)
-            }
-            Message::Pad(input) => {
-                if !self.open {
-                    return Task::none();
-                }
-                let cmds = self.pad.input(input, Instant::now());
-                self.pad_cmds(cmds)
-            }
-            Message::PadTick(now) => {
-                let cmds = self.pad.tick(now);
-                self.pad_cmds(cmds)
-            }
-            Message::PadEvent(e) => {
-                let was = pad::typing(self);
-                self.pad.apply(e, Instant::now());
-                if let Some(i) = self.pad.focused().and_then(pad::row_index) {
-                    self.selected = i;
-                }
-                match (was, pad::typing(self)) {
-                    (true, false) => unfocus_field(),
-                    // the D-pad moved back up onto the field: the caret goes with it
-                    (false, true) => common::focus(FIELD),
-                    _ => Task::none(),
-                }
-            }
-            Message::PadField => {
-                self.pad.set_focus(Some(pad::FIELD_ID.into()));
-                common::focus(FIELD)
-            }
-            Message::PadLeaveField => self.leave_field(),
-            Message::PadB => {
-                tracing::debug!("launcher: pad B in the field, asking for the caret");
-                field_has_caret().map(Message::PadBack)
-            }
-            // One answer per B. An earlier B may have left the field while this one waited
-            // (two quick presses): then this B is one on the results, and closes.
-            Message::PadBack(caret) => {
-                tracing::debug!(
-                    "launcher: pad B, caret {caret}, open {}, typing {}",
-                    self.open,
-                    pad::typing(self)
-                );
-                if !self.open {
-                    Task::none()
-                } else if caret && pad::typing(self) {
-                    self.leave_field()
-                } else {
-                    self.close()
-                }
-            }
-            Message::Gamepad(_) => {
-                if !(self.open && pp::on(ctx)) {
-                    self.pad.release_all();
-                }
-                Task::none()
-            }
-            Message::Close => self.close(),
-            Message::Closed => {
-                if !self.open {
-                    self.mapped = false;
-                }
-                Task::none()
-            }
-            Message::Apps(apps) => {
-                self.inputs.searchable = Arc::new(apps.iter().map(App::searchable).collect());
-                self.inputs.apps = apps;
-                Task::none()
-            }
-            Message::Contacts(list) => {
-                self.inputs.contacts = list;
-                Task::none()
-            }
-            Message::Clips(clips, pins) => {
-                self.inputs.clips = clips;
-                self.inputs.pins = pins;
-                Task::none()
-            }
-            Message::ClipState(state) => {
-                let (clips, pins) = sources::clips_from_state(&state);
-                self.inputs.clips = clips;
-                self.inputs.pins = pins;
-                Task::none()
-            }
-            Message::Typed(g) if g == self.generation => self.start_async(),
-            Message::Translate(g) if g == self.generation => {
-                let source = self.text().trim().to_owned();
-                self.inputs.translating = true;
-                let argv = translate_argv(ctx, &source);
-                Task::perform(output(argv), move |out| {
-                    Message::Translated(source.clone(), out.trim().to_owned())
-                })
-            }
-            Message::Files(g) if g == self.generation => {
-                let needle = self.text().trim().to_owned();
-                let limit = if self.mode() == Mode::Files { 40 } else { 12 };
-                Task::perform(find_files(needle, limit), |(n, h)| Message::FileHits(n, h))
-            }
-            Message::Typed(_) | Message::Translate(_) | Message::Files(_) => Task::none(),
-            Message::Math(expr, result) => {
-                self.inputs.math = Some((expr, result));
-                Task::none()
-            }
-            Message::Translated(source, result) => {
-                self.inputs.translating = false;
-                self.inputs.translation = Some((source, result));
-                Task::none()
-            }
-            Message::FileHits(needle, hits) => {
-                self.inputs.files = Some((needle, hits));
-                Task::none()
-            }
-            Message::Scrolled(offset, height) => {
-                self.scroll = (offset, height);
-                Task::none()
-            }
-        }
+        self.inputs.pad = pp::on(ctx);
+        let (width, height) = view::screen(ctx.compositor.focused_output.as_ref(), ctx);
+        self.fit = deck::fit(width, height);
+        let done = self.handle(message, ctx);
+        Task::batch([done, self.load_pictures()])
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {

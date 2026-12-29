@@ -142,6 +142,11 @@ impl<'a, M: 'a> Ui<'a, M> {
         }
     }
 
+    /// The room the element took.
+    pub fn taken(&self) -> Size {
+        self.node.size()
+    }
+
     pub fn copied(&mut self, text: &str) {
         self.clipboard = Holds(Some(text.into()));
     }

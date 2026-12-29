@@ -144,11 +144,22 @@ Switch name in brackets where it differs from the panel's module.
   otherwise. Critical and permission requests stay until answered. A popup whose app takes a
   reply has a reply line (click it, or Mod+Y): it has the keyboard only while it is open, and
   never while the screen is locked.
-- **launcher** (`launcher`): the overview (Mod+A), with the clipboard and emoji modes and the
-  calculator, translate and file-search sources. Its clipboard mode (`v `) lists the history
-  the clipboard service keeps; Enter copies the entry back, and pastes it too only with
-  `clipboard.paste`. An app whose desktop entry has actions says how many: `→` lists them under
-  it, `←` goes back, and typing an action's name finds it.
+- **launcher** (`launcher`): the launcher (Mod+A): tarot cards on the veil, the chosen one large.
+  - With nothing typed the five apps opened last lie there (their ids are kept in
+    `launcher-recent.json` in the shell's state directory). A search deals the best match in the
+    middle and the others left and right of it; cards that don't fit wait in a deck at the side.
+    Files and the web search are a line under the cards.
+  - `←` and `→` (and the wheel) go along the cards, Tab to the line and back. `↓` on an app deals its
+    desktop entry's actions beside it and `↑` puts them away; typing an action's name finds it. Enter or a
+    click opens. Ctrl+arrows, Home and End move the caret.
+  - The small cards along the foot are the prefixes: `>` run, `=` calculate, `v` clipboard, `:` emoji,
+    `tr` translate, `/` files, `?` ask (while that is on). Pressing one keeps what is typed, and
+    pressing it again leaves the mode, as Backspace in the empty field does.
+  - The clipboard (`v `) has the pins left of the newest copy and the older ones right of it. Enter copies
+    the entry back, and pastes it too only with `clipboard.paste`; 1 to 9 pick, Ctrl+P pins, Delete forgets.
+  - Icons come from the desktop entry and the icon theme, dithered to the haiiro palette at 32 pixels; hecate's
+    own apps have their own pixels, and an app without an icon gets a picture of its kind.
+  - Small screens and larger text get smaller and fewer cards. In gamepad mode it is a list.
 - **reliquary** (`reliquary`, IPC `clipboard`): the clipboard history (Mod+V): search, pinned
   entries first, thumbnails of pictures, the whole entry on Tab, "what it never keeps" on F1.
   It shows nothing while the screen is locked, and the service behind it keeps nothing then.
