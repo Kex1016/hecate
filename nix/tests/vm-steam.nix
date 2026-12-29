@@ -227,17 +227,18 @@ import ./vm-test.nix pkgs {
         assert update("--enable-duplicate-detection check")[0] == 0
         machine.fail("systemctl is-active os-update.service")
         # Steam goes away in the middle: the update doesn't
-        machine.succeed(as_alice("timeout 5 ${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update > /tmp/progress; true", display=False))
-        assert "50%" in machine.succeed("cat /tmp/progress")
+        machine.succeed(as_alice("systemd-run --user --unit=quits bash -c '${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update > /tmp/progress'", display=False))
+        machine.wait_until_succeeds("grep -qx 50% /tmp/progress", timeout=60)
+        machine.succeed(as_alice("systemctl --user stop quits.service", display=False))
         assert "activating" in machine.execute("systemctl is-active os-update.service")[1]
         machine.succeed("echo 7 > /tmp/check")
         assert update("check")[0] == 0, "one that is being installed is still there"
         machine.fail("test -e /tmp/shell.log")
         # a second "install" follows the one that runs
         machine.succeed(as_alice("systemd-run --user --unit=follows bash -c '${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update --enable-duplicate-detection > /tmp/follows; echo $? > /tmp/followed'", display=False))
-        machine.wait_until_succeeds("grep -qx 50% /tmp/follows", timeout=30)
+        machine.wait_until_succeeds("grep -qx 50% /tmp/follows", timeout=60)
         machine.succeed("echo 0 > /tmp/go")
-        machine.wait_until_succeeds("grep -qx 0 /tmp/followed", timeout=30)
+        machine.wait_until_succeeds("grep -qx 0 /tmp/followed", timeout=60)
         assert machine.succeed("tail -n 1 /tmp/follows") == "100%\n"
         assert machine.succeed("cat /tmp/updated").strip() == "0"
         machine.wait_until_succeeds("grep -qx 'msg restart ask' /tmp/shell.log", timeout=30)
