@@ -964,6 +964,9 @@ import ./vm-test.nix pkgs {
                 machine.execute("for _ in $(seq 60); do test -e /tmp/gamepad/rebooted && break; sleep 1; done")
                 pad("release 360 a")
             wait_layer("hecate-shell:restart", gone=True)
+            # It left pad mode, as every dialog that takes the pad does; the next press is back in it.
+            pad("tap 360 a")
+            wait_mode("pad")
 
         step("restart-held-a", restart_held_a)
 
