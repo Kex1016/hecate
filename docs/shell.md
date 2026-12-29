@@ -245,10 +245,12 @@ Switch name in brackets where it differs from the panel's module.
   been on screen (`y` or `j` scrolls on). Refs held back with `flatpak mask` are left out.
 - **restart** (`restart`): asks to restart after an update was installed for the next start;
   `hecate-shell msg restart ask` opens it (`hecate-steam` does, after an update from Steam's
-  settings). It comes up over a fullscreen window, takes the pads while it is there, so Steam
-  hears nothing of the answer, and closes the shell menu. A held for a second, `y` or Enter
-  restarts; B, `n` or Esc is later. The yes wakes half a second after it is drawn, and apps that
-  keep the session are asked about first. Under the lock it waits for the unlock.
+  settings). It comes up over a fullscreen window, takes the pads while it is there (but
+  Steam may read one through its hidraw node, which can't be taken) and closes the shell menu. A
+  held for a second, `y` or Enter restarts; B, `n` or Esc is later. The pad answers half a second
+  after it is drawn, a key or a click once nobody has typed for a second, so the line somebody was writing is
+  no answer. Apps that keep the session, and a game running in Steam, are asked about first. Under
+  the lock it waits for the unlock.
 - **widgets** (`background`): the desktop layer: the wallpaper, and the desktop widgets (free
   or in windows), the iCloud Photos widget among them.
 - **wallpapers** (`wallpapers`): the wallpaper selector (`wallpaperSelector`, one folder,

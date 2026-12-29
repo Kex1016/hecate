@@ -146,6 +146,9 @@ export XDG_RUNTIME_DIR=$tmp/run HECATE_STEAM_UPDATE_CONF=$tmp/steam-update
 mkdir -p "$XDG_RUNTIME_DIR"
 update() { code=0; out=$("$real_timeout" 20 "$shims/steamos-polkit-helpers/steamos-update" "$@" 2>"$STATE/err") || code=$?; }
 
+# Steam checks before it installs
+offer() { echo 0 >"$STATE/check"; update check; [ "$code" = 0 ] || fail "nothing was offered"; }
+
 session
 for args in "" check; do
     # shellcheck disable=SC2086
@@ -173,15 +176,27 @@ for want in "0 0" "7 7" "1 1" "124 1"; do
     ! logged "start --no-ask-password" || fail "a check installed something"
 done
 
+# "install" without an update found (Steam's client has one, or its first-run setup) does nothing
+session
+echo 7 >"$STATE/check"
+update check
+update --enable-duplicate-detection
+[ "$code" = 7 ] || fail "an install of nothing exits $code"
+! logged "start --no-ask-password" || fail "installed what no check found"
+
 # installed for the next start, then asked about; nothing here restarts anything
 session
+offer
 update --enable-duplicate-detection
 [ "$code" = 0 ] || fail "an update that worked exits $code"
 [ "$out" = "100%" ] || fail "said $out"
 logged "start --no-ask-password os-update.service" || fail "the unit wasn't started"
 logged "hecate-shell msg restart ask" || fail "nobody was asked to restart"
+update
+[ "$code" = 7 ] || fail "installed twice after one check"
 
 session broken
+offer
 update
 [ "$code" = 1 ] || fail "an update that failed exits $code"
 [ -z "$out" ] || fail "a failed update said $out"
@@ -190,17 +205,20 @@ logged "notify" || fail "a failed update isn't said"
 
 # not over a game: once it is closed
 session game quits
+offer
 update
 [ "$code" = 0 ] || fail "an update beside a game exits $code"
 grep -A1 notify "$STATE/log" | grep -q "restart ask" || fail "the game was asked over, or nobody was"
 
 session noshell
+offer
 update
 [ "$code" = 0 ] || fail "an update without a shell exits $code"
 logged "notify" || fail "an update without a shell isn't said"
 
 # the unit went away without a word
 session nounit
+offer
 update
 [ "$code" = 1 ] || fail "an update that vanished exits $code"
 

@@ -2,7 +2,8 @@
 # What Steam's steamos-update helper does outside Steam's sandbox, as the user.
 #
 #   steamos-update-host check     exit 0: an update is there, 7: none, 1: couldn't tell
-#   steamos-update-host install   installs it for the next start, printing "NN%"; exit 0 or 1
+#   steamos-update-host install   installs it for the next start, printing "NN%"; exit 0 or 1,
+#                                 or 7 when no check has found one since the last install
 #
 # The system says how in /etc/hecate/steam-update (programs.hecate.gaming.steamSession.update);
 # without that file there is never an update. The install is a system unit that polkit lets the
@@ -57,7 +58,14 @@ check)
     code=0
     timeout -k 5 180 "$(value check)" || code=$?
     case $code in
-    0 | 7) exit "$code" ;;
+    0)
+        mkdir -p "$state"
+        touch "$state/offered"
+        ;;
+    7)
+        rm -f "$state/offered"
+        exit 7
+        ;;
     *)
         say "the check failed ($code)"
         exit 1
@@ -67,6 +75,12 @@ check)
 install)
     mkdir -p "$state"
     if ! active hecate-steam-update; then
+        # Steam's button says "install" for the system when only the client has an update, and its
+        # first-run setup does without asking anybody (if it checks first, that still goes through).
+        if [ ! -e "$state/offered" ]; then
+            say "no check found an update"
+            exit 7
+        fi
         rm -f "$state/result"
         touch "$state/started"
         systemd-run --user --collect --quiet --unit=hecate-steam-update "$self" run || {
@@ -98,9 +112,10 @@ run)
     echo "$code" >"$state/result.new"
     mv "$state/result.new" "$state/result"
     if [ "$code" != 0 ]; then
-        notify "The update failed" "Nothing was changed. journalctl -u $(value unit) says why."
+        notify "The update failed" "journalctl -u $(value unit) says why."
         exit 1
     fi
+    rm -f "$state/offered"
     systemd-run --user --collect --quiet --unit=hecate-steam-restart "$self" restart ||
         say "already waiting to ask about the restart"
     ;;

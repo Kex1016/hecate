@@ -4,11 +4,13 @@
 //!
 //! It is answered with the keyboard, the mouse or a pad. Steam reads the pads itself, so the
 //! dialog takes them ([`evdev::grab`], as the shell menu over a game does) once nothing is down on
-//! them, and keeps them while it is up; the reader still gives them back by itself should the
+//! them, and only then listens to them. The grab doesn't cover a pad that Steam reads through its
+//! hidraw node. It keeps them while it is up; the reader still gives them back by itself should the
 //! shell stop. On the pad a restart takes a held A; B is later.
 //!
-//! A yes waits until the question has been on screen for a moment ([`Arm`]) and its end was shown
-//! ([`common::asking`]). Apps that keep the session (Crossroads) are listed and asked about once
+//! A yes waits until the question has been on screen for a moment ([`Arm`]), its end was shown
+//! ([`common::asking`]) and nothing was typed for a second: it can come up while somebody writes, and
+//! the Enter of their line is no answer. Apps that keep the session (Crossroads) are listed and asked about once
 //! more. Behind the lock nothing is drawn, the pads are the lock's, and the question comes back
 //! with the unlock. "Later" loses nothing: the update starts with the next restart anyway.
 
@@ -36,6 +38,14 @@ use haiiro_iced::tokens::BAR_HEIGHT;
 const MIDDLE: &str = "restart-middle";
 /// How often the grab's deadline is pushed on.
 const RENEW: Duration = Duration::from_secs(1);
+/// No key answers until none has been pressed for this long.
+const QUIET: Duration = Duration::from_secs(1);
+/// The most one tick adds to a held A: after a stall the release may still be waiting to be heard.
+/// Where every frame is slow the hold takes longer, but it gets there.
+const STEP: Duration = Duration::from_millis(50);
+/// A pad with something down for longer than this (a stick that drifts) is taken all the same, or
+/// it could never answer.
+const STUCK: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -70,8 +80,12 @@ pub struct Restart {
     queried: bool,
     /// What keeps the session: the question is then whether to restart anyway.
     pub blocking: Vec<Blocker>,
-    /// Since when A is held.
-    hold: Option<Instant>,
+    /// How long A has been held, counted by the ticks, and the last of them.
+    hold: Option<(Duration, Instant)>,
+    /// Somebody types: no key answers before this.
+    quiet: Option<Instant>,
+    /// Since when it is on screen.
+    drawn: Option<Instant>,
     /// The hints are the pad's.
     pad: bool,
     /// The pads are taken, and when that was last renewed.
@@ -93,6 +107,7 @@ impl Restart {
         self.seen = false;
         self.hold = None;
         self.arm.start();
+        self.drawn = None;
     }
 
     fn ask(&mut self) {
@@ -127,9 +142,7 @@ impl Restart {
         if self.blocking.is_empty() && !self.queried {
             self.querying = true;
             let asked = self.asked;
-            return Task::perform(blockers::query_end(blockers::LOGOUT), move |b| {
-                Message::Queried(asked, b)
-            });
+            return Task::perform(keeping(), move |b| Message::Queried(asked, b));
         }
         self.go(ctx);
         Task::none()
@@ -168,9 +181,9 @@ impl Restart {
         match (ev.button, ev.pressed) {
             (Button::A, false) => self.hold = None,
             // Both wait: until the question is up a press was meant for Steam.
-            (_, true) if !self.arm.ready() => {}
+            (_, true) if !self.arm.ready() || self.grabbed.is_none() => {}
             (Button::A, true) if !self.seen => return self.yes(ctx),
-            (Button::A, true) => self.hold = Some(Instant::now()),
+            (Button::A, true) => self.hold = Some((Duration::ZERO, Instant::now())),
             (Button::B, true) => self.close(),
             (_, true) => self.hold = None,
             _ => {}
@@ -179,24 +192,38 @@ impl Restart {
     }
 
     fn tick(&mut self, now: Instant, ctx: &Ctx) -> Task<Message> {
-        if self.hold.is_some_and(|t| now >= t + HOLD_A) {
-            return self.yes(ctx);
+        if let Some((held, last)) = &mut self.hold {
+            let since = now.saturating_duration_since(*last);
+            *last = now;
+            *held += since.min(STEP);
+            if *held >= HOLD_A {
+                return self.yes(ctx);
+            }
         }
         Task::none()
     }
 
     fn key(&mut self, key: Key, mods: Modifiers, captured: bool, armed: bool, ctx: &Ctx) -> Task<Message> {
         self.pad = false;
+        let armed = armed && self.quiet();
         match key.as_ref() {
-            Key::Named(Named::Escape) => self.close(),
-            // a focused button takes its own Enter
+            // Typing on must not lose the question either. An Escape too early isn't typing.
+            Key::Named(Named::Escape) if armed => self.close(),
+            Key::Named(Named::Escape) => {}
+            // a focused button takes its own Enter, and Tab goes to it
             _ if captured => {}
-            Key::Character("n") if mods.is_empty() => self.close(),
+            Key::Named(Named::Tab | Named::Shift) => {}
+            Key::Character("n") if armed && mods.is_empty() => self.close(),
             Key::Character("y") if armed && mods.is_empty() => return self.yes(ctx),
             Key::Named(Named::Enter) if armed => return self.yes(ctx),
-            _ => {}
+            _ => self.quiet = Some(Instant::now() + QUIET),
         }
         Task::none()
+    }
+
+    /// Nobody has typed for a while.
+    fn quiet(&self) -> bool {
+        self.quiet.is_none_or(|t| Instant::now() >= t)
     }
 
     /// After everything: who has the pads, and what the lock does to the question.
@@ -221,7 +248,7 @@ impl Restart {
         } else if match self.grabbed {
             Some(t) => now >= t + RENEW,
             // Steam sees the release of what it saw pressed
-            None => !evdev::any_down(),
+            None => !evdev::any_down() || self.drawn.is_some_and(|t| now >= t + STUCK),
         } {
             self.grabbed = Some(now);
             evdev::grab(Some(now + evdev::GRAB_FOR));
@@ -241,7 +268,7 @@ impl Restart {
         };
         let progress = self
             .hold
-            .map_or(0., |t| t.elapsed().as_secs_f32() / HOLD_A.as_secs_f32());
+            .map_or(0., |(held, _)| held.as_secs_f32() / HOLD_A.as_secs_f32());
         vec![
             (
                 label(Button::A),
@@ -250,6 +277,33 @@ impl Restart {
             (label(Button::B), "later".into()),
         ]
     }
+}
+
+/// What keeps the session, and a game in Steam that was started since the question came up.
+async fn keeping() -> Vec<Blocker> {
+    let mut all = blockers::query_end(blockers::LOGOUT).await;
+    let game = crate::services::hub::runtime()
+        .spawn_blocking(|| game_runs(std::path::Path::new("/proc")))
+        .await;
+    if game.unwrap_or(false) {
+        all.push(Blocker {
+            app_id: "Steam".into(),
+            flags: blockers::LOGOUT,
+            reason: "a game is running, what it hasn't saved is lost".into(),
+        });
+    }
+    all
+}
+
+/// Steam runs each game under `reaper SteamLaunch AppId=<n>`.
+fn game_runs(proc: &std::path::Path) -> bool {
+    std::fs::read_dir(proc).into_iter().flatten().flatten().any(|e| {
+        let line = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
+        let mut args = line.split(|b| *b == 0);
+        args.next().is_some_and(|a| a.ends_with(b"reaper"))
+            && args.next() == Some(b"SteamLaunch".as_slice())
+            && args.next().is_some_and(|a| a.starts_with(b"AppId="))
+    })
 }
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
@@ -358,15 +412,21 @@ impl Panel for Restart {
             _ if !self.up(ctx) => Task::none(),
             Message::Pad(input) => self.pad(input, ctx),
             Message::Tick => self.tick(now, ctx),
-            Message::Yes(asked) if asked == self.asked && self.arm.may_click() => self.yes(ctx),
+            Message::Yes(asked) if asked == self.asked && self.arm.may_click() && self.quiet() => {
+                self.yes(ctx)
+            }
             Message::Later(asked) if asked == self.asked => {
                 self.close();
                 Task::none()
             }
             Message::Yes(_) | Message::Later(_) => Task::none(),
             Message::Drawn(asked) => {
+                // said once for each window it comes up in, so it was not in sight before
                 if asked == self.asked {
+                    self.arm.start();
                     self.arm.drawn();
+                    self.quiet = Some(now + QUIET);
+                    self.drawn = Some(now);
                 }
                 Task::none()
             }
@@ -439,6 +499,9 @@ fn dialog(r: &Restart) -> Element<'_, Message> {
         for b in &r.blocking {
             body = body.push(say(b.words(false), Ink::Rose));
         }
+    }
+    if evdev::leaking() {
+        body = body.push(say("Steam still sees the pad.".into(), Ink::Gold));
     }
     let yes = if r.blocking.is_empty() {
         "restart now"

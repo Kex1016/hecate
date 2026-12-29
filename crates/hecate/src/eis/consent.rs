@@ -1,10 +1,11 @@
 //! Consent surfaces: what a RemoteDesktop app's emulated input must not answer (X3 #3, David
-//! 2026-12-13). A portal ask, the share picker, Satchel's file chooser, Bluetooth pairing and
-//! the drives panel's LUKS passphrase, and the restart after an update, are the person at the desk saying yes; a remote app with a
-//! remembered grant could otherwise say it for them. Emulated key presses are dropped while one of
-//! these has the keyboard, and emulated clicks and touches that land on one. Pointer motion and
-//! scrolling still go through, so the remote person sees where things are, and polkit prompts
-//! still take remote keys (a remote admin typing a password is a real use; the password guards it).
+//! 2026-12-13). A portal ask, the share picker, Satchel's file chooser, Bluetooth pairing, the
+//! drives panel's LUKS passphrase and the question to restart after an update are the person at
+//! the desk saying yes; a remote app with a remembered grant could otherwise say it for them.
+//! Emulated key presses are dropped while one of these has the keyboard, and emulated clicks and
+//! touches that land on one. Pointer motion and scrolling still go through, so the remote person
+//! sees where things are, and polkit prompts still take remote keys (a remote admin typing a
+//! password is a real use; the password guards it).
 //! Releases are only passed on for presses that were, so nothing is left held anywhere.
 
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};

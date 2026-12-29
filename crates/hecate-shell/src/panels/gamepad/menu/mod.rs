@@ -905,7 +905,12 @@ pub fn pads() -> impl futures::Stream<Item = Input> {
                         break;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                // a release may be among what was missed: nothing held counts on
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if out.send(Input::Pads(evdev::nodes())).await.is_err() {
+                        break;
+                    }
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }

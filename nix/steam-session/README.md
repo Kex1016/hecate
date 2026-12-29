@@ -29,7 +29,9 @@ Steam's big-screen UI, fullscreen in gamescope, on the output you are on (plan p
   "no update"): a program that says whether there is an update, a system unit that installs it for
   the next start (polkit has to let the user start it), and the log Steam's progress bar is counted
   from. The unit goes on when Steam quits. When it is done, and no game runs, the shell asks to
-  restart (`hecate-shell msg restart ask`), over Steam. Nothing here switches the running system.
+  restart (`hecate-shell msg restart ask`), over Steam. Nothing here switches the running system. It only
+  installs what a check found: Steam's button also says "install" for the system when just the client
+  has an update, and its first-run setup does without asking (if that checks first, the update does go in, for the next start).
 - `test.sh`: the package's install check, `--stop`, the updates and the shims against stand-ins.
 - `nixos.nix` + the package's `fhsHelpers`: Steam calls `/usr/bin/steamos-polkit-helpers/...` by
   absolute path, which PATH never reaches, so the NixOS option

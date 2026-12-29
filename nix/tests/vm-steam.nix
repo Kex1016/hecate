@@ -233,15 +233,24 @@ import ./vm-test.nix pkgs {
         machine.succeed("echo 7 > /tmp/check")
         assert update("check")[0] == 0, "one that is being installed is still there"
         machine.fail("test -e /tmp/shell.log")
+        # a second "install" follows the one that runs
+        machine.succeed(as_alice("systemd-run --user --unit=follows bash -c '${fhsHelpers}/bin/steamos-polkit-helpers/steamos-update --enable-duplicate-detection > /tmp/follows; echo $? > /tmp/followed'", display=False))
+        machine.wait_until_succeeds("grep -qx 50% /tmp/follows", timeout=30)
         machine.succeed("echo 0 > /tmp/go")
-        assert update("--enable-duplicate-detection") == (0, "100%\n")
+        machine.wait_until_succeeds("grep -qx 0 /tmp/followed", timeout=30)
+        assert machine.succeed("tail -n 1 /tmp/follows") == "100%\n"
         assert machine.succeed("cat /tmp/updated").strip() == "0"
         machine.wait_until_succeeds("grep -qx 'msg restart ask' /tmp/shell.log", timeout=30)
         assert machine.succeed("wc -l < /tmp/shell.log").strip() == "1"
+        # nothing left to install
+        assert update("")[0] == 7
+        assert update("check")[0] == 7
+        assert update("")[0] == 7
         # one that fails is said, and nobody is asked
-        machine.succeed("echo 1 > /tmp/go")
+        machine.succeed("echo 1 > /tmp/go; echo 0 > /tmp/check")
+        assert update("check")[0] == 0
         assert update("")[0] == 1
-        machine.fail("grep -c . /tmp/shell.log | grep -qx 2")
+        assert machine.succeed("wc -l < /tmp/shell.log").strip() == "1"
         # nothing else of root's
         machine.fail(as_alice("systemctl stop --no-ask-password os-update.service", display=False))
         machine.fail(as_alice("systemctl start --no-ask-password systemd-tmpfiles-clean.service", display=False))
