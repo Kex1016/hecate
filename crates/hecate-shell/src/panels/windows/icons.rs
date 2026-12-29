@@ -14,9 +14,15 @@ use crate::panels::launcher::apps::App;
 pub const SIDE: u32 = 16;
 /// What an icon in its own colours keeps, for larger text and denser screens.
 const OWN: u32 = 48;
+/// What a picture is read at before it is scaled down.
+const BOX: u32 = 64;
+/// The grid hecate's own icons are drawn on.
+const DRAWN: u32 = 24;
+/// The grid of a card's icon.
+const CARD: u32 = 32;
 
 /// One row a line, a letter an ink ([`ink`]).
-type Art = [&'static str; SIDE as usize];
+pub type Art = [&'static str; SIDE as usize];
 
 /// An icon's pixels, not premultiplied.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,9 +51,37 @@ pub fn load(app: Option<&App>, app_id: &str, dirs: &[PathBuf], own_colours: bool
         .filter_map(|name| find(&name, dirs));
     file.into_iter()
         .chain(themed)
-        .find_map(|file| read(&file))
+        .find_map(|file| read(&file, BOX))
         .map(|img| if own_colours { own(&img) } else { pressed(&img) })
         .or_else(|| of_kind(app?).map(draw))
+}
+
+/// The icon of `app` for a card, larger than a bar's: hecate's own from their pixel drawings, any
+/// other one [`dithered`]. Reads files: not on the UI's thread.
+pub fn card(app: &App, dirs: &[PathBuf]) -> Pixels {
+    let id = app.id.trim_end_matches(".desktop");
+    let named = PathBuf::from(&app.icon);
+    let file = (named.is_absolute() && named.is_file())
+        .then_some(named)
+        .or_else(|| find(&app.icon, dirs));
+    // hecate's own are pixels in the palette already
+    let own = |name: &str| name.starts_with("hecate-") || name.starts_with("moe.haiiro.");
+    if own(id) {
+        let drawn = file.as_ref().filter(|_| own(&app.icon));
+        let drawn = drawn.and_then(|f| read(f, DRAWN)).filter(|i| i.width() == DRAWN);
+        if let Some(img) = drawn {
+            return Pixels {
+                side: DRAWN,
+                rgba: img.into_raw(),
+            };
+        }
+        if let Some(art) = of_hecate(id) {
+            return draw(art);
+        }
+    }
+    file.and_then(|f| read(&f, BOX))
+        .map(|img| dithered(&img, CARD))
+        .unwrap_or_else(|| draw(of_kind(app).unwrap_or(&APP)))
 }
 
 fn of_hecate(id: &str) -> Option<&'static Art> {
@@ -93,7 +127,7 @@ fn ink(letter: u8) -> Option<Ink> {
     })
 }
 
-fn draw(art: &Art) -> Pixels {
+pub fn draw(art: &Art) -> Pixels {
     let pixel = |letter| ink(letter).map_or([0; 4], |i| i.color().into_rgba8());
     Pixels {
         side: SIDE,
@@ -123,11 +157,10 @@ fn find(icon: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     themed.chain(loose).find(|file| file.is_file())
 }
 
-/// The picture, at most 64 px across and square.
-fn read(file: &Path) -> Option<RgbaImage> {
-    const BOX: u32 = 64;
+/// The picture, at most `side` px across and square.
+fn read(file: &Path, side: u32) -> Option<RgbaImage> {
     let options = Options {
-        fit: Some((BOX, BOX)),
+        fit: Some((side, side)),
         max_bytes: 64 << 20,
     };
     let still = decode(file, &options).ok()?;
@@ -166,32 +199,91 @@ fn own(img: &RgbaImage) -> Pixels {
     }
 }
 
+/// The inks a picture is made of.
+const INKS: [Ink; 10] = [
+    Ink::Text,
+    Ink::Subtle,
+    Ink::Muted,
+    Ink::HighlightHigh,
+    Ink::Love,
+    Ink::Gold,
+    Ink::Rose,
+    Ink::Pine,
+    Ink::Foam,
+    Ink::Iris,
+];
+
+/// How far apart two colours are, with the eye's weights, near enough.
+fn far(a: [i32; 3], b: [i32; 3]) -> i32 {
+    let d = |i: usize| a[i] - b[i];
+    2 * d(0) * d(0) + 4 * d(1) * d(1) + 3 * d(2) * d(2)
+}
+
+fn rgb(px: [u8; 4]) -> [i32; 3] {
+    [px[0], px[1], px[2]].map(i32::from)
+}
+
+/// Dithered into the shell's inks: where a colour lies between two of them, the two alternate in
+/// the 4x4 pattern of the blobs behind, as often as the colour is near each.
+pub fn dithered(img: &RgbaImage, side: u32) -> Pixels {
+    const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    let mut inks: Vec<[u8; 4]> = INKS.map(|i| i.color().into_rgba8()).into();
+    // the darkest parts of an icon are the night, a shade over the card
+    inks.push(Ink::HighlightMed.color().into_rgba8());
+    let mut out = scaled(img, side);
+    for (x, y, px) in out.enumerate_pixels_mut() {
+        if px.0[3] < 112 {
+            px.0 = [0; 4];
+            continue;
+        }
+        let c = rgb(px.0);
+        let sixteenth = BAYER[((y % 4) * 4 + x % 4) as usize];
+        px.0 = mix(c, &inks, sixteenth);
+    }
+    Pixels {
+        side,
+        rgba: out.into_raw(),
+    }
+}
+
+/// The ink for a pixel of colour `c`, whose place in the pattern is `sixteenth`: the pair of inks
+/// that comes nearest mixed, then the one of the two the place asks for.
+fn mix(c: [i32; 3], inks: &[[u8; 4]], sixteenth: i32) -> [u8; 4] {
+    let mut best = (i32::MAX, inks[0]);
+    for (i, &a) in inks.iter().enumerate() {
+        for &b in &inks[i..] {
+            let (p, q) = (rgb(a), rgb(b));
+            let along: i32 = (0..3).map(|k| (c[k] - p[k]) * (q[k] - p[k])).sum();
+            let length: i32 = (0..3).map(|k| (q[k] - p[k]).pow(2)).sum();
+            // sixteenths of b
+            let t = if length == 0 {
+                0
+            } else {
+                (along * 16 / length).clamp(0, 16)
+            };
+            let mixed = std::array::from_fn(|k| p[k] + (q[k] - p[k]) * t / 16);
+            // two inks far apart make a rough mix: a nearer pair is worth a little colour
+            let error = far(c, mixed) + far(p, q) * t * (16 - t) / 1024;
+            if error < best.0 {
+                best = (error, if sixteenth < t { b } else { a });
+            }
+        }
+    }
+    best.1
+}
+
 /// Pressed into the shell's inks, each pixel the nearest one.
 fn pressed(img: &RgbaImage) -> Pixels {
-    const INKS: [Ink; 10] = [
-        Ink::Text,
-        Ink::Subtle,
-        Ink::Muted,
-        Ink::HighlightHigh,
-        Ink::Love,
-        Ink::Gold,
-        Ink::Rose,
-        Ink::Pine,
-        Ink::Foam,
-        Ink::Iris,
-    ];
     let inks = INKS.map(|i| i.color().into_rgba8());
     let mut out = scaled(img, SIDE);
     for px in out.pixels_mut() {
-        let far = |ink: &[u8; 4]| -> i32 {
-            let d = |i: usize| i32::from(ink[i]) - i32::from(px.0[i]);
-            // the eye's weights, near enough
-            2 * d(0) * d(0) + 4 * d(1) * d(1) + 3 * d(2) * d(2)
-        };
+        let c = rgb(px.0);
         px.0 = if px.0[3] < 112 {
             [0; 4]
         } else {
-            inks.into_iter().min_by_key(far).unwrap_or_default()
+            inks.into_iter()
+                .min_by_key(|ink| far(rgb(*ink), c))
+                .unwrap_or_default()
         };
     }
     Pixels {
@@ -201,7 +293,7 @@ fn pressed(img: &RgbaImage) -> Pixels {
 }
 
 #[rustfmt::skip]
-mod art {
+pub mod art {
     use super::Art;
 
     pub const SATCHEL: Art = [
@@ -292,6 +384,25 @@ mod art {
         "..tt.t.t.t.tt...",
         "..t...t...t.....",
         "............ggg.",
+        "................",
+    ];
+    /// An app that says nothing about itself: the star on the back of its card.
+    pub const APP: Art = [
+        "................",
+        ".......tt.......",
+        ".......tt.......",
+        "......titt......",
+        "......tiit......",
+        ".....tiiiit.....",
+        ".tttttiiiittttt.",
+        ".tiiiiiiiiiiiit.",
+        "..ttiiiiiiiitt..",
+        "....tiiiiiit....",
+        "....tiiiiiit....",
+        "...tiiiiiiiit...",
+        "...tiiittiiit...",
+        "..tiitt..ttiit..",
+        "..ttt......ttt..",
         "................",
     ];
     pub const TERMINAL: Art = [

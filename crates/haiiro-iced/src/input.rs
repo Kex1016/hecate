@@ -55,6 +55,16 @@ enum Look {
     Area { rows: usize },
 }
 
+/// Which arrows a field leaves to a list beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shared {
+    /// `→` at the end of the text, and `←` too with `back`.
+    Ends {
+        back: bool,
+    },
+    All,
+}
+
 type OnInput<'a, M> = Box<dyn Fn(String) -> M + 'a>;
 
 /// A text field. See the module docs.
@@ -74,8 +84,8 @@ pub struct TextInput<'a, M> {
     read_only: bool,
     bad: bool,
     forced_focus: bool,
-    /// The arrows are not all its own ([`Self::share_arrows`]).
-    shared: Option<bool>,
+    /// The arrows are not all its own ([`Self::share_arrows`], [`Self::yield_arrows`]).
+    shared: Option<Shared>,
     look: Look,
     role: Role,
     width: Length,
@@ -141,9 +151,14 @@ impl<'a, M: Message + 'a> TextInput<'a, M> {
     /// The big prompt's field (the launcher's): 32px, bare, and no focus outline, since its big
     /// block caret already says where the keys go. Its prompt goes before it, as
     /// `rich_role(Role::Nav, ..)`.
-    pub fn big(mut self) -> Self {
+    pub fn big(self) -> Self {
+        self.bare(Role::Nav)
+    }
+
+    /// As [`Self::big`], in the size of `role` ([`Role::Nav`] or [`Role::Ask`]).
+    pub fn bare(mut self, role: Role) -> Self {
         self.look = Look::Bare;
-        self.role = Role::Nav;
+        self.role = role;
         self
     }
 
@@ -232,7 +247,14 @@ impl<'a, M: Message + 'a> TextInput<'a, M> {
     /// Leaves arrows to what the field searches: `→` once there is nothing right of the caret, and
     /// with `back` `←` as well.
     pub fn share_arrows(mut self, back: bool) -> Self {
-        self.shared = Some(back);
+        self.shared = Some(Shared::Ends { back });
+        self
+    }
+
+    /// Leaves plain `←` and `→` to what the field searches, wherever the caret is. The caret still
+    /// goes by words with Ctrl, and to the ends with Home and End.
+    pub fn yield_arrows(mut self) -> Self {
+        self.shared = Some(Shared::All);
         self
     }
 
@@ -574,12 +596,19 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
                 let at_end = e.cursor == value.len() && !e.has_selection();
                 let mut handled = true;
                 match key.as_ref() {
+                    Key::Named(Named::ArrowLeft | Named::ArrowRight)
+                        if self.shared == Some(Shared::All) && modifiers.is_empty() =>
+                    {
+                        handled = false;
+                    }
                     Key::Named(Named::ArrowRight)
                         if self.shared.is_some() && at_end && modifiers.is_empty() =>
                     {
                         handled = false;
                     }
-                    Key::Named(Named::ArrowLeft) if self.shared == Some(true) && modifiers.is_empty() => {
+                    Key::Named(Named::ArrowLeft)
+                        if self.shared == Some(Shared::Ends { back: true }) && modifiers.is_empty() =>
+                    {
                         handled = false;
                     }
                     Key::Named(Named::ArrowLeft) => {
@@ -994,10 +1023,15 @@ impl<'a, M: Message + 'a> Widget<M, iced::Theme, Renderer> for TextInput<'a, M> 
             renderer.with_layer(clip, value);
         }
 
-        if focused && self.role != Role::Nav {
+        if focused && !is_big(self.role) {
             draw::focus_ring(renderer, bounds);
         }
     }
+}
+
+/// A field whose block caret is all the focus it shows.
+fn is_big(role: Role) -> bool {
+    matches!(role, Role::Nav | Role::Ask)
 }
 
 fn fade_seg(s: &Seg, disabled: bool) -> Seg {
@@ -1012,7 +1046,7 @@ fn fade_seg(s: &Seg, disabled: bool) -> Seg {
 /// glyph's own cell in a big field, whose line has room to spare.
 fn caret(renderer: &mut Renderer, role: Role, at: Point, width: f32, under: Option<&str>) {
     let (line, size) = (role.line_box(), role.size());
-    let (y, height) = if role == Role::Nav {
+    let (y, height) = if is_big(role) {
         (at.y + ((line - size) / 2.).floor(), size)
     } else {
         (at.y, line)
@@ -1174,6 +1208,11 @@ mod tests {
             "back out of what the list opened"
         );
         assert_eq!(cursor(&ui), 4);
+        // cards beside it take both, wherever the caret is
+        let mut ui = focused(TextInput::new("fire").on_input(Msg::Input).yield_arrows());
+        ui.send(&[named(Named::Home)]);
+        assert!(!takes(&mut ui, Named::ArrowRight) && !takes(&mut ui, Named::ArrowLeft));
+        assert_eq!(cursor(&ui), 0);
         // on its own a field keeps them
         let mut ui = focused(TextInput::new("fire").on_input(Msg::Input));
         assert!(takes(&mut ui, Named::ArrowRight));

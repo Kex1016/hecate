@@ -211,6 +211,8 @@ pub enum Role {
     Body,
     /// 32px: the VGA face at 2x. Big readouts, names.
     Nav,
+    /// 48px: the VGA face at 3x. The one line a full-screen panel asks for.
+    Ask,
     /// 20px: a key stat's value.
     ValueLg,
     /// 14px uppercase with tracking: stat block headings.
@@ -249,6 +251,7 @@ impl Role {
         match self {
             Role::Body => 16.,
             Role::Nav => 32.,
+            Role::Ask => 48.,
             Role::ValueLg => 20.,
             Role::HeadingSm | Role::Code => 14.,
             Role::Small => 13.,

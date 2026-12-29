@@ -112,7 +112,7 @@ impl Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub name: String,
-    /// Emoji and symbols: ten to a row.
+    /// Emoji and symbols, in lines.
     pub grid: bool,
     pub rows: Vec<Row>,
 }
@@ -130,6 +130,11 @@ pub struct FileHit {
 pub struct Inputs {
     pub apps: Arc<Vec<App>>,
     pub searchable: Arc<Vec<Searchable>>,
+    /// The apps opened last, by id, newest first ([`super::recent`]).
+    pub recent: Vec<String>,
+    /// Gamepad mode, which has a list of its own ([`super::pad`]): B closes it while nothing is
+    /// typed, so nothing is listed then.
+    pub pad: bool,
     /// The app whose own actions are listed under it, by id.
     pub unfolded: Option<String>,
     pub aliases: Aliases,
@@ -558,9 +563,49 @@ pub fn web_url(t: &str, base: &str, excluded: &[String]) -> String {
     url
 }
 
+/// An app's row, and its own actions after it while they are unfolded.
+fn app_rows(inputs: &Inputs, index: usize, alias: &str, t: &str) -> Vec<Row> {
+    let app = &inputs.apps[index];
+    let mut row = Row::new(
+        format!("app:{}", app.id),
+        matching::label(&app.name, alias),
+        Act::App(index),
+    )
+    .matched(if alias.is_empty() {
+        t.to_owned()
+    } else {
+        format!("· {alias}")
+    })
+    .meta(app.meta());
+    row.actions = app.actions.len();
+    row.unfolded = inputs.unfolded.as_ref() == Some(&app.id);
+    let unfolded = row.unfolded;
+    let nested = app.actions.iter().enumerate().filter(|_| unfolded);
+    let nested = nested.map(|(k, a)| {
+        let act = Act::Action(index, k);
+        let mut row = Row::new(format!("action:{}:{}", app.id, a.id), a.name.clone(), act);
+        row.nested = true;
+        row.hint("run it")
+    });
+    std::iter::once(row).chain(nested).collect()
+}
+
 fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
     if t.is_empty() {
-        return vec![];
+        let shown = if inputs.pad {
+            vec![]
+        } else {
+            super::recent::shown(&inputs.recent, &inputs.apps)
+        };
+        if shown.is_empty() {
+            return vec![];
+        }
+        let rows = shown.into_iter().flat_map(|i| app_rows(inputs, i, "", ""));
+        return vec![Group {
+            name: "apps".into(),
+            grid: false,
+            rows: rows.collect(),
+        }];
     }
     let mut out = vec![];
     let commands = matching::command_aliases(&inputs.searchable, t, &inputs.aliases)
@@ -578,32 +623,7 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
     let apps = matching::rank(&inputs.searchable, t, &inputs.aliases)
         .into_iter()
         .take(8)
-        .flat_map(|r| {
-            let app = &inputs.apps[r.index];
-            let mut row = Row::new(
-                format!("app:{}", app.id),
-                matching::label(&app.name, &r.alias),
-                Act::App(r.index),
-            )
-            .matched(if r.alias.is_empty() {
-                t.to_owned()
-            } else {
-                format!("· {}", r.alias)
-            })
-            .meta(app.meta());
-            row.actions = app.actions.len();
-            row.unfolded = inputs.unfolded.as_ref() == Some(&app.id);
-            let nested = app.actions.iter().enumerate().filter(|_| row.unfolded);
-            let nested: Vec<Row> = nested
-                .map(|(k, a)| {
-                    let act = Act::Action(r.index, k);
-                    let mut row = Row::new(format!("action:{}:{}", app.id, a.id), a.name.clone(), act);
-                    row.nested = true;
-                    row.hint("run it")
-                })
-                .collect();
-            std::iter::once(row).chain(nested)
-        });
+        .flat_map(|r| app_rows(inputs, r.index, &r.alias, t));
     let named = matching::rank_actions(&inputs.searchable, t)
         .into_iter()
         .filter(|(i, _)| inputs.unfolded.as_ref() != Some(&inputs.apps[*i].id))
@@ -759,7 +779,24 @@ mod tests {
             web.act,
             Act::Url("https://duckduckgo.com/?q=fire%20-site%3Aquora.com".into())
         );
-        assert!(groups("", &inputs()).is_empty());
+    }
+
+    #[test]
+    fn with_nothing_typed_the_last_apps_are_there() {
+        let mut i = inputs();
+        i.recent = vec!["kitty.desktop".into()];
+        let names = |i: &Inputs| {
+            let g = groups("", i);
+            g.iter()
+                .flat_map(|g| &g.rows)
+                .map(|r| r.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&i), ["kitty", "Firefox"]);
+        i.unfolded = Some("firefox.desktop".into());
+        assert_eq!(names(&i)[1..], ["Firefox", "New Window", "New Private Window"]);
+        i.pad = true;
+        assert!(groups("", &i).is_empty());
     }
 
     #[test]

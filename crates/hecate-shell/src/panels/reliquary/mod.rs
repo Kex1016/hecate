@@ -196,7 +196,9 @@ impl Reliquary {
         let mut tasks = Vec::new();
         for (id, path) in wanted {
             self.decoding.insert(id);
-            tasks.push(Task::perform(thumbnail(path), move |h| Message::Thumb(id, h)));
+            tasks.push(Task::perform(thumbnail(path, THUMB), move |h| {
+                Message::Thumb(id, h)
+            }));
         }
         Task::batch(tasks)
     }
@@ -380,8 +382,8 @@ impl Reliquary {
     }
 }
 
-/// A picture entry's thumbnail, decoded off the main loop.
-async fn thumbnail(path: PathBuf) -> Option<Handle> {
+/// A picture entry's thumbnail, `most` large, decoded off the main loop.
+pub(crate) async fn thumbnail(path: PathBuf, most: (u32, u32)) -> Option<Handle> {
     crate::services::hub::runtime()
         .spawn_blocking(move || {
             let img = ::image::ImageReader::open(path)
@@ -390,7 +392,7 @@ async fn thumbnail(path: PathBuf) -> Option<Handle> {
                 .ok()?
                 .decode()
                 .ok()?;
-            let small = img.thumbnail(THUMB.0, THUMB.1).to_rgba8();
+            let small = img.thumbnail(most.0, most.1).to_rgba8();
             Some(Handle::from_rgba(small.width(), small.height(), small.into_raw()))
         })
         .await
