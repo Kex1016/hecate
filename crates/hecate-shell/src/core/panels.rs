@@ -29,6 +29,10 @@ pub const PANELS: &[PanelName] = &[
     ),
     p("pairing", "the Bluetooth pairing agent's dialog"),
     p("session", "the session menu"),
+    p(
+        "restart",
+        "asks to restart after an update was installed for the next start",
+    ),
     p("altTab", "the Alt+Tab switcher"),
     p("share", "the screen-share picker"),
     p("quick", "the quick panel (sidebar)"),

@@ -1,6 +1,6 @@
 //! Consent surfaces: what a RemoteDesktop app's emulated input must not answer (X3 #3, David
 //! 2026-12-13). A portal ask, the share picker, Satchel's file chooser, Bluetooth pairing and
-//! the drives panel's LUKS passphrase are the person at the desk saying yes; a remote app with a
+//! the drives panel's LUKS passphrase, and the restart after an update, are the person at the desk saying yes; a remote app with a
 //! remembered grant could otherwise say it for them. Emulated key presses are dropped while one of
 //! these has the keyboard, and emulated clicks and touches that land on one. Pointer motion and
 //! scrolling still go through, so the remote person sees where things are, and polkit prompts
@@ -15,11 +15,12 @@ use crate::state::State;
 use crate::wm::window::WindowExt as _;
 
 /// hecate-shell's layers that ask the person something (`hecate-shell:<panel>`).
-pub const LAYERS: [&str; 4] = [
+pub const LAYERS: [&str; 5] = [
     "hecate-shell:portal",
     "hecate-shell:share",
     "hecate-shell:pairing",
     "hecate-shell:devices",
+    "hecate-shell:restart",
 ];
 
 /// Windows that do: Satchel run as the FileChooser portal's dialog.

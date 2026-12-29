@@ -67,6 +67,21 @@ const AFTER_CLOSE: Duration = Duration::from_millis(120);
 /// Set while Settings › gamepad listens for a bind: pad input then does nothing here.
 pub static REMAPPING: AtomicBool = AtomicBool::new(false);
 
+/// Set while a question over the game has the pads ([`crate::panels::restart`]): the menu closes,
+/// stays closed, and leaves the grab alone.
+pub static ASKING: AtomicBool = AtomicBool::new(false);
+
+/// The grab and [`ASKING`] are the process's: a test that opens the menu or a question holds this,
+/// and starts with both let go.
+#[cfg(test)]
+pub fn test_pads() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    ASKING.store(false, Ordering::Relaxed);
+    evdev::grab(None);
+    one
+}
+
 /// The focused window the menu is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
@@ -271,7 +286,7 @@ impl ShellMenu {
     }
 
     fn set_open(&mut self, open: bool, ctx: &Ctx) -> Task<Message> {
-        if open == self.open {
+        if open == self.open || (open && ASKING.load(Ordering::Relaxed)) {
             return Task::none();
         }
         if self.open != open {
@@ -292,7 +307,9 @@ impl ShellMenu {
             self.hid_readers.clear();
             return Task::perform(find_hid_readers(), Message::HidReaders);
         } else {
-            evdev::grab(None);
+            if !ASKING.load(Ordering::Relaxed) {
+                evdev::grab(None);
+            }
             self.last_input = None;
             self.grab_renewed = None;
             self.grab_wait = false;
@@ -665,6 +682,9 @@ impl ShellMenu {
     fn tick(&mut self, ctx: &Ctx) -> Task<Message> {
         let now = Instant::now();
         let mut task = Task::none();
+        if self.open && ASKING.load(Ordering::Relaxed) {
+            return self.set_open(false, ctx);
+        }
         if let (Some(w), Some(last)) = (self.wisp.as_mut(), self.wisp_tick)
             && w.overlay.ticking()
         {
@@ -722,7 +742,11 @@ impl ShellMenu {
                 Task::none()
             }
             Input::Event(ev) => {
-                if REMAPPING.load(Ordering::Relaxed) || ctx.locking || !ctx.config.gamepad.enable {
+                if REMAPPING.load(Ordering::Relaxed)
+                    || ASKING.load(Ordering::Relaxed)
+                    || ctx.locking
+                    || !ctx.config.gamepad.enable
+                {
                     self.button.reset();
                     return Task::none();
                 }
@@ -871,7 +895,7 @@ async fn find_hid_readers() -> Vec<String> {
 }
 
 /// The pads, as a stream for the subscription. The reader runs while it is subscribed.
-fn pads() -> impl futures::Stream<Item = Input> {
+pub fn pads() -> impl futures::Stream<Item = Input> {
     stream::channel(64, async move |mut out| {
         let mut rx = evdev::subscribe();
         loop {
@@ -1197,7 +1221,7 @@ fn value(s: &ShellMenu, action: &Action) -> Option<String> {
 
 /// The hold ring stand-in: eight cells that fill over [`HOLD_A`] (G3's `pad::hold_ring` takes
 /// over at the merge).
-fn ring(progress: f32) -> String {
+pub fn ring(progress: f32) -> String {
     let filled = (progress.clamp(0.0, 1.0) * 8.0).round() as usize;
     format!("[{}{}]", "#".repeat(filled), ".".repeat(8 - filled))
 }

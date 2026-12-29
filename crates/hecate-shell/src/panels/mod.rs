@@ -27,6 +27,7 @@ pub mod polkit;
 pub mod portal;
 pub mod region;
 pub mod reliquary;
+pub mod restart;
 pub mod session;
 pub mod settings;
 pub mod share;
@@ -60,6 +61,7 @@ pub fn all() -> Vec<Box<dyn Erased>> {
         Box::new(polkit::Polkit::default()),
         Box::new(portal::Portal::default()),
         Box::new(pairing::Pairing::default()),
+        Box::new(restart::Restart::default()),
         Box::new(share::Share::default()),
         Box::new(region::Region::default()),
         Box::new(settings::Settings::default()),

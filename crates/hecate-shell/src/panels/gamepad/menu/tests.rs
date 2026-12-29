@@ -925,9 +925,9 @@ fn pad_node() -> Node {
     }
 }
 
-/// One test for everything that touches the grab, which is process-wide.
 #[test]
 fn the_menu_grabs_and_always_gives_back() {
+    let _pads = test_pads();
     let ctx = ctx_with(true);
     assert_eq!(focused_game(&ctx).map(|g| g.window), Some(42));
     let mut m = ShellMenu::default();
@@ -1314,6 +1314,7 @@ fn the_hold_points_the_square_menu() {
 #[test]
 fn wisp_is_a_page_the_pad_drives_and_gives_the_pads_back() {
     use hecate_sysinfo::{Process, Snapshot};
+    let _pads = test_pads();
     let _t = crate::panels::wisp::TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());

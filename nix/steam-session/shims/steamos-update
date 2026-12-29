@@ -1,5 +1,24 @@
 #!/usr/bin/env bash
-# OS updates belong to CakeOS's updater. Exit codes Steam expects: 0 update applied,
-# 1 error, 7 no update, 8 reboot needed.
-echo "[hecate-steam] steamos-update $*: OS updates come from CakeOS's updater (update-cakeos)" >&2
-exit 7
+# Steam's Settings › System › "Check for updates" (steamos-polkit-helpers/steamos-update):
+#
+#   --supports-duplicate-detection           does this helper know the next flag? Nothing else runs.
+#   [--enable-duplicate-detection] check     0 an update is there, 7 none, 1 the check failed
+#   [--enable-duplicate-detection]           install it: "NN%" lines, then 0 done, 1 failed
+#
+# This runs in Steam's sandbox, where nothing can become root and /etc isn't the system's, so the
+# work is steamos-update-host's, in a unit of its own outside.
+verb=install
+for a in "$@"; do
+    case $a in
+    --supports-duplicate-detection) exit 0 ;;
+    --enable-duplicate-detection) ;;
+    check) verb=check ;;
+    *)
+        # never install for a call nobody here knows
+        echo "[hecate-steam] steamos-update: unknown argument $a" >&2
+        exit 7
+        ;;
+    esac
+done
+exec systemd-run --user --collect --quiet --wait --pipe \
+    "${HECATE_STEAM_UPDATE_HOST:?run through its wrapper}" "$verb"

@@ -16,14 +16,21 @@ Steam's big-screen UI, fullscreen in gamescope, on the output you are on (plan p
   is up, else desktop Steam is shut down first and the session starts with the game. A game
   already running in desktop Steam is never shut down (exit 3). `--keep` refuses to touch desktop
   Steam (exit 2).
-- `shims/`: SteamOS helpers for Steam's PATH, first in line only inside the session. Update
-  checks say "no update" (exit 7), the BIOS and dock firmware checks say "nothing to update"
+- `shims/`: SteamOS helpers for Steam's PATH, first in line only inside the session. `steamos-update`
+  is Steam's own "Check for updates" (below), the BIOS and dock firmware checks say "nothing to update"
   (exit 0, else Steam pops an error on every update check), `steamos-session-select` ends the
   session (`hecate-steam --stop`), the polkit helpers that would format, rename or reset the machine
   refuse (exit 1), and the time zone is set through timedated, which says no where the system
   configuration sets it. Games inherit this PATH: `pkexec` runs Steam's own helpers as the user
   and hands everything else to the real one.
-- `test.sh`: the package's install check, `--stop` and the shims against stand-ins.
+- `steamos-update-host.sh`: what `steamos-update` does. Steam's sandbox can't become root and has
+  its own `/etc`, so the shim starts this outside with `systemd-run --user`. It reads
+  `/etc/hecate/steam-update` (`programs.hecate.gaming.steamSession.update`; without it Steam is told
+  "no update"): a program that says whether there is an update, a system unit that installs it for
+  the next start (polkit has to let the user start it), and the log Steam's progress bar is counted
+  from. The unit goes on when Steam quits. When it is done, and no game runs, the shell asks to
+  restart (`hecate-shell msg restart ask`), over Steam. Nothing here switches the running system.
+- `test.sh`: the package's install check, `--stop`, the updates and the shims against stand-ins.
 - `nixos.nix` + the package's `fhsHelpers`: Steam calls `/usr/bin/steamos-polkit-helpers/...` by
   absolute path, which PATH never reaches, so the NixOS option
   `programs.hecate.gaming.steamSession.enable` (on by default with `gaming.enable` and

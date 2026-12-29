@@ -58,6 +58,8 @@ let
     for name in fake-game steam hecate-steam winedevice.exe; do
       ln -s $out/libexec/fakes.py "$out/bin/$name"
     done
+    printf '#!${pkgs.runtimeShell}\necho yes > /tmp/gamepad/rebooted\n' > $out/bin/reboot
+    chmod +x $out/bin/reboot
   '';
 
   # The lock step unlocks with it.
@@ -154,6 +156,7 @@ import ./vm-test.nix pkgs {
 
   testScript = ''
     import json
+    import os
     import shlex
     import time
 
@@ -185,7 +188,12 @@ import ./vm-test.nix pkgs {
             return machine.succeed(full, timeout=timeout)
         return machine.execute(full, timeout=timeout)
 
+    # HECATE_E2E_STEPS=pads,shell-start,...: only these, for a run by hand.
+    only = [s for s in os.environ.get("HECATE_E2E_STEPS", "").split(",") if s]
+
     def step(name, fn):
+        if only and name not in only:
+            return
         print(f"=== {name}", flush=True)
         started = time.monotonic()
         try:
@@ -815,6 +823,33 @@ import ./vm-test.nix pkgs {
 
         step("shell-menu-releases", shell_menu_releases)
 
+        def restart_question():
+            """An update is installed: the question comes up over the game with the pads its own, and
+            B is later. The shell menu that was open makes way."""
+            open_menu()
+            msg("restart", "ask")
+            try:
+                wait_layer("hecate-shell:restart", timeout=120)
+                wait_layer("hecate-shell:pad-menu", gone=True, timeout=120)
+                quiet_while_open("open")
+                shot("pad-restart")
+                # past the 30 s after which the menu would have let the pads go
+                time.sleep(35)
+                quiet_while_open("still open")
+                assert any(l.get("namespace") == "hecate-shell:restart" for l in layers()), "it closed by itself"
+                # A let go too early is no yes
+                pad("tap 360 a")
+                time.sleep(2)
+                machine.fail("test -e /tmp/gamepad/rebooted")
+                pad("tap 360 b")
+                wait_layer("hecate-shell:restart", gone=True)
+                reads_again("after later")
+                machine.fail("test -e /tmp/gamepad/rebooted")
+            finally:
+                msg("restart", "close")
+
+        step("restart-question", restart_question)
+
         def shell_menu_idle():
             """No pad input for 30 s: the menu lets the pad go and closes (never strands it)."""
             # Two clocks close it at the same 30 s: the reader's grab deadline ("pads released",
@@ -915,6 +950,19 @@ import ./vm-test.nix pkgs {
             wait_mode("pad")
 
         step("games-exit", games_exit)
+
+        def restart_held_a():
+            msg("restart", "ask")
+            wait_layer("hecate-shell:restart", timeout=120)
+            shot("pad-restart-desktop")
+            pad("hold 360 a")
+            try:
+                machine.wait_until_succeeds("test -e /tmp/gamepad/rebooted", timeout=60)
+            finally:
+                pad("release 360 a")
+            wait_layer("hecate-shell:restart", gone=True)
+
+        step("restart-held-a", restart_held_a)
 
         def leave_pad_mode():
             """A key leaves pad mode. With the home open it has the keyboard (an exclusive

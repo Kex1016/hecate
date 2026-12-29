@@ -6,6 +6,7 @@
   makeWrapper,
   bash,
   coreutils,
+  gawk,
   gnugrep,
   gnused,
   jq,
@@ -22,6 +23,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     root = ./.;
     fileset = lib.fileset.unions [
       ./hecate-steam.sh
+      ./steamos-update-host.sh
       ./shims
       ./test.sh
     ];
@@ -53,7 +55,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     patchShebangs $shims
 
     install -m755 hecate-steam.sh $out/libexec/hecate-steam/hecate-steam
-    patchShebangs $out/libexec/hecate-steam/hecate-steam
+    install -m755 steamos-update-host.sh $out/libexec/hecate-steam/steamos-update-host
+    patchShebangs $out/libexec/hecate-steam/hecate-steam $out/libexec/hecate-steam/steamos-update-host
     # systemd-run/systemctl, jq and pgrep come with it; hecate, steam and gamescope are the
     # system's (steam and gamescope are not in a wrapper's PATH: they need the setuid wrappers
     # and the FHS environment).
@@ -72,7 +75,24 @@ stdenvNoCC.mkDerivation (finalAttrs: {
           hecate
         ]
       }
-    # These two shims call systemd's tools themselves.
+    # hecate-shell is the user's own.
+    wrapProgram $out/libexec/hecate-steam/steamos-update-host \
+      --set HECATE_STEAM_UPDATE_HOST $out/libexec/hecate-steam/steamos-update-host \
+      --suffix PATH : ${
+        lib.makeBinPath [
+          coreutils
+          gawk
+          gnugrep
+          gnused
+          libnotify
+          procps
+          systemd
+        ]
+      }
+    # These shims call systemd's tools themselves.
+    wrapProgram $shims/steamos-update \
+      --suffix PATH : ${lib.makeBinPath [ systemd ]} \
+      --set HECATE_STEAM_UPDATE_HOST $out/libexec/hecate-steam/steamos-update-host
     wrapProgram $shims/steamos-session-select \
       --prefix PATH : ${lib.makeBinPath [ systemd ]} \
       --set HECATE_STEAM_BIN $out/bin/hecate-steam
@@ -87,6 +107,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   # The parts that need no session: when the session may end, and what the shims run.
   doInstallCheck = true;
   nativeInstallCheckInputs = [
+    gawk
     gnugrep
     gnused
     jq

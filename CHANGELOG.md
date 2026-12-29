@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Steam's own "Check for updates" can update the system
+  (`programs.hecate.gaming.steamSession.update`): checked and installed for the next restart, without
+  a password, with Steam's progress bar. The shell then asks to restart, over Steam, for the pad, the
+  keyboard and the mouse (`hecate-shell msg restart ask`).
 - Steam in gamescope starts again. The compositor disconnected gamescope when Steam's window set its
   icon, since gamescope frees the picture before the icon.
 - An app that dies with its window icon still set, as Hytale does, no longer takes the session with it.

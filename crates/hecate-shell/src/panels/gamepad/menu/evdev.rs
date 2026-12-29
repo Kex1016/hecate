@@ -358,6 +358,11 @@ impl Decoder {
         }
     }
 
+    /// Whether a button, a direction or a trigger is down.
+    pub fn any_down(&self) -> bool {
+        !(self.keys.is_empty() && self.dirs.is_empty() && self.triggers.is_empty())
+    }
+
     /// Lets go of everything down: the pad is gone.
     pub fn let_go(&mut self, pad: u32) -> Vec<PadEvent> {
         let keys = std::mem::take(&mut self.keys);
@@ -453,6 +458,9 @@ struct Control {
     controllers: BTreeMap<String, GamepadController>,
     /// The grab was asked for, but not every pad could be taken: the game still sees one.
     leaking: bool,
+    /// The pads being read, and whether anything on them is down.
+    nodes: Vec<Node>,
+    down: bool,
     /// What gilrs knows about the pads, by vendor and product.
     hardware: BTreeMap<(u16, u16), Hw>,
     generation: u64,
@@ -466,6 +474,8 @@ fn control() -> &'static Mutex<Control> {
             deadzone: 0.35,
             controllers: BTreeMap::new(),
             leaking: false,
+            nodes: Vec::new(),
+            down: false,
             hardware: BTreeMap::new(),
             generation: 0,
         })
@@ -556,12 +566,24 @@ pub fn leaking() -> bool {
     control().lock().is_ok_and(|c| c.leaking)
 }
 
+/// The pads being read now, for a panel that starts to listen after [`Input::Pads`] was sent.
+pub fn nodes() -> Vec<Node> {
+    control().lock().map(|c| c.nodes.clone()).unwrap_or_default()
+}
+
+/// Whether anything is down on a pad. A grab taken now would keep its release from the game.
+pub fn any_down() -> bool {
+    control().lock().is_ok_and(|c| c.down)
+}
+
 /// No grab outlives the reader that would have enforced its deadline: without this the next
 /// reader, started for any other listener, took the pads with no menu up.
 fn forget_grab() {
     if let Ok(mut c) = control().lock() {
         c.grab_until = None;
         c.leaking = false;
+        c.nodes.clear();
+        c.down = false;
     }
 }
 
@@ -778,6 +800,10 @@ fn reader(tx: broadcast::Sender<Input>) {
         }
         if let Ok(mut c) = control().lock() {
             c.leaking = want && open.iter().any(|o| !o.grabbed);
+            c.down = open.iter().any(|o| o.decoder.any_down());
+            if !c.nodes.iter().eq(open.iter().map(|o| &o.node)) {
+                c.nodes = open.iter().map(|o| o.node.clone()).collect();
+            }
         }
         let taken: Vec<bool> = open.iter().map(|o| o.grabbed).collect();
         if let Some(on) = hold.turn(want, &taken) {
