@@ -265,6 +265,11 @@ pub const TARGETS: &[Target] = &[
         ],
     },
     Target {
+        name: "restart",
+        panel: Some("restart"),
+        functions: &[f("ask"), f("close")],
+    },
+    Target {
         name: "screenTranslator",
         panel: Some("screenTranslator"),
         functions: &[f("translate")],
