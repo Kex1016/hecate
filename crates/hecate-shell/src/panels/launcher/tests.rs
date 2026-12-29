@@ -261,6 +261,8 @@ fn the_card_in_hand_stays_when_a_copy_comes_in() {
 #[test]
 fn every_mode_fits_every_screen() {
     use haiiro_iced::testing::Ui;
+    // widths are the shell's own fonts': a build machine may have none of its own
+    haiiro_iced::fonts::load();
     let app = with_apps("").inputs.apps;
     for (w, h) in [
         (1920., 1080.),
