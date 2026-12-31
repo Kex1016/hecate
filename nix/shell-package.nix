@@ -107,11 +107,9 @@ stdenv.mkDerivation {
       --set-default HAIIRO_FONTS_DIR ${haiiro-fonts} \
       --set-default HECATE_SHELL_SOUNDS ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo
 
-    # Ley's launcher entries: Settings › network and Settings › bluetooth
-    install -Dm644 ${../crates/hecate-shell/data/hecate-network.desktop} \
-      $out/share/applications/hecate-network.desktop
-    install -Dm644 ${../crates/hecate-shell/data/hecate-bluetooth.desktop} \
-      $out/share/applications/hecate-bluetooth.desktop
+    # Launcher entries for the apps that are panels or settings pages: Lens, Reliquary, Settings,
+    # Orrery (Settings › displays) and Ley (Settings › network and bluetooth)
+    install -Dm644 -t $out/share/applications ${../crates/hecate-shell/data}/hecate-*.desktop
 
     runHook postInstall
   '';

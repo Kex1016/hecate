@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Orrery
+GenericName=Display settings
+Comment=Arrange the screens; resolution, scale, refresh rate and rotation
+Exec=hecate-shell msg settings open displays
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=displays;monitor;screen;resolution;scale;refresh;rotation;mirror;hecate;
+OnlyShowIn=hecate;

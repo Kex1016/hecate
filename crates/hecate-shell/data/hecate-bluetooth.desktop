@@ -7,5 +7,5 @@ Exec=hecate-shell msg settings open bluetooth
 Icon=preferences-system-bluetooth
 Terminal=false
 Categories=Settings;HardwareSettings;
-Keywords=bluetooth;pair;headphones;airpods;keyboard;mouse;gamepad;ley;
+Keywords=bluetooth;pair;headphones;airpods;keyboard;mouse;gamepad;ley;hecate;
 OnlyShowIn=hecate;

@@ -45,6 +45,7 @@ let
       "cpu"
       "memory"
       "kill"
+      "hecate"
     ];
     actions = {
       overlay = {

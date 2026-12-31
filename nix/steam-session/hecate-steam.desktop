@@ -7,7 +7,7 @@ Exec=@bin@
 Icon=steam
 Terminal=false
 Categories=Game;
-Keywords=steam;games;gamescope;big picture;deck;
+Keywords=steam;games;gamescope;big picture;deck;hecate;
 StartupNotify=false
 Actions=Stop;
 

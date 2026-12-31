@@ -9,5 +9,5 @@ Icon=hecate-lectern
 Terminal=false
 StartupWMClass=hecate-lectern
 Categories=Office;Viewer;
-Keywords=pdf;document;book;paper;read;form;
+Keywords=pdf;document;book;paper;read;form;hecate;
 MimeType=application/pdf;

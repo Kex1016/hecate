@@ -215,6 +215,9 @@ pub struct Ranked {
     pub field: Field,
 }
 
+/// The lowest score of an exact match: a whole keyword, name or alias.
+pub const EXACT: u32 = 850;
+
 /// Ranks apps for a query, best first:
 /// exact user alias 1000, exact name 900, exact keyword 850, name prefix 700, alias prefix 650,
 /// name word 600, keyword prefix 550, generic name 400-500, name substring 350, keyword/alias
@@ -255,7 +258,7 @@ pub fn rank(apps: &[Searchable], query: &str, aliases: &Aliases) -> Vec<Ranked> 
         for kw in &app.keywords {
             let kw = norm(kw);
             match score(&kw, &q) {
-                100 => consider(850, &kw, Field::Keyword),
+                100 => consider(EXACT, &kw, Field::Keyword),
                 80 => consider(550, &kw, Field::Keyword),
                 60 => consider(300, &kw, Field::Keyword),
                 40 => consider(200, &kw, Field::Keyword),

@@ -7,5 +7,5 @@ Exec=hecate-shell msg settings open network
 Icon=preferences-system-network
 Terminal=false
 Categories=Settings;Network;HardwareSettings;
-Keywords=wifi;wi-fi;wireless;ethernet;vpn;wireguard;openvpn;tailscale;ley;internet;
+Keywords=wifi;wi-fi;wireless;ethernet;vpn;wireguard;openvpn;tailscale;ley;internet;hecate;
 OnlyShowIn=hecate;

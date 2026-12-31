@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Reliquary
+GenericName=Clipboard history
+Comment=Search what was copied, and pin what should stay
+Exec=hecate-shell msg clipboard open
+Icon=edit-paste
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;copy;paste;history;pins;hecate;
+OnlyShowIn=hecate;
