@@ -622,8 +622,9 @@ fn search_groups(t: &str, inputs: &Inputs) -> Vec<Group> {
         });
     let apps = matching::rank(&inputs.searchable, t, &inputs.aliases)
         .into_iter()
-        .take(8)
-        .flat_map(|r| app_rows(inputs, r.index, &r.alias, t));
+        .enumerate()
+        .take_while(|(i, r)| *i < 8 || r.score >= matching::EXACT)
+        .flat_map(|(_, r)| app_rows(inputs, r.index, &r.alias, t));
     let named = matching::rank_actions(&inputs.searchable, t)
         .into_iter()
         .filter(|(i, _)| inputs.unfolded.as_ref() != Some(&inputs.apps[*i].id))
@@ -828,6 +829,46 @@ mod tests {
         // too short to mean an action, and the app's own name isn't one
         assert_eq!(groups("ne", &i)[0].name, "actions");
         assert_eq!(groups("firefox", &i)[0].rows.len(), 1);
+    }
+
+    /// "hecate" is a keyword of every one of hecate's own apps, more than a search otherwise shows.
+    #[test]
+    fn hecate_finds_every_app_of_its_own() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut apps = vec![];
+        for dir in [
+            "hecate-lectern/data",
+            "hecate-satchel/data",
+            "hecate-scribe/dist",
+            "hecate-scry/data",
+            "hecate-seance/data",
+            "hecate-shell/data",
+        ] {
+            for file in std::fs::read_dir(root.join(dir)).unwrap() {
+                let file = file.unwrap().path();
+                if file.extension().is_none_or(|e| e != "desktop") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).unwrap();
+                let id = file.file_name().unwrap().to_str().unwrap();
+                apps.push(super::super::apps::parse(id, &text, &Default::default(), &file).unwrap());
+            }
+        }
+        assert!(apps.len() > 8, "{}", apps.len());
+        let mut want: Vec<String> = apps.iter().map(|a| format!("{} · hecate", a.name)).collect();
+        let i = Inputs {
+            searchable: Arc::new(apps.iter().map(App::searchable).collect()),
+            apps: Arc::new(apps),
+            ..Inputs::default()
+        };
+        let mut found: Vec<String> = groups("hecate", &i)[0]
+            .rows
+            .iter()
+            .map(|r| r.text.clone())
+            .collect();
+        want.sort();
+        found.sort();
+        assert_eq!(found, want);
     }
 
     #[test]

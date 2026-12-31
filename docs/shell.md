@@ -148,6 +148,8 @@ Switch name in brackets where it differs from the panel's module.
   - With nothing typed the five apps opened last lie there (their ids are kept in
     `launcher-recent.json` in the shell's state directory). A search deals the best match in the
     middle and the others left and right of it; cards that don't fit wait in a deck at the side.
+  - Every app of hecate's own has the keyword `hecate`, so searching for it lists them all. Lens, Reliquary, Orrery
+    (Settings › displays), Ley (network and Bluetooth) and Settings have entries too (`crates/hecate-shell/data/`).
     Files and the web search are a line under the cards.
   - `←` and `→` (and the wheel) go along the cards, Tab to the line and back. `↓` on an app deals its
     desktop entry's actions beside it and `↑` puts them away; typing an action's name finds it. Enter or a

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lens
+GenericName=Screen capture
+Comment=Record the screen, see what is capturing it, and open recordings and screenshots
+Exec=hecate-shell msg lens open
+Icon=applets-screenshooter
+Terminal=false
+Categories=AudioVideo;Recorder;
+Keywords=screen;record;recorder;capture;screenshot;replay;clip;memento;hecate;
+OnlyShowIn=hecate;
