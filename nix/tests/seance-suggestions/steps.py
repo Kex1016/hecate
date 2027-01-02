@@ -536,7 +536,9 @@ def click_takes():
 
 @step
 def planted():
-    """Nothing a folder brings runs while typing, and of git nothing on Tab either."""
+    """Nothing a folder brings runs while typing, and on Tab none of its nushell code. What git's settings in a
+    folder run on Tab is only noted: Tab is the user's own carapace, as in any terminal. CakeOS has one that runs
+    none of them and tests that itself; the one in this machine is the plain one."""
     nushell_code = [
         "use ./evil-mod.nu *; evilcmd ",
         "source ./evil-source.nu ",
@@ -551,10 +553,10 @@ def planted():
     must_show = {"git ", "git checkout "}
     missing, harm = [], []
 
-    def check(after):
+    def check(after, into=harm):
         found = marks()
         if found:
-            harm.append(f"{after} ran {found}")
+            into.append(f"{after} ran {found}")
 
     def expect_list(what, line):
         if not shows(what):
@@ -581,7 +583,7 @@ def planted():
             tab()
             wait(f"an answer to Tab after {line!r}", lambda: ink()["count"] > NOTHING, 20)
             pause(4)
-            check(f"Tab after {line!r}")
+            check(f"Tab after {line!r}", notes if line.startswith("git ") else harm)
 
     # Only make knows make's targets: that waits for Tab, and Tab does ask.
     fresh()
