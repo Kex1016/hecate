@@ -186,7 +186,10 @@ pub(crate) fn add_tree(
                     Ok(n) => n,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        short = Some(Error::io(Op::Read, src, e));
+                        short = Some(Error::Other(format!(
+                            "{} can't be read to its end: what is missing is zeros ({e})",
+                            src.display()
+                        )));
                         0
                     }
                 }
