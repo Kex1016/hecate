@@ -1,9 +1,9 @@
-//! Letters as pixels, without a terminal. The three faces have to be there: the build and the dev shell
+//! Letters as pixels, without a terminal. The faces have to be there: the build and the dev shell
 //! give them.
 
 use super::super::fallback::Fallback;
 use super::super::frame::Deco;
-use super::super::glyphs::{Glyphs, Mask, Room};
+use super::super::glyphs::{Cut, Glyphs, Mask, Room};
 use super::super::sprites;
 use super::*;
 
@@ -13,7 +13,7 @@ fn glyphs() -> Glyphs {
 }
 
 fn mask(glyphs: &mut Glyphs, c: char, room: Room) -> Mask {
-    let n = glyphs.letter(c, room);
+    let n = glyphs.letter(c, Cut::Regular, room);
     *glyphs.mask(n)
 }
 
@@ -22,26 +22,67 @@ fn picture(mask: &Mask) -> String {
     mask.iter().map(row).collect()
 }
 
-/// What we draw meets what the face has only if it is the same where the face has it too.
+/// What Cantrip still draws in another way than Seance: dashes that can't be told apart, round corners that
+/// aren't round, double and heavy corners with holes and steps in them, and other shades. Seance's are the
+/// ones that are right, so a letter goes off this list when Cantrip has it as Seance does.
+const NOT_IN_CANTRIP_YET: &str = "┄┅┆┇┊┋┏┓┗┛┡┢┩┪┱┲┹┺╃╄╅╆╎╏═╒╓╔╕╖╗╘╙╚╛╜╝╞╠╡╣╤╥╦╧╨╩╪╫╬╭╮╯╰╴╶╸╺╼╾░▒▓";
+
+/// What is drawn here looks as it does in Scribe and the shell, which have it from Cantrip, and it is the
+/// same in each cut.
 #[test]
 fn drawn_lines_are_the_faces_own() {
     let mut glyphs = glyphs();
     let mut both = 0;
-    // The face's upper and lower half are seven rows and nine, where pictures made of them need
-    // squares, and its low blocks float above the cell's edge.
-    for c in ('\u{2500}'..='\u{257f}').chain(['█', '▌', '▐', '░', '▒', '▓']) {
+    for c in '\u{2500}'..='\u{259f}' {
         let drawn = sprites::draw(c).unwrap().map(|b| u16::from(b) << 8);
-        let Some(face) = glyphs.vga(c) else { continue };
-        both += 1;
-        assert!(
-            face == drawn,
-            "{c}\nthe face\n{}\nours\n{}",
-            picture(&face),
-            picture(&drawn)
-        );
+        for cut in Cut::ALL {
+            let Some(face) = glyphs.cantrip(c, cut) else {
+                continue;
+            };
+            both += 1;
+            let shown = || format!("{cut:?}\n{}\nours\n{}", picture(&face), picture(&drawn));
+            if NOT_IN_CANTRIP_YET.contains(c) {
+                assert!(
+                    face != drawn,
+                    "{c} is the same now: take it off the list\n{}",
+                    shown()
+                );
+            } else {
+                assert!(face == drawn, "{c} is another one in {}", shown());
+            }
+        }
     }
-    // the ones of code page 437
-    assert!(both >= 46, "the face has {both} of them");
+    assert_eq!(both, 160 * 4, "how many of them Cantrip has");
+}
+
+/// The four cuts are Cantrip's own, in the same cell, and what it doesn't have is never made to look like one.
+#[test]
+fn each_cut_is_drawn_in_its_own_face() {
+    let mut glyphs = glyphs();
+    let mut cuts = |c: char| {
+        Cut::ALL.map(|cut| {
+            let n = glyphs.letter(c, cut, Room::One);
+            *glyphs.mask(n)
+        })
+    };
+    for c in ('!'..='~').chain("áéíóöőúüűąćęłńśźżčďěňřšťůžăâîșț".chars()) {
+        let drawn = cuts(c);
+        for m in drawn {
+            assert!(m != [0; 16] && m.iter().all(|row| row & 0xff == 0), "{c}");
+        }
+        if c.is_alphabetic() {
+            for (n, a) in drawn.iter().enumerate() {
+                for b in &drawn[n + 1..] {
+                    assert!(a != b, "{c} twice\n{}\n{}", picture(a), picture(b));
+                }
+            }
+        }
+    }
+    // Unifont's, and the lines that go on from cell to cell
+    for c in ['ж', 'λ', '│', '┼', '█', '⣿'] {
+        let [regular, others @ ..] = cuts(c);
+        assert!(others.iter().all(|m| *m == regular), "{c}");
+    }
 }
 
 /// Every line that leaves a cell goes on in the next at the same pixels.
@@ -168,17 +209,17 @@ fn the_first_font_that_has_an_icon_draws_it() {
 fn marks_go_on_their_letter() {
     let mut glyphs = glyphs();
     let whole = mask(&mut glyphs, 'é', Room::One);
-    let n = glyphs.cluster("e\u{301}", Room::One);
+    let n = glyphs.cluster("e\u{301}", Cut::Regular, Room::One);
     assert_eq!(*glyphs.mask(n), whole);
     // there is no single letter for this one
     let plain = mask(&mut glyphs, 'x', Room::One);
-    let n = glyphs.cluster("x\u{301}", Room::One);
+    let n = glyphs.cluster("x\u{301}", Cut::Regular, Room::One);
     let marked = *glyphs.mask(n);
     assert!(marked != plain && plain.iter().zip(marked).all(|(p, m)| p & m == *p));
     // which look an emoji should have changes nothing here, and neither does what is joined to it
-    let heart = glyphs.letter('❤', Room::Two);
+    let heart = glyphs.letter('❤', Cut::Regular, Room::Two);
     for text in ["❤\u{fe0f}", "❤\u{fe0f}\u{200d}🔥"] {
-        let n = glyphs.cluster(text, Room::Two);
+        let n = glyphs.cluster(text, Cut::Regular, Room::Two);
         assert_eq!(glyphs.mask(n), glyphs.mask(heart), "{text}");
     }
 }
@@ -187,7 +228,7 @@ fn marks_go_on_their_letter() {
 fn a_program_that_prints_everything_starts_over() {
     let mut glyphs = glyphs();
     for c in ('\u{4e00}'..='\u{9fff}').chain('\u{ac00}'..='\u{d7a3}') {
-        glyphs.letter(c, Room::Two);
+        glyphs.letter(c, Cut::Regular, Room::Two);
         glyphs.tidy();
     }
     let a = mask(&mut glyphs, 'a', Room::One);
@@ -205,13 +246,20 @@ fn letters_that_draw_nothing_dont_pile_up() {
             .map(|by| marks[n >> by & 15])
             .into_iter()
             .collect();
-        assert_eq!(glyphs.cluster(&format!("\u{2800}{text}"), Room::One), 0);
+        assert_eq!(
+            glyphs.cluster(&format!("\u{2800}{text}"), Cut::Regular, Room::One),
+            0
+        );
         most = most.max(glyphs.weight());
         glyphs.tidy();
     }
     assert!(most <= 20_010, "{most}");
     // and one that is long counts for what it is
-    glyphs.cluster(&format!("a{}", "\u{301}".repeat(100_000)), Room::One);
+    glyphs.cluster(
+        &format!("a{}", "\u{301}".repeat(100_000)),
+        Cut::Regular,
+        Room::One,
+    );
     assert!(glyphs.weight() > 5_000);
 }
 
@@ -241,7 +289,6 @@ fn underlines_are_told_apart() {
             assert_ne!(rows(*a), rows(*b));
         }
     }
-    assert_eq!(rows(Deco::LEANS).iter().sum::<u32>(), 0);
 }
 
 #[test]
