@@ -84,7 +84,8 @@ impl Action {
         match self {
             Action::Copy | Action::Edit => "",
             Action::Ocr | Action::Translate => "text to the clipboard",
-            Action::Search => "opens in the browser",
+            // the host is `actions::SEARCH_HOST`
+            Action::Search => "uploads it to uguu.se",
             Action::Ask => "claude: ~/ask",
             Action::Record | Action::RecordWithSound => "stop it from the rec window",
             Action::Pick => "hex to the clipboard",
@@ -268,8 +269,8 @@ pub struct Region {
     /// The recorder service as this panel last saw it.
     rec_state: std::sync::Arc<recorder::State>,
     shots_hidden: bool,
-    /// An action uses the capture file (and removes it).
-    keep_capture: bool,
+    /// The capture file an action uses (and removes).
+    taken: Option<String>,
     /// Crossroads asked for this screenshot (an app's interactive Screenshot portal call): the
     /// board takes a region and writes it to the file the question names, nothing else.
     pub portal: Option<PortalShot>,
@@ -354,6 +355,13 @@ impl Region {
         self.shots.iter().find(|s| s.output == output)
     }
 
+    /// An app's question behind the lock starts its wait over when it is back on screen.
+    fn under_the_lock(&mut self, ctx: &Ctx) {
+        if ctx.locking && self.portal.is_some() {
+            self.arm.start();
+        }
+    }
+
     fn screen_mode(&self) -> bool {
         self.target == Target::Screen && self.action != Action::Pick
     }
@@ -428,14 +436,13 @@ impl Region {
     }
 
     fn unmap(&mut self) {
-        // a capture an action took is removed by its command; the rest go here
-        let taken: Vec<String> = self.shots.drain(..).map(|s| s.path).collect();
-        if !self.keep_capture {
-            for path in taken {
-                let _ = std::fs::remove_file(path);
+        // the capture an action took is removed by its command; the rest go here
+        let taken = self.taken.take();
+        for s in self.shots.drain(..) {
+            if taken.as_ref() != Some(&s.path) {
+                let _ = std::fs::remove_file(s.path);
             }
         }
-        self.keep_capture = false;
     }
 
     fn captured(&mut self, captures: Vec<capture::Capture>, layers: Vec<hecate_ipc::Layer>, ctx: &Ctx) {
@@ -643,7 +650,7 @@ impl Region {
             return Task::none();
         }
         if let Some(p) = self.portal.take() {
-            self.keep_capture = true;
+            self.taken = Some(path.clone());
             self.dismiss();
             return Task::perform(
                 async move {
@@ -662,7 +669,8 @@ impl Region {
         if action == Action::Copy && right {
             action = Action::Edit;
         }
-        self.keep_capture = true;
+        // a recording is of the screen itself, not of its capture
+        self.taken = (!action.recording()).then(|| path.clone());
         self.dismiss();
         let snip_dir = ctx.config.screen_snip.save_path.clone();
         match action {
@@ -722,7 +730,7 @@ impl Region {
             }
             Action::Search => {
                 let engine = &ctx.config.search.image_search.image_search_engine_base_url;
-                actions::detach(&actions::search(&path, &px, engine));
+                actions::search(&path, &px, engine);
                 Task::none()
             }
             Action::Record | Action::RecordWithSound => {
@@ -896,7 +904,9 @@ impl Panel for Region {
     fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
         let mut out = Vec::new();
         let focused = ctx.compositor.focused_output.as_deref();
-        for s in self.shots.iter().filter(|_| !self.shots_hidden) {
+        // nobody sees an app's question behind the lock: it comes back, and waits, afterwards
+        let behind = self.portal.is_some() && ctx.locking;
+        for s in self.shots.iter().filter(|_| !self.shots_hidden && !behind) {
             let keyboard = if !self.open {
                 KeyboardInteractivity::None
             } else if Some(s.output.as_str()) == focused || focused.is_none() {
@@ -940,6 +950,7 @@ impl Panel for Region {
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        self.under_the_lock(ctx);
         match message {
             Message::Captured(generation, captures, layers) => {
                 if generation != self.generation || !self.open {
@@ -960,6 +971,8 @@ impl Panel for Region {
                 Task::none()
             }
             Message::Drawn => {
+                // also when it comes back from behind the lock
+                self.arm.start();
                 self.arm.drawn();
                 Task::none()
             }
@@ -1159,7 +1172,8 @@ impl Panel for Region {
         }
     }
 
-    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        self.under_the_lock(ctx);
         if let Event::Enabled(enabled) = event {
             if !enabled {
                 self.dismiss();
