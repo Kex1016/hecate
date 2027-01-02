@@ -147,6 +147,8 @@ pub struct Notification {
     pub pinned: bool,
     /// The app's name on the bus.
     pub sender: String,
+    /// Another one for every arrival, a replacement's too, which keeps the id.
+    pub serial: u64,
 }
 
 impl Notification {
@@ -272,6 +274,8 @@ pub struct Store {
     /// The sound the last [`Store::notify`] asks for.
     ring: Option<String>,
     next_id: u32,
+    /// How many arrived.
+    serial: u64,
 }
 
 impl Store {
@@ -418,22 +422,32 @@ impl Store {
 
     // ── what arrives ─────────────────────────────────────────────────────────────────────
 
+    /// The live notification that `n` takes the place of. Any program may replace any (a script
+    /// run again has another name on the bus), except one that waits for an answer: what is typed
+    /// or pressed in it is meant for the program that asked.
+    fn replaced(&self, n: &Incoming) -> Option<usize> {
+        let i = self
+            .list
+            .iter()
+            .position(|o| n.replaces_id != 0 && o.id == n.replaces_id && o.live)?;
+        let old = &self.list[i];
+        let waits = old.pinned || old.has_default_action || !old.actions.is_empty();
+        (old.sender == n.sender || !waits).then_some(i)
+    }
+
     /// A copy or download moving its bar: the same message, not a new one.
     pub fn is_step(&self, n: &Incoming) -> bool {
         n.progress.is_some_and(|p| p < 100)
-            && self
-                .get(n.replaces_id)
-                .is_some_and(|o| o.live && o.progress.is_some())
+            && self.replaced(n).is_some_and(|i| self.list[i].progress.is_some())
     }
 
     /// A new notification (or a replacement of a live one). Returns its id.
     pub fn notify(&mut self, n: Incoming, now: i64) -> u32 {
         let urgent = is_urgent(&n);
         let moved = self.is_step(&n);
-        let replacing = (n.replaces_id != 0)
-            .then(|| self.list.iter().position(|o| o.id == n.replaces_id && o.live))
-            .flatten();
+        let replacing = self.replaced(&n);
         let old = replacing.map(|i| self.list.remove(i));
+        self.serial += 1;
         let id = old.as_ref().map_or_else(|| self.take_id(), |o| o.id);
         let has_default_action = n.actions.iter().any(|a| a.identifier == "default");
         let mut new = Notification {
@@ -462,6 +476,7 @@ impl Store {
             live: true,
             pinned: old.as_ref().is_some_and(|o| o.pinned),
             sender: n.sender,
+            serial: self.serial,
             ..Default::default()
         };
         let rule = self.rules.app(&new.key(), now);
@@ -549,20 +564,33 @@ impl Store {
         self.next_expiry().into_iter().chain(self.next_quiet(now)).min()
     }
 
-    /// Time popups out. Transient ones leave the history too.
+    /// Time popups out.
     pub fn tick(&mut self, now: i64) -> Vec<Outgoing> {
         let mut out = Vec::new();
-        let mut gone = Vec::new();
         for n in &mut self.list {
             if n.popup && !n.pinned && n.expires.is_some_and(|t| t <= now) {
                 n.expires = None;
                 n.popup = false;
-                if n.transient {
-                    gone.push(n.id);
-                }
             }
         }
         self.settle(now);
+        out.extend(self.drop_spent());
+        out
+    }
+
+    /// Transient ones leave once they are not shown, nor will be. While popups are held off, the
+    /// quick panel is open and shows the list instead.
+    pub fn drop_spent(&mut self) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        if self.popups_inhibited {
+            return out;
+        }
+        let gone: Vec<u32> = self
+            .list
+            .iter()
+            .filter(|n| n.transient && !n.popup && !n.held)
+            .map(|n| n.id)
+            .collect();
         for id in gone {
             if let Some(n) = self.remove(id)
                 && n.live
@@ -671,7 +699,12 @@ impl Store {
 
     /// The history as the file holds it.
     pub fn to_json(&self) -> String {
-        let v: Vec<Saved> = self.list.iter().map(Saved::from).collect();
+        let v: Vec<Saved> = self
+            .list
+            .iter()
+            .filter(|n| !n.transient)
+            .map(Saved::from)
+            .collect();
         serde_json::to_string_pretty(&v).unwrap_or_else(|_| "[]".into())
     }
 }
