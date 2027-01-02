@@ -19,7 +19,9 @@ $env.config.hooks.pre_execution = (
     $env.config.hooks.pre_execution? | default []
     | append {|| $"(commandline)\n" | save --append $"/tmp/suggest-($env.USER)/ran" }
 )
-# A pair for each step, so that one step's history puts nothing into another's list.
+# A pair for each step, so that one step's history puts nothing into another's list. The blank line keeps
+# these words from being the first command's description.
+
 def zzmarkalpha [] {}
 def zzmarkbravo [] {}
 def vvkeyalpha [] {}

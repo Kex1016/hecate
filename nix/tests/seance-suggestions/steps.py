@@ -138,16 +138,25 @@ def open_seance(settings=""):
     wait("the shell's prompt", lambda: prompts() > before, 60)
     # Seance's own script runs after the user's config, and its first job starts at the prompt.
     pause(2)
-    opened["geometry"] = w["geometry"]
+    g = opened["geometry"] = w["geometry"]
+    # The prompt is all there is, and the cursor fills its cell: its top is the first row's.
+    box = look(g["y"] + 2, 60)["box"]
+    assert box and box[1] - g["y"] < 32, f"no cursor at the top of the window: {box}"
+    opened["top"] = box[1]
+
+
+def look(top, height):
+    """What is drawn in the window's width, `height` pixels from `top` down."""
+    g = opened["geometry"]
+    region = [g["x"] + 8, top, g["width"] - 16, height]
+    return json.loads(sh(f"python3 -I {INK} " + " ".join(str(int(n)) for n in region)))
 
 
 def ink(rows=1):
     """What is drawn under the first `rows` rows of the window's text."""
-    g = opened["geometry"]
-    # Seance's edge is 5 px and a row 16 px; the bottom keeps clear of a status line
-    top = 5 + 16 * rows + 1
-    region = [g["x"] + 8, g["y"] + top, g["width"] - 16, g["height"] - top - 40]
-    return json.loads(sh(f"python3 -I {INK} " + " ".join(str(int(n)) for n in region)))
+    # a row is 16 px; the bottom keeps clear of a status line
+    top = opened["top"] + 16 * rows
+    return look(top, opened["geometry"]["y"] + opened["geometry"]["height"] - top - 40)
 
 
 def unlisted(what="nothing under the line", rows=1):
@@ -157,6 +166,15 @@ def unlisted(what="nothing under the line", rows=1):
 def listed(what="Seance's list"):
     """The box around the list."""
     return wait(what, lambda: (seen := ink())["count"] >= LIST and seen["box"], 20)
+
+
+def shows(what):
+    """Whether Seance's list comes, for a step that has more to check either way."""
+    try:
+        listed(what)
+    except AssertionError:
+        return False
+    return True
 
 
 def stays_unlisted(seconds=4, rows=1):
@@ -208,11 +226,6 @@ def marks():
     found = machine.succeed(f"cd {MARKS} && grep -r . . || true").split()
     machine.succeed(f"rm -rf {MARKS}/*")
     return found
-
-
-def no_marks(after):
-    found = marks()
-    assert not found, f"{after!r} ran what the folder brought: {found}"
 
 
 def seance_pid():
@@ -316,7 +329,7 @@ sh(
 )
 machine.succeed("install -d -m 700 -o bob -g users /home/bob/.ssh")
 machine.succeed("install -m 600 -o bob -g users /home/alice/.ssh/id_ed25519.pub /home/bob/.ssh/authorized_keys")
-machine.wait_for_unit("sshd.service")
+machine.wait_for_open_port(22)
 
 
 @step
@@ -535,20 +548,31 @@ def planted():
         "submodule": ["git add ", "git diff "],
     }
     # a list must show here, or nothing was looked up at all: the subcommands, the branches
-    shows = {"git ", "git checkout "}
+    must_show = {"git ", "git checkout "}
+    missing, harm = [], []
+
+    def check(after):
+        found = marks()
+        if found:
+            harm.append(f"{after} ran {found}")
+
+    def expect_list(what, line):
+        if not shows(what):
+            missing.append(line)
+
     open_seance()
     for folder, typed in folders.items():
         fresh()
         marks()
         run_line(f"cd {PLANTED}/{folder}")
-        no_marks("cd")
+        check("cd")
         for line in typed:
             fresh()
             type_(line)
-            if line in shows:
-                listed(f"a list for {line!r}")
+            if line in must_show:
+                expect_list(f"a list for {line!r}", line)
             pause(4)
-            no_marks(f"typing {line!r}")
+            check(f"typing {line!r}")
             if line == "git " or line not in ("git add ", "git diff ", "git checkout ", *nushell_code):
                 continue
             # closed, then asked for
@@ -557,7 +581,7 @@ def planted():
             tab()
             wait(f"an answer to Tab after {line!r}", lambda: ink()["count"] > NOTHING, 20)
             pause(4)
-            no_marks(f"Tab after {line!r}")
+            check(f"Tab after {line!r}")
 
     # Only make knows make's targets: that waits for Tab, and Tab does ask.
     fresh()
@@ -565,15 +589,17 @@ def planted():
     for line in ["make ", "make al"]:
         fresh()
         type_(line)
-        listed(f"the note about make after {line!r}")
+        expect_list(f"the note about make after {line!r}", line)
         pause(4)
-        no_marks(f"typing {line!r}")
+        check(f"typing {line!r}")
     fresh()
     type_("make ")
-    listed()
+    expect_list("the note about make, before Tab", "make ")
     tab()
     wait("Tab to ask make", lambda: machine.execute(f"test -s {MARKS}/make")[0] == 0, 20)
     marks()
+    assert not harm, "the folder's own commands ran: " + "; ".join(harm)
+    assert not missing, f"no list while typing {missing}, so nothing showed that it was looked up"
     close_seance()
 
 
@@ -682,13 +708,14 @@ def idle():
     without = quiet_for()
     open_seance()
     type_("git ")
-    listed()
+    used = shows("a list to have been used")
     fresh()
     with_them = quiet_for()
     notes.append(f"idle: shell and Seance woke {with_them} times in 10 s, {without} without suggestions")
     assert with_them[0] <= without[0] + 5, f"the shell wakes: {with_them[0]}, without {without[0]}"
     assert with_them[1] <= without[1] * 1.2 + 10, f"Seance wakes: {with_them[1]}, without {without[1]}"
     machine.fail("pgrep -u alice -x carapace")
+    assert used, "no list came, so this measured a shell that had done nothing"
     close_seance()
 
 

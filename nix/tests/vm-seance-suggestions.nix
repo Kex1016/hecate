@@ -82,6 +82,8 @@ import ./vm-test.nix pkgs {
         isNormalUser = true;
         uid = 1001;
         shell = new.nushell;
+        # No password, but not a locked account: sshd lets nobody in to one of those.
+        hashedPassword = "*";
       };
       services.openssh.enable = true;
 
