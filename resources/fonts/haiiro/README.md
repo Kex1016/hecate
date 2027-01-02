@@ -47,6 +47,7 @@ The sources are in `src/`:
 | --- | --- |
 | `regular.txt` | the master drawings, and the marks accented letters are composed with |
 | `bold.txt`, `italic.txt`, `bolditalic.txt` | the glyphs drawn differently in those faces |
+| `box.txt` | the line, dash and shade characters drawn by hand, the same pixels Seance draws; they replace the generated ones in all four faces |
 | `glyphs.py` | reads the drawings, composes the accents, makes bold and italic where none is drawn, draws the box characters |
 | `build.py` | writes the four TTF files and their WOFF2 copies |
 | `check.py` | rebuilds and compares with the committed files, and each outline with its drawing |

@@ -3,6 +3,7 @@
 A drawing file holds blocks of "= <name> <first row>" followed by rows of "#" and "." (up to 8
 wide). Names longer than one character (marks, dotless letters) are parts other glyphs are made
 of. regular.txt is the master; bold.txt, italic.txt and bolditalic.txt override what differs.
+box.txt overrides some of the generated line and block characters, in every face.
 """
 
 import unicodedata
@@ -223,6 +224,8 @@ for cp, qs in _Q.items():
     g = blank()
     for q in qs: rect(g, 4*(q % 2), 4*(q % 2)+3, 8*(q//2), 8*(q//2)+7)
     BOX[chr(cp)] = g
+# box.txt holds the ones drawn by hand: round corners, dashes, mixed double and single lines, shades
+BOX.update(load('box.txt'))
 
 FIXED = set('←→↑↓↔■□●○▶◀▲▼★♪♥♦☼✓✗') | set(BOX)
 MARKS = {'lacute','cacute','ldieresis','cdieresis','lhungar','chungar','ldot','cdot','lcaron','ccaron','lring','cring','ogonek',
