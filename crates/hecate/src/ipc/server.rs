@@ -787,6 +787,14 @@ impl State {
         }
     }
 
+    /// Whether anyone listens to the keys (`hecate msg keys`).
+    pub fn ipc_has_key_stream(&self) -> bool {
+        self.hecate
+            .ipc
+            .as_ref()
+            .is_some_and(|s| s.clients.iter().any(|c| c.key_stream))
+    }
+
     pub fn ipc_broadcast_key(&mut self, event: ipc::KeyEvent) {
         let Some(server) = self.hecate.ipc.as_ref() else {
             return;

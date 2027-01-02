@@ -471,11 +471,12 @@ impl State {
             && !inhibited
             && shortcuts.is_some_and(|s| !s.is_empty());
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        let report_wanted = !private && self.ipc_has_key_stream();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
         let mut modifier_key = false;
         let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |st, mods, handle| {
             let modifiers = Modifiers::from_xkb(mods);
-            {
+            if report_wanted {
                 let sym = handle
                     .raw_latin_sym_or_raw_current_sym()
                     .unwrap_or_else(|| handle.modified_sym());
@@ -594,7 +595,7 @@ impl State {
                 return FilterResult::Intercept(KeyResult::Menu(sym, digit(), modifiers));
             }
 
-            for b in &binds {
+            for b in binds.iter() {
                 if b.combo.trigger != Trigger::Keysym(sym) {
                     continue;
                 }
@@ -681,7 +682,7 @@ impl State {
             }
         };
 
-        if let Some(mut report) = key_report.filter(|_| !private) {
+        if let Some(mut report) = key_report {
             if let Some(KeyResult::Bind(value, _)) = &result {
                 report.fired = value
                     .action
@@ -1140,10 +1141,7 @@ impl State {
         if let Some(w) = &under.window
             && self.focused_window().as_ref() != Some(w)
         {
-            let raise = self.hecate.config.focus.raise_on_focus;
-            self.hecate.config.focus.raise_on_focus = false;
-            self.focus_window(w);
-            self.hecate.config.focus.raise_on_focus = raise;
+            self.focus_window_raising(w, false);
         }
     }
 
@@ -1259,10 +1257,7 @@ impl State {
 
             if let Some(action) = bind {
                 self.hecate.suppressed_buttons.push(button);
-                match action {
-                    Action::Move | Action::Resize => self.do_action(action, under.window.clone()),
-                    other => self.do_action(other, under.window.clone()),
-                }
+                self.do_action(action, under.window.clone());
                 return;
             }
 

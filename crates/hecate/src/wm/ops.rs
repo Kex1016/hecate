@@ -529,6 +529,11 @@ impl State {
 
     /// Focus a window (raising per config). Doesn't switch workspaces.
     pub fn focus_window(&mut self, window: &Window) {
+        self.focus_window_raising(window, self.hecate.config.focus.raise_on_focus);
+    }
+
+    /// [`focus_window`](Self::focus_window), raising it or not whatever the config says.
+    pub fn focus_window_raising(&mut self, window: &Window, raise: bool) {
         if self.hecate.wm.is_locked() {
             return;
         }
@@ -551,7 +556,7 @@ impl State {
             d.focus_serial = serial;
             d.urgent = false;
         }
-        if self.hecate.config.focus.raise_on_focus {
+        if raise {
             self.hecate.wm.raise(window);
         }
         if let Some(o) = self.hecate.wm.output_for_window(window).cloned() {

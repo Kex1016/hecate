@@ -102,7 +102,7 @@ pub struct Hecate {
     pub overview: crate::overview::Overview,
     pub alt_tab: crate::alttab::AltTab,
     pub config_path: Option<PathBuf>,
-    pub binds: Vec<Bind>,
+    pub binds: std::rc::Rc<Vec<Bind>>,
     pub mouse_binds: Vec<(KeyCombo, MouseBind)>,
     /// `MOD` resolves to this.
     pub mod_key: Modifiers,
@@ -610,7 +610,7 @@ impl Hecate {
             alt_tab: Default::default(),
             config,
             config_path,
-            binds,
+            binds: binds.into(),
             mouse_binds,
             mod_key,
             keybinds_enabled: true,
