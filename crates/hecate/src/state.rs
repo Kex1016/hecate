@@ -102,7 +102,7 @@ pub struct Hecate {
     pub overview: crate::overview::Overview,
     pub alt_tab: crate::alttab::AltTab,
     pub config_path: Option<PathBuf>,
-    pub binds: Vec<Bind>,
+    pub binds: std::rc::Rc<Vec<Bind>>,
     pub mouse_binds: Vec<(KeyCombo, MouseBind)>,
     /// `MOD` resolves to this.
     pub mod_key: Modifiers,
@@ -189,6 +189,9 @@ pub struct Hecate {
     pub virtual_outputs: crate::virtual_output::VirtualOutputs,
     /// Outputs changed; output-management needs to resend heads.
     pub output_heads_dirty: bool,
+    /// The monitor that stays on although the config switches it off, because no other output
+    /// would be left (`keep_one_output`).
+    pub kept_on: Option<String>,
     /// The output state file's profiles (`config::output_state`).
     pub output_profiles: crate::config::output_state::OutputProfiles,
     /// Outputs that show another output's picture (`outputs.<name>.mirror`).
@@ -229,8 +232,8 @@ pub struct Hecate {
     /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
     pub remote: crate::eis::Remote,
     pub suppressed_keys: Vec<u32>,
-    /// Transparent hold-style binds whose key is down: key code and release action.
-    pub transparent_holds: Vec<(u32, crate::config::action::Action)>,
+    /// Hold-style binds whose key is down: key code and release action.
+    pub bind_holds: Vec<(u32, crate::config::action::Action)>,
     /// A key the client didn't get changed the modifiers: the next forwarded key carries them.
     pub mods_changed_pending: bool,
     /// Buttons whose press triggered a mouse bind.
@@ -238,6 +241,8 @@ pub struct Hecate {
     /// Keys pressed while the session was locked or an exclusive layer had the keyboard: their
     /// releases stay out of the key stream too.
     pub private_keys: Vec<u32>,
+    /// The input method's keyboard grab, taken off it while the session is locked.
+    pub paused_input_method: Option<smithay::wayland::input_method::InputMethodKeyboardGrab>,
     /// Touch points down at a client, where they are now: the lock cancels them.
     pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
     /// Buttons whose press no client was told of (the click that takes a pointer lock back):
@@ -607,7 +612,7 @@ impl Hecate {
             alt_tab: Default::default(),
             config,
             config_path,
-            binds,
+            binds: binds.into(),
             mouse_binds,
             mod_key,
             keybinds_enabled: true,
@@ -681,6 +686,7 @@ impl Hecate {
             output_state: HashMap::new(),
             virtual_outputs: Default::default(),
             output_heads_dirty: true,
+            kept_on: None,
             satellite: None,
             satellite_pids: Default::default(),
             wake_outputs_on_input: false,
@@ -703,10 +709,11 @@ impl Hecate {
             last_warp: None,
             remote: Default::default(),
             suppressed_keys: Vec::new(),
-            transparent_holds: Vec::new(),
+            bind_holds: Vec::new(),
             mods_changed_pending: false,
             suppressed_buttons: Vec::new(),
             private_keys: Vec::new(),
+            paused_input_method: None,
             touch_points: Vec::new(),
             swallowed_buttons: Vec::new(),
             last_press: None,

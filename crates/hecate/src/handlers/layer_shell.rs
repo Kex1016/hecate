@@ -135,6 +135,7 @@ impl State {
                         // Another client's open menu would keep the keyboard through its grab.
                         let client = smithay::reexports::wayland_server::Resource::client(root);
                         self.end_grabs(client.as_ref());
+                        self.end_focus_grab_of_others(client.as_ref());
                     }
                     self.set_keyboard_focus(Some(root.clone()), smithay::utils::SERIAL_COUNTER.next_serial());
                 }

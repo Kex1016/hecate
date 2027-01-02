@@ -951,3 +951,118 @@ fn the_file_chooser_is_a_consent_surface_and_held_remote_keys_go_with_the_sessio
     assert!(f.hecate().hecate.remote.held_keys.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// What a remote app holds when the session locks is let go: its release can't come through the
+/// lock, and the password would be typed with Super down (CB26).
+#[test]
+fn held_remote_input_is_let_go_when_the_session_locks() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let id = f.add_client();
+    f.map_window(id, (400, 300), RED, Some("org.example.app"));
+    let (dir, path) = listen(&mut f);
+    let mut ctl = Socket::connect(&path);
+    let session = open(
+        &mut f,
+        &mut ctl,
+        json!({"desktop": {"keyboard": true, "pointer": true, "touch": true}}),
+    );
+    let eis = Socket::connect(&path).hand_over(&mut f, session);
+    let mut p = Probe::new(eis, true);
+    until(&mut f, &mut p, "the devices", |p, _| p.resumed("hecate keyboard"));
+    f.hecate().warp_pointer((1900., 1060.).into());
+
+    emulate_key(&mut p, KEY_LEFTMETA, true);
+    ctl.send(json!({"remote": {"input": {"button": {"button": BTN_LEFT, "pressed": true}}}}));
+    ctl.send(
+        json!({"remote": {"input": {"touch_down": {"output": "headless-1", "slot": 3, "x": 1900.0, "y": 1000.0}}}}),
+    );
+    until(&mut f, &mut p, "all three held", |_, f| {
+        let r = &f.hecate().hecate.remote;
+        let held = !r.held_buttons.is_empty() && !r.held_touches.is_empty();
+        held && pressed(f, KEY_LEFTMETA)
+    });
+
+    f.client(id).lock_session();
+    f.double_roundtrip(id);
+    assert!(f.hecate().hecate.wm.is_locked());
+    assert!(!pressed(&mut f, KEY_LEFTMETA), "up before a password is typed");
+    let s = &f.hecate().hecate;
+    assert!(!s.seat.get_pointer().unwrap().is_grabbed(), "the button is up");
+    assert!(s.touch_points.is_empty());
+
+    // the late release, and the unlock, change nothing
+    ctl.send(json!({"remote": {"input": {"key": {"key": KEY_LEFTMETA, "pressed": false}}}}));
+    settle(&mut f, &mut p);
+    f.client(id).unlock_session();
+    f.double_roundtrip(id);
+    settle(&mut f, &mut p);
+    assert!(
+        !f.hecate()
+            .hecate
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .modifier_state()
+            .logo
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An output that comes or goes gives an app new devices: nobody sends the releases of the old ones.
+#[test]
+fn held_remote_keys_go_with_their_device() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let (dir, path) = listen(&mut f);
+    let mut ctl = Socket::connect(&path);
+    let session = open(
+        &mut f,
+        &mut ctl,
+        json!({"desktop": {"keyboard": true, "pointer": true, "touch": false}}),
+    );
+    let eis = Socket::connect(&path).hand_over(&mut f, session);
+    let mut p = Probe::new(eis, true);
+    until(&mut f, &mut p, "the devices", |p, _| p.resumed("hecate keyboard"));
+    emulate_key(&mut p, KEY_A, true);
+    until(&mut f, &mut p, "the held key", |_, f| pressed(f, KEY_A));
+    f.add_output("headless-2", (1920, 1080));
+    f.dispatch();
+    assert!(!pressed(&mut f, KEY_A));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A connection that drops takes its held keys with it, and no others, though its session goes on.
+#[test]
+fn a_dropped_link_lets_go_of_its_own_keys_only() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    let (dir, path) = listen(&mut f);
+    let mut ctl = Socket::connect(&path);
+    let session = open(
+        &mut f,
+        &mut ctl,
+        json!({"desktop": {"keyboard": true, "pointer": true, "touch": false}}),
+    );
+    let eis = Socket::connect(&path).hand_over(&mut f, session);
+    let mut p = Probe::new(eis, true);
+    until(&mut f, &mut p, "the devices", |p, _| p.resumed("hecate keyboard"));
+    emulate_key(&mut p, KEY_A, true);
+    ctl.send(json!({"remote": {"input": {"key": {"key": KEY_Y, "pressed": true}}}}));
+    until(&mut f, &mut p, "both keys", |_, f| {
+        pressed(f, KEY_A) && pressed(f, KEY_Y)
+    });
+
+    drop(p);
+    for _ in 0..500 {
+        f.dispatch();
+        if !pressed(&mut f, KEY_A) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(f.hecate().hecate.remote.sessions.len(), 1, "the session goes on");
+    assert!(!pressed(&mut f, KEY_A), "the link's key is up");
+    assert!(pressed(&mut f, KEY_Y), "the session's own key isn't");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -102,9 +102,35 @@ fn validate(path: Option<PathBuf>) -> anyhow::Result<()> {
     }
 }
 
+type LogFilter =
+    tracing_subscriber::reload::Handle<tracing_subscriber::EnvFilter, tracing_subscriber::Registry>;
+
+/// The filter of the running compositor's log.
+static LOG_FILTER: std::sync::OnceLock<LogFilter> = std::sync::OnceLock::new();
+
+/// Log hecate at `level` from now on. Returns the whole filter.
+pub fn set_log_filter(level: &str) -> Result<String, String> {
+    let handle = LOG_FILTER.get().ok_or("this hecate has no log to change")?;
+    change_filter(handle, level)
+}
+
+fn change_filter(handle: &LogFilter, level: &str) -> Result<String, String> {
+    let level: tracing::level_filters::LevelFilter = level
+        .parse()
+        .map_err(|_| format!("{level:?} is not a log level (error, warn, info, debug, trace or off)"))?;
+    // As at the start: the level is hecate's own, its libraries only warn.
+    let filter = format!("hecate={level},smithay=warn");
+    handle
+        .reload(tracing_subscriber::EnvFilter::new(&filter))
+        .map_err(|e| e.to_string())?;
+    Ok(filter)
+}
+
 /// Logs go to stderr and, where there is one, the systemd journal (`journalctl -t hecate`).
 /// Under greetd stderr is the session's VT, which nobody sees: the journal is where the login
 /// screen's and the session's startup lines (first frame, splash, modeset) can be read back.
+///
+/// `hecate msg log-level` changes the filter while it runs ([`set_log_filter`]).
 fn init_logging() {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
@@ -115,8 +141,10 @@ fn init_logging() {
     let journal = tracing_journald::layer()
         .ok()
         .map(|l| l.with_syslog_identifier("hecate".into()));
+    let (filter, handle) = tracing_subscriber::reload::Layer::new(tracing_subscriber::EnvFilter::new(filter));
+    let _ = LOG_FILTER.set(handle);
     let _ = tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new(filter))
+        .with(filter)
         .with(tracing_subscriber::fmt::layer())
         .with(journal)
         .try_init();
@@ -272,4 +300,28 @@ fn run_session(
     state.end_session();
     state.backend.leave_on_screen();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    /// The level a request names is the level hecate logs at from then on (CB4).
+    #[test]
+    fn a_log_level_takes_effect_while_it_runs() {
+        let (filter, handle) =
+            tracing_subscriber::reload::Layer::new(tracing_subscriber::EnvFilter::new("hecate=info"));
+        let subscriber = tracing_subscriber::registry().with(filter);
+        tracing::subscriber::with_default(subscriber, || {
+            let debug = || tracing::enabled!(target: "hecate", tracing::Level::DEBUG);
+            assert!(!debug());
+            change_filter(&handle, "debug").unwrap();
+            assert!(debug());
+            assert!(!tracing::enabled!(target: "smithay", tracing::Level::INFO));
+            change_filter(&handle, "warn").unwrap();
+            assert!(!tracing::enabled!(target: "hecate", tracing::Level::INFO));
+            assert!(change_filter(&handle, "loud").is_err());
+        });
+    }
 }
